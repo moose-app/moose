@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { LlmClient } from "../src/llm/client.js";
 import type { Config } from "../src/config/index.js";
+import type { AdmissionCommands } from "../src/admission/commands.js";
 import { Router } from "../src/router/index.js";
 import { buildRoutes } from "../src/router/registry.js";
 import type { TriageRouteHooks } from "../src/router/routes.js";
@@ -20,6 +21,7 @@ export function routerFor(o: {
   slack?: SlackReader;
   routes?: Config["routes"];
   triage?: () => TriageRouteHooks | undefined;
+  admission?: () => AdmissionCommands | undefined;
   triageChannels?: string[];
   runs?: () => RunManager | undefined;
 }): Router {
@@ -38,6 +40,7 @@ export function routerFor(o: {
       notifier: o.notifier,
       log: o.log,
       ...(o.triage && { triage: o.triage }),
+      ...(o.admission && { admission: o.admission }),
       ...(o.runs && { runs: o.runs }),
     }),
   });
