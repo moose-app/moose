@@ -10,8 +10,11 @@ export interface AdmissionState {
   off(alertName: string): Promise<boolean>;
   tripwire(): Promise<boolean>;
   openTripwire(ttlMs: number): Promise<void>;
-  /** When `key` (a fingerprint, with the firing's start) was first asked about (epoch ms): `now` for the first caller. */
-  firstAsked(key: string, ttlMs: number, now: number): Promise<number>;
+  /**
+   * When `key` (a fingerprint, with the firing's start) was first asked about (epoch ms), and whether this call made the
+   * marker; `now` for the first caller. Undefined: no marker could be kept, so the ask is not held.
+   */
+  firstAsked(key: string, ttlMs: number, now: number): Promise<{ at: number; created: boolean } | undefined>;
 }
 
 const LOCAL_FIRST_KEYS = 10_000;
@@ -57,24 +60,24 @@ export class RedisAdmissionState implements AdmissionState {
     }
   }
 
-  async firstAsked(fp: string, ttlMs: number, now: number): Promise<number> {
+  async firstAsked(fp: string, ttlMs: number, now: number): Promise<{ at: number; created: boolean } | undefined> {
     const key = `admission:first:${fp}`;
     if (this.redis) {
       try {
-        if ((await this.redis.set(key, String(now), "PX", ttlMs, "NX")) === "OK") return now;
+        if ((await this.redis.set(key, String(now), "PX", ttlMs, "NX")) === "OK") return { at: now, created: true };
         const t = Number(await this.redis.get(key));
-        if (Number.isFinite(t) && t > 0) return t;
+        if (Number.isFinite(t) && t > 0) return { at: t, created: false };
       } catch (err) {
         this.failed(err);
       }
     }
     const e = this.local.get(fp);
-    if (e && e.until > now) return e.at;
+    if (e && e.until > now) return { at: e.at, created: false };
     for (const [k, v] of this.local) if (v.until <= now) this.local.delete(k);
+    // Live markers are never evicted: past the cap this ask is not held.
+    if (this.local.size >= LOCAL_FIRST_KEYS) return undefined;
     this.local.set(fp, { at: now, until: now + ttlMs });
-    // Oldest first: Map keeps insertion order.
-    if (this.local.size > LOCAL_FIRST_KEYS) this.local.delete(this.local.keys().next().value!);
-    return now;
+    return { at: now, created: true };
   }
 }
 

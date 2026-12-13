@@ -393,4 +393,25 @@ describe("round 2", () => {
     expect(await run(withTs(5))).toMatchObject({ verdict: "suppress", reason: "deferred" });
     expect(await run(withTs(null))).toMatchObject({ verdict: "admit", reason: "none" });
   });
+
+  it("R3-1: the first ask of each hold is a non-suppressed sample, in the same request as flapping groups", async () => {
+    const redis = fakeRedis();
+    const cfg = cfgFor("policy: { defer: { enabled: true, sec: 300 } }");
+    const flap = JSON.stringify({ hits: Array.from({ length: 25 }, (_, i) => ({ group_label: `cluster=c${i},job=job${i}`, gaps: 5 })) });
+    const { hub } = fakeHub((sql) => (sql.includes("lag(_timestamp)") ? flap : '{"hits":[]}'));
+    const decide = decider(history(hub), cfg, { state: new RedisAdmissionState(redis.client, log) });
+    const all = manyGroups(80);
+    const req = { ...all, groups: [...all.groups.slice(25), ...all.groups.slice(0, 25)] };
+    const out = await ask(req, decide, cfg, redis.client);
+    expect(out.results.filter((r) => r.reason === "flapping" && r.verdict === "suppress")).toHaveLength(25);
+    expect(redis.data.has("admission:tripwire")).toBe(false);
+  });
+
+  it("R3-2: a full local marker map does not evict live markers and does not hold the ask", async () => {
+    const state = new RedisAdmissionState(undefined, log);
+    for (let i = 0; i < 10_000; i++) await state.firstAsked(`k${i}`, 3_600_000, 1000);
+    expect(await state.firstAsked("new", 3_600_000, 1000)).toBeUndefined();
+    expect(await state.firstAsked("k0", 3_600_000, 2000)).toEqual({ at: 1000, created: false });
+  });
 });
+

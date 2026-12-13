@@ -99,13 +99,15 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const defer = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer };
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
     // Held per firing: without firing_started_at there is no firing to hold, so no marker and no defer for this ask.
-    const holdable = defer.enabled && group.firing_started_at !== null;
-    const [released, off, tripped, firstAskedAt] = await Promise.all([
+    const [released, off, tripped, first] = await Promise.all([
       o.state.released(fp),
       o.state.off(alert.name),
       o.state.tripwire(),
-      holdable ? o.state.firstAsked(`${fp}:${group.firing_started_at}`, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t) : t,
+      defer.enabled && group.firing_started_at !== null
+        ? o.state.firstAsked(`${fp}:${group.firing_started_at}`, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t)
+        : undefined,
     ]);
+    const policy = first ? cfg.policy : overridePolicy;
     const hits: Hit[] = [];
     const evidence: string[] = [];
     const known = matchCase(o.cases ?? [], alert.name, group.labels, t);
@@ -123,9 +125,12 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       }
     }
 
-    const decision = decideByPolicy({ hits, alert, cfg: group.firing_started_at === null ? overridePolicy : cfg.policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt } });
-    // Not samples: decisions made while the tripwire is open (admits by rule) and a hold (suppress, deferred), which is not a judgement.
-    if (!tripped && !(decision.verdict === "suppress" && decision.reason === "deferred") && tripwire.record(decision.verdict === "suppress", t)) {
+    const decision = decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } });
+    // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
+    // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
+    const held = decision.verdict === "suppress" && decision.reason === "deferred";
+    const counted = !tripped && (held ? first?.created === true : decision.reason !== "deferred");
+    if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();
       o.log.warn({ org, windowSec: cfg.policy.tripwire.windowSec }, "admission tripwire opened: too many suppressed decisions; everything is admitted until it expires");
