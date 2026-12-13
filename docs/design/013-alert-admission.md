@@ -54,7 +54,7 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | `mode` | `shadow` or `enforce`. Recorded and used as a metric label; it never changes the decision |
 | `org` | `^[A-Za-z0-9_-]{1,64}$` |
 | `alert.priority` | Integer or null; 1 is the highest |
-| `alert.updated_at` | RFC 3339 string or null. Changes when the rule is edited, which invalidates earlier decisions |
+| `alert.updated_at` | String (RFC 3339 from the caller) or null; treated as opaque. Changes when the rule is edited, which invalidates earlier decisions |
 | `alert.frequency_sec` | Seconds |
 | Other times | Microseconds since the epoch |
 | `groups` | 1 to 500 entries; `group_key` is unique within the request |
