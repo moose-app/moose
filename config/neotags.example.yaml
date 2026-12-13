@@ -111,7 +111,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   maxDeadlineMs: 3000
 #   concurrency: 32               # requests in flight; beyond it the answer is admit (reason busy)
 #   cache: { suppressTtlSec: 300, admitTtlSec: 60 }   # how long a verdict is reused per fingerprint; shared via redis when set
-#   scope: { orgs: [default], folderIds: [], alerts: [] }   # outside it: admit (out_of_scope); empty list: no limit
+#   scope: { orgs: [default], folderIds: [], alerts: [], excludeFolderIds: [] }   # outside it: admit (out_of_scope); empty list: no limit
 #   checks:                      # evidence read before a decision; trigger history goes through o2Gateway.orgs[org]'s SearchSQL
 #     flapping: { enabled: true, windowHours: 6, minFlips: 6 }
 #     collectionDown: { enabled: true, alerts: ["*ScrapeTargetDown*", "*MetricsPipelineStale*"] }   # globs on the rule name
@@ -126,6 +126,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     rules: {}                   # <rule name>: { suppress: false, defer: { sec: 600 } }
 #     tripwire: { windowSec: 600, maxSuppressRatio: 0.5, minSamples: 20 }
 #     storm: { windowSec: 300, maxPerCluster: 30 }
+#     holdout: { ratio: 0.02 }       # 0-0.05; 0: never sample
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:
 #     allowedChannels: [C0123456789]   # channel ids delivery.slack and owner.slack may name
