@@ -8,6 +8,8 @@ import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/i
 import { routinePackIssues } from "./config/routines.js";
 import { createPortServer, type PortServer, type Route } from "./entries/http.js";
 import { createInternalApi } from "./entries/internal.js";
+import { createAdmission } from "./admission/handler.js";
+import { AdmissionMetrics } from "./admission/metrics.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
 import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
@@ -204,6 +206,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
     const routes: Record<string, Route> = {};
     let jobSlots: Slots | undefined;
+    let admissionMetrics: AdmissionMetrics | undefined;
+    let admission: { key: string; handle: ReturnType<typeof createAdmission> } | undefined;
     if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Entry({
       cfg: cfg.o2Gateway,
       key: cfg.secrets.o2AgentKey!,
@@ -241,7 +245,11 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           isDraining: () => r.isDraining,
         });
       }
-      routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys ?? {}, jobs, log, ...(routines && { routines }) }).route;
+      if (cfg.admission.enabled) {
+        admissionMetrics = new AdmissionMetrics();
+        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: admissionMetrics, log }) };
+      }
+      routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys ?? {}, jobs, log, ...(routines && { routines }), ...(admission && { admission }) }).route;
     }
     if (cfg.triage.enabled) {
       const bucket = cfg.artifacts.s3?.bucket;
@@ -259,7 +267,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
     }
-    const metrics = createMetrics({ runs, capacity: cfg.agent.concurrency.total, ...(jobSlots && { jobSlots }), draining: () => shuttingDown });
+    const metrics = createMetrics({ runs, capacity: cfg.agent.concurrency.total, ...(jobSlots && { jobSlots }), ...(admissionMetrics && { admission: admissionMetrics }), draining: () => shuttingDown });
     port = createPortServer({ routes, log, name: "agent api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, o2: cfg.o2Gateway.enabled, jobsApi: cfg.jobsApi.enabled, orgs: cfg.o2Gateway.orgs, routines: Object.keys(cfg.routines) }, "agent api listening");

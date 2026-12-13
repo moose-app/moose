@@ -1,3 +1,4 @@
+import type { AdmissionMetrics } from "../admission/metrics.js";
 import type { RunManager } from "../runs/manager.js";
 import type { Slots } from "../sandbox/slots.js";
 
@@ -16,6 +17,8 @@ export interface MetricsOptions {
   /** The `job` pool, jobsApi.concurrency; absent when jobsApi is off. Routine engine steps hold these slots too. */
   jobSlots?: Pick<Slots, "held" | "waiting" | "size">;
   draining: () => boolean;
+  /** Present when admission is enabled. */
+  admission?: Pick<AdmissionMetrics, "render">;
 }
 
 /** Renders the metrics page on each call. */
@@ -40,6 +43,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       "# HELP neotags_shared_state_errors_total Shared-state errors this Pod fell back on, by operation.",
       "# TYPE neotags_shared_state_errors_total counter",
       ...Object.entries(sharedStateErrors).map(([op, n]) => `neotags_shared_state_errors_total{op="${op}"} ${n}`),
+      ...(o.admission?.render() ?? []),
       "",
     ].join("\n");
   };
