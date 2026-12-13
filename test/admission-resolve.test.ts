@@ -128,6 +128,22 @@ describe("single-flight", () => {
     expect([...r.data.keys()].filter((k) => k.startsWith("admission:flight:"))).toEqual([]);
   });
 
+  it("does not compute twice when waiters outlive a flight that was cut off", async () => {
+    // The leader's deadline (500 ms) passes while decide runs for 700 ms; two waiters with long deadlines then take over.
+    const d = counting(700);
+    const { ask } = pod(d.decide, { admission: "{ enabled: true, concurrency: 64 }" });
+    const short = single();
+    short.deadline_ms = 800;
+    const long = single();
+    long.alert.updated_at = null;
+    short.alert.updated_at = null;
+    const leader = ask(short);
+    await sleep(10);
+    await Promise.all([leader, ask(long), ask(long)]);
+    // One call by the cut-off leader, one by the waiters together.
+    expect(d.total()).toBe(2);
+  });
+
   it("takes the work over when the Pod holding the lock dies without a verdict", async () => {
     const r = fakeRedis();
     await r.client.set("admission:flight:default:" + single().alert.id, "dead-pod", "PX", 100, "NX");
@@ -221,6 +237,20 @@ describe("deadline", () => {
     expect(res.results).toHaveLength(38);
     expect(res.results.every((r) => r.verdict === "admit" && r.reason === "busy")).toBe(true);
     expect(metrics.render().join("\n")).toContain('neotags_admission_shed_total{reason="deadline"} 1');
+  });
+
+  it("answers within the deadline when Redis does not answer", async () => {
+    const hang = () => new Promise(() => {});
+    const redis = { get: hang, set: hang, del: hang } as unknown as AdmissionRedis;
+    const d = counting();
+    const { ask } = pod(d.decide, { redis, admission: "{ enabled: true, marginMs: 100, maxDeadlineMs: 600 }" });
+    const req = single();
+    req.deadline_ms = 600;
+    const t = performance.now();
+    const res = await ask(req);
+    expect(performance.now() - t).toBeLessThan(600);
+    expect(res.results[0]).toMatchObject({ verdict: "admit", reason: "busy" });
+    expect(d.total()).toBe(0);
   });
 
   it("returns the groups that have a verdict as usual", async () => {

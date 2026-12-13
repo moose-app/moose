@@ -52,19 +52,22 @@ export function createResolver(o: ResolverOptions) {
       );
     };
 
-    if (cacheable) await fromCache();
+    // Every wait is bounded by the deadline, Redis included (a command can take its 500 ms timeout).
+    if (cacheable) await before(fromCache(), signal);
     if (!pending().length) return out;
 
     const key = `${org}:${alert.id}`;
-    const running = local.get(key);
-    if (running) {
+    // A flight that ends without our groups leaves us to start the next one, so the others wait on it, not on a dead entry.
+    for (let running = local.get(key); running; running = local.get(key)) {
       const shared = await before(running, signal);
       for (const g of pending()) {
         const v = shared?.get(fp.get(g.group_key)!);
         if (v) out.set(g.group_key, v);
       }
       if (!pending().length) return out;
+      if (signal.aborted) return new Map(out);
     }
+    if (signal.aborted) return new Map(out);
 
     // No await since local.get: the first of concurrent requests registers before the others look.
     const computed = new Map<string, CachedVerdict>();
@@ -76,13 +79,15 @@ export function createResolver(o: ResolverOptions) {
     try {
       if (cacheable && redis) {
         try {
-          locked = (await redis.set(lockKey, o.pod, "PX", o.flightTtlMs, "NX")) !== null;
+          // Cut off by the deadline: not known to be ours, so it is left to expire.
+          const got = await before(redis.set(lockKey, o.pod, "PX", o.flightTtlMs, "NX"), signal);
+          locked = got !== undefined && got !== null;
           // Another Pod computes: take its verdicts until it is done (its lock is gone) or the deadline.
-          while (!locked && !signal.aborted && pending().length && (await redis.get(lockKey)) !== null) {
+          while (!locked && !signal.aborted && pending().length && (await before(redis.get(lockKey), signal)) !== null) {
             await sleep(POLL_MS, undefined, { signal }).catch(() => {});
-            await fromCache();
+            await before(fromCache(), signal);
           }
-          if (!locked) await fromCache();
+          if (!locked) await before(fromCache(), signal);
         } catch (err) {
           redisFailed(err);
         }
@@ -98,7 +103,8 @@ export function createResolver(o: ResolverOptions) {
     } finally {
       if (local.get(key) === flight) local.delete(key);
       finish(computed);
-      if (locked) await redis!.del(lockKey).catch(redisFailed);
+      // Not awaited: a slow Redis must not hold the answer.
+      if (locked) void redis!.del(lockKey).catch(redisFailed);
     }
     return new Map(out);
   };
