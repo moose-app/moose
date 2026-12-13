@@ -140,6 +140,16 @@ describe("release", () => {
     expect(await t.commands.run({ kind: "release", id: d.id }, "UOP")).toContain("Released");
   });
 
+  it("releases a suppress whose rule has no updated_at", async () => {
+    const t = build();
+    const r = request();
+    r.alert.updated_at = null;
+    const first = await t.ask(r);
+    expect(first.verdict).toBe("suppress");
+    expect(await t.commands.run({ kind: "release", id: first.id }, "UOP")).toContain("Released");
+    expect(await t.ask(r)).toMatchObject({ reason: "released" });
+  });
+
   it("an unknown or expired id changes nothing", async () => {
     const t = build();
     const out = await t.commands.run({ kind: "release", id: "adm_unknown" }, "UOP");
