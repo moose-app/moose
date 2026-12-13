@@ -58,11 +58,11 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | `alert.frequency_sec` | Seconds |
 | Other times | Microseconds since the epoch |
 | `groups` | 1 to 500 entries; `group_key` is unique within the request |
-| `groups[].labels` | At most 100 keys; each key and value at most 256 characters |
+| `groups[].labels` | At most 100 keys; each key and value at most 512 UTF-16 code units (the caller truncates to 256 Unicode characters, so truncated values always pass) |
 | `groups[].value` | The triggering value, or null |
 | `groups[].firing_started_at` | Microseconds or null (a first firing may not have one yet) |
 
-Unknown fields are ignored on both sides. Adding a field does not change `v`; changing or removing one does, and neotags then accepts the old and new `v` side by side for one release.
+Unknown fields are ignored on both sides. Adding a field, or a `reason` or `source` value, does not change `v`, and callers treat those two as plain strings. `verdict` is a closed set: a new value needs a new `v`. Changing or removing a field also does, and neotags then accepts the old and new `v` side by side for one release.
 
 ## 2. Response
 
@@ -86,7 +86,7 @@ Unknown fields are ignored on both sides. Adding a field does not change `v`; ch
 
 | Field | Rule |
 |---|---|
-| `results` | Covers every `group_key` of the request, in any order |
+| `results` | At most 500 entries; covers every `group_key` of the request, each appearing once, in any order |
 | `id` | `adm_` plus 32 hex characters; the caller stores it with the notification record |
 | `verdict` | `admit`, `suppress` or `annotate` |
 | `reason` | `none`, `flapping`, `collection_down`, `duplicate`, `known_case`, `deferred`, `model`, `busy`, `degraded`, `out_of_scope`, `released`, `disabled`. The caller stores it and does not interpret it |
@@ -101,6 +101,9 @@ Overload (pool full, model circuit open) is not an error: neotags answers 200 wi
 | 401 | `unauthorized` | Sends as usual; counts toward the caller's circuit breaker |
 | 413 | `too_large` | Sends as usual |
 | 503 | `shutting_down` | Sends as usual, no retry |
+| 404 | none | Sends as usual (`admission.enabled` is false) |
+
+The port-level 503 (drain) and 404 come from `http.ts` with a `{"detail": {"code"}}` body, not the `error` shape above (as 003 §1 notes). Callers look only at the status code.
 
 Caller rule: a non-200 status, a timeout, a connection failure, an unparsable body, a group missing from `results`, or an unknown `verdict` all mean `admit` for the affected groups.
 
@@ -116,7 +119,7 @@ Per group, in order; the first step that decides wins.
 
 A request that cannot finish before its deadline, or finds the pool full, answers `admit`. Decisions are cached by fingerprint:
 
-`fp = sha256(org | alert_id | updated_at (empty if null) | sorted labels as k=v)`, first 32 hex characters. The value is not part of it, so a changing value does not invalidate the cache; editing the rule does.
+`fp` is the first 32 hex characters of `sha256(JSON.stringify([org, alert_id, updated_at, labels as [k, v] pairs sorted by key]))`; JSON encoding keeps `|` or `=` in labels from colliding. The value is not part of it, so a changing value does not invalidate the cache; editing the rule does. When `updated_at` is null the cache is neither read nor written, since an edit cannot be detected.
 
 ## 4. Configuration
 
