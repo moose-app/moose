@@ -1,0 +1,7 @@
+{
+  "took_ms": 31,
+  "hits": [{ "group_label": "cluster=c1,job=job1", "gaps": 5 }],
+  "total": 1,
+  "returned": 1,
+  "scan_size_mb": 39
+}

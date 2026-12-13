@@ -1,0 +1,264 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { loadCases, matchCase } from "../src/admission/cases.js";
+import { type AdmissionRedis } from "../src/admission/cache.js";
+import { createDecide } from "../src/admission/decide.js";
+import { createAdmission } from "../src/admission/handler.js";
+import { createHistory, globToRegExp } from "../src/admission/history.js";
+import { AdmissionMetrics } from "../src/admission/metrics.js";
+import { AdmissionRequest } from "../src/admission/schema.js";
+import { RedisAdmissionState, Tripwire } from "../src/admission/state.js";
+import { loadConfig } from "../src/config/index.js";
+import { McpGuard } from "../src/guardrails/tools.js";
+import { firingKey } from "../src/triage/event.js";
+import { MemoryTriageState } from "../src/triage/state.js";
+
+const fixture = (name: string) => readFileSync(new URL(`./fixtures/admission/${name}`, import.meta.url), "utf8");
+const request = (name: string) => AdmissionRequest.parse(JSON.parse(fixture(name)));
+const multi = () => request("multi-38-groups.request.json");
+
+const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
+const cfgFor = (admission = "") =>
+  loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+
+const log = { info: () => {}, warn: () => {} } as never;
+const limits = { defaultRangeSec: 3600, maxRangeSec: 86_400, sqlDefaultLimit: 100, sqlMaxLimit: 1000, promMaxPoints: 1000 };
+const guard = new McpGuard({ servers: [{ name: "o2", allowTools: ["SearchSQL"], argAllow: {} }], maxArgChars: 4000, outputChars: 16_000, limits });
+
+/** An O2 MCP server's SearchSQL: `answer` picks the reply per SQL; undefined hangs until the call is aborted. */
+function fakeHub(answer: (sql: string) => string | undefined) {
+  const sqls: string[] = [];
+  const execute = async (_id: string, args: any, signal?: AbortSignal) => {
+    const sql = args.request_body.query.sql as string;
+    sqls.push(sql);
+    const text = answer(sql);
+    if (text === undefined) await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+    return { content: [{ type: "text" as const, text: text! }], details: undefined };
+  };
+  return { hub: { tools: () => [{ name: "o2__SearchSQL", execute }] as never, guard }, sqls };
+}
+
+const history = (hub: ReturnType<typeof fakeHub>["hub"], o: { timeoutMs?: number; org?: string } = {}) =>
+  createHistory({ hub, serverFor: (org) => (org === (o.org ?? "default") ? "o2" : undefined), cacheSec: 60, timeoutMs: o.timeoutMs ?? 800, captureContent: false, log });
+
+const decider = (h: ReturnType<typeof createHistory>, cfg = cfgFor(), extra: Partial<Parameters<typeof createDecide>[0]> = {}) =>
+  createDecide({ cfg, history: h, state: new RedisAdmissionState(undefined, log), log, ...extra });
+
+const flapRows = readFileSync(new URL("./fixtures/triggers/flapping.json", import.meta.url), "utf8");
+const flappingHub = () => fakeHub((sql) => (sql.includes("lag(_timestamp)") ? flapRows : '{"hits":[]}'));
+
+function fakeRedis() {
+  const data = new Map<string, string>();
+  const client = {
+    get: async (k: string) => data.get(k) ?? null,
+    set: async (k: string, v: string, _m?: string, _n?: number, nx?: string) => {
+      if (nx === "NX" && data.has(k)) return null;
+      data.set(k, v);
+      return "OK";
+    },
+    del: async (k: string) => (data.delete(k) ? 1 : 0),
+  };
+  return { client: client as unknown as AdmissionRedis, data };
+}
+
+const ask = (req: AdmissionRequest, decide: ReturnType<typeof createDecide>, cfg = cfgFor(), redis?: AdmissionRedis) =>
+  createAdmission({ cfg, metrics: new AdmissionMetrics(), log, decide, ...(redis && { redis }) })(async () => req);
+
+describe("flapping check", () => {
+  it("hits for the group the history names, with the recorded triggers result", async () => {
+    const { hub, sqls } = flappingHub();
+    const req = multi();
+    const out = await ask(req, decider(history(hub)));
+    const suppressed = out.results.filter((r) => r.verdict === "suppress");
+    expect(suppressed).toHaveLength(1);
+    expect(suppressed[0]).toMatchObject({ group_key: req.groups[1]!.group_key, reason: "flapping", source: "check", note: "Fired and recovered 5 times in the last 6 h." });
+    expect(out.results.filter((r) => r.verdict === "admit")).toHaveLength(37);
+    // One history query for the 38 groups.
+    expect(sqls.filter((s) => s.includes("lag(_timestamp)"))).toHaveLength(1);
+  });
+
+  it("is no evidence when the query times out: admit", async () => {
+    const { hub } = fakeHub(() => undefined);
+    const out = await ask(multi(), decider(history(hub, { timeoutMs: 30 })));
+    expect(out.results.every((r) => r.verdict === "admit")).toBe(true);
+  });
+
+  it("is no evidence for an org without an MCP server, or an unsafe alert id", async () => {
+    const { hub, sqls } = flappingHub();
+    const req = multi();
+    expect((await ask({ ...req, org: "other" }, decider(history(hub)), cfgFor("scope: { orgs: [] }"))).results.every((r) => r.verdict === "admit")).toBe(true);
+    expect((await ask({ ...req, alert: { ...req.alert, id: "x' OR '1'='1" } }, decider(history(hub)))).results.every((r) => r.verdict === "admit")).toBe(true);
+    expect(sqls).toHaveLength(0);
+  });
+});
+
+describe("collection_down check", () => {
+  const down = JSON.stringify({ hits: [{ key: "ScrapeTargetDown/AAAA", group_label: "cluster=c1,job=node" }] });
+  const hubFor = (rows: string) => fakeHub((sql) => (sql.includes("group_label LIKE") ? rows : '{"hits":[]}'));
+  const reqNamed = (name: string) => {
+    const r = multi();
+    return { ...r, alert: { ...r.alert, name } };
+  };
+
+  it("hits only the groups of the cluster with a collection alert firing", async () => {
+    const out = await ask(reqNamed("DiskFull"), decider(history(hubFor(down).hub)));
+    const req = reqNamed("DiskFull");
+    const bySuppress = out.results.filter((r) => r.verdict === "suppress").map((r) => r.group_key);
+    expect(bySuppress).toEqual(req.groups.filter((g) => g.labels.cluster === "c1").map((g) => g.group_key));
+    expect(out.results.find((r) => r.verdict === "suppress")).toMatchObject({ reason: "collection_down" });
+  });
+
+  it("does not hit a group without a cluster label", async () => {
+    const r = reqNamed("DiskFull");
+    const noCluster = { ...r, groups: r.groups.slice(0, 2).map((g) => ({ ...g, labels: { job: "x" } })) };
+    const { hub, sqls } = hubFor(down);
+    const out = await ask(noCluster, decider(history(hub)));
+    expect(out.results.every((x) => x.verdict === "admit")).toBe(true);
+    expect(sqls.some((s) => s.includes("group_label LIKE"))).toBe(false);
+  });
+
+  it("an empty cluster label counts as missing", async () => {
+    const r = reqNamed("DiskFull");
+    const empty = { ...r, groups: r.groups.slice(0, 1).map((g) => ({ ...g, labels: { cluster: "" } })) };
+    expect((await ask(empty, decider(history(hubFor(down).hub)))).results[0]!.verdict).toBe("admit");
+  });
+
+  it("an alert that is itself a collection alert is not explained by another", async () => {
+    const out = await ask(reqNamed("[k8s-infra]_ScrapeTargetDown"), decider(history(hubFor(down).hub)));
+    expect(out.results.every((x) => x.verdict === "admit")).toBe(true);
+  });
+
+  it("ignores the alert's own rule and other clusters in the rows", async () => {
+    const rows = JSON.stringify({ hits: [{ key: "ScrapeTargetDown/3MoPp5SEbRwvYQVfkVhuaHZ2QFh", group_label: "cluster=c1" }, { key: "ScrapeTargetDown/B", group_label: "cluster=c10" }] });
+    const out = await ask(reqNamed("DiskFull"), decider(history(hubFor(rows).hub)));
+    expect(out.results.every((x) => x.verdict === "admit")).toBe(true);
+  });
+
+  it("glob patterns match whole rule names", () => {
+    expect(globToRegExp("*ScrapeTargetDown*").test("[a]_ScrapeTargetDown")).toBe(true);
+    expect(globToRegExp("Foo").test("FooBar")).toBe(false);
+  });
+});
+
+describe("duplicate check", () => {
+  it("hits a firing triage already reported", async () => {
+    const req = multi();
+    const triage = new MemoryTriageState();
+    const g = req.groups[3]!;
+    await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
+    const { hub } = fakeHub(() => '{"hits":[]}');
+    const out = await ask(req, decider(history(hub), cfgFor(), { triage }));
+    expect(out.results.filter((r) => r.verdict === "suppress").map((r) => [r.group_key, r.reason])).toEqual([[g.group_key, "duplicate"]]);
+  });
+});
+
+describe("known cases", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cases-"));
+  writeFileSync(join(dir, "a.yaml"), "id: c1\nstatus: active\nmatch: { alert: Rule, labels: { cluster: c1 } }\nnote: Known noisy exporter.\n");
+  writeFileSync(join(dir, "b.yml"), "id: c2\nstatus: retired\nmatch: { alert: Rule }\nnote: Fixed.\n");
+  writeFileSync(join(dir, "c.yaml"), "id: c3\nstatus: active\nexpires_at: 2020-01-01T00:00:00Z\nmatch: { alert: Rule }\nnote: Old.\n");
+  const cases = loadCases(dir);
+
+  it("matches the rule and every label exactly, active and unexpired only", () => {
+    const now = Date.parse("2026-12-12T00:00:00Z");
+    expect(matchCase(cases, "Rule", { cluster: "c1", job: "x" }, now)?.id).toBe("c1");
+    expect(matchCase(cases, "Rule", { cluster: "c2" }, now)).toBeUndefined();
+    expect(matchCase(cases, "Other", { cluster: "c1" }, now)).toBeUndefined();
+  });
+
+  it("rejects a file that does not match the schema", () => {
+    const bad = mkdtempSync(join(tmpdir(), "cases-"));
+    writeFileSync(join(bad, "x.yaml"), "id: x\nstatus: maybe\n");
+    expect(() => loadCases(bad)).toThrow(/x\.yaml/);
+  });
+
+  it("suppresses by case, source case", async () => {
+    const req = multi();
+    const c = loadCases(dir).slice(0, 1).map((x) => ({ ...x, match: { alert: req.alert.name, labels: { cluster: "c0", job: "job0" } } }));
+    const { hub, sqls } = flappingHub();
+    const out = await ask(req, decider(history(hub), cfgFor(), { cases: c }));
+    const byCase = out.results.find((r) => r.reason === "known_case");
+    expect(byCase).toMatchObject({ group_key: req.groups[0]!.group_key, verdict: "suppress", source: "case", note: "Known noisy exporter." });
+    // The flapping group is still found by the history query the other groups ran.
+    expect(out.results.filter((r) => r.verdict === "suppress")).toHaveLength(2);
+  });
+});
+
+describe("tripwire", () => {
+  it("opens when the suppress share passes the limit with enough samples, and starts over", () => {
+    const t = new Tripwire({ windowSec: 10, maxSuppressRatio: 0.5, minSamples: 4 });
+    expect([true, true, true].map((s, i) => t.record(s, i))).toEqual([false, false, false]);
+    expect(t.record(true, 3)).toBe(true);
+    expect(t.record(true, 4)).toBe(false);
+  });
+
+  it("forgets samples older than the window", () => {
+    const t = new Tripwire({ windowSec: 10, maxSuppressRatio: 0.5, minSamples: 2 });
+    t.record(true, 0);
+    expect(t.record(true, 20_000)).toBe(false);
+  });
+
+  it("admits while the marker lives and resumes when it expires", async () => {
+    const { hub } = flappingHub();
+    const redis = fakeRedis();
+    const state = new RedisAdmissionState(redis.client, log);
+    const cfg = cfgFor("policy: { tripwire: { windowSec: 600, maxSuppressRatio: 0.01, minSamples: 1 } }");
+    const decide = decider(history(hub), cfg, { state });
+    const req = multi();
+    // Group 1 is suppressed and trips it.
+    const first = await ask(req, decide, cfg, redis.client);
+    expect(first.results.some((r) => r.verdict === "suppress")).toBe(true);
+    expect(redis.data.has("admission:tripwire")).toBe(true);
+    const other = { ...req, alert: { ...req.alert, updated_at: null } };
+    expect((await ask(other, decide, cfg, redis.client)).results.every((r) => r.verdict === "admit" && r.reason === "disabled")).toBe(true);
+    redis.data.delete("admission:tripwire");
+    // The local copy of the marker is the same window; a fresh state sees only Redis.
+    const fresh = decider(history(hub), cfg, { state: new RedisAdmissionState(redis.client, log) });
+    expect((await ask({ ...other, alert: { ...other.alert, id: "OtherAlert1" } }, fresh, cfg, redis.client)).results.some((r) => r.verdict !== "admit" || r.reason !== "disabled")).toBe(true);
+  });
+});
+
+describe("storm", () => {
+  it("pauses suppress for a cluster with too many groups, not for others", async () => {
+    const { hub } = flappingHub();
+    const cfg = cfgFor("policy: { storm: { windowSec: 300, maxPerCluster: 1 } }");
+    const out = await ask(multi(), decider(history(hub), cfg), cfg);
+    // Every cluster has more than 1 group: the flapping group is only annotated.
+    expect(out.results.filter((r) => r.verdict === "suppress")).toHaveLength(0);
+    expect(out.results.find((r) => r.reason === "flapping")?.verdict).toBe("annotate");
+  });
+
+  it("does not pause below the limit", async () => {
+    const { hub } = flappingHub();
+    expect((await ask(multi(), decider(history(hub)))).results.filter((r) => r.verdict === "suppress")).toHaveLength(1);
+  });
+});
+
+describe("markers and defer through the redis state", () => {
+  it("release admits, off does not suppress, defer holds then annotates", async () => {
+    const { hub } = flappingHub();
+    const redis = fakeRedis();
+    const state = new RedisAdmissionState(redis.client, log);
+    const cfg = cfgFor();
+    const req = multi();
+    const decide = decider(history(hub), cfg, { state });
+    redis.data.set("admission:off:" + req.alert.name, "1");
+    const off = await ask(req, decide, cfg, redis.client);
+    expect(off.results.filter((r) => r.verdict === "suppress")).toHaveLength(0);
+    expect(off.results.find((r) => r.reason === "flapping")?.verdict).toBe("annotate");
+    redis.data.delete("admission:off:" + req.alert.name);
+
+    const dcfg = cfgFor("policy: { defer: { enabled: true, sec: 300 }, tripwire: { minSamples: 1000 } }");
+    const dreq = { ...req, alert: { ...req.alert, id: "DeferAlert1" } };
+    let t = 1_000_000;
+    const ddecide = decider(history(hub), dcfg, { state, now: () => t });
+    const held = await ask(dreq, ddecide, dcfg, redis.client);
+    expect(held.results.filter((r) => r.reason === "deferred" && r.verdict === "suppress")).toHaveLength(37);
+    t += 301_000;
+    const after = await ask(dreq, ddecide, dcfg, redis.client);
+    expect(after.results.filter((r) => r.verdict === "suppress")).toHaveLength(1);
+    expect(after.results.filter((r) => r.verdict === "annotate" && r.reason === "deferred")).toHaveLength(37);
+  });
+});

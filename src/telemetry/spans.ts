@@ -662,6 +662,11 @@ export function admissionResultEvent(span: Span, attributes: Attributes): void {
   guarded(() => span.addEvent("admission.result", attributes), undefined);
 }
 
+/** What a group's decision rested on, as the span event `admission.evidence` on the active span: counts and reason codes only. */
+export function admissionEvidenceEvent(attributes: Attributes): void {
+  guarded(() => trace.getActiveSpan()?.addEvent("admission.evidence", attributes), undefined);
+}
+
 export function endAdmissionSpan(span: Span, o: { verdicts: string; source: string; shed?: string }): void {
   guarded(() => {
     try {

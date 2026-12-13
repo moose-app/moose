@@ -282,6 +282,30 @@ describe("Redis failure", () => {
   });
 });
 
+describe("degraded", () => {
+  it("counts once per request when decide throws for every group", async () => {
+    const decide: Decide = async () => {
+      throw new Error("check broke");
+    };
+    const { ask, metrics } = pod(decide);
+    const res = await ask(multi());
+    expect(res.results.every((r) => r.reason === "degraded")).toBe(true);
+    expect(metrics.render().join("\n")).toContain('neotags_admission_shed_total{reason="degraded"} 1');
+  });
+
+  it("does not count a rejection caused by the deadline", async () => {
+    const decide: Decide = (_g, ctx) => new Promise((_, reject) => ctx.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+    const { ask, metrics } = pod(decide, { admission: "{ enabled: true, marginMs: 100, maxDeadlineMs: 400 }" });
+    const req = multi();
+    req.deadline_ms = 400;
+    await ask(req);
+    await sleep(20);
+    const page = metrics.render().join("\n");
+    expect(page).not.toContain('reason="degraded"');
+    expect(page).toContain('neotags_admission_shed_total{reason="deadline"} 1');
+  });
+});
+
 describe("deadline", () => {
   it("answers admit busy within the deadline when decide hangs, and counts shed deadline", async () => {
     const decide: Decide = () => new Promise(() => {});

@@ -101,7 +101,8 @@ export function createResolver(o: ResolverOptions) {
         const v: CachedVerdict = { id: newId(), ...d, at: Date.now() };
         out.set(g.group_key, v);
         computed.set(fp.get(g.group_key)!, v);
-        if (cacheable && d.reason !== "degraded") await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
+        // A deferred verdict ends with its window, not with the cache TTL.
+        if (cacheable && d.reason !== "degraded" && d.reason !== "deferred") await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
       });
       await before(Promise.all(work));
     } finally {

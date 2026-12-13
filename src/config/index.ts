@@ -22,6 +22,10 @@ export type JobCaller = (typeof JOB_CALLERS)[number];
 
 const effortSchema = z.enum(EFFORTS);
 
+const admissionReason = z.enum(["flapping", "collection_down", "duplicate", "known_case", "deferred", "model"]);
+const deferSchema = z.object({ enabled: z.boolean().default(false), sec: z.number().int().positive().default(300), p1Sec: z.number().int().positive().default(120), maxSec: z.number().int().positive().default(900) });
+const deferSec = z.number().int().positive();
+
 // Per-gateway quirks (pi-ai `compat`), for the whole gateway (llm.compat) or one model (llm.models.<key>.compat).
 const compatSchema = z.object({
   // e.g. LiteLLM needs supportsStore: false.
@@ -403,6 +407,39 @@ const fileSchema = z.object({
         .object({
           suppressTtlSec: z.number().int().positive().max(7200).default(300),
           admitTtlSec: z.number().int().positive().default(60),
+        })
+        .prefault({}),
+      // Evidence about the alert, read before a decision (docs/design/013 §3).
+      checks: z
+        .object({
+          // Firing <-> normal flips of the rule in the last `windowHours`.
+          flapping: z.object({ enabled: z.boolean().default(true), windowHours: z.number().int().positive().max(24).default(6), minFlips: z.number().int().positive().default(6) }).prefault({}),
+          // A matching alert (`*` globs on the rule name) firing on the same org and cluster.
+          collectionDown: z
+            .object({ enabled: z.boolean().default(true), alerts: z.array(z.string().min(1)).default(["*ScrapeTargetDown*", "*MetricsPipelineStale*"]) })
+            .prefault({}),
+          // The same firing was already reported by triage.
+          duplicate: z.object({ enabled: z.boolean().default(true) }).prefault({}),
+          // The trigger-history queries are reused per (org, alert_id) for this long.
+          historyCacheSec: z.number().int().positive().default(60),
+          queryTimeoutMs: z.number().int().positive().default(800),
+        })
+        .prefault({}),
+      // Known cases: YAML files in this directory (src/admission/cases.ts); empty: none.
+      cases: z.object({ dir: z.string().default("") }).prefault({}),
+      policy: z
+        .object({
+          suppressReasons: z.array(admissionReason).default(["flapping", "collection_down", "known_case", "duplicate", "deferred"]),
+          // Hold a firing back for `sec` (`p1Sec` for priority 1), then let it through with a note; `maxSec` caps overrides.
+          defer: deferSchema.prefault({}),
+          // Priority 1 is suppressed only for these reasons and only for these rules; empty `alerts`: never.
+          p1: z.object({ suppressReasons: z.array(admissionReason).default(["known_case", "collection_down"]), alerts: z.array(z.string().min(1)).default([]) }).prefault({}),
+          // By rule name: `suppress: false` never suppresses it; `defer` overrides the defaults above.
+          rules: z.record(z.string().min(1), z.object({ suppress: z.boolean().optional(), defer: z.object({ enabled: z.boolean(), sec: deferSec, p1Sec: deferSec, maxSec: deferSec }).partial().optional() })).default({}),
+          // The share of suppressed decisions in `windowSec` (at least `minSamples`) above which everything is admitted until the window passes.
+          tripwire: z.object({ windowSec: z.number().int().positive().default(600), maxSuppressRatio: z.number().min(0).max(1).default(0.5), minSamples: z.number().int().positive().default(20) }).prefault({}),
+          // Distinct groups of one cluster in `windowSec` above `maxPerCluster`: that cluster is not suppressed or deferred.
+          storm: z.object({ windowSec: z.number().int().positive().default(300), maxPerCluster: z.number().int().positive().default(30) }).prefault({}),
         })
         .prefault({}),
     })

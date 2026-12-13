@@ -1,0 +1,62 @@
+import type { Config } from "../config/index.js";
+import type { Decision } from "./decide.js";
+import type { Reason, Source } from "./schema.js";
+
+// Which decision the evidence and the configuration allow (docs/design/013 §3). Pure: everything it reads is an argument.
+
+export interface Hit {
+  reason: Reason;
+  note: string;
+  source: Extract<Source, "case" | "check">;
+}
+
+export interface PolicyState {
+  now: number;
+  released: boolean;
+  /** `admission:off:<rule>` is set. */
+  off: boolean;
+  tripwire: boolean;
+  /** The group's cluster has more groups than storm.maxPerCluster in the window. */
+  storm: boolean;
+  /** Epoch ms of the fingerprint's first request. */
+  firstAskedAt: number;
+}
+
+export interface PolicyInput {
+  hits: Hit[];
+  alert: { name: string; priority: number | null; frequency_sec: number };
+  cfg: Config["admission"]["policy"];
+  state: PolicyState;
+}
+
+const admit = (reason: Reason, source: Source = "policy"): Decision => ({ verdict: "admit", reason, source });
+
+/** Seconds a firing is held back; at least one evaluation plus a minute, at most `maxSec`. */
+export function deferWindowSec(d: { sec: number; p1Sec: number; maxSec: number }, p1: boolean, frequencySec: number): number {
+  return Math.min(Math.max(p1 ? d.p1Sec : d.sec, frequencySec + 60), d.maxSec);
+}
+
+export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decision {
+  if (state.released) return admit("released");
+  if (state.tripwire) return admit("disabled");
+  const rule = cfg.rules[alert.name];
+  const p1 = alert.priority === 1;
+  const blocked = state.off || rule?.suppress === false || state.storm;
+  const may = (r: Reason) =>
+    !blocked && (cfg.suppressReasons as string[]).includes(r) && (!p1 || ((cfg.p1.suppressReasons as string[]).includes(r) && cfg.p1.alerts.includes(alert.name)));
+
+  const hit = hits.find((h) => may(h.reason));
+  if (hit) return { verdict: "suppress", reason: hit.reason, note: hit.note, source: hit.source };
+
+  const defer = { ...cfg.defer, ...rule?.defer };
+  if (defer.enabled && may("deferred")) {
+    const windowSec = deferWindowSec(defer, p1, alert.frequency_sec);
+    const min = Math.max(1, Math.round(windowSec / 60));
+    const note = `Deferred ${min} min`;
+    if (state.now - state.firstAskedAt < windowSec * 1000) return { verdict: "suppress", reason: "deferred", note, source: "policy" };
+    if (!hits.length) return { verdict: "annotate", reason: "deferred", note, source: "policy" };
+  }
+
+  const first = hits[0];
+  return first ? { verdict: "annotate", reason: first.reason, note: first.note, source: first.source } : admit("none", "default");
+}

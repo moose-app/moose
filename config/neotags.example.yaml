@@ -112,6 +112,20 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   concurrency: 32               # requests in flight; beyond it the answer is admit (reason busy)
 #   cache: { suppressTtlSec: 300, admitTtlSec: 60 }   # how long a verdict is reused per fingerprint; shared via redis when set
 #   scope: { orgs: [default], folderIds: [], alerts: [] }   # outside it: admit (out_of_scope); empty list: no limit
+#   checks:                      # evidence read before a decision; trigger history goes through o2Gateway.orgs[org]'s SearchSQL
+#     flapping: { enabled: true, windowHours: 6, minFlips: 6 }
+#     collectionDown: { enabled: true, alerts: ["*ScrapeTargetDown*", "*MetricsPipelineStale*"] }   # globs on the rule name
+#     duplicate: { enabled: true }   # triage already reported this firing (needs triage.enabled)
+#     historyCacheSec: 60
+#     queryTimeoutMs: 800         # a query that fails or times out is no evidence
+#   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none
+#   policy:
+#     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred]
+#     defer: { enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }
+#     p1: { suppressReasons: [known_case, collection_down], alerts: [] }   # priority 1: only these reasons, only these rules
+#     rules: {}                   # <rule name>: { suppress: false, defer: { sec: 600 } }
+#     tripwire: { windowSec: 600, maxSuppressRatio: 0.5, minSamples: 20 }
+#     storm: { windowSec: 300, maxPerCluster: 30 }
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:
 #     allowedChannels: [C0123456789]   # channel ids delivery.slack and owner.slack may name

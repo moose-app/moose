@@ -1,5 +1,18 @@
 import { randomUUID } from "node:crypto";
+import type { Logger } from "pino";
+import type { Config } from "../config/index.js";
+import type { TriageState } from "../triage/state.js";
+import { admissionEvidenceEvent } from "../telemetry/spans.js";
+import { type Case, matchCase } from "./cases.js";
+import { collectionDown } from "./checks/collection-down.js";
+import { duplicate } from "./checks/duplicate.js";
+import { flapping } from "./checks/flapping.js";
+import type { Check } from "./checks/types.js";
+import { fingerprint } from "./fingerprint.js";
+import type { History } from "./history.js";
+import { decideByPolicy, type Hit } from "./policy.js";
 import type { AdmissionRequest, Reason, Source, Verdict } from "./schema.js";
+import { type AdmissionState, Storm, Tripwire } from "./state.js";
 
 // The seam the checks, cases and model plug into (docs/design/013 §3): one group in, one decision out.
 
@@ -20,3 +33,87 @@ export type Decide = (group: Group, ctx: DecideContext) => Promise<Decision>;
 export const newId = (): string => `adm_${randomUUID().replaceAll("-", "")}`;
 
 export const decideAdmit: Decide = async () => ({ verdict: "admit", reason: "none", source: "default" });
+
+export interface DecideOptions {
+  cfg: Config["admission"];
+  history: History;
+  state: AdmissionState;
+  cases?: readonly Case[];
+  triage?: Pick<TriageState, "threads">;
+  /** Called when the tripwire opens. */
+  onTripwire?: () => void;
+  log: Pick<Logger, "warn">;
+  now?: () => number;
+}
+
+const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate"), Check][] = [
+  ["flapping", flapping],
+  ["collectionDown", collectionDown],
+  ["duplicate", duplicate],
+];
+
+/** Known case, then the checks, then the policy. */
+export function createDecide(o: DecideOptions): Decide {
+  const { cfg } = o;
+  const now = o.now ?? Date.now;
+  const tripwire = new Tripwire(cfg.policy.tripwire);
+  const storm = new Storm(cfg.policy.storm);
+  // Per cluster: whether it is in a storm, worked out once per request so every group of it gets the same answer.
+  const stormOf = new WeakMap<AdmissionRequest, Map<string, boolean>>();
+
+  function stormy(req: AdmissionRequest): Map<string, boolean> {
+    let m = stormOf.get(req);
+    if (m) return m;
+    m = new Map();
+    const byCluster = new Map<string, string[]>();
+    for (const g of req.groups) {
+      const c = g.labels.cluster;
+      if (c) byCluster.set(c, [...(byCluster.get(c) ?? []), fingerprint(req.org, req.alert.id, req.alert.updated_at, g.labels)]);
+    }
+    for (const [c, fps] of byCluster) m.set(c, storm.add(c, fps, now()));
+    stormOf.set(req, m);
+    return m;
+  }
+
+  return async (group, ctx) => {
+    const { req } = ctx;
+    const { org, alert } = req;
+    const fp = fingerprint(org, alert.id, alert.updated_at, group.labels);
+    const t = now();
+    const deferOn = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer }.enabled;
+    const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
+    const [released, off, tripped, firstAskedAt] = await Promise.all([
+      o.state.released(fp),
+      o.state.off(alert.name),
+      o.state.tripwire(),
+      deferOn ? o.state.firstAsked(fp, (cfg.policy.defer.maxSec + 3600) * 1000, t) : t,
+    ]);
+
+    const hits: Hit[] = [];
+    const evidence: string[] = [];
+    const known = matchCase(o.cases ?? [], alert.name, group.labels, t);
+    if (known) {
+      hits.push({ reason: "known_case", note: known.note, source: "case" });
+      evidence.push(`case=${known.id}`);
+    } else {
+      const results = await Promise.all(
+        CHECKS.filter(([name]) => cfg.checks[name].enabled).map(([, check]) => check(group, { org, alert, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }) })),
+      );
+      for (const r of results) {
+        if (!r) continue;
+        evidence.push(r.evidence);
+        if (r.hit) hits.push({ reason: r.reason, note: r.note, source: "check" });
+      }
+    }
+
+    const decision = decideByPolicy({ hits, alert, cfg: cfg.policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt } });
+    // Decisions made while the tripwire is open are not samples: they are admits by rule.
+    if (!tripped && tripwire.record(decision.verdict === "suppress", t)) {
+      await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
+      o.onTripwire?.();
+      o.log.warn({ org, windowSec: cfg.policy.tripwire.windowSec }, "admission tripwire opened: too many suppressed decisions; everything is admitted until it expires");
+    }
+    admissionEvidenceEvent({ source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
+    return decision;
+  };
+}
