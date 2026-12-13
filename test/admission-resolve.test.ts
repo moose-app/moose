@@ -224,6 +224,19 @@ describe("verdict cache", () => {
     expect(metrics.render().join("\n")).toContain('neotags_admission_decisions_total{verdict="admit",source="cache",mode="shadow"} 1');
   });
 
+  it("caches and echoes a group with an empty group_key", async () => {
+    const d = counting();
+    const { ask } = pod(d.decide);
+    const req = () => {
+      const r = single();
+      return { ...r, groups: [{ ...r.groups[0]!, group_key: "", labels: {} }] };
+    };
+    const first = await ask(req());
+    const again = await ask(req());
+    expect(d.total()).toBe(1);
+    expect(again.results).toEqual([expect.objectContaining({ group_key: "", id: first.results[0]!.id, source: "cache" })]);
+  });
+
   it("misses when alert.updated_at changes", async () => {
     const d = counting();
     const { ask } = pod(d.decide);

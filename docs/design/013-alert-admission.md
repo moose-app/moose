@@ -57,7 +57,7 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | `alert.updated_at` | String (RFC 3339 from the caller) or null; treated as opaque. Changes when the rule is edited, which invalidates earlier decisions |
 | `alert.frequency_sec` | Seconds |
 | Other times | Microseconds since the epoch |
-| `groups` | 1 to 500 entries; `group_key` is unique within the request |
+| `groups` | 1 to 500 entries; `group_key` is unique within the request; `""` is valid (a single alert has no group-by) |
 | `groups[].labels` | At most 100 keys; each key and value at most 512 UTF-16 code units (the caller truncates to 256 Unicode characters, so truncated values always pass) |
 | `groups[].value` | The triggering value, or null |
 | `groups[].firing_started_at` | Microseconds or null (a first firing may not have one yet) |
