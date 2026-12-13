@@ -1,9 +1,11 @@
 import { z } from "zod";
 
+// Reason and Source may gain values within v1 (callers treat them as strings); Verdict is closed, a new value needs v 2.
 // Wire contract of POST /internal/v1/admissions (docs/design/013). Unknown fields are ignored, so adding one needs no `v` bump.
 
 const micros = z.number().int();
-const text256 = z.string().max(256);
+// The caller truncates to 256 Unicode chars; 512 UTF-16 code units (what .max counts) always admits those.
+const text512 = z.string().max(512);
 
 export const Verdict = z.enum(["admit", "suppress", "annotate"]);
 export type Verdict = z.infer<typeof Verdict>;
@@ -26,6 +28,8 @@ export type Reason = z.infer<typeof Reason>;
 
 export const Source = z.enum(["cache", "case", "check", "model", "policy", "default"]);
 export type Source = z.infer<typeof Source>;
+
+const unique = (xs: { group_key: string }[]) => new Set(xs.map((x) => x.group_key)).size === xs.length;
 
 const group = z.object({
   group_key: z.string().min(1),
@@ -52,11 +56,7 @@ export const AdmissionRequest = z.object({
     threshold: z.object({ operator: z.string(), value: z.number() }).optional(),
   }),
   evaluation: z.object({ end_time: micros, scheduler_trace_id: z.string() }),
-  groups: z
-    .array(group)
-    .min(1)
-    .max(500)
-    .refine((g) => new Set(g.map((x) => x.group_key)).size === g.length, "group_key must be unique"),
+  groups: z.array(group).min(1).max(500).refine(unique, "group_key must be unique"),
   destinations: z.array(z.string()),
 });
 export type AdmissionRequest = z.infer<typeof AdmissionRequest>;
@@ -72,6 +72,6 @@ const result = z.object({
 
 export const AdmissionResponse = z.object({
   v: z.literal(1),
-  results: z.array(result),
+  results: z.array(result).max(500).refine(unique, "group_key must be unique"),
 });
 export type AdmissionResponse = z.infer<typeof AdmissionResponse>;

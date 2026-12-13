@@ -78,3 +78,61 @@ describe("admission request limits", () => {
     expect(AdmissionRequest.safeParse({ ...single(), extra: 1 }).success).toBe(true);
   });
 });
+
+describe("admission boundaries", () => {
+  const withLabel = (k: string, v: string) => {
+    const r = single();
+    r.groups[0].labels = { [k]: v };
+    return AdmissionRequest.safeParse(r).success;
+  };
+  const response = () => load("single-admit.response.json") as Record<string, any>;
+  const ok = (r: unknown) => AdmissionResponse.safeParse(r).success;
+
+  it("label key and value: 512 code units pass, 513 fail", () => {
+    expect(withLabel("k".repeat(512), "v")).toBe(true);
+    expect(withLabel("k".repeat(513), "v")).toBe(false);
+    expect(withLabel("k", "v".repeat(512))).toBe(true);
+    expect(withLabel("k", "v".repeat(513))).toBe(false);
+  });
+
+  it("note: 300 pass, 301 fail", () => {
+    const withNote = (n: number) => {
+      const r = response();
+      r.results[0].note = "n".repeat(n);
+      return r;
+    };
+    expect(ok(withNote(300))).toBe(true);
+    expect(ok(withNote(301))).toBe(false);
+  });
+
+  it("rejects an invalid id", () => {
+    for (const id of ["adm_123", "x_" + "0".repeat(32), "adm_" + "G".repeat(32)]) {
+      const r = response();
+      r.results[0].id = id;
+      expect(ok(r)).toBe(false);
+    }
+  });
+
+  it("rejects an invalid org", () => {
+    for (const org of ["", "a b", "x".repeat(65)]) {
+      expect(AdmissionRequest.safeParse({ ...single(), org }).success).toBe(false);
+    }
+  });
+
+  it("rejects duplicate group_key in results", () => {
+    const r = response();
+    r.results.push({ ...r.results[0] });
+    expect(ok(r)).toBe(false);
+  });
+
+  it("accepts 500 results and rejects 501", () => {
+    const withResults = (n: number) => {
+      const r = response();
+      r.results = Array.from({ length: n }, (_, i) => ({ ...r.results[0], group_key: `g${i}` }));
+      return r;
+    };
+    expect(ok(withResults(500))).toBe(true);
+    expect(ok(withResults(501))).toBe(false);
+  });
+});
+
