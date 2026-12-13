@@ -34,7 +34,7 @@ const unique = (xs: { group_key: string }[]) => new Set(xs.map((x) => x.group_ke
 const group = z.object({
   group_key: z.string().min(1),
   labels: z
-    .record(text256, text256)
+    .record(text512, text512)
     .refine((l) => Object.keys(l).length <= 100, "at most 100 labels"),
   value: z.number().nullable(),
   firing_started_at: micros.nullable(),
