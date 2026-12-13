@@ -91,6 +91,9 @@ export function createSlack(
         ...(blocks && { blocks: blocks as never }),
       });
     },
+    async ephemeral(t: ReplyTarget, user: string, text: string) {
+      await app.client.chat.postEphemeral({ channel: t.channel, user, thread_ts: t.threadTs, text });
+    },
     async react(t: ReplyTarget, ts: string, emoji: string) {
       await app.client.reactions.add({ channel: t.channel, timestamp: ts, name: emoji });
     },

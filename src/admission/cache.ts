@@ -17,12 +17,16 @@ export interface CachedVerdict {
 export interface AdmissionCache {
   get(fp: string): Promise<CachedVerdict | undefined>;
   set(fp: string, v: CachedVerdict, ttlSec: number): Promise<void>;
+  delete(fp: string): Promise<void>;
+  /** The fingerprint a decision id was cached under, while the decision lives. */
+  fpOf(id: string): Promise<string | undefined>;
 }
 
 export const MEMORY_CACHE_KEYS = 10_000;
 
 export class MemoryAdmissionCache implements AdmissionCache {
   private map = new Map<string, { v: CachedVerdict; until: number }>();
+  private ids = new Map<string, { fp: string; until: number }>();
 
   constructor(private max = MEMORY_CACHE_KEYS) {}
 
@@ -37,8 +41,22 @@ export class MemoryAdmissionCache implements AdmissionCache {
   async set(fp: string, v: CachedVerdict, ttlSec: number): Promise<void> {
     this.map.delete(fp);
     this.map.set(fp, { v, until: Date.now() + ttlSec * 1000 });
+    this.ids.delete(v.id);
+    this.ids.set(v.id, { fp, until: Date.now() + ttlSec * 1000 });
     // Oldest first: Map keeps insertion order.
     if (this.map.size > this.max) this.map.delete(this.map.keys().next().value!);
+    if (this.ids.size > this.max) this.ids.delete(this.ids.keys().next().value!);
+  }
+
+  async delete(fp: string): Promise<void> {
+    this.map.delete(fp);
+  }
+
+  async fpOf(id: string): Promise<string | undefined> {
+    const e = this.ids.get(id);
+    if (e && e.until > Date.now()) return e.fp;
+    this.ids.delete(id);
+    return undefined;
   }
 }
 
@@ -67,9 +85,24 @@ export class RedisAdmissionCache implements AdmissionCache {
     // Always kept here too: it is what get() reads while Redis fails.
     await this.memory.set(fp, v, ttlSec);
     try {
-      await this.client.set(`admission:verdict:${fp}`, JSON.stringify(v), "EX", ttlSec);
+      await Promise.all([this.client.set(`admission:verdict:${fp}`, JSON.stringify(v), "EX", ttlSec), this.client.set(`admission:id:${v.id}`, fp, "EX", ttlSec)]);
     } catch (err) {
       this.failed(err, "write");
+    }
+  }
+
+  /** Throws when Redis does: the caller must know the verdict may still be cached. */
+  async delete(fp: string): Promise<void> {
+    await this.memory.delete(fp);
+    await this.client.del(`admission:verdict:${fp}`);
+  }
+
+  async fpOf(id: string): Promise<string | undefined> {
+    try {
+      return (await this.client.get(`admission:id:${id}`)) ?? undefined;
+    } catch (err) {
+      this.failed(err, "read");
+      return this.memory.fpOf(id);
     }
   }
 

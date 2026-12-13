@@ -3,6 +3,7 @@ import type { CodeSkill, SkillAction, SkillContext } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
 import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
+import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
 /**
@@ -54,6 +55,7 @@ export function trigger(source: string): RegExp {
 
 /** Built-in triggers, before the configured ones (routes.<name>.triggers). */
 export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
+  admission: ADMISSION_TRIGGERS,
   "kb-collect": ["record(?: this| it| this thread| the thread)?", "save (?:this|it|this thread) to (?:the )?kb"],
 };
 
@@ -134,4 +136,23 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
       },
     },
   ];
+}
+
+/** `admission release|off|on` (src/admission/commands.ts): operators only, answered to the sender alone, never by the model. */
+export function admissionRoute(hooks: () => { run(c: AdmissionCommand, user: string): Promise<string> } | undefined, notifier: Notifier): Route {
+  return {
+    name: "admission",
+    kind: "code",
+    description: "Alert admission commands for operators: `admission release <adm_id>`, `admission off <rule> [2h]`, `admission on <rule>`.",
+    triggers: [],
+    available: () => !!hooks(),
+    offered: () => false,
+    async run(task) {
+      const h = hooks();
+      if (!h) return;
+      const cmd = parseAdmissionCommand(task.text);
+      const text = !cmd ? ADMISSION_USAGE : "error" in cmd ? cmd.error : await h.run(cmd, task.actor.id);
+      await notifier.ephemeral?.(task.reply, task.actor.id, text);
+    },
+  };
 }

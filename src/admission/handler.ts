@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Config } from "../config/index.js";
 import { HttpError } from "../entries/http.js";
 import { admissionResultEvent, endAdmissionSpan, spanTraceId, startAdmissionSpan, withSpan } from "../telemetry/spans.js";
-import { type AdmissionRedis, MemoryAdmissionCache, RedisAdmissionCache } from "./cache.js";
+import { type AdmissionCache, type AdmissionRedis, MemoryAdmissionCache, RedisAdmissionCache } from "./cache.js";
 import { type Decide, decideAdmit, newId, type Override } from "./decide.js";
 import { groupHash } from "./fingerprint.js";
 import type { AdmissionMetrics, ShedReason } from "./metrics.js";
@@ -24,6 +24,8 @@ export interface AdmissionOptions {
   /** Shared verdict cache and single-flight lock across Pods; absent: this Pod's memory. */
   redis?: AdmissionRedis;
   pod?: string;
+  /** The verdict cache, shared with the Slack commands; default: built from `redis`. */
+  cache?: AdmissionCache;
 }
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
@@ -35,7 +37,7 @@ const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean 
  */
 export function createAdmission(o: AdmissionOptions) {
   const { cfg, metrics, log } = o;
-  const cache = o.redis ? new RedisAdmissionCache(o.redis, log) : new MemoryAdmissionCache();
+  const cache = o.cache ?? (o.redis ? new RedisAdmissionCache(o.redis, log) : new MemoryAdmissionCache());
   // Requests that already counted a degraded decision: one count and one log line per request, however many groups fail.
   const degradedSeen = new WeakSet<AdmissionRequest>();
   const resolve = createResolver({

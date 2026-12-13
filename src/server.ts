@@ -10,6 +10,8 @@ import { createPortServer, type PortServer, type Route } from "./entries/http.js
 import { createInternalApi } from "./entries/internal.js";
 import { loadCases } from "./admission/cases.js";
 import { createDecide } from "./admission/decide.js";
+import { MemoryAdmissionCache, RedisAdmissionCache } from "./admission/cache.js";
+import { AdmissionCommands } from "./admission/commands.js";
 import { createAdmission } from "./admission/handler.js";
 import { createHistory } from "./admission/history.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
@@ -93,6 +95,8 @@ log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
 // Slack entry on each alert event.
 let triage: TriageService | undefined;
+// Slack `admission release|off|on`: set with the admission endpoint below.
+let admissionCommands: AdmissionCommands | undefined;
 // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
 let runs: RunManager | undefined;
 const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
@@ -108,6 +112,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       skills,
       notifier,
       triage: () => triage,
+      admission: () => admissionCommands,
       runs: () => runs,
       log,
       context: () =>
@@ -255,6 +260,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       }
       if (cfg.admission.enabled) {
         const m = (admissionMetrics = new AdmissionMetrics());
+        const cache = redis ? new RedisAdmissionCache(redis, log) : new MemoryAdmissionCache();
+        const state = new RedisAdmissionState(redis, log);
         const decide = createDecide({
           cfg: cfg.admission,
           history: createHistory({
@@ -265,13 +272,20 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
             captureContent: cfg.telemetry.captureContent,
             log,
           }),
-          state: new RedisAdmissionState(redis, log),
+          state,
           ...(cfg.admission.cases.dir && { cases: loadCases(cfg.admission.cases.dir) }),
           ...(triageState && { triage: triageState }),
           onTripwire: () => m.tripwireOpened(),
           log,
         });
-        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, ...(redis && { redis }) }) };
+        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, cache, ...(redis && { redis }) }) };
+        admissionCommands = new AdmissionCommands({
+          operators: cfg.admission.operators,
+          cache,
+          state,
+          groupMembers: async (g) => (await slackEntry.app.client.usergroups.users.list({ usergroup: g })).users ?? [],
+          log,
+        });
       }
       routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys ?? {}, jobs, log, ...(routines && { routines }), ...(admission && { admission }) }).route;
     }
