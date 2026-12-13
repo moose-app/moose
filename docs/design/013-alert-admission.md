@@ -140,6 +140,7 @@ Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and t
 | `cache.admitTtlSec` | `60` | The same for `admit` and `annotate` |
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
 | `scope.excludeFolderIds` | `[]` | Alerts in these folders are always admitted (`out_of_scope`); checked before the lists above. For the folder that holds admission's own meta-alerts, which must never be suppressed |
+| `operators` | `[]` | Slack user ids (`U…`, `W…`) or user group ids (`S…`) who may run the commands of §10. Empty: nobody. A group needs the `usergroups:read` scope |
 
 The keys of §7 and §8 are listed there.
 
@@ -233,3 +234,17 @@ Triage handles a sampled alert like any other, and its 👍/👎 is the label fo
 3. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` equals the record key.
 
 When the reply's metadata has `triage` (a burst member shown under its leader's triage), the record and its ratings belong to the leader's triage, not to the sampled group: count them separately or leave them out.
+
+## 10. Slack commands
+
+The `admission` route (code, fixed triggers, never offered to the router's LLM) takes three mentions, case-insensitive, trailing punctuation allowed. They write the markers of §8 and make no LLM call.
+
+| Command | Effect |
+|---|---|
+| `admission release <adm_id>` | Looks up the fingerprint under `admission:id:<id>`, sets `admission:release:<fp>` (2 h) and deletes `admission:verdict:<fp>`. An unknown or expired id changes nothing |
+| `admission off <rule name> [30m\|2h]` | Sets `admission:off:<rule name>`; default 2 h, at most 24 h, at least 1 m |
+| `admission on <rule name>` | Deletes `admission:off:<rule name>` |
+
+`admission:id:<id>` holds the fingerprint of a cached decision and expires with it, so only a decision still in the cache can be released; `duplicate` and `deferred` decisions are not cached. Without Redis the markers live in the Pod that took the command.
+
+Only `operators` may run them; anyone else gets "no permission". Every reply is ephemeral to the sender. Each call logs one `admission command` line (`command`, `target`, `user`, `result`: `ok`, `denied`, `unknown` or `error`) and records an `admission command` span with the same fields.

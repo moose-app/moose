@@ -13,7 +13,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -394,6 +394,8 @@ const fileSchema = z.object({
       maxDeadlineMs: z.number().int().positive().default(3000),
       // Requests in flight; beyond it a request is answered admit (reason busy), not queued.
       concurrency: z.number().int().positive().default(32),
+      // Slack user ids (U/W) or user group ids (S) who may run `admission release|off|on`; empty: nobody.
+      operators: z.array(z.string().regex(/^[UWS][A-Z0-9]{2,}$/, "a Slack user id (U…) or user group id (S…)")).default([]),
       // Groups outside it are admitted (reason out_of_scope); an empty list does not restrict that axis.
       scope: z
         .object({

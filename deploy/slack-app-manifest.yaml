@@ -23,6 +23,7 @@ oauth_config:
       - chat:write
       - reactions:write
       - users:read         # resolve display names in the transcript
+      - usergroups:read    # admission.operators: members of a user group
       - metadata.message:read   # alert triage: O2's alert posts carry o2_alert message metadata
 settings:
   event_subscriptions:

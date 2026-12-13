@@ -111,6 +111,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   maxDeadlineMs: 3000
 #   concurrency: 32               # requests in flight; beyond it the answer is admit (reason busy)
 #   cache: { suppressTtlSec: 300, admitTtlSec: 60 }   # how long a verdict is reused per fingerprint; shared via redis when set
+#   operators: []                 # Slack user ids (U...) or user group ids (S...) who may run `admission release|off|on`; empty: nobody
 #   scope: { orgs: [default], folderIds: [], alerts: [], excludeFolderIds: [] }   # outside it: admit (out_of_scope); empty list: no limit
 #   checks:                      # evidence read before a decision; trigger history goes through o2Gateway.orgs[org]'s SearchSQL
 #     flapping: { enabled: true, windowHours: 6, minFlips: 6 }

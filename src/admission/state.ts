@@ -17,9 +17,18 @@ export interface AdmissionState {
   firstAsked(key: string, ttlMs: number, now: number): Promise<{ at: number; created: boolean } | undefined>;
 }
 
+/** Writers of the markers the policy reads; the Slack commands use them. Throw when Redis does. */
+export interface AdmissionMarkers {
+  setRelease(fp: string, ttlSec: number): Promise<void>;
+  setOff(alertName: string, ttlSec: number): Promise<void>;
+  clearOff(alertName: string): Promise<void>;
+}
+
 const LOCAL_FIRST_KEYS = 10_000;
 
-export class RedisAdmissionState implements AdmissionState {
+export class RedisAdmissionState implements AdmissionState, AdmissionMarkers {
+  // Markers of this Pod, used only without Redis.
+  private marks = new Map<string, number>();
   private local = new Map<string, { at: number; until: number }>();
   private tripUntil = 0;
 
@@ -29,7 +38,7 @@ export class RedisAdmissionState implements AdmissionState {
   ) {}
 
   private async read(key: string, otherwise: boolean): Promise<boolean> {
-    if (!this.redis) return false;
+    if (!this.redis) return (this.marks.get(key) ?? 0) > Date.now();
     try {
       return (await this.redis.get(key)) !== null;
     } catch (err) {
@@ -45,6 +54,20 @@ export class RedisAdmissionState implements AdmissionState {
 
   released = (fp: string) => this.read(`admission:release:${fp}`, true);
   off = (alertName: string) => this.read(`admission:off:${alertName}`, true);
+
+  private async mark(key: string, ttlSec: number): Promise<void> {
+    if (!this.redis) this.marks.set(key, Date.now() + ttlSec * 1000);
+    else await this.redis.set(key, "1", "EX", ttlSec);
+  }
+
+  setRelease = (fp: string, ttlSec: number) => this.mark(`admission:release:${fp}`, ttlSec);
+  setOff = (alertName: string, ttlSec: number) => this.mark(`admission:off:${alertName}`, ttlSec);
+
+  async clearOff(alertName: string): Promise<void> {
+    const key = `admission:off:${alertName}`;
+    this.marks.delete(key);
+    await this.redis?.del(key);
+  }
 
   async tripwire(): Promise<boolean> {
     if (Date.now() < this.tripUntil) return true;
