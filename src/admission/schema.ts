@@ -26,7 +26,7 @@ export const Reason = z.enum([
 ]);
 export type Reason = z.infer<typeof Reason>;
 
-export const Source = z.enum(["cache", "case", "check", "model", "policy", "default"]);
+export const Source = z.enum(["cache", "case", "check", "model", "policy", "holdout", "default"]);
 export type Source = z.infer<typeof Source>;
 
 const unique = (xs: { group_key: string }[]) => new Set(xs.map((x) => x.group_key)).size === xs.length;
