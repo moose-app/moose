@@ -618,6 +618,60 @@ export function endDeliverySpan(span: Span, o: { ok: boolean; steps: string[]; d
   }, undefined);
 }
 
+export interface AdmissionSpan {
+  traceparent?: string;
+  org: string;
+  alertId: string;
+  alertName: string;
+  priority: number | null;
+  groups: number;
+  mode: string;
+  deadlineMs: number;
+  /** The time left for the decision: min(deadline, maxDeadlineMs) - marginMs. */
+  budgetMs: number;
+}
+
+/** The root span of one admission request, `invoke_agent admission`, on the caller's trace when it sent a `traceparent`. */
+export function startAdmissionSpan(a: AdmissionSpan): Span {
+  return guarded(() => {
+    const caller = callerContext(a.traceparent);
+    return tracer.startSpan(
+      "invoke_agent admission",
+      {
+        ...(caller.link && { links: [{ context: caller.link }] }),
+        attributes: {
+          "gen_ai.operation.name": "invoke_agent",
+          ...agentAttrs("admission"),
+          "neotags.admission.org": a.org,
+          "neotags.admission.alert_id": a.alertId,
+          "neotags.admission.alert_name": a.alertName,
+          ...(a.priority !== null && { "neotags.admission.priority": a.priority }),
+          "neotags.admission.groups": a.groups,
+          "neotags.admission.mode": a.mode,
+          "neotags.admission.deadline_ms": a.deadlineMs,
+          "neotags.admission.budget_ms": a.budgetMs,
+        },
+      },
+      caller.parent ?? ROOT_CONTEXT,
+    );
+  }, NOOP_SPAN);
+}
+
+/** One group's decision, as the span event `admission.result`. */
+export function admissionResultEvent(span: Span, attributes: Attributes): void {
+  guarded(() => span.addEvent("admission.result", attributes), undefined);
+}
+
+export function endAdmissionSpan(span: Span, o: { verdicts: string; source: string; shed?: string }): void {
+  guarded(() => {
+    try {
+      span.setAttributes({ "neotags.admission.verdicts": o.verdicts, "neotags.admission.source": o.source, ...(o.shed && { "neotags.admission.shed": o.shed }) });
+    } finally {
+      span.end();
+    }
+  }, undefined);
+}
+
 export interface TriageSpan {
   /** The run record's key (`triage/<day>/<id>-<hash>`) and the firing it is the triage of. */
   record: string;
