@@ -1,18 +1,27 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { Config } from "../config/index.js";
 import { HttpError } from "../entries/http.js";
-import { admissionResultEvent, endAdmissionSpan, startAdmissionSpan } from "../telemetry/spans.js";
-import type { AdmissionMetrics } from "./metrics.js";
-import { AdmissionRequest, type AdmissionResponse, type Reason } from "./schema.js";
+import { admissionResultEvent, endAdmissionSpan, spanTraceId, startAdmissionSpan } from "../telemetry/spans.js";
+import { type AdmissionRedis, MemoryAdmissionCache, RedisAdmissionCache } from "./cache.js";
+import { type Decide, decideAdmit, newId } from "./decide.js";
+import type { AdmissionMetrics, ShedReason } from "./metrics.js";
+import { createResolver } from "./resolve.js";
+import { AdmissionRequest, type AdmissionResponse, type Reason, type Source } from "./schema.js";
 
-// POST /internal/v1/admissions (docs/design/013): every group is admitted; the checks and the model come later.
+// POST /internal/v1/admissions (docs/design/013): the cache, single-flight and deadline around `decide`, which admits every group for now.
 
 export interface AdmissionOptions {
   cfg: Config["admission"];
   metrics: AdmissionMetrics;
   log: Pick<Logger, "info" | "warn">;
+  /** The decision per group; default admits. */
+  decide?: Decide;
+  /** Shared verdict cache and single-flight lock across Pods; absent: this Pod's memory. */
+  redis?: AdmissionRedis;
+  pod?: string;
 }
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
@@ -21,14 +30,34 @@ const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
 /**
- * Reads and answers one request. The slot is taken before the body is read, so a request that finds the pool full is
- * still answered (admit, reason busy), not queued. `read` throws the 4xx HttpError for a bad body.
+ * Reads and answers one request. A request that finds the pool full, or has no time left, is still answered (admit,
+ * reason busy), not queued. `read` throws the 4xx HttpError for a bad body.
  */
 export function createAdmission(o: AdmissionOptions) {
   const { cfg, metrics, log } = o;
+  const cache = o.redis ? new RedisAdmissionCache(o.redis, log) : new MemoryAdmissionCache();
+  const resolve = createResolver({
+    decide: async (g, ctx) => {
+      try {
+        return await (o.decide ?? decideAdmit)(g, ctx);
+      } catch (err) {
+        // A broken check must not fail the request: the alert goes out.
+        metrics.shedBy("degraded");
+        log.warn({ org: ctx.req.org, alertId: ctx.req.alert.id, err: (err as Error)?.message ?? String(err) }, "admission decide failed");
+        return { verdict: "admit", reason: "degraded", source: "default" };
+      }
+    },
+    cache,
+    ...(o.redis && { redis: o.redis }),
+    pod: o.pod ?? hostname(),
+    flightTtlMs: 2 * cfg.maxDeadlineMs,
+    ttlSec: { suppress: cfg.cache.suppressTtlSec, admit: cfg.cache.admitTtlSec },
+    log,
+  });
+  // Requests doing decision work; metrics.inflight also counts those still reading or being shed.
+  let held = 0;
   return async function handle(read: () => Promise<unknown>, traceparent?: string): Promise<AdmissionResponse> {
     const started = performance.now();
-    const busy = metrics.inflight >= cfg.concurrency;
     metrics.inflight++;
     try {
       const parsed = AdmissionRequest.safeParse(await read());
@@ -44,31 +73,61 @@ export function createAdmission(o: AdmissionOptions) {
         groups: req.groups.length,
         mode: req.mode,
         deadlineMs: req.deadline_ms,
-        budgetMs,
+        budgetMs: Math.max(0, budgetMs),
       });
-      const reason: Reason = busy ? "busy" : inScope(cfg.scope, req) ? "none" : "out_of_scope";
-      const results = req.groups.map((g) => ({
-        group_key: g.group_key,
-        id: `adm_${randomUUID().replaceAll("-", "")}`,
-        verdict: "admit" as const,
-        reason,
-        source: "default" as const,
-      }));
-      for (const r of results) admissionResultEvent(span, { group_key: hash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
-      metrics.decided("admit", "default", req.mode, results.length);
-      const elapsed = performance.now() - started;
-      const ms = Math.round(elapsed);
-      metrics.observe("default", elapsed / 1000);
-      if (busy) {
-        metrics.shedBy("busy");
-        log.warn({ org: req.org, alertId: req.alert.id, groups: results.length, reason: "busy" }, "admission shed");
+      let shed: ShedReason | undefined;
+      let verdicts = "";
+      let source: Source = "default";
+      try {
+        const admitAll = (reason: Reason) => req.groups.map((g) => ({ group_key: g.group_key, id: newId(), verdict: "admit" as const, reason, source: "default" as const }));
+        let results: AdmissionResponse["results"];
+        if (!inScope(cfg.scope, req)) results = admitAll("out_of_scope");
+        else if (budgetMs <= 0) {
+          shed = "deadline";
+          results = admitAll("busy");
+        } else if (held >= cfg.concurrency) {
+          shed = "busy";
+          results = admitAll("busy");
+        } else {
+          held++;
+          try {
+            const decided = await resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started)))));
+            const cut = admitAll("busy");
+            results = req.groups.map((g, i) => {
+              const d = decided.get(g.group_key);
+              if (!d) return cut[i]!;
+              const { at: _at, ...v } = d;
+              return { group_key: g.group_key, ...v };
+            });
+            if (decided.size < req.groups.length) shed = "deadline";
+          } finally {
+            held--;
+          }
+        }
+        for (const r of results) {
+          admissionResultEvent(span, { group_key: hash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
+          metrics.decided(r.verdict, r.source, req.mode);
+        }
+        const sources = new Set(results.map((r) => r.source));
+        source = sources.size === 1 ? results[0]!.source : ([...sources].find((s) => s !== "cache") ?? "cache");
+        const counts = new Map<string, number>();
+        for (const r of results) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
+        verdicts = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([v, n]) => `${v}:${n}`).join(",");
+        const elapsed = performance.now() - started;
+        metrics.observe(source, elapsed / 1000);
+        if (shed) {
+          metrics.shedBy(shed);
+          log.warn({ org: req.org, alertId: req.alert.id, groups: results.length, reason: shed }, "admission shed");
+        }
+        const traceId = spanTraceId(span);
+        log.info(
+          { org: req.org, alertId: req.alert.id, groups: results.length, verdicts, source, ms: Math.round(elapsed), ...(traceId && { traceId }), mode: req.mode },
+          "admission decided",
+        );
+        return { v: 1, results };
+      } finally {
+        endAdmissionSpan(span, { verdicts, source, ...(shed && { shed }) });
       }
-      log.info(
-        { org: req.org, alertId: req.alert.id, groups: results.length, verdicts: `admit:${results.length}`, source: "default", ms, traceId: span.spanContext().traceId, mode: req.mode },
-        "admission decided",
-      );
-      endAdmissionSpan(span, { verdicts: `admit:${results.length}`, source: "default", ...(busy && { shed: "busy" }) });
-      return { v: 1, results };
     } finally {
       metrics.inflight--;
     }

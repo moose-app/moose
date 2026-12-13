@@ -64,6 +64,8 @@ if (llmConfigured(cfg.llm)) {
   }
   if (!cfg.llm.chains && Object.keys(cfg.llm.models).length > 0) log.warn("llm.models is ignored without llm.chains");
 } else log.warn("no LLM configured (llm.model or llm.chains); requests cannot be routed until it is");
+// The endpoint is set up with the agent runs, which need the LLM; without one it would never listen.
+if (cfg.admission.enabled && !llmModels) throw new Error("admission.enabled needs an LLM (llm.model or llm.chains)");
 
 let onyx: OnyxClient | undefined;
 if (cfg.onyx.baseUrl) {
@@ -247,7 +249,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       }
       if (cfg.admission.enabled) {
         admissionMetrics = new AdmissionMetrics();
-        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: admissionMetrics, log }) };
+        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: admissionMetrics, log, pod, ...(redis && { redis }) }) };
       }
       routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys ?? {}, jobs, log, ...(routines && { routines }), ...(admission && { admission }) }).route;
     }
