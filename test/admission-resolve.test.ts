@@ -260,6 +260,16 @@ describe("verdict cache", () => {
     expect([...r.data.keys()]).toEqual([]);
   });
 
+  it("with updated_at null a suppress gets an id link but no cached verdict", async () => {
+    const r = fakeRedis();
+    const { ask } = pod(async () => ({ verdict: "suppress", reason: "flapping", source: "check" }), { redis: r.client });
+    const req = single();
+    req.alert.updated_at = null;
+    const id = (await ask(req)).results[0]!.id;
+    await sleep(20);
+    expect([...r.data.keys()]).toEqual([`admission:id:${id}`]);
+  });
+
   it("keeps a verdict that arrives after the deadline", async () => {
     let calls = 0;
     const decide: Decide = async () => {
