@@ -8,8 +8,12 @@ import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/i
 import { routinePackIssues } from "./config/routines.js";
 import { createPortServer, type PortServer, type Route } from "./entries/http.js";
 import { createInternalApi } from "./entries/internal.js";
+import { loadCases } from "./admission/cases.js";
+import { createDecide } from "./admission/decide.js";
 import { createAdmission } from "./admission/handler.js";
+import { createHistory } from "./admission/history.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
+import { RedisAdmissionState } from "./admission/state.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
 import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
@@ -217,6 +221,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       log,
       ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => llmModels.policy.sees("agent") } }),
     }).route;
+    // Triage's and admission's view of the firings: the duplicate check reads what triage has reported.
+    const triageState = cfg.triage.enabled ? (redis ? new RedisTriageState(redis, log) : new MemoryTriageState()) : undefined;
     if (cfg.jobsApi.enabled) {
       const g = llmModels;
       const r = runs;
@@ -248,8 +254,24 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         });
       }
       if (cfg.admission.enabled) {
-        admissionMetrics = new AdmissionMetrics();
-        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: admissionMetrics, log, pod, ...(redis && { redis }) }) };
+        const m = (admissionMetrics = new AdmissionMetrics());
+        const decide = createDecide({
+          cfg: cfg.admission,
+          history: createHistory({
+            hub: mcp,
+            serverFor: (org) => cfg.o2Gateway.orgs[org],
+            cacheSec: cfg.admission.checks.historyCacheSec,
+            timeoutMs: cfg.admission.checks.queryTimeoutMs,
+            captureContent: cfg.telemetry.captureContent,
+            log,
+          }),
+          state: new RedisAdmissionState(redis, log),
+          ...(cfg.admission.cases.dir && { cases: loadCases(cfg.admission.cases.dir) }),
+          ...(triageState && { triage: triageState }),
+          onTripwire: () => m.tripwireOpened(),
+          log,
+        });
+        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, ...(redis && { redis }) }) };
       }
       routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys ?? {}, jobs, log, ...(routines && { routines }), ...(admission && { admission }) }).route;
     }
@@ -260,7 +282,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         cfg,
         runs,
         slack: triageSlack(slackEntry.app.client as unknown as TriageWebApi),
-        state: redis ? new RedisTriageState(redis, log) : new MemoryTriageState(),
+        state: triageState!,
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
         captureContent: cfg.telemetry.captureContent,

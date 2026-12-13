@@ -9,6 +9,7 @@ export class AdmissionMetrics {
   inflight = 0;
   private decisions = new Map<string, number>();
   private shed = new Map<ShedReason, number>();
+  private tripwire = 0;
   private duration = new Map<Source, { counts: number[]; sum: number; n: number }>();
 
   decided(verdict: Verdict, source: Source, mode: string, groups = 1): void {
@@ -18,6 +19,10 @@ export class AdmissionMetrics {
 
   shedBy(reason: ShedReason): void {
     this.shed.set(reason, (this.shed.get(reason) ?? 0) + 1);
+  }
+
+  tripwireOpened(): void {
+    this.tripwire++;
   }
 
   observe(source: Source, seconds: number): void {
@@ -47,6 +52,9 @@ export class AdmissionMetrics {
       "# HELP neotags_admission_shed_total Requests answered admit because of load, by reason.",
       "# TYPE neotags_admission_shed_total counter",
       ...[...this.shed].map(([r, n]) => `neotags_admission_shed_total{reason="${r}"} ${n}`),
+      "# HELP neotags_admission_tripwire_total Times the suppress-share tripwire opened.",
+      "# TYPE neotags_admission_tripwire_total counter",
+      `neotags_admission_tripwire_total ${this.tripwire}`,
     ];
   }
 }

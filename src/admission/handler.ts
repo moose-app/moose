@@ -4,14 +4,14 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import type { Config } from "../config/index.js";
 import { HttpError } from "../entries/http.js";
-import { admissionResultEvent, endAdmissionSpan, spanTraceId, startAdmissionSpan } from "../telemetry/spans.js";
+import { admissionResultEvent, endAdmissionSpan, spanTraceId, startAdmissionSpan, withSpan } from "../telemetry/spans.js";
 import { type AdmissionRedis, MemoryAdmissionCache, RedisAdmissionCache } from "./cache.js";
 import { type Decide, decideAdmit, newId } from "./decide.js";
 import type { AdmissionMetrics, ShedReason } from "./metrics.js";
 import { createResolver } from "./resolve.js";
 import { AdmissionRequest, type AdmissionResponse, type Reason, type Source } from "./schema.js";
 
-// POST /internal/v1/admissions (docs/design/013): the cache, single-flight and deadline around `decide`, which admits every group for now.
+// POST /internal/v1/admissions (docs/design/013): the cache, single-flight and deadline around `decide` (cases, checks and policy per group).
 
 export interface AdmissionOptions {
   cfg: Config["admission"];
@@ -36,14 +36,19 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0
 export function createAdmission(o: AdmissionOptions) {
   const { cfg, metrics, log } = o;
   const cache = o.redis ? new RedisAdmissionCache(o.redis, log) : new MemoryAdmissionCache();
+  // Requests that already counted a degraded decision: one count and one log line per request, however many groups fail.
+  const degradedSeen = new WeakSet<AdmissionRequest>();
   const resolve = createResolver({
     decide: async (g, ctx) => {
       try {
         return await (o.decide ?? decideAdmit)(g, ctx);
       } catch (err) {
-        // A broken check must not fail the request: the alert goes out.
-        metrics.shedBy("degraded");
-        log.warn({ org: ctx.req.org, alertId: ctx.req.alert.id, err: (err as Error)?.message ?? String(err) }, "admission decide failed");
+        // A broken check must not fail the request: the alert goes out. Past the deadline it is shed as deadline, not degraded.
+        if (!ctx.signal.aborted && !degradedSeen.has(ctx.req)) {
+          degradedSeen.add(ctx.req);
+          metrics.shedBy("degraded");
+          log.warn({ org: ctx.req.org, alertId: ctx.req.alert.id, err: (err as Error)?.message ?? String(err) }, "admission decide failed");
+        }
         return { verdict: "admit", reason: "degraded", source: "default" };
       }
     },
@@ -91,7 +96,7 @@ export function createAdmission(o: AdmissionOptions) {
         } else {
           held++;
           try {
-            const decided = await resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started)))));
+            const decided = await withSpan(span, () => resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started))))));
             const cut = admitAll("busy");
             results = req.groups.map((g, i) => {
               const d = decided.get(g.group_key);

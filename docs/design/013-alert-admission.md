@@ -1,10 +1,10 @@
 # neotags — Design 013: Alert admission
 
-Status: **draft** · Scope: the wire contract and the endpoint skeleton, which admits every group; the checks, cache and model land in later changes.
+Status: **draft** · Scope: the wire contract, the endpoint, the verdict cache, and the decision itself (known cases, checks, policy); the model and the Slack commands land in later changes.
 
 An alert engine can ask neotags, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; neotags answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
 
-The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`; examples: `test/fixtures/admission/`.
+The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`, `decide.ts` (cases, checks, then policy), `checks/`, `cases.ts`, `history.ts` (triggers queries), `policy.ts` (pure), `state.ts` (markers, windows); examples: `test/fixtures/admission/`.
 
 ## 1. Request
 
@@ -115,8 +115,8 @@ Per group, in order; the first step that decides wins.
 
 1. Out of `scope` (org, folder, rule name): `admit`, reason `out_of_scope`.
 2. Fingerprint cache hit: the cached verdict.
-3. Checks on the alert's history: flapping, collection down, duplicate of a reported firing.
-4. Known cases, then an optional model call when enough of the deadline is left.
+3. Known cases (`cases.dir`), then the checks: flapping, collection down, duplicate of a reported firing.
+4. An optional model call when enough of the deadline is left (not built yet).
 5. Policy: which reasons may suppress, stricter limits for priority 1, per-rule overrides, a circuit that answers `admit` when the share of suppressed groups spikes, and a pause during alert storms.
 
 A request that cannot finish before its deadline, or finds the pool full, answers `admit`. Decisions are cached by fingerprint:
@@ -140,6 +140,8 @@ Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and t
 | `cache.admitTtlSec` | `60` | The same for `admit` and `annotate` |
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
 
+The keys of §7 and §8 are listed there.
+
 ## 5. Metrics
 
 On `GET /metrics`; label values are fixed sets.
@@ -149,7 +151,8 @@ On `GET /metrics`; label values are fixed sets.
 | `neotags_admission_decisions_total` | counter | `verdict`, `source`, `mode` |
 | `neotags_admission_duration_seconds` | histogram | `source` |
 | `neotags_admission_inflight` | gauge | |
-| `neotags_admission_shed_total` | counter | `reason` (`busy`, `degraded`, `deadline`) |
+| `neotags_admission_shed_total` | counter | `reason` (`busy`, `degraded`, `deadline`); `degraded` counts once per request, and not for a rejection caused by the deadline |
+| `neotags_admission_tripwire_total` | counter | |
 | `neotags_shared_state_errors_total` | counter (existing) | new `op="admission"` |
 
 The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `neotags.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`). Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
@@ -157,3 +160,57 @@ The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a chi
 ## 6. Fixtures
 
 `test/fixtures/admission/<case>.request.json` and `<case>.response.json`: `single-admit`, `multi-38-groups`, `suppress-p1`, `annotate`, `missing-group`, `unknown-verdict`. The last two are responses a caller must treat as fail-open: the first leaves a group unanswered, the second carries a verdict outside the enum.
+
+## 7. Checks and cases
+
+Each check takes a group and returns `{hit, reason, note, evidence}`, or nothing when it cannot tell (no evidence: the group is admitted). A matching case decides first and skips the checks.
+
+| Check | Hits when | Reads |
+|---|---|---|
+| `flapping` | the group paused longer than two evaluations (`2 * frequency_sec + 30 s`) between firing rows at least `ceil(minFlips / 2)` times in `windowHours`; two flips per pause | O2 `triggers` stream |
+| `collection_down` | the group has a non-empty `cluster` label and an alert matching `collectionDown.alerts` (`*` globs on the rule name) has a firing row for that cluster in the last 10 min; the rule itself matching a glob never hits | O2 `triggers` stream |
+| `duplicate` | triage has a thread for the same firing (`org/alert_id/group_key/firing_started_at`, kept 24 h); needs `triage.enabled` and `firing_started_at` | `TriageState.threads` |
+| `known_case` | a case file matches the rule name and every label of its `match.labels` exactly | `cases.dir` |
+
+Trigger history is read through the org's O2 MCP server: the tool `<server>__SearchSQL`, where `<server>` is `o2Gateway.orgs[<org>]` and `SearchSQL` is in its `allowTools` (the tool guard's limits apply; no allowlist change). One query per alert for flapping and one per (cluster, patterns) for collection down, reused for `historyCacheSec`, bounded by `queryTimeoutMs`; a failure or timeout is no evidence. The stream is `triggers` (type logs); a row's `key` is `<rule name>/<alert_id>`, `status` is `firing` or `normal` (normal rows carry no group), `group_label` is `k=v,...` of the group.
+
+Measured on staging (read only, `triggers`, 6 h and 10 min windows): the flapping query 20-50 ms server time (scan 39 MB), the collection query about 16 ms, so well under `queryTimeoutMs` (800 ms).
+
+A case file:
+
+```yaml
+id: noisy-exporter
+status: active          # candidate | active | retired; only active matches
+match: { alert: "Rule name", labels: { cluster: c1 } }
+note: Known noisy exporter.   # shown for annotate, at most 300 characters
+expires_at: 2027-01-01T00:00:00Z   # optional
+```
+
+## 8. Policy
+
+`decideByPolicy` (pure) turns the hits, the configuration and the state into a decision, first match wins:
+
+1. `admission:release:<fp>` set: admit, reason `released`.
+2. Tripwire open: admit, reason `disabled`.
+3. A hit whose reason is in `policy.suppressReasons`: suppress. Priority 1 also needs the reason in `p1.suppressReasons` and the rule in `p1.alerts`. Not allowed when `admission:off:<rule>` is set, `rules.<rule>.suppress` is false, or the group's cluster is in a storm.
+4. `defer.enabled` (or the rule's override) and `deferred` allowed the same way as in step 3: from the first request of the fingerprint (`admission:first:<fp>`), suppress with reason `deferred` for `min(max(sec, frequency_sec + 60), maxSec)` seconds (`p1Sec` for priority 1), then annotate "Deferred N min". Deferred verdicts are not cached.
+5. A hit that may not suppress: annotate with its reason and note.
+6. Otherwise admit.
+
+State: tripwire counts suppress decisions in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
+
+Each decision adds a span event `admission.evidence` (source, reason, hit count, evidence codes such as `flips=10`; no label values) next to `admission.result`.
+
+| Key | Default |
+|---|---|
+| `checks.flapping` | `{ enabled: true, windowHours: 6, minFlips: 6 }` |
+| `checks.collectionDown` | `{ enabled: true, alerts: ["*ScrapeTargetDown*", "*MetricsPipelineStale*"] }` |
+| `checks.duplicate` | `{ enabled: true }` |
+| `checks.historyCacheSec` / `queryTimeoutMs` | `60` / `800` |
+| `cases.dir` | `""` (none) |
+| `policy.suppressReasons` | `[flapping, collection_down, known_case, duplicate, deferred]` |
+| `policy.defer` | `{ enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }` |
+| `policy.p1` | `{ suppressReasons: [known_case, collection_down], alerts: [] }` |
+| `policy.rules` | `{}`: `<rule>: { suppress, defer: {...} }` |
+| `policy.tripwire` | `{ windowSec: 600, maxSuppressRatio: 0.5, minSamples: 20 }` |
+| `policy.storm` | `{ windowSec: 300, maxPerCluster: 30 }` |
