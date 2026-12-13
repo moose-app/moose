@@ -354,3 +354,43 @@ describe("review findings, smaller", () => {
     expect(warns).toHaveLength(1);
   });
 });
+
+describe("round 2", () => {
+  const manyGroups = (n: number) => {
+    const r = multi();
+    const g0 = r.groups[0]!;
+    return { ...r, groups: Array.from({ length: n }, (_, i) => ({ ...g0, group_key: `g${String(i).padStart(30, "0")}`, labels: { cluster: `c${i}`, job: `job${i}` } })) };
+  };
+
+  it("R2-1: groups past their hold are non-suppressed samples, so flapping ones do not trip the tripwire", async () => {
+    const redis = fakeRedis();
+    const cfg = cfgFor("policy: { defer: { enabled: true, sec: 300 } }");
+    const flap = JSON.stringify({ hits: Array.from({ length: 25 }, (_, i) => ({ group_label: `cluster=c${i},job=job${i}`, gaps: 5 })) });
+    const { hub } = fakeHub((sql) => (sql.includes("lag(_timestamp)") ? flap : '{"hits":[]}'));
+    let t = 1_000_000;
+    const decide = decider(history(hub), cfg, { state: new RedisAdmissionState(redis.client, log), now: () => t });
+    const all = manyGroups(80);
+    // Clean groups are 25..79; flapping are 0..24, asked only in the second round.
+    const clean = { ...all, groups: all.groups.slice(25) };
+    await ask(clean, decide, cfg, redis.client);
+    t += 400_000;
+    const second = { ...all, groups: [...all.groups.slice(25), ...all.groups.slice(0, 25)] };
+    const out = await ask(second, decide, cfg, redis.client);
+    expect(out.results.filter((r) => r.reason === "flapping" && r.verdict === "suppress")).toHaveLength(25);
+    expect(redis.data.has("admission:tripwire")).toBe(false);
+  });
+
+  it("R2-2: without firing_started_at nothing is held and no marker is used", async () => {
+    const redis = fakeRedis();
+    const cfg = cfgFor("policy: { defer: { enabled: true, sec: 300 }, tripwire: { minSamples: 1000 } }");
+    const decide = decider(history(fakeHub(() => '{"hits":[]}').hub), cfg, { state: new RedisAdmissionState(redis.client, log) });
+    // updated_at null: no verdict cache between the asks.
+    const one = { ...multi(), alert: { ...multi().alert, updated_at: null }, groups: multi().groups.slice(0, 1) };
+    const withTs = (ts: number | null) => ({ ...one, groups: [{ ...one.groups[0]!, firing_started_at: ts }] });
+    const run = (r: AdmissionRequest) => ask(r, decide, cfg, redis.client).then((x) => x.results[0]!);
+    expect(await run(withTs(null))).toMatchObject({ verdict: "admit", reason: "none" });
+    expect([...redis.data.keys()].some((k) => k.startsWith("admission:first:"))).toBe(false);
+    expect(await run(withTs(5))).toMatchObject({ verdict: "suppress", reason: "deferred" });
+    expect(await run(withTs(null))).toMatchObject({ verdict: "admit", reason: "none" });
+  });
+});
