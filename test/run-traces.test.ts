@@ -120,6 +120,17 @@ describe("agent run traces", () => {
     expect(tools[0]!.attributes).not.toHaveProperty("neotags.bad");
   });
 
+  it("shows a run's user label as user.id and keeps the asker's id in neotags.user.id", async () => {
+    const { root } = await run([say("ok")], { input: { ...input, user: "U7", userLabel: "Ada" } });
+    expect(root.attributes).toMatchObject({ "user.id": "Ada", "neotags.user.id": "U7" });
+  });
+
+  it("has no neotags.user.id when the user is shown as is", async () => {
+    const { root } = await run([say("ok")]);
+    expect(root.attributes).toMatchObject({ "user.id": "alice@example.com" });
+    expect(root.attributes).not.toHaveProperty("neotags.user.id");
+  });
+
   it("makes one invoke_agent per run with a chat span per request and an execute_tool span per call", async () => {
     const { result, spans, root, chats, tools } = await run([callTool("o2__SearchSQL", { sql: "SELECT 1" }, "call-1"), say("draft"), say("final answer")]);
     expect(result).toMatchObject({ state: "done", answer: "final answer" });

@@ -85,7 +85,10 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
       if (!p) {
         p = (api.users?.info({ user: id }) ?? Promise.reject(new Error("no users API")))
           .then((r) => r.user?.profile?.display_name || r.user?.real_name || r.user?.name || id)
-          .catch(() => id);
+          .catch(() => {
+            names.delete(id); // a transient failure (rate limit, scope) must not stick for the Pod's life
+            return id;
+          });
         names.set(id, p);
       }
       return p;

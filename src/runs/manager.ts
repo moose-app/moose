@@ -362,6 +362,7 @@ export class RunManager {
       runId: run.id,
       sessionId: input.sessionId,
       ...((input.userLabel ?? input.user) && { user: (input.userLabel ?? input.user)! }),
+      ...(input.user && input.userLabel && { userId: input.user }),
       ...(input.traceparent && { traceparent: input.traceparent }),
       ...(input.phase && { phase: input.phase }),
       ...(input.source === "o2" && { o2Auth: input.mcp?.asUser ? ("user" as const) : ("service" as const) }),

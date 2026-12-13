@@ -1436,6 +1436,20 @@ describe("follow-ups", () => {
   const asked = (text: string, ts = "1796549950.000001"): FollowUp => ({ channel: "C1", threadTs: alert.ts, ts, user: "U7", text, botUserId: BOT });
   const triageRuns = (...more: Parameters<typeof fakeRuns>[0]) => fakeRuns([{ output: out() }, { output: out({ revision: "kept", detail: "the OOM events match the restarts" }) }, ...more]);
 
+  it("shows the asker's display name on a follow-up's run, and the id when the name can't be read", async () => {
+    for (const [userName, label] of [[async () => "Ada Lovelace", "Ada Lovelace"], [async () => Promise.reject(new Error("nope")), "U7"]] as const) {
+      const runs = triageRuns({ answer: "no" });
+      const { slack, said } = fakeSlack();
+      const t = new TriageService({ cfg, runs, slack: { ...slack, userName }, state: new MemoryTriageState(), log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549950.000001", user: "U7", text: `<@${BOT}> why?` });
+      expect(await t.onFollowUp(asked("why?"))).toBe(true);
+      await settle(t);
+      expect(runs.inputs[2]).toMatchObject({ phase: "followup", user: "U7", userLabel: label });
+    }
+  });
+
   it("answers in a triaged thread with the triage's answer, evidence and the thread so far, in the channel's language", async () => {
     const runs = triageRuns({ answer: "**不是误报**：重启与 OOM 同时发生 [E1]，过去 24 小时又有 2 次 [E2]。" });
     const { slack, calls, said } = fakeSlack();
@@ -1652,5 +1666,20 @@ describe("triage config", () => {
     const text = (s: string) => () => loadConfig(env, () => `${cfgYaml}  textAlerts: { enabled: true${s} }\n`);
     expect(text("")).toThrow(/needs bot ids/);
     expect(text(`, bots: ["*"]`)).not.toThrow();
+  });
+});
+
+describe("triageSlack userName", () => {
+  const api = (info?: TriageWebApi["users"]) => ({ ...(info && { users: info }) }) as unknown as TriageWebApi;
+  it("prefers the display name, caches it, and retries after a failure", async () => {
+    const infoFn = vi.fn().mockRejectedValueOnce(new Error("rate limited")).mockResolvedValue({ user: { name: "ada", real_name: "Ada L", profile: { display_name: "Ada" } } });
+    const slack = triageSlack(api({ info: infoFn }), 0);
+    expect(await slack.userName!("U7")).toBe("U7");
+    expect(await slack.userName!("U7")).toBe("Ada");
+    expect(await slack.userName!("U7")).toBe("Ada");
+    expect(infoFn).toHaveBeenCalledTimes(2);
+  });
+  it("falls back to the id when the Web API has no users methods", async () => {
+    expect(await triageSlack(api(), 0).userName!("U7")).toBe("U7");
   });
 });
