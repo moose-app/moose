@@ -91,7 +91,7 @@ Unknown fields are ignored on both sides. Adding a field, or a `reason` or `sour
 | `verdict` | `admit`, `suppress` or `annotate` |
 | `reason` | `none`, `flapping`, `collection_down`, `duplicate`, `known_case`, `deferred`, `model`, `busy`, `degraded`, `out_of_scope`, `released`, `disabled`. The caller stores it and does not interpret it |
 | `note` | Optional, at most 300 characters, plain text (no Slack mrkdwn). Shown for `annotate`; stored for the others |
-| `source` | `cache`, `case`, `check`, `model`, `policy`, `default`. For records and metrics |
+| `source` | `cache`, `case`, `check`, `model`, `policy`, `holdout`, `default`. For records and metrics |
 
 Overload (pool full, model circuit open) is not an error: neotags answers 200 with `admit` and reason `busy` or `degraded`.
 
@@ -113,11 +113,11 @@ Caller rule: a non-200 status, a timeout, a connection failure, an unparsable bo
 
 Per group, in order; the first step that decides wins.
 
-1. Out of `scope` (org, folder, rule name): `admit`, reason `out_of_scope`.
+1. Out of `scope` (a folder in `excludeFolderIds`, or outside the org, folder or rule name lists): `admit`, reason `out_of_scope`.
 2. Fingerprint cache hit: the cached verdict.
 3. Known cases (`cases.dir`), then the checks: flapping, collection down, duplicate of a reported firing.
 4. An optional model call when enough of the deadline is left (not built yet).
-5. Policy: which reasons may suppress, stricter limits for priority 1, per-rule overrides, a circuit that answers `admit` when the share of suppressed groups spikes, and a pause during alert storms.
+5. Policy: which reasons may suppress, stricter limits for priority 1, per-rule overrides, a circuit that answers `admit` when the share of suppressed groups spikes, and a pause during alert storms. A sampled suppress is answered `annotate` instead (§9).
 
 A request that cannot finish before its deadline, or finds the pool full, answers `admit`. Decisions are cached by fingerprint:
 
@@ -139,6 +139,7 @@ Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and t
 | `cache.suppressTtlSec` | `300` | How long a `suppress` verdict is reused (at most 7200) |
 | `cache.admitTtlSec` | `60` | The same for `admit` and `annotate` |
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
+| `scope.excludeFolderIds` | `[]` | Alerts in these folders are always admitted (`out_of_scope`); checked before the lists above. For the folder that holds admission's own meta-alerts, which must never be suppressed |
 
 The keys of §7 and §8 are listed there.
 
@@ -155,7 +156,7 @@ On `GET /metrics`; label values are fixed sets.
 | `neotags_admission_tripwire_total` | counter | |
 | `neotags_shared_state_errors_total` | counter (existing) | new `op="admission"` |
 
-The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `neotags.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`). Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
+The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `neotags.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`; a holdout sample adds `holdout: true` and `firing_started_at`). Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
 
 ## 6. Fixtures
 
@@ -214,3 +215,20 @@ Each decision adds a span event `admission.evidence` (source, reason, hit count,
 | `policy.rules` | `{}`: `<rule>: { suppress, defer: {...} }` |
 | `policy.tripwire` | `{ windowSec: 600, maxSuppressRatio: 0.5, minSamples: 20 }` |
 | `policy.storm` | `{ windowSec: 300, maxPerCluster: 30 }` |
+| `policy.holdout` | `{ ratio: 0.02 }` (0 to 0.05) |
+
+## 9. Holdout sampling
+
+A share of the decisions that would suppress is answered `annotate` instead, so the alert is sent and what suppression would have hidden can be measured. It applies after the policy and the cached-suppress re-check, to every `suppress` including `deferred`.
+
+- A group is sampled when `sha256(fp + UTC date)` read as a fraction of 2^32 is below `policy.holdout.ratio`. The same fingerprint gets the same answer all day; ratio 0 never samples.
+- The answer is `annotate` with the original `reason`, `source: holdout` and `note` `Would have been suppressed (holdout sample): <original note>` (cut to 300 characters). A cached sample keeps `source: holdout`.
+- The tripwire counts the policy's decision, not the sample.
+- `neotags_admission_decisions_total` counts it under `source="holdout"`; the span event `admission.result` has `holdout: true`.
+
+Triage handles a sampled alert like any other, and its 👍/👎 is the label for the decision that would have been made. To join them:
+
+1. Find the sample: span events `admission.result` with `holdout = true` (or the response `id` the caller stored with the notification). The event gives `id`, `firing_started_at`; its span gives `neotags.admission.org` and `.alert_id`.
+2. Take the raw `group_key` from the caller's notification record for that `id`; the event holds only its hash.
+3. Triage's firing key is `<org>/<alert_id>/<group_key>/<firing_started_at>`; its run record is `triage/<UTC day of firing_started_at>/<alert_id>-<first 16 hex of sha256(firing key)>` (`recordKey`, 006).
+4. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` attribute equals the record key.
