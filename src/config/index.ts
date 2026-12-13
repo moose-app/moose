@@ -400,6 +400,8 @@ const fileSchema = z.object({
           orgs: z.array(z.string().regex(O2_ORG_ID, "an O2 org identifier")).default(["default"]),
           folderIds: z.array(z.string().min(1)).default([]),
           alerts: z.array(z.string().min(1)).default([]),
+          // Folders never covered, checked before the lists above (e.g. the one holding admission's own meta-alerts).
+          excludeFolderIds: z.array(z.string().min(1)).default([]),
         })
         .prefault({}),
       // How long a decision is reused for the same fingerprint (docs/design/013 §3).
@@ -440,6 +442,8 @@ const fileSchema = z.object({
           tripwire: z.object({ windowSec: z.number().int().positive().default(600), maxSuppressRatio: z.number().min(0).max(1).default(0.5), minSamples: z.number().int().positive().default(20) }).prefault({}),
           // Distinct groups of one cluster in `windowSec` above `maxPerCluster`: that cluster is not suppressed or deferred.
           storm: z.object({ windowSec: z.number().int().positive().default(300), maxPerCluster: z.number().int().positive().default(30) }).prefault({}),
+          // Share of suppress decisions answered annotate instead (source holdout), to measure what suppression would have hidden.
+          holdout: z.object({ ratio: z.number().min(0).max(0.05).default(0.02) }).prefault({}),
         })
         .prefault({}),
     })

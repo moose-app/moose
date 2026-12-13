@@ -10,7 +10,7 @@ import { flapping } from "./checks/flapping.js";
 import type { Check } from "./checks/types.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
 import type { History } from "./history.js";
-import { decideByPolicy, type Hit } from "./policy.js";
+import { decideByPolicy, type Hit, holdout } from "./policy.js";
 import type { AdmissionRequest, Reason, Source, Verdict } from "./schema.js";
 import { type AdmissionState, Storm, Tripwire } from "./state.js";
 
@@ -88,7 +88,8 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const [released, off, tripped] = await Promise.all([o.state.released(fp), o.state.off(req.alert.name), o.state.tripwire()]);
     const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" ? "case" : "check" };
     const d = decideByPolicy({ hits: [hit], alert: req.alert, cfg: overridePolicy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: t } });
-    return d.verdict === "suppress" ? undefined : d;
+    const h = holdout(d, fp, t, cfg.policy.holdout.ratio);
+    return h.verdict === "suppress" ? undefined : h;
   };
 
   const decide: Decide = async (group, ctx) => {
@@ -136,7 +137,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       o.log.warn({ org, windowSec: cfg.policy.tripwire.windowSec }, "admission tripwire opened: too many suppressed decisions; everything is admitted until it expires");
     }
     admissionEvidenceEvent({ group_key: groupHash(group.group_key), source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
-    return decision;
+    return holdout(decision, fp, t, cfg.policy.holdout.ratio);
   };
 
   return Object.assign(decide, { override });

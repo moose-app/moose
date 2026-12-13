@@ -27,7 +27,7 @@ export interface AdmissionOptions {
 }
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
-  (!s.orgs.length || s.orgs.includes(r.org)) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
+  !s.excludeFolderIds.includes(r.alert.folder_id) && (!s.orgs.length || s.orgs.includes(r.org)) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
 
 /**
  * Reads and answers one request. A request that finds the pool full, or has no time left, is still answered (admit,
@@ -110,8 +110,12 @@ export function createAdmission(o: AdmissionOptions) {
             held--;
           }
         }
+        const startedAt = new Map(req.groups.map((g) => [g.group_key, g.firing_started_at]));
         for (const r of results) {
-          admissionResultEvent(span, { group_key: groupHash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
+          const sampled = r.source === "holdout";
+          const at = startedAt.get(r.group_key);
+          // The firing's start lets a sample be matched to its triage record (docs/design/013 §9).
+          admissionResultEvent(span, { group_key: groupHash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id, ...(sampled && { holdout: true, ...(at != null && { firing_started_at: at }) }) });
           metrics.decided(r.verdict, r.source, req.mode);
         }
         const sources = new Set(results.map((r) => r.source));
