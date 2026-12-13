@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "results": [
+    {
+      "group_key": "00000000000000000000000000000002",
+      "id": "adm_00000000000000000000000000000002",
+      "verdict": "suppress",
+      "reason": "known_case",
+      "note": "Known maintenance case; no action needed.",
+      "source": "case"
+    }
+  ]
+}

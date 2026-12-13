@@ -1,0 +1,271 @@
+{
+  "v": 1,
+  "results": [
+    {
+      "group_key": "00000000000000000000000000000064",
+      "id": "adm_000000000000000000000000000003e8",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000065",
+      "id": "adm_000000000000000000000000000003e9",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000066",
+      "id": "adm_000000000000000000000000000003ea",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000067",
+      "id": "adm_000000000000000000000000000003eb",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000068",
+      "id": "adm_000000000000000000000000000003ec",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000069",
+      "id": "adm_000000000000000000000000000003ed",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000006a",
+      "id": "adm_000000000000000000000000000003ee",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000006b",
+      "id": "adm_000000000000000000000000000003ef",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000006c",
+      "id": "adm_000000000000000000000000000003f0",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000006d",
+      "id": "adm_000000000000000000000000000003f1",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000006e",
+      "id": "adm_000000000000000000000000000003f2",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000006f",
+      "id": "adm_000000000000000000000000000003f3",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000070",
+      "id": "adm_000000000000000000000000000003f4",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000071",
+      "id": "adm_000000000000000000000000000003f5",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000072",
+      "id": "adm_000000000000000000000000000003f6",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000073",
+      "id": "adm_000000000000000000000000000003f7",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000074",
+      "id": "adm_000000000000000000000000000003f8",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000075",
+      "id": "adm_000000000000000000000000000003f9",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000076",
+      "id": "adm_000000000000000000000000000003fa",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000077",
+      "id": "adm_000000000000000000000000000003fb",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000078",
+      "id": "adm_000000000000000000000000000003fc",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000079",
+      "id": "adm_000000000000000000000000000003fd",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000007a",
+      "id": "adm_000000000000000000000000000003fe",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000007b",
+      "id": "adm_000000000000000000000000000003ff",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000007c",
+      "id": "adm_00000000000000000000000000000400",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000007d",
+      "id": "adm_00000000000000000000000000000401",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000007e",
+      "id": "adm_00000000000000000000000000000402",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "0000000000000000000000000000007f",
+      "id": "adm_00000000000000000000000000000403",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000080",
+      "id": "adm_00000000000000000000000000000404",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000081",
+      "id": "adm_00000000000000000000000000000405",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000082",
+      "id": "adm_00000000000000000000000000000406",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000083",
+      "id": "adm_00000000000000000000000000000407",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000084",
+      "id": "adm_00000000000000000000000000000408",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000085",
+      "id": "adm_00000000000000000000000000000409",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000086",
+      "id": "adm_0000000000000000000000000000040a",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000087",
+      "id": "adm_0000000000000000000000000000040b",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000088",
+      "id": "adm_0000000000000000000000000000040c",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    },
+    {
+      "group_key": "00000000000000000000000000000089",
+      "id": "adm_0000000000000000000000000000040d",
+      "verdict": "admit",
+      "reason": "none",
+      "source": "default"
+    }
+  ]
+}
