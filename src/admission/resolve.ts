@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Logger } from "pino";
 import { sharedStateErrors } from "../entries/metrics.js";
 import type { AdmissionCache, AdmissionRedis, CachedVerdict } from "./cache.js";
-import { type Decide, newId } from "./decide.js";
+import { type Decide, type Decision, type Override, newId } from "./decide.js";
 import { fingerprint } from "./fingerprint.js";
 import type { AdmissionRequest } from "./schema.js";
 
@@ -12,6 +12,8 @@ export const POLL_MS = 50;
 
 export interface ResolverOptions {
   decide: Decide;
+  /** A cached suppress passes through it before it is returned. */
+  override?: Override;
   cache: AdmissionCache;
   /** With Redis, one Pod per (org, alert_id) computes and the others read its verdicts. */
   redis?: AdmissionRedis;
@@ -49,7 +51,10 @@ export function createResolver(o: ResolverOptions) {
       await Promise.all(
         pending().map(async (g) => {
           const v = await cache.get(fp.get(g.group_key)!);
-          if (v) out.set(g.group_key, { ...v, source: "cache" });
+          if (!v) return;
+          if (v.verdict !== "suppress" || !o.override) return void out.set(g.group_key, { ...v, source: "cache" });
+          const d = await o.override(g, { req, signal }, v).catch((): Decision => ({ verdict: "admit", reason: "degraded", source: "default" }));
+          out.set(g.group_key, d ? { id: newId(), ...d, at: Date.now() } : { ...v, source: "cache" });
         }),
       );
     };
@@ -101,7 +106,8 @@ export function createResolver(o: ResolverOptions) {
         const v: CachedVerdict = { id: newId(), ...d, at: Date.now() };
         out.set(g.group_key, v);
         computed.set(fp.get(g.group_key)!, v);
-        if (cacheable && d.reason !== "degraded") await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
+        // Deferred and duplicate verdicts hold for one firing, not for the TTL.
+        if (cacheable && d.reason !== "degraded" && d.reason !== "deferred" && d.reason !== "duplicate") await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
       });
       await before(Promise.all(work));
     } finally {

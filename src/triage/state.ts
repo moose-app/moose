@@ -55,6 +55,8 @@ export interface TriageState {
   /** True for the one caller that is to run this firing's triage. */
   claim(firing: string): Promise<boolean>;
   threads(firing: string): Promise<ThreadState[]>;
+  /** Whether any thread joined the firing; reads only, creates nothing. */
+  reported(firing: string): Promise<boolean>;
   /** True for the one caller that is to post the reply in this thread. */
   claimReply(firing: string, thread: AlertThread): Promise<boolean>;
   setReply(firing: string, thread: AlertThread, replyTs: string): Promise<void>;
@@ -140,6 +142,11 @@ export class MemoryTriageState implements TriageState {
 
   async threads(firing: string): Promise<ThreadState[]> {
     return [...this.entry(firing).threads.values()].map((t) => ({ ...t }));
+  }
+
+  async reported(firing: string): Promise<boolean> {
+    const e = this.firings.get(firing);
+    return !!e && e.expires > this.now() && e.threads.size > 0;
   }
 
   async claimReply(firing: string, thread: AlertThread): Promise<boolean> {
@@ -313,6 +320,14 @@ export class RedisTriageState implements TriageState {
         });
       },
       () => this.local.threads(firing),
+    );
+  }
+
+  reported(firing: string): Promise<boolean> {
+    return this.op(
+      "reported",
+      async () => (await this.client.hlen(this.keys(firing).threads)) > 0,
+      () => this.local.reported(firing),
     );
   }
 

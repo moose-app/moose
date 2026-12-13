@@ -705,7 +705,7 @@
         "OpenObserve assistant: O2 entry (:3001, SSE), agent runs with O2 MCP tools, evidence links and navigation",
         "MCP client + Tool Guard; executor sidecar (bubblewrap) behind the sandbox guard",
         "Internal run API for routines (:3001 /internal/v1/runs): Bearer key per caller, the routine's packs only, structured output through submit_output, own concurrency slots, job model chain",
-        "Alert admission endpoint (:3001 /internal/v1/admissions): the OpenObserve alert engine asks per firing group; its own Bearer key, a concurrency pool, a deadline, single-flight per alert and a verdict cache (memory, Redis); every group is admitted for now",
+        "Alert admission endpoint (:3001 /internal/v1/admissions): the OpenObserve alert engine asks per firing group; its own Bearer key, a concurrency pool, a deadline, single-flight per alert and a verdict cache (memory, Redis), then per group a known case, checks over the O2 triggers history (through the O2 MCP server) and triage state, and a policy (P1 rules, release and off markers, defer, tripwire, storm)",
         "Routines configuration, checked in full at startup; one CronJob per routine running fire (submit a period, poll to its outcome); a routine's runs get only its MCP servers",
         "Routine periods: fire answers 202 and runs the period in the background under an S3 lease (renewed, taken over once expired); run.json per step; pipeline engine runs a routine type's steps in the sandbox around one classify run",
         "Outbox: each Slack target as a message then its files in the thread, Confluence page in a month folder with attachments; every step recorded in delivered.json so a retry only does what is left; owner failure notices",
