@@ -51,7 +51,7 @@ export function createHistory(o: HistoryOptions): History {
     const spans = new ToolSpans({ captureContent: o.captureContent });
     const id = `admission-${now()}`;
     const end = now() * 1000;
-    const args = o.hub.guard.prepare(name, { request_body: { query: { sql, start_time: end - rangeSec * 1e6, end_time: end, size: 20 } } });
+    const args = o.hub.guard.prepare(name, { request_body: { query: { sql, start_time: end - rangeSec * 1e6, end_time: end, size: 50 } } });
     spans.start({ id, name, args });
     let output = "";
     try {

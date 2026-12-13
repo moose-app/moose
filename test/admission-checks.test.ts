@@ -237,6 +237,16 @@ describe("storm", () => {
 });
 
 describe("markers and defer through the redis state", () => {
+  it("keeps the first-ask marker past a rule's own maxSec", async () => {
+    const { hub } = flappingHub();
+    const redis = fakeRedis();
+    const sets: number[] = [];
+    const spy = { ...redis.client, set: async (k: string, v: string, m: string, n: number, nx?: string) => (k.startsWith("admission:first:") && sets.push(n), (redis.client as any).set(k, v, m, n, nx)) } as unknown as AdmissionRedis;
+    const cfg = cfgFor("policy: { defer: { enabled: true }, rules: { \"[k8s-infra]_ScrapeTargetDown\": { defer: { sec: 7200, maxSec: 7200 } } } }");
+    await ask(multi(), decider(history(hub), cfg, { state: new RedisAdmissionState(spy, log) }), cfg, spy);
+    expect(Math.min(...sets)).toBe((7200 + 3600) * 1000);
+  });
+
   it("release admits, off does not suppress, defer holds then annotates", async () => {
     const { hub } = flappingHub();
     const redis = fakeRedis();
