@@ -10,14 +10,15 @@ export interface ChatMessage {
 }
 
 /** What a call is for; config (llm.outputTokens) sets the output budget of each. */
-export type Purpose = "router" | "notes" | "summary" | "fileSummary" | "answer";
+export type Purpose = "router" | "admission" | "notes" | "summary" | "fileSummary" | "answer";
 
-/** The router's model chain: config calls it `gate` (llm.chains.gate), a public key that keeps its name. */
-export const ROUTER_CHAIN = "gate" satisfies ChainName;
+/** Quick decisions: intent routing, alert admission (`llm.chains.gate`). */
+export const FAST_CHAIN = "gate" satisfies ChainName;
 
 /** Model chain (llm.chains) each purpose runs on. */
 export const PURPOSE_CHAIN: Record<Purpose, ChainName> = {
-  router: ROUTER_CHAIN,
+  router: FAST_CHAIN,
+  admission: FAST_CHAIN,
   notes: "summary",
   summary: "summary",
   fileSummary: "summary",
@@ -34,6 +35,8 @@ export interface ChatOptions {
   json?: boolean;
   /** Model chain to run on; default: the client's chain, else the purpose's (PURPOSE_CHAIN), else "summary". */
   chain?: ChainName;
+  /** Cuts the call off, retries included (a caller's deadline). A cut-off call is not the model's failure. */
+  signal?: AbortSignal;
 }
 
 export interface ChatResult {
@@ -139,6 +142,7 @@ export class PiLlmClient implements LlmClient {
       ...(system && { systemPrompt: system }),
       messages: userMessages.map((m) => ({ role: "user" as const, content: m.content, timestamp: Date.now() })),
     };
+    if (opts.signal?.aborted) throw new LlmError("LLM call cancelled: deadline passed");
     const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
     const chain = opts.chain ?? this.d.chain ?? (opts.purpose ? PURPOSE_CHAIN[opts.purpose] : "summary");
@@ -173,6 +177,7 @@ export class PiLlmClient implements LlmClient {
           if (deadline - now() < backoff + minAttemptMs) break;
           await sleep(backoff);
         }
+        if (opts.signal?.aborted) break;
         attempts++;
         const span = startChatSpan({
           model: step?.model.id ?? "unknown",
@@ -192,7 +197,7 @@ export class PiLlmClient implements LlmClient {
         let msg: AssistantMessage;
         try {
           msg = await this.d.complete(context, {
-            signal: AbortSignal.timeout(Math.max(1, deadline - now())),
+            signal: opts.signal ? AbortSignal.any([AbortSignal.timeout(Math.max(1, deadline - now())), opts.signal]) : AbortSignal.timeout(Math.max(1, deadline - now())),
             ...(temperature !== undefined && { temperature }),
             ...(budget !== undefined && { maxTokens: budget }),
             ...(reasoningEffort && { reasoningEffort }),
@@ -204,6 +209,10 @@ export class PiLlmClient implements LlmClient {
         } catch (err) {
           last = (err as Error).message;
           endChatSpan(span, { error: last });
+          if (opts.signal?.aborted) {
+            outcome = "neutral";
+            throw new LlmError("LLM call cancelled: deadline passed");
+          }
           outcome = isRequestError(last) ? "neutral" : "failure";
           if (isTransientError(last)) continue;
           throw new LlmError(`LLM request failed: ${last}`);
@@ -212,6 +221,10 @@ export class PiLlmClient implements LlmClient {
         endChatSpan(span, { msg, captureContent: this.d.captureContent ?? false });
         if (msg.stopReason === "error" || msg.stopReason === "aborted") {
           last = msg.errorMessage ?? `LLM stopped: ${msg.stopReason}`;
+          if (opts.signal?.aborted) {
+            outcome = "neutral";
+            throw new LlmError("LLM call cancelled: deadline passed");
+          }
           outcome = isRequestError(last) ? "neutral" : "failure";
           if (isTransientError(last)) continue;
           throw new LlmError(`LLM request failed: ${last}`);
@@ -245,6 +258,10 @@ export class PiLlmClient implements LlmClient {
           ...(step?.effort && { effort: step.effort }),
         };
       }
+      if (opts.signal?.aborted) {
+        outcome = "neutral";
+        throw new LlmError("LLM call cancelled: deadline passed");
+      }
       throw new LlmError(`LLM request failed after ${attempts} attempt${attempts === 1 ? "" : "s"}: ${last}`);
     } finally {
       if (outcome === "success") picked?.lease.success();
@@ -267,7 +284,7 @@ export function createLlm(
     complete: (context, o, step) => llmModels.models.complete(step!.model, context, o),
     policy: llmModels.policy,
     captureContent: cfg.telemetry.captureContent,
-    ...(opts.role === "router" && { chain: ROUTER_CHAIN }),
+    ...(opts.role === "router" && { chain: FAST_CHAIN }),
     timeoutMs: cfg.llm.timeoutMs,
     maxRetries: cfg.llm.maxRetries,
     maxTokensCap: cfg.llm.maxTokens,

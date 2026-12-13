@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
+import type { LlmClient } from "../llm/client.js";
 import type { TriageState } from "../triage/state.js";
 import { admissionEvidenceEvent } from "../telemetry/spans.js";
 import { type Case, matchCase } from "./cases.js";
@@ -8,6 +9,7 @@ import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
 import type { Check } from "./checks/types.js";
+import { assess } from "./model.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
 import type { History } from "./history.js";
 import { decideByPolicy, type Hit, holdout } from "./policy.js";
@@ -21,6 +23,8 @@ export interface DecideContext {
   req: AdmissionRequest;
   /** Aborts at the request's deadline. */
   signal: AbortSignal;
+  /** Epoch ms at which `signal` aborts. */
+  deadlineAt?: number;
 }
 export interface Decision {
   verdict: Verdict;
@@ -42,6 +46,8 @@ export interface DecideOptions {
   state: AdmissionState;
   cases?: readonly Case[];
   triage?: Pick<TriageState, "reported">;
+  /** Needed for `cfg.model.enabled`. */
+  llm?: Pick<LlmClient, "chat">;
   /** Called when the tripwire opens. */
   onTripwire?: () => void;
   log: Pick<Logger, "warn">;
@@ -86,7 +92,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const fp = fingerprint(req.org, req.alert.id, req.alert.updated_at, group.labels);
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
     const [released, off, tripped] = await Promise.all([o.state.released(fp), o.state.off(req.alert.name), o.state.tripwire()]);
-    const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" ? "case" : "check" };
+    const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" || cached.source === "model" ? cached.source : "check" };
     const d = decideByPolicy({ hits: [hit], alert: req.alert, cfg: overridePolicy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: t } });
     const h = holdout(d, fp, t, cfg.policy.holdout.ratio);
     return h.verdict === "suppress" ? undefined : h;
@@ -124,6 +130,13 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
         evidence.push(r.evidence);
         if (r.hit) hits.push({ reason: r.reason, note: r.note, source: "check" });
       }
+    }
+
+    // Only when nothing decided yet, nothing overrides it anyway, and the deadline leaves room for the call.
+    if (cfg.model.enabled && o.llm && !hits.length && !released && !tripped && ctx.deadlineAt !== undefined && ctx.deadlineAt - t >= cfg.model.minRemainingMs) {
+      const m = await assess({ llm: o.llm, alert, group, evidence, signal: ctx.signal, deadlineAt: ctx.deadlineAt, now: t });
+      evidence.push(`model=${m.assessment}`);
+      if (m.assessment === "likely_false") hits.push({ reason: "model", note: m.reason, source: "model" });
     }
 
     const decision = decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } });

@@ -99,7 +99,8 @@ export function createAdmission(o: AdmissionOptions) {
         } else {
           held++;
           try {
-            const decided = await withSpan(span, () => resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started))))));
+            const leftMs = Math.max(1, Math.floor(budgetMs - (performance.now() - started)));
+            const decided = await withSpan(span, () => resolve(req, AbortSignal.timeout(leftMs), Date.now() + leftMs));
             const cut = admitAll("busy");
             results = req.groups.map((g, i) => {
               const d = decided.get(g.group_key);

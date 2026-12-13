@@ -8,7 +8,7 @@ import type { Reason, Source } from "./schema.js";
 export interface Hit {
   reason: Reason;
   note: string;
-  source: Extract<Source, "case" | "check">;
+  source: Extract<Source, "case" | "check" | "model">;
 }
 
 export interface PolicyState {
@@ -44,7 +44,7 @@ export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decisi
   const p1 = alert.priority === 1;
   const blocked = state.off || rule?.suppress === false || state.storm;
   const may = (r: Reason) =>
-    !blocked && (cfg.suppressReasons as string[]).includes(r) && (!p1 || ((cfg.p1.suppressReasons as string[]).includes(r) && cfg.p1.alerts.includes(alert.name)));
+    !blocked && (r === "model" ? cfg.modelOnlySuppress : (cfg.suppressReasons as string[]).includes(r)) && (!p1 || ((cfg.p1.suppressReasons as string[]).includes(r) && cfg.p1.alerts.includes(alert.name)));
 
   const hit = hits.find((h) => may(h.reason));
   if (hit) return { verdict: "suppress", reason: hit.reason, note: hit.note, source: hit.source };
