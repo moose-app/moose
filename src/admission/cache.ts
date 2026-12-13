@@ -18,7 +18,7 @@ export interface AdmissionCache {
   get(fp: string): Promise<CachedVerdict | undefined>;
   set(fp: string, v: CachedVerdict, ttlSec: number): Promise<void>;
   delete(fp: string): Promise<void>;
-  /** Remembers which fingerprint a decision id belongs to, for every decision handed out (cached or not). */
+  /** Remembers the fingerprint of a suppress decision's id, so `admission release` can find it. */
   link(id: string, fp: string): Promise<void>;
   /** The fingerprint of a decision id, for ID_TTL_SEC. */
   fpOf(id: string): Promise<string | undefined>;
