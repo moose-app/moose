@@ -229,7 +229,7 @@ A share of the decisions that would suppress is answered `annotate` instead, so 
 Triage handles a sampled alert like any other, and its 👍/👎 is the label for the decision that would have been made. To join them:
 
 1. Find the sample: span events `admission.result` with `holdout = true`; the event gives `id`, and its span gives `neotags.admission.org` and `.alert_id`.
-2. Find the sampled notification's Slack thread (the caller stores `id` with the notification). Triage's reply in it carries message metadata whose `record` is the run record key (`replyMetadata`, 006).
+2. Find the sampled notification's Slack thread (the caller stores `id` with the notification). The event's `firing_started_at` is an extra check that it is the same firing. Triage's reply in it carries message metadata whose `record` is the run record key (`replyMetadata`, 006).
 3. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` equals the record key.
 
 When the reply's metadata has `triage` (a burst member shown under its leader's triage), the record and its ratings belong to the leader's triage, not to the sampled group: count them separately or leave them out.

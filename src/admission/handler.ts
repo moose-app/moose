@@ -114,7 +114,7 @@ export function createAdmission(o: AdmissionOptions) {
         for (const r of results) {
           const sampled = r.source === "holdout";
           const at = startedAt.get(r.group_key);
-          // The firing's start lets a sample be matched to its triage record (docs/design/013 §9).
+          // Extra check when matching a sample to its notification (docs/design/013 §9).
           admissionResultEvent(span, { group_key: groupHash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id, ...(sampled && { holdout: true, ...(at != null && { firing_started_at: at }) }) });
           metrics.decided(r.verdict, r.source, req.mode);
         }
