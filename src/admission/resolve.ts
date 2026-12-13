@@ -54,7 +54,9 @@ export function createResolver(o: ResolverOptions) {
           if (!v) return;
           if (v.verdict !== "suppress" || !o.override) return void out.set(g.group_key, v.source === "holdout" ? v : { ...v, source: "cache" });
           const d = await o.override(g, { req, signal }, v).catch((): Decision => ({ verdict: "admit", reason: "degraded", source: "default" }));
-          out.set(g.group_key, d ? { id: newId(), ...d, at: Date.now() } : { ...v, source: "cache" });
+          const decided = d ? { id: newId(), ...d, at: Date.now() } : { ...v, source: "cache" as const };
+          if (d && cacheable) await cache.link(decided.id, fp.get(g.group_key)!);
+          out.set(g.group_key, decided);
         }),
       );
     };
@@ -104,6 +106,8 @@ export function createResolver(o: ResolverOptions) {
       const work = pending().map(async (g) => {
         const d = await o.decide(g, { req, signal });
         const v: CachedVerdict = { id: newId(), ...d, at: Date.now() };
+        // Before the verdict is visible: an operator can release any id an answer carried.
+        if (cacheable) await cache.link(v.id, fp.get(g.group_key)!);
         out.set(g.group_key, v);
         computed.set(fp.get(g.group_key)!, v);
         // Deferred and duplicate verdicts hold for one firing, not for the TTL.

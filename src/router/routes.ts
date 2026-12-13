@@ -139,7 +139,7 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
 }
 
 /** `admission release|off|on` (src/admission/commands.ts): operators only, answered to the sender alone, never by the model. */
-export function admissionRoute(hooks: () => { run(c: AdmissionCommand, user: string): Promise<string> } | undefined, notifier: Notifier): Route {
+export function admissionRoute(hooks: () => { run(c: AdmissionCommand | { error: string }, user: string): Promise<string> } | undefined, notifier: Notifier): Route {
   return {
     name: "admission",
     kind: "code",
@@ -150,8 +150,8 @@ export function admissionRoute(hooks: () => { run(c: AdmissionCommand, user: str
     async run(task) {
       const h = hooks();
       if (!h) return;
-      const cmd = parseAdmissionCommand(task.text);
-      const text = !cmd ? ADMISSION_USAGE : "error" in cmd ? cmd.error : await h.run(cmd, task.actor.id);
+      // A request that only matched a configured trigger is answered with the usage, after the permission check.
+      const text = await h.run(parseAdmissionCommand(task.text) ?? { error: ADMISSION_USAGE }, task.actor.id);
       await notifier.ephemeral?.(task.reply, task.actor.id, text);
     },
   };

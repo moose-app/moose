@@ -241,10 +241,10 @@ The `admission` route (code, fixed triggers, never offered to the router's LLM) 
 
 | Command | Effect |
 |---|---|
-| `admission release <adm_id>` | Looks up the fingerprint under `admission:id:<id>`, sets `admission:release:<fp>` (2 h) and deletes `admission:verdict:<fp>`. An unknown or expired id changes nothing |
+| `admission release <adm_id>` | Looks up the fingerprint under `admission:id:<id>`, sets `admission:release:<fp>` (2 h) and deletes `admission:verdict:<fp>` (best effort). An unknown or expired id changes nothing |
 | `admission off <rule name> [30m\|2h]` | Sets `admission:off:<rule name>`; default 2 h, at most 24 h, at least 1 m |
 | `admission on <rule name>` | Deletes `admission:off:<rule name>` |
 
-`admission:id:<id>` holds the fingerprint of a cached decision and expires with it, so only a decision still in the cache can be released; `duplicate` and `deferred` decisions are not cached. Without Redis the markers live in the Pod that took the command.
+`admission:id:<id>` holds the fingerprint of every decision an answer carried, cached or not (`duplicate`, `deferred`, a cached suppress that was overridden), for 24 h; with `updated_at` null nothing is linked. Without Redis the markers live in the Pod that took the command. The marker is written first and the cached verdict is then deleted best effort: the marker already overrides a cached suppress.
 
-Only `operators` may run them; anyone else gets "no permission". Every reply is ephemeral to the sender. Each call logs one `admission command` line (`command`, `target`, `user`, `result`: `ok`, `denied`, `unknown` or `error`) and records an `admission command` span with the same fields.
+Only `operators` may run them; anyone else gets "no permission" whatever they typed. An operator's unreadable command gets the usage text. Slack's `&amp;`/`&lt;`/`&gt;` and `<url|label>` links are decoded first; a trailing number without a unit in `off` is an error. Every reply is ephemeral to the sender. Each call logs one `admission command` line (`command`, `target`, `user`, `result`: `ok`, `denied`, `invalid`, `unknown` or `error`; `command` is `invalid` when it could not be read) and records an `admission command` span with the same fields.
