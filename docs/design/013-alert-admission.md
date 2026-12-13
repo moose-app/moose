@@ -1,10 +1,10 @@
 # neotags — Design 013: Alert admission
 
-Status: **draft** · Scope: the wire contract (this change); the endpoint and the decision flow land in later changes.
+Status: **draft** · Scope: the wire contract and the endpoint skeleton, which admits every group; the checks, cache and model land in later changes.
 
 An alert engine can ask neotags, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; neotags answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
 
-The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types); examples: `test/fixtures/admission/`.
+The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `metrics.ts`; examples: `test/fixtures/admission/`.
 
 ## 1. Request
 
@@ -101,9 +101,11 @@ Overload (pool full, model circuit open) is not an error: neotags answers 200 wi
 | 401 | `unauthorized` | Sends as usual; counts toward the caller's circuit breaker |
 | 413 | `too_large` | Sends as usual |
 | 503 | `shutting_down` | Sends as usual, no retry |
-| 404 | none | Sends as usual (`admission.enabled` is false) |
+| 404 | `not_found` | Sends as usual (`admission.enabled` is false) |
 
-The port-level 503 (drain) and 404 come from `http.ts` with a `{"detail": {"code"}}` body, not the `error` shape above (as 003 §1 notes). Callers look only at the status code.
+The path is resolved before authentication, so with `admission.enabled` false the internal API itself answers 404 in the `error` shape, whatever key the request carries. Only the port-level 503 (drain) comes from `http.ts` with a `{"detail": {"code"}}` body (as 003 §1 notes). Callers look only at the status code.
+
+The key is the admission key only: a job caller's key gets 401 here, and the admission key gets 401 on `/internal/v1/runs` and the routines routes.
 
 Caller rule: a non-200 status, a timeout, a connection failure, an unparsable body, a group missing from `results`, or an unknown `verdict` all mean `admit` for the affected groups.
 
@@ -123,15 +125,15 @@ A request that cannot finish before its deadline, or finds the pool full, answer
 
 ## 4. Configuration
 
-Keys under `admission` (the config schema is added with the endpoint; defaults below).
+Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and the key's env var, else startup fails.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | When false the endpoint answers 404 |
-| `keyFromEnv` | | Env var with the Bearer key; must differ from the other API keys |
+| `keyFromEnv` | `O2_ADMISSION_KEY` | Env var with the Bearer key; startup fails when it equals a jobsApi caller's key or `O2_AGENT_API_KEY` |
 | `marginMs` | `300` | Deadline is `min(deadline_ms, maxDeadlineMs) - marginMs` |
 | `maxDeadlineMs` | `3000` | |
-| `concurrency` | `32` | Requests in flight; beyond it, `admit` with reason `busy` |
+| `concurrency` | `32` | Requests in flight, from authentication to the answer; beyond it, `admit` with reason `busy` |
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
 
 ## 5. Metrics
@@ -145,6 +147,8 @@ On `GET /metrics`; label values are fixed sets.
 | `neotags_admission_inflight` | gauge | |
 | `neotags_admission_shed_total` | counter | `reason` (`busy`, `degraded`, `deadline`) |
 | `neotags_shared_state_errors_total` | counter (existing) | new `op="admission"` |
+
+The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `neotags.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`). Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
 
 ## 6. Fixtures
 
