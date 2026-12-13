@@ -33,7 +33,7 @@ describe("llm config", () => {
 describe("llm limits config", () => {
   it("defaults to the previously hard-coded values", () => {
     const { llm } = cfgFor();
-    expect(llm.outputTokens).toEqual({ router: 200, notes: 1500, summary: 3000, fileSummary: 1200, answer: 1200 });
+    expect(llm.outputTokens).toEqual({ router: 200, admission: 200, notes: 1500, summary: 3000, fileSummary: 1200, answer: 1200 });
     expect(llm).toMatchObject({ temperature: 0, charsPerToken: 4, contextWindow: 128_000, maxTokens: 8192 });
     expect(llm.extraBody).toEqual({});
   });
@@ -307,5 +307,33 @@ describe("toBeforeToolCall", () => {
     const hook = toBeforeToolCall(({ name }) => (name === "query" ? { ok: true } : { ok: false, reason: "needs approval" }));
     expect(await hook(call("query"))).toBeUndefined();
     expect(await hook(call("restart"))).toEqual({ block: true, reason: "Not allowed: needs approval" });
+  });
+});
+
+describe("PiLlmClient signal", () => {
+  const lease = () => ({ success: vi.fn(), failure: vi.fn(), release: vi.fn() });
+  const step = createLlmModels(cfgFor({ LLM_MODEL: "m1" })).policy.steps("gate")[0]!;
+
+  it("a call cut off by the caller's signal throws LlmError, is not retried and does not count against the model", async () => {
+    const l = lease();
+    const complete = vi.fn((_c: unknown, o: { signal: AbortSignal }) => new Promise((_, reject) => o.signal.addEventListener("abort", () => reject(new Error("The operation was aborted")))));
+    const llm = new PiLlmClient({ complete: complete as never, timeoutMs: 10_000, maxRetries: 2, sleep: async () => {}, policy: { pick: () => ({ step, lease: l }) } });
+    await expect(llm.chat([{ role: "user", content: "q" }], { purpose: "admission", signal: AbortSignal.timeout(30) })).rejects.toBeInstanceOf(LlmError);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(l.failure).not.toHaveBeenCalled();
+    expect(l.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("an already aborted signal makes no call", async () => {
+    const complete = vi.fn();
+    const llm = new PiLlmClient({ complete, timeoutMs: 10_000, maxRetries: 0 });
+    await expect(llm.chat([{ role: "user", content: "q" }], { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(LlmError);
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("the admission purpose runs on the gate chain", async () => {
+    const { FAST_CHAIN, PURPOSE_CHAIN } = await import("../src/llm/client.js");
+    expect(FAST_CHAIN).toBe("gate");
+    expect(PURPOSE_CHAIN).toMatchObject({ admission: "gate", router: "gate" });
   });
 });

@@ -186,6 +186,7 @@ const fileSchema = z.object({
       outputTokens: z
         .object({
           router: z.number().int().positive().default(200), // pick a skill: one small JSON object
+          admission: z.number().int().positive().default(200), // alert admission: one small JSON object
           notes: z.number().int().positive().default(1500), // working notes for one part of a long thread
           summary: z.number().int().positive().default(3000), // thread summary (the whole KB entry)
           fileSummary: z.number().int().positive().default(1200), // description, contents, key facts of a file
@@ -431,9 +432,13 @@ const fileSchema = z.object({
         .prefault({}),
       // Known cases: YAML files in this directory (src/admission/cases.ts); empty: none.
       cases: z.object({ dir: z.string().default("") }).prefault({}),
+      // One tool-less model call on the `gate` chain when no case or check decided; skipped with less than `minRemainingMs` left.
+      model: z.object({ enabled: z.boolean().default(false), minRemainingMs: z.number().int().positive().default(1500) }).prefault({}),
       policy: z
         .object({
           suppressReasons: z.array(admissionReason).default(["flapping", "collection_down", "known_case", "duplicate", "deferred"]),
+          // Whether a "likely false" from the model alone may suppress; off: it only annotates.
+          modelOnlySuppress: z.boolean().default(false),
           // Hold a firing back for `sec` (`p1Sec` for priority 1), then let it through with a note; `maxSec` caps overrides.
           defer: deferSchema.prefault({}),
           // Priority 1 is suppressed only for these reasons and only for these rules; empty `alerts`: never.

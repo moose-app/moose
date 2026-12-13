@@ -30,7 +30,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   # routerModel: <fast model>          # or env LLM_ROUTER_MODEL; smaller/faster model for intent routing
   #                                    # (same gateway and key). Defaults to `model`.
   # Models per use with a reasoning effort each (replaces model / routerModel when set). Chains: agent
-  # (tool-using runs), job (scheduled judgements), gate (fast decisions, intent routing), summary (summaries,
+  # (tool-using runs), job (scheduled judgements), gate (fast decisions: intent routing, alert admission), summary (summaries,
   # kb-ask answers). Entries are tried in order; one whose breaker is open is skipped. effort: none | low |
   # medium | high | max (unset = send no reasoning setting); finalEffort: last step of an agent run.
   # models:
@@ -61,6 +61,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   # temperature: 0                       # null = send none (for models that only accept their own default)
   # outputTokens:                        # output budget per kind of call (reasoning models need headroom)
   #   router: 200                        #   pick a skill
+  #   admission: 200                     #   alert admission verdict
   #   notes: 1500                        #   notes for one part of a long thread
   #   summary: 3000                      #   thread summary
   #   fileSummary: 1200                  #   description / contents / key facts of a file
@@ -120,7 +121,9 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     historyCacheSec: 60
 #     queryTimeoutMs: 800         # a query that fails or times out is no evidence
 #   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none
+#   model: { enabled: false, minRemainingMs: 1500 }   # one `gate` chain call when no case or check decided; skipped with less time left
 #   policy:
+#     modelOnlySuppress: false    # true: a model "likely false" may suppress; false: it only annotates
 #     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred]
 #     defer: { enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }
 #     p1: { suppressReasons: [known_case, collection_down], alerts: [] }   # priority 1: only these reasons, only these rules

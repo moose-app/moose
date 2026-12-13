@@ -116,7 +116,7 @@ Per group, in order; the first step that decides wins.
 1. Out of `scope` (a folder in `excludeFolderIds`, or outside the org, folder or rule name lists): `admit`, reason `out_of_scope`.
 2. Fingerprint cache hit: the cached verdict.
 3. Known cases (`cases.dir`), then the checks: flapping, collection down, duplicate of a reported firing.
-4. An optional model call when enough of the deadline is left (not built yet).
+4. An optional model call (`model.enabled`), only when no case or check hit and at least `model.minRemainingMs` of the deadline is left. Details in §8.
 5. Policy: which reasons may suppress, stricter limits for priority 1, per-rule overrides, a circuit that answers `admit` when the share of suppressed groups spikes, and a pause during alert storms. A sampled suppress is answered `annotate` instead (§9).
 
 A request that cannot finish before its deadline, or finds the pool full, answers `admit`. Decisions are cached by fingerprint:
@@ -140,6 +140,8 @@ Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and t
 | `cache.admitTtlSec` | `60` | The same for `admit` and `annotate` |
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
 | `scope.excludeFolderIds` | `[]` | Alerts in these folders are always admitted (`out_of_scope`); checked before the lists above. For the folder that holds admission's own meta-alerts, which must never be suppressed |
+| `model.enabled` | `false` | One model call per undecided group (§8) |
+| `model.minRemainingMs` | `1500` | The call is skipped when less of the deadline is left |
 | `operators` | `[]` | Slack user ids (`U…`, `W…`) who may run the commands of §10. Empty: nobody |
 
 The keys of §7 and §8 are listed there.
@@ -194,12 +196,14 @@ expires_at: 2027-01-01T00:00:00Z   # optional
 
 1. `admission:release:<fp>` set: admit, reason `released`.
 2. Tripwire open: admit, reason `disabled`.
-3. A hit whose reason is in `policy.suppressReasons`: suppress. Priority 1 also needs the reason in `p1.suppressReasons` and the rule in `p1.alerts`. Not allowed when `admission:off:<rule>` is set, `rules.<rule>.suppress` is false, or the group's cluster is in a storm.
+3. A hit whose reason is in `policy.suppressReasons`: suppress (a `model` hit: when `policy.modelOnlySuppress` is true). Priority 1 also needs the reason in `p1.suppressReasons` and the rule in `p1.alerts`. Not allowed when `admission:off:<rule>` is set, `rules.<rule>.suppress` is false, or the group's cluster is in a storm.
 4. `defer.enabled` (or the rule's override) and `deferred` allowed the same way as in step 3: from the first request of the fingerprint (`admission:first:<fp>:<firing_started_at>`; a request without `firing_started_at` is not deferred), suppress with reason `deferred` for `min(max(sec, frequency_sec + 60), maxSec)` seconds (`p1Sec` for priority 1), then annotate "Deferred N min". `duplicate` and `deferred` verdicts are not cached (they hold for one firing). A cached suppress is checked again against release, off, tripwire and storm before it is returned.
 5. A hit that may not suppress: annotate with its reason and note.
 6. Otherwise admit.
 
 State: tripwire counts suppress decisions (a hold counts once, as non-suppressed, on the ask that creates its marker; later asks in the hold and the annotate after it are not samples) in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
+
+Model step: one tool-less call (`purpose: "admission"`, chain `gate`, `llm.outputTokens.admission`, default 200) whose input is the rule name, priority, threshold, the group's labels (at most 20, values cut to 80 characters) and the checks' evidence codes. The reply is `{assessment: likely_real|likely_false|unknown, reason, confidence}`, validated with zod; anything else, an error or a timeout reads as `unknown`. The call stops 100 ms before the request deadline, and a call cut off that way does not count against the model's circuit breaker. Only `likely_false` makes a hit, reason `model`, source `model`, with the model's reason as note; `modelOnlySuppress: false` (default) lets it annotate at most, and P1 follows `p1.suppressReasons` and `p1.alerts` as for other reasons. The conclusion is cached with the verdict under the same fingerprint, so it is not asked again until the entry expires, and the tripwire counts it like any other decision. The call is a `chat <model>` span under the request's root span.
 
 Each decision adds a span event `admission.evidence` (source, reason, hit count, evidence codes such as `flips=10`; no label values) next to `admission.result`.
 
@@ -211,6 +215,8 @@ Each decision adds a span event `admission.evidence` (source, reason, hit count,
 | `checks.historyCacheSec` / `queryTimeoutMs` | `60` / `800` |
 | `cases.dir` | `""` (none) |
 | `policy.suppressReasons` | `[flapping, collection_down, known_case, duplicate, deferred]` |
+| `model` | `{ enabled: false, minRemainingMs: 1500 }` |
+| `policy.modelOnlySuppress` | `false` |
 | `policy.defer` | `{ enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }` |
 | `policy.p1` | `{ suppressReasons: [known_case, collection_down], alerts: [] }` |
 | `policy.rules` | `{}`: `<rule>: { suppress, defer: {...} }` |
