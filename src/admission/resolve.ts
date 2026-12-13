@@ -23,7 +23,6 @@ export interface ResolverOptions {
 
 const aborted = (signal: AbortSignal) =>
   new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
-const before = <T>(p: Promise<T>, signal: AbortSignal) => Promise.race([p, aborted(signal)]);
 
 /** Verdicts by group_key; a group the deadline cut off is absent. */
 export function createResolver(o: ResolverOptions) {
@@ -38,6 +37,9 @@ export function createResolver(o: ResolverOptions) {
 
   return async function resolve(req: AdmissionRequest, signal: AbortSignal): Promise<Map<string, CachedVerdict>> {
     const { org, alert } = req;
+    // One listener per request, however many waits.
+    const gone = aborted(signal);
+    const before = <T>(p: Promise<T>) => Promise.race([p, gone]);
     // Without updated_at an edit of the rule cannot be seen, so nothing is read from or written to the cache.
     const cacheable = alert.updated_at !== null;
     const fp = new Map(req.groups.map((g) => [g.group_key, fingerprint(org, alert.id, alert.updated_at, g.labels)]));
@@ -53,13 +55,13 @@ export function createResolver(o: ResolverOptions) {
     };
 
     // Every wait is bounded by the deadline, Redis included (a command can take its 500 ms timeout).
-    if (cacheable) await before(fromCache(), signal);
+    if (cacheable) await before(fromCache());
     if (!pending().length) return out;
 
     const key = `${org}:${alert.id}`;
     // A flight that ends without our groups leaves us to start the next one, so the others wait on it, not on a dead entry.
     for (let running = local.get(key); running; running = local.get(key)) {
-      const shared = await before(running, signal);
+      const shared = await before(running);
       for (const g of pending()) {
         const v = shared?.get(fp.get(g.group_key)!);
         if (v) out.set(g.group_key, v);
@@ -80,14 +82,16 @@ export function createResolver(o: ResolverOptions) {
       if (cacheable && redis) {
         try {
           // Cut off by the deadline: not known to be ours, so it is left to expire.
-          const got = await before(redis.set(lockKey, o.pod, "PX", o.flightTtlMs, "NX"), signal);
+          const got = await before(redis.set(lockKey, o.pod, "PX", o.flightTtlMs, "NX"));
           locked = got !== undefined && got !== null;
           // Another Pod computes: take its verdicts until it is done (its lock is gone) or the deadline.
-          while (!locked && !signal.aborted && pending().length && (await before(redis.get(lockKey), signal)) !== null) {
+          while (!locked && !signal.aborted && pending().length && (await before(redis.get(lockKey))) !== null) {
             await sleep(POLL_MS, undefined, { signal }).catch(() => {});
-            await before(fromCache(), signal);
+            await before(fromCache());
           }
-          if (!locked) await before(fromCache(), signal);
+          // Another Pod may have stored the verdict since the first read; this covers the lock being won just after.
+          await before(fromCache());
+          if (signal.aborted) return new Map(out);
         } catch (err) {
           redisFailed(err);
         }
@@ -97,11 +101,16 @@ export function createResolver(o: ResolverOptions) {
         const v: CachedVerdict = { id: newId(), ...d, at: Date.now() };
         out.set(g.group_key, v);
         computed.set(fp.get(g.group_key)!, v);
-        if (cacheable) await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
+        if (cacheable && d.reason !== "degraded") await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
       });
-      await before(Promise.all(work), signal);
+      await before(Promise.all(work));
     } finally {
       if (local.get(key) === flight) local.delete(key);
+      // Verdicts read from the cache too, so local waiters need not look again.
+      for (const g of req.groups) {
+        const v = out.get(g.group_key);
+        if (v) computed.set(fp.get(g.group_key)!, v);
+      }
       finish(computed);
       // Not awaited: a slow Redis must not hold the answer.
       if (locked) void redis!.del(lockKey).catch(redisFailed);
