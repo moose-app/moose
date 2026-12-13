@@ -32,6 +32,11 @@ export function createResolver(o: ResolverOptions) {
   // Requests of this Pod computing an alert's groups now; the verdicts by fingerprint, when done or at the deadline.
   const local = new Map<string, Promise<Map<string, CachedVerdict>>>();
 
+  // Only a suppress can be released. Off the request path: a slow Redis must not hold the answer.
+  const link = (v: CachedVerdict, fp: string) => {
+    if (v.verdict === "suppress") void cache.link(v.id, fp).catch((err: Error) => o.log.warn({ err: err.message, op: "admission" }, "admission id link failed"));
+  };
+
   const redisFailed = (err: unknown) => {
     sharedStateErrors.admission++;
     o.log.warn({ err: (err as Error)?.message ?? String(err), op: "admission" }, "redis admission flight failed; computing here");
@@ -55,8 +60,8 @@ export function createResolver(o: ResolverOptions) {
           if (v.verdict !== "suppress" || !o.override) return void out.set(g.group_key, v.source === "holdout" ? v : { ...v, source: "cache" });
           const d = await o.override(g, { req, signal }, v).catch((): Decision => ({ verdict: "admit", reason: "degraded", source: "default" }));
           const decided = d ? { id: newId(), ...d, at: Date.now() } : { ...v, source: "cache" as const };
-          if (d && cacheable) await cache.link(decided.id, fp.get(g.group_key)!);
           out.set(g.group_key, decided);
+          if (d) link(decided, fp.get(g.group_key)!);
         }),
       );
     };
@@ -106,10 +111,9 @@ export function createResolver(o: ResolverOptions) {
       const work = pending().map(async (g) => {
         const d = await o.decide(g, { req, signal });
         const v: CachedVerdict = { id: newId(), ...d, at: Date.now() };
-        // Before the verdict is visible: an operator can release any id an answer carried.
-        if (cacheable) await cache.link(v.id, fp.get(g.group_key)!);
         out.set(g.group_key, v);
         computed.set(fp.get(g.group_key)!, v);
+        link(v, fp.get(g.group_key)!);
         // Deferred and duplicate verdicts hold for one firing, not for the TTL.
         if (cacheable && d.reason !== "degraded" && d.reason !== "deferred" && d.reason !== "duplicate") await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
       });
