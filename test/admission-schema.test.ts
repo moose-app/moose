@@ -74,6 +74,14 @@ describe("admission request limits", () => {
     expect(AdmissionRequest.safeParse(r).success).toBe(false);
   });
 
+  it("accepts an empty group_key once and rejects it twice", () => {
+    const r = single();
+    r.groups = [{ ...r.groups[0], group_key: "" }];
+    expect(AdmissionRequest.safeParse(r).success).toBe(true);
+    r.groups.push({ ...r.groups[0] });
+    expect(AdmissionRequest.safeParse(r).success).toBe(false);
+  });
+
   it("ignores unknown fields", () => {
     expect(AdmissionRequest.safeParse({ ...single(), extra: 1 }).success).toBe(true);
   });
