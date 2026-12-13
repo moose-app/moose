@@ -140,7 +140,7 @@ Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and t
 | `cache.admitTtlSec` | `60` | The same for `admit` and `annotate` |
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
 | `scope.excludeFolderIds` | `[]` | Alerts in these folders are always admitted (`out_of_scope`); checked before the lists above. For the folder that holds admission's own meta-alerts, which must never be suppressed |
-| `operators` | `[]` | Slack user ids (`U…`, `W…`) or user group ids (`S…`) who may run the commands of §10. Empty: nobody. A group needs the `usergroups:read` scope |
+| `operators` | `[]` | Slack user ids (`U…`, `W…`) who may run the commands of §10. Empty: nobody |
 
 The keys of §7 and §8 are listed there.
 

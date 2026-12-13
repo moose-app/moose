@@ -43,12 +43,10 @@ export function parseAdmissionCommand(text: string): AdmissionCommand | { error:
 }
 
 export interface AdmissionCommandsDeps {
-  /** Slack user ids and user group ids (`admission.operators`). */
+  /** Slack user ids (`admission.operators`). */
   operators: readonly string[];
   cache: AdmissionCache;
   state: AdmissionMarkers;
-  /** Members of a user group; without it a group entry matches nobody. */
-  groupMembers?: (groupId: string) => Promise<string[]>;
   log: Pick<Logger, "info" | "warn">;
 }
 
@@ -57,19 +55,6 @@ const human = (sec: number) => (sec % 3600 === 0 ? `${sec / 3600}h` : `${Math.ro
 export class AdmissionCommands {
   constructor(private d: AdmissionCommandsDeps) {}
 
-  private async isOperator(user: string): Promise<boolean> {
-    const { operators } = this.d;
-    if (operators.includes(user)) return true;
-    for (const g of operators.filter((o) => o.startsWith("S"))) {
-      try {
-        if ((await this.d.groupMembers?.(g))?.includes(user)) return true;
-      } catch (err) {
-        this.d.log.warn({ err: (err as Error).message, group: g }, "admission: user group lookup failed");
-      }
-    }
-    return false;
-  }
-
   /** Runs the command for `user`; the text is the reply for them alone. One log line and one span per call. */
   run(cmd: AdmissionCommand, user: string): Promise<string> {
     const target = cmd.kind === "release" ? cmd.id : cmd.rule;
@@ -77,7 +62,7 @@ export class AdmissionCommands {
       let result = "ok";
       let text: string;
       try {
-        if (!(await this.isOperator(user))) {
+        if (!this.d.operators.includes(user)) {
           result = "denied";
           text = "You don't have permission to run admission commands.";
         } else [text, result] = await this.exec(cmd);

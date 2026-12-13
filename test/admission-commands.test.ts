@@ -170,14 +170,6 @@ describe("permission and audit", () => {
     expect(await t.commands.run({ kind: "off", rule: "Rule", sec: 60 }, "UOP")).toMatch(/permission/);
   });
 
-  it("a member of an operator user group may; a failed group lookup refuses", async () => {
-    const t = build(["S123"]);
-    const withGroups = (members: () => Promise<string[]>) => new AdmissionCommands({ operators: ["S123"], cache: t.cache, state: t.state, log: silent, groupMembers: members });
-    expect(await withGroups(async () => ["UA", "UB"]).run({ kind: "on", rule: "Rule" }, "UB")).toContain("back on");
-    expect(await withGroups(async () => ["UA"]).run({ kind: "on", rule: "Rule" }, "UB")).toMatch(/permission/);
-    expect(await withGroups(async () => Promise.reject(new Error("boom"))).run({ kind: "on", rule: "Rule" }, "UB")).toMatch(/permission/);
-  });
-
   it("logs one `admission command` line (command, target, user, result) and a span", async () => {
     exporter.reset();
     const t = build();
@@ -237,9 +229,10 @@ describe("the route", () => {
 });
 
 describe("config", () => {
-  it("admission.operators defaults to nobody and takes user and group ids", () => {
+  it("admission.operators defaults to nobody and takes Slack user ids", () => {
     expect(cfgFor().operators).toEqual([]);
-    expect(cfgFor("operators: [U01ABC, S02DEF]").operators).toEqual(["U01ABC", "S02DEF"]);
+    expect(cfgFor("operators: [U01ABC, W02DEF]").operators).toEqual(["U01ABC", "W02DEF"]);
     expect(() => cfgFor("operators: [alice]")).toThrow();
+    expect(() => cfgFor("operators: [S02DEF]")).toThrow();
   });
 });
