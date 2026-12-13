@@ -18,11 +18,14 @@ export interface AdmissionCache {
   get(fp: string): Promise<CachedVerdict | undefined>;
   set(fp: string, v: CachedVerdict, ttlSec: number): Promise<void>;
   delete(fp: string): Promise<void>;
-  /** The fingerprint a decision id was cached under, while the decision lives. */
+  /** Remembers which fingerprint a decision id belongs to, for every decision handed out (cached or not). */
+  link(id: string, fp: string): Promise<void>;
+  /** The fingerprint of a decision id, for ID_TTL_SEC. */
   fpOf(id: string): Promise<string | undefined>;
 }
 
 export const MEMORY_CACHE_KEYS = 10_000;
+export const ID_TTL_SEC = 86_400;
 
 export class MemoryAdmissionCache implements AdmissionCache {
   private map = new Map<string, { v: CachedVerdict; until: number }>();
@@ -41,10 +44,13 @@ export class MemoryAdmissionCache implements AdmissionCache {
   async set(fp: string, v: CachedVerdict, ttlSec: number): Promise<void> {
     this.map.delete(fp);
     this.map.set(fp, { v, until: Date.now() + ttlSec * 1000 });
-    this.ids.delete(v.id);
-    this.ids.set(v.id, { fp, until: Date.now() + ttlSec * 1000 });
     // Oldest first: Map keeps insertion order.
     if (this.map.size > this.max) this.map.delete(this.map.keys().next().value!);
+  }
+
+  async link(id: string, fp: string): Promise<void> {
+    this.ids.delete(id);
+    this.ids.set(id, { fp, until: Date.now() + ID_TTL_SEC * 1000 });
     if (this.ids.size > this.max) this.ids.delete(this.ids.keys().next().value!);
   }
 
@@ -85,7 +91,16 @@ export class RedisAdmissionCache implements AdmissionCache {
     // Always kept here too: it is what get() reads while Redis fails.
     await this.memory.set(fp, v, ttlSec);
     try {
-      await Promise.all([this.client.set(`admission:verdict:${fp}`, JSON.stringify(v), "EX", ttlSec), this.client.set(`admission:id:${v.id}`, fp, "EX", ttlSec)]);
+      await this.client.set(`admission:verdict:${fp}`, JSON.stringify(v), "EX", ttlSec);
+    } catch (err) {
+      this.failed(err, "write");
+    }
+  }
+
+  async link(id: string, fp: string): Promise<void> {
+    await this.memory.link(id, fp);
+    try {
+      await this.client.set(`admission:id:${id}`, fp, "EX", ID_TTL_SEC);
     } catch (err) {
       this.failed(err, "write");
     }

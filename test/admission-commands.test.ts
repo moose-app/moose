@@ -3,7 +3,7 @@ import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import { pino } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Case } from "../src/admission/cases.js";
-import { MemoryAdmissionCache } from "../src/admission/cache.js";
+import { MemoryAdmissionCache, RedisAdmissionCache } from "../src/admission/cache.js";
 import { AdmissionCommands, parseAdmissionCommand } from "../src/admission/commands.js";
 import { createDecide } from "../src/admission/decide.js";
 import { fingerprint } from "../src/admission/fingerprint.js";
@@ -79,6 +79,17 @@ describe("command parsing and triggers", () => {
     expect(parse("admission on")).toMatchObject({ error: expect.any(String) });
   });
 
+  it("reads Slack's markup: entities and links", () => {
+    expect(parse("admission off Disk &amp; Mem 1h")).toEqual({ kind: "off", rule: "Disk & Mem", sec: 3600 });
+    expect(parse("admission off a &lt; b")).toEqual({ kind: "off", rule: "a < b", sec: 7200 });
+    expect(parse("admission off <http://disk.example|disk.example> 30m")).toEqual({ kind: "off", rule: "disk.example", sec: 1800 });
+    expect(parse("admission on <http://disk.example>")).toEqual({ kind: "on", rule: "http://disk.example" });
+  });
+
+  it("a trailing number without a unit is an error, not part of the rule name", () => {
+    expect(parse("admission off Rule 2")).toMatchObject({ error: expect.stringContaining("unit") });
+  });
+
   it("is not another request", () => {
     expect(parse("what is admission?")).toBeUndefined();
     expect(parse("admissions release adm_1")).toBeUndefined();
@@ -111,6 +122,22 @@ describe("release", () => {
     await t.commands.run({ kind: "release", id: first.id }, "UOP");
     expect(await t.cache.get(fp)).toBeUndefined();
     expect(await t.state.released(fp)).toBe(true);
+  });
+
+  it("works after the verdict's own TTL, and for a decision that is never cached (deferred)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-12-01T12:00:00Z"));
+    const t = build();
+    const r = request();
+    const first = await t.ask(r);
+    vi.setSystemTime(Date.parse("2026-12-01T16:00:00Z"));
+    expect(await t.commands.run({ kind: "release", id: first.id }, "UOP")).toContain("Released");
+
+    const cfg = cfgFor();
+    const deferred = createAdmission({ cfg, metrics: new AdmissionMetrics(), log: silent, cache: t.cache, decide: async () => ({ verdict: "suppress", reason: "deferred", source: "policy" }) });
+    const d = (await deferred(async () => r)).results[0]!;
+    expect(await t.cache.get(fingerprint(r.org, r.alert.id, r.alert.updated_at, r.groups[0]!.labels))).toBeUndefined();
+    expect(await t.commands.run({ kind: "release", id: d.id }, "UOP")).toContain("Released");
   });
 
   it("an unknown or expired id changes nothing", async () => {
@@ -163,6 +190,14 @@ describe("permission and audit", () => {
     expect(await t.commands.run({ kind: "off", rule: "Rule", sec: 7200 }, "UNOPE")).toMatch(/permission/);
     expect(await t.ask()).toMatchObject({ verdict: "suppress" });
     expect(t.logs).toContainEqual(expect.objectContaining({ m: "admission command", command: "off", target: "Rule", user: "UNOPE", result: "denied" }));
+  });
+
+  it("permission comes before syntax: a non-operator gets no hint, an operator's bad command is audited as invalid", async () => {
+    const t = build();
+    expect(await t.commands.run({ error: "usage text" }, "UNOPE")).toMatch(/permission/);
+    expect(await t.commands.run({ error: "usage text" }, "UOP")).toBe("usage text");
+    expect(t.logs).toContainEqual(expect.objectContaining({ m: "admission command", command: "invalid", user: "UNOPE", result: "denied" }));
+    expect(t.logs).toContainEqual(expect.objectContaining({ m: "admission command", command: "invalid", user: "UOP", result: "invalid" }));
   });
 
   it("no operators configured: nobody may", async () => {
@@ -234,5 +269,68 @@ describe("config", () => {
     expect(cfgFor("operators: [U01ABC, W02DEF]").operators).toEqual(["U01ABC", "W02DEF"]);
     expect(() => cfgFor("operators: [alice]")).toThrow();
     expect(() => cfgFor("operators: [S02DEF]")).toThrow();
+  });
+});
+
+function fakeRedis(failSet = false) {
+  const data = new Map<string, string>();
+  const client = {
+    get: async (k: string) => data.get(k) ?? null,
+    set: async (k: string, v: string) => {
+      if (failSet) throw new Error("down");
+      data.set(k, v);
+      return "OK";
+    },
+    del: async (k: string) => (data.delete(k) ? 1 : 0),
+  } as never;
+  return { client, data };
+}
+
+describe("with Redis", () => {
+  const withRedis = (failSet = false) => {
+    const r = fakeRedis(failSet);
+    const cfg = cfgFor();
+    const state = new RedisAdmissionState(r.client, silent);
+    const decide = createDecide({ cfg, history, state, cases: known, log: silent });
+    const ask = createAdmission({ cfg, metrics: new AdmissionMetrics(), log: silent, decide, cache: new RedisAdmissionCache(r.client, silent) });
+    // A second Pod: its own cache and state over the same Redis.
+    const other = new AdmissionCommands({ operators: ["UOP"], cache: new RedisAdmissionCache(r.client, silent), state: new RedisAdmissionState(r.client, silent), log: silent });
+    return { r, ask: () => ask(async () => request()).then((x) => x.results[0]!), other };
+  };
+
+  it("a release from another Pod takes effect", async () => {
+    const t = withRedis();
+    const first = await t.ask();
+    expect(first.verdict).toBe("suppress");
+    await t.other.run({ kind: "release", id: first.id }, "UOP");
+    expect(await t.ask()).toMatchObject({ verdict: "admit", reason: "released" });
+  });
+
+  it("off and on go through Redis", async () => {
+    const t = withRedis();
+    await t.ask();
+    await t.other.run({ kind: "off", rule: "Rule", sec: 600 }, "UOP");
+    expect(t.r.data.has("admission:off:Rule")).toBe(true);
+    expect((await t.ask()).verdict).not.toBe("suppress");
+    await t.other.run({ kind: "on", rule: "Rule" }, "UOP");
+    expect(t.r.data.has("admission:off:Rule")).toBe(false);
+    expect((await t.ask()).verdict).toBe("suppress");
+  });
+
+  it("a failing Redis is result error, not ok", async () => {
+    const t = withRedis(true);
+    const logs: object[] = [];
+    const cmds = new AdmissionCommands({ operators: ["UOP"], cache: new RedisAdmissionCache(t.r.client, silent), state: new RedisAdmissionState(t.r.client, silent), log: { info: (o: object) => logs.push(o), warn: () => {} } as never });
+    expect(await cmds.run({ kind: "off", rule: "Rule", sec: 600 }, "UOP")).toMatch(/failed/);
+    expect(logs).toContainEqual(expect.objectContaining({ command: "off", result: "error" }));
+  });
+
+  it("a failed verdict delete after the marker is written still reports ok", async () => {
+    const t = withRedis();
+    const first = await t.ask();
+    const cache = new RedisAdmissionCache({ ...(t.r.client as object), del: async () => { throw new Error("down"); } } as never, silent);
+    const cmds = new AdmissionCommands({ operators: ["UOP"], cache, state: new RedisAdmissionState(t.r.client, silent), log: silent });
+    expect(await cmds.run({ kind: "release", id: first.id }, "UOP")).toContain("Released");
+    expect(await t.ask()).toMatchObject({ reason: "released" });
   });
 });
