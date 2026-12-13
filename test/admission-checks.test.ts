@@ -155,6 +155,19 @@ describe("duplicate check", () => {
   });
 });
 
+describe("duplicate check with an empty group_key", () => {
+  it("hits a firing triage reported under an empty group key", async () => {
+    const r = request("single-admit.request.json");
+    const g = { ...r.groups[0]!, group_key: "", labels: {} };
+    const req = { ...r, groups: [g] };
+    const triage = new MemoryTriageState();
+    await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: "", firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
+    const { hub } = fakeHub(() => '{"hits":[]}');
+    const out = await ask(req, decider(history(hub), cfgFor(), { triage }));
+    expect(out.results.map((x) => [x.group_key, x.reason])).toEqual([["", "duplicate"]]);
+  });
+});
+
 describe("known cases", () => {
   const dir = mkdtempSync(join(tmpdir(), "cases-"));
   writeFileSync(join(dir, "a.yaml"), "id: c1\nstatus: active\nmatch: { alert: Rule, labels: { cluster: c1 } }\nnote: Known noisy exporter.\n");

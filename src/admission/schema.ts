@@ -32,7 +32,7 @@ export type Source = z.infer<typeof Source>;
 const unique = (xs: { group_key: string }[]) => new Set(xs.map((x) => x.group_key)).size === xs.length;
 
 const group = z.object({
-  group_key: z.string().min(1),
+  group_key: z.string(),
   labels: z
     .record(text512, text512)
     .refine((l) => Object.keys(l).length <= 100, "at most 100 labels"),
