@@ -398,6 +398,13 @@ const fileSchema = z.object({
           alerts: z.array(z.string().min(1)).default([]),
         })
         .prefault({}),
+      // How long a decision is reused for the same fingerprint (docs/design/013 §3).
+      cache: z
+        .object({
+          suppressTtlSec: z.number().int().positive().max(7200).default(300),
+          admitTtlSec: z.number().int().positive().default(60),
+        })
+        .prefault({}),
     })
     .prefault({}),
   // Routines by name (src/config/routines.ts): tasks run on a schedule, each from its own CronJob, and delivered by
@@ -570,6 +577,7 @@ const fileSchema = z.object({
     ctx.addIssue({ code: "custom", path: ["triage", "textAlerts", "bots"], message: "textAlerts.enabled needs bot ids (or \"*\")" });
   }
   if (cfg.admission.enabled && !cfg.jobsApi.enabled) ctx.addIssue({ code: "custom", path: ["admission", "enabled"], message: "needs jobsApi.enabled: the endpoint is served by the internal API" });
+  if (cfg.admission.marginMs >= cfg.admission.maxDeadlineMs) ctx.addIssue({ code: "custom", path: ["admission", "marginMs"], message: "must be less than admission.maxDeadlineMs" });
   if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
   if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });
   if (t.burst.quietSec > t.burst.windowSec) ctx.addIssue({ code: "custom", path: ["triage", "burst", "quietSec"], message: "must not exceed triage.burst.windowSec" });
