@@ -380,6 +380,26 @@ const fileSchema = z.object({
       if (j.enabled && Object.keys(j.callers).length === 0) ctx.addIssue({ code: "custom", path: ["callers"], message: "jobsApi.enabled needs at least one caller" });
     })
     .prefault({}),
+  // Alert admission (docs/design/013-alert-admission.md): `POST /internal/v1/admissions` on the jobsApi port, with its own key.
+  admission: z
+    .object({
+      enabled: z.boolean().default(false),
+      keyFromEnv: z.string().min(1).default("O2_ADMISSION_KEY"),
+      // The decision deadline is min(deadline_ms, maxDeadlineMs) - marginMs.
+      marginMs: z.number().int().nonnegative().default(300),
+      maxDeadlineMs: z.number().int().positive().default(3000),
+      // Requests in flight; beyond it a request is answered admit (reason busy), not queued.
+      concurrency: z.number().int().positive().default(32),
+      // Groups outside it are admitted (reason out_of_scope); an empty list does not restrict that axis.
+      scope: z
+        .object({
+          orgs: z.array(z.string().regex(O2_ORG_ID, "an O2 org identifier")).default(["default"]),
+          folderIds: z.array(z.string().min(1)).default([]),
+          alerts: z.array(z.string().min(1)).default([]),
+        })
+        .prefault({}),
+    })
+    .prefault({}),
   // Routines by name (src/config/routines.ts): tasks run on a schedule, each from its own CronJob, and delivered by
   // the Outbox. Every routine is checked in full at startup, enabled or not.
   routines: routinesSchema,
@@ -549,6 +569,7 @@ const fileSchema = z.object({
   if (t.enabled && t.textAlerts.enabled && !t.textAlerts.bots.length) {
     ctx.addIssue({ code: "custom", path: ["triage", "textAlerts", "bots"], message: "textAlerts.enabled needs bot ids (or \"*\")" });
   }
+  if (cfg.admission.enabled && !cfg.jobsApi.enabled) ctx.addIssue({ code: "custom", path: ["admission", "enabled"], message: "needs jobsApi.enabled: the endpoint is served by the internal API" });
   if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
   if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });
   if (t.burst.quietSec > t.burst.windowSec) ctx.addIssue({ code: "custom", path: ["triage", "burst", "quietSec"], message: "must not exceed triage.burst.windowSec" });
@@ -570,6 +591,8 @@ export interface Secrets {
   o2AgentKey?: string;
   /** Bearer key of each jobsApi caller (from its keyFromEnv); set when jobsApi is enabled. */
   jobKeys?: Partial<Record<JobCaller, string>>;
+  /** Bearer key of `POST /internal/v1/admissions` (from admission.keyFromEnv); set when admission is enabled. */
+  admissionKey?: string;
   /** The Outbox's Confluence account (CONFLUENCE_EMAIL, CONFLUENCE_WRITE_TOKEN, both set); routines' Confluence targets need it. */
   confluence?: { email: string; token: string };
   /** From redis.urlFromEnv; set when redis is configured. */
@@ -615,6 +638,13 @@ function jobKeys(env: NodeJS.ProcessEnv, callers: Config["jobsApi"]["callers"], 
   return keys;
 }
 
+/** The admission key: its caller is not a job caller (a `source`), so it must not match any other key. */
+function admissionKey(env: NodeJS.ProcessEnv, keyFromEnv: string, others: (string | undefined)[]): string {
+  const key = required(env, keyFromEnv);
+  if (others.includes(key)) throw new Error(`admission: the key in ${keyFromEnv} is also a jobsApi caller's (or O2_AGENT_API_KEY); give each its own`);
+  return key;
+}
+
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (p) => readFileSync(p, "utf8"),
@@ -644,6 +674,7 @@ export function loadConfig(
     telemetry: { ...raw.telemetry, ...telemetryEnv },
   });
   const o2AgentKey = file.o2Gateway.enabled ? required(env, "O2_AGENT_API_KEY") : undefined;
+  const jobKeyMap = file.jobsApi.enabled ? jobKeys(env, file.jobsApi.callers, o2AgentKey) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
   return {
@@ -655,7 +686,8 @@ export function loadConfig(
       onyxApiKey: env.ONYX_API_KEY,
       llmApiKey: env.LLM_API_KEY || undefined,
       o2AgentKey,
-      jobKeys: file.jobsApi.enabled ? jobKeys(env, file.jobsApi.callers, o2AgentKey) : undefined,
+      jobKeys: jobKeyMap,
+      admissionKey: file.admission.enabled ? admissionKey(env, file.admission.keyFromEnv, [o2AgentKey, ...Object.values(jobKeyMap ?? {})]) : undefined,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
     },

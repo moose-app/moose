@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Logger } from "pino";
 import { z } from "zod";
 import { ROUTINE_NAME, type JobCaller } from "../config/index.js";
+import type { AdmissionResponse } from "../admission/schema.js";
 import { PERIOD } from "../routines/schedule.js";
 import { FireError, type Routines } from "../routines/period.js";
 import { JobRequestError, type JobRunner } from "../runs/job.js";
@@ -35,8 +36,14 @@ export interface InternalApiOptions {
   jobs: Pick<JobRunner, "runJob">;
   /** The routines' periods (fire, status); absent: those routes are 404. */
   routines?: Pick<Routines, "fire" | "status">;
+  /** `POST /internal/v1/admissions`, with its own key; absent: that route is 404. */
+  admission?: { key: string; handle: (read: () => Promise<unknown>, traceparent?: string) => Promise<AdmissionResponse> };
   log: Pick<Logger, "info" | "warn" | "error">;
 }
+
+const ADMISSIONS_PATH = "/internal/v1/admissions";
+/** The request body of the admission endpoint. */
+const MAX_ADMISSION_BODY_BYTES = 1024 * 1024;
 
 /** When to submit again after a 503: another Pod takes over within seconds of a shutdown; a busy slot takes longer. */
 const RETRY_AFTER_SEC: Record<string, number> = { shutting_down: 5, busy: 60 };
@@ -103,8 +110,20 @@ export function createInternalApi(o: InternalApiOptions): { route: Route } {
     sendJson(res, s);
   }
 
+  /** Admission has its own key and no caller name: a job key gets 401 here, and this key gets 401 on every other route. */
+  async function admissions(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const a = o.admission;
+    if (!a) throw new HttpError(404, "not_found", "not found");
+    const m = /^bearer\s+(\S+)\s*$/i.exec(header(req, "authorization") ?? "");
+    if (!keyMatches(m?.[1], a.key)) throw new HttpError(401, "unauthorized", "missing or wrong Authorization: Bearer key");
+    if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
+    const traceparent = header(req, "traceparent")?.trim().toLowerCase();
+    sendJson(res, await a.handle(() => readBody(req, MAX_ADMISSION_BODY_BYTES, 413), traceparent && TRACEPARENT.test(traceparent) ? traceparent : undefined));
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = (req.url ?? "/").split("?")[0]!;
+    if (path === ADMISSIONS_PATH) return admissions(req, res);
     const source = caller(req);
     if (!source) throw new HttpError(401, "unauthorized", "missing or wrong Authorization: Bearer key");
     if (path === "/internal/v1/runs") {

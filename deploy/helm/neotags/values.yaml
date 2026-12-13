@@ -60,6 +60,10 @@ config:
   # gateway off. Each caller's key comes from the Secret (keyFromEnv). The chart adds the ports and lets the Pods
   # labelled app.kubernetes.io/component: <bot name>-job in (networkPolicy).
   # jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
+  # Alert admission (docs/design/013-alert-admission.md): POST /internal/v1/admissions on the jobsApi port, with its
+  # own key (O2_ADMISSION_KEY in the Secret, different from every other key). Needs jobsApi.enabled; the alert engine's
+  # Pods go in networkPolicy.jobsApi.
+  # admission: { enabled: true, keyFromEnv: O2_ADMISSION_KEY, concurrency: 32, scope: { orgs: [default] } }
   # agent: { entries: { o2: [o2-query-assistant] }, drainSec: 640, ... }   # agent runs; see config example
   #   images: { enabled: true }   # O2 panel images (docs/design/012); needs a model with `vision: true` in llm.models
   #                               # (or llm.vision: true) in the agent chain, else the config is refused at startup
@@ -96,7 +100,8 @@ routinesJob:
     limits: { memory: 256Mi }
 
 # Secret holding SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN with slack.mode socket), ONYX_API_KEY, LLM_API_KEY (optional), O2_AGENT_API_KEY (with
-# config.o2Gateway.enabled), the jobsApi callers' keys (config.jobsApi.callers[].keyFromEnv) and the MCP header values
+# config.o2Gateway.enabled), the jobsApi callers' keys (config.jobsApi.callers[].keyFromEnv), O2_ADMISSION_KEY (with
+# config.admission.enabled) and the MCP header values
 # named in config.mcp.servers[].headersFromEnv.
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
 existingSecret: neotags-secrets

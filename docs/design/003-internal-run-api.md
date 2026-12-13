@@ -9,7 +9,8 @@ Routines are tasks neotags runs on its own, on a schedule (later on events), fro
 The internal API is served under `/internal/v1/` on the in-cluster agent port (`o2Gateway.port`, 3001), next to the O2 entry's `/o2_agent/` (`src/entries/http.ts` routes by path prefix; anything under `/internal/` gets this API's error shape, except the port's own 503 while draining, §9). `jobsApi.enabled` opens the port even when the O2 entry is off.
 
 - `Authorization: Bearer <key>`; one key per caller in `jobsApi.callers` (`{ job: { keyFromEnv: MOOSE_JOB_KEY } }`), compared in constant time. The caller whose key matched is the run's `source` (`job` today); a `source` in the body is ignored.
-- Each route accepts only its own credential: `/internal/v1/*` never accepts O2's `x-o2-agent-key`, and `/o2_agent/*` never accepts a caller's Bearer key. Startup fails when a caller's key equals another caller's or O2's.
+- `POST /internal/v1/admissions` (design 013) is resolved by path before any key is looked at and has its own key, `admission.keyFromEnv`, which belongs to no caller: a job key gets 401 there, and the admission key gets 401 on every other route. With `admission.enabled` false the path answers 404 in this API's error shape, whatever key it carries.
+- Each route accepts only its own credential: `/internal/v1/*` never accepts O2's `x-o2-agent-key`, and `/o2_agent/*` never accepts a caller's Bearer key. Startup fails when a caller's key equals another caller's, O2's or the admission key.
 - The chart's NetworkPolicy lets in only Pods labelled `app.kubernetes.io/component: <bot name>-job` (the routines' CronJob Pods) of the release's namespace, plus `networkPolicy.jobsApi`. The keys are the second layer.
 - Errors: `{"error": {"code", "message"}}` with the HTTP status.
 
@@ -186,6 +187,8 @@ The agent port (`o2Gateway.port`, 3001) serves `GET /metrics` in the Prometheus 
 | `neotags_run_capacity` | gauge | `pool` | `agent.concurrency.total`; `jobsApi.concurrency`, 0 with jobsApi off |
 | `neotags_draining` | gauge | | 1 from SIGTERM until exit |
 | `neotags_shared_state_errors_total` | counter | `op` (`dedupe` \| `session_lock`) | shared-state (Redis) errors the Pod fell back on (004 §4); 0 without `redis` |
+
+With `admission.enabled` the page also carries the `neotags_admission_*` metrics (013 §5).
 
 On SIGTERM the port keeps listening until the drain ends, so the drain shows on `/metrics`: `/metrics` and `/healthz` answer as before, every other path that has a route gets `503` `{"detail": {"code": "shutting_down", ...}}` with `Retry-After: 5`, and requests already open go on until their runs finish. Idle connections are closed, and every connection is closed when its response ends, also for a request open before the drain (whose headers went out without `Connection: close`), so a client's next request opens a new connection, to a live Pod. `fire` treats the 503 as the bot being down and submits again.
 

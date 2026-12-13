@@ -6,6 +6,7 @@ config:
   mcp: { servers: [{ name: o2, url: "http://o2.example.com/api/default/mcp", allowTools: [SearchSQL], headersFromEnv: { Authorization: O2_MCP_AUTH_DEFAULT } }] }
   agent: { entries: { o2: [o2-query-assistant] } }
   jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }
+  admission: { enabled: true, keyFromEnv: O2_ADMISSION_KEY, scope: { orgs: [default] } }
   skillPacks: { packs: [o2-query-assistant, example-classify] }
   outbox:
     slack: { allowedChannels: [C0TEST, C0TEAM], testChannel: C0TEST }
