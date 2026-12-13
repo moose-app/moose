@@ -14,8 +14,10 @@ export interface AdmissionState {
   firstAsked(key: string, ttlMs: number, now: number): Promise<number>;
 }
 
+const LOCAL_FIRST_KEYS = 10_000;
+
 export class RedisAdmissionState implements AdmissionState {
-  private local = new Map<string, number>();
+  private local = new Map<string, { at: number; until: number }>();
   private tripUntil = 0;
 
   constructor(
@@ -66,9 +68,12 @@ export class RedisAdmissionState implements AdmissionState {
         this.failed(err);
       }
     }
-    const t = this.local.get(fp);
-    if (t !== undefined && now - t < ttlMs) return t;
-    this.local.set(fp, now);
+    const e = this.local.get(fp);
+    if (e && e.until > now) return e.at;
+    for (const [k, v] of this.local) if (v.until <= now) this.local.delete(k);
+    this.local.set(fp, { at: now, until: now + ttlMs });
+    // Oldest first: Map keeps insertion order.
+    if (this.local.size > LOCAL_FIRST_KEYS) this.local.delete(this.local.keys().next().value!);
     return now;
   }
 }

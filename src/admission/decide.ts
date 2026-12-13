@@ -98,15 +98,14 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const t = now();
     const defer = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer };
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
-    // One marker per firing: a refire after recovery is held again.
-    const firstKey = group.firing_started_at === null ? fp : `${fp}:${group.firing_started_at}`;
+    // Held per firing: without firing_started_at there is no firing to hold, so no marker and no defer for this ask.
+    const holdable = defer.enabled && group.firing_started_at !== null;
     const [released, off, tripped, firstAskedAt] = await Promise.all([
       o.state.released(fp),
       o.state.off(alert.name),
       o.state.tripwire(),
-      defer.enabled ? o.state.firstAsked(firstKey, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t) : t,
+      holdable ? o.state.firstAsked(`${fp}:${group.firing_started_at}`, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t) : t,
     ]);
-
     const hits: Hit[] = [];
     const evidence: string[] = [];
     const known = matchCase(o.cases ?? [], alert.name, group.labels, t);
@@ -124,9 +123,9 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       }
     }
 
-    const decision = decideByPolicy({ hits, alert, cfg: cfg.policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt } });
-    // Not samples: decisions made while the tripwire is open (admits by rule) and deferred ones (a hold, not a judgement).
-    if (!tripped && decision.reason !== "deferred" && tripwire.record(decision.verdict === "suppress", t)) {
+    const decision = decideByPolicy({ hits, alert, cfg: group.firing_started_at === null ? overridePolicy : cfg.policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt } });
+    // Not samples: decisions made while the tripwire is open (admits by rule) and a hold (suppress, deferred), which is not a judgement.
+    if (!tripped && !(decision.verdict === "suppress" && decision.reason === "deferred") && tripwire.record(decision.verdict === "suppress", t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();
       o.log.warn({ org, windowSec: cfg.policy.tripwire.windowSec }, "admission tripwire opened: too many suppressed decisions; everything is admitted until it expires");
