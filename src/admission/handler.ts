@@ -16,7 +16,7 @@ export interface AdmissionOptions {
 }
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
-  s.orgs.includes(r.org) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
+  (!s.orgs.length || s.orgs.includes(r.org)) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 

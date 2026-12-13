@@ -81,6 +81,12 @@ describe("admission endpoint", () => {
     expect(res.results.map((r) => [r.verdict, r.reason])).toEqual([["admit", "out_of_scope"]]);
   });
 
+  it("does not limit by org when scope.orgs is empty", async () => {
+    const { url } = await serve("{ enabled: true, scope: { orgs: [] } }");
+    const res = AdmissionResponse.parse(await (await post(url, single())).json());
+    expect(res.results.map((r) => r.reason)).toEqual(["none"]);
+  });
+
   it("refuses a missing, wrong or job key with 401, in the error shape", async () => {
     const { url } = await serve();
     expect((await post(url, single(), {})).status).toBe(401);
