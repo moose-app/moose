@@ -43,7 +43,7 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
 export function agentRoute(
   name: string,
   spec: AgentRouteSpec,
-  deps: { runs: () => RunManager | undefined; notifier: Notifier; log: Logger },
+  deps: { runs: () => RunManager | undefined; notifier: Notifier; log: Logger; userName?: (id: string) => Promise<string> | undefined },
 ): Route {
   return {
     name,
@@ -56,10 +56,13 @@ export function agentRoute(
       const runs = deps.runs();
       if (!runs) return say("That needs agent runs, and they are not started here (no LLM is configured).");
       const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
+      // For traces only; the lookup falls back to the id itself and never fails the run.
+      const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
       const submitted = runs.submit({
         source: "slack",
         sessionId: `${task.reply.channel}:${anchor}`,
         user: task.actor.id,
+        ...(userLabel && { userLabel }),
         question: redact(task.text).text,
         history: threadHistory(c, task),
         packs: spec.packs,

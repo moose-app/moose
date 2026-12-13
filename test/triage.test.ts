@@ -1297,6 +1297,24 @@ describe("triage command", () => {
     expect(blockText(calls.at(-1)!.m!)).toContain(`${recordKey(alert)}|up`);
   });
 
+  it("shows the asker's display name on the runs, and the alert's name when nobody asked", async () => {
+    const runs = twoRuns();
+    const { slack } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload()) });
+    const named = { ...slack, userName: async (id: string) => (id === "U7" ? "Ada Lovelace" : id) };
+    const t = new TriageService({ cfg, runs, slack: named, state: new MemoryTriageState(), log, now: () => at });
+    await t.onCommand(asked());
+    await settle(t);
+    // Display only: the rate-limit key `user` stays unset for triage's own runs.
+    expect(runs.inputs.map((i) => i.userLabel)).toEqual(["Ada Lovelace", "Ada Lovelace"]);
+    expect(runs.inputs[0]!.user).toBeUndefined();
+
+    const auto = twoRuns();
+    const t2 = new TriageService({ cfg, runs: auto, slack: fakeSlack().slack, state: new MemoryTriageState(), log, now: () => at });
+    await t2.onAlert(alert);
+    await settle(t2);
+    expect(auto.inputs.map((i) => i.userLabel)).toEqual([`alert:${alert.alertName}`, `alert:${alert.alertName}`]);
+  });
+
   it("points to the triage already in the thread, and runs a new one on `again`", async () => {
     const runs = fakeRuns([{ output: out() }, { output: out() }, { output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
     const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload()) });
