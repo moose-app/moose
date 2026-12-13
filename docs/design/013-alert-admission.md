@@ -197,7 +197,7 @@ expires_at: 2027-01-01T00:00:00Z   # optional
 5. A hit that may not suppress: annotate with its reason and note.
 6. Otherwise admit.
 
-State: tripwire counts suppress decisions (a hold, suppress with reason `deferred`, is not a sample) in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
+State: tripwire counts suppress decisions (a hold counts once, as non-suppressed, on the ask that creates its marker; later asks in the hold and the annotate after it are not samples) in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
 
 Each decision adds a span event `admission.evidence` (source, reason, hit count, evidence codes such as `flips=10`; no label values) next to `admission.result`.
 
