@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Logger } from "pino";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
@@ -36,7 +35,7 @@ afterEach(async () => {
   servers = [];
 });
 
-async function serve(admission = "{ enabled: true }") {
+async function serve(admission = "{ enabled: true }", extra: Partial<Parameters<typeof createAdmission>[0]> = {}) {
   const cfg = cfgFor(admission);
   const metrics = new AdmissionMetrics();
   const on = cfg.admission.enabled;
@@ -45,7 +44,7 @@ async function serve(admission = "{ enabled: true }") {
     keys: cfg.secrets.jobKeys!,
     jobs,
     log,
-    ...(on && { admission: { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics, log }) } }),
+    ...(on && { admission: { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics, log, ...extra }) } }),
   }).route;
   const page = createMetrics({ runs: { stats: () => ({ running: 0, queued: 0 }) }, capacity: 0, admission: metrics, draining: () => false });
   const server = createPortServer({ routes: { "/internal/": route }, log, name: "test", metrics: page });
@@ -125,26 +124,44 @@ describe("admission endpoint", () => {
     }
   });
 
-  it("answers admit with reason busy while the pool is full", async () => {
-    const { url, port, metrics } = await serve("{ enabled: true, concurrency: 1 }");
-    // The first request holds the slot: its body is still arriving.
-    const body = JSON.stringify(single());
-    const req = request({ port, host: "127.0.0.1", path: "/internal/v1/admissions", method: "POST", headers: { authorization: `Bearer ${ADM_KEY}`, "content-type": "application/json" } });
-    const first = new Promise<number>((resolve, reject) => {
-      req.on("response", (res) => {
-        res.resume();
-        resolve(res.statusCode!);
-      });
-      req.on("error", reject);
-    });
-    req.write(body.slice(0, 10));
-    for (let i = 0; i < 200 && metrics.inflight < 1; i++) await new Promise((r) => setTimeout(r, 5));
+  it("answers admit with reason busy while the pool is full, and shed requests take no slot", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const decide = async () => {
+      calls++;
+      await gate;
+      return { verdict: "admit" as const, reason: "none" as const, source: "default" as const };
+    };
+    const { url, metrics } = await serve("{ enabled: true, concurrency: 1 }", { decide });
+    const first = post(url, single());
+    for (let i = 0; i < 200 && calls < 1; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(calls).toBe(1);
+    // Different alerts, so none of them waits on the first one's flight.
+    for (let n = 0; n < 3; n++) {
+      const other = { ...single(), alert: { ...single().alert, id: `other${n}` } };
+      const res = AdmissionResponse.parse(await (await post(url, other)).json());
+      expect(res.results.map((r) => [r.verdict, r.reason])).toEqual([["admit", "busy"]]);
+    }
+    expect(calls).toBe(1);
     expect(metrics.inflight).toBe(1);
-    const second = AdmissionResponse.parse(await (await post(url, single())).json());
-    expect(second.results.map((r) => [r.verdict, r.reason])).toEqual([["admit", "busy"]]);
-    req.end(body.slice(10));
-    expect(await first).toBe(200);
+    release();
+    expect((await first).status).toBe(200);
     expect(metrics.inflight).toBe(0);
+    // The three shed requests did not leave a slot taken.
+    const again = AdmissionResponse.parse(await (await post(url, { ...single(), alert: { ...single().alert, id: "fresh" } })).json());
+    expect(again.results.map((r) => r.reason)).toEqual(["none"]);
+  });
+
+  it("answers admit busy and counts shed deadline when the budget is 0 or less", async () => {
+    const { url, page } = await serve();
+    const res = AdmissionResponse.parse(await (await post(url, { ...single(), deadline_ms: 300 })).json());
+    expect(res.results.map((r) => [r.verdict, r.reason])).toEqual([["admit", "busy"]]);
+    expect(page()).toContain('neotags_admission_shed_total{reason="deadline"} 1');
+    await telemetry.flush();
+    const root = exporter.getFinishedSpans().filter((s) => s.name === "invoke_agent admission").at(-1)!;
+    expect(root.attributes["neotags.admission.budget_ms"]).toBe(0);
+    expect(root.attributes["neotags.admission.shed"]).toBe("deadline");
   });
 
   it("shows the decisions on /metrics", async () => {
@@ -189,6 +206,10 @@ describe("admission config", () => {
   it("needs the key's env var and jobsApi", () => {
     expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: JOB_KEY, NEOTAGS_CONFIG: "f" }, () => yaml("{ enabled: true }"))).toThrow(/O2_ADMISSION_KEY/);
     expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "admission: { enabled: true }")).toThrow(/jobsApi/);
+  });
+
+  it("refuses marginMs that leaves no deadline", () => {
+    expect(() => cfgFor("{ enabled: true, marginMs: 3000 }")).toThrow(/marginMs/);
   });
 
   it("reads no key while disabled", () => {
