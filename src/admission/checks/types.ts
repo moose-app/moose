@@ -18,7 +18,7 @@ export interface CheckContext {
   cfg: Config["admission"]["checks"];
   history: History;
   /** Absent: triage is off, so nothing was reported. */
-  triage?: Pick<TriageState, "threads">;
+  triage?: Pick<TriageState, "reported">;
 }
 
 /** A check that cannot tell (no evidence) returns undefined. */

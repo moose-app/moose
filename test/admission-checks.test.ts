@@ -6,6 +6,7 @@ import { loadCases, matchCase } from "../src/admission/cases.js";
 import { type AdmissionRedis } from "../src/admission/cache.js";
 import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
+import { fingerprint } from "../src/admission/fingerprint.js";
 import { createHistory, globToRegExp } from "../src/admission/history.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
@@ -270,5 +271,86 @@ describe("markers and defer through the redis state", () => {
     const after = await ask(dreq, ddecide, dcfg, redis.client);
     expect(after.results.filter((r) => r.verdict === "suppress")).toHaveLength(1);
     expect(after.results.filter((r) => r.verdict === "annotate" && r.reason === "deferred")).toHaveLength(37);
+  });
+});
+
+describe("review findings", () => {
+  const plain = () => fakeHub(() => '{"hits":[]}');
+
+  it("R1-1: deferred verdicts are not tripwire samples", async () => {
+    const redis = fakeRedis();
+    const cfg = cfgFor("policy: { defer: { enabled: true } }");
+    const decide = decider(history(plain().hub), cfg, { state: new RedisAdmissionState(redis.client, log) });
+    const out = await ask(multi(), decide, cfg, redis.client);
+    expect(out.results.every((r) => r.verdict === "suppress" && r.reason === "deferred")).toBe(true);
+    expect(redis.data.has("admission:tripwire")).toBe(false);
+  });
+
+  it("R1-2: a cached suppress still passes release, off, tripwire and storm", async () => {
+    const redis = fakeRedis();
+    const cfg = cfgFor("policy: { tripwire: { minSamples: 1000 } }");
+    const decide = decider(flappingHub().hub && history(flappingHub().hub), cfg, { state: new RedisAdmissionState(redis.client, log) });
+    const handle = createAdmission({ cfg, metrics: new AdmissionMetrics(), log, decide, override: (decide as any).override, redis: redis.client });
+    const req = multi();
+    const flapKey = req.groups[1]!.group_key;
+    const verdictOf = async () => (await handle(async () => req)).results.find((r) => r.group_key === flapKey)!;
+    expect(await verdictOf()).toMatchObject({ verdict: "suppress", reason: "flapping" });
+    expect(await verdictOf()).toMatchObject({ verdict: "suppress", source: "cache" });
+    redis.data.set(`admission:off:${req.alert.name}`, "1");
+    expect(await verdictOf()).toMatchObject({ verdict: "annotate", reason: "flapping" });
+    redis.data.delete(`admission:off:${req.alert.name}`);
+    const fp = fingerprint(req.org, req.alert.id, req.alert.updated_at, req.groups[1]!.labels);
+    redis.data.set(`admission:release:${fp}`, "1");
+    expect(await verdictOf()).toMatchObject({ verdict: "admit", reason: "released" });
+    redis.data.delete(`admission:release:${fp}`);
+    redis.data.set("admission:tripwire", "1");
+    expect(await verdictOf()).toMatchObject({ verdict: "admit", reason: "disabled" });
+  });
+
+  it("R1-3: a duplicate verdict is not reused for the next firing of the group", async () => {
+    const req = multi();
+    const g = req.groups[3]!;
+    const triage = new MemoryTriageState();
+    await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
+    const decide = decider(history(plain().hub), cfgFor(), { triage });
+    const handle = createAdmission({ cfg: cfgFor(), metrics: new AdmissionMetrics(), log, decide, override: (decide as any).override });
+    const one = (r: AdmissionRequest) => handle(async () => r).then((x) => x.results.find((y) => y.group_key === g.group_key)!);
+    expect(await one(req)).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+    const next = { ...req, groups: req.groups.map((x) => (x === g ? { ...x, firing_started_at: g.firing_started_at! + 3_600_000_000 } : x)) };
+    expect(await one(next)).toMatchObject({ verdict: "admit" });
+  });
+
+  it("R1-4: a refire after recovery is held again", async () => {
+    const redis = fakeRedis();
+    const cfg = cfgFor("policy: { defer: { enabled: true, sec: 300 }, tripwire: { minSamples: 1000 } }");
+    let t = 1_000_000;
+    const decide = decider(history(plain().hub), cfg, { state: new RedisAdmissionState(redis.client, log), now: () => t });
+    const req = multi();
+    const only = { ...req, groups: req.groups.slice(0, 1) };
+    const run = (r: AdmissionRequest) => ask(r, decide, cfg, redis.client).then((x) => x.results[0]!);
+    expect(await run(only)).toMatchObject({ verdict: "suppress", reason: "deferred" });
+    t += 400_000;
+    expect(await run(only)).toMatchObject({ verdict: "annotate", reason: "deferred" });
+    const refire = { ...only, groups: [{ ...only.groups[0]!, firing_started_at: only.groups[0]!.firing_started_at! + 500_000_000 }] };
+    expect(await run(refire)).toMatchObject({ verdict: "suppress", reason: "deferred" });
+  });
+});
+
+describe("review findings, smaller", () => {
+  it("R1-6: reported reads without creating an entry", async () => {
+    const s = new MemoryTriageState();
+    expect(await s.reported("f")).toBe(false);
+    expect(await s.claim("f")).toBe(true);
+    await s.join("g", { channel: "C", ts: "1" });
+    expect(await s.reported("g")).toBe(true);
+    expect(await s.reported("f")).toBe(false);
+  });
+
+  it("R1-7: warns once per org when the SearchSQL tool is missing", async () => {
+    const warns: unknown[] = [];
+    const h = createHistory({ hub: { tools: () => [], guard } as never, serverFor: () => "o2", cacheSec: 1, timeoutMs: 100, captureContent: false, log: { warn: (o: unknown) => void warns.push(o) } as never });
+    await h.flappingGroups("default", "A1", { frequencySec: 60, windowHours: 6, minFlips: 6 });
+    await h.flappingGroups("default", "A2", { frequencySec: 60, windowHours: 6, minFlips: 6 });
+    expect(warns).toHaveLength(1);
   });
 });

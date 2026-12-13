@@ -169,7 +169,7 @@ Each check takes a group and returns `{hit, reason, note, evidence}`, or nothing
 |---|---|---|
 | `flapping` | the group paused longer than two evaluations (`2 * frequency_sec + 30 s`) between firing rows at least `ceil(minFlips / 2)` times in `windowHours`; two flips per pause | O2 `triggers` stream |
 | `collection_down` | the group has a non-empty `cluster` label and an alert matching `collectionDown.alerts` (`*` globs on the rule name) has a firing row for that cluster in the last 10 min; the rule itself matching a glob never hits | O2 `triggers` stream |
-| `duplicate` | triage has a thread for the same firing (`org/alert_id/group_key/firing_started_at`, kept 24 h); needs `triage.enabled` and `firing_started_at` | `TriageState.threads` |
+| `duplicate` | triage has a thread (`TriageState.reported`, a read that creates nothing) for the same firing (`org/alert_id/group_key/firing_started_at`, kept 24 h); needs `triage.enabled` and `firing_started_at` | `TriageState.threads` |
 | `known_case` | a case file matches the rule name and every label of its `match.labels` exactly | `cases.dir` |
 
 Trigger history is read through the org's O2 MCP server: the tool `<server>__SearchSQL`, where `<server>` is `o2Gateway.orgs[<org>]` and `SearchSQL` is in its `allowTools` (the tool guard's limits apply; no allowlist change). One query per alert for flapping and one per (cluster, patterns) for collection down, reused for `historyCacheSec`, bounded by `queryTimeoutMs`; a failure or timeout is no evidence. The stream is `triggers` (type logs); a row's `key` is `<rule name>/<alert_id>`, `status` is `firing` or `normal` (normal rows carry no group), `group_label` is `k=v,...` of the group.
@@ -193,11 +193,11 @@ expires_at: 2027-01-01T00:00:00Z   # optional
 1. `admission:release:<fp>` set: admit, reason `released`.
 2. Tripwire open: admit, reason `disabled`.
 3. A hit whose reason is in `policy.suppressReasons`: suppress. Priority 1 also needs the reason in `p1.suppressReasons` and the rule in `p1.alerts`. Not allowed when `admission:off:<rule>` is set, `rules.<rule>.suppress` is false, or the group's cluster is in a storm.
-4. `defer.enabled` (or the rule's override) and `deferred` allowed the same way as in step 3: from the first request of the fingerprint (`admission:first:<fp>`), suppress with reason `deferred` for `min(max(sec, frequency_sec + 60), maxSec)` seconds (`p1Sec` for priority 1), then annotate "Deferred N min". Deferred verdicts are not cached.
+4. `defer.enabled` (or the rule's override) and `deferred` allowed the same way as in step 3: from the first request of the fingerprint (`admission:first:<fp>:<firing_started_at>`, `<fp>` alone when it is null), suppress with reason `deferred` for `min(max(sec, frequency_sec + 60), maxSec)` seconds (`p1Sec` for priority 1), then annotate "Deferred N min". `duplicate` and `deferred` verdicts are not cached (they hold for one firing). A cached suppress is checked again against release, off, tripwire and storm before it is returned.
 5. A hit that may not suppress: annotate with its reason and note.
 6. Otherwise admit.
 
-State: tripwire counts suppress decisions in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
+State: tripwire counts suppress decisions (not deferred ones) in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
 
 Each decision adds a span event `admission.evidence` (source, reason, hit count, evidence codes such as `flips=10`; no label values) next to `admission.result`.
 

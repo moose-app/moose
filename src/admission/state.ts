@@ -10,8 +10,8 @@ export interface AdmissionState {
   off(alertName: string): Promise<boolean>;
   tripwire(): Promise<boolean>;
   openTripwire(ttlMs: number): Promise<void>;
-  /** When the fingerprint was first asked about (epoch ms): `now` for the first caller. */
-  firstAsked(fp: string, ttlMs: number, now: number): Promise<number>;
+  /** When `key` (a fingerprint, with the firing's start) was first asked about (epoch ms): `now` for the first caller. */
+  firstAsked(key: string, ttlMs: number, now: number): Promise<number>;
 }
 
 export class RedisAdmissionState implements AdmissionState {
