@@ -4,7 +4,7 @@ Status: **draft** · Scope: the wire contract and the endpoint skeleton, which a
 
 An alert engine can ask neotags, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; neotags answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
 
-The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `metrics.ts`; examples: `test/fixtures/admission/`.
+The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`; examples: `test/fixtures/admission/`.
 
 ## 1. Request
 
@@ -103,7 +103,7 @@ Overload (pool full, model circuit open) is not an error: neotags answers 200 wi
 | 503 | `shutting_down` | Sends as usual, no retry |
 | 404 | `not_found` | Sends as usual (`admission.enabled` is false) |
 
-The path is resolved before authentication, so with `admission.enabled` false the internal API itself answers 404 in the `error` shape, whatever key the request carries. Only the port-level 503 (drain) comes from `http.ts` with a `{"detail": {"code"}}` body (as 003 §1 notes). Callers look only at the status code.
+The path is resolved before authentication, so with `admission.enabled` false (and `jobsApi.enabled` true) the internal API itself answers 404 in the `error` shape, whatever key the request carries. With `jobsApi` off nothing serves `/internal/`, and the port answers 404 in the `detail` shape. Only the port-level 503 (drain) comes from `http.ts` with a `{"detail": {"code"}}` body (as 003 §1 notes). Callers look only at the status code.
 
 The key is the admission key only: a job caller's key gets 401 here, and the admission key gets 401 on `/internal/v1/runs` and the routines routes.
 
@@ -123,6 +123,8 @@ A request that cannot finish before its deadline, or finds the pool full, answer
 
 `fp` is the first 32 hex characters of `sha256(JSON.stringify([org, alert_id, updated_at, labels as [k, v] pairs sorted by key]))`; JSON encoding keeps `|` or `=` in labels from colliding. The value is not part of it, so a changing value does not invalidate the cache; editing the rule does. When `updated_at` is null the cache is neither read nor written, since an edit cannot be detected.
 
+Concurrent requests for the same `(org, alert_id)` compute once: within a Pod the others wait for the first; with Redis the Pod that takes `admission:flight:<org>:<alert_id>` (`SET NX PX`, 2 × `maxDeadlineMs`) computes and the others poll the verdict cache every 50 ms until it appears, the lock is gone or the deadline passes, then compute themselves. When Redis fails the cache and the lock fall back to the Pod's own state and `neotags_shared_state_errors_total{op="admission"}` counts it. The whole computation runs under one `AbortSignal` at the deadline: groups with a verdict by then are answered as usual, the others `admit` with reason `busy` and `shed_total{reason="deadline"}`; a verdict that arrives late is still cached.
+
 ## 4. Configuration
 
 Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and the key's env var, else startup fails.
@@ -131,9 +133,11 @@ Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and t
 |---|---|---|
 | `enabled` | `false` | When false the endpoint answers 404 |
 | `keyFromEnv` | `O2_ADMISSION_KEY` | Env var with the Bearer key; startup fails when it equals a jobsApi caller's key or `O2_AGENT_API_KEY` |
-| `marginMs` | `300` | Deadline is `min(deadline_ms, maxDeadlineMs) - marginMs` |
+| `marginMs` | `300` | Deadline is `min(deadline_ms, maxDeadlineMs) - marginMs`; must be less than `maxDeadlineMs`. A deadline of 0 or less answers `admit`, reason `busy`, and counts `shed_total{reason="deadline"}` |
 | `maxDeadlineMs` | `3000` | |
-| `concurrency` | `32` | Requests in flight, from authentication to the answer; beyond it, `admit` with reason `busy` |
+| `concurrency` | `32` | Requests doing decision work (cache, single-flight, `decide`); beyond it, `admit` with reason `busy` and no slot taken |
+| `cache.suppressTtlSec` | `300` | How long a `suppress` verdict is reused (at most 7200) |
+| `cache.admitTtlSec` | `60` | The same for `admit` and `annotate` |
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
 
 ## 5. Metrics

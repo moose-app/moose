@@ -1,0 +1,105 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Logger } from "pino";
+import { sharedStateErrors } from "../entries/metrics.js";
+import type { AdmissionCache, AdmissionRedis, CachedVerdict } from "./cache.js";
+import { type Decide, newId } from "./decide.js";
+import { fingerprint } from "./fingerprint.js";
+import type { AdmissionRequest } from "./schema.js";
+
+// Cache, single-flight and deadline around `decide` (docs/design/013 §3).
+
+export const POLL_MS = 50;
+
+export interface ResolverOptions {
+  decide: Decide;
+  cache: AdmissionCache;
+  /** With Redis, one Pod per (org, alert_id) computes and the others read its verdicts. */
+  redis?: AdmissionRedis;
+  pod: string;
+  flightTtlMs: number;
+  ttlSec: { suppress: number; admit: number };
+  log: Pick<Logger, "warn">;
+}
+
+const aborted = (signal: AbortSignal) =>
+  new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+const before = <T>(p: Promise<T>, signal: AbortSignal) => Promise.race([p, aborted(signal)]);
+
+/** Verdicts by group_key; a group the deadline cut off is absent. */
+export function createResolver(o: ResolverOptions) {
+  const { cache, redis } = o;
+  // Requests of this Pod computing an alert's groups now; the verdicts by fingerprint, when done or at the deadline.
+  const local = new Map<string, Promise<Map<string, CachedVerdict>>>();
+
+  const redisFailed = (err: unknown) => {
+    sharedStateErrors.admission++;
+    o.log.warn({ err: (err as Error)?.message ?? String(err), op: "admission" }, "redis admission flight failed; computing here");
+  };
+
+  return async function resolve(req: AdmissionRequest, signal: AbortSignal): Promise<Map<string, CachedVerdict>> {
+    const { org, alert } = req;
+    // Without updated_at an edit of the rule cannot be seen, so nothing is read from or written to the cache.
+    const cacheable = alert.updated_at !== null;
+    const fp = new Map(req.groups.map((g) => [g.group_key, fingerprint(org, alert.id, alert.updated_at, g.labels)]));
+    const out = new Map<string, CachedVerdict>();
+    const pending = () => req.groups.filter((g) => !out.has(g.group_key));
+    const fromCache = async () => {
+      await Promise.all(
+        pending().map(async (g) => {
+          const v = await cache.get(fp.get(g.group_key)!);
+          if (v) out.set(g.group_key, { ...v, source: "cache" });
+        }),
+      );
+    };
+
+    if (cacheable) await fromCache();
+    if (!pending().length) return out;
+
+    const key = `${org}:${alert.id}`;
+    const running = local.get(key);
+    if (running) {
+      const shared = await before(running, signal);
+      for (const g of pending()) {
+        const v = shared?.get(fp.get(g.group_key)!);
+        if (v) out.set(g.group_key, v);
+      }
+      if (!pending().length) return out;
+    }
+
+    // No await since local.get: the first of concurrent requests registers before the others look.
+    const computed = new Map<string, CachedVerdict>();
+    let finish!: (m: Map<string, CachedVerdict>) => void;
+    const flight = new Promise<Map<string, CachedVerdict>>((r) => (finish = r));
+    local.set(key, flight);
+    const lockKey = `admission:flight:${key}`;
+    let locked = false;
+    try {
+      if (cacheable && redis) {
+        try {
+          locked = (await redis.set(lockKey, o.pod, "PX", o.flightTtlMs, "NX")) !== null;
+          // Another Pod computes: take its verdicts until it is done (its lock is gone) or the deadline.
+          while (!locked && !signal.aborted && pending().length && (await redis.get(lockKey)) !== null) {
+            await sleep(POLL_MS, undefined, { signal }).catch(() => {});
+            await fromCache();
+          }
+          if (!locked) await fromCache();
+        } catch (err) {
+          redisFailed(err);
+        }
+      }
+      const work = pending().map(async (g) => {
+        const d = await o.decide(g, { req, signal });
+        const v: CachedVerdict = { id: newId(), ...d, at: Date.now() };
+        out.set(g.group_key, v);
+        computed.set(fp.get(g.group_key)!, v);
+        if (cacheable) await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
+      });
+      await before(Promise.all(work), signal);
+    } finally {
+      if (local.get(key) === flight) local.delete(key);
+      finish(computed);
+      if (locked) await redis!.del(lockKey).catch(redisFailed);
+    }
+    return new Map(out);
+  };
+}

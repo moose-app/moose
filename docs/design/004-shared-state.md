@@ -47,7 +47,7 @@ A command that fails or times out (500 ms) never stops a question being answered
 - Session lock: the run goes ahead under this Pod's own lock. At worst the session runs on two Pods at once. The run holds the lock as if granted, since a `SET` that timed out may still land: renewal and release then clear it, and touch nothing if it did not. Failed renewals and releases are logged; the lock expires within its TTL.
 - Shutdown does not wait for a lock request still in flight: if its `SET` lands after the connection closes, that session is locked on the other Pods until the TTL ends.
 
-Each fallback logs a warning and increments `neotags_shared_state_errors_total{op="dedupe"|"session_lock"}` (003 §9).
+Each fallback logs a warning and increments `neotags_shared_state_errors_total{op="dedupe"|"session_lock"|"admission"}` (003 §9).
 
 ## 5. Tests
 
