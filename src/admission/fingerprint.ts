@@ -6,3 +6,6 @@ export function fingerprint(org: string, alertId: string, updatedAt: string | nu
   const pairs = Object.entries(labels).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return createHash("sha256").update(JSON.stringify([org, alertId, updatedAt, pairs])).digest("hex").slice(0, 32);
 }
+
+/** A short hash of a group_key for traces: the key itself is not recorded. */
+export const groupHash = (key: string): string => createHash("sha256").update(key).digest("hex").slice(0, 16);

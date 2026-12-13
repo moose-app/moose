@@ -41,13 +41,20 @@ export interface History {
 
 export function createHistory(o: HistoryOptions): History {
   const now = o.now ?? Date.now;
+  const warned = new Set<string>();
   const cache = new Map<string, { until: number; value: Promise<unknown[] | undefined> }>();
 
   async function query(org: string, sql: string, rangeSec: number): Promise<unknown[] | undefined> {
     const server = o.serverFor(org);
     const name = server && `${server}__SearchSQL`;
     const tool = name && o.hub.tools().find((t) => t.name === name);
-    if (!tool || !name) return undefined;
+    if (!tool || !name) {
+      if (!warned.has(org)) {
+        warned.add(org);
+        o.log.warn({ org, server }, "admission: no SearchSQL tool for the org's O2 server (o2Gateway.orgs, allowTools); the history checks have no evidence");
+      }
+      return undefined;
+    }
     const spans = new ToolSpans({ captureContent: o.captureContent });
     const id = `admission-${now()}`;
     const end = now() * 1000;

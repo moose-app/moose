@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -6,7 +5,8 @@ import type { Config } from "../config/index.js";
 import { HttpError } from "../entries/http.js";
 import { admissionResultEvent, endAdmissionSpan, spanTraceId, startAdmissionSpan, withSpan } from "../telemetry/spans.js";
 import { type AdmissionRedis, MemoryAdmissionCache, RedisAdmissionCache } from "./cache.js";
-import { type Decide, decideAdmit, newId } from "./decide.js";
+import { type Decide, decideAdmit, newId, type Override } from "./decide.js";
+import { groupHash } from "./fingerprint.js";
 import type { AdmissionMetrics, ShedReason } from "./metrics.js";
 import { createResolver } from "./resolve.js";
 import { AdmissionRequest, type AdmissionResponse, type Reason, type Source } from "./schema.js";
@@ -19,6 +19,8 @@ export interface AdmissionOptions {
   log: Pick<Logger, "info" | "warn">;
   /** The decision per group; default admits. */
   decide?: Decide;
+  /** Re-checks a cached suppress against the markers and windows; default: `decide.override`. */
+  override?: Override;
   /** Shared verdict cache and single-flight lock across Pods; absent: this Pod's memory. */
   redis?: AdmissionRedis;
   pod?: string;
@@ -26,8 +28,6 @@ export interface AdmissionOptions {
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
   (!s.orgs.length || s.orgs.includes(r.org)) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
-
-const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
 /**
  * Reads and answers one request. A request that finds the pool full, or has no time left, is still answered (admit,
@@ -53,6 +53,7 @@ export function createAdmission(o: AdmissionOptions) {
       }
     },
     cache,
+    ...((o.override ?? (o.decide as { override?: Override } | undefined)?.override) && { override: (o.override ?? (o.decide as { override?: Override }).override)! }),
     ...(o.redis && { redis: o.redis }),
     pod: o.pod ?? hostname(),
     flightTtlMs: 2 * cfg.maxDeadlineMs,
@@ -110,7 +111,7 @@ export function createAdmission(o: AdmissionOptions) {
           }
         }
         for (const r of results) {
-          admissionResultEvent(span, { group_key: hash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
+          admissionResultEvent(span, { group_key: groupHash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
           metrics.decided(r.verdict, r.source, req.mode);
         }
         const sources = new Set(results.map((r) => r.source));

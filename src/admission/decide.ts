@@ -8,7 +8,7 @@ import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
 import type { Check } from "./checks/types.js";
-import { fingerprint } from "./fingerprint.js";
+import { fingerprint, groupHash } from "./fingerprint.js";
 import type { History } from "./history.js";
 import { decideByPolicy, type Hit } from "./policy.js";
 import type { AdmissionRequest, Reason, Source, Verdict } from "./schema.js";
@@ -29,6 +29,8 @@ export interface Decision {
   source: Source;
 }
 export type Decide = (group: Group, ctx: DecideContext) => Promise<Decision>;
+/** A cached suppress, checked again against the markers and windows: the decision that replaces it, or undefined to keep it. */
+export type Override = (group: Group, ctx: DecideContext, cached: Decision) => Promise<Decision | undefined>;
 
 export const newId = (): string => `adm_${randomUUID().replaceAll("-", "")}`;
 
@@ -39,7 +41,7 @@ export interface DecideOptions {
   history: History;
   state: AdmissionState;
   cases?: readonly Case[];
-  triage?: Pick<TriageState, "threads">;
+  triage?: Pick<TriageState, "reported">;
   /** Called when the tripwire opens. */
   onTripwire?: () => void;
   log: Pick<Logger, "warn">;
@@ -53,7 +55,7 @@ const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDo
 ];
 
 /** Known case, then the checks, then the policy. */
-export function createDecide(o: DecideOptions): Decide {
+export function createDecide(o: DecideOptions): Decide & { override: Override } {
   const { cfg } = o;
   const now = o.now ?? Date.now;
   const tripwire = new Tripwire(cfg.policy.tripwire);
@@ -75,18 +77,34 @@ export function createDecide(o: DecideOptions): Decide {
     return m;
   }
 
-  return async (group, ctx) => {
+  // What may overturn a cached suppress: markers, tripwire, storm. Defer is left out: it has no cached verdict to extend.
+  const overridePolicy = { ...cfg.policy, defer: { ...cfg.policy.defer, enabled: false }, rules: Object.fromEntries(Object.entries(cfg.policy.rules).map(([k, r]) => [k, { ...r, defer: { enabled: false } }])) };
+
+  const override: Override = async (group, ctx, cached) => {
+    const { req } = ctx;
+    const t = now();
+    const fp = fingerprint(req.org, req.alert.id, req.alert.updated_at, group.labels);
+    const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
+    const [released, off, tripped] = await Promise.all([o.state.released(fp), o.state.off(req.alert.name), o.state.tripwire()]);
+    const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" ? "case" : "check" };
+    const d = decideByPolicy({ hits: [hit], alert: req.alert, cfg: overridePolicy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: t } });
+    return d.verdict === "suppress" ? undefined : d;
+  };
+
+  const decide: Decide = async (group, ctx) => {
     const { req } = ctx;
     const { org, alert } = req;
     const fp = fingerprint(org, alert.id, alert.updated_at, group.labels);
     const t = now();
     const defer = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer };
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
+    // One marker per firing: a refire after recovery is held again.
+    const firstKey = group.firing_started_at === null ? fp : `${fp}:${group.firing_started_at}`;
     const [released, off, tripped, firstAskedAt] = await Promise.all([
       o.state.released(fp),
       o.state.off(alert.name),
       o.state.tripwire(),
-      defer.enabled ? o.state.firstAsked(fp, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t) : t,
+      defer.enabled ? o.state.firstAsked(firstKey, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t) : t,
     ]);
 
     const hits: Hit[] = [];
@@ -107,13 +125,15 @@ export function createDecide(o: DecideOptions): Decide {
     }
 
     const decision = decideByPolicy({ hits, alert, cfg: cfg.policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt } });
-    // Decisions made while the tripwire is open are not samples: they are admits by rule.
-    if (!tripped && tripwire.record(decision.verdict === "suppress", t)) {
+    // Not samples: decisions made while the tripwire is open (admits by rule) and deferred ones (a hold, not a judgement).
+    if (!tripped && decision.reason !== "deferred" && tripwire.record(decision.verdict === "suppress", t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();
       o.log.warn({ org, windowSec: cfg.policy.tripwire.windowSec }, "admission tripwire opened: too many suppressed decisions; everything is admitted until it expires");
     }
-    admissionEvidenceEvent({ source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
+    admissionEvidenceEvent({ group_key: groupHash(group.group_key), source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
     return decision;
   };
+
+  return Object.assign(decide, { override });
 }
