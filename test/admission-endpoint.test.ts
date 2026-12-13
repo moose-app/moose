@@ -164,6 +164,21 @@ describe("admission endpoint", () => {
     expect(root.attributes["neotags.admission.shed"]).toBe("deadline");
   });
 
+  it("answers admit degraded when decide throws, and still ends the span", async () => {
+    const decide = async () => {
+      throw new Error("boom");
+    };
+    const { url, page } = await serve("{ enabled: true }", { decide });
+    const r = await post(url, { ...single(), alert: { ...single().alert, id: "throws" } });
+    expect(r.status).toBe(200);
+    const res = AdmissionResponse.parse(await r.json());
+    expect(res.results.map((x) => [x.verdict, x.reason])).toEqual([["admit", "degraded"]]);
+    expect(page()).toContain('neotags_admission_shed_total{reason="degraded"} 1');
+    await telemetry.flush();
+    const root = exporter.getFinishedSpans().filter((s) => s.name === "invoke_agent admission").at(-1)!;
+    expect(root.attributes["neotags.admission.verdicts"]).toBe("admit:1");
+  });
+
   it("shows the decisions on /metrics", async () => {
     const { url, page } = await serve();
     await post(url, single());

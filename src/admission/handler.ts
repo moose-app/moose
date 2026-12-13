@@ -37,7 +37,16 @@ export function createAdmission(o: AdmissionOptions) {
   const { cfg, metrics, log } = o;
   const cache = o.redis ? new RedisAdmissionCache(o.redis, log) : new MemoryAdmissionCache();
   const resolve = createResolver({
-    decide: o.decide ?? decideAdmit,
+    decide: async (g, ctx) => {
+      try {
+        return await (o.decide ?? decideAdmit)(g, ctx);
+      } catch (err) {
+        // A broken check must not fail the request: the alert goes out.
+        metrics.shedBy("degraded");
+        log.warn({ org: ctx.req.org, alertId: ctx.req.alert.id, err: (err as Error)?.message ?? String(err) }, "admission decide failed");
+        return { verdict: "admit", reason: "degraded", source: "default" };
+      }
+    },
     cache,
     ...(o.redis && { redis: o.redis }),
     pod: o.pod ?? hostname(),
@@ -66,54 +75,59 @@ export function createAdmission(o: AdmissionOptions) {
         deadlineMs: req.deadline_ms,
         budgetMs: Math.max(0, budgetMs),
       });
-      const admitAll = (reason: Reason) => req.groups.map((g) => ({ group_key: g.group_key, id: newId(), verdict: "admit" as const, reason, source: "default" as const }));
-      let results: AdmissionResponse["results"];
       let shed: ShedReason | undefined;
-      if (!inScope(cfg.scope, req)) results = admitAll("out_of_scope");
-      else if (budgetMs <= 0) {
-        shed = "deadline";
-        results = admitAll("busy");
-      } else if (held >= cfg.concurrency) {
-        shed = "busy";
-        results = admitAll("busy");
-      } else {
-        held++;
-        try {
-          const decided = await resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started)))));
-          const cut = admitAll("busy");
-          results = req.groups.map((g, i) => {
-            const d = decided.get(g.group_key);
-            if (!d) return cut[i]!;
-            const { at: _at, ...v } = d;
-            return { group_key: g.group_key, ...v };
-          });
-          if (decided.size < req.groups.length) shed = "deadline";
-        } finally {
-          held--;
+      let verdicts = "";
+      let source: Source = "default";
+      try {
+        const admitAll = (reason: Reason) => req.groups.map((g) => ({ group_key: g.group_key, id: newId(), verdict: "admit" as const, reason, source: "default" as const }));
+        let results: AdmissionResponse["results"];
+        if (!inScope(cfg.scope, req)) results = admitAll("out_of_scope");
+        else if (budgetMs <= 0) {
+          shed = "deadline";
+          results = admitAll("busy");
+        } else if (held >= cfg.concurrency) {
+          shed = "busy";
+          results = admitAll("busy");
+        } else {
+          held++;
+          try {
+            const decided = await resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started)))));
+            const cut = admitAll("busy");
+            results = req.groups.map((g, i) => {
+              const d = decided.get(g.group_key);
+              if (!d) return cut[i]!;
+              const { at: _at, ...v } = d;
+              return { group_key: g.group_key, ...v };
+            });
+            if (decided.size < req.groups.length) shed = "deadline";
+          } finally {
+            held--;
+          }
         }
+        for (const r of results) {
+          admissionResultEvent(span, { group_key: hash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
+          metrics.decided(r.verdict, r.source, req.mode);
+        }
+        const sources = new Set(results.map((r) => r.source));
+        source = sources.size === 1 ? results[0]!.source : ([...sources].find((s) => s !== "cache") ?? "cache");
+        const counts = new Map<string, number>();
+        for (const r of results) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
+        verdicts = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([v, n]) => `${v}:${n}`).join(",");
+        const elapsed = performance.now() - started;
+        metrics.observe(source, elapsed / 1000);
+        if (shed) {
+          metrics.shedBy(shed);
+          log.warn({ org: req.org, alertId: req.alert.id, groups: results.length, reason: shed }, "admission shed");
+        }
+        const traceId = spanTraceId(span);
+        log.info(
+          { org: req.org, alertId: req.alert.id, groups: results.length, verdicts, source, ms: Math.round(elapsed), ...(traceId && { traceId }), mode: req.mode },
+          "admission decided",
+        );
+        return { v: 1, results };
+      } finally {
+        endAdmissionSpan(span, { verdicts, source, ...(shed && { shed }) });
       }
-      for (const r of results) {
-        admissionResultEvent(span, { group_key: hash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
-        metrics.decided(r.verdict, r.source, req.mode);
-      }
-      const sources = new Set(results.map((r) => r.source));
-      const source: Source = sources.size === 1 ? results[0]!.source : ([...sources].find((s) => s !== "cache") ?? "cache");
-      const counts = new Map<string, number>();
-      for (const r of results) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
-      const verdicts = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([v, n]) => `${v}:${n}`).join(",");
-      const elapsed = performance.now() - started;
-      metrics.observe(source, elapsed / 1000);
-      if (shed) {
-        metrics.shedBy(shed);
-        log.warn({ org: req.org, alertId: req.alert.id, groups: results.length, reason: shed }, "admission shed");
-      }
-      const traceId = spanTraceId(span);
-      log.info(
-        { org: req.org, alertId: req.alert.id, groups: results.length, verdicts, source, ms: Math.round(elapsed), ...(traceId && { traceId }), mode: req.mode },
-        "admission decided",
-      );
-      endAdmissionSpan(span, { verdicts, source, ...(shed && { shed }) });
-      return { v: 1, results };
     } finally {
       metrics.inflight--;
     }

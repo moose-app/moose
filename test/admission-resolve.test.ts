@@ -5,6 +5,7 @@ import { MemoryAdmissionCache, type AdmissionRedis } from "../src/admission/cach
 import type { Decide } from "../src/admission/decide.js";
 import { fingerprint } from "../src/admission/fingerprint.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
+import { createResolver } from "../src/admission/resolve.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
 import { loadConfig } from "../src/config/index.js";
 import { sharedStateErrors } from "../src/entries/metrics.js";
@@ -142,6 +143,62 @@ describe("single-flight", () => {
     await Promise.all([leader, ask(long), ask(long)]);
     // One call by the cut-off leader, one by the waiters together.
     expect(d.total()).toBe(2);
+  });
+
+  it("re-reads the cache after winning the lock, and shares polled verdicts with local waiters", async () => {
+    const r = fakeRedis();
+    const d = counting(300);
+    const a = pod(d.decide, { redis: r.client, name: "pod-a" });
+    const bb = pod(d.decide, { redis: r.client, name: "pod-b", admission: "{ enabled: true, concurrency: 64 }" });
+    const first = a.ask(single());
+    await sleep(20);
+    const [x, y, z] = await Promise.all([first, bb.ask(single()), bb.ask(single())]);
+    expect(d.total()).toBe(1);
+    expect(new Set([x, y, z].map((v) => v.results[0]!.id)).size).toBe(1);
+  });
+
+  it("does not decide again when the verdict landed between its cache read and its lock", async () => {
+    const r = fakeRedis();
+    const d = counting();
+    const req = single();
+    // The verdict is there, but the first read of it misses (the other Pod wrote it just after).
+    r.data.set(`admission:verdict:${fingerprint(req.org, req.alert.id, req.alert.updated_at, req.groups[0]!.labels)}`, {
+      v: JSON.stringify({ id: "adm_" + "1".repeat(32), verdict: "admit", reason: "none", source: "default", at: 0 }),
+      until: Date.now() + 60_000,
+    });
+    let missed = false;
+    const client = { ...r.client, get: async (k: string) => (k.startsWith("admission:verdict:") && !missed ? ((missed = true), null) : r.client.get(k)) } as unknown as AdmissionRedis;
+    const res = await pod(d.decide, { redis: client }).ask(req);
+    expect(d.total()).toBe(0);
+    expect(res.results[0]).toMatchObject({ id: "adm_" + "1".repeat(32), source: "cache" });
+  });
+
+  it("does not start decide when the deadline passed while waiting on another Pod", async () => {
+    const r = fakeRedis();
+    const req = single();
+    await r.client.set("admission:flight:default:" + req.alert.id, "other-pod", "PX", 10_000, "NX");
+    const d = counting();
+    req.deadline_ms = 600;
+    const res = await pod(d.decide, { redis: r.client, admission: "{ enabled: true, marginMs: 300, maxDeadlineMs: 600 }" }).ask(req);
+    expect(d.total()).toBe(0);
+    expect(res.results[0]).toMatchObject({ verdict: "admit", reason: "busy" });
+  });
+
+  it("leaves at most one abort listener while waiting on another Pod's lock", async () => {
+    const r = fakeRedis();
+    const req = single();
+    const lockKey = "admission:flight:default:" + req.alert.id;
+    await r.client.set(lockKey, "other-pod", "PX", 10_000, "NX");
+    const resolve = createResolver({ decide: counting().decide, cache: new MemoryAdmissionCache(), redis: r.client, pod: "p", flightTtlMs: 6000, ttlSec: { suppress: 1, admit: 1 }, log: log });
+    const ctl = new AbortController();
+    const live = new Set<unknown>();
+    const add = ctl.signal.addEventListener.bind(ctl.signal);
+    const remove = ctl.signal.removeEventListener.bind(ctl.signal);
+    ctl.signal.addEventListener = ((t: string, f: unknown, o: unknown) => (live.add(f), add(t, f as never, o as never))) as never;
+    ctl.signal.removeEventListener = ((t: string, f: unknown, o: unknown) => (live.delete(f), remove(t, f as never, o as never))) as never;
+    setTimeout(() => void r.client.del(lockKey), 500);
+    await resolve(req, ctl.signal);
+    expect(live.size).toBeLessThanOrEqual(1);
   });
 
   it("takes the work over when the Pod holding the lock dies without a verdict", async () => {
