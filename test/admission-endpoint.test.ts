@@ -66,6 +66,17 @@ describe("admission endpoint", () => {
     expect(res.results).toEqual([{ group_key: expect.any(String), id: expect.stringMatching(/^adm_[0-9a-f]{32}$/), verdict: "admit", reason: "none", source: "default" }]);
   });
 
+  it("echoes an empty group_key (single alert without group-by)", async () => {
+    const { url } = await serve();
+    const req = single();
+    req.groups = [{ ...req.groups[0], group_key: "", labels: {} }];
+    const r = await post(url, req);
+    expect(r.status).toBe(200);
+    const res = AdmissionResponse.parse(await r.json());
+    expect(res.results).toHaveLength(1);
+    expect(res.results[0]!.group_key).toBe("");
+  });
+
   it("answers every one of the 38 groups", async () => {
     const { url } = await serve();
     const req = AdmissionRequest.parse(fixture("multi-38-groups.request.json"));
