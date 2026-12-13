@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "deadline_ms": 3000,
+  "mode": "shadow",
+  "org": "default",
+  "alert": {
+    "id": "3MoPp5SEbRwvYQVfkVhuaHZ2QFh",
+    "name": "[k8s-infra]_ScrapeTargetDown",
+    "folder_id": "2fDemoFolderId0000000000000",
+    "priority": 3,
+    "updated_at": "2026-12-01T08:00:00+00:00",
+    "frequency_sec": 60,
+    "query_type": "promql",
+    "threshold": {
+      "operator": ">",
+      "value": 0
+    }
+  },
+  "evaluation": {
+    "end_time": 1796956140000000,
+    "scheduler_trace_id": "01a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6/01a2b3c4d5e6f7a8"
+  },
+  "groups": [
+    {
+      "group_key": "00000000000000000000000000000006",
+      "labels": {
+        "cluster": "c1",
+        "job": "node"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    }
+  ],
+  "destinations": [
+    "team-alerts"
+  ]
+}

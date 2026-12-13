@@ -1,0 +1,370 @@
+{
+  "v": 1,
+  "deadline_ms": 3000,
+  "mode": "shadow",
+  "org": "default",
+  "alert": {
+    "id": "3MoPp5SEbRwvYQVfkVhuaHZ2QFh",
+    "name": "[k8s-infra]_ScrapeTargetDown",
+    "folder_id": "2fDemoFolderId0000000000000",
+    "priority": 3,
+    "updated_at": "2026-12-01T08:00:00+00:00",
+    "frequency_sec": 60,
+    "query_type": "promql",
+    "threshold": {
+      "operator": ">",
+      "value": 0
+    }
+  },
+  "evaluation": {
+    "end_time": 1796956140000000,
+    "scheduler_trace_id": "01a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6/01a2b3c4d5e6f7a8"
+  },
+  "groups": [
+    {
+      "group_key": "00000000000000000000000000000064",
+      "labels": {
+        "cluster": "c0",
+        "job": "job0"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000065",
+      "labels": {
+        "cluster": "c1",
+        "job": "job1"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000066",
+      "labels": {
+        "cluster": "c2",
+        "job": "job2"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000067",
+      "labels": {
+        "cluster": "c3",
+        "job": "job3"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000068",
+      "labels": {
+        "cluster": "c0",
+        "job": "job4"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000069",
+      "labels": {
+        "cluster": "c1",
+        "job": "job5"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000006a",
+      "labels": {
+        "cluster": "c2",
+        "job": "job6"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000006b",
+      "labels": {
+        "cluster": "c3",
+        "job": "job7"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000006c",
+      "labels": {
+        "cluster": "c0",
+        "job": "job8"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000006d",
+      "labels": {
+        "cluster": "c1",
+        "job": "job9"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000006e",
+      "labels": {
+        "cluster": "c2",
+        "job": "job10"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000006f",
+      "labels": {
+        "cluster": "c3",
+        "job": "job11"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000070",
+      "labels": {
+        "cluster": "c0",
+        "job": "job12"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000071",
+      "labels": {
+        "cluster": "c1",
+        "job": "job13"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000072",
+      "labels": {
+        "cluster": "c2",
+        "job": "job14"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000073",
+      "labels": {
+        "cluster": "c3",
+        "job": "job15"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000074",
+      "labels": {
+        "cluster": "c0",
+        "job": "job16"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000075",
+      "labels": {
+        "cluster": "c1",
+        "job": "job17"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000076",
+      "labels": {
+        "cluster": "c2",
+        "job": "job18"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000077",
+      "labels": {
+        "cluster": "c3",
+        "job": "job19"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000078",
+      "labels": {
+        "cluster": "c0",
+        "job": "job20"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000079",
+      "labels": {
+        "cluster": "c1",
+        "job": "job21"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000007a",
+      "labels": {
+        "cluster": "c2",
+        "job": "job22"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000007b",
+      "labels": {
+        "cluster": "c3",
+        "job": "job23"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000007c",
+      "labels": {
+        "cluster": "c0",
+        "job": "job24"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000007d",
+      "labels": {
+        "cluster": "c1",
+        "job": "job25"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000007e",
+      "labels": {
+        "cluster": "c2",
+        "job": "job26"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "0000000000000000000000000000007f",
+      "labels": {
+        "cluster": "c3",
+        "job": "job27"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000080",
+      "labels": {
+        "cluster": "c0",
+        "job": "job28"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000081",
+      "labels": {
+        "cluster": "c1",
+        "job": "job29"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000082",
+      "labels": {
+        "cluster": "c2",
+        "job": "job30"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000083",
+      "labels": {
+        "cluster": "c3",
+        "job": "job31"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000084",
+      "labels": {
+        "cluster": "c0",
+        "job": "job32"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000085",
+      "labels": {
+        "cluster": "c1",
+        "job": "job33"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000086",
+      "labels": {
+        "cluster": "c2",
+        "job": "job34"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000087",
+      "labels": {
+        "cluster": "c3",
+        "job": "job35"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000088",
+      "labels": {
+        "cluster": "c0",
+        "job": "job36"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    },
+    {
+      "group_key": "00000000000000000000000000000089",
+      "labels": {
+        "cluster": "c1",
+        "job": "job37"
+      },
+      "value": 1.0,
+      "firing_started_at": 1796955840000000
+    }
+  ],
+  "destinations": [
+    "team-alerts"
+  ]
+}
