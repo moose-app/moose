@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Config } from "../config/index.js";
 import type { Decision } from "./decide.js";
 import type { Reason, Source } from "./schema.js";
@@ -59,4 +60,16 @@ export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decisi
 
   const first = hits[0];
   return first ? { verdict: "annotate", reason: first.reason, note: first.note, source: first.source } : admit("none", "default");
+}
+
+/** Stable for one fingerprint per UTC day, so a group is not suppressed on one ask and sampled on the next. */
+export function inHoldout(fp: string, nowMs: number, ratio: number): boolean {
+  const h = createHash("sha256").update(`${fp}${new Date(nowMs).toISOString().slice(0, 10)}`).digest().readUInt32BE(0);
+  return h / 2 ** 32 < ratio;
+}
+
+/** A sampled suppress becomes annotate with the same reason. */
+export function holdout(d: Decision, fp: string, nowMs: number, ratio: number): Decision {
+  if (d.verdict !== "suppress" || !inHoldout(fp, nowMs, ratio)) return d;
+  return { verdict: "annotate", reason: d.reason, note: `Would have been suppressed (holdout sample): ${d.note ?? ""}`.slice(0, 300), source: "holdout" };
 }

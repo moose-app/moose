@@ -21,8 +21,11 @@ const request = (name: string) => AdmissionRequest.parse(JSON.parse(fixture(name
 const multi = () => request("multi-38-groups.request.json");
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
-const cfgFor = (admission = "") =>
-  loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+const cfgFor = (admission = "") => {
+  const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  // Sampling would make these tests depend on the date.
+  return { ...cfg, policy: { ...cfg.policy, holdout: { ratio: 0 } } };
+};
 
 const log = { info: () => {}, warn: () => {} } as never;
 const limits = { defaultRangeSec: 3600, maxRangeSec: 86_400, sqlDefaultLimit: 100, sqlMaxLimit: 1000, promMaxPoints: 1000 };
