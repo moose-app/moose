@@ -1,17 +1,17 @@
-import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { Config } from "../config/index.js";
 import { HttpError } from "../entries/http.js";
-import { admissionResultEvent, endAdmissionSpan, spanTraceId, startAdmissionSpan } from "../telemetry/spans.js";
+import { admissionResultEvent, endAdmissionSpan, spanTraceId, startAdmissionSpan, withSpan } from "../telemetry/spans.js";
 import { type AdmissionRedis, MemoryAdmissionCache, RedisAdmissionCache } from "./cache.js";
-import { type Decide, decideAdmit, newId } from "./decide.js";
+import { type Decide, decideAdmit, newId, type Override } from "./decide.js";
+import { groupHash } from "./fingerprint.js";
 import type { AdmissionMetrics, ShedReason } from "./metrics.js";
 import { createResolver } from "./resolve.js";
 import { AdmissionRequest, type AdmissionResponse, type Reason, type Source } from "./schema.js";
 
-// POST /internal/v1/admissions (docs/design/013): the cache, single-flight and deadline around `decide`, which admits every group for now.
+// POST /internal/v1/admissions (docs/design/013): the cache, single-flight and deadline around `decide` (cases, checks and policy per group).
 
 export interface AdmissionOptions {
   cfg: Config["admission"];
@@ -19,6 +19,8 @@ export interface AdmissionOptions {
   log: Pick<Logger, "info" | "warn">;
   /** The decision per group; default admits. */
   decide?: Decide;
+  /** Re-checks a cached suppress against the markers and windows; default: `decide.override`. */
+  override?: Override;
   /** Shared verdict cache and single-flight lock across Pods; absent: this Pod's memory. */
   redis?: AdmissionRedis;
   pod?: string;
@@ -27,8 +29,6 @@ export interface AdmissionOptions {
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
   (!s.orgs.length || s.orgs.includes(r.org)) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
 
-const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
-
 /**
  * Reads and answers one request. A request that finds the pool full, or has no time left, is still answered (admit,
  * reason busy), not queued. `read` throws the 4xx HttpError for a bad body.
@@ -36,18 +36,24 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0
 export function createAdmission(o: AdmissionOptions) {
   const { cfg, metrics, log } = o;
   const cache = o.redis ? new RedisAdmissionCache(o.redis, log) : new MemoryAdmissionCache();
+  // Requests that already counted a degraded decision: one count and one log line per request, however many groups fail.
+  const degradedSeen = new WeakSet<AdmissionRequest>();
   const resolve = createResolver({
     decide: async (g, ctx) => {
       try {
         return await (o.decide ?? decideAdmit)(g, ctx);
       } catch (err) {
-        // A broken check must not fail the request: the alert goes out.
-        metrics.shedBy("degraded");
-        log.warn({ org: ctx.req.org, alertId: ctx.req.alert.id, err: (err as Error)?.message ?? String(err) }, "admission decide failed");
+        // A broken check must not fail the request: the alert goes out. Past the deadline it is shed as deadline, not degraded.
+        if (!ctx.signal.aborted && !degradedSeen.has(ctx.req)) {
+          degradedSeen.add(ctx.req);
+          metrics.shedBy("degraded");
+          log.warn({ org: ctx.req.org, alertId: ctx.req.alert.id, err: (err as Error)?.message ?? String(err) }, "admission decide failed");
+        }
         return { verdict: "admit", reason: "degraded", source: "default" };
       }
     },
     cache,
+    ...((o.override ?? (o.decide as { override?: Override } | undefined)?.override) && { override: (o.override ?? (o.decide as { override?: Override }).override)! }),
     ...(o.redis && { redis: o.redis }),
     pod: o.pod ?? hostname(),
     flightTtlMs: 2 * cfg.maxDeadlineMs,
@@ -91,7 +97,7 @@ export function createAdmission(o: AdmissionOptions) {
         } else {
           held++;
           try {
-            const decided = await resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started)))));
+            const decided = await withSpan(span, () => resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started))))));
             const cut = admitAll("busy");
             results = req.groups.map((g, i) => {
               const d = decided.get(g.group_key);
@@ -105,7 +111,7 @@ export function createAdmission(o: AdmissionOptions) {
           }
         }
         for (const r of results) {
-          admissionResultEvent(span, { group_key: hash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
+          admissionResultEvent(span, { group_key: groupHash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id });
           metrics.decided(r.verdict, r.source, req.mode);
         }
         const sources = new Set(results.map((r) => r.source));
