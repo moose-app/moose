@@ -283,7 +283,6 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           operators: cfg.admission.operators,
           cache,
           state,
-          groupMembers: async (g) => (await slackEntry.app.client.usergroups.users.list({ usergroup: g })).users ?? [],
           log,
         });
       }
