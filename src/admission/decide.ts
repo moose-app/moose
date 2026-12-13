@@ -80,13 +80,13 @@ export function createDecide(o: DecideOptions): Decide {
     const { org, alert } = req;
     const fp = fingerprint(org, alert.id, alert.updated_at, group.labels);
     const t = now();
-    const deferOn = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer }.enabled;
+    const defer = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer };
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
     const [released, off, tripped, firstAskedAt] = await Promise.all([
       o.state.released(fp),
       o.state.off(alert.name),
       o.state.tripwire(),
-      deferOn ? o.state.firstAsked(fp, (cfg.policy.defer.maxSec + 3600) * 1000, t) : t,
+      defer.enabled ? o.state.firstAsked(fp, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t) : t,
     ]);
 
     const hits: Hit[] = [];
