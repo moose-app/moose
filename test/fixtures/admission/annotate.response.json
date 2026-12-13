@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "results": [
+    {
+      "group_key": "00000000000000000000000000000003",
+      "id": "adm_00000000000000000000000000000003",
+      "verdict": "annotate",
+      "reason": "flapping",
+      "note": "Fired and recovered 9 times in the last 6 h.",
+      "source": "check"
+    }
+  ]
+}

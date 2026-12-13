@@ -1,0 +1,80 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { AdmissionRequest, AdmissionResponse } from "../src/admission/schema.js";
+
+const dir = new URL("./fixtures/admission/", import.meta.url);
+const load = (name: string): unknown => JSON.parse(readFileSync(new URL(name, dir), "utf8"));
+const cases = [...new Set(readdirSync(dir).map((f) => f.split(".")[0]!))].sort();
+
+const single = () => load("single-admit.request.json") as Record<string, any>;
+
+describe("admission contract fixtures", () => {
+  it("has the six shared cases", () => {
+    expect(cases).toEqual(
+      ["annotate", "missing-group", "multi-38-groups", "single-admit", "suppress-p1", "unknown-verdict"],
+    );
+  });
+
+  it.each(cases)("%s request parses", (c) => {
+    expect(AdmissionRequest.safeParse(load(`${c}.request.json`)).success).toBe(true);
+  });
+
+  // The schema is not the whole contract: O2 treats an unknown verdict as admit.
+  it.each(cases.filter((c) => c !== "unknown-verdict"))("%s response parses", (c) => {
+    expect(AdmissionResponse.safeParse(load(`${c}.response.json`)).success).toBe(true);
+  });
+
+  it("rejects an unknown verdict", () => {
+    expect(AdmissionResponse.safeParse(load("unknown-verdict.response.json")).success).toBe(false);
+  });
+
+  it("missing-group parses but does not cover every requested group", () => {
+    const req = AdmissionRequest.parse(load("missing-group.request.json"));
+    const res = AdmissionResponse.parse(load("missing-group.response.json"));
+    const answered = new Set(res.results.map((r) => r.group_key));
+    expect(req.groups.some((g) => !answered.has(g.group_key))).toBe(true);
+  });
+
+  it("38 groups carry only cluster and job labels", () => {
+    const req = AdmissionRequest.parse(load("multi-38-groups.request.json"));
+    expect(req.groups).toHaveLength(38);
+    for (const g of req.groups) expect(Object.keys(g.labels).sort()).toEqual(["cluster", "job"]);
+  });
+});
+
+describe("admission request limits", () => {
+  it("accepts 100 labels and rejects 101", () => {
+    const labels = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));
+    const withLabels = (n: number) => {
+      const r = single();
+      r.groups[0].labels = labels(n);
+      return r;
+    };
+    expect(AdmissionRequest.safeParse(withLabels(100)).success).toBe(true);
+    expect(AdmissionRequest.safeParse(withLabels(101)).success).toBe(false);
+  });
+
+  it("accepts 500 groups and rejects 501", () => {
+    const withGroups = (n: number) => {
+      const r = single();
+      r.groups = Array.from({ length: n }, (_, i) => ({ ...r.groups[0], group_key: `g${i}` }));
+      return r;
+    };
+    expect(AdmissionRequest.safeParse(withGroups(500)).success).toBe(true);
+    expect(AdmissionRequest.safeParse(withGroups(501)).success).toBe(false);
+  });
+
+  it("rejects v 2", () => {
+    expect(AdmissionRequest.safeParse({ ...single(), v: 2 }).success).toBe(false);
+  });
+
+  it("rejects duplicate group_key", () => {
+    const r = single();
+    r.groups.push({ ...r.groups[0] });
+    expect(AdmissionRequest.safeParse(r).success).toBe(false);
+  });
+
+  it("ignores unknown fields", () => {
+    expect(AdmissionRequest.safeParse({ ...single(), extra: 1 }).success).toBe(true);
+  });
+});
