@@ -228,7 +228,8 @@ A share of the decisions that would suppress is answered `annotate` instead, so 
 
 Triage handles a sampled alert like any other, and its 👍/👎 is the label for the decision that would have been made. To join them:
 
-1. Find the sample: span events `admission.result` with `holdout = true` (or the response `id` the caller stored with the notification). The event gives `id`, `firing_started_at`; its span gives `neotags.admission.org` and `.alert_id`.
-2. Take the raw `group_key` from the caller's notification record for that `id`; the event holds only its hash.
-3. Triage's firing key is `<org>/<alert_id>/<group_key>/<firing_started_at>`; its run record is `triage/<UTC day of firing_started_at>/<alert_id>-<first 16 hex of sha256(firing key)>` (`recordKey`, 006).
-4. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` attribute equals the record key.
+1. Find the sample: span events `admission.result` with `holdout = true`; the event gives `id`, and its span gives `neotags.admission.org` and `.alert_id`.
+2. Find the sampled notification's Slack thread (the caller stores `id` with the notification). Triage's reply in it carries message metadata whose `record` is the run record key (`replyMetadata`, 006).
+3. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` equals the record key.
+
+When the reply's metadata has `triage` (a burst member shown under its leader's triage), the record and its ratings belong to the leader's triage, not to the sampled group: count them separately or leave them out.

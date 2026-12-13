@@ -54,7 +54,7 @@ export function createResolver(o: ResolverOptions) {
           if (!v) return;
           if (v.verdict !== "suppress" || !o.override) return void out.set(g.group_key, v.source === "holdout" ? v : { ...v, source: "cache" });
           const d = await o.override(g, { req, signal }, v).catch((): Decision => ({ verdict: "admit", reason: "degraded", source: "default" }));
-          out.set(g.group_key, d ? { id: newId(), ...d, at: Date.now() } : { ...v, source: v.source === "holdout" ? v.source : "cache" });
+          out.set(g.group_key, d ? { id: newId(), ...d, at: Date.now() } : { ...v, source: "cache" });
         }),
       );
     };

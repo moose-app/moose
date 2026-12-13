@@ -101,6 +101,20 @@ describe("holdout sampling", () => {
 
 });
 
+describe("cached suppress", () => {
+  it("is sampled when the ratio would now select it", async () => {
+    const cfg = cfgFor();
+    const mk = (ratio: number) => createDecide({ cfg: { ...cfg, policy: { ...cfg.policy, holdout: { ratio } } }, history, state: new RedisAdmissionState(undefined, log), cases: known, log, now: () => Date.parse("2026-12-01T12:00:00Z") });
+    const first = mk(0);
+    const second = mk(1);
+    // One handler (one cache), whose override is the second decider's.
+    const handle = createAdmission({ cfg, metrics: new AdmissionMetrics(), log, decide: first, override: second.override });
+    const req = request();
+    expect((await handle(async () => req)).results[0]).toMatchObject({ verdict: "suppress", source: "case" });
+    expect((await handle(async () => req)).results[0]).toMatchObject({ verdict: "annotate", reason: "known_case", source: "holdout" });
+  });
+});
+
 describe("scope.excludeFolderIds", () => {
   it("admits an excluded folder as out_of_scope even when policy would suppress", async () => {
     const { ask } = build("scope: { excludeFolderIds: [meta] }, policy: { holdout: { ratio: 0 } }");
