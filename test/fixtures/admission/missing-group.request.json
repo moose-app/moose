@@ -10,6 +10,7 @@
     "priority": 3,
     "updated_at": "2026-12-01T08:00:00+00:00",
     "frequency_sec": 60,
+    "silence_sec": 600,
     "query_type": "promql",
     "threshold": {
       "operator": ">",
