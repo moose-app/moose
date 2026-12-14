@@ -40,8 +40,9 @@ function build(admission: string, complete: (signal: AbortSignal | undefined) =>
   const chat = vi.fn(async (_c: unknown, o: Record<string, unknown>) => complete(o.signal as AbortSignal | undefined));
   const llm = new PiLlmClient({ complete: chat as never, timeoutMs: 10_000, maxRetries: 1, sleep: async () => {}, policy: extra.policy ?? { pick: () => ({ step, lease }) } });
   const decide = createDecide({ cfg: cfg.admission, history: extra.history ?? history, state: new RedisAdmissionState(undefined, log), llm, log, ...(extra.now && { now: extra.now }) });
-  const handle = createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide });
-  return { chat, lease, ask: (req: AdmissionRequest) => handle(async () => req) };
+  const metrics = new AdmissionMetrics();
+  const handle = createAdmission({ cfg: cfg.admission, metrics, log, decide });
+  return { chat, lease, metrics, ask: (req: AdmissionRequest) => handle(async () => req) };
 }
 
 describe("admission model step", () => {
@@ -219,10 +220,11 @@ describe("admission model step", () => {
 
   it("answers degraded, uncached, when every model of the chain is unavailable", async () => {
     const { ModelUnavailableError } = await import("../src/llm/client.js");
-    const { ask, chat } = build(noHoldout, async () => verdict("unknown"), { policy: { pick: () => undefined, steps: () => [] } as never });
+    const { ask, chat, metrics } = build(noHoldout, async () => verdict("unknown"), { policy: { pick: () => undefined, steps: () => [] } as never });
     expect(chat).not.toHaveBeenCalled();
     const first = await ask(request());
     expect(first.results[0]).toMatchObject({ verdict: "admit", reason: "degraded", source: "default" });
+    expect(metrics.render().join("\n")).toContain('neotags_admission_shed_total{reason="degraded"} 1');
     const again = await ask(request());
     expect(again.results[0]).toMatchObject({ reason: "degraded", source: "default" }); // not served from the cache
     expect(ModelUnavailableError).toBeDefined();
