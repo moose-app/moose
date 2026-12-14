@@ -55,6 +55,8 @@ interface ThreadPost {
  * doesn't start with an alert, its replies before the request.
  */
 interface RunOptions {
+  /** Slack user who asked (`@bot triage`); shown by name in the runs' traces. */
+  requestedBy?: string;
   message?: string;
   requested?: boolean;
   burst?: boolean;
@@ -91,6 +93,8 @@ export interface TriageSlack {
   thread(channel: string, ts: string): Promise<SlackMessageLike[]>;
   /** A line only `user` sees, in the thread. */
   notice(channel: string, threadTs: string, user: string, text: string): Promise<void>;
+  /** A person's display name, for traces; best effort (the id itself when it can't be read). */
+  userName?(userId: string): Promise<string>;
 }
 
 /** `@bot triage` in a thread of a triage channel (src/entries/slack.ts): triage it now, or `again` for a new run. */
@@ -440,7 +444,7 @@ export class TriageService {
     });
     if (!raw) return decline("first message not read", "I couldn't read this thread's first message.");
     const text = messageText(raw);
-    const run: RunOptions = { message: text, requested: true };
+    const run: RunOptions = { message: text, requested: true, requestedBy: c.user };
     let e = parseAlertEvent({ type: "message_metadata_posted", channel_id: c.channel, message_ts: c.threadTs, metadata: raw.metadata });
     if (!e) {
       const m = parseAlertMessage({ ...raw, type: "message", channel: c.channel });
@@ -617,6 +621,7 @@ export class TriageService {
       phase: "followup",
       sessionId: `triage:${o.record.slice("triage/".length)}`,
       user: f.user,
+      userLabel: await this.nameOf(f.user),
       question: f.text,
       history: threadHistory(o.messages, f, skip),
       context: {
@@ -820,6 +825,10 @@ export class TriageService {
     await this.fanOut(firing, s);
   }
 
+  private async nameOf(userId: string): Promise<string> {
+    return (await this.o.slack.userName?.(userId).catch(() => undefined)) || userId;
+  }
+
   private async triage(e: AlertEvent, firing: string, server: string, run: RunOptions): Promise<void> {
     const key = recordKey(e, firing);
     const own: TriageRef = { firing, record: key };
@@ -866,7 +875,9 @@ export class TriageService {
       ];
       const context = contextFor(groups);
       end.input = JSON.stringify(context);
-      const base = { source: "triage" as const, sessionId, mcp: { only: [server] }, ...(traceparent && { traceparent }) };
+      // No person asked for an alert's own triage: name the alert, so traces don't read "Unknown user".
+      const userLabel = run.requestedBy ? await this.nameOf(run.requestedBy) : `alert:${e.alertName}`;
+      const base = { source: "triage" as const, sessionId, userLabel, mcp: { only: [server] }, ...(traceparent && { traceparent }) };
       const orgOf = (s: string) => (s === server ? e.org : undefined);
       const started = this.now();
       const phases: Record<string, PhaseRecord> = {};

@@ -318,7 +318,10 @@ export interface AgentRunSpan {
   runId: string;
   /** The conversation (O2 assistant session, Slack channel:thread). */
   sessionId: string;
+  /** Who the trace shows (`user.id`): a display name when the entry has one, else the asker's id. Not unique. */
   user?: string;
+  /** The asker's stable id (`neotags.user.id`), when `user` is a label: group and join by this one. */
+  userId?: string;
   queuedMs?: number;
   /** W3C `traceparent` of the caller (O2). */
   traceparent?: string;
@@ -369,6 +372,7 @@ export function startRunSpan(run: AgentRunSpan): Span {
           // Langfuse groups sessions by session.id; OpenObserve reads either.
           "session.id": run.sessionId,
           ...(run.user && { "user.id": run.user }),
+          ...(run.userId && { "neotags.user.id": run.userId }),
           ...(run.queuedMs !== undefined && { "neotags.run.queued_ms": run.queuedMs }),
           ...(run.o2Auth && { "neotags.o2.auth": run.o2Auth }),
           ...(run.phase && { "neotags.run.phase": run.phase }),

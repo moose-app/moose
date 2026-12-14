@@ -70,6 +70,11 @@ export interface RunInput {
    * read-only identity, or with the credential in `mcp.asUser` that O2 issued for this user.
    */
   user?: string;
+  /**
+   * Who to show for the run in traces (a display name, or `alert:<name>` for a run no person asked for). Display only:
+   * not the rate-limit key, which is `user`. Set by the entry's code.
+   */
+  userLabel?: string;
   question: string;
   /**
    * Images of this turn, in the run's first user message: every model request of the run sends them again, but a later
