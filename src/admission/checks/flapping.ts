@@ -3,7 +3,7 @@ import type { Check } from "./types.js";
 
 export const flapping: Check = async (group, { org, alert, cfg, history }) => {
   const { windowHours, minFlips } = cfg.flapping;
-  const groups = await history.flappingGroups(org, alert.id, { frequencySec: alert.frequency_sec, windowHours, minFlips });
+  const groups = await history.flappingGroups(org, alert.id, { frequencySec: alert.frequency_sec, silenceSec: alert.silence_sec, windowHours, minFlips });
   if (!groups) return undefined;
   const flips = groups.get(labelsSig(group.labels)) ?? 0;
   return {

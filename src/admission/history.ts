@@ -32,9 +32,10 @@ export const labelsSig = (labels: Record<string, string>): string => JSON.string
 export interface History {
   /**
    * Flips (recovery and refire, two per gap) of each group of the alert that went at least `minFlips` in the last
-   * `windowHours`, by `labelsSig`. A gap is a pause between two firing rows of the group longer than two evaluations.
+   * `windowHours`, by `labelsSig`. A gap is a pause between two firing rows of the group longer than two evaluations, or after a
+   * firing row longer than a silence plus one evaluation (O2 writes no rows while silenced). Suppressed rows count as matches.
    */
-  flappingGroups(org: string, alertId: string, o: { frequencySec: number; windowHours: number; minFlips: number }): Promise<Map<string, number> | undefined>;
+  flappingGroups(org: string, alertId: string, o: { frequencySec: number; silenceSec?: number; windowHours: number; minFlips: number }): Promise<Map<string, number> | undefined>;
   /** Alerts matching `globs` firing now on `cluster`, `excludeId` left out. */
   firingOnCluster(org: string, cluster: string, globs: readonly string[], excludeId: string): Promise<number | undefined>;
 }
@@ -90,14 +91,18 @@ export function createHistory(o: HistoryOptions): History {
   }
 
   return {
-    async flappingGroups(org, alertId, { frequencySec, windowHours, minFlips }) {
+    async flappingGroups(org, alertId, { frequencySec, silenceSec = 0, windowHours, minFlips }) {
       if (!SAFE_ID.test(alertId)) return undefined;
-      const gapUs = (2 * frequencySec + 30) * 1e6;
+      const plainUs = (2 * frequencySec + 30) * 1e6;
+      // A delivered (firing) run starts a silence; a suppressed one does not.
+      const silentUs = (Math.max(2 * frequencySec, silenceSec + frequencySec) + 30) * 1e6;
       const gaps = Math.ceil(minFlips / 2);
       const sql =
-        "SELECT group_label, count(*) AS gaps FROM (SELECT group_label, _timestamp - lag(_timestamp) OVER (PARTITION BY group_label ORDER BY _timestamp) AS gap " +
-        `FROM triggers WHERE module='alert' AND key LIKE '%/${alertId}' AND status='firing') WHERE gap > ${gapUs} GROUP BY group_label HAVING count(*) >= ${gaps} LIMIT 50`;
-      const hits = await cached(`flap:${org}:${alertId}:${frequencySec}:${windowHours}:${minFlips}`, org, sql, windowHours * 3600);
+        "SELECT group_label, count(*) AS gaps FROM (SELECT group_label, _timestamp - lag(_timestamp) OVER (PARTITION BY group_label ORDER BY _timestamp) AS gap, " +
+        "lag(status) OVER (PARTITION BY group_label ORDER BY _timestamp) AS prev " +
+        `FROM triggers WHERE module='alert' AND key LIKE '%/${alertId}' AND status IN ('firing','suppressed')) ` +
+        `WHERE gap > CASE WHEN prev = 'firing' THEN ${silentUs} ELSE ${plainUs} END GROUP BY group_label HAVING count(*) >= ${gaps} LIMIT 50`;
+      const hits = await cached(`flap:${org}:${alertId}:${frequencySec}:${silenceSec}:${windowHours}:${minFlips}`, org, sql, windowHours * 3600);
       if (!hits) return undefined;
       const out = new Map<string, number>();
       for (const h of hits as { group_label?: unknown; gaps?: unknown }[]) {

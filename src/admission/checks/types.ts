@@ -14,7 +14,7 @@ export interface CheckResult {
 
 export interface CheckContext {
   org: string;
-  alert: { id: string; name: string; frequency_sec: number };
+  alert: { id: string; name: string; frequency_sec: number; silence_sec: number };
   cfg: Config["admission"]["checks"];
   history: History;
   /** Absent: triage is off, so nothing was reported. */
