@@ -96,7 +96,7 @@ Pick up when: the next change to model selection, chains or breakers.
       `GatewayModel` -> `LlmModel` (about 75 references in 19 files). The object is the configured model set, chains and
       breakers (config key `llm`), not the remote gateway. `GATEWAY_PROVIDER` stays: it names the remote endpoint to
       pi-ai.
-- [x] In code only, the `gate` chain reads as the router's chain (`ROUTER_CHAIN = "gate"`); the config key stays.
+- [x] In code only, the `gate` chain constant is `FAST_CHAIN` (intent routing, alert admission); the config key stays.
 
 ## Phase 5: integrations and small collisions
 

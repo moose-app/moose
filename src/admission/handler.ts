@@ -43,7 +43,13 @@ export function createAdmission(o: AdmissionOptions) {
   const resolve = createResolver({
     decide: async (g, ctx) => {
       try {
-        return await (o.decide ?? decideAdmit)(g, ctx);
+        const d = await (o.decide ?? decideAdmit)(g, ctx);
+        // A degraded answer (e.g. the model chain is down) counts like a failed decide: once per request.
+        if (d.reason === "degraded" && !ctx.signal.aborted && !degradedSeen.has(ctx.req)) {
+          degradedSeen.add(ctx.req);
+          metrics.shedBy("degraded");
+        }
+        return d;
       } catch (err) {
         // A broken check must not fail the request: the alert goes out. Past the deadline it is shed as deadline, not degraded.
         if (!ctx.signal.aborted && !degradedSeen.has(ctx.req)) {
@@ -99,7 +105,8 @@ export function createAdmission(o: AdmissionOptions) {
         } else {
           held++;
           try {
-            const decided = await withSpan(span, () => resolve(req, AbortSignal.timeout(Math.max(1, Math.floor(budgetMs - (performance.now() - started))))));
+            const leftMs = Math.max(1, Math.floor(budgetMs - (performance.now() - started)));
+            const decided = await withSpan(span, () => resolve(req, AbortSignal.timeout(leftMs), Date.now() + leftMs));
             const cut = admitAll("busy");
             results = req.groups.map((g, i) => {
               const d = decided.get(g.group_key);

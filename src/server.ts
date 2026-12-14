@@ -275,6 +275,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           state,
           ...(cfg.admission.cases.dir && { cases: loadCases(cfg.admission.cases.dir) }),
           ...(triageState && { triage: triageState }),
+          ...(cfg.admission.model.enabled && llm && { llm }),
           onTripwire: () => m.tripwireOpened(),
           log,
         });
