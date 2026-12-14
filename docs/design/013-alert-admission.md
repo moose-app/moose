@@ -174,7 +174,7 @@ Each check takes a group and returns `{hit, reason, note, evidence}`, or nothing
 
 | Check | Hits when | Reads |
 |---|---|---|
-| `flapping` | the group paused longer than two evaluations and longer than a silence plus one evaluation (`max(2 * frequency_sec, silence_sec + frequency_sec) + 30 s`) between firing rows at least `ceil(minFlips / 2)` times in `windowHours`; two flips per pause | O2 `triggers` stream |
+| `flapping` | the group paused between rows with status `firing` or `suppressed` longer than two evaluations (`2 * frequency_sec + 30 s`), or after a `firing` row (it starts a silence) longer than `max(2 * frequency_sec, silence_sec + frequency_sec) + 30 s`, at least `ceil(minFlips / 2)` times in `windowHours`; two flips per pause | O2 `triggers` stream |
 | `collection_down` | the group has a non-empty `cluster` label and an alert matching `collectionDown.alerts` (`*` globs on the rule name) has a firing row for that cluster in the last 10 min; the rule itself matching a glob never hits | O2 `triggers` stream |
 | `duplicate` | triage has a thread (`TriageState.reported`, a read that creates nothing) for the same firing (`org/alert_id/group_key/firing_started_at`, kept 24 h); needs `triage.enabled` and `firing_started_at` | `TriageState.threads` |
 | `known_case` | a case file matches the rule name and every label of its `match.labels` exactly | `cases.dir` |
