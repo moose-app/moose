@@ -167,8 +167,7 @@ export class PiLlmClient implements LlmClient {
     const now = this.d.now ?? Date.now;
     // One deadline for the whole call, so a model that stops answering costs the caller timeoutMs, not
     // (maxRetries + 1) times that: a retry gets only the time left. Fast failures (429, 503) still retry.
-    const fresh = () => Math.min(now() + this.d.timeoutMs, opts.deadlineAt ?? Infinity);
-    let deadline = fresh();
+    let deadline = now() + this.d.timeoutMs;
     const minAttemptMs = Math.min(1000, this.d.timeoutMs / 10);
     let attempts = 0;
     // Recorded once for all attempts: the prompt is the same, and redacting it is the costly part of the span.
@@ -177,7 +176,7 @@ export class PiLlmClient implements LlmClient {
       for (let attempt = 0; attempt <= this.d.maxRetries; attempt++) {
         if (attempt > 0) {
           const backoff = Math.min(500 * 2 ** (attempt - 1), 8000);
-          if (deadline - now() < backoff + minAttemptMs) break;
+          if (Math.min(deadline, opts.deadlineAt ?? Infinity) - now() < backoff + minAttemptMs) break;
           await (opts.signal ? Promise.race([sleep(backoff), new Promise<void>((r) => opts.signal!.addEventListener("abort", () => r(), { once: true }))]) : sleep(backoff));
         }
         if (opts.signal?.aborted) break;
@@ -243,7 +242,7 @@ export class PiLlmClient implements LlmClient {
         if ((!text || msg.stopReason === "length") && !widened && budget !== undefined && cap !== undefined && budget < cap) {
           widened = true;
           budget = Math.min(Math.max(budget * 4, 1024), cap);
-          deadline = fresh(); // the model answered; the bigger reply gets a full timeout of its own
+          deadline = now() + this.d.timeoutMs; // the model answered; the bigger reply gets a full timeout of its own
           attempt--;
           last = "output budget too small";
           continue;
