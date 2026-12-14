@@ -42,8 +42,10 @@ export function createResolver(o: ResolverOptions) {
     o.log.warn({ err: (err as Error)?.message ?? String(err), op: "admission" }, "redis admission flight failed; computing here");
   };
 
-  return async function resolve(req: AdmissionRequest, signal: AbortSignal): Promise<Map<string, CachedVerdict>> {
+  /** `deadlineAt`: epoch ms at which `signal` aborts. */
+  return async function resolve(req: AdmissionRequest, signal: AbortSignal, deadlineAt?: number): Promise<Map<string, CachedVerdict>> {
     const { org, alert } = req;
+    const ctx = { req, signal, ...(deadlineAt !== undefined && { deadlineAt }) };
     // One listener per request, however many waits.
     const gone = aborted(signal);
     const before = <T>(p: Promise<T>) => Promise.race([p, gone]);
@@ -58,7 +60,7 @@ export function createResolver(o: ResolverOptions) {
           const v = await cache.get(fp.get(g.group_key)!);
           if (!v) return;
           if (v.verdict !== "suppress" || !o.override) return void out.set(g.group_key, v.source === "holdout" ? v : { ...v, source: "cache" });
-          const d = await o.override(g, { req, signal }, v).catch((): Decision => ({ verdict: "admit", reason: "degraded", source: "default" }));
+          const d = await o.override(g, ctx, v).catch((): Decision => ({ verdict: "admit", reason: "degraded", source: "default" }));
           const decided = d ? { id: newId(), ...d, at: Date.now() } : { ...v, source: "cache" as const };
           out.set(g.group_key, decided);
           if (d) link(decided, fp.get(g.group_key)!);
@@ -109,7 +111,7 @@ export function createResolver(o: ResolverOptions) {
         }
       }
       const work = pending().map(async (g) => {
-        const d = await o.decide(g, { req, signal });
+        const d = await o.decide(g, ctx);
         const v: CachedVerdict = { id: newId(), ...d, at: Date.now() };
         out.set(g.group_key, v);
         computed.set(fp.get(g.group_key)!, v);

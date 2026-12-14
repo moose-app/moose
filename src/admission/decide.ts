@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
+import { type LlmClient, ModelUnavailableError } from "../llm/client.js";
 import type { TriageState } from "../triage/state.js";
 import { admissionEvidenceEvent } from "../telemetry/spans.js";
 import { type Case, matchCase } from "./cases.js";
@@ -8,6 +9,7 @@ import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
 import type { Check } from "./checks/types.js";
+import { assess, Slots } from "./model.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
 import type { History } from "./history.js";
 import { decideByPolicy, type Hit, holdout } from "./policy.js";
@@ -21,6 +23,8 @@ export interface DecideContext {
   req: AdmissionRequest;
   /** Aborts at the request's deadline. */
   signal: AbortSignal;
+  /** Epoch ms at which `signal` aborts. */
+  deadlineAt?: number;
 }
 export interface Decision {
   verdict: Verdict;
@@ -34,6 +38,8 @@ export type Override = (group: Group, ctx: DecideContext, cached: Decision) => P
 
 export const newId = (): string => `adm_${randomUUID().replaceAll("-", "")}`;
 
+const isHold = (d: Decision): boolean => d.verdict === "suppress" && d.reason === "deferred";
+
 export const decideAdmit: Decide = async () => ({ verdict: "admit", reason: "none", source: "default" });
 
 export interface DecideOptions {
@@ -42,6 +48,8 @@ export interface DecideOptions {
   state: AdmissionState;
   cases?: readonly Case[];
   triage?: Pick<TriageState, "reported">;
+  /** Needed for `cfg.model.enabled`. */
+  llm?: Pick<LlmClient, "chat">;
   /** Called when the tripwire opens. */
   onTripwire?: () => void;
   log: Pick<Logger, "warn">;
@@ -58,6 +66,7 @@ const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDo
 export function createDecide(o: DecideOptions): Decide & { override: Override } {
   const { cfg } = o;
   const now = o.now ?? Date.now;
+  const slots = new Slots(cfg.model.concurrency);
   const tripwire = new Tripwire(cfg.policy.tripwire);
   const storm = new Storm(cfg.policy.storm);
   // Per cluster: whether it is in a storm, worked out once per request so every group of it gets the same answer.
@@ -86,7 +95,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const fp = fingerprint(req.org, req.alert.id, req.alert.updated_at, group.labels);
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
     const [released, off, tripped] = await Promise.all([o.state.released(fp), o.state.off(req.alert.name), o.state.tripwire()]);
-    const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" ? "case" : "check" };
+    const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" || cached.source === "model" ? cached.source : "check" };
     const d = decideByPolicy({ hits: [hit], alert: req.alert, cfg: overridePolicy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: t } });
     const h = holdout(d, fp, t, cfg.policy.holdout.ratio);
     return h.verdict === "suppress" ? undefined : h;
@@ -126,10 +135,40 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       }
     }
 
-    const decision = decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } });
+    // Only when nothing decided yet and nothing overrides it anyway.
+    let modelDown = false;
+    if (cfg.model.enabled && o.llm && !hits.length && !released && !tripped) {
+      const left = ctx.deadlineAt === undefined ? 0 : ctx.deadlineAt - now();
+      if (req.groups.length > cfg.model.maxGroupsPerRequest) evidence.push("model=skipped:groups");
+      else if (left < cfg.model.minRemainingMs) evidence.push("model=skipped:time");
+      // The hold overrides whatever the model says.
+      else if (isHold(decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } }))) evidence.push("model=skipped:defer");
+      else {
+        const release = await slots.acquire(left - cfg.model.minRemainingMs);
+        if (!release) evidence.push("model=skipped:busy");
+        else {
+          try {
+            // The clock again: the checks and the wait for a slot took time.
+            const m = await assess({ llm: o.llm, alert, group, evidence, signal: ctx.signal, deadlineAt: ctx.deadlineAt!, now: now() });
+            evidence.push(`model=${m.assessment}`);
+            if (m.assessment === "likely_false") hits.push({ reason: "model", note: m.reason, source: "model" });
+          } catch (err) {
+            if (!(err instanceof ModelUnavailableError)) throw err;
+            modelDown = true;
+            evidence.push("model=unavailable");
+          } finally {
+            release();
+          }
+        }
+      }
+    }
+
+    let decision = decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } });
+    // Not cached (the resolver skips degraded): the model may be back on the next ask.
+    if (modelDown && decision.reason === "none") decision = { ...decision, reason: "degraded" };
     // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
-    const held = decision.verdict === "suppress" && decision.reason === "deferred";
+    const held = isHold(decision);
     const counted = !tripped && (held ? first?.created === true : decision.reason !== "deferred");
     if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
