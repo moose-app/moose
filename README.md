@@ -34,7 +34,7 @@ Try it: invite the bot to a public channel (private channels are off unless `sla
 Every Slack mention and DM goes to the router, which picks one route from a single registry:
 
 - **Built-in routes:** the code skills `kb-collect`, `kb-files` and `kb-ask`; `triage` (in a thread of a `triage.channels` channel) and `triage-followup` (in a thread this bot has triaged).
-- **Agent routes** are added with configuration only: a Slack request answered by an agent run with the route's skill packs. A route gets only the MCP servers it lists, as the service account; none by default. Its `allowedChannels` and `allowedUsers` limit who may use it, on top of `slack.allowedChannels` / `allowedUsers` (both must pass; empty means no further limit; DMs skip the channel list). Elsewhere the route doesn't exist for the asker: no trigger matches it, the router's LLM isn't offered it, and the help doesn't list it. Use them when the route's servers hold data not everyone in the bot's channels may see, since the run queries as the service account, not as the asker.
+- **Agent routes** are added with configuration only: a Slack request answered by an agent run with the route's skill packs. A route gets only the MCP servers it lists, as the service account; none by default. Its `allowedChannels` and `allowedUsers` limit who may start it, on top of `slack.allowedChannels` / `allowedUsers` (both must pass; empty means no further limit). In a DM only `allowedUsers` counts, and a route with `allowedChannels` but no `allowedUsers` isn't available there. Elsewhere the route doesn't exist for the asker: no trigger matches it, the router's LLM isn't offered it, and the help doesn't list it. Use them when the route's servers hold data not everyone may see, since the run queries as the service account, not as the asker. They don't limit who reads the answer: it is posted in the request's thread, where everyone in the channel sees it and anyone may record it to the KB. So list channels whose members may see that data.
 
   ```yaml
   routes:
@@ -43,7 +43,7 @@ Every Slack mention and DM goes to the router, which picks one route from a sing
       packs: [ops-check]          # must be in skillPacks.packs
       mcp: [o2-prod]              # must be in mcp.servers; default none
       triggers: ['health of .+']  # optional
-      allowedChannels: [C0123456789]   # optional: only here (DMs skip it)
+      allowedChannels: [C0123456789]   # optional: only here; in DMs only allowedUsers counts
       allowedUsers: [U0123456789]      # optional: only for them
     kb-collect:
       triggers: ['file (?:this|it)']   # a built-in route takes only more triggers

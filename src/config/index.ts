@@ -110,8 +110,9 @@ const fileSchema = z.object({
         packs: z.array(z.string().min(1)).optional(),
         mcp: z.array(z.string().min(1)).default([]),
         triggers: z.array(z.string().min(1)).default([]),
-        // Who may use an agent route, on top of slack.allowedChannels / allowedUsers (both must pass); empty = no
-        // further limit. DMs skip the channel list, as the Slack entry's does.
+        // Who may start an agent route, on top of slack.allowedChannels / allowedUsers (both must pass); empty = no
+        // further limit. In a DM only allowedUsers counts, and a route with allowedChannels but no allowedUsers is
+        // not available there. They don't limit who reads the answer: it is posted in the request's thread.
         allowedChannels: z.array(z.string().min(1)).default([]),
         allowedUsers: z.array(z.string().min(1)).default([]),
       }),

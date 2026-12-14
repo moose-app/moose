@@ -14,7 +14,10 @@ export interface AgentRouteSpec {
   /** The only MCP servers the run gets; none when empty. */
   mcp: string[];
   triggers: RegExp[];
-  /** Where and for whom the route exists, on top of the Slack entry's allowlists; empty = no further limit. */
+  /**
+   * Where and for whom the route exists, on top of the Slack entry's allowlists; empty = no further limit. In a DM the
+   * user list decides, and a route with only a channel list doesn't exist there.
+   */
   allowedChannels: string[];
   allowedUsers: string[];
 }
@@ -55,8 +58,12 @@ export function agentRoute(
     kind: "agent",
     description: spec.description,
     triggers: spec.triggers,
-    // DMs skip the channel list: each DM has its own channel id, as in the Slack entry's check.
-    available: (c) => authorize({ allowedChannels: c.dm ? [] : spec.allowedChannels, allowedUsers: spec.allowedUsers }, c.channel, c.user).ok,
+    available: (c) => {
+      // A DM is in none of the listed channels, so a channel-limited route reaches DMs only through its user list:
+      // without one, the channel list would be no limit at all there.
+      if (c.dm && spec.allowedChannels.length && !spec.allowedUsers.length) return false;
+      return authorize({ allowedChannels: c.dm ? [] : spec.allowedChannels, allowedUsers: spec.allowedUsers }, c.channel, c.user).ok;
+    },
     async run(task, c) {
       const say = (text: string) => deps.notifier.reply(task.reply, text);
       const runs = deps.runs();

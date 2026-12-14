@@ -232,6 +232,24 @@ describe("agent routes", () => {
     expect(s.chat).toHaveBeenCalledTimes(3);
   });
 
+  it("in a DM count only their user list: refused to others, and absent when they list only channels", async () => {
+    const dm = { dm: true, reply: { kind: "slack" as const, channel: "D2" } };
+    const both = "routes:\n  ops-check:\n    description: d\n    packs: [ops-check]\n    triggers: ['health of .+']\n    allowedChannels: [C9]\n    allowedUsers: [U1]\n";
+    const s = setup({ channel: "C9", routes: both, llm: ['{"route":"none"}'] });
+    await s.router.handle(s.task("health of checkout", { ...dm, actor: { id: "U2" } }));
+    expect(s.submitted).toHaveLength(0);
+    expect(s.system()).not.toMatch(/ops-check/);
+
+    // Channels only: no user may reach it in a DM, the listed channel's members included.
+    const channelsOnly = "routes:\n  ops-check:\n    description: d\n    packs: [ops-check]\n    triggers: ['health of .+']\n    allowedChannels: [C9]\n";
+    const t = setup({ channel: "C9", routes: channelsOnly, llm: ['{"route":"none"}'] });
+    await t.router.handle(t.task("health of checkout", dm));
+    expect(t.submitted).toHaveLength(0);
+    expect(t.system()).not.toMatch(/ops-check/);
+    await t.router.handle(t.task("health of checkout"));
+    expect(t.submitted).toHaveLength(1);
+  });
+
   it("explain themselves when agent runs aren't started", async () => {
     const s = setup({ channel: "C9", routes: route, runs: false, llm: ['{"route":"ops-check"}'] });
     await s.router.handle(s.task("is checkout healthy?"));
