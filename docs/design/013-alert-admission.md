@@ -91,7 +91,7 @@ Unknown fields are ignored on both sides. Adding a field, or a `reason` or `sour
 | `id` | `adm_` plus 32 hex characters; the caller stores it with the notification record |
 | `verdict` | `admit`, `suppress` or `annotate` |
 | `reason` | `none`, `flapping`, `collection_down`, `duplicate`, `known_case`, `deferred`, `model`, `busy`, `degraded`, `out_of_scope`, `released`, `disabled`. The caller stores it and does not interpret it |
-| `note` | Optional, at most 300 characters, plain text (no Slack mrkdwn). Shown for `annotate`; stored for the others |
+| `note` | Optional, at most 300 characters, plain text (no Slack mrkdwn). Shown for `annotate`; stored for the others. The caller escapes it for each output (Slack mrkdwn, HTML mail body); a caller template that builds its own payload must escape it itself |
 | `source` | `cache`, `case`, `check`, `model`, `policy`, `holdout`, `default`. For records and metrics |
 
 Overload (pool full) and a model whose circuit is open are not errors: neotags answers 200 with `admit` and reason `busy`, or, for a group the model step could not serve, `degraded` (the verdict the earlier steps gave, not cached).
