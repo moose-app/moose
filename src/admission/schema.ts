@@ -52,6 +52,7 @@ export const AdmissionRequest = z.object({
     priority: z.number().int().nullable(),
     updated_at: z.string().nullable(),
     frequency_sec: z.number().int(),
+    silence_sec: z.number().int().nonnegative().default(0),
     query_type: z.string(),
     threshold: z.object({ operator: z.string(), value: z.number() }).optional(),
   }),
