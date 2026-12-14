@@ -11,6 +11,17 @@ slack:
 skills:
   disabled: []           # leave skills out: kb-collect, kb-files, kb-ask (e.g. [kb-ask] while answers are not good enough)
   #                      # or env NEOTAGS_DISABLED_SKILLS=kb-ask,kb-files. Unknown names fail at startup.
+# routes:                         # Slack routes beyond the built-in ones (README "Routing")
+#   ops-check:                    # an agent route: answered by an agent run
+#     description: Check a service's health in OpenObserve   # what the router chooses by
+#     packs: [ops-check]          # in skillPacks.packs
+#     mcp: [o2-prod]              # in mcp.servers; default none. Queried as the service account
+#     triggers: ['health of .+']  # optional regexes, checked before the router's LLM
+#     allowedChannels: []         # optional: anyone in these channels may start it (its answer is posted there);
+#                                 # list private channels only. On top of slack.allowedChannels / allowedUsers
+#     allowedDmUsers: []          # optional: these users may start it in a DM. Neither list: open wherever the
+#                                 # bot answers; either: closed wherever they don't open it
+#   kb-collect: { triggers: ['file (?:this|it)'] }   # a built-in route takes only more triggers
 onyx:
   baseUrl: https://onyx.example.com
   ingestionPath: /api/ingestion

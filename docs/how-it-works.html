@@ -338,7 +338,7 @@ html { scroll-padding-top: 64px; }
 <div class="tbl"><table>
           <thead><tr><th>Guard</th><th>Checks</th><th>Code</th></tr></thead>
           <tbody>
-            <tr><td>Allowlists</td><td>Channel and user, for mentions, DMs and buttons</td><td><code>src/guardrails/policy.ts</code></td></tr>
+            <tr><td>Allowlists</td><td>Channel and user, for mentions, DMs and buttons; an agent route may narrow them for itself</td><td><code>src/guardrails/policy.ts</code></td></tr>
             <tr><td>Tool guard</td><td>Only allowlisted MCP tools; query time ranges and row limits; secrets scrubbed from results</td><td><code>src/guardrails/tools.ts</code></td></tr>
             <tr><td>Sandbox guard</td><td>Only the commands a run's own packs declare, run in a bubblewrap sandbox in the executor sidecar</td><td><code>src/guardrails/sandbox.ts</code>, <code>executor/</code></td></tr>
             <tr><td>Redaction</td><td>Secrets removed from Slack text, prompts, tool output and traces</td><td><code>src/integrations/redact.ts</code></td></tr>
@@ -576,8 +576,12 @@ config:
       description: Check a service's health in OpenObserve   <span class="c"># the router LLM chooses by this</span>
       packs: [ops-check]             <span class="c"># system prompt + the only packs whose commands it may run</span>
       mcp: [o2-prod]                 <span class="c"># the only MCP servers its runs get; default none</span>
-      triggers: ['health of .+']     <span class="c"># optional: claims the request without the LLM</span></pre>
-            <p>Startup fails with the path of the problem if the name isn't lowercase letters, digits and dashes, is <code>none</code>, has no description or packs, names a pack not in <code>skillPacks.packs</code> or a server not in <code>mcp.servers</code>, has a trigger that isn't a valid regex, or names a step pack (a routine's pipeline pack). A built-in route name (<code>kb-ask</code>, <code>triage</code>, …) takes only more <code>triggers</code>.</p>
+      triggers: ['health of .+']     <span class="c"># optional: claims the request without the LLM</span>
+      allowedChannels: [C0123456789] <span class="c"># optional: anyone in these (private) channels</span>
+      allowedDmUsers: [U0123456789]  <span class="c"># optional: these users, in a DM</span></pre>
+            <p><b>Who may use it.</b> The run queries the route's MCP servers as the service account, not as the asker. When that data isn't for everyone, limit the route by who reads its answer. In a channel the answer is posted in the thread, so <code>allowedChannels</code> lets anyone in those channels start it; list private channels only, since anyone can join a public one. In a DM only the asker reads it, so <code>allowedDmUsers</code> names who may start it there. With neither list the route is open wherever Moose answers. With either, it exists only where they open it: a route with only a channel list isn't available in DMs, and one with only a DM list in no channel. Elsewhere no trigger matches it, the router doesn't offer it, and the help doesn't list it. <code>slack.allowedChannels</code> and <code>allowedUsers</code> gate every route first, so a route can only narrow them. Anyone in the thread can still record an answer to the knowledge base.</p>
+            <p>Startup fails with the path of the problem if the name isn't lowercase letters, digits and dashes, is <code>none</code>, has no description or packs, names a pack not in <code>skillPacks.packs</code> or a server not in <code>mcp.servers</code>, has a trigger that isn't a valid regex, or names a step pack (a routine's pipeline pack). A built-in route name (<code>kb-ask</code>, <code>triage</code>, …) takes only more <code>triggers</code>, not allowlists.</p>
+            <p class="src">Allowlist check: <code>src/router/agent.ts</code> (<code>available</code>).</p>
             <p class="src">Schema and checks: <code>src/config/index.ts</code> (<code>routes</code>); route: <code>src/router/agent.ts</code>.</p>
           </li>
 

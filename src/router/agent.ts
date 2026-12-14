@@ -13,6 +13,10 @@ export interface AgentRouteSpec {
   /** The only MCP servers the run gets; none when empty. */
   mcp: string[];
   triggers: RegExp[];
+  /** Channels where anyone may start the route: its answer is posted there, so their members read it anyway. */
+  allowedChannels: string[];
+  /** Users who may start it in a DM, where only the asker reads the answer. */
+  allowedDmUsers: string[];
 }
 
 /** Earlier thread messages a run gets as history: the latest, oldest first, within both caps. */
@@ -38,7 +42,8 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
 /**
  * A Slack request answered by an agent run with the route's skill packs: the model picks tools in a loop, behind the
  * tool and sandbox guards. The run gets only the route's MCP servers, as the service account, so a route reaches
- * nothing its configuration does not name.
+ * nothing its configuration does not name. With allowlists, the route exists only where they open it: elsewhere it is
+ * neither matched, offered to the router's LLM nor listed in the help, so a request can't be steered to it.
  */
 export function agentRoute(
   name: string,
@@ -50,7 +55,12 @@ export function agentRoute(
     kind: "agent",
     description: spec.description,
     triggers: spec.triggers,
-    available: () => true,
+    // Each list opens one kind of place; setting either closes the other kind unless its own list opens it, so a
+    // channel limit never leaves DMs open, nor a DM limit every channel.
+    available: (c) => {
+      if (!spec.allowedChannels.length && !spec.allowedDmUsers.length) return true;
+      return c.dm ? spec.allowedDmUsers.includes(c.user) : spec.allowedChannels.includes(c.channel);
+    },
     async run(task, c) {
       const say = (text: string) => deps.notifier.reply(task.reply, text);
       const runs = deps.runs();

@@ -92,6 +92,7 @@ export class Router {
     return {
       channel: task.reply.channel,
       dm: !!task.dm,
+      user: task.actor.id,
       messages,
       files: task.files ?? sharedFiles(messages).length,
       triageChannel,
@@ -175,7 +176,7 @@ export class Router {
 
   private async route(task: Task, routed: (route: string) => void): Promise<void> {
     const say = (text: string) => this.d.notifier.reply(task.reply, text);
-    const empty: RouteContext = { channel: task.reply.channel, dm: !!task.dm, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
+    const empty: RouteContext = { channel: task.reply.channel, dm: !!task.dm, user: task.actor.id, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
     if (!task.text.trim()) return say(`Hi <@${task.actor.id}>! ${this.help(empty)}`);
 
     const c = await this.contextOf(task);

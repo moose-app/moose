@@ -96,8 +96,8 @@ const fileSchema = z.object({
     .prefault({}),
   // The route registry beyond the built-in routes (BUILTIN_ROUTES; skills.disabled leaves a code skill out). A built-in
   // name takes only more `triggers`; a new name is an agent route: a Slack request answered by an agent run with its
-  // `packs`, and only the MCP servers in `mcp` (none by default). Triggers are regexes matched against the whole
-  // request after the mention, case-insensitive, checked before the router's LLM.
+  // `packs`, and only the MCP servers in `mcp` (none by default), for the channels and users it allows. Triggers are
+  // regexes matched against the whole request after the mention, case-insensitive, checked before the router's LLM.
   routes: z
     .record(
       z
@@ -110,6 +110,11 @@ const fileSchema = z.object({
         packs: z.array(z.string().min(1)).optional(),
         mcp: z.array(z.string().min(1)).default([]),
         triggers: z.array(z.string().min(1)).default([]),
+        // Where an agent route may be started, on top of slack.allowedChannels / allowedUsers, by who reads its answer:
+        // in a channel anyone in allowedChannels (meant for private channels), in a DM the users in allowedDmUsers.
+        // Neither set: open wherever the bot answers. Either set: closed wherever they don't open it.
+        allowedChannels: z.array(z.string().min(1)).default([]),
+        allowedDmUsers: z.array(z.string().min(1)).default([]),
       }),
     )
     .default({}),
@@ -572,7 +577,7 @@ const fileSchema = z.object({
       }
     });
     if ((BUILTIN_ROUTES as readonly string[]).includes(name)) {
-      if (r.description !== undefined || r.packs !== undefined || r.mcp.length) {
+      if (r.description !== undefined || r.packs !== undefined || r.mcp.length || r.allowedChannels.length || r.allowedDmUsers.length) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
       }
       continue;
