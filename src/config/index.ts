@@ -222,7 +222,7 @@ const fileSchema = z.object({
   // Tool-using agent runs (RunManager): budgets, concurrency and the skill packs each entry starts with.
   agent: z
     .object({
-      // Skill packs whose SKILL.md is in the system prompt of every run from that entry (o2, slack, job).
+      // Skill packs whose SKILL.md is in the system prompt of every run from that entry (o2, slack, job, triage).
       entries: z.partialRecord(z.enum(RUN_SOURCES), z.array(z.string().min(1))).default({}),
       // Images attached to a question (O2 panel paste; docs/design/012). Off by default: needs a vision model in the
       // agent chain (checked at startup). An image over a limit is left out and the model is told, not the run failed.
