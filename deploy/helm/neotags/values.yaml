@@ -26,7 +26,7 @@ config:
     disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask
   routes: {}                      # agent routes and extra triggers; see README "Routing", e.g.
   #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod],
-  #                allowedChannels: [C0123456789], allowedUsers: [U0123456789] }   # optional: who may use it
+  #                allowedChannels: [C0123456789], allowedDmUsers: [U0123456789] }   # optional: where it may start
   #   kb-collect: { triggers: ["file (?:this|it)"] }
   onyx:
     baseUrl: https://onyx.example.com

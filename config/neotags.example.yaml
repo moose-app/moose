@@ -17,10 +17,10 @@ skills:
 #     packs: [ops-check]          # in skillPacks.packs
 #     mcp: [o2-prod]              # in mcp.servers; default none. Queried as the service account
 #     triggers: ['health of .+']  # optional regexes, checked before the router's LLM
-#     allowedChannels: []         # optional: only in these channels, on top of slack.allowedChannels. Not in DMs
-#                                 # unless allowedUsers is set too: in a DM only allowedUsers counts
-#     allowedUsers: []            # optional: only for these users, on top of slack.allowedUsers. Who may start it,
-#                                 # not who reads the answer (posted in the thread, recordable to the KB)
+#     allowedChannels: []         # optional: anyone in these channels may start it (its answer is posted there);
+#                                 # list private channels only. On top of slack.allowedChannels / allowedUsers
+#     allowedDmUsers: []          # optional: these users may start it in a DM. Neither list: open wherever the
+#                                 # bot answers; either: closed wherever they don't open it
 #   kb-collect: { triggers: ['file (?:this|it)'] }   # a built-in route takes only more triggers
 onyx:
   baseUrl: https://onyx.example.com

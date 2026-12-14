@@ -110,11 +110,11 @@ const fileSchema = z.object({
         packs: z.array(z.string().min(1)).optional(),
         mcp: z.array(z.string().min(1)).default([]),
         triggers: z.array(z.string().min(1)).default([]),
-        // Who may start an agent route, on top of slack.allowedChannels / allowedUsers (both must pass); empty = no
-        // further limit. In a DM only allowedUsers counts, and a route with allowedChannels but no allowedUsers is
-        // not available there. They don't limit who reads the answer: it is posted in the request's thread.
+        // Where an agent route may be started, on top of slack.allowedChannels / allowedUsers, by who reads its answer:
+        // in a channel anyone in allowedChannels (meant for private channels), in a DM the users in allowedDmUsers.
+        // Neither set: open wherever the bot answers. Either set: closed wherever they don't open it.
         allowedChannels: z.array(z.string().min(1)).default([]),
-        allowedUsers: z.array(z.string().min(1)).default([]),
+        allowedDmUsers: z.array(z.string().min(1)).default([]),
       }),
     )
     .default({}),
@@ -577,7 +577,7 @@ const fileSchema = z.object({
       }
     });
     if ((BUILTIN_ROUTES as readonly string[]).includes(name)) {
-      if (r.description !== undefined || r.packs !== undefined || r.mcp.length || r.allowedChannels.length || r.allowedUsers.length) {
+      if (r.description !== undefined || r.packs !== undefined || r.mcp.length || r.allowedChannels.length || r.allowedDmUsers.length) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
       }
       continue;
