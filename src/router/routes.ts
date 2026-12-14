@@ -16,6 +16,8 @@ export type RouteKind = "code" | "triage" | "agent";
 export interface RouteContext {
   channel: string;
   dm: boolean;
+  /** The Slack user who asked. */
+  user: string;
   /** The thread's messages, oldest first; empty outside a thread or when Slack refused the read. Untrusted. */
   messages: SlackMessage[];
   /** Files uploaded with the request, or else shared anywhere in its thread. */

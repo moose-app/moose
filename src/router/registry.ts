@@ -40,7 +40,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
       agentRoute(
         name,
         // Config validation has made sure an agent route has both.
-        { description: r.description!, packs: r.packs!, mcp: r.mcp, triggers: r.triggers.map(trigger) },
+        { description: r.description!, packs: r.packs!, mcp: r.mcp, triggers: r.triggers.map(trigger), allowedChannels: r.allowedChannels, allowedUsers: r.allowedUsers },
         { runs: d.runs ?? (() => undefined), notifier: d.notifier, log: d.log, userName: (id) => d.context()?.slack.userName(id) },
       ),
     );
