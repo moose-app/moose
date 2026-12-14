@@ -234,4 +234,15 @@ describe("admission model step", () => {
     expect(() => cfgOf("policy: { suppressReasons: [flapping, model] }")).toThrow(/modelOnlySuppress/);
     expect(cfgOf("").admission.model).toMatchObject({ maxGroupsPerRequest: 20, concurrency: 8 });
   });
+
+  it("does not ask the model while the policy holds the group back (defer)", async () => {
+    exporter.reset();
+    const { ask, chat } = build("policy: { defer: { enabled: true } }", async () => verdict("likely_false"));
+    const out = await ask(request());
+    expect(out.results[0]).toMatchObject({ verdict: "suppress", reason: "deferred" });
+    expect(chat).not.toHaveBeenCalled();
+    await telemetry.flush();
+    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.evidence");
+    expect(events.map((e) => e.attributes?.evidence).join()).toContain("model=skipped:defer");
+  });
 });
