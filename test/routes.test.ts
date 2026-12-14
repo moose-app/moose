@@ -222,7 +222,7 @@ describe("agent routes", () => {
     expect(s.sent.at(-1)).not.toMatch(/ops-check/);
     await s.router.handle(s.task(""));
     expect(s.sent.at(-1)).toMatch(/ops-check/);
-    // The allowed user in a DM: DMs skip the channel list, as in the Slack entry.
+    // The allowed user in a DM: there only the user list counts.
     await s.router.handle(s.task("is checkout healthy?", { dm: true, reply: { kind: "slack", channel: "D1" } }));
     expect(s.system(2)).toMatch(/- ops-check: Check a service's health/);
     expect(s.submitted).toHaveLength(1);
