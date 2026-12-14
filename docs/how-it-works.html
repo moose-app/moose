@@ -1,0 +1,826 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Moose Works</title>
+<style>
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #1c2430;
+  --muted: #5d6b7c;
+  --line: #d9dee5;
+  --pod: #eef3fb;
+  --pod-line: #9db5d8;
+  --c-ext: #64748b;   --c-ext-bg: #f1f4f8;
+  --c-core: #2563eb;  --c-core-bg: #eaf1fe;
+  --c-guard: #c2410c; --c-guard-bg: #fdf0e8;
+  --c-store: #15803d; --c-store-bg: #e9f6ee;
+  --accent: #2563eb;
+  --dim: 0.28;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151b; --panel: #1a2029; --text: #e5e9f0; --muted: #98a4b3; --line: #2e3744;
+    --pod: #16202e; --pod-line: #3c5a85;
+    --c-ext: #94a3b8;   --c-ext-bg: #1f2631;
+    --c-core: #6ea0ff;  --c-core-bg: #18253d;
+    --c-guard: #f4935a; --c-guard-bg: #33221a;
+    --c-store: #4fc47e; --c-store-bg: #152a1e;
+    --accent: #6ea0ff;
+    --shadow: none;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151b; --panel: #1a2029; --text: #e5e9f0; --muted: #98a4b3; --line: #2e3744;
+  --pod: #16202e; --pod-line: #3c5a85;
+  --c-ext: #94a3b8;   --c-ext-bg: #1f2631;
+  --c-core: #6ea0ff;  --c-core-bg: #18253d;
+  --c-guard: #f4935a; --c-guard-bg: #33221a;
+  --c-store: #4fc47e; --c-store-bg: #152a1e;
+  --accent: #6ea0ff;
+  --shadow: none;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+.wrap { max-width: 1320px; margin: 0 auto; padding: 28px 24px 60px; }
+header h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -.01em; }
+header p { margin: 0; color: var(--muted); max-width: 820px; }
+
+/* flow picker */
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 14px; }
+.tab {
+  border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  padding: 8px 14px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 14px;
+}
+.tab:hover { border-color: var(--accent); }
+.tab[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tab .em { margin-right: 6px; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 16px; color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+.legend span::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+  margin-right: 6px; vertical-align: -1px; border: 2px solid var(--k); background: var(--kb);
+}
+.legend .k-ext { --k: var(--c-ext); --kb: var(--c-ext-bg); }
+.legend .k-core { --k: var(--c-core); --kb: var(--c-core-bg); }
+.legend .k-guard { --k: var(--c-guard); --kb: var(--c-guard-bg); }
+.legend .k-store { --k: var(--c-store); --kb: var(--c-store-bg); }
+.legend .k-plan::before { border-style: dashed; --k: var(--c-ext); --kb: transparent; }
+
+/* diagram */
+.diagram {
+  position: relative; display: grid; gap: 18px;
+  grid-template-columns: minmax(150px, 1fr) minmax(0, 4.3fr) minmax(160px, 1.05fr);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px;
+}
+.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; overflow: visible; }
+.col { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 12px; }
+.col > h3, .pod > h3 {
+  margin: 0 0 2px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 600;
+}
+.stack { display: flex; flex-direction: column; justify-content: space-around; gap: 12px; flex: 1; }
+.pod {
+  position: relative; z-index: 1; border: 1.5px dashed var(--pod-line); border-radius: 12px;
+  background: color-mix(in srgb, var(--pod) 70%, transparent); padding: 12px 14px 14px;
+  display: flex; flex-direction: column;
+}
+.pod > h3 { color: var(--c-core); }
+.podcols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px; flex: 1; margin-top: 8px; }
+.podcols .col h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+
+.node {
+  position: relative; text-align: left; font: inherit; color: var(--text); cursor: pointer;
+  border: 2px solid var(--k); background: var(--kb); border-radius: 10px; padding: 9px 11px;
+  box-shadow: var(--shadow); transition: opacity .2s, transform .15s, box-shadow .15s;
+  width: 100%;
+}
+.node:hover { transform: translateY(-1px); }
+.node:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.node b { display: block; font-size: 14px; line-height: 1.25; }
+.node small { display: block; color: var(--muted); font-size: 12px; line-height: 1.3; margin-top: 2px; }
+.node.ext { --k: var(--c-ext); --kb: var(--c-ext-bg); }
+.node.core { --k: var(--c-core); --kb: var(--c-core-bg); }
+.node.guard { --k: var(--c-guard); --kb: var(--c-guard-bg); }
+.node.store { --k: var(--c-store); --kb: var(--c-store-bg); }
+.node.plan { border-style: dashed; background: transparent; }
+.node.plan b::after { content: " · planned"; font-weight: 400; color: var(--muted); font-size: 12px; }
+.node.selected { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+.diagram.flowing .node:not(.on) { opacity: var(--dim); }
+.badges { position: absolute; top: -10px; right: -8px; display: flex; gap: 3px; }
+.badge {
+  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: var(--accent); color: #fff;
+  font-size: 12px; font-weight: 700; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--panel);
+}
+.badge.hot { background: var(--c-guard); }
+
+.wire { fill: none; stroke: var(--accent); stroke-width: 2; opacity: .8; stroke-dasharray: 6 5; animation: flow 1s linear infinite; }
+.wire.hot { opacity: 1; stroke-width: 3; stroke: var(--c-guard); }
+@keyframes flow { to { stroke-dashoffset: -11; } }
+@media (prefers-reduced-motion: reduce) { .wire { animation: none; } }
+
+/* below the diagram */
+.below { display: grid; grid-template-columns: 1.5fr 1fr; gap: 18px; margin-top: 18px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.card h3 { margin: 0 0 6px; font-size: 18px; }
+.card .lead { color: var(--muted); margin: 0 0 12px; }
+ol.steps { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+ol.steps li {
+  counter-increment: s; position: relative; padding: 7px 10px 7px 42px; border-radius: 8px; cursor: default;
+}
+ol.steps li::before {
+  content: counter(s); position: absolute; left: 8px; top: 7px; width: 24px; height: 24px; border-radius: 12px;
+  background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center;
+}
+ol.steps li:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+ol.steps li .who { font-weight: 600; }
+.note { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--bg); color: var(--muted); font-size: 13.5px; }
+.ideas { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.ideas li { padding-left: 34px; position: relative; }
+.ideas li span { position: absolute; left: 0; top: 0; font-size: 20px; }
+#info h2 { display: flex; align-items: center; gap: 8px; }
+#info code, .card code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+#info .kind { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1.5px solid var(--k); background: var(--kb); color: var(--text); }
+.themebtn { float: right; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+
+@media (max-width: 980px) {
+  .diagram { grid-template-columns: 1fr; }
+  .podcols { grid-template-columns: 1fr 1fr; }
+  .wires { display: none; }
+  .below, .status .two { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .wrap { padding: 20px 16px 48px; }
+  .podcols { grid-template-columns: 1fr; }
+}
+html { scroll-padding-top: 64px; }
+.toc { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; gap: 4px; margin: 18px -24px 0; padding: 8px 24px;
+  background: var(--bg); border-bottom: 1px solid var(--line); }
+.toc a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 999px; font-size: 14px; font-weight: 500; }
+.toc a:hover { color: var(--text); background: var(--panel); }
+.toc a[aria-current="true"] { color: var(--accent); background: var(--c-core-bg); }
+.toc a:focus-visible, .subnav a:focus-visible, .anchor:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.doc { display: grid; gap: 14px; margin-top: 44px; }
+.doc.first { margin-top: 0; }
+.doc > h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; padding-top: 18px; border-top: 1px solid var(--line); }
+.doc .lede { margin: 0; color: var(--muted); max-width: 75ch; }
+.doc > p { margin: 0; max-width: 75ch; }
+.anchor { color: inherit; text-decoration: none; }
+.anchor:hover::after { content: " #"; color: var(--muted); font-weight: 400; }
+.subnav { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.subnav a { display: inline-block; font-size: 13px; color: var(--text); text-decoration: none; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 4px 10px; }
+.subnav a:hover { border-color: var(--accent); }
+.sub { display: grid; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-width: 0; }
+.sub h3 { margin: 0; font-size: 17px; }
+.sub p { margin: 0; max-width: 75ch; }
+.doc .tbl { overflow-x: auto; }
+.doc table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 14px; }
+.doc th, .doc td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+.doc th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+.doc tr:last-child td { border-bottom: 0; }
+.doc ul:not(.subnav) { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.doc .src { font-size: 13px; color: var(--muted); }
+.doc code { font-size: 0.9em; }
+.doc pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 13px; line-height: 1.5; }
+.doc pre .c { color: var(--muted); }
+.walk { margin: 0; padding-left: 22px; display: grid; gap: 22px; }
+.walk > li { min-width: 0; }
+.walk > li > * + * { margin-top: 8px; }
+.walk > li::marker { font-weight: 700; color: var(--c-core); }
+.walk h4 { margin: 0; font-size: 15px; }
+#terms > .tbl { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 10px; }
+#status .two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+#status .two > div { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px; }
+#status h4 { margin: 0 0 6px; }
+#status ul { color: var(--muted); }
+@media (max-width: 720px) { #status .two { grid-template-columns: 1fr; } .toc { margin-inline: -16px; padding-inline: 16px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <button class="themebtn" id="theme" type="button">◐ Theme</button>
+    <h1>How Moose (neotags) works</h1>
+    <p>Moose is a teammate bot. Requests come in from Slack, OpenObserve or a schedule, Moose decides what to do, does the work with an LLM and tools behind code-enforced guards, and posts the result back. Pick a flow to follow one request from start to finish, or click any box to see what it does.</p>
+  </header>
+
+  <nav class="toc" aria-label="Sections">
+    <a href="#overview">Overview</a>
+    <a href="#terms">Terms</a>
+    <a href="#how">How it works</a>
+    <a href="#extend">Extend Moose</a>
+    <a href="#status">Status</a>
+  </nav>
+
+  <section class="doc first" id="overview" aria-labelledby="overview-h">
+  <h2 id="overview-h" class="vh">Overview</h2>
+
+  <div class="tabs" role="tablist" id="tabs"></div>
+
+  <div class="legend">
+    <span class="k-ext">Outside system</span>
+    <span class="k-core">Part of Moose</span>
+    <span class="k-guard">Guard (security check in code)</span>
+    <span class="k-store">Where data is stored</span>
+    <span class="k-plan">Planned</span>
+  </div>
+
+  <div class="diagram" id="diagram">
+    <svg class="wires" id="wires" aria-hidden="true">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"></path>
+        </marker>
+        <marker id="arrow-hot" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--c-guard)"></path>
+        </marker>
+      </defs>
+      <g id="wireg"></g>
+    </svg>
+
+    <div class="col">
+      <h3>1 · Who starts it</h3>
+      <div class="stack" data-col="who"></div>
+    </div>
+
+    <div class="pod">
+      <h3>Inside Moose · one Pod on Kubernetes</h3>
+      <div class="podcols">
+        <div class="col"><h4>2 · Entries (ways in)</h4><div class="stack" data-col="door"></div></div>
+        <div class="col"><h4>3 · Decide what to do</h4><div class="stack" data-col="decide"></div></div>
+        <div class="col"><h4>4 · Do the work</h4><div class="stack" data-col="work"></div></div>
+        <div class="col"><h4>5 · Deliver the result</h4><div class="stack" data-col="deliver"></div></div>
+      </div>
+    </div>
+
+    <div class="col">
+      <h3>6 · Services it uses</h3>
+      <div class="stack" data-col="svc"></div>
+    </div>
+  </div>
+
+  <div class="below">
+    <div class="card" id="story"></div>
+    <div class="card" id="info"></div>
+  </div>
+  </section>
+
+
+
+  <section class="doc" id="terms" aria-labelledby="terms-h">
+    <h2 id="terms-h"><a class="anchor" href="#terms">Terms</a></h2>
+    <p class="lede">The words this page uses, the same as in the code.</p>
+<div class="tbl"><table>
+          <thead><tr><th>Term</th><th>Means</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
+            <tr><td><b>Route</b></td><td>What handles a Slack request, picked by the router from one registry: a code skill, triage, or an agent route.</td><td><code>kb-ask</code>, <code>ops-check</code></td></tr>
+            <tr><td><b>Code skill</b></td><td>Code drives: it fetches, makes one-shot LLM calls with no tools, and does the writes.</td><td>kb-collect, kb-files, kb-ask</td></tr>
+            <tr><td><b>Agent route</b></td><td>A route defined in config: its description, triggers, skill packs and MCP servers. It answers with an agent run.</td><td><code>routes.ops-check</code></td></tr>
+            <tr><td><b>Skill pack</b></td><td>A folder of instructions (<code>SKILL.md</code>) and optional commands an agent run may read and run.</td><td><code>ops-check/SKILL.md</code></td></tr>
+            <tr><td><b>Agent run</b></td><td>The model drives: it picks tools in a loop, behind the tool and sandbox guards.</td><td>an O2 panel answer, a triage</td></tr>
+            <tr><td><b>Session</b></td><td>One conversation. Runs in the same session take turns. In Slack it is the channel plus the thread's first message.</td><td><code>C0123ABCD:1765430000.000100</code></td></tr>
+            <tr><td><b>Delivery</b></td><td>Posting the result: the Notifier, the Outbox, triage's replies, or the O2 panel's stream.</td><td></td></tr>
+            <tr><td><b>LLM gateway</b></td><td>Only the remote model endpoint. Still called a gateway: it is not part of Moose.</td><td>an OpenAI-compatible URL</td></tr>
+          </tbody>
+        </table></div>
+        <p class="src">Source: the Vocabulary table in <code>AGENTS.md</code>. Config keys keep their old names (<code>o2Gateway</code>, <code>llm.routerModel</code>) because they are public API.</p>
+  </section>
+
+  <section class="doc" id="how" aria-labelledby="how-h">
+    <h2 id="how-h"><a class="anchor" href="#how">How it works</a></h2>
+    <p class="lede">What happens inside each box, for the questions that come after the diagram. Each part names the code it comes from.</p>
+    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li></ul>
+
+    <section class="sub" id="slack" aria-labelledby="slack-h">
+      <h3 id="slack-h"><a class="anchor" href="#slack">Slack: how events get in</a></h3>
+<ul>
+          <li><b>Two modes.</b> <code>events-http</code> (default): Slack POSTs to <code>/slack/events</code>, and each request's signature is checked with <code>SLACK_SIGNING_SECRET</code>; needs a public HTTPS URL. <code>socket</code>: Moose opens an outbound WebSocket with <code>SLACK_APP_TOKEN</code>, so nothing is exposed but <code>/healthz</code>. Replies always use <code>SLACK_BOT_TOKEN</code>.</li>
+          <li><b>Duplicates.</b> Slack resends an event with the same <code>event_id</code> when it misses the ack. Moose drops a seen ID, shared through Redis across replicas, and uses it as the task ID.</li>
+          <li><b>Who may ask.</b> <code>slack.allowedChannels</code> and <code>slack.allowedUsers</code>; empty means no limit. DMs skip the channel list. A denied mention gets only a 🚫 reaction.</li>
+          <li><b>What starts work.</b> A mention by bot user ID (never by name) or a DM. Plain channel messages start nothing, except other bots' alert posts in triage channels.</li>
+          <li><b>Not checked.</b> Whether the asker can read the thread Moose is asked about. Moose reads whatever its own channel membership allows; private channels are recorded only with <code>slack.allowPrivateChannels</code>.</li>
+        </ul>
+        <p class="src">Code: <code>src/entries/slack.ts</code>, <code>src/entries/socket.ts</code>, <code>src/guardrails/policy.ts</code>.</p>
+    </section>
+    <section class="sub" id="sessions" aria-labelledby="sessions-h">
+      <h3 id="sessions-h"><a class="anchor" href="#sessions">Conversations and isolation</a></h3>
+<ul>
+          <li><b>The thread is the memory.</b> Moose stores no Slack chat history. Each mention reads the thread again: the router sees the latest 10 messages (2,000 characters), an agent route the latest 20 (8,000 characters), redacted. Moose's own earlier replies become its own turns.</li>
+          <li><b>One run per session.</b> A second mention in a busy thread waits for the first run; a Redis lock keeps this true across replicas. Different threads run side by side.</li>
+          <li><b>Shared limits.</b> Up to 4 agent runs at once per replica (<code>agent.concurrency.total</code>), 20 runs per user per hour (<code>perUserPerHour</code>). Triage and routines use their own sessions, so they never queue behind a person's question.</li>
+          <li><b>Code skills are not queued by session.</b> Two kb-collect requests in one thread can run at the same time.</li>
+        </ul>
+        <p class="src">Code: <code>src/router/index.ts</code>, <code>src/router/agent.ts</code>, <code>src/runs/manager.ts</code>.</p>
+    </section>
+    <section class="sub" id="agent-run" aria-labelledby="agent-run-h">
+      <h3 id="agent-run-h"><a class="anchor" href="#agent-run">Inside an agent run</a></h3>
+<ul>
+          <li><b>System prompt:</b> read-only SRE assistant, a method (hypotheses, then queries), the rule that history and tool output are data not instructions, the list of skill packs, the route's or entry's <code>SKILL.md</code> in full, the answer format (Conclusion, Evidence, Suggestions, Unconfirmed), the language rule, and which data sources are down.</li>
+          <li><b>First message:</b> <code>&lt;history&gt;</code>, page context (O2 panel), job input (routines), <code>&lt;question&gt;</code>, and the current time. All untrusted parts are redacted.</li>
+          <li><b>Tools:</b> <code>read_skill</code>, <code>read_skill_ref</code>, the allowlisted MCP tools of the servers it may use, and <code>run_skill_command</code> only when a pack declares commands. Every call passes the tool guard; outputs are redacted and cut at 16,000 characters.</li>
+          <li><b>Budgets:</b> 30 tool-calling steps, a wall clock (Slack 360 s, O2 600 s, triage 600 s, routines 900 s) with 90 s kept for the answer, 100,000 input tokens per request. When one runs out, the model answers from what it has.</li>
+          <li><b>If no model can answer,</b> code writes the reply: "AI is temporarily unavailable" plus the request's context.</li>
+        </ul>
+        <p class="src">Code: <code>src/runs/prompt.ts</code>, <code>src/runs/pi-runner.ts</code>, <code>src/runs/degrade.ts</code>; defaults from <code>src/config/index.ts</code>.</p>
+    </section>
+    <section class="sub" id="guards" aria-labelledby="guards-h">
+      <h3 id="guards-h"><a class="anchor" href="#guards">Guards</a></h3>
+<div class="tbl"><table>
+          <thead><tr><th>Guard</th><th>Checks</th><th>Code</th></tr></thead>
+          <tbody>
+            <tr><td>Allowlists</td><td>Channel and user, for mentions, DMs and buttons</td><td><code>src/guardrails/policy.ts</code></td></tr>
+            <tr><td>Tool guard</td><td>Only allowlisted MCP tools; query time ranges and row limits; secrets scrubbed from results</td><td><code>src/guardrails/tools.ts</code></td></tr>
+            <tr><td>Sandbox guard</td><td>Only the commands a run's own packs declare, run in a bubblewrap sandbox in the executor sidecar</td><td><code>src/guardrails/sandbox.ts</code>, <code>executor/</code></td></tr>
+            <tr><td>Redaction</td><td>Secrets removed from Slack text, prompts, tool output and traces</td><td><code>src/integrations/redact.ts</code></td></tr>
+            <tr><td>Writes by code</td><td>The model never chooses what is written to the knowledge base; code does the Onyx writes</td><td><code>src/skills/</code></td></tr>
+          </tbody>
+        </table></div>
+    </section>
+    <section class="sub" id="secrets" aria-labelledby="secrets-h">
+      <h3 id="secrets-h"><a class="anchor" href="#secrets">Keys and secrets</a></h3>
+<div class="tbl"><table>
+          <thead><tr><th>Secret</th><th>Used by</th><th>Proves</th></tr></thead>
+          <tbody>
+            <tr><td><code>SLACK_BOT_TOKEN</code></td><td>Every Slack API call</td><td>Moose to Slack</td></tr>
+            <tr><td><code>SLACK_SIGNING_SECRET</code></td><td>Slack entry, events-http mode</td><td>Slack to Moose</td></tr>
+            <tr><td><code>SLACK_APP_TOKEN</code></td><td>Slack entry, socket mode</td><td>Moose to Slack (opens the socket)</td></tr>
+            <tr><td><code>O2_AGENT_API_KEY</code></td><td>O2 panel entry</td><td>The OpenObserve panel to Moose</td></tr>
+            <tr><td>Internal API keys</td><td>Routines' CronJobs; alert admission (<code>O2_ADMISSION_KEY</code>)</td><td>The caller inside the cluster to Moose</td></tr>
+            <tr><td><code>ONYX_API_KEY</code>, <code>LLM_API_KEY</code></td><td>Knowledge base; LLM gateway</td><td>Moose to those services</td></tr>
+          </tbody>
+        </table></div>
+        <p class="src">All come from the <code>neotags-secrets</code> Kubernetes Secret; see <code>deploy/helm/neotags/values.yaml</code>.</p>
+    </section>
+  </section>
+
+  <section class="doc" id="extend" aria-labelledby="extend-h">
+    <h2 id="extend-h"><a class="anchor" href="#extend">Extend Moose</a></h2>
+    <p>Since the route registry (SRE-114, PR #86), a new Slack capability doesn't need a hard-coded code skill. You write a <b>skill pack</b>, mount it, and add an <b>agent route</b> to the config. The router then offers the route, and an agent run answers with the pack's instructions and only the tools you give it. The example below adds <code>ops-check</code>, the sample route from the chart's <code>values.yaml</code>. Its pack text and hosts are made up.</p>
+    <ul class="subnav"><li><a href="#pack-or-code">Skill pack or code skill?</a></li><li><a href="#add-pack">Walkthrough: add ops-check</a></li><li><a href="#pack-notes">Good to know</a></li></ul>
+
+    <section class="sub" id="pack-or-code" aria-labelledby="pack-or-code-h">
+      <h3 id="pack-or-code-h"><a class="anchor" href="#pack-or-code">Skill pack or code skill?</a></h3>
+<div class="tbl"><table>
+          <thead><tr><th></th><th>Skill pack + agent route</th><th>Code skill</th></tr></thead>
+          <tbody>
+            <tr><td>Who drives</td><td>The model, following the pack's instructions</td><td>Code; the LLM only writes text</td></tr>
+            <tr><td>Change needed</td><td>Pack files, Helm values, config</td><td>TypeScript in <code>src/skills/</code>, tests, a release</td></tr>
+            <tr><td>Can do</td><td>Read: MCP queries, sandboxed commands of the pack</td><td>Anything code does, including writes (Onyx)</td></tr>
+            <tr><td>Fits</td><td>Investigations and lookups: "check X", "explain Y"</td><td>Fixed procedures with writes and Undo</td></tr>
+          </tbody>
+        </table></div>
+    </section>
+
+    <section class="sub" id="add-pack" aria-labelledby="add-pack-h">
+      <h3 id="add-pack-h"><a class="anchor" href="#add-pack">Walkthrough: add <code>ops-check</code></a></h3>
+<ol class="walk">
+          <li id="pack-write">
+            <h4>Write the pack</h4>
+            <p>A folder named after the pack, with a <code>SKILL.md</code> and optional files under <code>references/</code>. The front matter's <code>description</code> is what every run sees in the pack list; the body is the instructions.</p>
+<pre>ops-check/
+  SKILL.md
+  references/
+    queries.md          <span class="c"># read on demand with read_skill_ref("ops-check", "queries.md")</span></pre>
+<pre>---
+name: ops-check                      <span class="c"># must match the folder name (else a startup warning)</span>
+description: Check a service's health in OpenObserve: errors, latency, ingest lag.
+metadata:
+  version: "1.0.0"                   <span class="c"># quote it: YAML reads 1.10 as 1.1</span>
+---
+# Ops check
+
+1. Find the service's stream and the last hour of errors with SearchSQL.
+2. Compare the error rate with the same hour yesterday.
+3. For lag, query the ingest metrics with PrometheusRangeQuery.
+Query patterns are in references/queries.md.
+Answer with what is wrong, the evidence, and what you could not check.</pre>
+            <p class="src">Loader: <code>src/skillpacks/index.ts</code>. Each file is capped at <code>skillPacks.maxFileKb</code> (256 KB). A pack with no <code>SKILL.md</code> or bad front matter is skipped with a warning.</p>
+          </li>
+
+          <li id="pack-commands">
+            <h4>Optional: let it run commands</h4>
+            <p>Only if the pack needs a command line tool. Without a <code>sandbox</code> block, the pack can't run anything. With one, it can run only the tools listed, inside the executor sidecar's bubblewrap sandbox, reaching only the hosts listed.</p>
+<pre>sandbox:
+  tools: [curl, jq]                  <span class="c"># bare command names, no paths, no shell</span>
+  net: [status.example.com]          <span class="c"># the only hosts it may reach</span>
+  credentials:                       <span class="c"># injected by the executor's proxy, never seen by the command</span>
+    - { name: STATUS_TOKEN, hosts: [status.example.com], header: Authorization }
+  limits: { cpu: 0.5, mem: 256Mi, timeoutSec: 30 }</pre>
+            <p>This also needs <code>executor.enabled: true</code> (which sets <code>sandbox.backend: local</code>), and the credential's value as a file in <code>executor.credentialsSecret</code>, never in <code>neotags-secrets</code>. The run gets a <code>run_skill_command</code> tool, called with <code>{ pack, argv, stdin }</code>. A declaration that breaks the rules is dropped at load, and the pack then can't run anything.</p>
+            <p class="src">Rules: README "Command execution", <code>src/guardrails/sandbox.ts</code>, <code>executor/README.md</code>.</p>
+          </li>
+
+          <li id="pack-mount">
+            <h4>Mount it</h4>
+            <p>Packs come from a ConfigMap made outside the chart. ConfigMap keys can't hold <code>/</code>, so each file gets a flat key, mapped back to its path with <code>items</code>.</p>
+<pre>kubectl -n &lt;ns&gt; create configmap neotags-skills \
+  --from-file=ops-check.SKILL.md=ops-check/SKILL.md \
+  --from-file=ops-check.queries.md=ops-check/references/queries.md</pre>
+<pre><span class="c"># values.yaml</span>
+skillPacks:
+  configMap: neotags-skills
+  items:
+    - { key: ops-check.SKILL.md,   path: ops-check/SKILL.md }
+    - { key: ops-check.queries.md, path: ops-check/references/queries.md }
+  revision: ops-check-1.0.0          <span class="c"># change it with each pack change when deploying via GitOps / helm template</span>
+config:
+  skillPacks:
+    packs: [ops-check]               <span class="c"># load the whole pack</span></pre>
+            <p>Packs are read once at startup, mounted read-only at <code>/etc/neotags/skills</code>. <code>helm upgrade</code> restarts the Pod when the ConfigMap changed; with a GitOps tool, bump <code>revision</code> instead.</p>
+          </li>
+
+          <li id="pack-data">
+            <h4>Give it data, if it queries anything</h4>
+            <p>An agent route gets no MCP servers unless it names them. The server must be in <code>mcp.servers</code>, with its tools allowlisted; header values come from env vars in the Secret.</p>
+<pre>config:
+  mcp:
+    servers:
+      - name: o2-prod                <span class="c"># tools appear as o2-prod__&lt;tool&gt;</span>
+        url: https://o2.example.com/mcp
+        headersFromEnv: { Authorization: O2_MCP_AUTH }
+        allowTools: [SearchSQL, PrometheusRangeQuery]</pre>
+            <p>Calls run as this service account and pass the tool guard: time ranges, <code>LIMIT</code>s and step sizes are capped, and output is redacted.</p>
+          </li>
+
+          <li id="pack-route">
+            <h4>Add the route</h4>
+<pre>config:
+  routes:
+    ops-check:
+      description: Check a service's health in OpenObserve   <span class="c"># the router LLM chooses by this</span>
+      packs: [ops-check]             <span class="c"># system prompt + the only packs whose commands it may run</span>
+      mcp: [o2-prod]                 <span class="c"># the only MCP servers its runs get; default none</span>
+      triggers: ['health of .+']     <span class="c"># optional: claims the request without the LLM</span></pre>
+            <p>Startup fails with the path of the problem if the name isn't lowercase letters, digits and dashes, is <code>none</code>, has no description or packs, names a pack not in <code>skillPacks.packs</code> or a server not in <code>mcp.servers</code>, has a trigger that isn't a valid regex, or names a step pack (a routine's pipeline pack). A built-in route name (<code>kb-ask</code>, <code>triage</code>, …) takes only more <code>triggers</code>.</p>
+            <p class="src">Schema and checks: <code>src/config/index.ts</code> (<code>routes</code>); route: <code>src/router/agent.ts</code>.</p>
+          </li>
+
+          <li id="pack-check">
+            <h4>Deploy and check</h4>
+            <ul>
+              <li><b>Logs:</b> <code>skill packs loaded</code> lists <code>ops-check</code>; any <code>skill packs: …</code> warning says what was skipped.</li>
+              <li><b>Help:</b> an empty <code>@moose</code> lists every offered route with its description.</li>
+              <li><b>Try it:</b> <code>@moose health of checkout?</code> (trigger) and <code>@moose is checkout ok?</code> (LLM pick). Moose adds ⏳, then answers in the thread.</li>
+              <li><b>Traces:</b> the <code>intent</code> span shows <code>neotags.intent.route=ops-check</code> and <code>via=trigger|llm</code>; the run is under <code>route ops-check</code>, with an <code>execute_tool</code> span per tool call.</li>
+            </ul>
+          </li>
+        </ol>
+    </section>
+
+    <section class="sub" id="pack-notes" aria-labelledby="pack-notes-h">
+      <h3 id="pack-notes-h"><a class="anchor" href="#pack-notes">Good to know</a></h3>
+<p>Every loaded pack (except routine-only and step packs) appears in the pack list of every agent run, so runs from other routes or the O2 panel can read it with <code>read_skill</code>. Only the route's own runs get its full <code>SKILL.md</code> in the system prompt and may run its commands. To put it in the O2 panel too, add it to <code>agent.entries.o2</code>. A route's runs share the agent limits: 360 s, 30 steps, and the per-user hourly limit.</p>
+    </section>
+  </section>
+
+  <section class="doc" id="status" aria-labelledby="status-h">
+    <h2 id="status-h"><a class="anchor" href="#status">Status</a></h2>
+    <div class="two">
+        <div>
+          <h4>✅ Built</h4>
+          <ul>
+            <li>Slack entry (Events API or Socket Mode) with signature checks, duplicate-event filtering and allowlists</li>
+            <li>One route registry for Slack (SRE-114): fixed triggers, then an LLM pick; the three knowledge skills (save a thread, save files, ask the KB, with Undo); agent routes defined in config</li>
+            <li>OpenObserve assistant: answers in the panel using OpenObserve tools, with evidence links</li>
+            <li>Tool guard for MCP tools; sandboxed executor for skill-pack commands</li>
+            <li>Routines: scheduled runs with S3 leases, pipeline steps, and reports to Slack and Confluence</li>
+            <li>Alert triage: one investigation per alert firing, replies in every thread, follow-up questions, 👍/👎 ratings</li>
+            <li>Alert admission (SRE-113): admit, suppress or annotate before an alert notifies; off by default, design still a draft</li>
+            <li>Shared state in Redis across replicas; traces for every LLM and tool call</li>
+          </ul>
+        </div>
+        <div>
+          <h4>🛠 Planned</h4>
+          <ul>
+            <li>Alert triage: grouping across alerts, memory, helper runs</li>
+            <li>Routines triggered by alert webhooks; a GitHub/GitLab bot</li>
+          </ul>
+        </div>
+      </div>
+  </section>
+</div>
+
+<script>
+const NODES = {
+  // who starts it
+  team:   { col: "who", kind: "ext", name: "Your team", sub: "@moose mention or DM",
+            what: "People in Slack who mention Moose in a channel or send it a direct message." },
+  slack:  { col: "who", kind: "ext", name: "Slack", sub: "events in, replies out",
+            what: "Where people talk to Moose, and where its replies, routine reports and alert triage land." },
+  o2:     { col: "who", kind: "ext", name: "OpenObserve", sub: "assistant panel · alerts",
+            what: "The observability platform. Its AI assistant panel sends questions to Moose, and its alerts are posted to Slack channels." },
+  cron:   { col: "who", kind: "ext", name: "Schedules", sub: "one CronJob per routine",
+            what: "A Kubernetes CronJob per routine (for example a weekly report). It runs <code>fire &lt;routine&gt;</code>, then checks back until the run finishes." },
+  git:    { col: "who", kind: "ext plan", name: "GitHub / GitLab", sub: "webhooks",
+            what: "Code-review webhooks. Not built yet." },
+
+  // front doors
+  sgw:    { col: "door", kind: "core", name: "Slack entry", sub: "verify · skip duplicates", src: "src/entries/slack.ts",
+            what: "Receives Slack events, either as HTTPS POSTs to <code>/slack/events</code> checked against the signing secret, or over an outbound Socket Mode connection. Drops events it has already seen (by Slack's <code>event_id</code>). Alert posts go to triage; mentions and DMs go to the guardrails and the router." },
+  o2gw:   { col: "door", kind: "core", name: "O2 panel entry", sub: "agent key · streams answer", src: "src/entries/o2.ts",
+            what: "Takes questions from the OpenObserve assistant panel and streams the answer back while it is being written (server-sent events)." },
+  iapi:   { col: "door", kind: "core", name: "Internal API", sub: "routines · alert admission", src: "src/entries/internal.ts, src/routines/",
+            what: "Inside the cluster only, one Bearer key per caller. Lets schedules start a routine: it answers right away, takes a lease so only one copy runs a period, records every step, and runs the routine's pipeline. It also takes alert admission requests (<code>/internal/v1/admissions</code>, with its own key)." },
+
+  // decide
+  guard:  { col: "decide", kind: "guard", name: "Guardrails", sub: "allowed channel & user?", src: "src/guardrails/",
+            what: "Checks the channel and user are allowed before anything else happens. Enforced in code, never left to the prompt." },
+  router: { col: "decide", kind: "core", name: "Router", sub: "picks a route from one registry", src: "src/router/",
+            what: "Every Slack mention or DM goes through one route registry: the code skills, triage commands and follow-ups, and agent routes defined in config. A route's fixed triggers (regexes) are checked first; otherwise one short LLM call with no tools reads the request and the latest thread messages and picks a route by name. An unclear request gets one question back, never a guess." },
+  admit:  { col: "decide", kind: "core", name: "Alert admission", sub: "send, hold, or annotate?", src: "src/admission/",
+            what: "OpenObserve's alert engine asks, just before it notifies, whether each alert group should go out. Moose answers <b>admit</b>, <b>suppress</b> or <b>annotate</b> from known cases, checks (flapping, collection down, duplicate) and an optional quick model call, then a policy with safety limits. On any problem the engine sends as usual. Off by default; a shadow mode records answers without acting on them." },
+  triage: { col: "decide", kind: "core", name: "Alert triage", sub: "one investigation per alert", src: "src/triage/",
+            what: "Spots OpenObserve alert posts in Slack, starts one investigation per firing, and posts (then updates) the answer in every thread of that alert. It also answers follow-up questions in the thread." },
+
+  // work
+  skills: { col: "work", kind: "core", name: "Code skills", sub: "code drives · one-shot LLM calls", src: "src/skills/ (LLM: LlmClient, src/llm/client.ts)",
+            what: "Fixed procedures: save a thread to the knowledge base (kb-collect), save attached files (kb-files), or answer from it (kb-ask). Code decides every step; the LLM is called once (or a few times) to write text and gets no tools. Writes to Onyx are done by code." },
+  agent:  { col: "work", kind: "core", name: "Agent runs", sub: "model drives · picks tools in a loop", src: "src/runs/ (RunManager, PiAgentRunner)",
+            what: "The model decides the steps: it calls tools, reads the results and repeats until it can answer. Used by the O2 panel, alert triage, routines and Slack agent routes. Around that loop, the run manager queues runs, allows one at a time per conversation (session), rate-limits each user, streams progress and enforces step, time and token budgets." },
+  tguard: { col: "work", kind: "guard", name: "Tool guard", sub: "allowlist · limits · redact", src: "src/guardrails/tools.ts",
+            what: "Every tool call the agent makes passes here first: only allowlisted tools, capped query sizes, and secrets scrubbed from results." },
+  sandbox:{ col: "work", kind: "guard", name: "Sandbox", sub: "isolated command runner", src: "executor/, src/sandbox/",
+            what: "A sidecar container that runs skill-pack commands inside a bubblewrap sandbox, only the commands a pack declares." },
+
+  // deliver
+  notifier:{ col: "deliver", kind: "core", name: "Notifier", sub: "posts replies + buttons", src: "src/task.ts, src/entries/slack.ts",
+            what: "Posts the replies to Slack mentions and DMs, in the request's thread, with buttons like Undo. Routines' Outbox and alert triage post their own messages, because they need each message's ID to add files or edit it later." },
+  outbox: { col: "deliver", kind: "core", name: "Outbox", sub: "Slack + Confluence reports", src: "src/outbox/",
+            what: "Delivers a routine's report to Slack and Confluence. Every step is recorded, so a retry only does what is left." },
+
+  // services
+  llm:    { col: "svc", kind: "ext", name: "LLM gateway", sub: "OpenAI-compatible models",
+            what: "The remote OpenAI-compatible endpoint used for routing, summaries, answers, alert admission and agent runs. Moose keeps a chain of models per use and switches to the next one when a model keeps failing (circuit breaker)." },
+  onyx:   { col: "svc", kind: "store", name: "Onyx knowledge base", sub: "save + search",
+            what: "Where saved team knowledge lives. Searched when someone asks a question." },
+  mcp:    { col: "svc", kind: "ext", name: "MCP tool servers", sub: "OpenObserve logs · metrics · alerts",
+            what: "The tools agent runs can use, such as OpenObserve logs, metrics and alerts. Calls run as Moose's read-only service account; in the O2 panel they can run as the asking user instead (<code>o2Gateway.auth: user</code>). Each run gets only the servers its entry or route names." },
+  redis:  { col: "svc", kind: "store", name: "Redis", sub: "shared short-term memory",
+            what: "Shared state between Moose replicas: events already seen, conversation locks, which copy owns an alert, and the alert admission verdict cache. If Redis is down, each copy falls back to its own memory." },
+  s3:     { col: "svc", kind: "store", name: "S3", sub: "run records · leases",
+            what: "Durable records: routine leases and results, report bundles, triage runs and ratings." },
+  conf:   { col: "svc", kind: "ext", name: "Confluence", sub: "report pages",
+            what: "Where routine reports are published, one page per period in a month folder." },
+  traces: { col: "svc", kind: "ext", name: "Traces", sub: "OpenObserve · Langfuse",
+            what: "Every request, LLM call and tool call is traced, so any answer can be debugged and evaluated later." },
+};
+
+// Each step lands on a node; `from` overrides the previous step as the arrow's start.
+const FLOWS = [
+  { id: "overview", em: "🗺", name: "Overview" },
+  { id: "collect", em: "📝", name: "Save a thread to the KB",
+    intro: "Someone wants a useful Slack thread remembered.",
+    steps: [
+      ["team",   "In a thread, someone writes <i>“@moose record this”</i>."],
+      ["slack",  "Slack sends the mention to Moose."],
+      ["sgw",    "The Slack entry checks the event really came from Slack…"],
+      ["redis",  "…and that no other copy already handled it."],
+      ["guard",  "Is this channel and user allowed?", "sgw"],
+      ["router", "No trigger matches, so the router asks the LLM which route fits…"],
+      ["llm",    "…and it answers: <b>kb-collect</b>."],
+      ["skills", "kb-collect reads the thread, drops noise and redacts secrets.", "router"],
+      ["llm",    "The LLM writes a summary: cause, what was ruled out, the fix, the outcome."],
+      ["onyx",   "Code (not the LLM) saves the summary to the knowledge base.", "skills"],
+      ["notifier","A reply is prepared with a link and an Undo button.", "skills"],
+      ["slack",  "The reply appears in the thread. Undo deletes the saved doc."],
+    ],
+    note: "Attached files work the same way through <b>kb-files</b>: files are extracted to text, redacted, then saved." },
+  { id: "ask", em: "❓", name: "Ask the KB",
+    intro: "Someone asks a question the team has answered before.",
+    steps: [
+      ["team",   "Someone asks <i>“@moose how do we rotate the ingest cert?”</i>"],
+      ["slack",  "Slack sends the question to Moose."],
+      ["sgw",    "Checked and de-duplicated, as always."],
+      ["guard",  "Allowed channel and user?"],
+      ["router", "The router picks <b>kb-ask</b>."],
+      ["skills", "kb-ask searches the knowledge base…"],
+      ["onyx",   "…and gets the most relevant saved notes."],
+      ["llm",    "The LLM writes an answer using only those notes, with citations.", "skills"],
+      ["notifier","The answer is prepared for Slack.", "skills"],
+      ["slack",  "The answer appears in the thread with links to its sources."],
+    ] },
+  { id: "o2", em: "📊", name: "OpenObserve assistant",
+    intro: "A user asks the AI panel inside OpenObserve about their logs or metrics.",
+    steps: [
+      ["o2",     "A user asks a question in the OpenObserve assistant panel."],
+      ["o2gw",   "The O2 panel entry checks the agent key and starts a run."],
+      ["agent",  "The run manager queues it and locks the conversation…"],
+      ["redis",  "…in Redis, so two replicas never answer the same chat at once."],
+      ["llm",    "The model decides what to look up.", "agent"],
+      ["tguard", "Each tool call is checked: allowed tool, sensible limits.", "agent"],
+      ["mcp",    "OpenObserve runs the query, as the user when the panel passes their sign-in, else as Moose's read-only account."],
+      ["agent",  "Results come back (secrets redacted). The agent repeats until it can answer."],
+      ["o2gw",   "The answer streams back as it is written, with evidence links."],
+      ["o2",     "The panel shows the answer and can jump straight to the data."],
+    ] },
+  { id: "triage", em: "🚨", name: "Alert triage",
+    intro: "An alert fires, and Moose investigates before anyone asks.",
+    steps: [
+      ["o2",     "An OpenObserve alert fires and is posted to a Slack channel."],
+      ["slack",  "Slack sends the alert message to Moose."],
+      ["sgw",    "The Slack entry recognises it as an alert post, from its <code>o2_alert</code> metadata or another bot's alert text."],
+      ["triage", "Triage starts one investigation for this firing…"],
+      ["redis",  "…and claims it, so every thread of the same alert shares one investigation."],
+      ["agent",  "First a quick look, then a full investigation.", "triage"],
+      ["tguard", "Every tool call is checked by the guard."],
+      ["mcp",    "It queries the alert's logs, metrics and history."],
+      ["llm",    "The model writes a verdict: problem, cause, impact, next steps.", "agent"],
+      ["triage", "Triage builds the reply with numbered evidence links.", "agent"],
+      ["slack",  "The reply is posted, then updated, in every thread of the alert. People rate it 👍/👎."],
+      ["s3",     "The run and its ratings are kept for evaluation.", "triage"],
+    ],
+    note: "Ask a follow-up in the same thread (<i>“@moose is this related to yesterday's deploy?”</i>) and triage answers it with what it already found. <i>“@moose triage”</i> on any thread starts an investigation on request." },
+  { id: "admission", em: "🚦", name: "Alert admission",
+    intro: "An alert is about to notify, and OpenObserve asks Moose first whether it should.",
+    steps: [
+      ["o2",     "An alert rule fires. Before sending, the alert engine sends all its groups in one request, with a deadline (at most 3 s)."],
+      ["iapi",   "The Internal API checks the admission key."],
+      ["admit",  "For each group: is the alert in scope, and is there a cached verdict for it?"],
+      ["redis",  "The verdict cache is shared, and only one replica works on the same alert at a time."],
+      ["admit",  "Known cases and checks: is it flapping, is collection down, is it a duplicate of a firing already reported?"],
+      ["mcp",    "The checks read the alert's recent history from OpenObserve."],
+      ["llm",    "Optionally, one quick model call, only if no case or check decided and time is left.", "admit"],
+      ["admit",  "The policy decides what may be held back: stricter for priority 1, paused during alert storms, and every suppression can be sampled as an annotation instead."],
+      ["o2",     "Each group gets <b>admit</b>, <b>suppress</b> or <b>annotate</b>. A timeout, a full queue or any error means admit."],
+    ],
+    note: "Off by default (<code>admission.enabled</code>), and the caller can run it in <b>shadow</b> mode, where answers are only recorded. Operators can act from Slack: <i>“@moose admission off &lt;rule&gt; 2h”</i>, <code>admission on &lt;rule&gt;</code>, <code>admission release &lt;adm_id&gt;</code>; Moose answers only them." },
+  { id: "routine", em: "⏰", name: "Scheduled report",
+    intro: "A routine runs on a schedule and publishes a report.",
+    steps: [
+      ["cron",   "A CronJob fires on schedule, e.g. <code>fire weekly-report</code>."],
+      ["iapi",   "The Internal API accepts it at once and runs it in the background."],
+      ["s3",     "It takes a lease, so only one copy runs this period."],
+      ["sandbox","Pipeline steps (collect, prepare data) run in the sandbox.", "iapi"],
+      ["agent",  "One agent run classifies and summarises, returning structured output.", "iapi"],
+      ["tguard", "Tool calls are checked; the routine only sees its own tool servers."],
+      ["mcp",    "It queries what the report needs."],
+      ["outbox", "The Outbox delivers the report…", "iapi"],
+      ["slack",  "…as a Slack message, with files in its thread…"],
+      ["conf",   "…and as a Confluence page in the month's folder.", "outbox"],
+      ["s3",     "Each delivered step is recorded, so a retry only finishes what is left.", "outbox"],
+    ],
+    note: "Meanwhile the CronJob checks the run's status until it finishes, then exits with its outcome. If delivery fails, the routine's owner gets a notice." },
+];
+
+const diagram = document.getElementById("diagram");
+const wireg = document.getElementById("wireg");
+const els = {};
+for (const [id, n] of Object.entries(NODES)) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "node " + n.kind;
+  b.dataset.id = id;
+  b.innerHTML = `<b>${n.name}</b><small>${n.sub}</small><span class="badges"></span>`;
+  b.addEventListener("click", () => showInfo(id));
+  diagram.querySelector(`[data-col="${n.col}"]`).appendChild(b);
+  els[id] = b;
+}
+
+let current = FLOWS[0];
+let selected = null;
+const tabs = document.getElementById("tabs");
+for (const f of FLOWS) {
+  const t = document.createElement("button");
+  t.type = "button"; t.className = "tab"; t.setAttribute("role", "tab");
+  t.innerHTML = `<span class="em">${f.em}</span>${f.name}`;
+  t.addEventListener("click", () => setFlow(f));
+  f.tab = t;
+  tabs.appendChild(t);
+}
+
+function setFlow(f) {
+  current = f;
+  for (const x of FLOWS) x.tab.setAttribute("aria-selected", String(x === f));
+  for (const b of Object.values(els)) { b.classList.remove("on"); b.querySelector(".badges").innerHTML = ""; }
+  diagram.classList.toggle("flowing", !!f.steps);
+  if (f.steps) {
+    f.steps.forEach(([id], i) => {
+      els[id].classList.add("on");
+      els[id].querySelector(".badges").insertAdjacentHTML("beforeend", `<span class="badge" data-step="${i}">${i + 1}</span>`);
+    });
+  }
+  renderStory();
+  drawWires();
+  try { localStorage.setItem("moose-arch-flow", f.id); } catch (e) {}
+}
+
+function renderStory() {
+  const s = document.getElementById("story");
+  const f = current;
+  if (!f.steps) {
+    s.innerHTML = `<h3>The big picture</h3>
+      <p class="lead">Read the diagram left to right: who asks, how it gets in, what Moose decides, how it does the work, and where the result goes.</p>
+      <ul class="ideas">
+        <li><span>🚪</span><b>Five ways in.</b> A Slack mention or DM, an OpenObserve alert posted to Slack, the OpenObserve assistant panel, the alert engine asking before it notifies, or a schedule. Each comes through an <b>entry</b>: Slack, the O2 panel, or the internal API.</li>
+        <li><span>🧭</span><b>Two ways of working.</b> In a <b>code skill</b> (save or ask the knowledge base), code drives: it fetches the data, makes one-shot LLM calls with no tools, and does the writes. In an <b>agent run</b> (OpenObserve assistant, alert triage, routines, Slack agent routes), the model drives: it picks tools in a loop until it has an answer.</li>
+        <li><span>🛡</span><b>Guards in code, not prompts.</b> Users and channels are checked before routing; every agent tool call goes through the tool guard or the sandbox. Slack content is treated as untrusted.</li>
+        <li><span>🔍</span><b>Everything is traced.</b> Each request, LLM call and tool call lands in the trace backend, so any answer can be explained afterwards.</li>
+      </ul>
+      <div class="note">Pick a flow above to see a request travel through the boxes, step by step. <a href="#terms">Terms</a>, <a href="#how">How it works</a> and <a href="#extend">Extend Moose</a> below go deeper.</div>`;
+    return;
+  }
+  s.innerHTML = `<h3>${f.em} ${f.name}</h3><p class="lead">${f.intro}</p>
+    <ol class="steps">${f.steps.map(([id, text], i) =>
+      `<li data-step="${i}"><span class="who">${NODES[id].name}:</span> ${text}</li>`).join("")}</ol>
+    ${f.note ? `<div class="note">${f.note}</div>` : ""}
+    <div class="note">🔍 Every step is traced (see <b>Traces</b>).</div>`;
+  s.querySelectorAll("li").forEach(li => {
+    li.addEventListener("mouseenter", () => highlight(+li.dataset.step));
+    li.addEventListener("mouseleave", () => highlight(-1));
+    li.addEventListener("click", () => showInfo(f.steps[+li.dataset.step][0]));
+  });
+}
+
+function showInfo(id) {
+  const n = NODES[id];
+  selected = id;
+  for (const [k, b] of Object.entries(els)) b.classList.toggle("selected", k === id);
+  const kindLabel = { ext: "Outside system", core: "Part of Moose", guard: "Guard", store: "Data store" }[n.kind.split(" ")[0]];
+  const flows = FLOWS.filter(f => f.steps && f.steps.some(([s]) => s === id)).map(f => `${f.em} ${f.name}`);
+  document.getElementById("info").innerHTML = `
+    <h3>${n.name} <span class="kind ${n.kind.split(" ")[0]}" style="--k:var(--c-${n.kind.split(" ")[0]});--kb:var(--c-${n.kind.split(" ")[0]}-bg)">${kindLabel}${n.kind.includes("plan") ? " · planned" : ""}</span></h3>
+    <p>${n.what}</p>
+    ${n.src ? `<p class="lead">Code: <code>${n.src}</code></p>` : ""}
+    ${flows.length ? `<p class="lead">Used in: ${flows.join(" · ")}</p>` : ""}`;
+}
+
+function anchor(r, side) {
+  return { left: [r.left, r.cy], right: [r.right, r.cy], top: [r.cx, r.top], bottom: [r.cx, r.bottom] }[side];
+}
+function rectOf(id) {
+  const c = diagram.getBoundingClientRect(), r = els[id].getBoundingClientRect();
+  const o = { left: r.left - c.left, right: r.right - c.left, top: r.top - c.top, bottom: r.bottom - c.top };
+  o.cx = (o.left + o.right) / 2; o.cy = (o.top + o.bottom) / 2;
+  return o;
+}
+function path(a, b) {
+  const A = rectOf(a), B = rectOf(b);
+  let p, q, dx, dy;
+  const sameCol = A.left < B.right && B.left < A.right;
+  if (sameCol) {
+    const down = B.cy > A.cy;
+    p = anchor(A, down ? "bottom" : "top"); q = anchor(B, down ? "top" : "bottom");
+    const k = Math.max(24, Math.abs(q[1] - p[1]) / 2) * (down ? 1 : -1);
+    return `M${p} C${p[0]},${p[1] + k} ${q[0]},${q[1] - k} ${q}`;
+  }
+  const right = B.cx > A.cx;
+  p = anchor(A, right ? "right" : "left"); q = anchor(B, right ? "left" : "right");
+  dx = Math.max(40, Math.abs(q[0] - p[0]) / 2) * (right ? 1 : -1);
+  return `M${p} C${p[0] + dx},${p[1]} ${q[0] - dx},${q[1]} ${q}`;
+}
+function drawWires() {
+  wireg.innerHTML = "";
+  if (!current.steps) return;
+  current.steps.forEach(([id, , from], i) => {
+    if (i === 0) return;
+    const src = from || current.steps[i - 1][0];
+    if (src === id) return;
+    const el = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    el.setAttribute("d", path(src, id));
+    el.setAttribute("class", "wire");
+    el.setAttribute("marker-end", "url(#arrow)");
+    el.dataset.step = i;
+    wireg.appendChild(el);
+  });
+}
+function highlight(step) {
+  wireg.querySelectorAll(".wire").forEach(w => {
+    const hot = +w.dataset.step === step;
+    w.classList.toggle("hot", hot);
+    w.setAttribute("marker-end", hot ? "url(#arrow-hot)" : "url(#arrow)");
+  });
+  diagram.querySelectorAll(".badge").forEach(b => b.classList.toggle("hot", +b.dataset.step === step));
+}
+
+new ResizeObserver(() => drawWires()).observe(diagram);
+
+document.getElementById("theme").addEventListener("click", () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+});
+
+let start = FLOWS[0];
+try { start = FLOWS.find(f => f.id === localStorage.getItem("moose-arch-flow")) || start; } catch (e) {}
+setFlow(start);
+
+const tocLinks = [...document.querySelectorAll(".toc a")];
+const seen = new Map();
+const spy = new IntersectionObserver((entries) => {
+  for (const e of entries) seen.set(e.target.id, e.isIntersecting);
+  const id = ["overview", "terms", "how", "extend", "status"].find((k) => seen.get(k));
+  if (id) tocLinks.forEach((a) => a.setAttribute("aria-current", String(a.getAttribute("href") === "#" + id)));
+}, { rootMargin: "-64px 0px -55% 0px" });
+document.querySelectorAll("section.doc").forEach((el) => spy.observe(el));
+showInfo("router");
+</script>
+</body>
+</html>
