@@ -87,7 +87,8 @@ describe("flapping check and silence", () => {
   const flipped = async (rows: Row[], silence?: number) => {
     const { hub, sqls } = fakeHub(rowsAre(rows));
     const raw = JSON.parse(fixture("multi-38-groups.request.json"));
-    const req = AdmissionRequest.parse({ ...raw, alert: { ...raw.alert, frequency_sec: 600, ...(silence !== undefined && { silence_sec: silence }) } });
+    const { silence_sec: _, ...alert } = raw.alert;
+    const req = AdmissionRequest.parse({ ...raw, alert: { ...alert, frequency_sec: 600, ...(silence !== undefined && { silence_sec: silence }) } });
     const out = await ask(req, decider(history(hub), cfgFor("checks: { flapping: { minFlips: 2 } }")));
     return { hit: out.results.some((r) => r.reason === "flapping"), sql: sqls[0]! };
   };
