@@ -4,7 +4,7 @@ Status: **draft** · Scope: the wire contract, the endpoint, the verdict cache, 
 
 An alert engine can ask neotags, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; neotags answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
 
-The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`, `decide.ts` (cases, checks, then policy), `checks/`, `cases.ts`, `history.ts` (triggers queries), `policy.ts` (pure), `state.ts` (markers, windows); examples: `test/fixtures/admission/`.
+The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`, `decide.ts` (cases, checks, model, then policy), `model.ts` (the model call), `checks/`, `cases.ts`, `history.ts` (triggers queries), `policy.ts` (pure), `state.ts` (markers, windows); examples: `test/fixtures/admission/`.
 
 ## 1. Request
 
