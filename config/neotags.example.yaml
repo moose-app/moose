@@ -121,9 +121,11 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     historyCacheSec: 60
 #     queryTimeoutMs: 800         # a query that fails or times out is no evidence
 #   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none
-#   model: { enabled: false, minRemainingMs: 1500 }   # one `gate` chain call when no case or check decided; skipped with less time left
+#   model: { enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8 }
+#                                 # one `gate` chain call when no case or check decided; skipped with less time left, for a request
+#                                 # with more groups, or when no slot (concurrency per Pod) frees up in time
 #   policy:
-#     modelOnlySuppress: false    # true: a model "likely false" may suppress; false: it only annotates
+#     modelOnlySuppress: false    # true: a model "likely false" may suppress (not a suppressReasons entry); false: it only annotates
 #     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred]
 #     defer: { enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }
 #     p1: { suppressReasons: [known_case, collection_down], alerts: [] }   # priority 1: only these reasons, only these rules

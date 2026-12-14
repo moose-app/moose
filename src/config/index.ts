@@ -433,7 +433,15 @@ const fileSchema = z.object({
       // Known cases: YAML files in this directory (src/admission/cases.ts); empty: none.
       cases: z.object({ dir: z.string().default("") }).prefault({}),
       // One tool-less model call on the `gate` chain when no case or check decided; skipped with less than `minRemainingMs` left.
-      model: z.object({ enabled: z.boolean().default(false), minRemainingMs: z.number().int().positive().default(1500) }).prefault({}),
+      // A request with more than `maxGroupsPerRequest` groups skips it; `concurrency` calls at once per Pod, a group without a slot in time skips it.
+      model: z
+        .object({
+          enabled: z.boolean().default(false),
+          minRemainingMs: z.number().int().positive().default(1500),
+          maxGroupsPerRequest: z.number().int().positive().default(20),
+          concurrency: z.number().int().positive().default(8),
+        })
+        .prefault({}),
       policy: z
         .object({
           suppressReasons: z.array(admissionReason).default(["flapping", "collection_down", "known_case", "duplicate", "deferred"]),
@@ -625,6 +633,7 @@ const fileSchema = z.object({
     ctx.addIssue({ code: "custom", path: ["triage", "textAlerts", "bots"], message: "textAlerts.enabled needs bot ids (or \"*\")" });
   }
   if (cfg.admission.enabled && !cfg.jobsApi.enabled) ctx.addIssue({ code: "custom", path: ["admission", "enabled"], message: "needs jobsApi.enabled: the endpoint is served by the internal API" });
+  if ((cfg.admission.policy.suppressReasons as string[]).includes("model")) ctx.addIssue({ code: "custom", path: ["admission", "policy", "suppressReasons"], message: "\"model\" is not listed here: policy.modelOnlySuppress decides whether the model alone may suppress" });
   if (cfg.admission.marginMs >= cfg.admission.maxDeadlineMs) ctx.addIssue({ code: "custom", path: ["admission", "marginMs"], message: "must be less than admission.maxDeadlineMs" });
   if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
   if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });

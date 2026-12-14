@@ -32,14 +32,14 @@ const request = (deadlineMs = 3000): AdmissionRequest => {
 const model = "model: { enabled: true, minRemainingMs: 100 }, marginMs: 100";
 const noHoldout = "policy: { holdout: { ratio: 0 } }";
 
-function build(admission: string, complete: (signal: AbortSignal | undefined) => Promise<unknown>) {
-  const cfg = cfgOf(`${model}, ${admission}`);
+function build(admission: string, complete: (signal: AbortSignal | undefined) => Promise<unknown>, extra: { history?: never; now?: () => number; policy?: never } = {}) {
+  const cfg = cfgOf(admission.includes("model:") ? `marginMs: 100, ${admission}` : `${model}, ${admission}`);
   const { policy } = createLlmModels(cfg);
   const lease = { success: vi.fn(), failure: vi.fn(), release: vi.fn() };
   const step = policy.steps("gate")[0]!;
   const chat = vi.fn(async (_c: unknown, o: Record<string, unknown>) => complete(o.signal as AbortSignal | undefined));
-  const llm = new PiLlmClient({ complete: chat as never, timeoutMs: 10_000, maxRetries: 1, sleep: async () => {}, policy: { pick: () => ({ step, lease }) } });
-  const decide = createDecide({ cfg: cfg.admission, history, state: new RedisAdmissionState(undefined, log), llm, log });
+  const llm = new PiLlmClient({ complete: chat as never, timeoutMs: 10_000, maxRetries: 1, sleep: async () => {}, policy: extra.policy ?? { pick: () => ({ step, lease }) } });
+  const decide = createDecide({ cfg: cfg.admission, history: extra.history ?? history, state: new RedisAdmissionState(undefined, log), llm, log, ...(extra.now && { now: extra.now }) });
   const handle = createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide });
   return { chat, lease, ask: (req: AdmissionRequest) => handle(async () => req) };
 }
@@ -47,7 +47,7 @@ function build(admission: string, complete: (signal: AbortSignal | undefined) =>
 describe("admission model step", () => {
   it("config: off by default, 1500 ms of remaining time, no model-only suppress, 200 output tokens", () => {
     const c = cfgOf("").admission;
-    expect(c.model).toEqual({ enabled: false, minRemainingMs: 1500 });
+    expect(c.model).toEqual({ enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8 });
     expect(c.policy.modelOnlySuppress).toBe(false);
     expect(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" }).llm.outputTokens.admission).toBe(200);
   });
@@ -177,5 +177,61 @@ describe("admission model step", () => {
     expect(parent?.name).toBe("invoke_agent admission");
     expect(parent?.attributes["gen_ai.agent.name"]).toBe("admission");
     expect(chat.attributes).toMatchObject({ "neotags.llm.purpose": "admission", "neotags.llm.chain": "gate" });
+  });
+
+  it("reads the clock again after the checks: a slow check leaves too little time for the model", async () => {
+    let skew = 0;
+    const slow = { flappingGroups: async () => ((skew += 800), undefined), firingOnCluster: async () => undefined } as never;
+    const { ask, chat } = build("model: { enabled: true, minRemainingMs: 1500 }", async () => verdict("likely_false"), { history: slow, now: () => Date.now() + skew });
+    const out = await ask(request(2100)); // budget 2000 ms, 800 ms spent in the checks
+    expect(chat).not.toHaveBeenCalled();
+    expect(out.results[0]).toMatchObject({ verdict: "admit", reason: "none" });
+  });
+
+  it("cuts the call off before the deadline by the time the checks took", async () => {
+    let skew = 0;
+    const slow = { flappingGroups: async () => ((skew += 300), undefined), firingOnCluster: async () => undefined } as never;
+    const { ask } = build("", (signal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")))), { history: slow, now: () => Date.now() + skew });
+    const started = performance.now();
+    await ask(request(700)); // budget 600 ms: the call gets about 200 ms
+    expect(performance.now() - started).toBeLessThan(400);
+  });
+
+  it("skips the model for a request with more groups than model.maxGroupsPerRequest, and says why", async () => {
+    exporter.reset();
+    const { ask, chat } = build("model: { enabled: true, minRemainingMs: 100, maxGroupsPerRequest: 1 }", async () => verdict("likely_false"));
+    const r = request();
+    r.groups = [r.groups[0]!, { ...r.groups[0]!, group_key: "g2", labels: { cluster: "c2" } }];
+    const out = await ask(r);
+    expect(chat).not.toHaveBeenCalled();
+    expect(out.results.map((x) => x.verdict)).toEqual(["admit", "admit"]);
+    await telemetry.flush();
+    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.evidence");
+    expect(events.map((e) => e.attributes?.evidence).join()).toContain("model=skipped:groups");
+  });
+
+  it("a group that gets no model slot before its deadline skips the model", async () => {
+    const { ask, chat } = build("model: { enabled: true, minRemainingMs: 1500, concurrency: 1 }", () => new Promise((r) => setTimeout(() => r(verdict("likely_real")), 800)));
+    const r = request(2100); // budget 2000 ms: a group waits at most 500 ms for a slot
+    r.groups = [r.groups[0]!, { ...r.groups[0]!, group_key: "g2", labels: { cluster: "c2" } }];
+    const out = await ask(r);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(out.results.map((x) => x.verdict)).toEqual(["admit", "admit"]);
+  });
+
+  it("answers degraded, uncached, when every model of the chain is unavailable", async () => {
+    const { ModelUnavailableError } = await import("../src/llm/client.js");
+    const { ask, chat } = build(noHoldout, async () => verdict("unknown"), { policy: { pick: () => undefined, steps: () => [] } as never });
+    expect(chat).not.toHaveBeenCalled();
+    const first = await ask(request());
+    expect(first.results[0]).toMatchObject({ verdict: "admit", reason: "degraded", source: "default" });
+    const again = await ask(request());
+    expect(again.results[0]).toMatchObject({ reason: "degraded", source: "default" }); // not served from the cache
+    expect(ModelUnavailableError).toBeDefined();
+  });
+
+  it("config: model is not a suppressReasons entry; modelOnlySuppress is the one switch", () => {
+    expect(() => cfgOf("policy: { suppressReasons: [flapping, model] }")).toThrow(/modelOnlySuppress/);
+    expect(cfgOf("").admission.model).toMatchObject({ maxGroupsPerRequest: 20, concurrency: 8 });
   });
 });
