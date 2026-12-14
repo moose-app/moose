@@ -75,8 +75,10 @@ type Row = [sec: number, status: "firing" | "suppressed"];
 const rowsAre = (rows: Row[]) => (sql: string) => {
   const [, silent, plain] = /THEN (\d+) ELSE (\d+)/.exec(sql)!.map(Number) as [number, number, number];
   const need = Number(/count\(\*\) >= (\d+)/.exec(sql)![1]);
+  const statuses = /status IN \(([^)]*)\)/.exec(sql)![1]!.split(",").map((x) => x.trim().replaceAll("'", ""));
+  const seen = rows.filter(([, status]) => statuses.includes(status));
   let gaps = 0;
-  for (let i = 1; i < rows.length; i++) if ((rows[i]![0] - rows[i - 1]![0]) * 1e6 > (rows[i - 1]![1] === "firing" ? silent : plain)) gaps++;
+  for (let i = 1; i < seen.length; i++) if ((seen[i]![0] - seen[i - 1]![0]) * 1e6 > (seen[i - 1]![1] === "firing" ? silent : plain)) gaps++;
   return JSON.stringify({ hits: gaps >= need ? [{ group_label: "cluster=c1,job=job1", gaps }] : [] });
 };
 const every = (stepSec: number, n = 4): Row[] => Array.from({ length: n }, (_, i) => [i * stepSec, "firing"]);
@@ -107,7 +109,7 @@ describe("flapping check and silence", () => {
   });
 
   it("suppressed rows every frequency after a firing row are not flips", async () => {
-    const rows: Row[] = [[0, "firing"], ...Array.from({ length: 12 }, (_, i): Row => [(i + 1) * 600, "suppressed"])];
+    const rows: Row[] = [[0, "firing"], ...Array.from({ length: 12 }, (_, i): Row => [(i + 1) * 600, "suppressed"]), [7800, "firing"]];
     expect((await flipped(rows, 1800)).hit).toBe(false);
   });
 
