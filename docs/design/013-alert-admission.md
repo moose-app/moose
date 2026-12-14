@@ -56,6 +56,7 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | `alert.priority` | Integer or null; 1 is the highest |
 | `alert.updated_at` | String (RFC 3339 from the caller) or null; treated as opaque. Changes when the rule is edited, which invalidates earlier decisions |
 | `alert.frequency_sec` | Seconds |
+| `alert.silence_sec` | Seconds, optional, default 0 |
 | Other times | Microseconds since the epoch |
 | `groups` | 1 to 500 entries; `group_key` is unique within the request; `""` is valid (a single alert has no group-by) |
 | `groups[].labels` | At most 100 keys; each key and value at most 512 UTF-16 code units (the caller truncates to 256 Unicode characters, so truncated values always pass) |
@@ -173,12 +174,12 @@ Each check takes a group and returns `{hit, reason, note, evidence}`, or nothing
 
 | Check | Hits when | Reads |
 |---|---|---|
-| `flapping` | the group paused longer than two evaluations (`2 * frequency_sec + 30 s`) between firing rows at least `ceil(minFlips / 2)` times in `windowHours`; two flips per pause | O2 `triggers` stream |
+| `flapping` | the group paused between rows with status `firing` or `suppressed` longer than two evaluations (`2 * frequency_sec + 30 s`), or after a `firing` row (it starts a silence) longer than `max(2 * frequency_sec, silence_sec + frequency_sec) + 30 s`, at least `ceil(minFlips / 2)` times in `windowHours`; two flips per pause | O2 `triggers` stream |
 | `collection_down` | the group has a non-empty `cluster` label and an alert matching `collectionDown.alerts` (`*` globs on the rule name) has a firing row for that cluster in the last 10 min; the rule itself matching a glob never hits | O2 `triggers` stream |
 | `duplicate` | triage has a thread (`TriageState.reported`, a read that creates nothing) for the same firing (`org/alert_id/group_key/firing_started_at`, kept 24 h); needs `triage.enabled` and `firing_started_at` | `TriageState.threads` |
 | `known_case` | a case file matches the rule name and every label of its `match.labels` exactly | `cases.dir` |
 
-Trigger history is read through the org's O2 MCP server: the tool `<server>__SearchSQL`, where `<server>` is `o2Gateway.orgs[<org>]` and `SearchSQL` is in its `allowTools` (the tool guard's limits apply; no allowlist change). One query per alert for flapping and one per (cluster, patterns) for collection down, reused for `historyCacheSec`, bounded by `queryTimeoutMs`; a failure or timeout is no evidence. The stream is `triggers` (type logs); a row's `key` is `<rule name>/<alert_id>`, `status` is `firing` or `normal` (normal rows carry no group), `group_label` is `k=v,...` of the group.
+Trigger history is read through the org's O2 MCP server: the tool `<server>__SearchSQL`, where `<server>` is `o2Gateway.orgs[<org>]` and `SearchSQL` is in its `allowTools` (the tool guard's limits apply; no allowlist change). One query per alert for flapping and one per (cluster, patterns) for collection down, reused for `historyCacheSec`, bounded by `queryTimeoutMs`; a failure or timeout is no evidence. The stream is `triggers` (type logs); a row's `key` is `<rule name>/<alert_id>`, `status` is `firing`, `suppressed` or `normal` (normal rows carry no group), `group_label` is `k=v,...` of the group. A send held by admission in enforce mode, or a run muted by downtime, writes `suppressed` and opens no silence window, so the next run is one frequency later; a delivered `firing` run opens the silence window.
 
 Measured on staging (read only, `triggers`, 6 h and 10 min windows): the flapping query 20-50 ms server time (scan 39 MB), the collection query about 16 ms, so well under `queryTimeoutMs` (800 ms).
 
