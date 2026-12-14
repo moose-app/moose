@@ -48,6 +48,11 @@ export class ModelPolicy {
     return this.chains[chain].some((s) => s.model.input.includes("image"));
   }
 
+  /** Can any model of the chain take a call now? A half-open breaker counts; an empty chain does not. */
+  available(chain: ChainName): boolean {
+    return this.chains[chain].some((s) => s.breaker.state !== "open");
+  }
+
   /** The chain as configured, without touching breakers. */
   steps(chain: ChainName): readonly ChainStep[] {
     return this.chains[chain];

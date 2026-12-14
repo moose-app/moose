@@ -29,6 +29,17 @@ describe("model chains config", () => {
     expect(routerModel).toBe(model);
   });
 
+  it("is available until every breaker of the chain is open", () => {
+    const { policy } = createLlmModels(cfgFor(chains(flash)));
+    expect(policy.available("agent")).toBe(true);
+    const b = policy.steps("agent")[0]!.breaker;
+    for (let i = 0; i < 5; i++) b.acquire()!.failure("boom");
+    expect(b.state).toBe("open");
+    expect(policy.available("agent")).toBe(false);
+    // One breaker per model, shared by chains: the job chain sees the same outage.
+    expect(policy.available("job")).toBe(false);
+  });
+
   it("accepts the commented chains example in config/neotags.example.yaml", () => {
     const lines = readFileSync("config/neotags.example.yaml", "utf8").split("\n");
     const from = lines.findIndex((l) => l.startsWith("  # models:"));

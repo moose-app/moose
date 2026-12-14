@@ -225,14 +225,14 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       runs,
       log,
       ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => llmModels.policy.sees("agent") } }),
-      available: () => llmModels.policy.steps("agent").some((s) => s.breaker.state !== "open"),
+      available: () => llmModels.policy.available("agent"),
     }).route;
     // Triage's and admission's view of the firings: the duplicate check reads what triage has reported.
     const triageState = cfg.triage.enabled ? (redis ? new RedisTriageState(redis, log) : new MemoryTriageState()) : undefined;
     if (cfg.jobsApi.enabled) {
       const g = llmModels;
       const r = runs;
-      const jobs = createJobRunner({ cfg, runs, log, modelAvailable: () => g.policy.steps("job").some((s) => s.breaker.state !== "open") });
+      const jobs = createJobRunner({ cfg, runs, log, modelAvailable: () => g.policy.available("job") });
       jobSlots = jobs.slots;
       // The period records' store; config validation has made sure there is one when there are routines.
       const bucket = cfg.artifacts.s3?.bucket;

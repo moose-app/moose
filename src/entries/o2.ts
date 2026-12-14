@@ -150,7 +150,7 @@ export function orgNotes(org: string | undefined, orgs: Record<string, string>, 
 /**
  * The O2 entry, on the in-cluster port (the Service and NetworkPolicy keep it there): `POST /o2_agent/{agent}/query/stream`
  * (SSE), `POST /o2_agent/sessions/{id}/cancel`, `POST /o2_agent/feedback`, and the probes O2's capabilities read before
- * it lets a chat through: `POST /o2_agent/health` and `POST /o2_agent/discover` (design 002 §8). `route` serves `/o2_agent/` on a shared
+ * it lets a chat through: `POST /o2_agent/health` and `POST /o2_agent/discover` (design 002 §5). `route` serves `/o2_agent/` on a shared
  * port server; the rest is a server of its own with only this route.
  */
 export function createO2Entry(o: O2EntryOptions) {
