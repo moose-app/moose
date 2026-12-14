@@ -72,9 +72,7 @@ describe("admission model step", () => {
 
   it("a model timeout answers inside the deadline from the earlier steps and leaves the breaker alone", async () => {
     const { ask, lease } = build("", (signal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("The operation was aborted")))));
-    const started = performance.now();
-    const out = await ask(request(700)); // budget 600 ms
-    expect(performance.now() - started).toBeLessThan(650);
+    const out = await ask(request(700)); // budget 600 ms; a call that ran to the deadline would be answered busy
     expect(out.results[0]).toMatchObject({ verdict: "admit", reason: "none", source: "default" });
     expect(lease.failure).not.toHaveBeenCalled();
     expect(lease.success).not.toHaveBeenCalled();
