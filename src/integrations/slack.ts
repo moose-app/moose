@@ -126,7 +126,10 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
       p = api.users
         .info({ user: id })
         .then((r) => r.user?.profile?.display_name || r.user?.real_name || r.user?.name || id)
-        .catch(() => id); // a failed lookup must not fail the whole recording
+        .catch(() => {
+          names.delete(id); // a failed lookup must not fail the whole recording, nor stick
+          return id;
+        });
       names.set(id, p);
     }
     return p;

@@ -45,7 +45,7 @@ function setup(o: { messages?: SlackMessage[]; llm?: string[]; routes?: string; 
   );
   const router = routerFor({
     botName: "moose", notifier, log, skills, slack, llm: { chat },
-    context: () => ({}) as SkillContext,
+    context: () => ({ slack: { userName: async (id: string) => (id === "U1" ? "Ann" : id) } }) as unknown as SkillContext,
     routes: cfg.routes,
     triage: () => hooks,
     triageChannels: ["CT"],
@@ -181,7 +181,7 @@ describe("agent routes", () => {
     expect(s.system()).toMatch(/- ops-check: Check a service's health in OpenObserve/);
     expect(s.submitted).toHaveLength(1);
     expect(s.submitted[0]).toMatchObject({
-      source: "slack", sessionId: "C9:100", user: "U1", question: "is checkout healthy?",
+      source: "slack", sessionId: "C9:100", user: "U1", userLabel: "Ann", question: "is checkout healthy?",
       packs: ["ops-check"], mcp: { only: ["o2-prod"] },
       history: [{ role: "user", content: "Ann: checkout looks slow" }, { role: "assistant", content: "earlier answer" }],
     });

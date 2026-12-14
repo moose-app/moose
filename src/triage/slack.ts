@@ -10,6 +10,9 @@ export interface TriageWebApi {
     postEphemeral(a: { channel: string; user: string; thread_ts: string; text: string }): Promise<unknown>;
     getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }>;
   };
+  users?: {
+    info(a: { user: string }): Promise<{ user?: { real_name?: string; name?: string; profile?: { display_name?: string } } }>;
+  };
   conversations: {
     history(a: { channel: string; latest: string; oldest: string; inclusive: true; limit: 1; include_all_metadata: true }): Promise<{ messages?: SlackMessageLike[] }>;
     replies(a: { channel: string; ts: string; limit: number; cursor?: string; include_all_metadata?: true }): Promise<{ messages?: SlackMessageLike[]; response_metadata?: { next_cursor?: string } }>;
@@ -75,7 +78,21 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
     next.set(channel, at + gapMs);
     if (at > now) await delay(at - now, undefined, { ref: false });
   };
+  const names = new Map<string, Promise<string>>();
   return {
+    userName(id: string): Promise<string> {
+      let p = names.get(id);
+      if (!p) {
+        p = (api.users?.info({ user: id }) ?? Promise.reject(new Error("no users API")))
+          .then((r) => r.user?.profile?.display_name || r.user?.real_name || r.user?.name || id)
+          .catch(() => {
+            names.delete(id); // a transient failure (rate limit, scope) must not stick for the Pod's life
+            return id;
+          });
+        names.set(id, p);
+      }
+      return p;
+    },
     async reply(channel: string, threadTs: string, m: Rendered, metadata) {
       await turn(channel);
       const r = await api.chat.postMessage({ channel, thread_ts: threadTs, text: m.text, blocks: m.blocks, metadata, unfurl_links: false });

@@ -141,6 +141,14 @@ describe("createSlackReader", () => {
     expect(await createSlackReader(a).userName("U9")).toBe("U9");
   });
 
+  it("does not remember a failed lookup", async () => {
+    const a = api();
+    a.users.info = vi.fn().mockRejectedValueOnce(new Error("rate limited")).mockResolvedValue({ user: { real_name: "Ann" } });
+    const r = createSlackReader(a);
+    expect(await r.userName("U9")).toBe("U9");
+    expect(await r.userName("U9")).toBe("Ann");
+  });
+
   it("classifies channels as public, private or dm", async () => {
     const r = (c: object) => createSlackReader(api({ info: vi.fn().mockResolvedValue({ channel: c }) })).channel("C1");
     expect((await r({ id: "C1", name: "ops" })).kind).toBe("public");
