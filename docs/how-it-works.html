@@ -173,6 +173,7 @@ html { scroll-padding-top: 64px; }
 .doc .lede { margin: 0; color: var(--muted); max-width: 75ch; }
 .doc > p { margin: 0; max-width: 75ch; }
 .anchor { color: inherit; text-decoration: none; }
+.doc p a:not(.anchor), .doc li a, .note a, #info a { color: var(--accent); }
 .anchor:hover::after { content: " #"; color: var(--muted); font-weight: 400; }
 .subnav { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .subnav a { display: inline-block; font-size: 13px; color: var(--text); text-decoration: none; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 4px 10px; }
@@ -215,6 +216,7 @@ html { scroll-padding-top: 64px; }
     <a href="#overview">Overview</a>
     <a href="#terms">Terms</a>
     <a href="#how">How it works</a>
+    <a href="#builtin">Built-in flows</a>
     <a href="#extend">Extend Moose</a>
     <a href="#status">Status</a>
   </nav>
@@ -361,9 +363,125 @@ html { scroll-padding-top: 64px; }
     </section>
   </section>
 
+  <section class="doc" id="builtin" aria-labelledby="builtin-h">
+    <h2 id="builtin-h"><a class="anchor" href="#builtin">Built-in flows</a></h2>
+    <p class="lede">What Moose does out of the box: how to turn each flow on, what you can change, and what stays in code. To add a capability of your own, see <a href="#extend">Extend Moose</a>. Config keys are in <code>config/neotags.example.yaml</code>; in the Helm chart they go under <code>config:</code>.</p>
+    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
+
+    <section class="sub" id="flows-summary" aria-labelledby="flows-summary-h">
+      <h3 id="flows-summary-h"><a class="anchor" href="#flows-summary">At a glance</a></h3>
+<div class="tbl"><table>
+          <thead><tr><th>Flow</th><th>Starts from</th><th>Turn on</th><th>You change</th><th>Stays in code</th></tr></thead>
+          <tbody>
+            <tr><td><b>Knowledge base</b><br>kb-collect, kb-files, kb-ask</td><td>A Slack mention, through the router</td><td>On with <code>onyx</code> and an LLM; <code>skills.disabled</code> leaves any out</td><td>Limits (<code>attachments</code>, <code>onyx.maxResults</code>), output budgets, extra <code>triggers</code></td><td>The whole procedure: read, redact, one-shot LLM calls, the Onyx write, Undo</td></tr>
+            <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
+            <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
+            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>The 3 s deadline and fail-open, the cache, the checks' logic, the policy's safety limits</td></tr>
+            <tr><td><b>Routines</b></td><td>A CronJob, through the internal API</td><td><code>jobsApi.enabled</code>, <code>artifacts.s3</code>, <code>outbox</code>, <code>routines.&lt;name&gt;</code></td><td>Schedule, packs, MCP servers, instructions, delivery; a pipeline's type and params</td><td>Leases, run records, the pipeline engine, the Outbox, owner notices</td></tr>
+          </tbody>
+        </table></div>
+    </section>
+
+    <section class="sub" id="flow-kb" aria-labelledby="flow-kb-h">
+      <h3 id="flow-kb-h"><a class="anchor" href="#flow-kb">Knowledge base: kb-collect, kb-files, kb-ask</a></h3>
+      <p>Three code skills: save a thread, save its attached files, answer from what was saved. Code drives each one, and the LLM only writes text. Follow them in the <a href="#overview" data-flow="collect">📝 Save a thread</a> and <a href="#overview" data-flow="ask">❓ Ask the KB</a> flows.</p>
+      <ul>
+        <li><b>On by default</b> once <code>onyx</code> and the LLM are set (<code>ONYX_API_KEY</code>; kb-ask needs the key's search permission). <code>skills.disabled</code> or env <code>NEOTAGS_DISABLED_SKILLS</code> leaves any of the three out.</li>
+        <li><b>Files:</b> <code>attachments</code> sets the size and count limits; <code>attachments.enabled: false</code> turns kb-files off and kb-collect ignores files.</li>
+        <li><b>Private channels</b> are recorded only with <code>slack.allowPrivateChannels</code>; DMs never.</li>
+        <li><b>Model:</b> the <code>summary</code> chain in <code>llm.chains</code>, budgets in <code>llm.outputTokens</code> (<code>summary</code>, <code>fileSummary</code>, <code>answer</code>).</li>
+        <li><b>Triggers:</b> a built-in route takes extra regex triggers, nothing else.</li>
+      </ul>
+<pre>skills: { disabled: [kb-ask] }       <span class="c"># e.g. while answers are not good enough</span>
+onyx: { baseUrl: https://onyx.example.com, ccPairId: 1, maxResults: 8 }
+attachments: { enabled: true, maxFileMb: 25, maxFiles: 10 }
+routes:
+  kb-collect: { triggers: ['^save this'] }   <span class="c"># claims the request without the router LLM</span></pre>
+      <p class="src">Code: <code>src/skills/</code>; design: <code>docs/design/001-knowledge-collection.md</code>.</p>
+    </section>
+
+    <section class="sub" id="flow-o2" aria-labelledby="flow-o2-h">
+      <h3 id="flow-o2-h"><a class="anchor" href="#flow-o2">O2 panel</a></h3>
+      <p>The OpenObserve assistant panel sends questions to Moose, and an agent run streams the answer back. Follow it in the <a href="#overview" data-flow="o2">📊 OpenObserve assistant</a> flow.</p>
+      <ul>
+        <li><b>Turn on:</b> <code>o2Gateway.enabled</code> with env <code>O2_AGENT_API_KEY</code>, and <code>o2Gateway.orgs</code> mapping each O2 org to the MCP server that queries it.</li>
+        <li><b>How it answers:</b> the packs in <code>agent.entries.o2</code> are in every run's system prompt.</li>
+        <li><b>Whose access:</b> <code>auth: service</code> queries with the server's account; <code>auth: user</code> as the asking user, with the token the panel passes.</li>
+        <li><b>Also:</b> <code>agent.images</code> for pasted images (needs a vision model), <code>agent.wallClockSec.o2</code>, <code>o2Gateway.maxQueued</code>.</li>
+      </ul>
+<pre>o2Gateway:
+  enabled: true
+  orgs: { default: o2 }              <span class="c"># O2 org -> mcp.servers entry</span>
+  auth: service
+agent:
+  entries: { o2: [o2-query-assistant] }</pre>
+      <p class="src">Code: <code>src/entries/o2.ts</code>, <code>src/entries/o2-stream.ts</code>; design: <code>docs/design/002-o2-gateway-contract.md</code>.</p>
+    </section>
+
+    <section class="sub" id="flow-triage" aria-labelledby="flow-triage-h">
+      <h3 id="flow-triage-h"><a class="anchor" href="#flow-triage">Alert triage</a></h3>
+      <p>Moose investigates each OpenObserve alert posted to a triage channel and replies in its thread. Follow it in the <a href="#overview" data-flow="triage">🚨 Alert triage</a> flow.</p>
+      <p><b>Not an agent route.</b> A route is "a mention comes in, one agent run answers, the Notifier replies". Triage starts from alert posts, not mentions; shares one triage across every thread and replica of a firing; runs a first look, then a full run; and edits its reply later. That work is code. How it investigates is not: every triage run (first look, full run, follow-ups) has the packs in <code>agent.entries.triage</code> in its system prompt, answers through <code>submit_output</code>, and code writes the Slack message.</p>
+      <ul>
+        <li><b>Turn on:</b> <code>triage.enabled</code>, <code>channels</code>, <code>platforms</code> (each O2 platform's base URL and its orgs' MCP servers), at least one pack in <code>agent.entries.triage</code>, <code>o2Gateway</code> or <code>jobsApi</code> enabled, and the Slack app's metadata events (<code>deploy/slack-app-manifest.yaml</code>).</li>
+        <li><b>Data:</b> a run gets only the MCP server of the alert's org, from <code>triage.platforms</code>.</li>
+        <li><b>Also:</b> <code>firstLook</code> (the short first run), <code>burst</code> (an alert storm as one triage), <code>textAlerts</code> (alerts posted without metadata), <code>language</code>, <code>agent.wallClockSec.triage</code>, <code>artifacts.s3</code> for run records and ratings.</li>
+        <li><b>To change how it investigates,</b> edit or add a pack, mount it as in <a href="#pack-mount">Mount it</a>, and list it in the triage entry.</li>
+      </ul>
+<pre>skillPacks:
+  packs: [alert-triage]
+agent:
+  entries:
+    triage: [alert-triage]           <span class="c"># required with triage.enabled; must be in skillPacks.packs</span>
+triage:
+  enabled: true
+  channels: [C0123456789]
+  platforms: [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }]   <span class="c"># org -> mcp.servers entry</span></pre>
+      <p class="src">Code: <code>src/triage/</code>; design: <code>docs/design/006-alert-triage.md</code>.</p>
+    </section>
+
+    <section class="sub" id="flow-admission" aria-labelledby="flow-admission-h">
+      <h3 id="flow-admission-h"><a class="anchor" href="#flow-admission">Alert admission</a></h3>
+      <p>Just before it notifies, OpenObserve's alert engine asks Moose whether each alert group should go out. Follow it in the <a href="#overview" data-flow="admission">🚦 Alert admission</a> flow.</p>
+      <p><b>Not an agent run, and no skill pack.</b> It must answer within 3 s and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model: at most one tool-less model call, which by default can turn a suppress into an annotate but never suppress on its own (<code>policy.modelOnlySuppress: false</code>).</p>
+      <ul>
+        <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code> and its own key, env <code>O2_ADMISSION_KEY</code>. The caller can run it in shadow mode, where answers are only recorded.</li>
+        <li><b>You change:</b> <code>scope</code> (orgs, folders, rules), <code>checks</code> (flapping, collection down, duplicate of a triaged firing), <code>cases.dir</code> (known cases, one YAML each), <code>model</code>, <code>policy</code> (suppress reasons, P1, per-rule overrides, tripwire, storm, holdout), <code>operators</code> (who may run <code>admission off|on|release</code> from Slack).</li>
+      </ul>
+<pre>admission:
+  enabled: true
+  scope: { orgs: [default] }
+  checks: { flapping: { enabled: true, windowHours: 6, minFlips: 6 } }
+  policy: { p1: { suppressReasons: [known_case, collection_down] } }
+  operators: [U0123456789]</pre>
+      <p class="src">Code: <code>src/admission/</code>; design: <code>docs/design/013-alert-admission.md</code> (still a draft).</p>
+    </section>
+
+    <section class="sub" id="flow-routines" aria-labelledby="flow-routines-h">
+      <h3 id="flow-routines-h"><a class="anchor" href="#flow-routines">Routines</a></h3>
+      <p>Scheduled work, such as a weekly report, delivered to Slack and Confluence. The chart makes one CronJob per routine, which runs <code>fire &lt;name&gt;</code>; the work happens in Moose. Follow it in the <a href="#overview" data-flow="routine">⏰ Scheduled report</a> flow.</p>
+      <ul>
+        <li><b>Turn on:</b> <code>jobsApi.enabled</code> with a caller key (env, e.g. <code>MOOSE_JOB_KEY</code>), <code>artifacts.s3</code> for leases and records, and <code>outbox</code> with the channels and spaces routines may deliver to.</li>
+        <li><b><code>kind: agent</code>:</b> one agent run with your <code>instructions</code>, <code>packs</code> and <code>mcp</code> servers; it returns a summary and a report.</li>
+        <li><b><code>kind: pipeline</code>:</b> a routine type's steps (<code>type</code>, <code>params</code>): sandboxed commands around one classify run. A type is declared by a <b>step pack</b> (front matter <code>pipeline:</code>), so a new type is a new pack, not code.</li>
+        <li><b>Each routine also sets</b> <code>trigger</code> (schedule, time zone), <code>owner</code> (failure notices), <code>delivery</code>, and an optional <code>budget</code>.</li>
+      </ul>
+<pre>routines:
+  daily-report:
+    kind: agent
+    trigger: { schedule: "0 9 * * *", timeZone: UTC }
+    owner: { slack: C0123456789 }
+    packs: [o2-query-assistant]
+    mcp: [o2]
+    instructions: Summarize yesterday's alerts.
+    delivery: { slack: [{ channel: C0123456789, lang: en }] }</pre>
+      <p class="src">Code: <code>src/routines/</code>, <code>src/outbox/</code>; design: <code>docs/design/003-internal-run-api.md</code>. In the chart, routines go under the top-level <code>routines:</code>, not <code>config:</code>.</p>
+    </section>
+  </section>
+
   <section class="doc" id="extend" aria-labelledby="extend-h">
     <h2 id="extend-h"><a class="anchor" href="#extend">Extend Moose</a></h2>
-    <p>Since the route registry (SRE-114, PR #86), a new Slack capability doesn't need a hard-coded code skill. You write a <b>skill pack</b>, mount it, and add an <b>agent route</b> to the config. The router then offers the route, and an agent run answers with the pack's instructions and only the tools you give it. The example below adds <code>ops-check</code>, the sample route from the chart's <code>values.yaml</code>. Its pack text and hosts are made up.</p>
+    <p>Since the route registry (SRE-114, PR #86), a new Slack capability doesn't need a hard-coded code skill. You write a <b>skill pack</b>, mount it, and add an <b>agent route</b> to the config. The router then offers the route, and an agent run answers with the pack's instructions and only the tools you give it. The example below adds <code>ops-check</code>, the sample route from the chart's <code>values.yaml</code>. Its pack text and hosts are made up. To turn on or change a flow Moose already has (the knowledge base, the O2 panel, triage, admission, routines), see <a href="#builtin">Built-in flows</a>.</p>
     <ul class="subnav"><li><a href="#pack-or-code">Skill pack or code skill?</a></li><li><a href="#add-pack">Walkthrough: add ops-check</a></li><li><a href="#pack-notes">Good to know</a></li></ul>
 
     <section class="sub" id="pack-or-code" aria-labelledby="pack-or-code-h">
@@ -538,7 +656,7 @@ const NODES = {
   admit:  { col: "decide", kind: "core", name: "Alert admission", sub: "send, hold, or annotate?", src: "src/admission/",
             what: "OpenObserve's alert engine asks, just before it notifies, whether each alert group should go out. Moose answers <b>admit</b>, <b>suppress</b> or <b>annotate</b> from known cases, checks (flapping, collection down, duplicate) and an optional quick model call, then a policy with safety limits. On any problem the engine sends as usual. Off by default; a shadow mode records answers without acting on them." },
   triage: { col: "decide", kind: "core", name: "Alert triage", sub: "one investigation per alert", src: "src/triage/",
-            what: "Spots OpenObserve alert posts in Slack, starts one investigation per firing, and posts (then updates) the answer in every thread of that alert. It also answers follow-up questions in the thread." },
+            what: "Spots OpenObserve alert posts in Slack, starts one investigation per firing, and posts (then updates) the answer in every thread of that alert. It also answers follow-up questions in the thread. How it investigates comes from the triage entry's skill packs (<code>agent.entries.triage</code>); see <a href=\"#flow-triage\">Built-in flows</a>." },
 
   // work
   skills: { col: "work", kind: "core", name: "Code skills", sub: "code drives · one-shot LLM calls", src: "src/skills/ (LLM: LlmClient, src/llm/client.ts)",
@@ -724,7 +842,7 @@ function renderStory() {
         <li><span>🛡</span><b>Guards in code, not prompts.</b> Users and channels are checked before routing; every agent tool call goes through the tool guard or the sandbox. Slack content is treated as untrusted.</li>
         <li><span>🔍</span><b>Everything is traced.</b> Each request, LLM call and tool call lands in the trace backend, so any answer can be explained afterwards.</li>
       </ul>
-      <div class="note">Pick a flow above to see a request travel through the boxes, step by step. <a href="#terms">Terms</a>, <a href="#how">How it works</a> and <a href="#extend">Extend Moose</a> below go deeper.</div>`;
+      <div class="note">Pick a flow above to see a request travel through the boxes, step by step. <a href="#terms">Terms</a>, <a href="#how">How it works</a>, <a href="#builtin">Built-in flows</a> and <a href="#extend">Extend Moose</a> below go deeper.</div>`;
     return;
   }
   s.innerHTML = `<h3>${f.em} ${f.name}</h3><p class="lead">${f.intro}</p>
@@ -808,6 +926,12 @@ document.getElementById("theme").addEventListener("click", () => {
   root.dataset.theme = dark ? "light" : "dark";
 });
 
+// Links elsewhere on the page open a flow's tab in the diagram.
+document.querySelectorAll("a[data-flow]").forEach((a) => a.addEventListener("click", () => {
+  const f = FLOWS.find((x) => x.id === a.dataset.flow);
+  if (f) setFlow(f);
+}));
+
 let start = FLOWS[0];
 try { start = FLOWS.find(f => f.id === localStorage.getItem("moose-arch-flow")) || start; } catch (e) {}
 setFlow(start);
@@ -816,7 +940,7 @@ const tocLinks = [...document.querySelectorAll(".toc a")];
 const seen = new Map();
 const spy = new IntersectionObserver((entries) => {
   for (const e of entries) seen.set(e.target.id, e.isIntersecting);
-  const id = ["overview", "terms", "how", "extend", "status"].find((k) => seen.get(k));
+  const id = ["overview", "terms", "how", "builtin", "extend", "status"].find((k) => seen.get(k));
   if (id) tocLinks.forEach((a) => a.setAttribute("aria-current", String(a.getAttribute("href") === "#" + id)));
 }, { rootMargin: "-64px 0px -55% 0px" });
 document.querySelectorAll("section.doc").forEach((el) => spy.observe(el));
