@@ -70,17 +70,20 @@ function fakeRedis() {
 const ask = (req: AdmissionRequest, decide: ReturnType<typeof createDecide>, cfg = cfgFor(), redis?: AdmissionRedis) =>
   createAdmission({ cfg, metrics: new AdmissionMetrics(), log, decide, ...(redis && { redis }) })(async () => req);
 
-/** Applies the history SQL's gap threshold to firing rows `stepSec` apart, like O2 would. */
-const rowsEvery = (stepSec: number, n = 4) => (sql: string) => {
-  const gapUs = Number(/gap > (\d+)/.exec(sql)![1]);
+type Row = [sec: number, status: "firing" | "suppressed"];
+/** Applies the history SQL's gap thresholds to the rows, like O2 would. */
+const rowsAre = (rows: Row[]) => (sql: string) => {
+  const [, silent, plain] = /THEN (\d+) ELSE (\d+)/.exec(sql)!.map(Number) as [number, number, number];
   const need = Number(/count\(\*\) >= (\d+)/.exec(sql)![1]);
-  const gaps = stepSec * 1e6 > gapUs ? n - 1 : 0;
+  let gaps = 0;
+  for (let i = 1; i < rows.length; i++) if ((rows[i]![0] - rows[i - 1]![0]) * 1e6 > (rows[i - 1]![1] === "firing" ? silent : plain)) gaps++;
   return JSON.stringify({ hits: gaps >= need ? [{ group_label: "cluster=c1,job=job1", gaps }] : [] });
 };
+const every = (stepSec: number, n = 4): Row[] => Array.from({ length: n }, (_, i) => [i * stepSec, "firing"]);
 
 describe("flapping check and silence", () => {
-  const flipped = async (stepSec: number, silence?: number) => {
-    const { hub, sqls } = fakeHub(rowsEvery(stepSec));
+  const flipped = async (rows: Row[], silence?: number) => {
+    const { hub, sqls } = fakeHub(rowsAre(rows));
     const raw = JSON.parse(fixture("multi-38-groups.request.json"));
     const req = AdmissionRequest.parse({ ...raw, alert: { ...raw.alert, frequency_sec: 600, ...(silence !== undefined && { silence_sec: silence }) } });
     const out = await ask(req, decider(history(hub), cfgFor("checks: { flapping: { minFlips: 2 } }")));
@@ -88,23 +91,32 @@ describe("flapping check and silence", () => {
   };
 
   it("rows one silence apart are not flips", async () => {
-    const r = await flipped(1800, 1800);
+    const r = await flipped(every(1800), 1800);
     expect(r.hit).toBe(false);
-    expect(r.sql).toContain(`gap > ${(1800 + 600 + 30) * 1e6}`);
+    expect(r.sql).toContain(`THEN ${(1800 + 600 + 30) * 1e6} ELSE ${(2 * 600 + 30) * 1e6}`);
   });
 
   it("a gap past the silence is a flip", async () => {
-    expect((await flipped(3600, 1800)).hit).toBe(true);
+    expect((await flipped(every(3600), 1800)).hit).toBe(true);
   });
 
   it("without silence_sec the threshold is 2 * frequency_sec + 30", async () => {
-    const r = await flipped(1800);
+    const r = await flipped(every(1800));
     expect(r.hit).toBe(true);
-    expect(r.sql).toContain(`gap > ${(2 * 600 + 30) * 1e6}`);
+    expect(r.sql).toContain(`THEN ${(2 * 600 + 30) * 1e6} ELSE`);
+  });
+
+  it("suppressed rows every frequency after a firing row are not flips", async () => {
+    const rows: Row[] = [[0, "firing"], ...Array.from({ length: 12 }, (_, i): Row => [(i + 1) * 600, "suppressed"])];
+    expect((await flipped(rows, 1800)).hit).toBe(false);
+  });
+
+  it("a 3 * frequency gap after a suppressed row is a flip despite a large silence", async () => {
+    expect((await flipped([[0, "suppressed"], [1800, "firing"]], 7200)).hit).toBe(true);
   });
 
   it("silence is part of the cache key", async () => {
-    const { hub, sqls } = fakeHub(rowsEvery(1800));
+    const { hub, sqls } = fakeHub(rowsAre(every(1800)));
     const h = history(hub);
     await h.flappingGroups("default", "A1", { frequencySec: 600, silenceSec: 0, windowHours: 6, minFlips: 2 });
     await h.flappingGroups("default", "A1", { frequencySec: 600, silenceSec: 1800, windowHours: 6, minFlips: 2 });
