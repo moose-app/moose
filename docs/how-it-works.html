@@ -376,7 +376,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><b>Knowledge base</b><br>kb-collect, kb-files, kb-ask</td><td>A Slack mention, through the router</td><td>On with <code>onyx</code> and an LLM; <code>skills.disabled</code> leaves any out</td><td>Limits (<code>attachments</code>, <code>onyx.maxResults</code>), output budgets, extra <code>triggers</code></td><td>The whole procedure: read, redact, one-shot LLM calls, the Onyx write, Undo</td></tr>
             <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
             <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
-            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>Fail-open (admit on any problem), the cache, the checks' logic, the policy's safety limits</td></tr>
+            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code> and an LLM)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>Fail-open (admit on any problem), the cache, the checks' logic, the policy's safety limits</td></tr>
             <tr><td><b>Routines</b></td><td>A CronJob, through the internal API</td><td><code>jobsApi.enabled</code>, <code>artifacts.s3</code>, <code>outbox</code>, <code>routines.&lt;name&gt;</code></td><td>Schedule, packs, MCP servers, instructions, delivery; a pipeline's type and params</td><td>Leases, run records, the pipeline engine, the Outbox, owner notices</td></tr>
           </tbody>
         </table></div>
@@ -759,7 +759,7 @@ const FLOWS = [
   { id: "admission", em: "🚦", name: "Alert admission",
     intro: "An alert is about to notify, and OpenObserve asks Moose first whether it should.",
     steps: [
-      ["o2",     "An alert rule fires. Before sending, the alert engine sends all its groups in one request, with a deadline (at most 3 s)."],
+      ["o2",     "An alert rule fires. Before sending, the alert engine sends all its groups in one request, with a deadline (Moose caps it at <code>admission.maxDeadlineMs</code>, 3 s by default)."],
       ["iapi",   "The Internal API checks the admission key."],
       ["admit",  "For each group: is the alert in scope, and is there a cached verdict for it?"],
       ["redis",  "The verdict cache is shared, and only one replica works on the same alert at a time."],
