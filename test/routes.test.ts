@@ -205,6 +205,55 @@ describe("agent routes", () => {
     expect(s.sent).toEqual([expect.stringMatching(/limit of questions per hour; try again in about 2 min/), expect.stringMatching(/restarting/)]);
   });
 
+  it("exist only where their lists open them: anyone in a listed channel, listed users in a DM", async () => {
+    const allow = "routes:\n  ops-check:\n    description: Check a service's health\n    packs: [ops-check]\n    triggers: ['health of .+']\n    allowedChannels: [C9]\n    allowedDmUsers: [U1]\n";
+    const none = '{"route":"none","clarification":"What do you need?"}';
+    const s = setup({ channel: "C9", routes: allow, llm: [none, none, '{"route":"ops-check"}'] });
+    const dm = (user: string) => ({ dm: true, actor: { id: user }, reply: { kind: "slack" as const, channel: "D1" } });
+
+    // Anyone in the listed channel: they read its answers there anyway.
+    await s.router.handle(s.task("health of checkout", { actor: { id: "U2" } }));
+    expect(s.submitted).toHaveLength(1);
+    // Another channel, for a listed DM user too: neither matched nor offered.
+    await s.router.handle(s.task("health of checkout", { reply: { kind: "slack", channel: "C8", threadTs: "100" } }));
+    expect(s.submitted).toHaveLength(1);
+    expect(s.system(0)).not.toMatch(/ops-check/);
+    // A DM from someone not listed, though they may use it in C9.
+    await s.router.handle(s.task("is checkout healthy?", dm("U2")));
+    expect(s.system(1)).not.toMatch(/ops-check/);
+    // The help lists it only where it exists.
+    await s.router.handle(s.task("", dm("U2")));
+    expect(s.sent.at(-1)).not.toMatch(/ops-check/);
+    await s.router.handle(s.task("", dm("U1")));
+    expect(s.sent.at(-1)).toMatch(/ops-check/);
+    // A listed user in a DM: offered and run.
+    await s.router.handle(s.task("is checkout healthy?", dm("U1")));
+    expect(s.system(2)).toMatch(/- ops-check: Check a service's health/);
+    expect(s.submitted).toHaveLength(2);
+    expect(s.chat).toHaveBeenCalledTimes(3);
+  });
+
+  it("close the other kind of place when only one list is set", async () => {
+    const dm = { dm: true, reply: { kind: "slack" as const, channel: "D2" } };
+    // Channels only: no DM, the listed channel's members included.
+    const channelsOnly = "routes:\n  ops-check:\n    description: d\n    packs: [ops-check]\n    triggers: ['health of .+']\n    allowedChannels: [C9]\n";
+    const s = setup({ channel: "C9", routes: channelsOnly, llm: ['{"route":"none"}'] });
+    await s.router.handle(s.task("health of checkout", dm));
+    expect(s.submitted).toHaveLength(0);
+    expect(s.system()).not.toMatch(/ops-check/);
+    await s.router.handle(s.task("health of checkout"));
+    expect(s.submitted).toHaveLength(1);
+
+    // DM users only: no channel, for the listed user too.
+    const dmOnly = "routes:\n  ops-check:\n    description: d\n    packs: [ops-check]\n    triggers: ['health of .+']\n    allowedDmUsers: [U1]\n";
+    const t = setup({ channel: "C9", routes: dmOnly, llm: ['{"route":"none"}'] });
+    await t.router.handle(t.task("health of checkout"));
+    expect(t.submitted).toHaveLength(0);
+    expect(t.system()).not.toMatch(/ops-check/);
+    await t.router.handle(t.task("health of checkout", dm));
+    expect(t.submitted).toHaveLength(1);
+  });
+
   it("explain themselves when agent runs aren't started", async () => {
     const s = setup({ channel: "C9", routes: route, runs: false, llm: ['{"route":"ops-check"}'] });
     await s.router.handle(s.task("is checkout healthy?"));
@@ -220,7 +269,8 @@ describe("routes config", () => {
     );
 
   it("accepts an agent route and triggers on a built-in", () => {
-    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({ packs: ["ops-check"], mcp: ["o2-prod"], triggers: [] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({ packs: ["ops-check"], mcp: ["o2-prod"], triggers: [], allowedChannels: [], allowedDmUsers: [] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedChannels: [C9], allowedDmUsers: [U1] }\n")().routes["ops-check"]).toMatchObject({ allowedChannels: ["C9"], allowedDmUsers: ["U1"] });
   });
 
   it("refuses a bad regex, an unknown pack or server, packs on a built-in, a missing description and a bad name", () => {
@@ -228,6 +278,8 @@ describe("routes config", () => {
     expect(load("routes:\n  ops-check: { description: d, packs: [nope] }\n")).toThrow(/skill pack \W+nope\W+ is not in skillPacks\.packs/);
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [nope] }\n")).toThrow(/MCP server \W+nope\W+ is not in mcp\.servers/);
     expect(load("routes:\n  kb-collect: { packs: [ops-check] }\n")).toThrow(/a built-in route takes only triggers/);
+    expect(load("routes:\n  triage: { allowedDmUsers: [U1] }\n")).toThrow(/a built-in route takes only triggers/);
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedUsers: [U1] }\n")).toThrow(/allowedUsers/);
     expect(load("routes:\n  ops-check: { packs: [ops-check] }\n")).toThrow(/needs a description/);
     expect(load("routes:\n  Ops_Check: { description: d, packs: [ops-check] }\n")).toThrow(/lowercase letters, digits and dashes/);
     expect(load("routes:\n  none: { description: d, packs: [ops-check] }\n")).toThrow(/none is reserved/);
