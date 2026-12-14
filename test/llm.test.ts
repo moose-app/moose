@@ -324,6 +324,24 @@ describe("PiLlmClient signal", () => {
     expect(l.release).toHaveBeenCalledTimes(1);
   });
 
+  const unavailable = () => Object.assign(new Error("503 Service Unavailable"));
+
+  it("a retry backoff ends when the signal aborts", async () => {
+    const llm = new PiLlmClient({ complete: vi.fn().mockRejectedValue(unavailable()), timeoutMs: 60_000, maxRetries: 2 });
+    const started = performance.now();
+    await expect(llm.chat([{ role: "user", content: "q" }], { signal: AbortSignal.timeout(100) })).rejects.toBeInstanceOf(LlmError);
+    expect(performance.now() - started).toBeLessThan(400); // the first backoff is 500 ms
+  });
+
+  it("a retry whose backoff would outlast the caller's deadline is not waited for", async () => {
+    const complete = vi.fn().mockRejectedValue(unavailable());
+    const llm = new PiLlmClient({ complete, timeoutMs: 60_000, maxRetries: 2 });
+    const started = performance.now();
+    await expect(llm.chat([{ role: "user", content: "q" }], { signal: AbortSignal.timeout(300), deadlineAt: Date.now() + 300 })).rejects.toBeInstanceOf(LlmError);
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it("an already aborted signal makes no call", async () => {
     const complete = vi.fn();
     const llm = new PiLlmClient({ complete, timeoutMs: 10_000, maxRetries: 0 });

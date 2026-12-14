@@ -37,6 +37,8 @@ export interface ChatOptions {
   chain?: ChainName;
   /** Cuts the call off, retries included (a caller's deadline). A cut-off call is not the model's failure. */
   signal?: AbortSignal;
+  /** Epoch ms at which `signal` aborts: a retry that could not finish before it is not started. */
+  deadlineAt?: number;
 }
 
 export interface ChatResult {
@@ -165,7 +167,8 @@ export class PiLlmClient implements LlmClient {
     const now = this.d.now ?? Date.now;
     // One deadline for the whole call, so a model that stops answering costs the caller timeoutMs, not
     // (maxRetries + 1) times that: a retry gets only the time left. Fast failures (429, 503) still retry.
-    let deadline = now() + this.d.timeoutMs;
+    const fresh = () => Math.min(now() + this.d.timeoutMs, opts.deadlineAt ?? Infinity);
+    let deadline = fresh();
     const minAttemptMs = Math.min(1000, this.d.timeoutMs / 10);
     let attempts = 0;
     // Recorded once for all attempts: the prompt is the same, and redacting it is the costly part of the span.
@@ -175,7 +178,7 @@ export class PiLlmClient implements LlmClient {
         if (attempt > 0) {
           const backoff = Math.min(500 * 2 ** (attempt - 1), 8000);
           if (deadline - now() < backoff + minAttemptMs) break;
-          await sleep(backoff);
+          await (opts.signal ? Promise.race([sleep(backoff), new Promise<void>((r) => opts.signal!.addEventListener("abort", () => r(), { once: true }))]) : sleep(backoff));
         }
         if (opts.signal?.aborted) break;
         attempts++;
@@ -240,7 +243,7 @@ export class PiLlmClient implements LlmClient {
         if ((!text || msg.stopReason === "length") && !widened && budget !== undefined && cap !== undefined && budget < cap) {
           widened = true;
           budget = Math.min(Math.max(budget * 4, 1024), cap);
-          deadline = now() + this.d.timeoutMs; // the model answered; the bigger reply gets a full timeout of its own
+          deadline = fresh(); // the model answered; the bigger reply gets a full timeout of its own
           attempt--;
           last = "output budget too small";
           continue;

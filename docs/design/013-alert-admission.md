@@ -1,6 +1,6 @@
 # neotags — Design 013: Alert admission
 
-Status: **draft** · Scope: the wire contract, the endpoint, the verdict cache, and the decision itself (known cases, checks, policy); the model and the Slack commands land in later changes.
+Status: **draft** · Scope: the wire contract, the endpoint, the verdict cache, and the decision itself (known cases, checks, the model step, policy), and the Slack commands.
 
 An alert engine can ask neotags, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; neotags answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
 
@@ -93,7 +93,7 @@ Unknown fields are ignored on both sides. Adding a field, or a `reason` or `sour
 | `note` | Optional, at most 300 characters, plain text (no Slack mrkdwn). Shown for `annotate`; stored for the others |
 | `source` | `cache`, `case`, `check`, `model`, `policy`, `holdout`, `default`. For records and metrics |
 
-Overload (pool full, model circuit open) is not an error: neotags answers 200 with `admit` and reason `busy` or `degraded`.
+Overload (pool full) and a model whose circuit is open are not errors: neotags answers 200 with `admit` and reason `busy`, or, for a group the model step could not serve, `degraded` (the verdict the earlier steps gave, not cached).
 
 | Status | `error.code` | Caller |
 |---|---|---|
@@ -141,7 +141,9 @@ Keys under `admission` (defaults below). `enabled` needs `jobsApi.enabled` and t
 | `scope.orgs` / `folderIds` / `alerts` | `[default]` / `[]` / `[]` | Empty means no restriction on that axis |
 | `scope.excludeFolderIds` | `[]` | Alerts in these folders are always admitted (`out_of_scope`); checked before the lists above. For the folder that holds admission's own meta-alerts, which must never be suppressed |
 | `model.enabled` | `false` | One model call per undecided group (§8) |
-| `model.minRemainingMs` | `1500` | The call is skipped when less of the deadline is left |
+| `model.minRemainingMs` | `1500` | The call is skipped when less of the deadline is left, measured after the checks |
+| `model.maxGroupsPerRequest` | `20` | A request with more groups skips the model step for all of them |
+| `model.concurrency` | `8` | Model calls at once per Pod; a group that gets no slot while at least `minRemainingMs` is left skips the model |
 | `operators` | `[]` | Slack user ids (`U…`, `W…`) who may run the commands of §10. Empty: nobody |
 
 The keys of §7 and §8 are listed there.
@@ -196,14 +198,14 @@ expires_at: 2027-01-01T00:00:00Z   # optional
 
 1. `admission:release:<fp>` set: admit, reason `released`.
 2. Tripwire open: admit, reason `disabled`.
-3. A hit whose reason is in `policy.suppressReasons`: suppress (a `model` hit: when `policy.modelOnlySuppress` is true). Priority 1 also needs the reason in `p1.suppressReasons` and the rule in `p1.alerts`. Not allowed when `admission:off:<rule>` is set, `rules.<rule>.suppress` is false, or the group's cluster is in a storm.
+3. A hit whose reason is in `policy.suppressReasons`: suppress (a `model` hit: only when `policy.modelOnlySuppress` is true; `model` is not accepted in `suppressReasons`, startup fails). Priority 1 also needs the reason in `p1.suppressReasons` and the rule in `p1.alerts`. Not allowed when `admission:off:<rule>` is set, `rules.<rule>.suppress` is false, or the group's cluster is in a storm.
 4. `defer.enabled` (or the rule's override) and `deferred` allowed the same way as in step 3: from the first request of the fingerprint (`admission:first:<fp>:<firing_started_at>`; a request without `firing_started_at` is not deferred), suppress with reason `deferred` for `min(max(sec, frequency_sec + 60), maxSec)` seconds (`p1Sec` for priority 1), then annotate "Deferred N min". `duplicate` and `deferred` verdicts are not cached (they hold for one firing). A cached suppress is checked again against release, off, tripwire and storm before it is returned.
 5. A hit that may not suppress: annotate with its reason and note.
 6. Otherwise admit.
 
 State: tripwire counts suppress decisions (a hold counts once, as non-suppressed, on the ask that creates its marker; later asks in the hold and the annotate after it are not samples) in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
 
-Model step: one tool-less call (`purpose: "admission"`, chain `gate`, `llm.outputTokens.admission`, default 200) whose input is the rule name, priority, threshold, the group's labels (at most 20, values cut to 80 characters) and the checks' evidence codes. The reply is `{assessment: likely_real|likely_false|unknown, reason, confidence}`, validated with zod; anything else, an error or a timeout reads as `unknown`. The call stops 100 ms before the request deadline, and a call cut off that way does not count against the model's circuit breaker. Only `likely_false` makes a hit, reason `model`, source `model`, with the model's reason as note; `modelOnlySuppress: false` (default) lets it annotate at most, and P1 follows `p1.suppressReasons` and `p1.alerts` as for other reasons. The conclusion is cached with the verdict under the same fingerprint, so it is not asked again until the entry expires, and the tripwire counts it like any other decision. The call is a `chat <model>` span under the request's root span.
+Model step: one tool-less call (`purpose: "admission"`, chain `gate`, `llm.outputTokens.admission`, default 200) whose input is the rule name, priority, threshold, the group's labels (at most 20, values cut to 80 characters) and the checks' evidence codes. The reply is `{assessment: likely_real|likely_false|unknown, reason, confidence}`, validated with zod; anything else, an error or a timeout reads as `unknown`. The call stops 100 ms before the request deadline, and a call cut off that way does not count against the model's circuit breaker. Only `likely_false` makes a hit, reason `model`, source `model`, with the model's reason as note; `modelOnlySuppress: false` (default) lets it annotate at most, and P1 follows `p1.suppressReasons` and `p1.alerts` as for other reasons. When every model of the `gate` chain is unavailable (circuit open), the group is answered from the earlier steps with reason `degraded`, and that answer is not cached. Each skip and its cause (`skipped:groups`, `skipped:time`, `skipped:busy`, `unavailable`) is in the `evidence` of the span event `admission.evidence`. The conclusion is cached with the verdict under the same fingerprint, so it is not asked again until the entry expires, and the tripwire counts it like any other decision. The call is a `chat <model>` span under the request's root span.
 
 Each decision adds a span event `admission.evidence` (source, reason, hit count, evidence codes such as `flips=10`; no label values) next to `admission.result`.
 
@@ -215,7 +217,7 @@ Each decision adds a span event `admission.evidence` (source, reason, hit count,
 | `checks.historyCacheSec` / `queryTimeoutMs` | `60` / `800` |
 | `cases.dir` | `""` (none) |
 | `policy.suppressReasons` | `[flapping, collection_down, known_case, duplicate, deferred]` |
-| `model` | `{ enabled: false, minRemainingMs: 1500 }` |
+| `model` | `{ enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8 }` |
 | `policy.modelOnlySuppress` | `false` |
 | `policy.defer` | `{ enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }` |
 | `policy.p1` | `{ suppressReasons: [known_case, collection_down], alerts: [] }` |
