@@ -173,7 +173,7 @@ const logs: { level: string; obj: unknown; msg: string }[] = [];
 const record = (level: string) => (obj: unknown, msg?: string) => void logs.push({ level, obj, msg: msg ?? "" });
 const log = { info: record("info"), warn: record("warn"), error: record("error") } as unknown as Pick<Logger, "info" | "warn" | "error">;
 
-async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { pingMs?: number; gw?: Partial<typeof cfg.o2Gateway>; images?: O2EntryOptions["images"] } = {}) {
+async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { pingMs?: number; gw?: Partial<typeof cfg.o2Gateway>; images?: O2EntryOptions["images"]; available?: O2EntryOptions["available"] } = {}) {
   const runs = new RunManager({
     runner,
     concurrency: 4,
@@ -185,7 +185,7 @@ async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { ping
     abortGraceMs: 200,
     ...o,
   });
-  const g = createO2Entry({ cfg: { ...cfg.o2Gateway, ...o.gw }, key: KEY, runs, log, ...(o.pingMs && { pingMs: o.pingMs }), ...(o.images && { images: o.images }) });
+  const g = createO2Entry({ cfg: { ...cfg.o2Gateway, ...o.gw }, key: KEY, runs, log, ...(o.pingMs && { pingMs: o.pingMs }), ...(o.images && { images: o.images }), ...(o.available && { available: o.available }) });
   gateways.push(g);
   await g.listen(0, "127.0.0.1");
   const url = `http://127.0.0.1:${(g.server.address() as AddressInfo).port}`;
@@ -988,5 +988,44 @@ describe("O2 entry: pasted images", () => {
     const { url } = await serve(runner, { images: { limits, sees: () => true } });
     await (await post(url, { body: firstTurn("hello", { images: null }) })).text();
     expect(inputs[0]).not.toHaveProperty("images");
+  });
+});
+
+describe("the probes O2's capabilities read", () => {
+  const probe = (url: string, path: string, key: string | null = KEY) => post(url, { path, key, body: {} });
+
+  it("answers health ok with the agent version while a model can take a turn", async () => {
+    const { runner } = stubRunner(async () => ({ state: "done" as const, answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } }));
+    const { url } = await serve(runner, { available: () => true });
+    const res = await probe(url, "/o2_agent/health");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "ok", agent_version: expect.any(String), capabilities: [] });
+  });
+
+  it("answers health unavailable once every model of the chain is out", async () => {
+    const { runner } = stubRunner(async () => ({ state: "done" as const, answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } }));
+    const { url } = await serve(runner, { available: () => false });
+    expect(await (await probe(url, "/o2_agent/health")).json()).toMatchObject({ status: "unavailable" });
+  });
+
+  it("lists the one agent, not pickable, with no feature flag on", async () => {
+    const { runner } = stubRunner(async () => ({ state: "done" as const, answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } }));
+    const { url } = await serve(runner);
+    expect(await (await probe(url, "/o2_agent/discover")).json()).toMatchObject({
+      agents: [{ id: "o2", pickable: false }],
+      policy_enforced: false,
+      attachments: false,
+      context_used: false,
+      answer_locale: false,
+    });
+  });
+
+  it("refuses both without the agent key", async () => {
+    const { runner } = stubRunner(async () => ({ state: "done" as const, answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } }));
+    const { url } = await serve(runner);
+    for (const path of ["/o2_agent/health", "/o2_agent/discover"]) {
+      expect((await probe(url, path, null)).status).toBe(401);
+      expect((await probe(url, path, "nope")).status).toBe(401);
+    }
   });
 });

@@ -7,6 +7,7 @@ import { answerLang } from "../lang.js";
 import { checkImages, imageNotes, type ImageLimits } from "../runs/images.js";
 import { Credential, type HistoryTurn, type RunInput, type RunManager } from "../runs/index.js";
 import { createPortServer, decoded, header, HttpError, keyMatches, readBody, sendJson, TRACEPARENT, type Route } from "./http.js";
+import { agentVersion } from "../telemetry/spans.js";
 import { cap } from "./o2-events.js";
 import { O2Turn } from "./o2-stream.js";
 
@@ -25,6 +26,8 @@ export interface O2EntryOptions {
    * has some. `sees` is asked per turn: whether a model of the agent chain takes images.
    */
   images?: { limits: ImageLimits; sees: () => boolean };
+  /** Whether a model of the agent chain can take a turn now (not every breaker open): what `health` reports. */
+  available?: () => boolean;
 }
 
 const QueryRequest = z.object({
@@ -146,7 +149,8 @@ export function orgNotes(org: string | undefined, orgs: Record<string, string>, 
 
 /**
  * The O2 entry, on the in-cluster port (the Service and NetworkPolicy keep it there): `POST /o2_agent/{agent}/query/stream`
- * (SSE), `POST /o2_agent/sessions/{id}/cancel`, `POST /o2_agent/feedback`. `route` serves `/o2_agent/` on a shared
+ * (SSE), `POST /o2_agent/sessions/{id}/cancel`, `POST /o2_agent/feedback`, and the probes O2's capabilities read before
+ * it lets a chat through: `POST /o2_agent/health` and `POST /o2_agent/discover` (design 002 §8). `route` serves `/o2_agent/` on a shared
  * port server; the rest is a server of its own with only this route.
  */
 export function createO2Entry(o: O2EntryOptions) {
@@ -282,12 +286,31 @@ export function createO2Entry(o: O2EntryOptions) {
     sendJson(res, {});
   }
 
+  /** O2 treats a status other than ok/healthy as not ready, and a failed call as unreachable. */
+  function health(res: ServerResponse): void {
+    sendJson(res, { status: o.available?.() === false ? "unavailable" : "ok", agent_version: agentVersion("o2"), capabilities: [] });
+  }
+
+  /** One agent, `o2`, not pickable: O2 then admits any turn. Every flag is false because the entry reads none of them. */
+  function discover(res: ServerResponse): void {
+    sendJson(res, {
+      agents: [{ id: "o2", name: "o2", description: "Moose, the observability assistant", pickable: false }],
+      agent_version: agentVersion("o2"),
+      policy_enforced: false,
+      attachments: false,
+      context_used: false,
+      answer_locale: false,
+    });
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = (req.url ?? "/").split("?")[0]!;
     if (!keyMatches(req.headers["x-o2-agent-key"], o.key)) throw new HttpError(401, "unauthorized", "missing or wrong x-o2-agent-key");
     // O2 must never forward the user's own credentials; they are not used, and their presence is an O2 bug.
     if (req.headers.authorization || req.headers.cookie) log.warn({ path }, "o2 request carries Authorization or Cookie; ignored");
     if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
+    if (path === "/o2_agent/health") return health(res);
+    if (path === "/o2_agent/discover") return discover(res);
     const m = /^\/o2_agent\/(?:sessions\/([^/]+)\/cancel|feedback|([^/]+)\/query\/stream)$/.exec(path);
     if (!m) throw new HttpError(404, "not_found", "not found");
     if (m[1] !== undefined) return cancel(req, res, decoded(m[1]));

@@ -148,7 +148,10 @@ Example of each: `test/fixtures/o2/events/`. Full streams: `test/fixtures/o2/str
 - `POST /o2_agent/sessions/{session_id}/cancel`: body `{org_id}`. Cancels the session's active run. Responds `200 {"active": bool, "cancelled": bool}`, the fields O2's cancel path reads.
 - `POST /o2_agent/feedback`: body as sent by the panel, `{feedback_type: "thumbs_up"|"thumbs_down", query_index, trace_id?}`, with the session id in `x-o2-assistant-session-id`. Recorded as one log event; responds `200 {}`.
 
-Both require `x-o2-agent-key` and use the §2 error body. Upstream does not pin these two paths; they sit under the same `/o2_agent` prefix.
+- `POST /o2_agent/health` (empty JSON body): O2's capabilities call it before it lets a chat through. `200 {"status": "ok"|"unavailable", "agent_version", "capabilities": []}`; `unavailable` while every model of the agent chain has an open breaker, which O2 reads as not ready. Any 5xx, a 401/403 and a connect failure also count as down on O2's side.
+- `POST /o2_agent/discover` (empty JSON body): `200 {"agents": [{"id": "o2", "pickable": false, ...}], "agent_version", "policy_enforced": false, "attachments": false, "context_used": false, "answer_locale": false}`. One agent that is not pickable, so O2 admits any turn; each flag is false because this entry reads none of it.
+
+All four require `x-o2-agent-key` and use the §2 error body. Upstream does not pin these paths; they sit under the same `/o2_agent` prefix.
 
 ## 6. How neotags fills the contract
 

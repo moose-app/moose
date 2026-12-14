@@ -64,6 +64,9 @@ export function setAgentVersions(versions: Partial<Record<string, string>>): voi
   for (const [entry, v] of Object.entries(versions)) if (v) agentVersions.set(entry, v);
 }
 
+/** The version `agentAttrs` stamps for `entry`. */
+export const agentVersion = (entry: string): string => agentVersions.get(entry) ?? PACKAGE_VERSION;
+
 /**
  * Agent identity. The id is the entry, like the name, never the bot name: that is a display name (configuration),
  * and renaming the bot would split one agent's history in two.

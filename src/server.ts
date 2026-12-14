@@ -225,6 +225,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       runs,
       log,
       ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => llmModels.policy.sees("agent") } }),
+      available: () => llmModels.policy.steps("agent").some((s) => s.breaker.state !== "open"),
     }).route;
     // Triage's and admission's view of the firings: the duplicate check reads what triage has reported.
     const triageState = cfg.triage.enabled ? (redis ? new RedisTriageState(redis, log) : new MemoryTriageState()) : undefined;
