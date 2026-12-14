@@ -38,6 +38,8 @@ export type Override = (group: Group, ctx: DecideContext, cached: Decision) => P
 
 export const newId = (): string => `adm_${randomUUID().replaceAll("-", "")}`;
 
+const isHold = (d: Decision): boolean => d.verdict === "suppress" && d.reason === "deferred";
+
 export const decideAdmit: Decide = async () => ({ verdict: "admit", reason: "none", source: "default" });
 
 export interface DecideOptions {
@@ -139,6 +141,8 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       const left = ctx.deadlineAt === undefined ? 0 : ctx.deadlineAt - now();
       if (req.groups.length > cfg.model.maxGroupsPerRequest) evidence.push("model=skipped:groups");
       else if (left < cfg.model.minRemainingMs) evidence.push("model=skipped:time");
+      // The hold overrides whatever the model says.
+      else if (isHold(decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } }))) evidence.push("model=skipped:defer");
       else {
         const release = await slots.acquire(left - cfg.model.minRemainingMs);
         if (!release) evidence.push("model=skipped:busy");
@@ -164,7 +168,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (modelDown && decision.reason === "none") decision = { ...decision, reason: "degraded" };
     // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
-    const held = decision.verdict === "suppress" && decision.reason === "deferred";
+    const held = isHold(decision);
     const counted = !tripped && (held ? first?.created === true : decision.reason !== "deferred");
     if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
