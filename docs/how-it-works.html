@@ -173,7 +173,7 @@ html { scroll-padding-top: 64px; }
 .doc .lede { margin: 0; color: var(--muted); max-width: 75ch; }
 .doc > p { margin: 0; max-width: 75ch; }
 .anchor { color: inherit; text-decoration: none; }
-.doc p a:not(.anchor), .doc li a, .note a, #info a { color: var(--accent); }
+.doc p a:not(.anchor), .doc ul:not(.subnav) li a, .note a, #info a { color: var(--accent); }
 .anchor:hover::after { content: " #"; color: var(--muted); font-weight: 400; }
 .subnav { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .subnav a { display: inline-block; font-size: 13px; color: var(--text); text-decoration: none; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 4px 10px; }
@@ -376,7 +376,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><b>Knowledge base</b><br>kb-collect, kb-files, kb-ask</td><td>A Slack mention, through the router</td><td>On with <code>onyx</code> and an LLM; <code>skills.disabled</code> leaves any out</td><td>Limits (<code>attachments</code>, <code>onyx.maxResults</code>), output budgets, extra <code>triggers</code></td><td>The whole procedure: read, redact, one-shot LLM calls, the Onyx write, Undo</td></tr>
             <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
             <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
-            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>The 3 s deadline and fail-open, the cache, the checks' logic, the policy's safety limits</td></tr>
+            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>Fail-open (admit on any problem), the cache, the checks' logic, the policy's safety limits</td></tr>
             <tr><td><b>Routines</b></td><td>A CronJob, through the internal API</td><td><code>jobsApi.enabled</code>, <code>artifacts.s3</code>, <code>outbox</code>, <code>routines.&lt;name&gt;</code></td><td>Schedule, packs, MCP servers, instructions, delivery; a pipeline's type and params</td><td>Leases, run records, the pipeline engine, the Outbox, owner notices</td></tr>
           </tbody>
         </table></div>
@@ -421,7 +421,7 @@ agent:
     <section class="sub" id="flow-triage" aria-labelledby="flow-triage-h">
       <h3 id="flow-triage-h"><a class="anchor" href="#flow-triage">Alert triage</a></h3>
       <p>Moose investigates each OpenObserve alert posted to a triage channel and replies in its thread. Follow it in the <a href="#overview" data-flow="triage">🚨 Alert triage</a> flow.</p>
-      <p><b>Not an agent route.</b> A route is "a mention comes in, one agent run answers, the Notifier replies". Triage starts from alert posts, not mentions; shares one triage across every thread and replica of a firing; runs a first look, then a full run; and edits its reply later. That work is code. How it investigates is not: every triage run (first look, full run, follow-ups) has the packs in <code>agent.entries.triage</code> in its system prompt, answers through <code>submit_output</code>, and code writes the Slack message.</p>
+      <p><b>Not an agent route.</b> A route is "a mention comes in, one agent run answers, the Notifier replies". Triage starts from alert posts, not mentions; shares one triage across every thread and replica of a firing; runs a first look, then a full run; and edits its reply later. That work is code. How it investigates is not: every triage run (first look, full run, follow-ups) has the packs in <code>agent.entries.triage</code> in its system prompt. The first look and the full run answer through <code>submit_output</code>, and code writes the Slack message; a follow-up answers in text, which code posts in the thread.</p>
       <ul>
         <li><b>Turn on:</b> <code>triage.enabled</code>, <code>channels</code>, <code>platforms</code> (each O2 platform's base URL and its orgs' MCP servers), at least one pack in <code>agent.entries.triage</code>, <code>o2Gateway</code> or <code>jobsApi</code> enabled, and the Slack app's metadata events (<code>deploy/slack-app-manifest.yaml</code>).</li>
         <li><b>Data:</b> a run gets only the MCP server of the alert's org, from <code>triage.platforms</code>.</li>
@@ -443,9 +443,9 @@ triage:
     <section class="sub" id="flow-admission" aria-labelledby="flow-admission-h">
       <h3 id="flow-admission-h"><a class="anchor" href="#flow-admission">Alert admission</a></h3>
       <p>Just before it notifies, OpenObserve's alert engine asks Moose whether each alert group should go out. Follow it in the <a href="#overview" data-flow="admission">🚦 Alert admission</a> flow.</p>
-      <p><b>Not an agent run, and no skill pack.</b> It must answer within 3 s and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model: at most one tool-less model call, which by default can turn a suppress into an annotate but never suppress on its own (<code>policy.modelOnlySuppress: false</code>).</p>
+      <p><b>Not an agent run, and no skill pack.</b> It must answer before the caller's deadline (capped by <code>maxDeadlineMs</code>, 3 s by default) and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model. The model step is at most one tool-less call, made only when no known case or check decided. By default its "likely false" answer only annotates, and it never suppresses on its own (<code>policy.modelOnlySuppress: false</code>). It never reviews a suppression a case or check made.</p>
       <ul>
-        <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code> and its own key, env <code>O2_ADMISSION_KEY</code>. The caller can run it in shadow mode, where answers are only recorded.</li>
+        <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code>, its own key (env <code>O2_ADMISSION_KEY</code>), and an LLM (<code>llm.model</code> or <code>llm.chains</code>), even with the model step off. The caller can run it in shadow mode, where answers are only recorded.</li>
         <li><b>You change:</b> <code>scope</code> (orgs, folders, rules), <code>checks</code> (flapping, collection down, duplicate of a triaged firing), <code>cases.dir</code> (known cases, one YAML each), <code>model</code>, <code>policy</code> (suppress reasons, P1, per-rule overrides, tripwire, storm, holdout), <code>operators</code> (who may run <code>admission off|on|release</code> from Slack).</li>
       </ul>
 <pre>admission:
@@ -461,7 +461,7 @@ triage:
       <h3 id="flow-routines-h"><a class="anchor" href="#flow-routines">Routines</a></h3>
       <p>Scheduled work, such as a weekly report, delivered to Slack and Confluence. The chart makes one CronJob per routine, which runs <code>fire &lt;name&gt;</code>; the work happens in Moose. Follow it in the <a href="#overview" data-flow="routine">⏰ Scheduled report</a> flow.</p>
       <ul>
-        <li><b>Turn on:</b> <code>jobsApi.enabled</code> with a caller key (env, e.g. <code>MOOSE_JOB_KEY</code>), <code>artifacts.s3</code> for leases and records, and <code>outbox</code> with the channels and spaces routines may deliver to.</li>
+        <li><b>Turn on:</b> <code>jobsApi.enabled</code> with a caller key (env, e.g. <code>MOOSE_JOB_KEY</code>), <code>artifacts.s3</code> for leases and records, and <code>outbox</code> with the channels and spaces routines may deliver to, including <code>outbox.slack.testChannel</code> (one of <code>allowedChannels</code>), where dry runs post.</li>
         <li><b><code>kind: agent</code>:</b> one agent run with your <code>instructions</code>, <code>packs</code> and <code>mcp</code> servers; it returns a summary and a report.</li>
         <li><b><code>kind: pipeline</code>:</b> a routine type's steps (<code>type</code>, <code>params</code>): sandboxed commands around one classify run. A type is declared by a <b>step pack</b> (front matter <code>pipeline:</code>), so a new type is a new pack, not code.</li>
         <li><b>Each routine also sets</b> <code>trigger</code> (schedule, time zone), <code>owner</code> (failure notices), <code>delivery</code>, and an optional <code>budget</code>.</li>
