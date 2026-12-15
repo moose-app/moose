@@ -732,7 +732,7 @@
         "7  one tool-less LLM call writes the draft: summary, description from the task, story or bug template, project, type, one label",
         "8  code checks the draft against jira.* config (projects, labels, issue types), searches Jira for open duplicates and lists them",
         "9  reply in thread with the draft and Create / Cancel buttons; the draft waits in Redis (else in the Pod), single-use, one day",
-        "10  Create (by default only the requester) makes the Jira issue, as a service account, and the link is posted in the thread. Nothing reaches Jira before the click"
+        "10  Create (by default only the requester) makes the Jira issue, as a service account, and the link is posted in the thread. Jira is written only by a click"
       ]
     },
     {
