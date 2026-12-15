@@ -29,7 +29,8 @@
         "job": "node"
       },
       "value": 1.0,
-      "firing_started_at": 1796955840000000
+      "firing_started_at": 1796955840000000,
+      "escalated": false
     }
   ],
   "destinations": [

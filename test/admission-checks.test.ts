@@ -215,6 +215,40 @@ describe("duplicate check", () => {
   });
 });
 
+describe("duplicate check and escalated", () => {
+  const setup = async (escalated?: boolean) => {
+    const req = multi();
+    const g = req.groups[3]!;
+    const triage = new MemoryTriageState();
+    await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
+    const key = firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! });
+    const keys: string[] = [];
+    const read = triage.reported.bind(triage);
+    triage.reported = async (k: string) => (keys.push(k), read(k));
+    const body = escalated === undefined ? g : { ...g, escalated };
+    const sent = { ...req, groups: req.groups.map((x) => (x === g ? body : x)) };
+    const { hub } = fakeHub(() => '{"hits":[]}');
+    const out = await ask(AdmissionRequest.parse(JSON.parse(JSON.stringify(sent))), decider(history(hub), cfgFor(), { triage }));
+    return { out: out.results.find((r) => r.group_key === g.group_key)!, readKey: () => keys.includes(key) };
+  };
+
+  it("does not hit an escalated group and does not read reported for it", async () => {
+    const { out, readKey } = await setup(true);
+    expect(out.verdict).toBe("admit");
+    expect(out.reason).not.toBe("duplicate");
+    expect(readKey()).toBe(false);
+  });
+
+  it("hits when escalated is false", async () => {
+    expect((await setup(false)).out).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+  });
+
+  it("treats a missing escalated as false", async () => {
+    expect(AdmissionRequest.parse(JSON.parse(fixture("single-admit.request.json"))).groups[0]!.escalated).toBe(false);
+    expect((await setup()).out).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+  });
+});
+
 describe("duplicate check with an empty group_key", () => {
   it("hits a firing triage reported under an empty group key", async () => {
     const r = request("single-admit.request.json");
