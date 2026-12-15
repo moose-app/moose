@@ -23,7 +23,7 @@ config:
     allowedUsers: []
     allowPrivateChannels: false   # true also records private-channel threads (see config example)
   skills:
-    disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask
+    disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask, ticket-create
   routes: {}                      # agent routes and extra triggers; see README "Routing", e.g.
   #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod],
   #                allowedChannels: [C0123456789], allowedDmUsers: [U0123456789] }   # optional: where it may start
@@ -34,6 +34,9 @@ config:
     searchPath: /api/search       # Q&A (kb-ask); the API key needs READ_SEARCH
     ccPairId: 1
     maxResults: 8
+  # jira:                         # ticket-create (Secret: JIRA_API_TOKEN, + JIRA_EMAIL with flavor cloud); see the config example
+  #   baseUrl: https://jira.example.com
+  #   projects: [SRE]
   attachments:       # Slack files (PDF/DOCX/XLSX/PPTX/text/HTML) indexed with threads or on request
     enabled: true
     maxFileMb: 25

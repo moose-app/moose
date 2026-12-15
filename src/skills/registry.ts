@@ -1,10 +1,11 @@
 import { createKbAsk } from "./kb-ask/index.js";
 import { createKbCollect } from "./kb-collect/index.js";
 import { createKbFiles } from "./kb-files/index.js";
+import { createTicketCreate } from "./ticket-create/index.js";
 import type { CodeSkill } from "./types.js";
 
 /** Every skill the bot ships with, in the order the router lists them. */
-export const allSkills = (): CodeSkill[] => [createKbCollect(), createKbFiles(), createKbAsk()];
+export const allSkills = (): CodeSkill[] => [createKbCollect(), createKbFiles(), createKbAsk(), createTicketCreate()];
 
 /**
  * The skills left after `skills.disabled`. A disabled skill is not registered at all, so the router

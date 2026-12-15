@@ -18,7 +18,7 @@ Create the Slack app from `deploy/slack-app-manifest.yaml`; the Events request U
 
 ## Status
 
-Implemented (unit-tested with fakes; not yet run against live Slack/Onyx/LLM): Slack Events entry, LLM intent router, `kb-collect` (record a thread to Onyx with Undo), `kb-files` (index shared PDF/Office/text files), `kb-ask` (answer questions from the KB with citations), configurable OpenAI-compatible LLM gateway, LLM traces over OTLP (OpenObserve / Langfuse), OpenObserve AI assistant entry (agent runs with MCP tools and the sandbox).
+Implemented (unit-tested with fakes; not yet run against live Slack/Onyx/LLM): Slack Events entry, LLM intent router, `kb-collect` (record a thread to Onyx with Undo), `kb-files` (index shared PDF/Office/text files), `kb-ask` (answer questions from the KB with citations), `ticket-create` (draft a Jira ticket from a thread, created on a click), configurable OpenAI-compatible LLM gateway, LLM traces over OTLP (OpenObserve / Langfuse), OpenObserve AI assistant entry (agent runs with MCP tools and the sandbox).
 
 Try it: invite the bot to a public channel (private channels are off unless `slack.allowPrivateChannels: true`, which also needs the `groups:read` + `groups:history` Slack scopes and makes those entries visible to the whole KB) and, inside a thread, mention it: `@moose record the knowledge`. Needs `LLM_API_KEY`, `llm.model`, `onyx.baseUrl` and `ONYX_API_KEY`. Or DM the bot directly (the manifest enables the app's Messages tab): it answers questions there too — DMs are never recorded to the KB.
 
@@ -33,7 +33,7 @@ Try it: invite the bot to a public channel (private channels are off unless `sla
 
 Every Slack mention and DM goes to the router, which picks one route from a single registry:
 
-- **Built-in routes:** the code skills `kb-collect`, `kb-files` and `kb-ask`; `triage` (in a thread of a `triage.channels` channel) and `triage-followup` (in a thread this bot has triaged).
+- **Built-in routes:** the code skills `kb-collect`, `kb-files`, `kb-ask` and `ticket-create`; `triage` (in a thread of a `triage.channels` channel) and `triage-followup` (in a thread this bot has triaged).
 - **Agent routes** are added with configuration only: a Slack request answered by an agent run with the route's skill packs. A route gets only the MCP servers it lists, as the service account; none by default. Use `allowedChannels` and `allowedDmUsers` when the route's servers hold data not everyone may see, since the run queries as the service account, not as the asker. They follow who reads the answer: in a channel, anyone in a listed channel may start the route, since its answer is posted in that channel's thread anyway; in a DM, only the listed users. With neither set the route is open wherever the bot answers; with either set it exists only where they open it (a route with only `allowedChannels` isn't available in DMs, one with only `allowedDmUsers` in no channel). Elsewhere it doesn't exist for the asker: no trigger matches it, the router's LLM isn't offered it, and the help doesn't list it. `slack.allowedChannels` / `allowedUsers` still apply first, so a route can only narrow them. List private channels only: anyone can join a public one and ask. An answer can also be recorded to the KB by anyone in the thread.
 
   ```yaml
@@ -50,6 +50,12 @@ Every Slack mention and DM goes to the router, which picks one route from a sing
   ```
 
 How a route is chosen, in order: an empty mention gets the help text; a route's fixed triggers (regexes over the whole request, case-insensitive; built in: `triage`, `triage again`, `record this`, `save this to the KB`) claim it without the LLM; otherwise one tool-less LLM call picks from the routes available there, seeing the request, a redacted excerpt of its thread (as untrusted data), its files, whether the thread is an alert and whether this bot triaged it. A question nothing else claims goes to `triage-followup` in a triaged thread and to `kb-ask` elsewhere. An unclear request gets one question back, never a guessed route.
+
+### Jira tickets (`ticket-create`)
+
+With `jira.baseUrl` set, `@bot create a ticket` (or `建单`) in a thread drafts a Jira ticket from it: one tool-less LLM call reads the redacted thread and writes the summary, a description in the team's template (task, story or bug), a project, an issue type and one category label. Configuration decides what the model may pick: a project outside `jira.projects`, a label outside `jira.labels` or a type other than `jira.issueTypes` never reaches the draft. Code searches the project for open tickets that look the same and lists them. The bot posts the draft with **Create** and **Cancel** buttons, and nothing is in Jira until someone clicks Create; the click is the approval, so no model decides to write. By default only the person who asked can click (`jira.createdBy: channel` lets anyone in the channel). A draft is single-use (a double click, or two Pods, create one ticket), expires after a day, is kept in Redis when configured (else in the Pod), and stays after a Jira error so Create can be tried again. Asking again makes a new draft.
+
+Credentials: `JIRA_API_TOKEN` (plus `JIRA_EMAIL` with `jira.flavor: cloud`; Data Center uses a personal access token alone) in the Secret `neotags-secrets`, never in the config file. Use a service account that can only browse and create in the listed projects; tickets are then created as that account, so the description names the Slack requester. Allow the Jira host in `networkPolicy.egress`. The label table (`jira.labels`: label to when to use it) is yours to fill in; empty adds no label.
 
 ### OpenObserve AI assistant
 
