@@ -3,6 +3,7 @@ import type { LlmClient } from "../llm/client.js";
 import type { OnyxClient } from "../integrations/onyx.js";
 import type { SlackReader } from "../integrations/slack.js";
 import type { Notifier, Task } from "../task.js";
+import type { TicketDeps } from "./ticket-create/index.js";
 
 export interface SkillContext {
   notifier: Notifier;
@@ -10,6 +11,8 @@ export interface SkillContext {
   llm: LlmClient;
   /** Undefined when Onyx is not configured; skills that need it must say so. */
   onyx?: OnyxClient;
+  /** Undefined when Jira is not configured (jira.baseUrl); ticket-create must say so. */
+  tickets?: TicketDeps;
   log: Logger;
   botName: string;
   /** Record threads from private channels (config slack.allowPrivateChannels). DMs are never recorded. */
@@ -40,6 +43,6 @@ export interface CodeSkill {
   /** Receives questions no other skill claims, instead of the router answering "none" (at most one skill). */
   defaultForQuestions?: boolean;
   run(task: Task, ctx: SkillContext): Promise<void>;
-  /** Handle a button click; the returned text replaces the original message. */
-  onAction?(action: SkillAction, ctx: SkillContext): Promise<string>;
+  /** Handle a button click; the returned text replaces the original message, none (undefined) leaves it as it is. */
+  onAction?(action: SkillAction, ctx: SkillContext): Promise<string | undefined>;
 }

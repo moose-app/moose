@@ -29,7 +29,8 @@ import { buildRoutes, hasAgentRoutes } from "./router/registry.js";
 import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPacks, type RunManager } from "./runs/index.js";
 import { createSkillExecutor } from "./sandbox/index.js";
 import type { Slots } from "./sandbox/slots.js";
-import { allSkills, selectSkills } from "./skills/registry.js";
+import { skillsFor } from "./skills/registry.js";
+import type { SkillContext } from "./skills/types.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
@@ -37,7 +38,9 @@ import { TriageService } from "./triage/service.js";
 import { o2Shortener } from "./triage/links.js";
 import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
+import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
+import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
 const DRAIN_TIMEOUT_MS = 20_000;
@@ -89,7 +92,7 @@ const pod = process.env.POD_NAME || hostname();
 const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
 const sessionLock = redis && new RedisSessionLock(redis, log);
 
-const skills = selectSkills(allSkills(), cfg.skills.disabled);
+const skills = skillsFor(cfg);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
@@ -99,6 +102,18 @@ let triage: TriageService | undefined;
 let admissionCommands: AdmissionCommands | undefined;
 // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
 let runs: RunManager | undefined;
+const tickets: SkillContext["tickets"] =
+  cfg.jira.baseUrl && cfg.secrets.jira
+    ? {
+        jira: new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token }),
+        drafts: redis ? new RedisDraftStore(redis, log) : new MemoryDraftStore(),
+        projects: cfg.jira.projects,
+        issueTypes: cfg.jira.issueTypes,
+        labels: cfg.jira.labels,
+        createdBy: cfg.jira.createdBy,
+        maxDuplicates: cfg.jira.maxDuplicates,
+      }
+    : undefined;
 const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   new Router({
     botName: cfg.bot.name,
@@ -121,6 +136,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
           slack,
           llm,
           onyx,
+          tickets,
           log,
           botName: cfg.bot.name,
           allowPrivateChannels: cfg.slack.allowPrivateChannels,

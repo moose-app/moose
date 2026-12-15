@@ -284,7 +284,7 @@ html { scroll-padding-top: 64px; }
           <tbody>
             <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
             <tr><td><b>Route</b></td><td>What handles a Slack request, picked by the router from one registry: a code skill, triage, or an agent route.</td><td><code>kb-ask</code>, <code>ops-check</code></td></tr>
-            <tr><td><b>Code skill</b></td><td>Code drives: it fetches, makes one-shot LLM calls with no tools, and does the writes.</td><td>kb-collect, kb-files, kb-ask</td></tr>
+            <tr><td><b>Code skill</b></td><td>Code drives: it fetches, makes one-shot LLM calls with no tools, and does the writes.</td><td>kb-collect, kb-files, kb-ask, ticket-create</td></tr>
             <tr><td><b>Agent route</b></td><td>A route defined in config: its description, triggers, skill packs and MCP servers. It answers with an agent run.</td><td><code>routes.ops-check</code></td></tr>
             <tr><td><b>Skill pack</b></td><td>A folder of instructions (<code>SKILL.md</code>) and optional commands an agent run may read and run.</td><td><code>ops-check/SKILL.md</code></td></tr>
             <tr><td><b>Agent run</b></td><td>The model drives: it picks tools in a loop, behind the tool and sandbox guards.</td><td>an O2 panel answer, a triage</td></tr>
@@ -342,7 +342,7 @@ html { scroll-padding-top: 64px; }
             <tr><td>Tool guard</td><td>Only allowlisted MCP tools; query time ranges and row limits; secrets scrubbed from results</td><td><code>src/guardrails/tools.ts</code></td></tr>
             <tr><td>Sandbox guard</td><td>Only the commands a run's own packs declare, run in a bubblewrap sandbox in the executor sidecar</td><td><code>src/guardrails/sandbox.ts</code>, <code>executor/</code></td></tr>
             <tr><td>Redaction</td><td>Secrets removed from Slack text, prompts, tool output and traces</td><td><code>src/integrations/redact.ts</code></td></tr>
-            <tr><td>Writes by code</td><td>The model never chooses what is written to the knowledge base; code does the Onyx writes</td><td><code>src/skills/</code></td></tr>
+            <tr><td>Writes by code</td><td>The model never chooses what is written to the knowledge base or to Jira; code does the Onyx writes, and a Jira ticket is created only by a person's click on Create</td><td><code>src/skills/</code></td></tr>
           </tbody>
         </table></div>
     </section>
@@ -357,6 +357,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>O2_AGENT_API_KEY</code></td><td>O2 panel entry</td><td>The OpenObserve panel to Moose</td></tr>
             <tr><td>Internal API keys</td><td>Routines' CronJobs; alert admission (<code>O2_ADMISSION_KEY</code>)</td><td>The caller inside the cluster to Moose</td></tr>
             <tr><td><code>ONYX_API_KEY</code>, <code>LLM_API_KEY</code></td><td>Knowledge base; LLM gateway</td><td>Moose to those services</td></tr>
+            <tr><td><code>JIRA_API_TOKEN</code>, <code>JIRA_EMAIL</code> (Cloud)</td><td>Jira tickets (<code>jira.baseUrl</code>)</td><td>Moose to Jira, as a service account</td></tr>
           </tbody>
         </table></div>
         <p class="src">All come from the <code>neotags-secrets</code> Kubernetes Secret; see <code>deploy/helm/neotags/values.yaml</code>.</p>
@@ -366,7 +367,7 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="builtin" aria-labelledby="builtin-h">
     <h2 id="builtin-h"><a class="anchor" href="#builtin">Built-in flows</a></h2>
     <p class="lede">What Moose does out of the box: how to turn each flow on, what you can change, and what stays in code. To add a capability of your own, see <a href="#extend">Extend Moose</a>. Config keys are in <code>config/neotags.example.yaml</code>; in the Helm chart they go under <code>config:</code>.</p>
-    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
+    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
 
     <section class="sub" id="flows-summary" aria-labelledby="flows-summary-h">
       <h3 id="flows-summary-h"><a class="anchor" href="#flows-summary">At a glance</a></h3>
@@ -374,6 +375,7 @@ html { scroll-padding-top: 64px; }
           <thead><tr><th>Flow</th><th>Starts from</th><th>Turn on</th><th>You change</th><th>Stays in code</th></tr></thead>
           <tbody>
             <tr><td><b>Knowledge base</b><br>kb-collect, kb-files, kb-ask</td><td>A Slack mention, through the router</td><td>On with <code>onyx</code> and an LLM; <code>skills.disabled</code> leaves any out</td><td>Limits (<code>attachments</code>, <code>onyx.maxResults</code>), output budgets, extra <code>triggers</code></td><td>The whole procedure: read, redact, one-shot LLM calls, the Onyx write, Undo</td></tr>
+            <tr><td><b>Jira tickets</b><br>ticket-create</td><td>A Slack mention in a thread (<code>create a ticket</code>, <code>建单</code>)</td><td><code>jira.baseUrl</code>, <code>JIRA_API_TOKEN</code> (and <code>JIRA_EMAIL</code> on Cloud)</td><td><code>jira.projects</code>, <code>labels</code>, <code>issueTypes</code>, <code>createdBy</code>, extra <code>triggers</code></td><td>Reading and redacting the thread, the duplicate search, the draft's checks, the Create click as the only write</td></tr>
             <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
             <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
             <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>The 3 s deadline and fail-open, the cache, the checks' logic, the policy's safety limits</td></tr>
@@ -398,6 +400,23 @@ attachments: { enabled: true, maxFileMb: 25, maxFiles: 10 }
 routes:
   kb-collect: { triggers: ['^save this'] }   <span class="c"># claims the request without the router LLM</span></pre>
       <p class="src">Code: <code>src/skills/</code>; design: <code>docs/design/001-knowledge-collection.md</code>.</p>
+    </section>
+
+    <section class="sub" id="flow-ticket" aria-labelledby="flow-ticket-h">
+      <h3 id="flow-ticket-h"><a class="anchor" href="#flow-ticket">Jira tickets: ticket-create</a></h3>
+      <p>A code skill that turns a thread into a Jira ticket. One tool-less LLM call writes the draft; code checks it against configuration, looks for open duplicates and posts it with Create and Cancel buttons. Jira is written only by the click, by code.</p>
+      <ul>
+        <li><b>Turn on</b> with <code>jira.baseUrl</code> and the Secret keys <code>JIRA_API_TOKEN</code> (plus <code>JIRA_EMAIL</code> with <code>flavor: cloud</code>). Use a service account that can only browse and create in <code>jira.projects</code>.</li>
+        <li><b>What the model may pick</b> is limited by code: a project, label or issue type outside the configuration is dropped. A thread from a private channel is used only with <code>slack.allowPrivateChannels</code>, never from a DM.</li>
+        <li><b>Who may click Create:</b> the requester (default) or anyone in the channel (<code>jira.createdBy</code>). A draft works once and expires after a day.</li>
+        <li><b>Network:</b> allow the Jira host in <code>networkPolicy.egress</code>.</li>
+      </ul>
+<pre>jira:
+  baseUrl: https://jira.example.com
+  projects: [SRE]
+  labels: { platform: "changes to the platform itself" }
+  createdBy: requester</pre>
+      <p class="src">Code: <code>src/skills/ticket-create/</code>, <code>src/integrations/jira.ts</code>.</p>
     </section>
 
     <section class="sub" id="flow-o2" aria-labelledby="flow-o2-h">
