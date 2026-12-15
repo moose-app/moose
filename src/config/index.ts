@@ -13,7 +13,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -118,6 +118,27 @@ const fileSchema = z.object({
       }),
     )
     .default({}),
+  // ticket-create: a ticket drafted from a Slack thread, created in Jira only when someone clicks Create. Off without
+  // baseUrl. Secrets from env: JIRA_API_TOKEN (and JIRA_EMAIL with flavor cloud); use a service account with only
+  // browse + create rights in the listed projects.
+  jira: z
+    .object({
+      baseUrl: z.string().url().optional(),
+      // cloud: REST v3, Basic email:token, ADF descriptions. datacenter: REST v2, Bearer personal access token.
+      flavor: z.enum(["cloud", "datacenter"]).default("cloud"),
+      // Projects a ticket may go to: the first is the default; the draft names one of them, never another.
+      projects: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/, "a Jira project key, e.g. OPS")).min(1).default(["SRE"]),
+      // Issue type names exactly as Jira spells them.
+      issueTypes: z.object({ task: z.string().default("Task"), story: z.string().default("Story"), bug: z.string().default("Bug") }).prefault({}),
+      // Category labels the draft must choose one from (label -> when to use it); empty: no label is added.
+      // A Jira label has no whitespace: one with a space would be refused at every Create.
+      labels: z.record(z.string().regex(/^\S+$/, "a Jira label has no whitespace"), z.string()).default({}),
+      // Who may click Create: the person who asked only (default), or anyone in the thread's channel.
+      createdBy: z.enum(["requester", "channel"]).default("requester"),
+      // Open tickets shown as possible duplicates.
+      maxDuplicates: z.number().int().min(0).max(10).default(3),
+    })
+    .prefault({}),
   onyx: z
     .object({
       baseUrl: z.string().url().optional(),
@@ -196,6 +217,7 @@ const fileSchema = z.object({
           summary: z.number().int().positive().default(3000), // thread summary (the whole KB entry)
           fileSummary: z.number().int().positive().default(1200), // description, contents, key facts of a file
           answer: z.number().int().positive().default(1200), // kb-ask answer
+          ticket: z.number().int().positive().default(1500), // ticket-create: one draft (summary, description, labels)
         })
         .prefault({}),
       // Prompt budget for summaries and answers, in tokens. Default: half the context window minus the
@@ -655,6 +677,8 @@ export interface Secrets {
   /** Required with slack.mode socket: the app-level token (xapp-...). */
   slackAppToken?: string;
   onyxApiKey?: string;
+  /** The Jira account behind ticket-create: JIRA_API_TOKEN, plus JIRA_EMAIL with jira.flavor cloud. Set with jira.baseUrl. */
+  jira?: { email?: string; token: string };
   /** Bearer key for the LLM gateway; optional for gateways that need none. */
   llmApiKey?: string;
   /** Shared secret O2 sends as x-o2-agent-key; required when o2Gateway is enabled. */
@@ -754,6 +778,7 @@ export function loadConfig(
       slackSigningSecret: file.slack.mode === "events-http" ? required(env, "SLACK_SIGNING_SECRET") : env.SLACK_SIGNING_SECRET || undefined,
       slackAppToken: file.slack.mode === "socket" ? required(env, "SLACK_APP_TOKEN") : undefined,
       onyxApiKey: env.ONYX_API_KEY,
+      ...(file.jira.baseUrl && { jira: { ...(file.jira.flavor === "cloud" && { email: required(env, "JIRA_EMAIL") }), token: required(env, "JIRA_API_TOKEN") } }),
       llmApiKey: env.LLM_API_KEY || undefined,
       o2AgentKey,
       jobKeys: jobKeyMap,

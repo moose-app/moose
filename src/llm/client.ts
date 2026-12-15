@@ -10,7 +10,7 @@ export interface ChatMessage {
 }
 
 /** What a call is for; config (llm.outputTokens) sets the output budget of each. */
-export type Purpose = "router" | "admission" | "notes" | "summary" | "fileSummary" | "answer";
+export type Purpose = "router" | "admission" | "notes" | "summary" | "fileSummary" | "answer" | "ticket";
 
 /** Quick decisions: intent routing, alert admission (`llm.chains.gate`). */
 export const FAST_CHAIN = "gate" satisfies ChainName;
@@ -23,6 +23,7 @@ export const PURPOSE_CHAIN: Record<Purpose, ChainName> = {
   summary: "summary",
   fileSummary: "summary",
   answer: "summary",
+  ticket: "summary",
 };
 
 export interface ChatOptions {

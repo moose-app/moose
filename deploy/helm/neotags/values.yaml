@@ -23,7 +23,7 @@ config:
     allowedUsers: []
     allowPrivateChannels: false   # true also records private-channel threads (see config example)
   skills:
-    disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask
+    disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask, ticket-create
   routes: {}                      # agent routes and extra triggers; see README "Routing", e.g.
   #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod],
   #                allowedChannels: [C0123456789], allowedDmUsers: [U0123456789] }   # optional: where it may start
@@ -34,6 +34,9 @@ config:
     searchPath: /api/search       # Q&A (kb-ask); the API key needs READ_SEARCH
     ccPairId: 1
     maxResults: 8
+  # jira:                         # ticket-create (Secret: JIRA_API_TOKEN, + JIRA_EMAIL with flavor cloud); see the config example
+  #   baseUrl: https://jira.example.com
+  #   projects: [SRE]
   attachments:       # Slack files (PDF/DOCX/XLSX/PPTX/text/HTML) indexed with threads or on request
     enabled: true
     maxFileMb: 25
@@ -48,7 +51,7 @@ config:
     # Limits and request tweaks (all optional; see config/neotags.example.yaml for the full list):
     # contextWindow: 128000       # the model's context size; the prompt budget follows it
     # maxTokens: 8192             # ceiling for one reply
-    # outputTokens: { router: 200, summary: 3000, fileSummary: 1200, answer: 1200 }   # raise for reasoning models
+    # outputTokens: { router: 200, summary: 3000, fileSummary: 1200, answer: 1200, ticket: 1500 }   # raise for reasoning models
     # extraBody: { chat_template_kwargs: { enable_thinking: false } }                 # gateway-specific switch
   # The OpenObserve AI assistant entry (README "OpenObserve AI assistant"). Needs O2_AGENT_API_KEY in the Secret and
   # an LLM. The chart adds the container port, the Service port and (networkPolicy.o2Gateway) who may reach it.
@@ -100,7 +103,7 @@ routinesJob:
     requests: { cpu: 10m, memory: 64Mi }
     limits: { memory: 256Mi }
 
-# Secret holding SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN with slack.mode socket), ONYX_API_KEY, LLM_API_KEY (optional), O2_AGENT_API_KEY (with
+# Secret holding SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with config.jira.baseUrl), LLM_API_KEY (optional), O2_AGENT_API_KEY (with
 # config.o2Gateway.enabled), the jobsApi callers' keys (config.jobsApi.callers[].keyFromEnv), O2_ADMISSION_KEY (with
 # config.admission.enabled) and the MCP header values
 # named in config.mcp.servers[].headersFromEnv.

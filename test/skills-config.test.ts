@@ -26,13 +26,13 @@ describe("skills.disabled config", () => {
 
 describe("selectSkills", () => {
   it("keeps every skill by default and removes only the disabled ones", () => {
-    expect(names([])).toEqual(["kb-collect", "kb-files", "kb-ask"]);
-    expect(names(["kb-ask"])).toEqual(["kb-collect", "kb-files"]);
-    expect(names(["kb-ask", "kb-files"])).toEqual(["kb-collect"]);
+    expect(names([])).toEqual(["kb-collect", "kb-files", "kb-ask", "ticket-create"]);
+    expect(names(["kb-ask"])).toEqual(["kb-collect", "kb-files", "ticket-create"]);
+    expect(names(["kb-ask", "kb-files"])).toEqual(["kb-collect", "ticket-create"]);
   });
 
   it("fails at startup on a name that is not a skill, so a typo cannot leave one running", () => {
-    expect(() => names(["kb-asc"])).toThrow(/unknown skill\(s\): kb-asc \(known: kb-collect, kb-files, kb-ask\)/);
+    expect(() => names(["kb-asc"])).toThrow(/unknown skill\(s\): kb-asc \(known: kb-collect, kb-files, kb-ask, ticket-create\)/);
   });
 });
 
