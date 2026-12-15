@@ -63,7 +63,7 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | `groups[].labels` | At most 100 keys; each key and value at most 512 UTF-16 code units (the caller truncates to 256 Unicode characters, so truncated values always pass) |
 | `groups[].value` | The triggering value, or null |
 | `groups[].firing_started_at` | Microseconds or null (a first firing may not have one yet) |
-| `groups[].escalated` | Boolean, optional, default false. True when the caller's send decision for the group is an escalation: the priority is higher than that of the last notification sent, or the group has never been notified. `duplicate` does not hit a true group |
+| `groups[].escalated` | Boolean, optional, default false. True when the caller's send decision for the group is an escalation: its severity level (warning, critical) is higher than that of the last notification sent, or the group has never been notified. `duplicate` does not hit a true group |
 
 Unknown fields are ignored on both sides. Adding a field, or a `reason` or `source` value, does not change `v`, and callers treat those two as plain strings. `verdict` is a closed set: a new value needs a new `v`. Changing or removing a field also does, and neotags then accepts the old and new `v` side by side for one release.
 
