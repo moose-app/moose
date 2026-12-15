@@ -5,6 +5,7 @@ import { HttpJiraClient, JiraError, jqlText, markdownToAdf, markdownToWiki, type
 import type { LlmClient } from "../src/llm/client.js";
 import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 import { DEFAULT_TRIGGERS, trigger } from "../src/router/routes.js";
+import { skillsFor } from "../src/skills/registry.js";
 import { MemoryDraftStore, RedisDraftStore, type TicketDraft } from "../src/skills/ticket-create/drafts.js";
 import { capDescription, createTicketCreate, type TicketDeps } from "../src/skills/ticket-create/index.js";
 import type { SkillContext } from "../src/skills/types.js";
@@ -228,6 +229,20 @@ describe("jira config", () => {
     expect(dc.jira.projects).toEqual(["SRE"]);
   });
 
+  it("rejects a label with whitespace, which Jira would refuse at every Create", () => {
+    expect(() => load({}, 'jira:\n  labels: { "tech debt": "x" }\n')).toThrow(/whitespace/);
+    expect(load({}, "jira:\n  labels: { tech-debt: x }\n").jira.labels).toEqual({ "tech-debt": "x" });
+  });
+
+  it("registers ticket-create only with jira.baseUrl, so its triggers claim nothing without Jira", () => {
+    const names = (yaml: string, env: Record<string, string> = {}) => skillsFor(load(env, yaml)).map((s) => s.name);
+    expect(names("")).not.toContain("ticket-create");
+    expect(names("skills:\n  disabled: [kb-ask]\n")).toEqual(["kb-collect", "kb-files"]);
+    const on = "jira:\n  baseUrl: https://jira.example.com\n";
+    expect(names(on, { JIRA_EMAIL: "b@example.com", JIRA_API_TOKEN: "t" })).toContain("ticket-create");
+    expect(names(`${on}skills:\n  disabled: [ticket-create]\n`, { JIRA_EMAIL: "b@example.com", JIRA_API_TOKEN: "t" })).not.toContain("ticket-create");
+  });
+
   it("rejects a project that is not a key", () => {
     expect(() => load({}, "jira:\n  projects: [sre]\n")).toThrow(/project key/);
   });
@@ -365,6 +380,11 @@ describe("capDescription", () => {
     expect(out.match(/^```/gm)!.length % 2).toBe(0);
     expect(out.endsWith("\n```")).toBe(true);
     expect(capDescription("short", 120)).toBe("short");
+    // no line break in the first `max` characters: cut where it is, never dropped
+    expect(capDescription("x".repeat(2500), 2000)).toBe("x".repeat(2000));
+    // a stray opening fence in a text that needs no cut is closed too
+    expect(capDescription("## Goal\n```\ncode", 2000)).toBe("## Goal\n```\ncode\n```");
+    expect(capDescription("```\na\n```", 2000)).toBe("```\na\n```");
     // the footer after a capped description is not inside a code block
     const adf = markdownToAdf(`${out}\n\nCreated from a [Slack thread](https://slack.test/p/1).`);
     const last = (adf.content as { type: string }[]).at(-1)!;

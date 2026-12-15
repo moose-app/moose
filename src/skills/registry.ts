@@ -2,6 +2,7 @@ import { createKbAsk } from "./kb-ask/index.js";
 import { createKbCollect } from "./kb-collect/index.js";
 import { createKbFiles } from "./kb-files/index.js";
 import { createTicketCreate } from "./ticket-create/index.js";
+import type { Config } from "../config/index.js";
 import type { CodeSkill } from "./types.js";
 
 /** Every skill the bot ships with, in the order the router lists them. */
@@ -18,4 +19,14 @@ export function selectSkills(all: CodeSkill[], disabled: string[]): CodeSkill[] 
     throw new Error(`skills.disabled names unknown skill(s): ${unknown.join(", ")} (known: ${all.map((s) => s.name).join(", ")})`);
   }
   return all.filter((s) => !disabled.includes(s.name));
+}
+
+/**
+ * The skills this configuration runs: `selectSkills` after `skills.disabled`, and ticket-create only with Jira set up.
+ * Without jira.baseUrl it is not registered at all, so its fixed triggers ("create a ticket") don't take requests from
+ * a configured agent route or the router.
+ */
+export function skillsFor(cfg: Pick<Config, "skills" | "jira">): CodeSkill[] {
+  const off = cfg.jira.baseUrl ? cfg.skills.disabled : [...new Set([...cfg.skills.disabled, "ticket-create"])];
+  return selectSkills(allSkills(), off);
 }

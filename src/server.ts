@@ -29,7 +29,7 @@ import { buildRoutes, hasAgentRoutes } from "./router/registry.js";
 import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPacks, type RunManager } from "./runs/index.js";
 import { createSkillExecutor } from "./sandbox/index.js";
 import type { Slots } from "./sandbox/slots.js";
-import { allSkills, selectSkills } from "./skills/registry.js";
+import { skillsFor } from "./skills/registry.js";
 import type { SkillContext } from "./skills/types.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
@@ -92,7 +92,7 @@ const pod = process.env.POD_NAME || hostname();
 const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
 const sessionLock = redis && new RedisSessionLock(redis, log);
 
-const skills = selectSkills(allSkills(), cfg.skills.disabled);
+const skills = skillsFor(cfg);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the

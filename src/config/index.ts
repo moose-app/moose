@@ -131,7 +131,8 @@ const fileSchema = z.object({
       // Issue type names exactly as Jira spells them.
       issueTypes: z.object({ task: z.string().default("Task"), story: z.string().default("Story"), bug: z.string().default("Bug") }).prefault({}),
       // Category labels the draft must choose one from (label -> when to use it); empty: no label is added.
-      labels: z.record(z.string().min(1), z.string()).default({}),
+      // A Jira label has no whitespace: one with a space would be refused at every Create.
+      labels: z.record(z.string().regex(/^\S+$/, "a Jira label has no whitespace"), z.string()).default({}),
       // Who may click Create: the person who asked only (default), or anyone in the thread's channel.
       createdBy: z.enum(["requester", "channel"]).default("requester"),
       // Open tickets shown as possible duplicates.

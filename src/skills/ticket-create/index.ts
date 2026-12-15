@@ -32,18 +32,24 @@ const SHOWN_DESCRIPTION = 2800;
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-/** The draft's Markdown as Slack mrkdwn, for the preview only (Jira gets the Markdown). */
 /**
- * Cuts at a line end and closes a code fence the cut left open: the footer is appended after it, and an open fence would
- * swallow its link (Cloud) or unbalance the wiki markup (Data Center).
+ * Cuts at a line end (or where it is, with no line break) and closes a code fence left open, by the cut or by the model:
+ * the footer is appended after it, and an open fence would swallow its link (Cloud) or unbalance the wiki markup
+ * (Data Center).
  */
 export function capDescription(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const cut = text.slice(0, max);
-  const kept = cut.slice(0, Math.max(cut.lastIndexOf("\n"), 0)).trimEnd();
-  return (kept.match(/^```/gm)?.length ?? 0) % 2 ? `${kept}\n\`\`\`` : kept;
+  let out = text;
+  if (out.length > max) {
+    const cut = out.slice(0, max);
+    const nl = cut.lastIndexOf("\n");
+    // A text with no line break in its first `max` characters is cut where it is rather than dropped.
+    out = (nl > 0 ? cut.slice(0, nl) : cut).trimEnd();
+  }
+  // Also for an uncut text: a stray opening fence from the model would swallow the footer too.
+  return (out.match(/^```/gm)?.length ?? 0) % 2 ? `${out}\n\`\`\`` : out;
 }
 
+/** The draft's Markdown as Slack mrkdwn, for the preview only (Jira gets the Markdown). */
 function preview(md: string): string {
   return esc(md)
     .split("\n")
