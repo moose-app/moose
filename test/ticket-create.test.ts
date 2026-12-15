@@ -6,7 +6,7 @@ import type { LlmClient } from "../src/llm/client.js";
 import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 import { DEFAULT_TRIGGERS, trigger } from "../src/router/routes.js";
 import { MemoryDraftStore, RedisDraftStore, type TicketDraft } from "../src/skills/ticket-create/drafts.js";
-import { createTicketCreate, type TicketDeps } from "../src/skills/ticket-create/index.js";
+import { capDescription, createTicketCreate, type TicketDeps } from "../src/skills/ticket-create/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
 
@@ -241,6 +241,11 @@ describe("ticket-create: channel policy", () => {
       expect(vi.mocked(f.llm.chat)).not.toHaveBeenCalled();
       expect(f.sent[0]!.blocks).toBeUndefined();
     }
+    // Private channels off: an unseen channel is told the public-only rule, not to add scopes that would not help.
+    const u = fakes({ kind: "unknown" });
+    await createTicketCreate().run(task(), u.ctx);
+    expect(u.sent[0]!.text).toContain("make tickets from threads from *public* channels");
+    expect(u.sent[0]!.text).not.toContain("groups:read");
     const p = fakes({ kind: "private" });
     await createTicketCreate().run(task(), p.ctx);
     expect(p.sent[0]!.text).toContain("public");
@@ -349,5 +354,20 @@ describe("markdown conversion edge cases", () => {
     expect(texts.length).toBeGreaterThan(0);
     expect(texts.every((t) => t.text.length > 0)).toBe(true);
     expect((adf.content as { type: string }[]).map((n) => n.type)).toEqual(["heading", "bulletList", "paragraph"]);
+  });
+});
+
+describe("capDescription", () => {
+  it("cuts at a line end and closes a fence the cut left open", () => {
+    const text = `## Goal\nx\n\n\`\`\`\n${"log line\n".repeat(50)}\`\`\`\n- after`;
+    const out = capDescription(text, 120);
+    expect(out.length).toBeLessThanOrEqual(124);
+    expect(out.match(/^```/gm)!.length % 2).toBe(0);
+    expect(out.endsWith("\n```")).toBe(true);
+    expect(capDescription("short", 120)).toBe("short");
+    // the footer after a capped description is not inside a code block
+    const adf = markdownToAdf(`${out}\n\nCreated from a [Slack thread](https://slack.test/p/1).`);
+    const last = (adf.content as { type: string }[]).at(-1)!;
+    expect(last.type).toBe("paragraph");
   });
 });

@@ -3,6 +3,7 @@ import { draftTicket } from "./draft.js";
 import type { DraftStore, TicketDraft } from "./drafts.js";
 import { JiraError, type JiraClient, type JiraIssueRef } from "../../integrations/jira.js";
 import { redact } from "../../integrations/redact.js";
+import { checkChannel } from "../channel-policy.js";
 import { fitToBudget, prepare, transcriptOf } from "../kb-collect/prepare.js";
 import type { Task } from "../../task.js";
 import type { CodeSkill, SkillAction, SkillContext } from "../types.js";
@@ -32,6 +33,17 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** The draft's Markdown as Slack mrkdwn, for the preview only (Jira gets the Markdown). */
+/**
+ * Cuts at a line end and closes a code fence the cut left open: the footer is appended after it, and an open fence would
+ * swallow its link (Cloud) or unbalance the wiki markup (Data Center).
+ */
+export function capDescription(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const kept = cut.slice(0, Math.max(cut.lastIndexOf("\n"), 0)).trimEnd();
+  return (kept.match(/^```/gm)?.length ?? 0) % 2 ? `${kept}\n\`\`\`` : kept;
+}
+
 function preview(md: string): string {
   return esc(md)
     .split("\n")
@@ -97,15 +109,9 @@ export function createTicketCreate(): CodeSkill {
       // What is drafted goes to a Jira project whose readers are not this channel's members, so a thread leaves its
       // channel only where kb-collect would copy it: never from a DM or a channel the bot can't see, and from a
       // private channel only with slack.allowPrivateChannels.
-      const info = await ctx.slack.channel(channel);
-      if (info.kind === "dm") return reply("I don't make tickets from direct messages.");
-      if (info.kind === "unknown") {
-        return reply("I can't see this channel. If it's private, invite me to it and make sure the Slack app has the `groups:read` and `groups:history` scopes.");
-      }
-      const isPrivate = info.kind === "private";
-      if (isPrivate && !ctx.allowPrivateChannels) {
-        return reply("For now I only make tickets from threads in *public* channels, because a ticket is visible to people outside the channel. Private channels aren't enabled for me.");
-      }
+      const check = await checkChannel(ctx, channel, "threads", "make tickets from");
+      if (!check.ok) return reply(check.message);
+      const { isPrivate } = check;
       const raw = (await ctx.slack.thread(channel, task.thread.ts)).filter((m) => m.ts !== task.triggerTs);
       const budgetChars = ctx.maxInputTokens * ctx.charsPerToken;
       const prepared = fitToBudget(prepare(raw), budgetChars);
@@ -118,7 +124,7 @@ export function createTicketCreate(): CodeSkill {
 
       // The model proposes; configuration decides. A project, label or type outside it never reaches Jira.
       const summaryR = redact(out.summary.split("\n")[0]!.replace(/\s+/g, " ").replace(/^\[[^\]]*\]\s*/, "").replace(/\.$/, "").trim());
-      const descR = redact(clip(out.description.trim(), MAX_DESCRIPTION));
+      const descR = redact(capDescription(out.description.trim(), MAX_DESCRIPTION));
       if (!summaryR.text || !descR.text) return reply("I couldn't draft a ticket from this thread. Add a line on what it should be, e.g. `create a ticket to ...`.");
 
       const [permalink, requestedBy] = await Promise.all([ctx.slack.permalink(channel, task.thread.ts), ctx.slack.userName(task.actor.id)]);
