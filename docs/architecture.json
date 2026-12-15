@@ -240,6 +240,20 @@
       ]
     },
     {
+      "id": "jira",
+      "type": "external",
+      "label": "Jira",
+      "sublabel": "REST · open-ticket search + create",
+      "pos": [
+        1340,
+        510
+      ],
+      "size": [
+        200,
+        64
+      ]
+    },
+    {
       "id": "traces",
       "type": "external",
       "label": "Trace backend",
@@ -341,7 +355,7 @@
       "id": "redis",
       "type": "external",
       "label": "Redis",
-      "sublabel": "dedupe · session locks · verdicts",
+      "sublabel": "dedupe · locks · verdicts · ticket drafts",
       "pos": [
         1340,
         330
@@ -490,6 +504,14 @@
       "toSide": "bottom"
     },
     {
+      "id": "j1",
+      "from": "skills",
+      "to": "jira",
+      "label": "ticket: search + create on click",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
       "id": "p1",
       "from": "ptrig",
       "to": "gateway",
@@ -610,6 +632,15 @@
       "variant": "dashed"
     },
     {
+      "id": "s4",
+      "from": "skills",
+      "to": "redis",
+      "label": "ticket drafts",
+      "fromSide": "top",
+      "toSide": "left",
+      "variant": "dashed"
+    },
+    {
       "id": "r4",
       "from": "internal",
       "to": "executor",
@@ -693,11 +724,23 @@
       ]
     },
     {
+      "dot": "rose",
+      "title": "ticket-create flow (a draft, then a click)",
+      "items": [
+        "1–5  `@moose create a ticket` (or `建单`) in a thread: a fixed trigger, or the router's LLM, picks ticket-create",
+        "6  channel policy as kb-collect (no DMs; private channels only if enabled), then the skill reads the thread and redacts secrets",
+        "7  one tool-less LLM call writes the draft: summary, description from the task, story or bug template, project, type, one label",
+        "8  code checks the draft against jira.* config (projects, labels, issue types), searches Jira for open duplicates and lists them",
+        "9  reply in thread with the draft and Create / Cancel buttons; the draft waits in Redis (else in the Pod), single-use, one day",
+        "10  Create (by default only the requester) makes the Jira issue, as a service account, and the link is posted in the thread. Nothing reaches Jira before the click"
+      ]
+    },
+    {
       "dot": "violet",
       "title": "Code skills vs agent runs",
       "items": [
         "Every Slack mention is routed from one registry: code skills, triage and triage-followup, and agent routes added with config only",
-        "kb-collect calls the LLM client, Onyx and Notifier directly: no agent loop needed",
+        "kb-collect and ticket-create call the LLM client, Onyx or Jira and Notifier directly: no agent loop needed; Jira is written only by a click",
         "The O2 assistant runs a pi Agent per question (RunManager: queue, per-session lock, budgets, drain)",
         "Every agent tool call passes a code-side guard first: MCP Tool Guard, or the sandbox guard for skill-pack commands"
       ]
@@ -709,6 +752,7 @@
         "Slack entry, dedupe, graceful drain, allowlists",
         "Route registry: fixed triggers, then an LLM router (optional faster model) that sees the thread; agent routes from config, with only their MCP servers",
         "kb-collect: thread reader, redaction, summarizer, Onyx upsert + Undo",
+        "ticket-create: a Jira ticket drafted from a thread (redacted, one LLM call, checked against config, duplicate search), created by the requester's click on Create; link posted in the thread",
         "OpenAI-compatible gateway via pi-ai, verified live; Agent factory + tool guard ready",
         "LLM traces over OTLP: one trace per task, agent run or alert triage, a span per LLM request (model, tokens, latency, its reasoning) and tool call",
         "OpenObserve assistant: O2 entry (:3001, SSE), agent runs with O2 MCP tools, evidence links and navigation",
