@@ -36,8 +36,8 @@ src/llm/                the LLM layer: models.ts (LlmModels: the configured mode
 src/agent/              pi Agent factory + tool guard, GenAI message helpers
 src/runs/               RunManager (state machine, concurrency, per-session lock, budgets, rate limit, drain) + AgentRunner (pi-agent-core); the O2 entry submits to it; job.ts: runJob (routine runs: config checks, own concurrency slots); images.ts: attached images (type from bytes, caps, notes; docs/design/012); output.ts: submit_output (structured output, ajv)
 src/router/             routing over one registry (registry.ts): routes.ts (code skills, triage and triage-followup, fixed triggers), agent.ts (config agent routes: an agent run with the route's packs and MCP servers); fixed triggers, then one tool-less LLM call that sees the thread; also dispatches button actions
-src/skills/             CodeSkill interface; kb-collect/ (thread -> redact -> summarize -> Onyx upsert, Undo); kb-files/ (Slack files -> extract -> redact -> Onyx); kb-ask/ (Onyx search -> grounded, cited answer)
-src/integrations/       clients and helpers code calls (not agent tools): slack (thread reader, file download), onyx (ingestion + search client), extract (PDF/DOCX/XLSX/PPTX/text -> sections), redact (secret scrubbing)
+src/skills/             CodeSkill interface; kb-collect/ (thread -> redact -> summarize -> Onyx upsert, Undo); kb-files/ (Slack files -> extract -> redact -> Onyx); kb-ask/ (Onyx search -> grounded, cited answer); ticket-create/ (thread -> redact -> one LLM draft -> checked against jira.* config -> Create/Cancel buttons -> Jira issue on click)
+src/integrations/       clients and helpers code calls (not agent tools): slack (thread reader, file download), onyx (ingestion + search client), jira (open-ticket search, create issue; Cloud v3 / Data Center v2), extract (PDF/DOCX/XLSX/PPTX/text -> sections), redact (secret scrubbing)
 src/skillpacks/         allowlisted Agent Skills loader + read_skill tools; step packs' pipeline specs (agent runs, routines and the sandbox guard use it)
 src/telemetry/          OpenTelemetry setup (OTLP via OTEL_* env) and GenAI spans: invoke_agent per task / run -> chat per LLM request, execute_tool per tool call; content redacted
 src/state/              Redis shared state across replicas (docs/design/004): client (500 ms timeouts, no offline queue), RedisDedupe, RedisSessionLock (renewal, Lua release); falls back to the Pod's own state and counts it
@@ -65,7 +65,7 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 |---|---|---|
 | **entry** | A way in: Slack (`src/entries/slack.ts`), the O2 panel (`o2.ts`), the internal API for routines (`internal.ts`); later GitHub/GitLab webhooks | "gateway" |
 | **route** | What handles a request, chosen by the router from one registry (`src/router/`): a code skill, triage, or a config agent route | |
-| **code skill** | Code drives: it fetches, makes one-shot LLM calls through `LlmClient` with no tools, and does the writes (`src/skills/`: kb-collect, kb-files, kb-ask) | "skill" alone; "scripted skill" (a skill pack's `scripts/` are pack files) |
+| **code skill** | Code drives: it fetches, makes one-shot LLM calls through `LlmClient` with no tools, and does the writes (`src/skills/`: kb-collect, kb-files, kb-ask, ticket-create) | "skill" alone; "scripted skill" (a skill pack's `scripts/` are pack files) |
 | **skill pack** | An Agent Skills bundle (`src/skillpacks/`): one an agent run may read and run commands from, or a step pack (front matter `pipeline`) whose commands only the routine pipeline engine runs | "skill" alone |
 | **agent run** | The model drives: it picks tools in a loop, behind the tool and sandbox guards (`src/runs/`: `RunManager`, `PiAgentRunner`) | "agent runtime" |
 | **delivery** | Posting the result: the Notifier (replies), the Outbox (routine reports), triage's replies, the O2 panel's SSE stream (`src/entries/o2-stream.ts`) | |

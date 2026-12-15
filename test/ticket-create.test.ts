@@ -4,7 +4,8 @@ import { loadConfig } from "../src/config/index.js";
 import { HttpJiraClient, JiraError, jqlText, markdownToAdf, markdownToWiki, type JiraClient, type NewIssue } from "../src/integrations/jira.js";
 import type { LlmClient } from "../src/llm/client.js";
 import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
-import { MemoryDraftStore } from "../src/skills/ticket-create/drafts.js";
+import { DEFAULT_TRIGGERS, trigger } from "../src/router/routes.js";
+import { MemoryDraftStore, RedisDraftStore, type TicketDraft } from "../src/skills/ticket-create/drafts.js";
 import { createTicketCreate, type TicketDeps } from "../src/skills/ticket-create/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
@@ -18,7 +19,7 @@ const goodDraft = {
   summary: "Onboard test cluster to staging.", description: "## Goal\nOnboard it.\n\n## Acceptance criteria\n- Logs appear.",
 };
 
-function fakes(o: { draft?: object; jira?: Partial<JiraClient>; deps?: Partial<TicketDeps>; messages?: SlackMessage[] } = {}) {
+function fakes(o: { draft?: object; jira?: Partial<JiraClient>; deps?: Partial<TicketDeps>; messages?: SlackMessage[]; kind?: "public" | "private" | "dm" | "unknown"; allowPrivate?: boolean } = {}) {
   const sent: { text: string; blocks?: unknown[] }[] = [];
   const hidden: string[] = [];
   const notifier: Notifier = {
@@ -33,7 +34,7 @@ function fakes(o: { draft?: object; jira?: Partial<JiraClient>; deps?: Partial<T
   const slack: SlackReader = {
     thread: vi.fn(async () => messages),
     permalink: vi.fn(async (_c: string, ts: string) => `https://slack.test/p/${ts}`),
-    channel: vi.fn(async () => ({ id: "C1", name: "ops", kind: "private" as const })),
+    channel: vi.fn(async () => ({ id: "C1", name: "ops", kind: o.kind ?? ("public" as const) })),
     userName: vi.fn(async (id) => (id === "U1" ? "Ann" : id)),
     download: vi.fn(async () => Buffer.alloc(0)),
   };
@@ -50,7 +51,7 @@ function fakes(o: { draft?: object; jira?: Partial<JiraClient>; deps?: Partial<T
     jira, drafts: new MemoryDraftStore(), projects: ["SRE", "OPS"], issueTypes: { task: "Task", story: "Story", bug: "Bug" },
     labels: { "obs-operation": "onboarding targets" }, createdBy: "requester", maxDuplicates: 3, ...o.deps,
   };
-  const ctx = { notifier, slack, llm, log, botName: "moose", maxInputTokens: 60000, charsPerToken: 4, tickets } as unknown as SkillContext;
+  const ctx = { notifier, slack, llm, log, botName: "moose", maxInputTokens: 60000, charsPerToken: 4, tickets, allowPrivateChannels: o.allowPrivate ?? false } as unknown as SkillContext;
   return { sent, hidden, ctx, llm, jira, created, tickets };
 }
 const task = (over: Partial<Task> = {}): Task => ({
@@ -229,5 +230,124 @@ describe("jira config", () => {
 
   it("rejects a project that is not a key", () => {
     expect(() => load({}, "jira:\n  projects: [sre]\n")).toThrow(/project key/);
+  });
+});
+
+describe("ticket-create: channel policy", () => {
+  it("refuses DMs and channels it can't see, and private channels unless enabled", async () => {
+    for (const kind of ["dm", "unknown"] as const) {
+      const f = fakes({ kind });
+      await createTicketCreate().run(task(), f.ctx);
+      expect(vi.mocked(f.llm.chat)).not.toHaveBeenCalled();
+      expect(f.sent[0]!.blocks).toBeUndefined();
+    }
+    const p = fakes({ kind: "private" });
+    await createTicketCreate().run(task(), p.ctx);
+    expect(p.sent[0]!.text).toContain("public");
+    expect(vi.mocked(p.llm.chat)).not.toHaveBeenCalled();
+
+    const ok = fakes({ kind: "private", allowPrivate: true });
+    await createTicketCreate().run(task(), ok.ctx);
+    expect(JSON.stringify(ok.sent[0]!.blocks)).toContain("private channel");
+  });
+});
+
+describe("ticket-create: review fixes", () => {
+  it("does not take inherited names as labels", async () => {
+    for (const label of ["constructor", "toString", "__proto__"]) {
+      const f = fakes({ draft: { ...goodDraft, label } });
+      await createTicketCreate().run(task(), f.ctx);
+      expect((await f.tickets.drafts.peek(draftId(f)))!.labels).toEqual([]);
+    }
+  });
+
+  it("caps the description so the preview shows all of it", async () => {
+    const f = fakes({ draft: { ...goodDraft, description: `## Goal\n${"word ".repeat(2000)}` } });
+    await createTicketCreate().run(task(), f.ctx);
+    const d = (await f.tickets.drafts.peek(draftId(f)))!;
+    expect(d.description.length).toBeLessThan(2300);
+    expect(JSON.stringify(f.sent[0]!.blocks)).not.toContain("not shown here");
+  });
+
+  it("restores the draft only after a refusal; after a timeout or 5xx the ticket may exist", async () => {
+    const click = (f: ReturnType<typeof fakes>, id: string) => createTicketCreate().onAction!({ id: "create", value: id, actor: { id: "U1" }, channel: "C1" }, f.ctx);
+    for (const [err, kept] of [[new JiraError("Jira is unreachable: timeout"), false], [new JiraError("Jira answered 503: x", 503), false], [new JiraError("Jira answered 400: x", 400), true]] as const) {
+      const f = fakes({ jira: { create: vi.fn(async () => { throw err; }) } });
+      await createTicketCreate().run(task(), f.ctx);
+      const id = draftId(f);
+      expect(await click(f, id)).toBeUndefined();
+      expect(!!(await f.tickets.drafts.peek(id))).toBe(kept);
+      expect(f.hidden[0]).toContain(kept ? "still there" : "may exist");
+    }
+  });
+
+  it("a failed thread reply after creating does not turn into an error", async () => {
+    const f = fakes();
+    await createTicketCreate().run(task(), f.ctx);
+    vi.mocked(f.ctx.notifier.reply).mockRejectedValueOnce(new Error("slack down"));
+    const t = await createTicketCreate().onAction!({ id: "create", value: draftId(f), actor: { id: "U1" }, channel: "C1" }, f.ctx);
+    expect(t).toContain("SRE-7");
+  });
+});
+
+describe("ticket-create: triggers", () => {
+  const matches = (text: string) => DEFAULT_TRIGGERS["ticket-create"]!.some((s) => trigger(s).test(text));
+  it("claims the plain requests in English and Chinese, and not other requests", () => {
+    for (const t of ["建单", "建单!", "提单", "建个jira", "建一个工单", "create a ticket", "Create a Jira ticket for this.", "open a task", "file a ticket from this thread"]) {
+      expect(matches(t), t).toBe(true);
+    }
+    for (const t of ["record this", "triage", "what is a ticket", "create a ticket system design doc"]) expect(matches(t), t).toBe(false);
+  });
+});
+
+describe("RedisDraftStore", () => {
+  const draft: TicketDraft = { requester: "U1", channel: "C1", threadTs: "1", project: "SRE", type: "Task", summary: "s", description: "d", labels: [] };
+  const fakeRedis = (fail = false) => {
+    const m = new Map<string, string>();
+    const boom = () => { if (fail) throw new Error("down"); };
+    return {
+      m,
+      client: {
+        set: vi.fn(async (k: string, v: string) => { boom(); m.set(k, v); return "OK"; }),
+        get: vi.fn(async (k: string) => { boom(); return m.get(k) ?? null; }),
+        getdel: vi.fn(async (k: string) => { boom(); const v = m.get(k) ?? null; m.delete(k); return v; }),
+      },
+    };
+  };
+
+  it("is single-use through GETDEL and expires with the key's TTL", async () => {
+    const r = fakeRedis();
+    const s = new RedisDraftStore(r.client as never, { warn: vi.fn() });
+    await s.put("a", draft);
+    expect(r.client.set).toHaveBeenCalledWith("ticket:draft:a", expect.any(String), "EX", 24 * 3600);
+    expect(await s.peek("a")).toEqual(draft);
+    expect(await s.take("a")).toEqual(draft);
+    expect(await s.take("a")).toBeUndefined();
+  });
+
+  it("keeps a draft this Pod's own when Redis failed at put, and still finds it once Redis is back", async () => {
+    const r = fakeRedis(true);
+    const warn = vi.fn();
+    const s = new RedisDraftStore(r.client as never, { warn });
+    await s.put("a", draft);
+    expect(warn).toHaveBeenCalled();
+    expect(await s.peek("a")).toEqual(draft); // Redis still down
+    const back = fakeRedis();
+    const s2 = new RedisDraftStore(back.client as never, { warn });
+    (s2 as unknown as { local: MemoryDraftStore }).local = (s as unknown as { local: MemoryDraftStore }).local;
+    expect(await s2.peek("a")).toEqual(draft); // Redis healthy but without the key
+    expect(await s2.take("a")).toEqual(draft);
+    expect(await s2.take("a")).toBeUndefined();
+  });
+});
+
+describe("markdown conversion edge cases", () => {
+  it("never produces an empty text node, and skips empty headings and bullets", () => {
+    const adf = markdownToAdf("## \n- \n## Goal\n- real\n\n`a`");
+    const walk = (n: unknown): unknown[] => (Array.isArray(n) ? n.flatMap(walk) : n && typeof n === "object" ? [n, ...Object.values(n).flatMap(walk)] : []);
+    const texts = walk(adf).filter((n) => (n as { type?: string }).type === "text") as { text: string }[];
+    expect(texts.length).toBeGreaterThan(0);
+    expect(texts.every((t) => t.text.length > 0)).toBe(true);
+    expect((adf.content as { type: string }[]).map((n) => n.type)).toEqual(["heading", "bulletList", "paragraph"]);
   });
 });

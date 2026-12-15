@@ -49,6 +49,8 @@ const INLINE = /(`[^`]+`)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
 
 /** Inline Markdown (code spans, links) as ADF text nodes. */
 function adfInline(text: string): Adf[] {
+  // Jira rejects a text node with no text.
+  if (!text.trim()) return [];
   const out: Adf[] = [];
   let last = 0;
   for (const m of text.matchAll(INLINE)) {
@@ -82,7 +84,10 @@ export function markdownToAdf(md: string): Adf {
     const h = /^(#{1,6})\s+(.*)$/.exec(l);
     const b = /^\s*[-*]\s+(.*)$/.exec(l);
     const n = /^\s*\d+[.)]\s+(.*)$/.exec(l);
-    if (h) {
+    if ((h && !h[2]!.trim()) || (b ?? n)?.[1]?.trim() === "") {
+      // An empty heading or bullet says nothing and would be an invalid node.
+      flush();
+    } else if (h) {
       flush();
       content.push({ type: "heading", attrs: { level: h[1]!.length }, content: adfInline(h[2]!) });
     } else if (b || n) {

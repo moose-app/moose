@@ -79,7 +79,8 @@ export class RedisDraftStore implements DraftStore {
   async peek(id: string) {
     try {
       const v = await this.client.get(key(id));
-      return v ? (JSON.parse(v) as TicketDraft) : undefined;
+      // A draft whose put failed lives only in this Pod, whatever Redis says now; the local store is empty otherwise.
+      return v ? (JSON.parse(v) as TicketDraft) : this.local.peek(id);
     } catch (err) {
       this.fellBack("peek", err);
       return this.local.peek(id);
@@ -89,7 +90,7 @@ export class RedisDraftStore implements DraftStore {
   async take(id: string) {
     try {
       const v = await this.client.getdel(key(id));
-      return v ? (JSON.parse(v) as TicketDraft) : undefined;
+      return v ? (JSON.parse(v) as TicketDraft) : this.local.take(id);
     } catch (err) {
       this.fellBack("take", err);
       return this.local.take(id);

@@ -23,7 +23,10 @@ export interface TicketDeps {
 }
 
 const MAX_SUMMARY = 200;
-const SHOWN_DESCRIPTION = 2400;
+// The preview shows the whole description: what is not shown cannot be approved. The cap is on the raw text; escaping
+// can only lengthen it a little, and the preview says so if it still has to cut.
+const MAX_DESCRIPTION = 2000;
+const SHOWN_DESCRIPTION = 2800;
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -41,7 +44,12 @@ function preview(md: string): string {
     .join("\n");
 }
 
-function draftBlocks(id: string, d: TicketDraft, dupes: JiraIssueRef[], dupesChecked: boolean, redactions: number, permalink: string) {
+function shown(description: string): string {
+  const p = preview(description);
+  return p.length <= SHOWN_DESCRIPTION ? p : `${p.slice(0, SHOWN_DESCRIPTION)}…\n_${p.length - SHOWN_DESCRIPTION} more characters are not shown here; they would be created too._`;
+}
+
+function draftBlocks(id: string, d: TicketDraft, dupes: JiraIssueRef[], dupesChecked: boolean, redactions: number, permalink: string, isPrivate: boolean) {
   const head = [
     `*Draft ticket* in \`${d.project}\` · ${d.type}${d.labels.length ? ` · ${d.labels.map((l) => `\`${l}\``).join(" ")}` : ""}`,
     `*${esc(d.summary)}*`,
@@ -51,10 +59,12 @@ function draftBlocks(id: string, d: TicketDraft, dupes: JiraIssueRef[], dupesChe
     : dupesChecked
       ? ""
       : "_The duplicate check failed, so look in Jira before creating._";
+  const priv = isPrivate ? ":lock: _This thread is from a private channel. The ticket and its link are visible to everyone who can see the Jira project._" : "";
   return [
     { type: "section", text: { type: "mrkdwn", text: head.join("\n") } },
-    { type: "section", text: { type: "mrkdwn", text: clip(preview(d.description), SHOWN_DESCRIPTION) } },
+    { type: "section", text: { type: "mrkdwn", text: shown(d.description) } },
     ...(dup ? [{ type: "section", text: { type: "mrkdwn", text: dup } }] : []),
+    ...(priv ? [{ type: "section", text: { type: "mrkdwn", text: priv } }] : []),
     {
       type: "context",
       elements: [
@@ -84,6 +94,18 @@ export function createTicketCreate(): CodeSkill {
       if (!task.thread) return reply("I draft a ticket from a *thread*, so mention me in a reply inside the thread you want ticketed.");
 
       const channel = task.reply.channel;
+      // What is drafted goes to a Jira project whose readers are not this channel's members, so a thread leaves its
+      // channel only where kb-collect would copy it: never from a DM or a channel the bot can't see, and from a
+      // private channel only with slack.allowPrivateChannels.
+      const info = await ctx.slack.channel(channel);
+      if (info.kind === "dm") return reply("I don't make tickets from direct messages.");
+      if (info.kind === "unknown") {
+        return reply("I can't see this channel. If it's private, invite me to it and make sure the Slack app has the `groups:read` and `groups:history` scopes.");
+      }
+      const isPrivate = info.kind === "private";
+      if (isPrivate && !ctx.allowPrivateChannels) {
+        return reply("For now I only make tickets from threads in *public* channels, because a ticket is visible to people outside the channel. Private channels aren't enabled for me.");
+      }
       const raw = (await ctx.slack.thread(channel, task.thread.ts)).filter((m) => m.ts !== task.triggerTs);
       const budgetChars = ctx.maxInputTokens * ctx.charsPerToken;
       const prepared = fitToBudget(prepare(raw), budgetChars);
@@ -96,7 +118,7 @@ export function createTicketCreate(): CodeSkill {
 
       // The model proposes; configuration decides. A project, label or type outside it never reaches Jira.
       const summaryR = redact(out.summary.split("\n")[0]!.replace(/\s+/g, " ").replace(/^\[[^\]]*\]\s*/, "").replace(/\.$/, "").trim());
-      const descR = redact(out.description.trim());
+      const descR = redact(clip(out.description.trim(), MAX_DESCRIPTION));
       if (!summaryR.text || !descR.text) return reply("I couldn't draft a ticket from this thread. Add a line on what it should be, e.g. `create a ticket to ...`.");
 
       const [permalink, requestedBy] = await Promise.all([ctx.slack.permalink(channel, task.thread.ts), ctx.slack.userName(task.actor.id)]);
@@ -109,7 +131,7 @@ export function createTicketCreate(): CodeSkill {
         type: t.issueTypes[out.type],
         summary: clip(summaryR.text, MAX_SUMMARY),
         description: `${descR.text}\n\nCreated from a [Slack thread](${permalink}) at the request of ${requestedBy}.`,
-        labels: out.label in t.labels ? [out.label] : [],
+        labels: Object.hasOwn(t.labels, out.label) ? [out.label] : [],
       };
 
       let dupes: JiraIssueRef[] = [];
@@ -126,7 +148,7 @@ export function createTicketCreate(): CodeSkill {
       const id = randomUUID();
       await t.drafts.put(id, draft);
       ctx.log.info({ taskId: task.id, draftId: id, project, type: draft.type, duplicates: dupes.length, redactions: prepared.redactions + summaryR.count + descR.count }, "ticket drafted");
-      await reply(`Draft ticket: ${draft.summary}`, draftBlocks(id, draft, dupes, checked, prepared.redactions + summaryR.count + descR.count, permalink));
+      await reply(`Draft ticket: ${draft.summary}`, draftBlocks(id, draft, dupes, checked, prepared.redactions + summaryR.count + descR.count, permalink, isPrivate));
     },
 
     async onAction(action: SkillAction, ctx: SkillContext) {
@@ -163,10 +185,15 @@ export function createTicketCreate(): CodeSkill {
         }
         return `:white_check_mark: Ticket ${issue.key} created by <@${action.actor.id}>: ${esc(taken.summary)}`;
       } catch (err) {
-        // Keep the draft so Create can be clicked again once the cause is fixed (a label Jira refuses, an outage).
-        await t.drafts.put(action.value, taken);
         ctx.log.error({ err, project: taken.project }, "ticket creation failed");
-        await tell(`Jira didn't create the ticket${err instanceof JiraError ? `: ${err.message}` : ""}. The draft is still there; try Create again, or ask the bot's owner.`);
+        // Only a refusal (4xx) is known not to have created the ticket, so only then can Create be tried again. After a
+        // timeout, a dropped connection or a 5xx Jira may have created it, and a retry would file it twice.
+        if (err instanceof JiraError && err.status !== undefined && err.status >= 400 && err.status < 500) {
+          await t.drafts.put(action.value, taken);
+          await tell(`Jira refused the ticket: ${err.message}. The draft is still there; try Create again, or ask the bot's owner.`);
+        } else {
+          await tell(`I couldn't confirm that Jira created the ticket (${err instanceof JiraError ? err.message : "unexpected error"}). It may exist: search ${taken.project} for "${taken.summary}" before drafting it again.`);
+        }
         return undefined;
       }
     },
