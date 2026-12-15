@@ -636,7 +636,7 @@
       "from": "skills",
       "to": "redis",
       "label": "ticket drafts",
-      "fromSide": "top",
+      "fromSide": "right",
       "toSide": "left",
       "variant": "dashed"
     },
