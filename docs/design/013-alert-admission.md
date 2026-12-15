@@ -40,7 +40,8 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
       "group_key": "a1b2c3...",
       "labels": { "cluster": "c1", "job": "node" },
       "value": 1.0,
-      "firing_started_at": 1796955840000000
+      "firing_started_at": 1796955840000000,
+      "escalated": false
     }
   ],
   "destinations": ["team-alerts"]
@@ -62,6 +63,7 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | `groups[].labels` | At most 100 keys; each key and value at most 512 UTF-16 code units (the caller truncates to 256 Unicode characters, so truncated values always pass) |
 | `groups[].value` | The triggering value, or null |
 | `groups[].firing_started_at` | Microseconds or null (a first firing may not have one yet) |
+| `groups[].escalated` | Boolean, optional, default false. True when the caller's send decision for the group is an escalation: the priority is higher than that of the last notification sent, or the group has never been notified. `duplicate` does not hit a true group |
 
 Unknown fields are ignored on both sides. Adding a field, or a `reason` or `source` value, does not change `v`, and callers treat those two as plain strings. `verdict` is a closed set: a new value needs a new `v`. Changing or removing a field also does, and neotags then accepts the old and new `v` side by side for one release.
 
@@ -176,7 +178,7 @@ Each check takes a group and returns `{hit, reason, note, evidence}`, or nothing
 |---|---|---|
 | `flapping` | the group paused between rows with status `firing` or `suppressed` longer than two evaluations (`2 * frequency_sec + 30 s`), or after a `firing` row (it starts a silence) longer than `max(2 * frequency_sec, silence_sec + frequency_sec) + 30 s`, at least `ceil(minFlips / 2)` times in `windowHours`; two flips per pause | O2 `triggers` stream |
 | `collection_down` | the group has a non-empty `cluster` label and an alert matching `collectionDown.alerts` (`*` globs on the rule name) has a firing row for that cluster in the last 10 min; the rule itself matching a glob never hits | O2 `triggers` stream |
-| `duplicate` | triage has a thread (`TriageState.reported`, a read that creates nothing) for the same firing (`org/alert_id/group_key/firing_started_at`, kept 24 h); needs `triage.enabled` and `firing_started_at` | `TriageState.threads` |
+| `duplicate` | triage has a thread (`TriageState.reported`, a read that creates nothing) for the same firing (`org/alert_id/group_key/firing_started_at`, kept 24 h); needs `triage.enabled` and `firing_started_at`; a group with `escalated` true is never a duplicate (evidence `reported=skipped:escalated`, triage is not read) | `TriageState.threads` |
 | `known_case` | a case file matches the rule name and every label of its `match.labels` exactly | `cases.dir` |
 
 Trigger history is read through the org's O2 MCP server: the tool `<server>__SearchSQL`, where `<server>` is `o2Gateway.orgs[<org>]` and `SearchSQL` is in its `allowTools` (the tool guard's limits apply; no allowlist change). One query per alert for flapping and one per (cluster, patterns) for collection down, reused for `historyCacheSec`, bounded by `queryTimeoutMs`; a failure or timeout is no evidence. The stream is `triggers` (type logs); a row's `key` is `<rule name>/<alert_id>`, `status` is `firing`, `suppressed` or `normal` (normal rows carry no group), `group_label` is `k=v,...` of the group. A send held by admission in enforce mode, or a run muted by downtime, writes `suppressed` and opens no silence window, so the next run is one frequency later; a delivered `firing` run opens the silence window.

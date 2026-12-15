@@ -38,6 +38,7 @@ const group = z.object({
     .refine((l) => Object.keys(l).length <= 100, "at most 100 labels"),
   value: z.number().nullable(),
   firing_started_at: micros.nullable(),
+  escalated: z.boolean().default(false),
 });
 
 export const AdmissionRequest = z.object({
