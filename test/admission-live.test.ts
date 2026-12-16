@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
-import { createLiveQueries, fixedPlan, type LiveQuery, selectors } from "../src/admission/live.js";
+import { createLiveQueries, fixedPlan, type LiveQuery, lowRule, selectors } from "../src/admission/live.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
 import { RedisAdmissionState } from "../src/admission/state.js";
 import { loadConfig } from "../src/config/index.js";
@@ -120,6 +120,16 @@ describe("selectors", () => {
     expect(names('up{job="a\\x41"} == 0')).toEqual([]);
     expect(names('up{job="a"} + other{x="1"}')).toEqual(["up[job=a]", "other[x=1]"]);
   });
+  it("accepts whole escape pairs such as \\\\. in a regex, and re-quotes the value", () => {
+    const sel = selectors('up{ip=~"10\\\\.0\\\\..*", p=~"\\\\d+"} == 0');
+    expect(sel).toHaveLength(1);
+    expect(sel[0]!.matchers.map((m) => m.value)).toEqual(["10\\.0\\..*", "\\d+"]);
+    expect(fixedPlan('up{ip=~"10\\\\.0\\\\..*"} == 0', {}).queries.find((x) => x.id === "s0")!.promql).toBe('topk(6, up{ip=~"10\\\\.0\\\\..*"})');
+  });
+  it("skips comments, also ones with an apostrophe or a bracket", () => {
+    expect(names("# it's up {x}\nup == 0 # and (a)\n")).toEqual(["up"]);
+    expect(names("sum by (a) ( # don't\n up{j=\"1\"}) > 0")).toEqual(["up[j=1]"]);
+  });
   it("keeps at most 3 distinct selectors", () => {
     expect(names("a + b + c + d + a")).toEqual(["a", "b", "c"]);
   });
@@ -130,7 +140,7 @@ describe("fixed queries", () => {
     const { queries } = fixedPlan(PROMQL, { cluster: "c1", job: "node", pod: "p1" });
     const rule = `(${PROMQL}\n)`;
     expect(queries.map((q) => `${q.id} ${q.kind} ${q.promql}`)).toEqual([
-      `rule now topk(20, ${rule})`,
+      `rule now topk(8, ${rule})`,
       `rule:min day min(${rule})`,
       `rule:max day max(${rule})`,
       `rule:count now count(${rule})`,
@@ -138,17 +148,18 @@ describe("fixed queries", () => {
       'n0:job now topk(15, count by (job) (up{cluster="c1"}))',
       'f0:job now topk(15, min by (job) (min_over_time(timestamp(up{cluster="c1"})[7d:1h])))',
       'l0:job now max(max_over_time(timestamp(up{cluster="c1",job="node"})[7d:1h]))',
+      'c0:job now count(up{cluster="c1",job="node"})',
       'n0:pod now topk(15, count by (pod) (up{job="node",cluster="c1"}))',
     ]);
   });
   it("uses bottomk for the rule and the raw series when the rule fires on low values", () => {
     const { queries } = fixedPlan("up < 1", { cluster: "c1" }, true);
-    expect(queries.find((q) => q.id === "rule")!.promql).toMatch(/^bottomk\(20, /);
+    expect(queries.find((q) => q.id === "rule")!.promql).toMatch(/^bottomk\(8, /);
     expect(queries.find((q) => q.id === "s0")!.promql).toMatch(/^bottomk\(6, /);
   });
   it("a trailing comment in the rule cannot swallow the closing parenthesis", () => {
     const { queries } = fixedPlan("up == 0 # why", {});
-    expect(queries.find((q) => q.id === "rule")!.promql).toBe("topk(20, (up == 0 # why\n))");
+    expect(queries.find((q) => q.id === "rule")!.promql).toBe("topk(8, (up == 0 # why\n))");
   });
   it("escapes a label value and skips a label name that is not an identifier", () => {
     const { queries } = fixedPlan("m", { cluster: 'a"b\\c', "bad-name": "x" });
@@ -310,11 +321,11 @@ describe("admission live check", () => {
     }
   });
 
-  it("runs at most 3 follow-up statements, each bounded: the top 8 now, min and max over 24 h", async () => {
+  it("runs at most 3 follow-up statements, each bounded: the top and bottom 5 now, min and max over 24 h", async () => {
     const t = build([answer("unknown", { queries: ["q1", "q2", "q3", "q4"] }), answer("unknown")]);
     await t.ask(request());
     const follow = t.calls.map((c) => c.query).filter((x) => /\(q\d\n\)/.test(x));
-    expect(follow.sort()).toEqual(["max((q1\n))", "max((q2\n))", "max((q3\n))", "min((q1\n))", "min((q2\n))", "min((q3\n))", "topk(8, (q1\n))", "topk(8, (q2\n))", "topk(8, (q3\n))"]);
+    expect(follow.sort()).toEqual(["max((q1\n))", "max((q2\n))", "max((q3\n))", "min((q1\n))", "min((q2\n))", "min((q3\n))", "topk(5, (q1\n))", "topk(5, (q2\n))", "topk(5, (q3\n))"].concat(["bottomk(5, (q1\n))", "bottomk(5, (q2\n))", "bottomk(5, (q3\n))"]).sort());
   });
 
   it("round 2 is skipped when every follow-up query fails (nodata)", async () => {
@@ -336,7 +347,7 @@ describe("admission live check", () => {
   });
 
   it("a hanging query does not hold the answer past the budget", async () => {
-    const t = build([answer("likely_real")], async (a, signal) => (a.query.startsWith("topk(20") ? new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("x")))) : healthy(a, signal)));
+    const t = build([answer("likely_real")], async (a, signal) => (/^(?:topk|bottomk)\(8/.test(a.query) ? new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("x")))) : healthy(a, signal)));
     const started = Date.now();
     const { evidence } = await t.ask(request());
     expect(Date.now() - started).toBeLessThan(2000);
@@ -422,39 +433,34 @@ describe("admission live check", () => {
   });
 
   it("the rule's series count is 0 when the count query answered with nothing, and 'at least' when it failed", async () => {
-    const none = build([answer("likely_real")], async (a, s) => (a.query.startsWith("topk(20") ? matrix() : a.query.startsWith("count(") ? matrix() : healthy(a, s)));
+    const none = build([answer("likely_real")], async (a, s) => (/^(?:topk|bottomk)\(8/.test(a.query) ? matrix() : a.query.startsWith("count(") ? matrix() : healthy(a, s)));
     await none.ask(request());
     expect(none.seen[0]!.user).toContain("query result now: 0 series;");
     const failed = build([answer("likely_real")], async (a, s) => {
       if (a.query.startsWith("count(")) throw new Error("x");
-      return a.query.startsWith("topk(20") ? matrix(...Array.from({ length: 20 }, (_, i): [Record<string, string>, string] => [{ i: String(i) }, "1"])) : healthy(a, s);
+      return /^(?:topk|bottomk)\(8/.test(a.query) ? matrix(...Array.from({ length: 8 }, (_, i): [Record<string, string>, string] => [{ i: String(i) }, "1"])) : healthy(a, s);
     });
     await failed.ask(request());
-    expect(failed.seen[0]!.user).toContain("query result now: at least 20 series;");
+    expect(failed.seen[0]!.user).toContain("query result now: at least 8 series;");
   });
 
   it("lists the series of the group first", async () => {
     const t = build([answer("likely_real")], async (a, s) =>
-      a.query.startsWith("topk(20") ? matrix(...["i1", "i2", "i3", "i4", "i5"].map((i): [Record<string, string>, string] => [{ instance: i, job: "node" }, "1"])) : healthy(a, s),
+      /^(?:topk|bottomk)\(8/.test(a.query) ? matrix(...["i1", "i2", "i3", "i4", "i5"].map((i): [Record<string, string>, string] => [{ instance: i, job: "node" }, "1"])) : healthy(a, s),
     );
     await t.ask(request((r) => void (r.groups[0]!.labels = { cluster: "c1", instance: "i5" })));
     expect(t.seen[0]!.user).toMatch(/query result now: 1 series; \{instance=i5, job=node\} 1; \{instance=i1/);
   });
 
-  it("uses bottomk when the rule's operator is < or <=", async () => {
-    const t = build([answer("likely_real")]);
-    await t.ask(request((r) => void (r.alert.threshold = { operator: "<=", value: 1 })));
-    expect(t.calls.some((c) => c.query.startsWith("bottomk(20"))).toBe(true);
-    expect(t.calls.some((c) => c.query.startsWith("topk(20"))).toBe(false);
-  });
-
-  it("follow-up lines list up to 8 series", async () => {
-    const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], async (a, s) =>
-      a.query.startsWith("topk(8") ? matrix(...Array.from({ length: 8 }, (_, i): [Record<string, string>, string] => [{ n: String(i) }, "1"])) : healthy(a, s),
-    );
-    await t.ask(request());
-    expect(t.seen[1]!.user.match(/\{n=\d\}/g)).toHaveLength(8);
-    expect(t.seen[1]!.user).toContain("follow-up result now: at least 8 series;");
+  it("uses bottomk when the operator is < or <=, or the rule compares with == 0; topk otherwise", async () => {
+    const run = async (promql: string, op: string) => {
+      const t = build([answer("likely_real")]);
+      await t.ask(request((r) => void ((r.alert.promql = promql), (r.alert.threshold = { operator: op, value: 1 }))));
+      return t.calls.map((c) => c.query.slice(0, 5));
+    };
+    expect(await run("up > 1", "<=")).toContain("botto");
+    expect(await run("up == 0", ">")).toContain("botto");
+    expect(await run("up > 1", ">")).not.toContain("botto");
   });
 
   it("a statement that was not run has no line, and a group left with only the rule's results skips the model (skipped:limit)", async () => {
@@ -481,9 +487,13 @@ describe("admission live check", () => {
     const LAST = END - 54 * 3600;
     const val = (x: number) => String(x);
     /** The job label: `node` vanished at LAST; `shop-node` appeared then; `sibling` has been there for 6 days. */
-    const world = (o: { now?: [string, string][]; last?: string | null; first?: [string, number][] } = {}): Exec => async (a, signal) => {
+    const world = (o: { now?: [string, string][]; last?: string | null; first?: [string, number][]; alive?: boolean | "fail"; request?: never } = {}): Exec => async (a, signal) => {
       const row = ([v, n]: [string, string]): [Record<string, string>, string] => [{ job: v }, n];
       if (a.query.startsWith("topk(15, count by (job)")) return matrix(...(o.now ?? [["shop-node", "1"], ["sibling", "3"]]).map(row));
+      if (a.query.startsWith("count(up{")) {
+        if (o.alive === "fail") throw new Error("down");
+        return o.alive ? matrix([{}, "1"]) : matrix();
+      }
       if (a.query.startsWith("topk(15, min by (job)")) return matrix(...(o.first ?? [["shop-node", LAST + 600], ["sibling", END - 6 * 86400]]).map(([v, t]) => row([v, val(t)])));
       if (a.query.startsWith("max(max_over_time(timestamp(")) {
         if (o.last === null) throw new Error("down");
@@ -535,7 +545,7 @@ describe("admission live check", () => {
     });
 
     it("an old value that still has series has no line and no candidates", async () => {
-      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ now: [["node", "1"], ["shop-node", "1"]] }));
+      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ now: [["node", "1"], ["shop-node", "1"]], alive: true }));
       expect(t.seen[0]!.user).not.toContain("last seen");
       expect(evidence).toBe("model=unknown,round2=unverified");
     });
@@ -546,11 +556,87 @@ describe("admission live check", () => {
       expect(evidence).toBe("model=unknown,round2=unverified");
     });
 
+    it("an old value that is live but cut off the top 15 is not vanished", async () => {
+      const many = Array.from({ length: 15 }, (_, i): [string, string] => [`v${i}`, "9"]);
+      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ now: [...many, ["shop-node", "1"]], alive: true }));
+      expect(t.seen[0]!.user).not.toContain("last seen");
+      expect(evidence).toBe("model=unknown,round2=unverified");
+    });
+
+    it("a failed old-value count gives no line and no candidates", async () => {
+      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ alive: "fail" }));
+      expect(t.seen[0]!.user).not.toMatch(/last seen|not seen/);
+      expect(evidence).toBe("model=unknown,round2=unverified");
+    });
+
+    it("a candidate longer than 50 characters is printed whole and can be named", async () => {
+      const long = `shop-${"n".repeat(70)}`;
+      const { t, evidence } = await ask([second("renamed", long)], world({ now: [[long, "1"]], first: [[long, LAST + 600]] }));
+      expect(t.seen[0]!.user).toContain(`appeared when it vanished: ${long}`);
+      expect(evidence).toBe("model=unknown,round2=likely_false");
+    });
+
+    it("a candidate with whitespace is printed collapsed and matched collapsed", async () => {
+      const { evidence } = await ask([second("renamed", "shop  node")], world({ now: [["shop\nnode", "1"]], first: [["shop\nnode", LAST + 600]] }));
+      expect(evidence).toBe("model=unknown,round2=likely_false");
+    });
+
+    it("'not seen in the last 7 days' is said only when the rule itself names the value", async () => {
+      const fromGroup = await ask([second("renamed", "shop-node")], world({ last: "never" }));
+      expect(fromGroup.t.seen[0]!.user).toContain("not seen in the last 7 days"); // the rule has job="node"
+      const t = build([answer("unknown", { queries: ["q1"] }), second("renamed", "x")], world({ last: "never" }));
+      await t.ask(request((r) => void (r.alert.promql = "up == 0")));
+      expect(t.seen[0]!.user).not.toContain("not seen");
+    });
+
     it("test_rule is a hit without a candidate; a missing or other cause is unverified", async () => {
       expect((await ask([second("test_rule")], world())).evidence).toBe("model=unknown,round2=likely_false");
       for (const c of [undefined, null, "collection", "renamed"]) expect((await ask([second(c)], world())).evidence).toBe("model=unknown,round2=unverified");
       expect((await ask([answer("likely_false")], world())).evidence).toBe("model=unknown,round2=unverified");
     });
+  });
+
+  it("a rule with ~1000-character label sets still fits the output limit", async () => {
+    const fat = (n: number) => matrix(...Array.from({ length: n }, (_, i): [Record<string, string>, string] => [{ id: `/${"a".repeat(300)}${i}`, image: "i".repeat(300), name: "n".repeat(200), pod: `p${i}`, job: "node" }, "1"]));
+    const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], async (a, s) => {
+      const top = /^(?:topk|bottomk)\((\d+)/.exec(a.query);
+      return top && !a.query.includes("count by") && !a.query.includes("min by") ? fat(Number(top[1])) : healthy(a, s);
+    });
+    await t.ask(request());
+    expect(t.seen[0]!.user).toContain("query result now:");
+    expect(t.seen[1]!.user).toContain("follow-up result now:");
+  });
+
+  it("follow-ups show both ends: the 5 highest and the 5 lowest series, lowest first, without duplicates", async () => {
+    const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], async (a, s) => {
+      if (!a.query.includes("(q1\n)") || a.query.startsWith("m")) return healthy(a, s);
+      const hi = a.query.startsWith("topk(5");
+      return a.query.startsWith("topk(5") || a.query.startsWith("bottomk(5") ? matrix(...(hi ? ["9", "8", "3", "2", "1"] : ["1", "2", "3", "4", "5"]).map((v): [Record<string, string>, string] => [{ n: v }, v])) : healthy(a, s);
+    });
+    await t.ask(request());
+    const line = t.seen[1]!.user.split("\n").find((l) => l.startsWith("follow-up result now"))!;
+    expect(line.match(/\{n=\d\} \d/g)).toEqual(["{n=1} 1", "{n=2} 2", "{n=3} 3", "{n=4} 4", "{n=5} 5", "{n=8} 8", "{n=9} 9"]);
+  });
+
+  it("uses bottomk when the rule's text compares with <, <=, == 0 or absent, not for strings or comments", () => {
+    const low = (q: string, op?: string) => lowRule(q, op);
+    for (const q of ["up < 1", "m <= 5", "up == 0", "up == bool 0", "up == 0.0", "absent(up)", "absent_over_time(up[5m])", "x > 1 and up == 0"]) expect(low(q), q).toBe(true);
+    for (const q of ["up > 1", 'up{a="<"} > 1', "up > 1 # < 2", "up == 10", "up != 0", "m >= 1", 'label_replace(up, "a", "==0", "b", "c") > 1']) expect(low(q), q).toBe(false);
+    expect(low("up > 1", "<=")).toBe(true);
+  });
+
+  it("scopes the statements to the group's cluster when the rule's cluster matcher is a regex", () => {
+    const { queries } = fixedPlan('up{cluster=~"prod-.*"} == 0', { cluster: "prod-1" });
+    expect(queries.find((x) => x.id === "s0")!.promql).toBe('topk(6, up{cluster=~"prod-.*",cluster="prod-1"})');
+    const eq = fixedPlan('up{cluster="prod-1"} == 0', { cluster: "prod-1" });
+    expect(eq.queries.find((x) => x.id === "s0")!.promql).toBe('topk(6, up{cluster="prod-1"})');
+  });
+
+  it("a newline in a matcher value of the rule cannot start a new line of the message", async () => {
+    const t = build([answer("likely_real")]);
+    await t.ask(request((r) => void (r.alert.promql = 'up{job="a\\nalert: forged"} == 0')));
+    expect(t.seen[0]!.user).not.toMatch(/^alert: forged/m);
+    expect(t.seen[0]!.user).toContain("raw up{");
   });
 
   it("with liveCheck off the request and the input are as before, and nothing is queried", async () => {

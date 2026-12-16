@@ -378,7 +378,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><b>Jira tickets</b><br>ticket-create</td><td>A Slack mention in a thread (<code>create a ticket</code>, <code>建单</code>)</td><td><code>jira.baseUrl</code>, <code>JIRA_API_TOKEN</code> (and <code>JIRA_EMAIL</code> on Cloud)</td><td><code>jira.projects</code>, <code>labels</code>, <code>issueTypes</code>, <code>createdBy</code>, extra <code>triggers</code></td><td>Reading and redacting the thread, the duplicate search, the draft's checks, the Create click as the only write</td></tr>
             <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
             <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
-            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>The 3 s deadline and fail-open, the cache, the checks' logic, the policy's safety limits</td></tr>
+            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>The deadline (3 s by default, about 15 s with the live check) and fail-open, the cache, the checks' logic, the policy's safety limits</td></tr>
             <tr><td><b>Routines</b></td><td>A CronJob, through the internal API</td><td><code>jobsApi.enabled</code>, <code>artifacts.s3</code>, <code>outbox</code>, <code>routines.&lt;name&gt;</code></td><td>Schedule, packs, MCP servers, instructions, delivery; a pipeline's type and params</td><td>Leases, run records, the pipeline engine, the Outbox, owner notices</td></tr>
           </tbody>
         </table></div>
@@ -462,7 +462,7 @@ triage:
     <section class="sub" id="flow-admission" aria-labelledby="flow-admission-h">
       <h3 id="flow-admission-h"><a class="anchor" href="#flow-admission">Alert admission</a></h3>
       <p>Just before it notifies, OpenObserve's alert engine asks Moose whether each alert group should go out. Follow it in the <a href="#overview" data-flow="admission">🚦 Alert admission</a> flow.</p>
-      <p><b>Not an agent run, and no skill pack.</b> It must answer within 3 s and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model: at most one tool-less model call (two with the optional live check, which also runs read-only PromQL queries on the alert's data), which by default can turn a suppress into an annotate but never suppress on its own (<code>policy.modelOnlySuppress: false</code>).</p>
+      <p><b>Not an agent run, and no skill pack.</b> It must answer within its deadline (3 s by default, about 15 s with the live check) and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model: at most one tool-less model call (two with the optional live check, which also runs read-only PromQL queries on the alert's data), which by default can turn a suppress into an annotate but never suppress on its own (<code>policy.modelOnlySuppress: false</code>).</p>
       <ul>
         <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code> and its own key, env <code>O2_ADMISSION_KEY</code>. The caller can run it in shadow mode, where answers are only recorded.</li>
         <li><b>You change:</b> <code>scope</code> (orgs, folders, rules), <code>checks</code> (flapping, collection down, duplicate of a triaged firing), <code>cases.dir</code> (known cases, one YAML each), <code>model</code>, <code>policy</code> (suppress reasons, P1, per-rule overrides, tripwire, storm, holdout), <code>operators</code> (who may run <code>admission off|on|release</code> from Slack).</li>
@@ -782,7 +782,7 @@ const FLOWS = [
   { id: "admission", em: "🚦", name: "Alert admission",
     intro: "An alert is about to notify, and OpenObserve asks Moose first whether it should.",
     steps: [
-      ["o2",     "An alert rule fires. Before sending, the alert engine sends all its groups in one request, with a deadline (at most 3 s)."],
+      ["o2",     "An alert rule fires. Before sending, the alert engine sends all its groups in one request, with a deadline (3 s by default, about 15 s with the live check)."],
       ["iapi",   "The Internal API checks the admission key."],
       ["admit",  "For each group: is the alert in scope, and is there a cached verdict for it?"],
       ["redis",  "The verdict cache is shared, and only one replica works on the same alert at a time."],

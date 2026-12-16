@@ -68,7 +68,7 @@ function parseMatchers(body: string): Matcher[] | undefined {
     const raw = str[1] ?? str[2];
     let value = str[3] ?? "";
     if (raw !== undefined) {
-      if (/\\[^nrt\\"']/.test(raw)) return undefined;
+      if (!/^(?:[^\\]|\\[nrt\\"'])*$/.test(raw)) return undefined;
       value = raw.replace(/\\(.)/g, (_, c: string) => ESCAPES[c]!);
     }
     out.push({ label: m[1]!, op: m[2] as Matcher["op"], value });
@@ -87,11 +87,18 @@ function skipString(q: string, i: number): number {
   return q.length;
 }
 
+/** Index of the end of the line that the `#` comment at `i` is on. */
+function skipComment(q: string, i: number): number {
+  const nl = q.indexOf("\n", i);
+  return nl < 0 ? q.length : nl;
+}
+
 /** Index of the bracket that closes the one at `i` (strings skipped), or the end. */
 function closing(q: string, i: number, open: string, close: string): number {
   for (let depth = 0; i < q.length; i++) {
     const c = q[i]!;
     if (c === '"' || c === "'" || c === "`") i = skipString(q, i) - 1;
+    else if (c === "#") i = skipComment(q, i) - 1;
     else if (c === open) depth++;
     else if (c === close && --depth === 0) return i;
   }
@@ -112,6 +119,7 @@ export function selectors(q: string): Selector[] {
   while (i < q.length) {
     const c = q[i]!;
     if (c === '"' || c === "'" || c === "`") i = skipString(q, i);
+    else if (c === "#") i = skipComment(q, i);
     else if (c === "[") i = closing(q, i, "[", "]") + 1;
     else if (c === "{") i = closing(q, i, "{", "}") + 1;
     else if (/[0-9]/.test(c)) i += /^[\w.]*/.exec(q.slice(i))![0].length;
@@ -133,6 +141,26 @@ export function selectors(q: string): Selector[] {
     } else i++;
   }
   return out.slice(0, MAX_SELECTORS);
+}
+
+/** The expression with its strings and comments blanked. */
+function code(q: string): string {
+  let out = "";
+  for (let i = 0; i < q.length; ) {
+    const c = q[i]!;
+    if (c === '"' || c === "'" || c === "`") {
+      i = skipString(q, i);
+      out += " ";
+    } else if (c === "#") i = skipComment(q, i);
+    else out += q[i++];
+  }
+  return out;
+}
+
+/** Does the rule fire on low values: a `<` / `<=` threshold, a comparison with 0, or absent()? */
+export function lowRule(promql: string, operator?: string): boolean {
+  const q = code(promql);
+  return operator === "<" || operator === "<=" || /<(?!<)/.test(q) || /==\s*(?:bool\s+)?0(?:\.0*)?(?![\w.])/i.test(q) || /\babsent(?:_over_time)?\s*\(/i.test(q);
 }
 
 // --- The fixed queries ------------------------------------------------------------------------------------------
@@ -171,11 +199,10 @@ function groupFirst(rs: Series[], labels: Record<string, string>): Series[] {
   return rs.map((r, i) => ({ r, i, k: score(r) })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.r);
 }
 
-/** The "now: N series; ..." line of a bounded instant query; `count` is the series count when known. */
-export function nowLine(label: string, now: Series[] | undefined, o: { labels: Record<string, string>; show: number; limit: number; count?: Series[] | undefined }): string[] {
+/** The "now: N series; ..." line; `total` is the series count when it is known, else the line says "at least". */
+export function nowLine(label: string, now: Series[] | undefined, o: { labels: Record<string, string>; show: number; total?: number | undefined }): string[] {
   if (!now) return [];
-  const total = o.count ? Number(o.count[0]?.values.at(-1)?.[1] ?? 0) : now.length < o.limit ? now.length : undefined;
-  const n = total === undefined || !Number.isFinite(total) ? `at least ${now.length}` : String(total);
+  const n = o.total !== undefined && Number.isFinite(o.total) ? String(o.total) : `at least ${now.length}`;
   return [`${label} now: ${n} series; ${groupFirst(now, o.labels).slice(0, o.show).map((r) => `${series(r)} ${last(r)}`).join("; ")}`];
 }
 
@@ -194,10 +221,30 @@ export const bounded = (id: string, expr: string, top: number, bottom = false): 
   { id: `${id}:max`, promql: `max(${wrap(expr)})`, kind: "day" },
 ];
 
-export const RULE_TOP = 20;
-export const FOLLOW_UP_TOP = 8;
+export const RULE_TOP = 8;
+export const FOLLOW_UP_TOP = 5;
 const RAW_TOP = 6;
 const COUNT_TOP = 15;
+
+/** A follow-up statement: the highest and the lowest series now, and the 24 h extremes; `id` and `id:low`, `id:min`, `id:max`. */
+export const followUpQueries = (id: string, expr: string): LiveQuery[] => [
+  { id, promql: `topk(${FOLLOW_UP_TOP}, ${wrap(expr)})`, kind: "now" },
+  { id: `${id}:low`, promql: `bottomk(${FOLLOW_UP_TOP}, ${wrap(expr)})`, kind: "now" },
+  { id: `${id}:min`, promql: `min(${wrap(expr)})`, kind: "day" },
+  { id: `${id}:max`, promql: `max(${wrap(expr)})`, kind: "day" },
+];
+
+/** The follow-up's "now" line: the two ends merged without duplicates, lowest first. */
+export function followUpLine(label: string, r: LiveResults, id: string, labels: Record<string, string>): string[] {
+  const top = r.get(id);
+  const low = r.get(`${id}:low`);
+  if (!top && !low) return [];
+  const seen = new Set<string>();
+  const merged = [...(top ?? []), ...(low ?? [])].filter((x) => !seen.has(JSON.stringify(x.metric)) && seen.add(JSON.stringify(x.metric)));
+  merged.sort((a, b) => Number(a.values.at(-1)?.[1]) - Number(b.values.at(-1)?.[1]));
+  const ends = [top, low].find((x) => x && x.length < FOLLOW_UP_TOP);
+  return nowLine(label, merged, { labels, show: merged.length, total: ends?.length });
+}
 
 export interface Plan {
   queries: LiveQuery[];
@@ -220,24 +267,28 @@ interface Rename {
   candidates: string[];
 }
 
-/** What the three results of one selector and label say about `old` having vanished. */
-function rename(name: string, l: string, old: string, endSec: number, now: Series[] | undefined, first: Series[] | undefined, lastSeen: Series[] | undefined): Rename {
+export const collapse = (v: string) => v.replace(/\s+/g, " ").trim();
+
+/** What the results of one selector and label say about `old` having vanished: `alive` is its current series, empty when it vanished. */
+function rename(o: { name: string; l: string; old: string; fromRule: boolean; endSec: number; now?: Series[]; first?: Series[]; lastSeen?: Series[]; alive?: Series[] }): Rename {
   const none: Rename = { candidates: [] };
-  if (!now || !first || !lastSeen) return none;
-  if (now.some((x) => x.metric[l] === old)) return none;
+  const { now, first, lastSeen, alive } = o;
+  if (!now || !first || !lastSeen || !alive || alive.length) return none;
   const lastAt = Number(lastSeen[0]?.values.at(-1)?.[1]);
-  const head = `${name} ${l}=${quoted(one(old, 50))}`;
-  if (!lastSeen.length || !Number.isFinite(lastAt)) return { line: `${head}: not seen in the last 7 days`, candidates: [] };
-  const firstAt = new Map(first.map((x) => [x.metric[l], Number(x.values.at(-1)?.[1])]));
+  const head = `${o.name} ${o.l}=${quoted(one(o.old, 50))}`;
+  // A value only the group carries may never have been in this selector's series: nothing to say.
+  if (!lastSeen.length || !Number.isFinite(lastAt)) return o.fromRule ? { line: `${head}: not seen in the last 7 days`, candidates: [] } : none;
+  const firstAt = new Map(first.map((x) => [x.metric[o.l], Number(x.values.at(-1)?.[1])]));
   const found = now
-    .map((x) => x.metric[l])
-    .filter((v): v is string => v !== undefined && v !== old)
+    .map((x) => x.metric[o.l])
+    .filter((v): v is string => v !== undefined && v !== o.old)
     .filter((v) => {
       const at = firstAt.get(v);
-      return at !== undefined && Math.abs(at - lastAt) <= APPEAR_WITHIN && at > endSec - WEEK + SETTLED_AFTER;
-    });
-  const hours = Math.round((endSec - lastAt) / 3600);
-  return { line: `${head}: last seen ${hours} h ago; values that appeared when it vanished: ${found.map((v) => one(v, 50)).join(", ") || "none"}`, candidates: found };
+      return at !== undefined && Math.abs(at - lastAt) <= APPEAR_WITHIN && at > o.endSec - WEEK + SETTLED_AFTER;
+    })
+    .map(collapse);
+  const hours = Math.round((o.endSec - lastAt) / 3600);
+  return { line: `${head}: last seen ${hours} h ago; values that appeared when it vanished: ${found.join(", ") || "none"}`, candidates: found };
 }
 
 /** The first round: the rule now and over 24 h, the raw series of each selector, and per label the series counts without that filter and, for stable labels, when the rule's value was last seen and when each value first appeared. `low`: the rule fires on low values. */
@@ -245,25 +296,29 @@ export function fixedPlan(promql: string, labels: Record<string, string>, low = 
   const queries: LiveQuery[] = [...bounded("rule", promql, RULE_TOP, low), { id: "rule:count", promql: `count(${wrap(promql)})`, kind: "now" }];
   const shared = new Set(queries.map((q) => q.id));
   const lines: ((r: LiveResults) => string[])[] = [
-    (r) => [`query: ${one(promql, 1500)}`, ...nowLine("query result", r.get("rule"), { labels, show: 4, limit: RULE_TOP, count: r.get("rule:count") }), ...rangeLine("query result", r.get("rule:min"), r.get("rule:max"))],
+    (r) => [`query: ${one(promql, 1500)}`, ...nowLine("query result", r.get("rule"), { labels, show: 4, total: ruleTotal(r) }), ...rangeLine("query result", r.get("rule:min"), r.get("rule:max"))],
   ];
+  const ruleTotal = (r: LiveResults): number | undefined => {
+    const count = r.get("rule:count");
+    return count ? Number(count[0]?.values.at(-1)?.[1] ?? 0) : (r.get("rule")?.length ?? RULE_TOP) < RULE_TOP ? r.get("rule")?.length : undefined;
+  };
   const renames: ((r: LiveResults) => Rename)[] = [];
   const extra: Matcher[] = labels.cluster !== undefined ? [{ label: "cluster", op: "=", value: labels.cluster }] : [];
   const sels = selectors(promql);
   // Raw series of every selector first, then the labels, selector by selector: the limit cuts the labels of the last selectors first.
   sels.forEach((sel, i) => {
     const ms = sel.matchers;
-    const scope = ms.some((m) => m.label === "cluster") ? [] : extra;
+    const scope = ms.some((m) => m.label === "cluster" && m.op === "=") ? [] : extra;
     const raw = `s${i}`;
     queries.push({ id: raw, promql: `${low ? "bottomk" : "topk"}(${RAW_TOP}, ${fmt(sel.name, [...ms, ...scope])})`, kind: "now" });
     lines.push((r) => {
       const s = r.get(raw);
-      return s ? [`raw ${fmt(sel.name, ms)}: ${groupFirst(s, labels).slice(0, RAW_TOP).map((x) => `${series(x)} ${last(x)}`).join("; ") || "NO SERIES"}`] : [];
+      return s ? [`raw ${one(fmt(sel.name, ms), 300)}: ${groupFirst(s, labels).slice(0, RAW_TOP).map((x) => `${series(x)} ${last(x)}`).join("; ") || "NO SERIES"}`] : [];
     });
   });
   sels.forEach((sel, i) => {
     const ms = sel.matchers;
-    const scope = ms.some((m) => m.label === "cluster") ? [] : extra;
+    const scope = ms.some((m) => m.label === "cluster" && m.op === "=") ? [] : extra;
     const dims = [...new Set([...ms.filter((m) => !SKIP.has(m.label) && (m.op === "=" || m.op === "=~")).map((m) => m.label), ...Object.keys(labels).filter((l) => !SKIP.has(l) && !ms.some((m) => m.label === l))])]
       .filter((l) => LABEL.test(l))
       .slice(0, 3);
@@ -275,15 +330,20 @@ export function fixedPlan(promql: string, labels: Record<string, string>, low = 
         const s = r.get(n);
         return s ? [`${sel.name} series per ${l}, without the ${l} filter: now ${[...s].sort((a, b) => Number(b.values.at(-1)?.[1]) - Number(a.values.at(-1)?.[1])).map((x) => `${one(x.metric[l] ?? "(none)", 50)} (${last(x)})`).join(", ") || "none"}`] : [];
       });
+      const fromRule = ms.some((m) => m.label === l && m.op === "=");
       const old = ms.find((m) => m.label === l && m.op === "=")?.value ?? (ms.some((m) => m.label === l) ? undefined : labels[l]);
       if (VOLATILE.has(l) || old === undefined) continue;
-      const f = `f${i}:${l}`;
-      const la = `l${i}:${l}`;
+      const [f, la, c] = [`f${i}:${l}`, `l${i}:${l}`, `c${i}:${l}`];
+      const withOld = fmt(sel.name, [...without, { label: l, op: "=", value: old }]);
       queries.push(
         { id: f, promql: `topk(${COUNT_TOP}, min by (${l}) (min_over_time(timestamp(${fmt(sel.name, without)})[7d:1h])))`, kind: "now" },
-        { id: la, promql: `max(max_over_time(timestamp(${fmt(sel.name, [...without, { label: l, op: "=", value: old }])})[7d:1h]))`, kind: "now" },
+        { id: la, promql: `max(max_over_time(timestamp(${withOld})[7d:1h]))`, kind: "now" },
+        { id: c, promql: `count(${withOld})`, kind: "now" },
       );
-      const rn = (r: LiveResults) => rename(sel.name, l, old, endSec, r.get(n), r.get(f), r.get(la));
+      const rn = (r: LiveResults) => {
+        const got = { now: r.get(n), first: r.get(f), lastSeen: r.get(la), alive: r.get(c) };
+        return rename({ name: sel.name, l, old, fromRule, endSec, ...(got.now && { now: got.now }), ...(got.first && { first: got.first }), ...(got.lastSeen && { lastSeen: got.lastSeen }), ...(got.alive && { alive: got.alive }) });
+      };
       renames.push(rn);
       lines.push((r) => {
         const x = rn(r);

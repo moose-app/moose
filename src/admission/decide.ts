@@ -9,7 +9,7 @@ import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
 import type { Check } from "./checks/types.js";
-import { bounded, FOLLOW_UP_TOP, fixedPlan, type LiveQueries, MAX_QUERIES, nowLine, rangeLine } from "./live.js";
+import { collapse, fixedPlan, followUpLine, followUpQueries, type LiveQueries, lowRule, MAX_QUERIES, rangeLine } from "./live.js";
 import { type Assessment, assess, type ModelResult, Slots } from "./model.js";
 import { ROUND1_SYSTEM, ROUND2_SYSTEM } from "./prompts.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
@@ -99,7 +99,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (!alert.promql || !o.live || !o.llm) return { evidence: "model=skipped:noquery" };
     const budget = Math.min(lc.queryBudgetMs, left() - minLeft - RESERVE_MS);
     if (budget <= 0) return { evidence: "model=skipped:time" };
-    const plan = fixedPlan(alert.promql, group.labels, alert.threshold?.operator === "<" || alert.threshold?.operator === "<=", Math.floor(req.evaluation.end_time / 1e6));
+    const plan = fixedPlan(alert.promql, group.labels, lowRule(alert.promql, alert.threshold?.operator), Math.floor(req.evaluation.end_time / 1e6));
     const got = await o.live.run(req, plan.queries, { budgetMs: budget, signal: ctx.signal, limit: MAX_QUERIES });
     if (![...got.values()].some(Boolean)) return { evidence: "model=skipped:nodata" };
     // Past the request's statement limit this group has only the rule's shared results.
@@ -119,7 +119,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       if (left() < lc.followUpMinRemainingMs) return skip("time");
       const asks = followUps(a.queries);
       if (!asks.length) return skip("noquery");
-      const qs = asks.flatMap((promql, i) => bounded(`f${i}`, promql, FOLLOW_UP_TOP));
+      const qs = asks.flatMap((promql, i) => followUpQueries(`f${i}`, promql));
       const budget2 = Math.min(lc.followUpBudgetMs, left() - minLeft - RESERVE_MS);
       if (budget2 <= 0) return skip("time");
       const got2 = await o.live.run(req, qs, { budgetMs: budget2, signal: ctx.signal });
@@ -127,13 +127,13 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       if (left() < minLeft) return skip("time");
       const more = [
         `first assessment: ${a.assessment}: ${a.reason.replace(/^Model: /, "")}`,
-        ...asks.flatMap((q, i) => [`follow-up query: ${q.replace(/\s+/g, " ")}`, ...nowLine("follow-up result", got2.get(`f${i}`), { labels: group.labels, show: FOLLOW_UP_TOP, limit: FOLLOW_UP_TOP }), ...rangeLine("follow-up result", got2.get(`f${i}:min`), got2.get(`f${i}:max`))]),
+        ...asks.flatMap((q, i) => [`follow-up query: ${q.replace(/\s+/g, " ")}`, ...followUpLine("follow-up result", got2, `f${i}`, group.labels), ...rangeLine("follow-up result", got2.get(`f${i}:min`), got2.get(`f${i}:max`))]),
       ];
       const b = await assess({ ...base, live: { system: ROUND2_SYSTEM, lines: [...lines, ...more], maxTokens: Math.max(o.outputTokens ?? 0, ROUND2_MIN_TOKENS) }, now: now() });
       if (b.failed) return skip("error");
       if (b.assessment !== "likely_false") return { evidence: `model=${a.assessment},round2=${b.assessment}` };
       // A rename is believed only when code saw the new value appear as the old one vanished.
-      const renamed = b.cause === "renamed" && typeof b.renamedTo === "string" && plan.candidates(got).includes(b.renamedTo);
+      const renamed = b.cause === "renamed" && typeof b.renamedTo === "string" && plan.candidates(got).includes(collapse(b.renamedTo));
       if (b.cause !== "test_rule" && !renamed) return { evidence: `model=${a.assessment},round2=unverified` };
       return { evidence: `model=${a.assessment},round2=likely_false`, hit: b };
     } catch (err) {
