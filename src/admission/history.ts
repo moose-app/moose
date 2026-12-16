@@ -8,7 +8,7 @@ import { ToolSpans } from "../telemetry/spans.js";
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SAFE_VALUE = /^[A-Za-z0-9._:-]{1,128}$/;
 /** How recent a firing row must be for the alert to count as firing now. */
-const FIRING_RECENT_SEC = 600;
+export const FIRING_RECENT_SEC = 600;
 
 export interface HistoryOptions {
   hub: Pick<McpHub, "tools" | "guard">;

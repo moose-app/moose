@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
+import { labelsSig } from "../src/admission/history.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
 import { RedisAdmissionState } from "../src/admission/state.js";
 import { loadConfig } from "../src/config/index.js";
@@ -162,6 +163,94 @@ describe("admission model step", () => {
     expect(seen[0]).toContain("cluster");
     expect(seen[0]).toContain("> 0");
     expect(seen[0]).not.toContain("x".repeat(200));
+  });
+
+  describe("model input", () => {
+    const quiet = { flappingGroups: async () => new Map(), firingOnCluster: async () => 0 } as never;
+    async function input(edit: (r: AdmissionRequest) => void, o: { history?: never; triage?: { reported: () => Promise<boolean> } } = {}) {
+      const seen: string[] = [];
+      const cfg = cfgOf(model);
+      const llm = { chat: async (m: { content: string }[]) => (seen.push(m[1]!.content), { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }) };
+      const decide = createDecide({ cfg: cfg.admission, history: o.history ?? quiet, state: new RedisAdmissionState(undefined, log), llm, log, ...(o.triage && { triage: o.triage }) });
+      const r = request();
+      edit(r);
+      await createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide })(async () => r);
+      return seen[0]!;
+    }
+    const withGroup = (r: AdmissionRequest, g: Partial<AdmissionRequest["groups"][number]>) => void (r.groups[0] = { ...r.groups[0]!, ...g });
+
+    it("gives the description, the condition with the current value, how long it fires, and the checks as sentences", async () => {
+      const text = await input((r) => {
+        r.alert.description = "Case is open.";
+        r.alert.threshold = { operator: ">", value: 0 };
+        r.evaluation.end_time = 1796956140000000;
+        withGroup(r, { value: 1, firing_started_at: 1796956140000000 - 24 * 3600 * 1e6 });
+      });
+      expect(text).toBe(
+        [
+          "alert: Rule",
+          "description: Case is open.",
+          "priority: 3",
+          "condition: value > 0, current value 1",
+          "firing for: 24 h",
+          "labels: cluster=c1",
+          "checks: fewer than 3 recoveries in the last 6 h; no collection alert fired on this cluster in the last 10 min",
+        ].join("\n"),
+      );
+    });
+
+    it("a group with some recoveries below the threshold still reads as fewer than the threshold, and is not a hit", async () => {
+      const history = { flappingGroups: async () => new Map([[labelsSig({ cluster: "c1" }), 4]]), firingOnCluster: async () => 0 } as never;
+      expect(await input(() => {}, { history })).toContain("fewer than 3 recoveries in the last 6 h");
+    });
+
+    it("leaves out the description, the value and the duration when they are missing", async () => {
+      const text = await input((r) => {
+        delete r.alert.description;
+        delete r.alert.threshold;
+        withGroup(r, { value: null, firing_started_at: null });
+      });
+      expect(text).not.toMatch(/description|condition|firing for/);
+    });
+
+    it("writes the condition with the value alone, or the threshold alone", async () => {
+      expect(await input((r) => (delete r.alert.threshold, withGroup(r, { value: 2.5 })))).toContain("condition: current value 2.5");
+      expect(await input((r) => (r.alert.threshold = { operator: ">", value: 0 }, withGroup(r, { value: null })))).toContain("condition: value > 0\n");
+    });
+
+    it("collapses whitespace in the description and cuts a long one", async () => {
+      const text = await input((r) => void (r.alert.description = "line one\n\n  line two\tend"));
+      expect(text).toContain("description: line one line two end\n");
+      const long = await input((r) => void (r.alert.description = "d".repeat(2000)));
+      expect(long).not.toContain("d".repeat(1100));
+    });
+
+    it("writes short durations in minutes", async () => {
+      const text = await input((r) => {
+        r.evaluation.end_time = 1796956140000000;
+        withGroup(r, { firing_started_at: 1796956140000000 - 5 * 60 * 1e6 });
+      });
+      expect(text).toContain("firing for: 5 min");
+    });
+
+    it("does not give the reported state, and writes no checks line without evidence", async () => {
+      const unreported = await input(() => {}, { triage: { reported: async () => false } });
+      expect(unreported).not.toContain("reported");
+      const none = await input(() => {}, { history: { flappingGroups: async () => undefined, firingOnCluster: async () => undefined } as never });
+      expect(none).not.toMatch(/checks|no evidence/);
+    });
+
+    it("the system prompt says what a false alarm is and what is no sign of one", async () => {
+      const seen: string[] = [];
+      const cfg = cfgOf(model);
+      const llm = { chat: async (m: { content: string }[]) => (seen.push(m[0]!.content), { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }) };
+      const decide = createDecide({ cfg: cfg.admission, history: quiet, state: new RedisAdmissionState(undefined, log), llm, log });
+      await createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide })(async () => request());
+      expect(seen[0]).toMatch(/does not exist/);
+      expect(seen[0]).toMatch(/environment.*not evidence/i);
+      expect(seen[0]).toMatch(/unless the facts show that the data is wrong/);
+      expect(seen[0]).toMatch(/never answer "likely_false"/);
+    });
   });
 
   it("the chat span is a child of the admission root span", async () => {

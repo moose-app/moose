@@ -10,6 +10,8 @@ export interface CheckResult {
   reason: Reason;
   note: string;
   evidence: string;
+  /** The finding as a sentence for the model step; absent when it has nothing to say. */
+  sentence?: string;
 }
 
 export interface CheckContext {

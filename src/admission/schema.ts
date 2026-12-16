@@ -49,6 +49,7 @@ export const AdmissionRequest = z.object({
   alert: z.object({
     id: z.string().min(1),
     name: z.string(),
+    description: z.string().max(2000).optional(),
     folder_id: z.string(),
     priority: z.number().int().nullable(),
     updated_at: z.string().nullable(),
