@@ -12,6 +12,6 @@ export const flapping: Check = async (group, { org, alert, cfg, history }) => {
     reason: "flapping",
     note: `Fired and recovered ${Math.ceil(flips / 2)} times in the last ${windowHours} h.`,
     evidence: `flips=${flips}`,
-    ...(!hit && { sentence: `no flapping in the last ${windowHours} h` }),
+    ...(!hit && { sentence: `fewer than ${Math.ceil(minFlips / 2)} recoveries in the last ${windowHours} h` }),
   };
 };

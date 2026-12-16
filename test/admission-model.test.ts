@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
+import { labelsSig } from "../src/admission/history.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
 import { RedisAdmissionState } from "../src/admission/state.js";
 import { loadConfig } from "../src/config/index.js";
@@ -193,9 +194,14 @@ describe("admission model step", () => {
           "condition: value > 0, current value 1",
           "firing for: 24 h",
           "labels: cluster=c1",
-          "checks: no flapping in the last 6 h; no collection outage on this cluster",
+          "checks: fewer than 3 recoveries in the last 6 h; no collection alert fired on this cluster in the last 10 min",
         ].join("\n"),
       );
+    });
+
+    it("a group with some recoveries below the threshold still reads as fewer than the threshold, and is not a hit", async () => {
+      const history = { flappingGroups: async () => new Map([[labelsSig({ cluster: "c1" }), 4]]), firingOnCluster: async () => 0 } as never;
+      expect(await input(() => {}, { history })).toContain("fewer than 3 recoveries in the last 6 h");
     });
 
     it("leaves out the description, the value and the duration when they are missing", async () => {
@@ -242,6 +248,7 @@ describe("admission model step", () => {
       await createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide })(async () => request());
       expect(seen[0]).toMatch(/does not exist/);
       expect(seen[0]).toMatch(/environment.*not evidence/i);
+      expect(seen[0]).toMatch(/unless the facts show that the data is wrong/);
       expect(seen[0]).toMatch(/never answer "likely_false"/);
     });
   });
