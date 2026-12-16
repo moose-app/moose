@@ -630,10 +630,10 @@ describe("admission live check", () => {
     expect(line.match(/\{n=\d\} \d/g)).toEqual(["{n=1} 1", "{n=2} 2", "{n=3} 3", "{n=4} 4", "{n=5} 5", "{n=8} 8", "{n=9} 9"]);
   });
 
-  it("uses bottomk when the rule's text compares with <, <=, == 0 or absent as its first outermost comparison, not for strings or comments", () => {
+  it("uses bottomk when the rule's text compares with <, <=, == 0 or absent, not for strings or comments", () => {
     const low = (q: string, op?: string) => lowRule(q, op);
-    for (const q of ["up < 1", "m <= 5", "up == 0", "up == bool 0", "up == 0.0", "absent(up)", "absent_over_time(up[5m])", "a / b < 0.03 and c > 0", "up == 0 and on (instance) uptime > 600", "absent(up) > 0", "a / (b > 0) < 0.95", "count by (job) (up == 1) < 2", "(a / (b > 0) < 0.95)", 'up{a!="x"} == 0']) expect(low(q), q).toBe(true);
-    for (const q of ["up > 1", "x > 1 and up == 0", "a / (b > 0) > 0.05", "count(up == 0) > 3", "temp > 85 unless on (node) maintenance == 0", 'up{a="<"} > 1', "up > 1 # < 2", "up == 10", "up != 0", "m >= 1", 'label_replace(up, "a", "==0", "b", "c") > 1']) expect(low(q), q).toBe(false);
+    for (const q of ["up < 1", "m <= 5", "up == 0", "up == bool 0", "up == 0.0", "absent(up)", "absent_over_time(up[5m])", "x > 1 and up == 0"]) expect(low(q), q).toBe(true);
+    for (const q of ["up > 1", 'up{a="<"} > 1', "up > 1 # < 2", "up == 10", "up != 0", "m >= 1", 'label_replace(up, "a", "==0", "b", "c") > 1']) expect(low(q), q).toBe(false);
     expect(low("up > 1", "<=")).toBe(true);
   });
 

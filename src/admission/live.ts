@@ -157,17 +157,10 @@ function code(q: string): string {
   return out;
 }
 
-/** Does the rule fire on low values: a `<` / `<=` threshold, or a rule text whose first outermost comparison is `<`, `<=`, `== 0` or absent()? Nested ones filter an operand, later ones are guards. */
+/** Does the rule fire on low values: a `<` / `<=` threshold, a comparison with 0, or absent()? */
 export function lowRule(promql: string, operator?: string): boolean {
-  if (operator === "<" || operator === "<=") return true;
-  let depth = 0;
-  let outer = { depth: Infinity, text: "" };
-  for (const [text] of code(promql).replace(/\{[^}]*\}/g, "").matchAll(/\babsent(?:_over_time)?(?=\s*\()|[<>]=?|[=!]=\s*(?:bool\s+)?[\w.]*|[()]/gi)) {
-    if (text === "(") depth++;
-    else if (text === ")") depth--;
-    else if (depth < outer.depth) outer = { depth, text };
-  }
-  return /^(?:absent|<|==\s*(?:bool\s+)?0(?:\.0*)?$)/i.test(outer.text);
+  const q = code(promql);
+  return operator === "<" || operator === "<=" || /<(?!<)/.test(q) || /==\s*(?:bool\s+)?0(?:\.0*)?(?![\w.])/i.test(q) || /\babsent(?:_over_time)?\s*\(/i.test(q);
 }
 
 // --- The fixed queries ------------------------------------------------------------------------------------------
