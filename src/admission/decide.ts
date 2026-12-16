@@ -9,7 +9,9 @@ import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
 import type { Check } from "./checks/types.js";
-import { assess, Slots } from "./model.js";
+import { collapse, fixedPlan, followUpLine, followUpQueries, type LiveQueries, lowRule, MAX_QUERIES, rangeLine } from "./live.js";
+import { type Assessment, assess, type ModelResult, Slots } from "./model.js";
+import { ROUND1_SYSTEM, ROUND2_SYSTEM } from "./prompts.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
 import type { History } from "./history.js";
 import { decideByPolicy, type Hit, holdout } from "./policy.js";
@@ -50,10 +52,28 @@ export interface DecideOptions {
   triage?: Pick<TriageState, "reported">;
   /** Needed for `cfg.model.enabled`. */
   llm?: Pick<LlmClient, "chat">;
+  /** Needed for `cfg.model.liveCheck.enabled`. */
+  live?: LiveQueries;
+  /** llm.outputTokens.admission: the live check's replies are longer, so it takes the larger of this and its own minimum. */
+  outputTokens?: number;
   /** Called when the tripwire opens. */
   onTripwire?: () => void;
   log: Pick<Logger, "warn">;
   now?: () => number;
+}
+
+// Held back from a query budget so that a query that runs to its end still leaves the time the next step checks for.
+const RESERVE_MS = 50;
+// Round 1 may name 3 statements of 1000 characters; round 2 answers a verdict.
+const ROUND1_MIN_TOKENS = 1200;
+const ROUND2_MIN_TOKENS = 600;
+const MAX_FOLLOW_UPS = 3;
+const MAX_FOLLOW_UP_CHARS = 1000;
+
+/** The statements of a round-1 reply that may run: strings, at most 3, none empty or long. */
+function followUps(raw: unknown): string[] {
+  const out = Array.isArray(raw) ? raw.filter((q): q is string => typeof q === "string").map((q) => q.trim()) : [];
+  return [...new Set(out.filter((q) => q && q.length <= MAX_FOLLOW_UP_CHARS))].slice(0, MAX_FOLLOW_UPS);
 }
 
 const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate"), Check][] = [
@@ -69,6 +89,62 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
   const slots = new Slots(cfg.model.concurrency);
   const tripwire = new Tripwire(cfg.policy.tripwire);
   const storm = new Storm(cfg.policy.storm);
+  // liveCheck: one slot per group for both rounds, taken after the round-1 queries (they do not hold it).
+  async function live(group: Group, ctx: DecideContext, sentences: string[]): Promise<{ evidence: string; hit?: ModelResult; down?: true }> {
+    const { req } = ctx;
+    const { alert } = req;
+    const lc = cfg.model.liveCheck;
+    const minLeft = cfg.model.minRemainingMs;
+    const left = () => ctx.deadlineAt! - now();
+    if (!alert.promql || !o.live || !o.llm) return { evidence: "model=skipped:noquery" };
+    const budget = Math.min(lc.queryBudgetMs, left() - minLeft - RESERVE_MS);
+    if (budget <= 0) return { evidence: "model=skipped:time" };
+    const plan = fixedPlan(alert.promql, group.labels, lowRule(alert.promql, alert.threshold?.operator), Math.floor(req.evaluation.end_time / 1e6));
+    const got = await o.live.run(req, plan.queries, { budgetMs: budget, signal: ctx.signal, limit: MAX_QUERIES });
+    if (![...got.values()].some(Boolean)) return { evidence: "model=skipped:nodata" };
+    // Past the request's statement limit this group has only the rule's shared results.
+    const own = plan.queries.filter((q) => !plan.shared.has(q.id));
+    if (own.length && !own.some((q) => got.has(q.id))) return { evidence: "model=skipped:limit" };
+    if (left() < minLeft) return { evidence: "model=skipped:time" };
+    const release = await slots.acquire(left() - minLeft);
+    if (!release) return { evidence: "model=skipped:busy" };
+    let round1: Assessment | undefined;
+    try {
+      const base = { llm: o.llm, alert, group, endTime: req.evaluation.end_time, checks: sentences, signal: ctx.signal, deadlineAt: ctx.deadlineAt! };
+      const lines = plan.render(got);
+      const a = await assess({ ...base, live: { system: ROUND1_SYSTEM, lines, maxTokens: Math.max(o.outputTokens ?? 0, ROUND1_MIN_TOKENS) }, now: now() });
+      if (a.assessment === "likely_real" || a.failed) return { evidence: `model=${a.assessment}` };
+      round1 = a.assessment;
+      const skip = (why: string) => ({ evidence: `model=${a.assessment},round2=skipped:${why}` });
+      if (left() < lc.followUpMinRemainingMs) return skip("time");
+      const asks = followUps(a.queries);
+      if (!asks.length) return skip("noquery");
+      const qs = asks.flatMap((promql, i) => followUpQueries(`f${i}`, promql));
+      const budget2 = Math.min(lc.followUpBudgetMs, left() - minLeft - RESERVE_MS);
+      if (budget2 <= 0) return skip("time");
+      const got2 = await o.live.run(req, qs, { budgetMs: budget2, signal: ctx.signal });
+      if (![...got2.values()].some(Boolean)) return skip("nodata");
+      if (left() < minLeft) return skip("time");
+      const more = [
+        `first assessment: ${a.assessment}: ${a.reason.replace(/^Model: /, "")}`,
+        ...asks.flatMap((q, i) => [`follow-up query: ${q.replace(/\s+/g, " ")}`, ...followUpLine("follow-up result", got2, `f${i}`, group.labels), ...rangeLine("follow-up result", got2.get(`f${i}:min`), got2.get(`f${i}:max`))]),
+      ];
+      const b = await assess({ ...base, live: { system: ROUND2_SYSTEM, lines: [...lines, ...more], maxTokens: Math.max(o.outputTokens ?? 0, ROUND2_MIN_TOKENS) }, now: now() });
+      if (b.failed) return skip("error");
+      if (b.assessment !== "likely_false") return { evidence: `model=${a.assessment},round2=${b.assessment}` };
+      // A rename is believed only when code saw the new value appear as the old one vanished.
+      const renamed = b.cause === "renamed" && typeof b.renamedTo === "string" && plan.candidates(got).includes(collapse(b.renamedTo));
+      if (b.cause !== "test_rule" && !renamed) return { evidence: `model=${a.assessment},round2=unverified` };
+      return { evidence: `model=${a.assessment},round2=likely_false`, hit: b };
+    } catch (err) {
+      if (!(err instanceof ModelUnavailableError)) throw err;
+      // Only a round-1 failure means the chain is down; round 2 failing is a skipped round.
+      return round1 ? { evidence: `model=${round1},round2=skipped:error` } : { evidence: "model=unavailable", down: true };
+    } finally {
+      release();
+    }
+  }
+
   // Per cluster: whether it is in a storm, worked out once per request so every group of it gets the same answer.
   const stormOf = new WeakMap<AdmissionRequest, Map<string, boolean>>();
 
@@ -145,7 +221,12 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       else if (left < cfg.model.minRemainingMs) evidence.push("model=skipped:time");
       // The hold overrides whatever the model says.
       else if (isHold(decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } }))) evidence.push("model=skipped:defer");
-      else {
+      else if (cfg.model.liveCheck.enabled) {
+        const r = await live(group, ctx, sentences);
+        evidence.push(r.evidence);
+        if (r.hit) hits.push({ reason: "model", note: r.hit.reason, source: "model" });
+        modelDown = r.down === true;
+      } else {
         const release = await slots.acquire(left - cfg.model.minRemainingMs);
         if (!release) evidence.push("model=skipped:busy");
         else {

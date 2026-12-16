@@ -8,12 +8,28 @@ export type Assessment = "likely_real" | "likely_false" | "unknown";
 export interface ModelResult {
   assessment: Assessment;
   reason: string;
+  /** Follow-up statements the model asked for (round 1 of liveCheck); unchecked. */
+  queries?: unknown;
+  /** Round 2's account of a likely_false; unchecked. */
+  cause?: unknown;
+  renamedTo?: unknown;
+  /** The call timed out, failed or answered something unreadable. */
+  failed?: true;
 }
 
 const Reply = z.object({
   assessment: z.enum(["likely_real", "likely_false", "unknown"]),
   reason: z.string(),
   confidence: z.number().min(0).max(1),
+});
+
+// Round 1 may name follow-up queries; they are checked where they run.
+const LiveReply = z.object({
+  assessment: z.enum(["likely_real", "likely_false", "unknown"]),
+  reason: z.string(),
+  queries: z.unknown().optional(),
+  cause: z.unknown().optional(),
+  renamed_to: z.unknown().optional(),
 });
 
 const SYSTEM = `You judge whether a firing monitoring alert is a false alarm, from the facts given. A false alarm means the situation the alert describes does not exist, for example the data or its collection is wrong, or the rule is only a test rule.
@@ -101,23 +117,30 @@ export async function assess(o: {
   /** The time the alert was evaluated (epoch microseconds). */
   endTime: number;
   checks: string[];
+  /** liveCheck: the system prompt and the lines after the facts (query results); without it the original prompt and the facts alone. */
+  live?: { system: string; lines: string[]; maxTokens: number };
   signal: AbortSignal;
   deadlineAt: number;
   now: number;
 }): Promise<ModelResult> {
-  const unknown: ModelResult = { assessment: "unknown", reason: "" };
+  const unknown: ModelResult = { assessment: "unknown", reason: "", failed: true };
   try {
     const cutoff = o.deadlineAt - RESERVE_MS;
     const signal = AbortSignal.any([o.signal, AbortSignal.timeout(Math.max(1, cutoff - o.now))]);
     const r = await o.llm.chat(
       [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: facts(o.alert, o.group, o.endTime, o.checks) },
+        { role: "system", content: o.live?.system ?? SYSTEM },
+        { role: "user", content: [facts(o.alert, o.group, o.endTime, o.checks), ...(o.live?.lines ?? [])].join("\n") },
       ],
-      { purpose: "admission", json: true, signal, deadlineAt: cutoff },
+      { purpose: "admission", json: true, signal, deadlineAt: cutoff, ...(o.live && { maxTokens: o.live.maxTokens }) },
     );
-    const v = parseWith(Reply, r.text);
-    return { assessment: v.assessment, reason: `Model: ${v.reason.replace(/\s+/g, " ").trim()}`.slice(0, 300) };
+    const reason = (r: string) => `Model: ${r.replace(/\s+/g, " ").trim()}`.slice(0, 300);
+    if (!o.live) {
+      const v = parseWith(Reply, r.text);
+      return { assessment: v.assessment, reason: reason(v.reason) };
+    }
+    const v = parseWith(LiveReply, r.text);
+    return { assessment: v.assessment, reason: reason(v.reason), queries: v.queries, cause: v.cause, renamedTo: v.renamed_to };
   } catch (err) {
     if (err instanceof ModelUnavailableError) throw err;
     return unknown;
