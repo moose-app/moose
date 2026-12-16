@@ -14,6 +14,7 @@ import { MemoryAdmissionCache, RedisAdmissionCache } from "./admission/cache.js"
 import { AdmissionCommands } from "./admission/commands.js";
 import { createAdmission } from "./admission/handler.js";
 import { createHistory } from "./admission/history.js";
+import { createLiveQueries } from "./admission/live.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
 import { RedisAdmissionState } from "./admission/state.js";
 import { createMetrics } from "./entries/metrics.js";
@@ -292,6 +293,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           ...(cfg.admission.cases.dir && { cases: loadCases(cfg.admission.cases.dir) }),
           ...(triageState && { triage: triageState }),
           ...(cfg.admission.model.enabled && llm && { llm }),
+          ...(cfg.admission.model.liveCheck.enabled && { live: createLiveQueries({ hub: mcp, serverFor: (org) => cfg.o2Gateway.orgs[org], captureContent: cfg.telemetry.captureContent, log }) }),
           onTripwire: () => m.tripwireOpened(),
           log,
         });

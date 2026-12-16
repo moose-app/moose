@@ -67,6 +67,19 @@ describe("admission request limits", () => {
     expect(AdmissionRequest.parse(load("annotate.request.json")).alert.description).toBe("A scrape target has been down for 5 minutes.");
   });
 
+  it("accepts alert.promql up to 4000 code units, and rejects more or a non-string", () => {
+    const withPromql = (p: unknown) => {
+      const r = load("single-admit.request.json") as { alert: Record<string, unknown> };
+      r.alert.promql = p;
+      return r;
+    };
+    expect(AdmissionRequest.safeParse(load("single-admit.request.json")).data?.alert.promql).toBeUndefined();
+    expect(AdmissionRequest.safeParse(withPromql("x".repeat(4000))).success).toBe(true);
+    expect(AdmissionRequest.safeParse(withPromql("x".repeat(4001))).success).toBe(false);
+    expect(AdmissionRequest.safeParse(withPromql(1)).success).toBe(false);
+    expect(AdmissionRequest.parse(load("annotate.request.json")).alert.promql).toBe('up{job="node"} == 0');
+  });
+
   it("accepts 500 groups and rejects 501", () => {
     const withGroups = (n: number) => {
       const r = single();

@@ -8,12 +8,23 @@ export type Assessment = "likely_real" | "likely_false" | "unknown";
 export interface ModelResult {
   assessment: Assessment;
   reason: string;
+  /** Follow-up statements the model asked for (round 1 of liveCheck); unchecked. */
+  queries?: unknown;
+  /** The call timed out, failed or answered something unreadable. */
+  failed?: true;
 }
 
 const Reply = z.object({
   assessment: z.enum(["likely_real", "likely_false", "unknown"]),
   reason: z.string(),
   confidence: z.number().min(0).max(1),
+});
+
+// Round 1 may name follow-up queries; they are checked where they run.
+const LiveReply = z.object({
+  assessment: z.enum(["likely_real", "likely_false", "unknown"]),
+  reason: z.string(),
+  queries: z.unknown().optional(),
 });
 
 const SYSTEM = `You judge whether a firing monitoring alert is a false alarm, from the facts given. A false alarm means the situation the alert describes does not exist, for example the data or its collection is wrong, or the rule is only a test rule.
@@ -28,6 +39,8 @@ const RESERVE_MS = 100;
 const MAX_LABELS = 20;
 const MAX_VALUE = 80;
 const MAX_DESCRIPTION = 1000;
+// The reply of round 1 carries up to 3 statements.
+const LIVE_MAX_TOKENS = 600;
 
 /** Counting semaphore: `acquire` gives a release function, or undefined when no slot freed up within `waitMs`. */
 export class Slots {
@@ -101,23 +114,25 @@ export async function assess(o: {
   /** The time the alert was evaluated (epoch microseconds). */
   endTime: number;
   checks: string[];
+  /** liveCheck: the system prompt and the lines after the facts (query results); without it the original prompt and the facts alone. */
+  live?: { system: string; lines: string[] };
   signal: AbortSignal;
   deadlineAt: number;
   now: number;
 }): Promise<ModelResult> {
-  const unknown: ModelResult = { assessment: "unknown", reason: "" };
+  const unknown: ModelResult = { assessment: "unknown", reason: "", failed: true };
   try {
     const cutoff = o.deadlineAt - RESERVE_MS;
     const signal = AbortSignal.any([o.signal, AbortSignal.timeout(Math.max(1, cutoff - o.now))]);
     const r = await o.llm.chat(
       [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: facts(o.alert, o.group, o.endTime, o.checks) },
+        { role: "system", content: o.live?.system ?? SYSTEM },
+        { role: "user", content: [facts(o.alert, o.group, o.endTime, o.checks), ...(o.live?.lines ?? [])].join("\n") },
       ],
-      { purpose: "admission", json: true, signal, deadlineAt: cutoff },
+      { purpose: "admission", json: true, signal, deadlineAt: cutoff, ...(o.live && { maxTokens: LIVE_MAX_TOKENS }) },
     );
-    const v = parseWith(Reply, r.text);
-    return { assessment: v.assessment, reason: `Model: ${v.reason.replace(/\s+/g, " ").trim()}`.slice(0, 300) };
+    const v = o.live ? parseWith(LiveReply, r.text) : parseWith(Reply, r.text);
+    return { assessment: v.assessment, reason: `Model: ${v.reason.replace(/\s+/g, " ").trim()}`.slice(0, 300), ...("queries" in v && { queries: v.queries }) };
   } catch (err) {
     if (err instanceof ModelUnavailableError) throw err;
     return unknown;

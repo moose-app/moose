@@ -141,9 +141,11 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     historyCacheSec: 60
 #     queryTimeoutMs: 800         # a query that fails or times out is no evidence
 #   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none
-#   model: { enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8 }
+#   model: { enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8, liveCheck: { enabled: false, queryBudgetMs: 5000, followUpBudgetMs: 3000, followUpMinRemainingMs: 5000 } }
 #                                 # one `gate` chain call when no case or check decided; skipped with less time left, for a request
 #                                 # with more groups, or when no slot (concurrency per Pod) frees up in time
+#                                 # liveCheck: query the alert's data (alert.promql, via the org's PrometheusRangeQuery) before judging;
+#                                 # "unknown" / "likely_false" gets a second round with the model's follow-up queries
 #   policy:
 #     modelOnlySuppress: false    # true: a model "likely false" may suppress (not a suppressReasons entry); false: it only annotates
 #     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred]

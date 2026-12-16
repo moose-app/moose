@@ -49,7 +49,7 @@ function build(admission: string, complete: (signal: AbortSignal | undefined) =>
 describe("admission model step", () => {
   it("config: off by default, 1500 ms of remaining time, no model-only suppress, 200 output tokens", () => {
     const c = cfgOf("").admission;
-    expect(c.model).toEqual({ enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8 });
+    expect(c.model).toEqual({ enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8, liveCheck: { enabled: false, queryBudgetMs: 5000, followUpBudgetMs: 3000, followUpMinRemainingMs: 5000 } });
     expect(c.policy.modelOnlySuppress).toBe(false);
     expect(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" }).llm.outputTokens.admission).toBe(200);
   });

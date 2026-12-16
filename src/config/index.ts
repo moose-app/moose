@@ -461,12 +461,21 @@ const fileSchema = z.object({
       cases: z.object({ dir: z.string().default("") }).prefault({}),
       // One tool-less model call on the `gate` chain when no case or check decided; skipped with less than `minRemainingMs` left.
       // A request with more than `maxGroupsPerRequest` groups skips it; `concurrency` calls at once per Pod, a group without a slot in time skips it.
+      // `liveCheck`: read the alert's data first (round 1) and, on "unknown" / "likely_false", the model's follow-up queries (round 2), before judging.
       model: z
         .object({
           enabled: z.boolean().default(false),
           minRemainingMs: z.number().int().positive().default(1500),
           maxGroupsPerRequest: z.number().int().positive().default(20),
           concurrency: z.number().int().positive().default(8),
+          liveCheck: z
+            .object({
+              enabled: z.boolean().default(false),
+              queryBudgetMs: z.number().int().positive().default(5000),
+              followUpBudgetMs: z.number().int().positive().default(3000),
+              followUpMinRemainingMs: z.number().int().positive().default(5000),
+            })
+            .prefault({}),
         })
         .prefault({}),
       policy: z
