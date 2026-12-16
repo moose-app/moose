@@ -671,6 +671,11 @@ const fileSchema = z.object({
   if (cfg.admission.enabled && !cfg.jobsApi.enabled) ctx.addIssue({ code: "custom", path: ["admission", "enabled"], message: "needs jobsApi.enabled: the endpoint is served by the internal API" });
   if ((cfg.admission.policy.suppressReasons as string[]).includes("model")) ctx.addIssue({ code: "custom", path: ["admission", "policy", "suppressReasons"], message: "\"model\" is not listed here: policy.modelOnlySuppress decides whether the model alone may suppress" });
   if (cfg.admission.marginMs >= cfg.admission.maxDeadlineMs) ctx.addIssue({ code: "custom", path: ["admission", "marginMs"], message: "must be less than admission.maxDeadlineMs" });
+  const a = cfg.admission;
+  // Round 1 needs minRemainingMs, round 2 followUpMinRemainingMs on top of it: below that the live check never reaches a hit.
+  if (a.model.enabled && a.model.liveCheck.enabled && a.maxDeadlineMs - a.marginMs < a.model.liveCheck.followUpMinRemainingMs + a.model.minRemainingMs) {
+    ctx.addIssue({ code: "custom", path: ["admission", "model", "liveCheck"], message: "needs maxDeadlineMs - marginMs of at least followUpMinRemainingMs + minRemainingMs: raise admission.maxDeadlineMs (the caller's deadline_ms too)" });
+  }
   if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
   if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });
   if (t.burst.quietSec > t.burst.windowSec) ctx.addIssue({ code: "custom", path: ["triage", "burst", "quietSec"], message: "must not exceed triage.burst.windowSec" });

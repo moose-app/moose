@@ -9,7 +9,7 @@ import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
 import type { Check } from "./checks/types.js";
-import { describe, fixedPlan, type LiveQueries, type LiveQuery, MAX_QUERIES } from "./live.js";
+import { bounded, FOLLOW_UP_TOP, fixedPlan, type LiveQueries, MAX_QUERIES, nowLine, rangeLine } from "./live.js";
 import { type Assessment, assess, type ModelResult, Slots } from "./model.js";
 import { ROUND1_SYSTEM, ROUND2_SYSTEM } from "./prompts.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
@@ -54,12 +54,19 @@ export interface DecideOptions {
   llm?: Pick<LlmClient, "chat">;
   /** Needed for `cfg.model.liveCheck.enabled`. */
   live?: LiveQueries;
+  /** llm.outputTokens.admission: the live check's replies are longer, so it takes the larger of this and its own minimum. */
+  outputTokens?: number;
   /** Called when the tripwire opens. */
   onTripwire?: () => void;
   log: Pick<Logger, "warn">;
   now?: () => number;
 }
 
+// Held back from a query budget so that a query that runs to its end still leaves the time the next step checks for.
+const RESERVE_MS = 50;
+// Round 1 may name 3 statements of 1000 characters; round 2 answers a verdict.
+const ROUND1_MIN_TOKENS = 1200;
+const ROUND2_MIN_TOKENS = 600;
 const MAX_FOLLOW_UPS = 3;
 const MAX_FOLLOW_UP_CHARS = 1000;
 
@@ -90,11 +97,14 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const minLeft = cfg.model.minRemainingMs;
     const left = () => ctx.deadlineAt! - now();
     if (!alert.promql || !o.live || !o.llm) return { evidence: "model=skipped:noquery" };
-    const budget = Math.min(lc.queryBudgetMs, left() - minLeft);
+    const budget = Math.min(lc.queryBudgetMs, left() - minLeft - RESERVE_MS);
     if (budget <= 0) return { evidence: "model=skipped:time" };
-    const plan = fixedPlan(alert.promql, group.labels);
+    const plan = fixedPlan(alert.promql, group.labels, alert.threshold?.operator === "<" || alert.threshold?.operator === "<=");
     const got = await o.live.run(req, plan.queries, { budgetMs: budget, signal: ctx.signal, limit: MAX_QUERIES });
     if (![...got.values()].some(Boolean)) return { evidence: "model=skipped:nodata" };
+    // Past the request's statement limit this group has only the rule's shared results.
+    const own = plan.queries.filter((q) => !plan.shared.has(q.id));
+    if (own.length && !own.some((q) => got.has(q.id))) return { evidence: "model=skipped:limit" };
     if (left() < minLeft) return { evidence: "model=skipped:time" };
     const release = await slots.acquire(left() - minLeft);
     if (!release) return { evidence: "model=skipped:busy" };
@@ -102,22 +112,24 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     try {
       const base = { llm: o.llm, alert, group, endTime: req.evaluation.end_time, checks: sentences, signal: ctx.signal, deadlineAt: ctx.deadlineAt! };
       const lines = plan.render(got);
-      const a = await assess({ ...base, live: { system: ROUND1_SYSTEM, lines }, now: now() });
+      const a = await assess({ ...base, live: { system: ROUND1_SYSTEM, lines, maxTokens: Math.max(o.outputTokens ?? 0, ROUND1_MIN_TOKENS) }, now: now() });
       if (a.assessment === "likely_real" || a.failed) return { evidence: `model=${a.assessment}` };
       round1 = a.assessment;
       const skip = (why: string) => ({ evidence: `model=${a.assessment},round2=skipped:${why}` });
       if (left() < lc.followUpMinRemainingMs) return skip("time");
       const asks = followUps(a.queries);
       if (!asks.length) return skip("noquery");
-      const qs: LiveQuery[] = asks.flatMap((promql, i): LiveQuery[] => [{ id: `f${i}`, promql, kind: "now" }, { id: `h${i}`, promql, kind: "day" }]);
-      const got2 = await o.live.run(req, qs, { budgetMs: Math.min(lc.followUpBudgetMs, left() - minLeft), signal: ctx.signal });
+      const qs = asks.flatMap((promql, i) => bounded(`f${i}`, promql, FOLLOW_UP_TOP));
+      const budget2 = Math.min(lc.followUpBudgetMs, left() - minLeft - RESERVE_MS);
+      if (budget2 <= 0) return skip("time");
+      const got2 = await o.live.run(req, qs, { budgetMs: budget2, signal: ctx.signal });
       if (![...got2.values()].some(Boolean)) return skip("nodata");
       if (left() < minLeft) return skip("time");
       const more = [
         `first assessment: ${a.assessment}: ${a.reason.replace(/^Model: /, "")}`,
-        ...asks.flatMap((q, i) => [`follow-up query: ${q.replace(/\s+/g, " ")}`, ...describe("follow-up result", got2.get(`f${i}`), got2.get(`h${i}`))]),
+        ...asks.flatMap((q, i) => [`follow-up query: ${q.replace(/\s+/g, " ")}`, ...nowLine("follow-up result", got2.get(`f${i}`), { labels: group.labels, show: FOLLOW_UP_TOP, limit: FOLLOW_UP_TOP }), ...rangeLine("follow-up result", got2.get(`f${i}:min`), got2.get(`f${i}:max`))]),
       ];
-      const b = await assess({ ...base, live: { system: ROUND2_SYSTEM, lines: [...lines, ...more] }, now: now() });
+      const b = await assess({ ...base, live: { system: ROUND2_SYSTEM, lines: [...lines, ...more], maxTokens: Math.max(o.outputTokens ?? 0, ROUND2_MIN_TOKENS) }, now: now() });
       if (b.failed) return skip("error");
       return { evidence: `model=${a.assessment},round2=${b.assessment}`, ...(b.assessment === "likely_false" && { hit: b }) };
     } catch (err) {

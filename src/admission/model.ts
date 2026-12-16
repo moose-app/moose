@@ -39,8 +39,6 @@ const RESERVE_MS = 100;
 const MAX_LABELS = 20;
 const MAX_VALUE = 80;
 const MAX_DESCRIPTION = 1000;
-// The reply of round 1 carries up to 3 statements.
-const LIVE_MAX_TOKENS = 600;
 
 /** Counting semaphore: `acquire` gives a release function, or undefined when no slot freed up within `waitMs`. */
 export class Slots {
@@ -115,7 +113,7 @@ export async function assess(o: {
   endTime: number;
   checks: string[];
   /** liveCheck: the system prompt and the lines after the facts (query results); without it the original prompt and the facts alone. */
-  live?: { system: string; lines: string[] };
+  live?: { system: string; lines: string[]; maxTokens: number };
   signal: AbortSignal;
   deadlineAt: number;
   now: number;
@@ -129,7 +127,7 @@ export async function assess(o: {
         { role: "system", content: o.live?.system ?? SYSTEM },
         { role: "user", content: [facts(o.alert, o.group, o.endTime, o.checks), ...(o.live?.lines ?? [])].join("\n") },
       ],
-      { purpose: "admission", json: true, signal, deadlineAt: cutoff, ...(o.live && { maxTokens: LIVE_MAX_TOKENS }) },
+      { purpose: "admission", json: true, signal, deadlineAt: cutoff, ...(o.live && { maxTokens: o.live.maxTokens }) },
     );
     const v = o.live ? parseWith(LiveReply, r.text) : parseWith(Reply, r.text);
     return { assessment: v.assessment, reason: `Model: ${v.reason.replace(/\s+/g, " ").trim()}`.slice(0, 300), ...("queries" in v && { queries: v.queries }) };

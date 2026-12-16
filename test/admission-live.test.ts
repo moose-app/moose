@@ -39,7 +39,8 @@ function hubOf(exec: Exec, maxArgChars = 2000) {
     name: "o2__PrometheusRangeQuery",
     execute: async (_id: string, args: Args, signal: AbortSignal) => {
       calls.push(args);
-      return { content: [{ type: "text" as const, text: await exec(args, signal) }], isError: false };
+      // As McpHub does: the guard cuts what is over the output limit.
+      return { content: [{ type: "text" as const, text: guard.result("o2__PrometheusRangeQuery", args, await exec(args, signal), false).text }], isError: false };
     },
   };
   return { calls, hub: { tools: () => [tool], guard } as never };
@@ -49,7 +50,11 @@ const liveOf = (exec: Exec) => {
   return { ...h, live: createLiveQueries({ hub: h.hub, serverFor: () => "o2", captureContent: false, log }) };
 };
 
-const healthy: Exec = async (a) => (a.query.startsWith("count by") ? matrix([{ job: "node" }, "3"]) : matrix([{ job: "node", instance: "i1" }, "1"]));
+const healthy: Exec = async (a) => {
+  if (a.query.includes("count by")) return matrix([{ job: "node" }, "3"]);
+  if (a.query.startsWith("count(") || a.query.startsWith("min(") || a.query.startsWith("max(")) return matrix([{}, "1"]);
+  return matrix([{ job: "node", instance: "i1" }, "1"]);
+};
 
 const request = (edit: (r: AdmissionRequest) => void = () => {}, deadlineMs = 20000): AdmissionRequest => {
   const r = AdmissionRequest.parse(JSON.parse(readFileSync(new URL("./fixtures/admission/single-admit.request.json", import.meta.url), "utf8")));
@@ -60,21 +65,24 @@ const request = (edit: (r: AdmissionRequest) => void = () => {}, deadlineMs = 20
 
 const answer = (assessment: string, extra: Record<string, unknown> = {}) => JSON.stringify({ assessment, reason: "Because.", ...extra });
 
-function build(replies: (string | Error)[], exec: Exec = healthy, admission = live) {
+function build(replies: (string | Error)[], exec: Exec = healthy, admission = live, outputTokens?: number) {
   const cfg = cfgOf(admission);
   const l = liveOf(exec);
   const seen: { system: string; user: string }[] = [];
-  const chat = vi.fn(async (m: { content: string }[]) => {
+  const limits: number[] = [];
+  const chat = vi.fn(async (m: { content: string }[], o?: { maxTokens?: number }) => {
+    if (o?.maxTokens) limits.push(o.maxTokens);
     seen.push({ system: m[0]!.content, user: m[1]!.content });
     const next = replies[seen.length - 1] ?? answer("unknown");
     if (next instanceof Error) throw next;
     return { text: next, usage: { promptTokens: 1, completionTokens: 1 } };
   });
-  const decide = createDecide({ cfg: cfg.admission, history, state: new RedisAdmissionState(undefined, log), llm: { chat }, live: l.live, log });
+  const decide = createDecide({ cfg: cfg.admission, history, state: new RedisAdmissionState(undefined, log), llm: { chat }, live: l.live, ...(outputTokens && { outputTokens }), log });
   const handle = createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide });
   return {
     ...l,
     seen,
+    limits,
     chat,
     ask: async (req: AdmissionRequest) => {
       exporter.reset();
@@ -101,27 +109,50 @@ describe("selectors", () => {
     expect(names('m{path="/a}b{c", job="x"} > 0')).toEqual(["m[path=/a}b{c][job=x]"]);
     expect(names('label_replace(m, "dst", "$1", "src", "up{x}") > 0')).toEqual(["m"]);
   });
+  it("reads single-quoted and backtick values, and upper-case keywords", () => {
+    expect(names("up{job='node', env=`prod`} == 0")).toEqual(["up[job=node][env=prod]"]);
+    expect(names('up{job="a\\"b"}')).toEqual(['up[job=a"b]']);
+    expect(names('sum BY (job) (up{job="node"}) < 3 AND ON (x) other')).toEqual(["up[job=node]", "other"]);
+  });
+  it("leaves out a selector with a part it does not understand, instead of widening it", () => {
+    expect(names('up{"my.metric", job="x"} == 0')).toEqual([]);
+    expect(names('up{job="a" or job="b"} == 0')).toEqual([]);
+    expect(names('up{job="a\\x41"} == 0')).toEqual([]);
+    expect(names('up{job="a"} + other{x="1"}')).toEqual(["up[job=a]", "other[x=1]"]);
+  });
   it("keeps at most 3 distinct selectors", () => {
     expect(names("a + b + c + d + a")).toEqual(["a", "b", "c"]);
   });
 });
 
 describe("fixed queries", () => {
-  it("builds the rule, 24 h, raw and per-label queries, scoped to the group's cluster", () => {
+  it("builds bounded rule, 24 h, raw and per-label queries, scoped to the group's cluster", () => {
     const { queries } = fixedPlan(PROMQL, { cluster: "c1", job: "node", pod: "p1" });
+    const rule = `(${PROMQL}\n)`;
     expect(queries.map((q) => `${q.id} ${q.kind} ${q.promql}`)).toEqual([
-      `rule now ${PROMQL}`,
-      `hist day ${PROMQL}`,
+      `rule now topk(20, ${rule})`,
+      `rule:min day min(${rule})`,
+      `rule:max day max(${rule})`,
+      `rule:count now count(${rule})`,
       's0 now topk(6, up{job="node",cluster="c1"})',
-      'n0:job now count by (job) (up{cluster="c1"})',
-      'o0:job ago count by (job) (up{cluster="c1"})',
-      'n0:pod now count by (pod) (up{job="node",cluster="c1"})',
-      'o0:pod ago count by (pod) (up{job="node",cluster="c1"})',
+      'n0:job now topk(15, count by (job) (up{cluster="c1"}))',
+      'o0:job ago topk(15, count by (job) (up{cluster="c1"}))',
+      'n0:pod now topk(15, count by (pod) (up{job="node",cluster="c1"}))',
+      'o0:pod ago topk(15, count by (pod) (up{job="node",cluster="c1"}))',
     ]);
+  });
+  it("uses bottomk for the rule and the raw series when the rule fires on low values", () => {
+    const { queries } = fixedPlan("up < 1", { cluster: "c1" }, true);
+    expect(queries.find((q) => q.id === "rule")!.promql).toMatch(/^bottomk\(20, /);
+    expect(queries.find((q) => q.id === "s0")!.promql).toMatch(/^bottomk\(6, /);
+  });
+  it("a trailing comment in the rule cannot swallow the closing parenthesis", () => {
+    const { queries } = fixedPlan("up == 0 # why", {});
+    expect(queries.find((q) => q.id === "rule")!.promql).toBe("topk(20, (up == 0 # why\n))");
   });
   it("escapes a label value and skips a label name that is not an identifier", () => {
     const { queries } = fixedPlan("m", { cluster: 'a"b\\c', "bad-name": "x" });
-    expect(queries[2]!.promql).toBe('topk(6, m{cluster="a\\"b\\\\c"})');
+    expect(queries.find((q) => q.id === "s0")!.promql).toBe('topk(6, m{cluster="a\\"b\\\\c"})');
     expect(queries.some((q) => q.promql.includes("bad-name"))).toBe(false);
   });
   it("never plans more than 20 queries", () => {
@@ -168,6 +199,25 @@ describe("live queries", () => {
     expect(out.get("empty")).toEqual([]);
   });
 
+  it("asks a statement again after it failed, for another round or group of the same request", async () => {
+    let n = 0;
+    const l = liveOf(async (a, signal) => {
+      if (++n === 1) throw new Error("once");
+      return healthy(a, signal);
+    });
+    const req = request();
+    expect((await run(l, [q("a", "m")], 500, req)).get("a")).toBeUndefined();
+    expect((await run(l, [q("a", "m")], 500, req)).get("a")).toHaveLength(1);
+    expect((await run(l, [q("a", "m")], 500, req)).get("a")).toHaveLength(1);
+    expect(l.calls).toHaveLength(2);
+  });
+
+  it("a statement over the limit has no entry, which is not a failure", async () => {
+    const l = liveOf(healthy);
+    const out = await run(l, [q("a", "m"), q("b", "n")], 500, request(), 1);
+    expect([...out.keys()]).toEqual(["a"]);
+  });
+
   it("runs the same statement once for the groups of one request, and at most `limit` distinct ones", async () => {
     const l = liveOf(healthy);
     const req = request();
@@ -190,6 +240,14 @@ describe("live queries", () => {
 describe("admission live check", () => {
   it("config: off by default, with the budgets of the contract", () => {
     expect(cfgOf("").admission.model.liveCheck).toEqual({ enabled: false, queryBudgetMs: 5000, followUpBudgetMs: 3000, followUpMinRemainingMs: 5000 });
+  });
+
+  it("config: liveCheck needs maxDeadlineMs - marginMs of at least followUpMinRemainingMs + minRemainingMs", () => {
+    expect(() => cfgOf("model: { enabled: true, liveCheck: { enabled: true } }")).toThrow(/maxDeadlineMs/);
+    expect(() => cfgOf("maxDeadlineMs: 6800, marginMs: 300, model: { enabled: true, liveCheck: { enabled: true } }")).not.toThrow();
+    expect(() => cfgOf("maxDeadlineMs: 6700, marginMs: 300, model: { enabled: true, liveCheck: { enabled: true } }")).toThrow(/maxDeadlineMs/);
+    expect(() => cfgOf("model: { enabled: false, liveCheck: { enabled: true } }")).not.toThrow();
+    expect(() => cfgOf("model: { enabled: true }")).not.toThrow();
   });
 
   it("without alert.promql the model is not called (skipped:noquery)", async () => {
@@ -224,7 +282,7 @@ describe("admission live check", () => {
     expect(t.chat).toHaveBeenCalledTimes(2);
     expect(evidence).toBe("model=unknown,round2=likely_false");
     expect(out.results[0]).toMatchObject({ verdict: "annotate", reason: "model", source: "model" });
-    expect(t.calls.map((c) => c.query)).toContain('up{job="renamed"}');
+    expect(t.calls.some((c) => c.query.includes('up{job="renamed"}'))).toBe(true);
   });
 
   it("round 1 likely_false that round 2 does not confirm is no hit", async () => {
@@ -252,16 +310,16 @@ describe("admission live check", () => {
     }
   });
 
-  it("runs at most 3 follow-up statements, each now and over 24 h", async () => {
+  it("runs at most 3 follow-up statements, each bounded: the top 8 now, min and max over 24 h", async () => {
     const t = build([answer("unknown", { queries: ["q1", "q2", "q3", "q4"] }), answer("unknown")]);
     await t.ask(request());
-    const follow = t.calls.map((c) => c.query).filter((x) => /^q\d$/.test(x));
-    expect(follow.sort()).toEqual(["q1", "q1", "q2", "q2", "q3", "q3"]);
+    const follow = t.calls.map((c) => c.query).filter((x) => /\(q\d\n\)/.test(x));
+    expect(follow.sort()).toEqual(["max((q1\n))", "max((q2\n))", "max((q3\n))", "min((q1\n))", "min((q2\n))", "min((q3\n))", "topk(8, (q1\n))", "topk(8, (q2\n))", "topk(8, (q3\n))"]);
   });
 
   it("round 2 is skipped when every follow-up query fails (nodata)", async () => {
     const t = build([answer("unknown", { queries: ["q1"] }), answer("likely_false")], async (a) => {
-      if (a.query === "q1") throw new Error("down");
+      if (a.query.includes("(q1\n)")) throw new Error("down");
       return healthy(a, new AbortController().signal);
     });
     expect((await t.ask(request())).evidence).toBe("model=unknown,round2=skipped:nodata");
@@ -278,7 +336,7 @@ describe("admission live check", () => {
   });
 
   it("a hanging query does not hold the answer past the budget", async () => {
-    const t = build([answer("likely_real")], async (a, signal) => (a.query === PROMQL ? new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("x")))) : healthy(a, signal)));
+    const t = build([answer("likely_real")], async (a, signal) => (a.query.startsWith("topk(20") ? new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("x")))) : healthy(a, signal)));
     const started = Date.now();
     const { evidence } = await t.ask(request());
     expect(Date.now() - started).toBeLessThan(2000);
@@ -336,6 +394,86 @@ describe("admission live check", () => {
     await t.ask(request());
     expect(t.seen[0]!.user).not.toMatch(/^alert: Injected/m);
     expect(t.calls.every((c) => typeof c.query === "string" && "step" in c)).toBe(true);
+  });
+
+  it("a query that hangs inside a short deadline still leaves the answered ones to the model", async () => {
+    const hang: Exec = (a, signal) => (a.query.startsWith("min(") ? new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("x")))) : healthy(a, signal));
+    const t = build([answer("likely_real")], hang, live.replace("queryBudgetMs: 300", "queryBudgetMs: 5000"));
+    const { evidence } = await t.ask(request(() => {}, 1500)); // budget 1400 ms, minRemainingMs 100: less than queryBudgetMs + minRemainingMs
+    expect(evidence).toBe("model=likely_real");
+    expect(t.seen[0]!.user).toContain("query result now");
+    expect(t.seen[0]!.user).not.toContain("over the last 24 h");
+  });
+
+  it("every statement is bounded: a rule with 60 series, a label with 300 values and a broad follow-up all fit the output limit", async () => {
+    const wide: Exec = async (a) => {
+      const top = /^(?:topk|bottomk)\((\d+)/.exec(a.query);
+      if (a.query.startsWith("count(") || a.query.startsWith("min(") || a.query.startsWith("max(")) return matrix([{}, "1"]);
+      const n = top ? Number(top[1]) : 300;
+      return matrix(...Array.from({ length: n }, (_, i): [Record<string, string>, string] => [{ pod: `pod-${"x".repeat(80)}-${i}`, job: "node" }, "1"]));
+    };
+    const t = build([answer("unknown", { queries: ["broad"] }), answer("unknown")], wide);
+    await t.ask(request());
+    const [r1, r2] = t.seen.map((s) => s.user);
+    expect(r1).toContain("query result now: 1 series;");
+    expect(r1).toContain("query result over the last 24 h:");
+    expect(r1).not.toContain("query failed");
+    expect(r2).toContain("follow-up result over the last 24 h:");
+  });
+
+  it("the rule's series count is 0 when the count query answered with nothing, and 'at least' when it failed", async () => {
+    const none = build([answer("likely_real")], async (a, s) => (a.query.startsWith("topk(20") ? matrix() : a.query.startsWith("count(") ? matrix() : healthy(a, s)));
+    await none.ask(request());
+    expect(none.seen[0]!.user).toContain("query result now: 0 series;");
+    const failed = build([answer("likely_real")], async (a, s) => {
+      if (a.query.startsWith("count(")) throw new Error("x");
+      return a.query.startsWith("topk(20") ? matrix(...Array.from({ length: 20 }, (_, i): [Record<string, string>, string] => [{ i: String(i) }, "1"])) : healthy(a, s);
+    });
+    await failed.ask(request());
+    expect(failed.seen[0]!.user).toContain("query result now: at least 20 series;");
+  });
+
+  it("lists the series of the group first", async () => {
+    const t = build([answer("likely_real")], async (a, s) =>
+      a.query.startsWith("topk(20") ? matrix(...["i1", "i2", "i3", "i4", "i5"].map((i): [Record<string, string>, string] => [{ instance: i, job: "node" }, "1"])) : healthy(a, s),
+    );
+    await t.ask(request((r) => void (r.groups[0]!.labels = { cluster: "c1", instance: "i5" })));
+    expect(t.seen[0]!.user).toMatch(/query result now: 1 series; \{instance=i5, job=node\} 1; \{instance=i1/);
+  });
+
+  it("uses bottomk when the rule's operator is < or <=", async () => {
+    const t = build([answer("likely_real")]);
+    await t.ask(request((r) => void (r.alert.threshold = { operator: "<=", value: 1 })));
+    expect(t.calls.some((c) => c.query.startsWith("bottomk(20"))).toBe(true);
+    expect(t.calls.some((c) => c.query.startsWith("topk(20"))).toBe(false);
+  });
+
+  it("follow-up lines list up to 8 series", async () => {
+    const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], async (a, s) =>
+      a.query.startsWith("topk(8") ? matrix(...Array.from({ length: 8 }, (_, i): [Record<string, string>, string] => [{ n: String(i) }, "1"])) : healthy(a, s),
+    );
+    await t.ask(request());
+    expect(t.seen[1]!.user.match(/\{n=\d\}/g)).toHaveLength(8);
+    expect(t.seen[1]!.user).toContain("follow-up result now: at least 8 series;");
+  });
+
+  it("a statement that was not run has no line, and a group left with only the rule's results skips the model (skipped:limit)", async () => {
+    const t = build([answer("likely_real"), answer("likely_real")]);
+    const r = request();
+    // The first group's own statements use up the limit.
+    const first = r.groups[0]!;
+    r.groups = [{ ...first, labels: { cluster: "c1", a: "1", b: "2", c: "3" } }, { ...first, group_key: "g2", labels: { cluster: "c2", a: "1", b: "2", c: "3" } }];
+    const { evidence } = await t.ask({ ...r, alert: { ...r.alert, promql: "m1 + m2 + m3" } });
+    expect(evidence).toContain("model=skipped:limit");
+    expect(t.seen.every((s) => !s.user.includes("query failed"))).toBe(true);
+  });
+
+  it("output budget: the larger of llm.outputTokens.admission and 1200 for round 1, 600 for round 2", async () => {
+    for (const [configured, want] of [[undefined, [1200, 600]], [3000, [3000, 3000]]] as const) {
+      const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], healthy, live, configured);
+      await t.ask(request());
+      expect(t.limits).toEqual(want);
+    }
   });
 
   it("with liveCheck off the request and the input are as before, and nothing is queried", async () => {

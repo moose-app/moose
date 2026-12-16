@@ -51,8 +51,31 @@ const WORDS = new Set(
   "sum min max avg count by without on and or unless group group_left group_right ignoring bool rate irate increase time vector offset topk bottomk abs clamp_min clamp_max round delta deriv label_replace label_join absent absent_over_time histogram_quantile scalar stddev stdvar quantile changes resets floor ceil sort sort_desc last_over_time max_over_time min_over_time avg_over_time sum_over_time count_over_time present_over_time quantile_over_time predict_linear count_values timestamp inf nan".split(" "),
 );
 const GROUPING = new Set(["by", "without", "on", "ignoring", "group_left", "group_right"]);
-const MATCHER = /([A-Za-z_]\w*)\s*(=~|!=|!~|=)\s*"((?:[^"\\]|\\.)*)"/g;
 const MAX_SELECTORS = 3;
+const STR = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`([^`]*)`)/;
+const MATCHER = /^\s*([A-Za-z_]\w*)\s*(=~|!=|!~|=)\s*/;
+const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "'": "'" };
+
+/** The matchers of a selector body, or undefined when any part is not a plain `label op "string"` (UTF-8 names, `or`, hex escapes). */
+function parseMatchers(body: string): Matcher[] | undefined {
+  const out: Matcher[] = [];
+  let rest = body;
+  while (rest.trim()) {
+    const m = MATCHER.exec(rest);
+    if (!m) return undefined;
+    const str = STR.exec(rest.slice(m[0].length));
+    if (!str) return undefined;
+    const raw = str[1] ?? str[2];
+    let value = str[3] ?? "";
+    if (raw !== undefined) {
+      if (/\\[^nrt\\"']/.test(raw)) return undefined;
+      value = raw.replace(/\\(.)/g, (_, c: string) => ESCAPES[c]!);
+    }
+    out.push({ label: m[1]!, op: m[2] as Matcher["op"], value });
+    rest = rest.slice(m[0].length + str[0].length).replace(/^\s*,?/, "");
+  }
+  return out;
+}
 
 /** Index after the string that starts at `i`. */
 function skipString(q: string, i: number): number {
@@ -75,11 +98,12 @@ function closing(q: string, i: number, open: string, close: string): number {
   return q.length;
 }
 
-/** The metric selectors of a PromQL expression: `m{a="b"}` and bare `m`; functions, keywords, grouping lists, ranges and strings are not. */
+/** The metric selectors of a PromQL expression: `m{a="b"}` and bare `m`; functions, keywords, grouping lists, ranges and strings are not. A selector with a part that is not understood is left out, not widened. */
 export function selectors(q: string): Selector[] {
   const out: Selector[] = [];
   const seen = new Set<string>();
-  const add = (s: Selector, key: string) => {
+  const add = (s: Selector) => {
+    const key = fmt(s.name, s.matchers);
     if (seen.has(key)) return;
     seen.add(key);
     out.push(s);
@@ -97,15 +121,15 @@ export function selectors(q: string): Selector[] {
       let j = i;
       while (/\s/.test(q[j] ?? "")) j++;
       const next = q[j];
+      const lower = word.toLowerCase();
       if (next === "(") {
-        if (GROUPING.has(word)) i = closing(q, j, "(", ")") + 1;
+        if (GROUPING.has(lower)) i = closing(q, j, "(", ")") + 1;
       } else if (next === "{") {
         const end = closing(q, j, "{", "}");
-        const body = q.slice(j + 1, end);
-        const matchers = [...body.matchAll(MATCHER)].map((m) => ({ label: m[1]!, op: m[2] as Matcher["op"], value: m[3]! }));
-        add({ name: word, matchers }, `${word}{${body}}`);
+        const matchers = parseMatchers(q.slice(j + 1, end));
+        if (matchers) add({ name: word, matchers });
         i = end + 1;
-      } else if (!WORDS.has(word)) add({ name: word, matchers: [] }, word);
+      } else if (!WORDS.has(lower)) add({ name: word, matchers: [] });
     } else i++;
   }
   return out.slice(0, MAX_SELECTORS);
@@ -116,7 +140,11 @@ export function selectors(q: string): Selector[] {
 const SKIP = new Set(["cluster", "env", "region", "environment", "le"]);
 const LABEL = /^[A-Za-z_]\w*$/;
 const quoted = (v: string) => `"${v.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`;
-const fmt = (name: string, ms: readonly Matcher[]) => (ms.length ? `${name}{${ms.map((m) => `${m.label}${m.op}"${m.value}"`).join(",")}}` : name);
+function fmt(name: string, ms: readonly Matcher[]): string {
+  return ms.length ? `${name}{${ms.map((m) => `${m.label}${m.op}${quoted(m.value)}`).join(",")}}` : name;
+}
+/** The rule's expression as a subexpression; the newline keeps a trailing `#` comment from swallowing the parenthesis. */
+const wrap = (expr: string) => `(${expr}\n)`;
 
 const one = (s: string, n: number) => {
   const t = s.replace(/\s+/g, " ").trim();
@@ -134,57 +162,85 @@ const series = (r: Series): string =>
     .slice(0, 260)}}`;
 const last = (r: Series) => num(r.values.at(-1)?.[1]);
 
-/** "query result now: ..." and "... over the last 24 h: ..." lines of a statement; `label` starts each line. */
-export function describe(label: string, now: Series[] | undefined, day: Series[] | undefined): string[] {
-  const out: string[] = [];
-  if (now) out.push(`${label} now: ${now.length} series; ${now.slice(0, 4).map((r) => `${series(r)} ${last(r)}`).join("; ")}`);
-  const vs = (day ?? []).flatMap((r) => r.values.map(([, v]) => Number(v))).filter(Number.isFinite);
-  if (vs.length) out.push(`${label} over the last 24 h: min ${num(Math.min(...vs))}, max ${num(Math.max(...vs))}`);
-  return out;
+/** Series that carry the group's labels first (those the series has all agree), the rest after, order kept. */
+function groupFirst(rs: Series[], labels: Record<string, string>): Series[] {
+  const score = (r: Series) => {
+    const shared = Object.keys(labels).filter((k) => k in r.metric);
+    return shared.length > 0 && shared.every((k) => r.metric[k] === labels[k]) ? 0 : 1;
+  };
+  return rs.map((r, i) => ({ r, i, k: score(r) })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.r);
 }
+
+/** The "now: N series; ..." line of a bounded instant query; `count` is the series count when known. */
+export function nowLine(label: string, now: Series[] | undefined, o: { labels: Record<string, string>; show: number; limit: number; count?: Series[] | undefined }): string[] {
+  if (!now) return [];
+  const total = o.count ? Number(o.count[0]?.values.at(-1)?.[1] ?? 0) : now.length < o.limit ? now.length : undefined;
+  const n = total === undefined || !Number.isFinite(total) ? `at least ${now.length}` : String(total);
+  return [`${label} now: ${n} series; ${groupFirst(now, o.labels).slice(0, o.show).map((r) => `${series(r)} ${last(r)}`).join("; ")}`];
+}
+
+/** The "over the last 24 h" line from the min and max statements. */
+export function rangeLine(label: string, min: Series[] | undefined, max: Series[] | undefined): string[] {
+  const all = (rs: Series[] | undefined) => (rs ?? []).flatMap((r) => r.values.map(([, v]) => Number(v))).filter(Number.isFinite);
+  const lo = all(min);
+  const hi = all(max);
+  return lo.length && hi.length ? [`${label} over the last 24 h: min ${num(Math.min(...lo))}, max ${num(Math.max(...hi))}`] : [];
+}
+
+/** Statements for a PromQL expression of the rule or of a follow-up: the series now (bounded), their count, and the 24 h extremes. */
+export const bounded = (id: string, expr: string, top: number, bottom = false): LiveQuery[] => [
+  { id: `${id}`, promql: `${bottom ? "bottomk" : "topk"}(${top}, ${wrap(expr)})`, kind: "now" },
+  { id: `${id}:min`, promql: `min(${wrap(expr)})`, kind: "day" },
+  { id: `${id}:max`, promql: `max(${wrap(expr)})`, kind: "day" },
+];
+
+export const RULE_TOP = 20;
+export const FOLLOW_UP_TOP = 8;
+const RAW_TOP = 6;
+const COUNT_TOP = 15;
 
 export interface Plan {
   queries: LiveQuery[];
-  /** The result lines, in the order of the contract's table. */
+  /** The ids that belong to the rule's own statements, which the groups of a request share. */
+  shared: ReadonlySet<string>;
+  /** The result lines, in the order of the contract's table; a statement that was not run has no line. */
   render(results: LiveResults): string[];
 }
 
-/** The first round: the rule now and over 24 h, the raw series of each selector, and per label the series counts without that filter, now and 3 days ago. */
-export function fixedPlan(promql: string, labels: Record<string, string>): Plan {
-  const queries: LiveQuery[] = [
-    { id: "rule", promql, kind: "now" },
-    { id: "hist", promql, kind: "day" },
+/** The first round: the rule now and over 24 h, the raw series of each selector, and per label the series counts without that filter, now and 3 days ago. `low`: the rule fires on low values. */
+export function fixedPlan(promql: string, labels: Record<string, string>, low = false): Plan {
+  const queries: LiveQuery[] = [...bounded("rule", promql, RULE_TOP, low), { id: "rule:count", promql: `count(${wrap(promql)})`, kind: "now" }];
+  const shared = new Set(queries.map((q) => q.id));
+  const lines: ((r: LiveResults) => string[])[] = [
+    (r) => [`query: ${one(promql, 1500)}`, ...nowLine("query result", r.get("rule"), { labels, show: 4, limit: RULE_TOP, count: r.get("rule:count") }), ...rangeLine("query result", r.get("rule:min"), r.get("rule:max"))],
   ];
-  const lines: ((r: LiveResults) => string[])[] = [(r) => [`query: ${one(promql, 1500)}`, ...describe("query result", r.get("rule"), r.get("hist"))]];
-  const extra: Matcher[] = labels.cluster !== undefined ? [{ label: "cluster", op: "=", value: quoted(labels.cluster).slice(1, -1) }] : [];
+  const extra: Matcher[] = labels.cluster !== undefined ? [{ label: "cluster", op: "=", value: labels.cluster }] : [];
   selectors(promql).forEach((sel, i) => {
     const ms = sel.matchers;
     const scope = ms.some((m) => m.label === "cluster") ? [] : extra;
     const raw = `s${i}`;
-    queries.push({ id: raw, promql: `topk(6, ${fmt(sel.name, [...ms, ...scope])})`, kind: "now" });
+    queries.push({ id: raw, promql: `${low ? "bottomk" : "topk"}(${RAW_TOP}, ${fmt(sel.name, [...ms, ...scope])})`, kind: "now" });
     lines.push((r) => {
       const s = r.get(raw);
-      return s ? [`raw ${fmt(sel.name, ms)}: ${s.slice(0, 6).map((x) => `${series(x)} ${last(x)}`).join("; ") || "NO SERIES"}`] : [];
+      return s ? [`raw ${fmt(sel.name, ms)}: ${groupFirst(s, labels).slice(0, RAW_TOP).map((x) => `${series(x)} ${last(x)}`).join("; ") || "NO SERIES"}`] : [];
     });
     const dims = [...new Set([...ms.filter((m) => !SKIP.has(m.label) && (m.op === "=" || m.op === "=~")).map((m) => m.label), ...Object.keys(labels).filter((l) => !SKIP.has(l) && !ms.some((m) => m.label === l))])]
       .filter((l) => LABEL.test(l))
       .slice(0, 3);
     for (const l of dims) {
-      const expr = `count by (${l}) (${fmt(sel.name, [...ms.filter((m) => m.label !== l), ...scope])})`;
+      const expr = `topk(${COUNT_TOP}, count by (${l}) (${fmt(sel.name, [...ms.filter((m) => m.label !== l), ...scope])}))`;
       queries.push({ id: `n${i}:${l}`, promql: expr, kind: "now" }, { id: `o${i}:${l}`, promql: expr, kind: "ago" });
       const counts = (s: Series[] | undefined) =>
         s
-          ? s
+          ? [...s]
               .sort((a, b) => Number(b.values.at(-1)?.[1]) - Number(a.values.at(-1)?.[1]))
-              .slice(0, 15)
               .map((x) => `${one(x.metric[l] ?? "(none)", 50)} (${last(x)})`)
               .join(", ") || "none"
           : "query failed";
-      lines.push((r) => [`${sel.name} series per ${l}, without the ${l} filter: now ${counts(r.get(`n${i}:${l}`))} | 3 days ago ${counts(r.get(`o${i}:${l}`))}`]);
+      lines.push((r) => (r.has(`n${i}:${l}`) && r.has(`o${i}:${l}`) ? [`${sel.name} series per ${l}, without the ${l} filter: now ${counts(r.get(`n${i}:${l}`))} | 3 days ago ${counts(r.get(`o${i}:${l}`))}`] : []));
     }
   });
-  const kept = queries.slice(0, MAX_QUERIES);
-  return { queries: kept, render: (r) => lines.flatMap((f) => f(r)) };
+  return { queries: queries.slice(0, MAX_QUERIES), shared, render: (r) => lines.flatMap((f) => f(r)) };
 }
 
 // --- Running them ----------------------------------------------------------------------------------------------
@@ -265,17 +321,23 @@ export function createLiveQueries(o: LiveOptions): LiveQueries {
       const { calls } = state;
       const endSec = Math.floor(req.evaluation.end_time / 1e6);
       const cutoff = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, budgetMs))]);
-      const asked = queries.map((q) => {
+      const asked: (readonly [string, Promise<Series[] | undefined>])[] = [];
+      for (const q of queries) {
         const key = `${q.kind}\0${q.promql}`;
         let p = calls.get(key);
         if (!p) {
-          if (limit !== undefined && state.firstRound >= limit) return [q.id, Promise.resolve(undefined)] as const;
+          // Over the limit the statement is not run: it has no entry, which is not a failure.
+          if (limit !== undefined && state.firstRound >= limit) continue;
           if (limit !== undefined) state.firstRound++;
-          p = call(req.org, q, endSec, cutoff);
+          // A failed statement is asked again when another round or group wants it.
+          p = call(req.org, q, endSec, cutoff).then((r) => {
+            if (!r && calls.get(key) === p) calls.delete(key);
+            return r;
+          });
           calls.set(key, p);
         }
-        return [q.id, p] as const;
-      });
+        asked.push([q.id, p]);
+      }
       // Past the budget the answers that are in count; the rest has none.
       const late = new Promise<undefined>((resolve) => (cutoff.aborted ? resolve(undefined) : cutoff.addEventListener("abort", () => resolve(undefined), { once: true })));
       const got = await Promise.all(asked.map(([, p]) => Promise.race([p, late])));

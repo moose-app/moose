@@ -462,7 +462,7 @@ triage:
     <section class="sub" id="flow-admission" aria-labelledby="flow-admission-h">
       <h3 id="flow-admission-h"><a class="anchor" href="#flow-admission">Alert admission</a></h3>
       <p>Just before it notifies, OpenObserve's alert engine asks Moose whether each alert group should go out. Follow it in the <a href="#overview" data-flow="admission">🚦 Alert admission</a> flow.</p>
-      <p><b>Not an agent run, and no skill pack.</b> It must answer within 3 s and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model: at most one tool-less model call, which by default can turn a suppress into an annotate but never suppress on its own (<code>policy.modelOnlySuppress: false</code>).</p>
+      <p><b>Not an agent run, and no skill pack.</b> It must answer within 3 s and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model: at most one tool-less model call (two with the optional live check, which also runs read-only PromQL queries on the alert's data), which by default can turn a suppress into an annotate but never suppress on its own (<code>policy.modelOnlySuppress: false</code>).</p>
       <ul>
         <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code> and its own key, env <code>O2_ADMISSION_KEY</code>. The caller can run it in shadow mode, where answers are only recorded.</li>
         <li><b>You change:</b> <code>scope</code> (orgs, folders, rules), <code>checks</code> (flapping, collection down, duplicate of a triaged firing), <code>cases.dir</code> (known cases, one YAML each), <code>model</code>, <code>policy</code> (suppress reasons, P1, per-rule overrides, tripwire, storm, holdout), <code>operators</code> (who may run <code>admission off|on|release</code> from Slack).</li>
@@ -788,7 +788,7 @@ const FLOWS = [
       ["redis",  "The verdict cache is shared, and only one replica works on the same alert at a time."],
       ["admit",  "Known cases and checks: is it flapping, is collection down, is it a duplicate of a firing already reported?"],
       ["mcp",    "The checks read the alert's recent history from OpenObserve."],
-      ["llm",    "Optionally, one quick model call, only if no case or check decided and time is left.", "admit"],
+      ["llm",    "Optionally, one quick model call (with the live check: after reading the alert's data, and a second call if it is unsure), only if no case or check decided and time is left.", "admit"],
       ["admit",  "The policy decides what may be held back: stricter for priority 1, paused during alert storms, and every suppression can be sampled as an annotation instead."],
       ["o2",     "Each group gets <b>admit</b>, <b>suppress</b> or <b>annotate</b>. A timeout, a full queue or any error means admit."],
     ],
