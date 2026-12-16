@@ -513,6 +513,18 @@ describe("admission live check", () => {
       expect(t.seen[0]!.user).not.toContain("3 days ago");
     });
 
+    it("points out the candidates that end with the old name", async () => {
+      const at = LAST + 600;
+      const w = world({ now: [["shop-node", "1"], ["nodes", "2"], ["shop/node", "1"], ["node-worker", "1"]], first: [["shop-node", at], ["nodes", at], ["shop/node", at], ["node-worker", at]] });
+      const { t } = await ask([second(null)], w);
+      expect(t.seen[0]!.user).toContain("values that appeared when it vanished: shop-node, nodes, shop/node, node-worker; of these, shop-node, shop/node end with the old name");
+    });
+
+    it("says nothing about names when no candidate ends with the old one", async () => {
+      const { t } = await ask([second(null)], world({ now: [["gateway", "1"]], first: [["gateway", LAST]] }));
+      expect(t.seen[0]!.user).toMatch(/values that appeared when it vanished: gateway$/m);
+    });
+
     it("a rename to a candidate is a hit", async () => {
       const { out, evidence } = await ask([second("renamed", "shop-node")], world());
       expect(evidence).toBe("model=unknown,round2=likely_false");
