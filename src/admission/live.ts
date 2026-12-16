@@ -157,12 +157,11 @@ function code(q: string): string {
   return out;
 }
 
-/** Does the rule fire on low values: a `<` / `<=` threshold, or without any `>` in the rule a comparison with 0 or absent()? */
+/** Does the rule fire on low values: a `<` / `<=` threshold, or a rule text whose first comparison is `<`, `<=`, `== 0` or absent()? Later ones are guards. */
 export function lowRule(promql: string, operator?: string): boolean {
   if (operator === "<" || operator === "<=") return true;
-  const q = code(promql);
-  if (q.includes(">")) return false;
-  return /<(?!<)/.test(q) || /==\s*(?:bool\s+)?0(?:\.0*)?(?![\w.])/i.test(q) || /\babsent(?:_over_time)?\s*\(/i.test(q);
+  const first = /\babsent(?:_over_time)?\s*\(|[<>]=?|[=!]=\s*(?:bool\s+)?[\w.]*/i.exec(code(promql).replace(/\{[^}]*\}/g, ""))?.[0] ?? "";
+  return /^(?:absent|<|==\s*(?:bool\s+)?0(?:\.0*)?$)/i.test(first);
 }
 
 // --- The fixed queries ------------------------------------------------------------------------------------------
@@ -271,10 +270,10 @@ interface Rename {
 
 export const collapse = (v: string) => v.replace(/\s+/g, " ").trim();
 
-/** Whether `value` holds `old` as whole words: "shop-api" holds "api", "shop-apis" does not. */
-function holdsName(value: string, old: string): boolean {
-  const words = (v: string) => `-${v.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join("-")}-`;
-  return words(old) !== "--" && words(value).includes(words(old));
+/** Whether `value` is `old` with words before it: "shop-api" for "api". Not "api-worker": that names another component. */
+function endsWithName(value: string, old: string): boolean {
+  const words = (v: string) => `-${v.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join("-")}`;
+  return words(old) !== "-" && words(value).endsWith(words(old));
 }
 
 /** What the results of one selector and label say about `old` having vanished: `alive` is its current series, empty when it vanished. */
@@ -296,8 +295,8 @@ function rename(o: { name: string; l: string; old: string; fromRule: boolean; en
     })
     .map(collapse);
   const hours = Math.round((o.endSec - lastAt) / 3600);
-  const alike = found.filter((v) => holdsName(v, o.old));
-  const hint = alike.length ? `; of these, ${alike.join(", ")} ${alike.length > 1 ? "contain" : "contains"} the old name` : "";
+  const alike = found.filter((v) => endsWithName(v, o.old));
+  const hint = alike.length ? `; of these, ${alike.join(", ")} ${alike.length > 1 ? "end" : "ends"} with the old name` : "";
   return { line: `${head}: last seen ${hours} h ago; values that appeared when it vanished: ${found.join(", ") || "none"}${hint}`, candidates: found };
 }
 

@@ -513,14 +513,14 @@ describe("admission live check", () => {
       expect(t.seen[0]!.user).not.toContain("3 days ago");
     });
 
-    it("points out the candidates that hold the old name as whole words", async () => {
+    it("points out the candidates that end with the old name", async () => {
       const at = LAST + 600;
-      const w = world({ now: [["shop-node", "1"], ["nodes", "2"], ["shop/node.v2", "1"]], first: [["shop-node", at], ["nodes", at], ["shop/node.v2", at]] });
+      const w = world({ now: [["shop-node", "1"], ["nodes", "2"], ["shop/node", "1"], ["node-worker", "1"]], first: [["shop-node", at], ["nodes", at], ["shop/node", at], ["node-worker", at]] });
       const { t } = await ask([second(null)], w);
-      expect(t.seen[0]!.user).toContain("values that appeared when it vanished: shop-node, nodes, shop/node.v2; of these, shop-node, shop/node.v2 contain the old name");
+      expect(t.seen[0]!.user).toContain("values that appeared when it vanished: shop-node, nodes, shop/node, node-worker; of these, shop-node, shop/node end with the old name");
     });
 
-    it("says nothing about names when no candidate holds the old one", async () => {
+    it("says nothing about names when no candidate ends with the old one", async () => {
       const { t } = await ask([second(null)], world({ now: [["gateway", "1"]], first: [["gateway", LAST]] }));
       expect(t.seen[0]!.user).toMatch(/values that appeared when it vanished: gateway$/m);
     });
@@ -630,9 +630,9 @@ describe("admission live check", () => {
     expect(line.match(/\{n=\d\} \d/g)).toEqual(["{n=1} 1", "{n=2} 2", "{n=3} 3", "{n=4} 4", "{n=5} 5", "{n=8} 8", "{n=9} 9"]);
   });
 
-  it("uses bottomk when the rule's text compares with <, <=, == 0 or absent and with no >, not for strings or comments", () => {
+  it("uses bottomk when the rule's text compares with <, <=, == 0 or absent as its first comparison, not for strings or comments", () => {
     const low = (q: string, op?: string) => lowRule(q, op);
-    for (const q of ["up < 1", "m <= 5", "up == 0", "up == bool 0", "up == 0.0", "absent(up)", "absent_over_time(up[5m])"]) expect(low(q), q).toBe(true);
+    for (const q of ["up < 1", "m <= 5", "up == 0", "up == bool 0", "up == 0.0", "absent(up)", "absent_over_time(up[5m])", "a / b < 0.03 and c > 0", "up == 0 and on (instance) uptime > 600", "absent(up) > 0", 'up{a!="x"} == 0']) expect(low(q), q).toBe(true);
     for (const q of ["up > 1", "x > 1 and up == 0", "temp > 85 unless on (node) maintenance == 0", 'up{a="<"} > 1', "up > 1 # < 2", "up == 10", "up != 0", "m >= 1", 'label_replace(up, "a", "==0", "b", "c") > 1']) expect(low(q), q).toBe(false);
     expect(low("up > 1", "<=")).toBe(true);
   });
