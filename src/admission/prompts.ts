@@ -4,7 +4,7 @@ const COMMON = `A false alarm means the situation the alert describes does not e
 1. Renamed: a label value the rule filters or groups on vanished, and one of the values that appeared when it vanished names the same component (for example "api" became "shop-api") and is healthy now. Other components being healthy, even in the same job or namespace, says nothing about the missing one: it may really be down.
 2. The description says the rule is only a test.
 These are NOT evidence of a false alarm: a metric or series that is gone (a component that is down stops reporting); a value of 0 or a placeholder such as one year in a "last success" metric (it usually means it never succeeded, which is a real problem); query results that differ from the alert's value (the queries ran at a slightly different time, and the 24 h range has one point per hour); the problem having ended by now; the environment; the priority; the value being past the threshold.
-Answer "likely_real" only when the raw data itself confirms the described problem. Otherwise "unknown".`;
+Answer "likely_real" only when the raw data itself confirms the described problem. A vanished label value alone confirms nothing when a value that ends with the old name appeared at the same time: check whether it is the same component renamed. A value with words after the old name ("api-worker" for "api") is another component. Otherwise "unknown".`;
 
 export const ROUND1_SYSTEM = `You check whether a firing monitoring alert is a false alarm. You get the alert and the results of fixed queries on its data.
 ${COMMON}

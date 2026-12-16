@@ -269,6 +269,12 @@ interface Rename {
 
 export const collapse = (v: string) => v.replace(/\s+/g, " ").trim();
 
+/** Whether `value` is `old` with words before it: "shop-api" for "api". Not "api-worker": that names another component. */
+function endsWithName(value: string, old: string): boolean {
+  const words = (v: string) => `-${v.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join("-")}`;
+  return words(old) !== "-" && words(value).endsWith(words(old));
+}
+
 /** What the results of one selector and label say about `old` having vanished: `alive` is its current series, empty when it vanished. */
 function rename(o: { name: string; l: string; old: string; fromRule: boolean; endSec: number; now?: Series[]; first?: Series[]; lastSeen?: Series[]; alive?: Series[] }): Rename {
   const none: Rename = { candidates: [] };
@@ -288,7 +294,9 @@ function rename(o: { name: string; l: string; old: string; fromRule: boolean; en
     })
     .map(collapse);
   const hours = Math.round((o.endSec - lastAt) / 3600);
-  return { line: `${head}: last seen ${hours} h ago; values that appeared when it vanished: ${found.join(", ") || "none"}`, candidates: found };
+  const alike = found.filter((v) => endsWithName(v, o.old));
+  const hint = alike.length ? `; of these, ${alike.join(", ")} ${alike.length > 1 ? "end" : "ends"} with the old name` : "";
+  return { line: `${head}: last seen ${hours} h ago; values that appeared when it vanished: ${found.join(", ") || "none"}${hint}`, candidates: found };
 }
 
 /** The first round: the rule now and over 24 h, the raw series of each selector, and per label the series counts without that filter and, for stable labels, when the rule's value was last seen and when each value first appeared. `low`: the rule fires on low values. */
