@@ -6,10 +6,12 @@ export const flapping: Check = async (group, { org, alert, cfg, history }) => {
   const groups = await history.flappingGroups(org, alert.id, { frequencySec: alert.frequency_sec, silenceSec: alert.silence_sec, windowHours, minFlips });
   if (!groups) return undefined;
   const flips = groups.get(labelsSig(group.labels)) ?? 0;
+  const hit = flips >= minFlips;
   return {
-    hit: flips >= minFlips,
+    hit,
     reason: "flapping",
     note: `Fired and recovered ${Math.ceil(flips / 2)} times in the last ${windowHours} h.`,
     evidence: `flips=${flips}`,
+    ...(!hit && { sentence: `no flapping in the last ${windowHours} h` }),
   };
 };

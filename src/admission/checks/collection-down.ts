@@ -15,5 +15,6 @@ export const collectionDown: Check = async (group, { org, alert, cfg, history })
     reason: "collection_down",
     note: "A collection-chain alert is firing on the same cluster.",
     evidence: `collection_alerts=${firing}`,
+    ...(firing === 0 && { sentence: "no collection outage on this cluster" }),
   };
 };

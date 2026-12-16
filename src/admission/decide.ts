@@ -120,6 +120,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const policy = first ? cfg.policy : overridePolicy;
     const hits: Hit[] = [];
     const evidence: string[] = [];
+    const sentences: string[] = [];
     const known = matchCase(o.cases ?? [], alert.name, group.labels, t);
     if (known) {
       hits.push({ reason: "known_case", note: known.note, source: "case" });
@@ -131,6 +132,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       for (const r of results) {
         if (!r) continue;
         evidence.push(r.evidence);
+        if (r.sentence) sentences.push(r.sentence);
         if (r.hit) hits.push({ reason: r.reason, note: r.note, source: "check" });
       }
     }
@@ -149,7 +151,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
         else {
           try {
             // The clock again: the checks and the wait for a slot took time.
-            const m = await assess({ llm: o.llm, alert, group, evidence, signal: ctx.signal, deadlineAt: ctx.deadlineAt!, now: now() });
+            const m = await assess({ llm: o.llm, alert, group, endTime: req.evaluation.end_time, checks: sentences, signal: ctx.signal, deadlineAt: ctx.deadlineAt!, now: now() });
             evidence.push(`model=${m.assessment}`);
             if (m.assessment === "likely_false") hits.push({ reason: "model", note: m.reason, source: "model" });
           } catch (err) {

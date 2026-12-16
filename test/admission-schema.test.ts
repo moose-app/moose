@@ -54,6 +54,19 @@ describe("admission request limits", () => {
     expect(AdmissionRequest.safeParse(withLabels(101)).success).toBe(false);
   });
 
+  it("alert.description is optional and capped at 2000 UTF-16 code units", () => {
+    const withDescription = (d: unknown) => {
+      const r = single();
+      r.alert.description = d;
+      return r;
+    };
+    expect(AdmissionRequest.safeParse(single()).success).toBe(true);
+    expect(AdmissionRequest.safeParse(withDescription("x".repeat(2000))).success).toBe(true);
+    expect(AdmissionRequest.safeParse(withDescription("x".repeat(2001))).success).toBe(false);
+    expect(AdmissionRequest.safeParse(withDescription(1)).success).toBe(false);
+    expect(AdmissionRequest.parse(load("annotate.request.json")).alert.description).toBe("A scrape target has been down for 5 minutes.");
+  });
+
   it("accepts 500 groups and rejects 501", () => {
     const withGroups = (n: number) => {
       const r = single();

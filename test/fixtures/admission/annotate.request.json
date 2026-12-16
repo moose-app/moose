@@ -6,6 +6,7 @@
   "alert": {
     "id": "3MoPp5SEbRwvYQVfkVhuaHZ2QFh",
     "name": "[k8s-infra]_ScrapeTargetDown",
+    "description": "A scrape target has been down for 5 minutes.",
     "folder_id": "2fDemoFolderId0000000000000",
     "priority": 3,
     "updated_at": "2026-12-01T08:00:00+00:00",
