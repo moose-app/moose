@@ -10,8 +10,8 @@ export interface Series {
   metric: Record<string, string>;
   values: [number, string][];
 }
-/** `now`: the last point of a 1-minute window; `day`: 24 h at 1 h steps; `ago`: like `now`, 3 days earlier. */
-export type Kind = "now" | "day" | "ago";
+/** `now`: the last point of a 1-minute window; `day`: 24 h at 1 h steps. */
+export type Kind = "now" | "day";
 export interface LiveQuery {
   id: string;
   promql: string;
@@ -33,7 +33,7 @@ export interface LiveQueries {
 }
 
 /** Distinct statements one request may run in the first round. */
-export const MAX_QUERIES = 20;
+export const MAX_QUERIES = 30;
 
 // --- Selectors -------------------------------------------------------------------------------------------------
 
@@ -205,17 +205,53 @@ export interface Plan {
   shared: ReadonlySet<string>;
   /** The result lines, in the order of the contract's table; a statement that was not run has no line. */
   render(results: LiveResults): string[];
+  /** The label values that appeared when a vanished value of the rule's labels vanished: the only ones a rename may name. */
+  candidates(results: LiveResults): string[];
 }
 
-/** The first round: the rule now and over 24 h, the raw series of each selector, and per label the series counts without that filter, now and 3 days ago. `low`: the rule fires on low values. */
-export function fixedPlan(promql: string, labels: Record<string, string>, low = false): Plan {
+// Labels that change with every restart: a value of them vanishing says nothing.
+const VOLATILE = new Set(["pod", "pod_name", "instance", "node", "hostname", "host", "ip", "uid", "id", "container_id"]);
+const WEEK = 7 * 86400;
+const APPEAR_WITHIN = 3 * 3600;
+const SETTLED_AFTER = 2 * 3600;
+
+interface Rename {
+  line?: string;
+  candidates: string[];
+}
+
+/** What the three results of one selector and label say about `old` having vanished. */
+function rename(name: string, l: string, old: string, endSec: number, now: Series[] | undefined, first: Series[] | undefined, lastSeen: Series[] | undefined): Rename {
+  const none: Rename = { candidates: [] };
+  if (!now || !first || !lastSeen) return none;
+  if (now.some((x) => x.metric[l] === old)) return none;
+  const lastAt = Number(lastSeen[0]?.values.at(-1)?.[1]);
+  const head = `${name} ${l}=${quoted(one(old, 50))}`;
+  if (!lastSeen.length || !Number.isFinite(lastAt)) return { line: `${head}: not seen in the last 7 days`, candidates: [] };
+  const firstAt = new Map(first.map((x) => [x.metric[l], Number(x.values.at(-1)?.[1])]));
+  const found = now
+    .map((x) => x.metric[l])
+    .filter((v): v is string => v !== undefined && v !== old)
+    .filter((v) => {
+      const at = firstAt.get(v);
+      return at !== undefined && Math.abs(at - lastAt) <= APPEAR_WITHIN && at > endSec - WEEK + SETTLED_AFTER;
+    });
+  const hours = Math.round((endSec - lastAt) / 3600);
+  return { line: `${head}: last seen ${hours} h ago; values that appeared when it vanished: ${found.map((v) => one(v, 50)).join(", ") || "none"}`, candidates: found };
+}
+
+/** The first round: the rule now and over 24 h, the raw series of each selector, and per label the series counts without that filter and, for stable labels, when the rule's value was last seen and when each value first appeared. `low`: the rule fires on low values. */
+export function fixedPlan(promql: string, labels: Record<string, string>, low = false, endSec = 0): Plan {
   const queries: LiveQuery[] = [...bounded("rule", promql, RULE_TOP, low), { id: "rule:count", promql: `count(${wrap(promql)})`, kind: "now" }];
   const shared = new Set(queries.map((q) => q.id));
   const lines: ((r: LiveResults) => string[])[] = [
     (r) => [`query: ${one(promql, 1500)}`, ...nowLine("query result", r.get("rule"), { labels, show: 4, limit: RULE_TOP, count: r.get("rule:count") }), ...rangeLine("query result", r.get("rule:min"), r.get("rule:max"))],
   ];
+  const renames: ((r: LiveResults) => Rename)[] = [];
   const extra: Matcher[] = labels.cluster !== undefined ? [{ label: "cluster", op: "=", value: labels.cluster }] : [];
-  selectors(promql).forEach((sel, i) => {
+  const sels = selectors(promql);
+  // Raw series of every selector first, then the labels, selector by selector: the limit cuts the labels of the last selectors first.
+  sels.forEach((sel, i) => {
     const ms = sel.matchers;
     const scope = ms.some((m) => m.label === "cluster") ? [] : extra;
     const raw = `s${i}`;
@@ -224,23 +260,43 @@ export function fixedPlan(promql: string, labels: Record<string, string>, low = 
       const s = r.get(raw);
       return s ? [`raw ${fmt(sel.name, ms)}: ${groupFirst(s, labels).slice(0, RAW_TOP).map((x) => `${series(x)} ${last(x)}`).join("; ") || "NO SERIES"}`] : [];
     });
+  });
+  sels.forEach((sel, i) => {
+    const ms = sel.matchers;
+    const scope = ms.some((m) => m.label === "cluster") ? [] : extra;
     const dims = [...new Set([...ms.filter((m) => !SKIP.has(m.label) && (m.op === "=" || m.op === "=~")).map((m) => m.label), ...Object.keys(labels).filter((l) => !SKIP.has(l) && !ms.some((m) => m.label === l))])]
       .filter((l) => LABEL.test(l))
       .slice(0, 3);
     for (const l of dims) {
-      const expr = `topk(${COUNT_TOP}, count by (${l}) (${fmt(sel.name, [...ms.filter((m) => m.label !== l), ...scope])}))`;
-      queries.push({ id: `n${i}:${l}`, promql: expr, kind: "now" }, { id: `o${i}:${l}`, promql: expr, kind: "ago" });
-      const counts = (s: Series[] | undefined) =>
-        s
-          ? [...s]
-              .sort((a, b) => Number(b.values.at(-1)?.[1]) - Number(a.values.at(-1)?.[1]))
-              .map((x) => `${one(x.metric[l] ?? "(none)", 50)} (${last(x)})`)
-              .join(", ") || "none"
-          : "query failed";
-      lines.push((r) => (r.has(`n${i}:${l}`) && r.has(`o${i}:${l}`) ? [`${sel.name} series per ${l}, without the ${l} filter: now ${counts(r.get(`n${i}:${l}`))} | 3 days ago ${counts(r.get(`o${i}:${l}`))}`] : []));
+      const without = [...ms.filter((m) => m.label !== l), ...scope];
+      const n = `n${i}:${l}`;
+      queries.push({ id: n, promql: `topk(${COUNT_TOP}, count by (${l}) (${fmt(sel.name, without)}))`, kind: "now" });
+      lines.push((r) => {
+        const s = r.get(n);
+        return s ? [`${sel.name} series per ${l}, without the ${l} filter: now ${[...s].sort((a, b) => Number(b.values.at(-1)?.[1]) - Number(a.values.at(-1)?.[1])).map((x) => `${one(x.metric[l] ?? "(none)", 50)} (${last(x)})`).join(", ") || "none"}`] : [];
+      });
+      const old = ms.find((m) => m.label === l && m.op === "=")?.value ?? (ms.some((m) => m.label === l) ? undefined : labels[l]);
+      if (VOLATILE.has(l) || old === undefined) continue;
+      const f = `f${i}:${l}`;
+      const la = `l${i}:${l}`;
+      queries.push(
+        { id: f, promql: `topk(${COUNT_TOP}, min by (${l}) (min_over_time(timestamp(${fmt(sel.name, without)})[7d:1h])))`, kind: "now" },
+        { id: la, promql: `max(max_over_time(timestamp(${fmt(sel.name, [...without, { label: l, op: "=", value: old }])})[7d:1h]))`, kind: "now" },
+      );
+      const rn = (r: LiveResults) => rename(sel.name, l, old, endSec, r.get(n), r.get(f), r.get(la));
+      renames.push(rn);
+      lines.push((r) => {
+        const x = rn(r);
+        return x.line ? [x.line] : [];
+      });
     }
   });
-  return { queries: queries.slice(0, MAX_QUERIES), shared, render: (r) => lines.flatMap((f) => f(r)) };
+  return {
+    queries: queries.slice(0, MAX_QUERIES),
+    shared,
+    render: (r) => lines.flatMap((f) => f(r)),
+    candidates: (r) => [...new Set(renames.flatMap((f) => f(r).candidates))],
+  };
 }
 
 // --- Running them ----------------------------------------------------------------------------------------------
@@ -269,7 +325,6 @@ function parse(text: string): Series[] | undefined {
 const RANGE: Record<Kind, { back: number; span: number; step: string }> = {
   now: { back: 0, span: 60, step: "60s" },
   day: { back: 0, span: 86400, step: "3600s" },
-  ago: { back: 3 * 86400, span: 60, step: "60s" },
 };
 
 export function createLiveQueries(o: LiveOptions): LiveQueries {

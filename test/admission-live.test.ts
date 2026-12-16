@@ -136,9 +136,9 @@ describe("fixed queries", () => {
       `rule:count now count(${rule})`,
       's0 now topk(6, up{job="node",cluster="c1"})',
       'n0:job now topk(15, count by (job) (up{cluster="c1"}))',
-      'o0:job ago topk(15, count by (job) (up{cluster="c1"}))',
+      'f0:job now topk(15, min by (job) (min_over_time(timestamp(up{cluster="c1"})[7d:1h])))',
+      'l0:job now max(max_over_time(timestamp(up{cluster="c1",job="node"})[7d:1h]))',
       'n0:pod now topk(15, count by (pod) (up{job="node",cluster="c1"}))',
-      'o0:pod ago topk(15, count by (pod) (up{job="node",cluster="c1"}))',
     ]);
   });
   it("uses bottomk for the rule and the raw series when the rule fires on low values", () => {
@@ -155,9 +155,9 @@ describe("fixed queries", () => {
     expect(queries.find((q) => q.id === "s0")!.promql).toBe('topk(6, m{cluster="a\\"b\\\\c"})');
     expect(queries.some((q) => q.promql.includes("bad-name"))).toBe(false);
   });
-  it("never plans more than 20 queries", () => {
+  it("never plans more than 30 queries", () => {
     const labels = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`l${i}`, "v"]));
-    expect(fixedPlan("a + b + c", labels).queries.length).toBeLessThanOrEqual(20);
+    expect(fixedPlan("a + b + c", labels).queries.length).toBeLessThanOrEqual(30);
   });
 });
 
@@ -166,13 +166,13 @@ describe("live queries", () => {
   const run = (l: ReturnType<typeof liveOf>, qs: LiveQuery[], budgetMs = 500, req = request(), limit?: number) =>
     l.live.run(req, qs, { budgetMs, signal: new AbortController().signal, ...(limit !== undefined && { limit }) });
 
-  it("asks the current value and the 3-days-ago value for a 1-minute window, and 24 h at 1 h steps", async () => {
+  it("asks a 1-minute window for the current value, and 24 h at 1 h steps", async () => {
     const l = liveOf(healthy);
     const req = request();
-    await run(l, [q("a", "m"), q("b", "m", "day"), q("c", "m", "ago")], 500, req);
+    await run(l, [q("a", "m"), q("b", "m", "day")], 500, req);
     const end = Math.floor(req.evaluation.end_time / 1e6);
     const span = (a: Record<string, string>) => [(Date.parse(a.end!) - Date.parse(a.start!)) / 1000, end - Date.parse(a.end!) / 1000, a.step];
-    expect(l.calls.map(span)).toEqual([[60, 0, "60s"], [86400, 0, "3600s"], [60, 3 * 86400, "60s"]]);
+    expect(l.calls.map(span)).toEqual([[60, 0, "60s"], [86400, 0, "3600s"]]);
   });
 
   it("uses the results that came back when one query hangs", async () => {
@@ -277,7 +277,7 @@ describe("admission live check", () => {
   });
 
   it("unknown in round 1 goes to round 2 and the second answer decides", async () => {
-    const t = build([answer("unknown", { queries: ["up{job=\"renamed\"}"] }), answer("likely_false")]);
+    const t = build([answer("unknown", { queries: ["up{job=\"renamed\"}"] }), answer("likely_false", { cause: "test_rule" })]);
     const { out, evidence } = await t.ask(request());
     expect(t.chat).toHaveBeenCalledTimes(2);
     expect(evidence).toBe("model=unknown,round2=likely_false");
@@ -383,7 +383,7 @@ describe("admission live check", () => {
         "query result now: 1 series; {job=node, instance=i1} 1",
         "query result over the last 24 h: min 1, max 1",
         'raw up{job="node"}: {job=node, instance=i1} 1',
-        "up series per job, without the job filter: now node (3) | 3 days ago node (3)",
+        "up series per job, without the job filter: now node (3)",
       ].join("\n"),
     );
     expect(r2).toBe([r1, "first assessment: unknown: Because.", 'follow-up query: up{job="x"}', "follow-up result now: 1 series; {job=node, instance=i1} 1", "follow-up result over the last 24 h: min 1, max 1"].join("\n"));
@@ -474,6 +474,83 @@ describe("admission live check", () => {
       await t.ask(request());
       expect(t.limits).toEqual(want);
     }
+  });
+
+  describe("a rename is verified by code", () => {
+    const END = 1796956140; // the fixture's evaluation time, in seconds
+    const LAST = END - 54 * 3600;
+    const val = (x: number) => String(x);
+    /** The job label: `node` vanished at LAST; `shop-node` appeared then; `sibling` has been there for 6 days. */
+    const world = (o: { now?: [string, string][]; last?: string | null; first?: [string, number][] } = {}): Exec => async (a, signal) => {
+      const row = ([v, n]: [string, string]): [Record<string, string>, string] => [{ job: v }, n];
+      if (a.query.startsWith("topk(15, count by (job)")) return matrix(...(o.now ?? [["shop-node", "1"], ["sibling", "3"]]).map(row));
+      if (a.query.startsWith("topk(15, min by (job)")) return matrix(...(o.first ?? [["shop-node", LAST + 600], ["sibling", END - 6 * 86400]]).map(([v, t]) => row([v, val(t)])));
+      if (a.query.startsWith("max(max_over_time(timestamp(")) {
+        if (o.last === null) throw new Error("down");
+        return o.last === "never" ? matrix() : matrix([{}, o.last ?? val(LAST)]);
+      }
+      return healthy(a, signal);
+    };
+    const ask = async (replies: string[], exec: Exec) => {
+      const t = build(replies.length === 1 ? [answer("unknown", { queries: ["q1"] }), replies[0]!] : replies, exec);
+      return { t, ...(await t.ask(request())) };
+    };
+    const second = (cause: unknown, renamedTo: unknown = null) => answer("likely_false", { cause, renamed_to: renamedTo });
+
+    it("gives the vanished value, when it was last seen, and the values that appeared then", async () => {
+      const { t } = await ask([second("renamed", "shop-node")], world());
+      expect(t.seen[0]!.user).toContain('up job="node": last seen 54 h ago; values that appeared when it vanished: shop-node');
+      expect(t.seen[0]!.user).not.toContain("3 days ago");
+    });
+
+    it("a rename to a candidate is a hit", async () => {
+      const { out, evidence } = await ask([second("renamed", "shop-node")], world());
+      expect(evidence).toBe("model=unknown,round2=likely_false");
+      expect(out.results[0]).toMatchObject({ verdict: "annotate", reason: "model" });
+    });
+
+    it("a sibling that coexisted with the missing value is not a candidate: naming it is unverified", async () => {
+      const { out, evidence } = await ask([second("renamed", "sibling")], world());
+      expect(evidence).toBe("model=unknown,round2=unverified");
+      expect(out.results[0]).toMatchObject({ verdict: "admit", reason: "none" });
+    });
+
+    it("a candidate missing from the now-count is not one", async () => {
+      const w = world({ now: [["sibling", "3"]] });
+      const { evidence } = await ask([second("renamed", "shop-node")], w);
+      expect(evidence).toBe("model=unknown,round2=unverified");
+    });
+
+    it("a value that appeared more than 3 h away, or within 2 h of the window start, is not a candidate", async () => {
+      for (const at of [LAST + 3 * 3600 + 60, LAST - 3 * 3600 - 60, END - 7 * 86400 + 3600]) {
+        const w = world({ first: [["shop-node", at]], last: val(at === END - 7 * 86400 + 3600 ? at : LAST) });
+        expect((await ask([second("renamed", "shop-node")], w)).evidence).toBe("model=unknown,round2=unverified");
+      }
+    });
+
+    it("an old value that was never seen in 7 days has no candidates", async () => {
+      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ last: "never" }));
+      expect(t.seen[0]!.user).toContain('up job="node": not seen in the last 7 days');
+      expect(evidence).toBe("model=unknown,round2=unverified");
+    });
+
+    it("an old value that still has series has no line and no candidates", async () => {
+      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ now: [["node", "1"], ["shop-node", "1"]] }));
+      expect(t.seen[0]!.user).not.toContain("last seen");
+      expect(evidence).toBe("model=unknown,round2=unverified");
+    });
+
+    it("a missing result gives no line and no candidates", async () => {
+      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ last: null }));
+      expect(t.seen[0]!.user).not.toMatch(/last seen|not seen/);
+      expect(evidence).toBe("model=unknown,round2=unverified");
+    });
+
+    it("test_rule is a hit without a candidate; a missing or other cause is unverified", async () => {
+      expect((await ask([second("test_rule")], world())).evidence).toBe("model=unknown,round2=likely_false");
+      for (const c of [undefined, null, "collection", "renamed"]) expect((await ask([second(c)], world())).evidence).toBe("model=unknown,round2=unverified");
+      expect((await ask([answer("likely_false")], world())).evidence).toBe("model=unknown,round2=unverified");
+    });
   });
 
   it("with liveCheck off the request and the input are as before, and nothing is queried", async () => {

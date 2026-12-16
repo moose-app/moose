@@ -10,6 +10,9 @@ export interface ModelResult {
   reason: string;
   /** Follow-up statements the model asked for (round 1 of liveCheck); unchecked. */
   queries?: unknown;
+  /** Round 2's account of a likely_false; unchecked. */
+  cause?: unknown;
+  renamedTo?: unknown;
   /** The call timed out, failed or answered something unreadable. */
   failed?: true;
 }
@@ -25,6 +28,8 @@ const LiveReply = z.object({
   assessment: z.enum(["likely_real", "likely_false", "unknown"]),
   reason: z.string(),
   queries: z.unknown().optional(),
+  cause: z.unknown().optional(),
+  renamed_to: z.unknown().optional(),
 });
 
 const SYSTEM = `You judge whether a firing monitoring alert is a false alarm, from the facts given. A false alarm means the situation the alert describes does not exist, for example the data or its collection is wrong, or the rule is only a test rule.
@@ -129,8 +134,13 @@ export async function assess(o: {
       ],
       { purpose: "admission", json: true, signal, deadlineAt: cutoff, ...(o.live && { maxTokens: o.live.maxTokens }) },
     );
-    const v = o.live ? parseWith(LiveReply, r.text) : parseWith(Reply, r.text);
-    return { assessment: v.assessment, reason: `Model: ${v.reason.replace(/\s+/g, " ").trim()}`.slice(0, 300), ...("queries" in v && { queries: v.queries }) };
+    const reason = (r: string) => `Model: ${r.replace(/\s+/g, " ").trim()}`.slice(0, 300);
+    if (!o.live) {
+      const v = parseWith(Reply, r.text);
+      return { assessment: v.assessment, reason: reason(v.reason) };
+    }
+    const v = parseWith(LiveReply, r.text);
+    return { assessment: v.assessment, reason: reason(v.reason), queries: v.queries, cause: v.cause, renamedTo: v.renamed_to };
   } catch (err) {
     if (err instanceof ModelUnavailableError) throw err;
     return unknown;

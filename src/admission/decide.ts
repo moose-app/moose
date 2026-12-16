@@ -99,7 +99,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (!alert.promql || !o.live || !o.llm) return { evidence: "model=skipped:noquery" };
     const budget = Math.min(lc.queryBudgetMs, left() - minLeft - RESERVE_MS);
     if (budget <= 0) return { evidence: "model=skipped:time" };
-    const plan = fixedPlan(alert.promql, group.labels, alert.threshold?.operator === "<" || alert.threshold?.operator === "<=");
+    const plan = fixedPlan(alert.promql, group.labels, alert.threshold?.operator === "<" || alert.threshold?.operator === "<=", Math.floor(req.evaluation.end_time / 1e6));
     const got = await o.live.run(req, plan.queries, { budgetMs: budget, signal: ctx.signal, limit: MAX_QUERIES });
     if (![...got.values()].some(Boolean)) return { evidence: "model=skipped:nodata" };
     // Past the request's statement limit this group has only the rule's shared results.
@@ -131,7 +131,11 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       ];
       const b = await assess({ ...base, live: { system: ROUND2_SYSTEM, lines: [...lines, ...more], maxTokens: Math.max(o.outputTokens ?? 0, ROUND2_MIN_TOKENS) }, now: now() });
       if (b.failed) return skip("error");
-      return { evidence: `model=${a.assessment},round2=${b.assessment}`, ...(b.assessment === "likely_false" && { hit: b }) };
+      if (b.assessment !== "likely_false") return { evidence: `model=${a.assessment},round2=${b.assessment}` };
+      // A rename is believed only when code saw the new value appear as the old one vanished.
+      const renamed = b.cause === "renamed" && typeof b.renamedTo === "string" && plan.candidates(got).includes(b.renamedTo);
+      if (b.cause !== "test_rule" && !renamed) return { evidence: `model=${a.assessment},round2=unverified` };
+      return { evidence: `model=${a.assessment},round2=likely_false`, hit: b };
     } catch (err) {
       if (!(err instanceof ModelUnavailableError)) throw err;
       // Only a round-1 failure means the chain is down; round 2 failing is a skipped round.
