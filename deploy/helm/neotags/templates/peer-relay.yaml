@@ -1,0 +1,44 @@
+{{- if include "neotags.peerRelayEnabled" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "neotags.fullname" . }}-relay
+  labels: {{- include "neotags.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "neotags.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: relay
+      port: {{ .Values.peerRelay.service.port }}
+      targetPort: relay
+{{- end }}
+{{- if and (include "neotags.peerRelayEnabled" .) .Values.peerRelay.ingress.enabled }}
+---
+# The public entry peers dial out to (docs/design/015 §5.3): only /peers/v1/, never the Slack or O2 routes. The edge
+# needs a proxy read timeout of at least 30 s (pull holds up to 20 s), a source allowlist and a per-key rate limit.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "neotags.fullname" . }}-relay
+  labels: {{- include "neotags.labels" . | nindent 4 }}
+  {{- with .Values.peerRelay.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.peerRelay.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.peerRelay.ingress.tls }}
+  tls: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.peerRelay.ingress.host | quote }}
+      http:
+        paths:
+          - path: /peers/v1/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "neotags.fullname" . }}-relay
+                port: { name: relay }
+{{- end }}

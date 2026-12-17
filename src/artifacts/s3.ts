@@ -48,14 +48,16 @@ export class S3ArtifactStore implements ArtifactStore {
     return { body: (await out.Body?.transformToString()) ?? "", etag: out.ETag ?? "" };
   }
 
-  async put(key: string, body: string, cond: Condition = {}): Promise<{ etag: string }> {
+  async put(key: string, body: string | Uint8Array, cond: Condition = {}, opts?: { contentType?: string }): Promise<{ etag: string }> {
     try {
       const out = (await this.client.send(
         new PutObjectCommand({
           Bucket: this.bucket,
           Key: key,
           Body: body,
-          ContentType: key.endsWith(".json") ? "application/json" : key.endsWith(".html") ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
+          ContentType:
+            opts?.contentType ??
+            (key.endsWith(".json") ? "application/json" : key.endsWith(".html") ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"),
           ...(cond.ifMatch !== undefined && { IfMatch: cond.ifMatch }),
           ...(cond.ifNoneMatch && { IfNoneMatch: cond.ifNoneMatch }),
         }),

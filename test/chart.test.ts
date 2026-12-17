@@ -106,6 +106,12 @@ describe.skipIf(!helm)("chart: routines", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: peers", () => {
+  it("refuses an unquoted YAML boolean state and says to quote it", () => {
+    expect(renderError("config.peers.example-peer.state=true")).toMatch(/config\.peers\.example-peer\.state is a YAML boolean.*quote it/);
+  });
+});
+
 describe.skipIf(!helm)("chart: replicas", () => {
   const two = ["replicaCount=2", "config.redis.urlFromEnv=REDIS_URL"];
   const metricsPeer = "networkPolicy.metrics[0].namespaceSelector.matchLabels.team=metrics";

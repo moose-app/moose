@@ -105,7 +105,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   drainSec: 640                 # on shutdown; keep below terminationGracePeriodSeconds
 # skillPacks:                     # Agent Skills (<pack>/SKILL.md + references/), mounted read-only
 #   dir: /etc/neotags/skills
-#   packs: [o2-query-assistant]   # whole packs: SKILL.md + every text file under references/
+#   packs: [o2-query-assistant, networking-triage]   # whole packs: SKILL.md + every text file under references/
 #   #                             # o2/slack runs may read every pack here except step packs (front matter
 #   #                             # `pipeline:`) and packs only routines list (add one to agent.entries to share it)
 #   refs:                         # single reference files of other packs, relative to references/
@@ -157,6 +157,30 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     tripwire: { windowSec: 600, maxSuppressRatio: 0.5, minSamples: 20 }
 #     storm: { windowSec: 300, maxPerCluster: 30 }
 #     holdout: { ratio: 0.02 }       # 0-0.05; 0: never sample
+# peers:                          # peer agents the bot can consult through the relay (docs/design/015-peer-agents.md)
+#                                 # a peer not off needs its keyFromEnv (32+ chars) and peerRelay.signingKeyFromEnv set in env
+#   networking:                   # lowercase name, not a route name
+#     displayName: Networking agent
+#     owner: { team: networking, slack: C0123456789 }   # team contact
+#     keyFromEnv: PEER_NETWORKING_KEY                   # >= 32 chars; PEER_NETWORKING_KEY_NEXT optional (nextKeyFromEnv)
+#     description: >-           # what the router reads (reviewed text, never the agent card's)
+#       Whether traffic between two addresses gets through and where it is dropped, tenant or VPC topology,
+#       network component versions, and networking design or code questions.
+#     notFor: "Kubernetes networking, DNS, logs or metrics of a service, storage"
+#     skills: [qa, path, topology, versions]
+#     mode: [consult]           # delegate is not built in phase 1 (a startup warning says so)
+#     state: "off"              # quote it: off | shadow | on (phase 1 offers consult only when on; not off needs env below)
+#     allowedChannels: []       # where it is offered; empty: wherever the bot is
+#     shareThread: false
+#     timeoutSec: 1200
+#     queueWaitSec: { default: 60, qa: 300 }
+# peerRelay:                      # relay port and signing key (required when a peer is not off)
+#   port: 3002                    # must differ from slack.port and o2Gateway.port
+#   issuer: moose                 # JWT iss; default bot.name
+#   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY        # PKCS#8 PEM Ed25519 (openssl genpkey -algorithm ed25519)
+#   nextSigningKeyFromEnv: PEER_RELAY_SIGNING_KEY_NEXT   # optional, for rotation
+#   pullWaitSec: 20               # <= 25, under the proxy read timeout
+#   maxQueued: 20                 # queued tasks per peer and kind; beyond it submit answers busy
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:
 #     allowedChannels: [C0123456789]   # channel ids delivery.slack and owner.slack may name
@@ -173,7 +197,9 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 # triage:                         # alert triage in O2 alert threads (docs/design/006-alert-triage.md)
 #   enabled: false                # needs the Slack app's message_metadata_* events and metadata.message:read
 #                                 # (deploy/slack-app-manifest.yaml), agent.entries.triage, o2Gateway or jobsApi
-#   channels: []                  # alert channels, e.g. [C0123456789]; other channels' alert posts are ignored
+#   channels: [C0123456789]       # alert channels, e.g. [C0123456789]; other channels' alert posts are ignored
+#   channelPacks:                 # packs only triage runs of these channels get (in skillPacks.packs)
+#     C0123456789: [networking-triage]
 #   platforms: []                 # the O2 platforms whose alerts are triaged, by the base URL alerts carry (O2's web
 #                                 # URL), each with its orgs: O2 org -> the mcp.servers entry that queries it, e.g.
 #                                 # [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }]. Another platform's
@@ -224,4 +250,5 @@ telemetry:               # LLM traces over OTLP/HTTP (OpenObserve, Langfuse, an 
 logLevel: info
 # Secrets come from env: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN instead with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with jira.baseUrl), LLM_API_KEY (optional if the gateway needs none),
 # O2_AGENT_API_KEY (with o2Gateway.enabled), each jobsApi caller's keyFromEnv (with jobsApi.enabled), admission.keyFromEnv (with admission.enabled),
-# redis.urlFromEnv (with redis)
+# redis.urlFromEnv (with redis), each peer's keyFromEnv/nextKeyFromEnv (with a peer not off), peerRelay.signingKeyFromEnv/nextSigningKeyFromEnv
+# (with a peer not off; Ed25519 PKCS#8 PEM)

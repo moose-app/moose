@@ -69,9 +69,17 @@ export type Route = (req: IncomingMessage, res: ServerResponse) => Promise<void>
 
 /**
  * The port's server: `GET /healthz`, `GET /metrics` (with `metrics`), and each request whose path starts with a
- * route's prefix to that route. Anything else is 404; while draining, the routes are 503.
+ * route's prefix to that route. Anything else is 404; while draining, the routes are 503 unless
+ * `drainAnswers503: false` (the peer relay's port, where the relay answers 503 for pulls itself and keeps serving
+ * events, heartbeats and files until the port closes).
  */
-export function createPortServer(o: { routes: Record<string, Route>; log: Pick<Logger, "error">; name: string; metrics?: () => string }) {
+export function createPortServer(o: {
+  routes: Record<string, Route>;
+  log: Pick<Logger, "error">;
+  name: string;
+  metrics?: () => string;
+  drainAnswers503?: boolean;
+}) {
   const { log } = o;
   const routes = Object.entries(o.routes);
   let draining = false;
@@ -87,7 +95,7 @@ export function createPortServer(o: { routes: Record<string, Route>; log: Pick<L
     }
     const route = routes.find(([prefix]) => path.startsWith(prefix))?.[1];
     if (!route) return sendJson(res, { detail: { code: "not_found", message: "not found" } }, 404);
-    if (draining) {
+    if (draining && o.drainAnswers503 !== false) {
       res.writeHead(503, { "content-type": "application/json", "retry-after": "5" });
       return void res.end(JSON.stringify({ detail: { code: "shutting_down", message: "shutting down; ask again" } }));
     }

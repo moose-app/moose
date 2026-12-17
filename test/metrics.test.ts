@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { createPortServer, type PortServer } from "../src/entries/http.js";
 import { createMetrics } from "../src/entries/metrics.js";
+import { PeerMetrics } from "../src/peers/metrics.js";
+import type { PeerTaskStore } from "../src/peers/types.js";
 import { RunManager } from "../src/runs/manager.js";
 import type { AgentRunner, RunInput, RunOutcome } from "../src/runs/types.js";
 import { Slots } from "../src/sandbox/slots.js";
@@ -63,9 +65,55 @@ describe("metrics", () => {
       'neotags_shared_state_errors_total{op="session_lock"}': 0,
       'neotags_shared_state_errors_total{op="triage"}': 0,
       'neotags_shared_state_errors_total{op="admission"}': 0,
+      'neotags_shared_state_errors_total{op="peer_task"}': 0,
     });
     expect(page).toContain("# TYPE neotags_shared_state_errors_total counter");
     expect(page.endsWith("\n")).toBe(true);
+  });
+
+  it("renders peer counters and the cached store gauges when peers are configured", async () => {
+    const peers = new PeerMetrics();
+    peers.ended("net", "completed");
+    peers.ended("net", "completed");
+    peers.ended("net", "failed");
+    peers.ended("storage", "busy");
+    const store = {
+      counts: async (peer: string) =>
+        peer === "net" ? { up: true, queued: 2, leased: 1, running: 0, canceling: 0 } : { up: false, queued: 0, leased: 0, running: 0, canceling: 0 },
+    } as unknown as PeerTaskStore;
+    await peers.refresh(store, ["net", "storage", "qa"]);
+    const runs = manager(1);
+    const page = samples(createMetrics({ runs, capacity: 1, draining: () => false, peers })());
+    for (const [outcome, value] of [["completed", 2], ["needs_input", 0], ["failed", 1], ["rejected", 0], ["canceled", 0], ["timeout", 0], ["unavailable", 0], ["busy", 0]] as const) {
+      expect(page[`neotags_peer_tasks_total{peer="net",outcome="${outcome}"}`]).toBe(value);
+    }
+    expect(page['neotags_peer_tasks_total{peer="storage",outcome="busy"}']).toBe(1);
+    expect(page['neotags_peer_tasks{peer="net",state="queued"}']).toBe(2);
+    expect(page['neotags_peer_tasks{peer="net",state="leased"}']).toBe(1);
+    expect(page['neotags_peer_tasks{peer="net",state="running"}']).toBe(0);
+    expect(page['neotags_peer_tasks{peer="net",state="canceling"}']).toBe(0);
+    expect(page['neotags_peer_up{peer="net"}']).toBe(1);
+    // A configured peer with no store counts yet renders zeros and down.
+    expect(page['neotags_peer_tasks{peer="qa",state="queued"}']).toBe(0);
+    expect(page['neotags_peer_up{peer="storage"}']).toBe(0);
+  });
+
+  it("keeps the last counts when the store read fails, and renders without peers by default", async () => {
+    const peers = new PeerMetrics();
+    const counts = (c: () => Promise<{ up: boolean; queued: number; leased: number; running: number; canceling: number }>) =>
+      ({ counts: c }) as unknown as PeerTaskStore;
+    await peers.refresh(counts(async () => ({ up: true, queued: 5, leased: 0, running: 1, canceling: 0 })), ["net"]);
+    await peers.refresh(
+      counts(async () => {
+        throw new Error("redis down");
+      }),
+      ["net"],
+    );
+    const lines = peers.render().join("\n");
+    expect(lines).toContain('neotags_peer_tasks{peer="net",state="queued"} 5');
+    expect(lines).toContain('neotags_peer_tasks{peer="net",state="running"} 1');
+    expect(lines).toContain('neotags_peer_up{peer="net"} 1');
+    expect(createMetrics({ runs: manager(1), capacity: 1, draining: () => false })()).not.toContain("neotags_peer");
   });
 
   it("has an empty job pool without jobsApi", () => {

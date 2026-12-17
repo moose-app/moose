@@ -7,6 +7,15 @@ config:
   agent: { entries: { o2: [o2-query-assistant] } }
   jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }
   admission: { enabled: true, keyFromEnv: O2_ADMISSION_KEY, scope: { orgs: [default] } }
+  peers:
+    example-peer:
+      displayName: Example peer
+      owner: { team: networking, slack: C0TEST }
+      keyFromEnv: EXAMPLE_PEER_KEY
+      description: Answers questions about the team's networks and services.
+      skills: [path]
+      mode: [consult]
+      state: "on"
   skillPacks: { packs: [o2-query-assistant, example-classify] }
   outbox:
     slack: { allowedChannels: [C0TEST, C0TEAM], testChannel: C0TEST }
@@ -41,5 +50,8 @@ executor: { enabled: true, image: { tag: v0.0.0-abc1234 }, credentialsSecret: ex
 networkPolicy:
   enabled: true
   slack: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress } } }]
+  peerRelay: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress } } }]
   jobsApi: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: portal } } }]
+peerRelay:
+  ingress: { enabled: true }
 otel: { endpoint: "http://otel.example.com:4318", serviceName: moose }

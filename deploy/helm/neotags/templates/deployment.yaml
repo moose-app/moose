@@ -1,8 +1,15 @@
 {{- $port := include "neotags.port3001Enabled" . -}}
+{{- $relay := include "neotags.peerRelayEnabled" . -}}
 {{- $exec := .Values.executor -}}
 {{- $grace := include "neotags.grace" . -}}
-{{- /* After the drain the process still closes the O2 server and MCP and flushes traces (up to 5 s): keep a margin. */}}
+{{- /* After the drain the process still closes the O2 server and MCP and flushes traces (up to 5 s): keep a margin. */ -}}
 {{- $need := addf (ceil (float64 (include "neotags.drainSec" .))) 15 -}}
+{{- if $relay -}}
+{{- $relayPort := int (include "neotags.peerRelayPort" .) -}}
+{{- if or (eq $relayPort (int .Values.config.slack.port)) (eq $relayPort (int (include "neotags.o2Port" .))) -}}
+{{- fail (printf "config.peerRelay.port (%d) must differ from config.slack.port and config.o2Gateway.port" $relayPort) -}}
+{{- end -}}
+{{- end -}}
 {{- if and (include "neotags.agentRuns" .) (lt (float64 $grace) $need) -}}
 {{- fail (printf "terminationGracePeriodSeconds (%s) must be at least config.agent.drainSec + 15 (%.0f) so agent runs can finish on shutdown" $grace $need) -}}
 {{- end -}}
@@ -132,6 +139,11 @@ spec:
             # The O2 entry and the internal API (one port; the name is kept from when it was only O2's).
             - name: o2
               containerPort: {{ include "neotags.o2Port" . }}
+            {{- end }}
+            {{- if $relay }}
+            # The peer relay (docs/design/015): peers dial out here.
+            - name: relay
+              containerPort: {{ include "neotags.peerRelayPort" . }}
             {{- end }}
           env:
             - name: NEOTAGS_CONFIG

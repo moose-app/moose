@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -19,6 +20,12 @@ export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
 export const JOB_CALLERS = ["job"] as const satisfies readonly RunSource[];
 export type JobCaller = (typeof JOB_CALLERS)[number];
+/** Peer names (docs/design/015-peer-agents.md): lowercase, at most 32 characters; also used for env var names. */
+const PEER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+/** A peer's skill name, as the team's agent card spells it. */
+const SKILL_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+/** An environment variable name, never the value itself. */
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const effortSchema = z.enum(EFFORTS);
 
@@ -68,6 +75,25 @@ const chainEntrySchema = z.object({
   finalEffort: effortSchema.optional(),
 });
 const chainSchema = z.array(chainEntrySchema).min(1);
+
+// One peer agent the bot may consult through the relay (docs/design/015-peer-agents.md §6). Strict keys: a typo must
+// fail at startup, not silently do nothing.
+const peerSchema = z.strictObject({
+  displayName: z.string().min(1).max(60),
+  owner: z.strictObject({ team: z.string().min(1), slack: z.string().min(1) }),
+  transport: z.literal("relay").default("relay"), // a2a, slack-handoff: later phases
+  keyFromEnv: z.string().regex(ENV_NAME),
+  nextKeyFromEnv: z.string().regex(ENV_NAME).optional(),
+  description: z.string().min(1).max(600), // reviewed text; never the card's
+  notFor: z.string().max(300).default(""),
+  skills: z.array(z.string().regex(SKILL_NAME)).min(1),
+  mode: z.array(z.enum(["delegate", "consult"])).min(1).default(["consult"]),
+  state: z.enum(["off", "shadow", "on"]).default("off"), // phase 1: consult offered only when "on"
+  allowedChannels: z.array(z.string().min(1)).default([]), // 015 §6 `channels`, renamed (G5)
+  shareThread: z.boolean().default(false),
+  timeoutSec: z.number().int().positive().max(3600).default(1200),
+  queueWaitSec: z.object({ default: z.number().int().positive().default(60) }).catchall(z.number().int().positive()).default({ default: 60, qa: 300 }),
+});
 
 const fileSchema = z.object({
   bot: z.object({ name: z.string().min(1).default("neotags") }).prefault({}),
@@ -510,6 +536,19 @@ const fileSchema = z.object({
   // Slack event dedupe and the one-run-per-session lock across replicas (docs/design/004-shared-state.md). The URL
   // (rediss:// for TLS, with the password) comes from the env var named here. Unset: both stay in this Pod's memory.
   redis: z.object({ urlFromEnv: z.string().min(1) }).optional(),
+  // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
+  peers: z.record(z.string().regex(PEER_NAME), peerSchema).default({}),
+  // The relay's own port and signing key (015 §8). JWT iss defaults to bot.name. pullWaitSec stays under the proxy timeout.
+  peerRelay: z
+    .object({
+      port: z.number().int().min(1).max(65535).default(3002),
+      issuer: z.string().min(1).optional(), // JWT iss; default bot.name
+      signingKeyFromEnv: z.string().regex(ENV_NAME).default("PEER_RELAY_SIGNING_KEY"),
+      nextSigningKeyFromEnv: z.string().regex(ENV_NAME).optional(),
+      pullWaitSec: z.number().int().min(1).max(25).default(20),
+      maxQueued: z.number().int().positive().max(100).default(20),
+    })
+    .prefault({}),
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
   // metadata `o2_alert`; the bot answers in its thread, a first look and then the full triage in one reply.
   // Runs are source `triage`: packs from agent.entries.triage, wall clock agent.wallClockSec.triage.
@@ -523,6 +562,9 @@ const fileSchema = z.object({
       // the same firing in other channels show the same reply.
       language: z.enum(["en", "zh"]).default("en"),
       channelLanguages: z.record(z.string().min(1), z.enum(["en", "zh"])).prefault({}),
+      // Per-channel skill packs (015 §3.3): a team's site pack only to triage runs of its alert channels (and to routes
+      // that name it). Each key is in triage.channels, each pack in skillPacks.packs.
+      channelPacks: z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).default({}),
       // The O2 platforms whose alerts are triaged, by the base URL their alerts carry (the platform's web URL), each
       // with its orgs: O2 org identifier -> the MCP server that queries it. An alert from another platform, or of an
       // org its platform doesn't list, is ignored: its data isn't reachable. The run gets only that org's server.
@@ -682,6 +724,29 @@ const fileSchema = z.object({
   for (const ch of Object.keys(t.channelLanguages)) {
     if (!t.channels.includes(ch)) ctx.addIssue({ code: "custom", path: ["triage", "channelLanguages", ch], message: "not one of triage.channels" });
   }
+  for (const [ch, packs] of Object.entries(t.channelPacks)) {
+    if (!t.channels.includes(ch)) ctx.addIssue({ code: "custom", path: ["triage", "channelPacks", ch], message: "not one of triage.channels" });
+    packs.forEach((p, i) => {
+      if (!cfg.skillPacks.packs.includes(p)) ctx.addIssue({ code: "custom", path: ["triage", "channelPacks", ch, i], message: `skill pack "${p}" is not in skillPacks.packs` });
+    });
+  }
+  // A peer is a router route at the same time: the two namespaces must not collide, and a peer cannot take a
+  // built-in route's name.
+  const routeNames = new Set([...BUILTIN_ROUTES, ...Object.keys(cfg.routes)]);
+  for (const [name, peer] of Object.entries(cfg.peers)) {
+    if (routeNames.has(name)) ctx.addIssue({ code: "custom", path: ["peers", name], message: `peer name "${name}" is also a route name` });
+    const seenSkills = new Set<string>();
+    peer.skills.forEach((s, i) => {
+      if (seenSkills.has(s)) ctx.addIssue({ code: "custom", path: ["peers", name, "skills", i], message: `duplicate skill "${s}"` });
+      seenSkills.add(s);
+    });
+  }
+  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer is active.
+  if (Object.values(cfg.peers).some((p) => p.state !== "off")) {
+    const port = cfg.peerRelay.port;
+    if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
+    if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
+  }
 });
 
 export interface Secrets {
@@ -701,6 +766,10 @@ export interface Secrets {
   jobKeys?: Partial<Record<JobCaller, string>>;
   /** Bearer key of `POST /internal/v1/admissions` (from admission.keyFromEnv); set when admission is enabled. */
   admissionKey?: string;
+  /** Bearer keys of each active peer (state not off): current key, then the next one when configured. */
+  peerKeys?: Record<string, string[]>;
+  /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
+  peerSigning?: { key: string; nextKey?: string };
   /** The Outbox's Confluence account (CONFLUENCE_EMAIL, CONFLUENCE_WRITE_TOKEN, both set); routines' Confluence targets need it. */
   confluence?: { email: string; token: string };
   /** From redis.urlFromEnv; set when redis is configured. */
@@ -753,6 +822,67 @@ function admissionKey(env: NodeJS.ProcessEnv, keyFromEnv: string, others: (strin
   return key;
 }
 
+/** A peer API key: at least 32 characters, so a short guessable string is refused at startup. */
+const PEER_KEY_MIN_CHARS = 32;
+
+/**
+ * Each active peer's keys (current, then next if set). Keys must differ from one another (including a next key),
+ * from O2, the jobsApi callers and admission: one key identifies one caller, and the relay maps a key to a peer.
+ */
+function peerKeys(
+  env: NodeJS.ProcessEnv,
+  peers: [string, { keyFromEnv: string; nextKeyFromEnv?: string }][],
+  others: (string | undefined)[],
+): Record<string, string[]> {
+  const seen = new Set(others.filter((k): k is string => !!k));
+  const out: Record<string, string[]> = {};
+  for (const [name, p] of peers) {
+    const keys: string[] = [];
+    for (const [envName, optional] of [[p.keyFromEnv, false], [p.nextKeyFromEnv, true]] as [string | undefined, boolean][]) {
+      if (!envName) continue;
+      if (optional && !env[envName]) continue;
+      const key = required(env, envName);
+      if (key.length < PEER_KEY_MIN_CHARS) throw new Error(`peers.${name}: the key in ${envName} must be at least ${PEER_KEY_MIN_CHARS} characters`);
+      if (seen.has(key)) throw new Error(`peers.${name}: the key in ${envName} is also another peer's, a jobsApi caller's, admission's or O2_AGENT_API_KEY; give each its own`);
+      seen.add(key);
+      keys.push(key);
+    }
+    out[name] = keys;
+  }
+  return out;
+}
+
+/** The relay's signing key(s): PKCS#8 PEM that must parse as Ed25519 (the JWKS and signed requester use EdDSA). */
+function peerSigning(env: NodeJS.ProcessEnv, relay: Config["peerRelay"]): { key: string; nextKey?: string } {
+  const key = required(env, relay.signingKeyFromEnv);
+  const nextKey = relay.nextSigningKeyFromEnv ? required(env, relay.nextSigningKeyFromEnv) : undefined;
+  const check = (pem: string, envName: string): string => {
+    let keyType: string | undefined;
+    try {
+      keyType = createPrivateKey(pem).asymmetricKeyType;
+    } catch {
+      throw new Error(`peerRelay: the key in ${envName} is not a valid PKCS#8 PEM private key`);
+    }
+    if (keyType !== "ed25519") throw new Error(`peerRelay: the key in ${envName} is not an Ed25519 key (make one with: openssl genpkey -algorithm ed25519)`);
+    return pem;
+  };
+  check(key, relay.signingKeyFromEnv);
+  if (nextKey !== undefined) check(nextKey, relay.nextSigningKeyFromEnv!);
+  return { key, ...(nextKey !== undefined && { nextKey }) };
+}
+
+/**
+ * Startup warnings from config that are not errors (e.g. a peer's `delegate` mode, not built in phase 1). Returned
+ * and emitted by `loadConfig` as Node process warnings so an operator sees them without failing startup.
+ */
+export function configWarnings(cfg: Pick<Config, "peers">): string[] {
+  const warnings: string[] = [];
+  for (const [name, peer] of Object.entries(cfg.peers)) {
+    if (peer.mode.includes("delegate")) warnings.push(`peers.${name}: mode "delegate" is not built in phase 1; only "consult" is offered`);
+  }
+  return warnings;
+}
+
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (p) => readFileSync(p, "utf8"),
@@ -783,8 +913,16 @@ export function loadConfig(
   });
   const o2AgentKey = file.o2Gateway.enabled ? required(env, "O2_AGENT_API_KEY") : undefined;
   const jobKeyMap = file.jobsApi.enabled ? jobKeys(env, file.jobsApi.callers, o2AgentKey) : undefined;
+  const admissionKeyValue = file.admission.enabled ? admissionKey(env, file.admission.keyFromEnv, [o2AgentKey, ...Object.values(jobKeyMap ?? {})]) : undefined;
+  // Only peers that are not off need keys and the relay signing key: an off peer is configured for later, not running.
+  const activePeers = Object.entries(file.peers).filter(([, p]) => p.state !== "off");
+  const peerKeyMap = activePeers.length ? peerKeys(env, activePeers, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue]) : undefined;
+  const peerSigningKeys = activePeers.length ? peerSigning(env, file.peerRelay) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
+  // Config warnings are not errors (e.g. delegate mode, not built in phase 1): emit them through Node's warning
+  // channel (stderr, testable) instead of failing parse; the server's pino logger starts only after loadConfig.
+  for (const w of configWarnings(file)) process.emitWarning(w, "NeotagsConfigWarning");
   return {
     ...file,
     secrets: {
@@ -796,7 +934,9 @@ export function loadConfig(
       llmApiKey: env.LLM_API_KEY || undefined,
       o2AgentKey,
       jobKeys: jobKeyMap,
-      admissionKey: file.admission.enabled ? admissionKey(env, file.admission.keyFromEnv, [o2AgentKey, ...Object.values(jobKeyMap ?? {})]) : undefined,
+      admissionKey: admissionKeyValue,
+      peerKeys: peerKeyMap,
+      peerSigning: peerSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
     },

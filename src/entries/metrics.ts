@@ -1,14 +1,15 @@
 import type { AdmissionMetrics } from "../admission/metrics.js";
+import type { PeerMetrics } from "../peers/metrics.js";
 import type { RunManager } from "../runs/manager.js";
 import type { Slots } from "../sandbox/slots.js";
 
 // GET /metrics on the in-cluster port, in the Prometheus text format. Only counts under fixed labels: no session,
 // user or question ever becomes a label.
 
-export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission";
+export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission" | "peer_task";
 
 /** Shared-state (Redis) errors this process fell back on, by operation; the shared-state client counts them. */
-export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0, admission: 0 };
+export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0, admission: 0, peer_task: 0 };
 
 export interface MetricsOptions {
   /** The `agent` pool: runs holding one of agent.concurrency.total. */
@@ -19,6 +20,8 @@ export interface MetricsOptions {
   draining: () => boolean;
   /** Present when admission is enabled. */
   admission?: Pick<AdmissionMetrics, "render">;
+  /** Present when any peer is configured and not off. */
+  peers?: Pick<PeerMetrics, "render">;
 }
 
 /** Renders the metrics page on each call. */
@@ -44,6 +47,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       "# TYPE neotags_shared_state_errors_total counter",
       ...Object.entries(sharedStateErrors).map(([op, n]) => `neotags_shared_state_errors_total{op="${op}"} ${n}`),
       ...(o.admission?.render() ?? []),
+      ...(o.peers?.render() ?? []),
       "",
     ].join("\n");
   };

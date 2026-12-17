@@ -35,6 +35,13 @@ spec:
       ports:
         - { port: {{ include "neotags.o2Port" . }}, protocol: TCP }
     {{- end }}
+    {{- if include "neotags.peerRelayEnabled" . }}
+    {{- /* An empty `from` would let every source in; the relay is the one port peers reach from outside. */}}
+    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge or the peers' egress) while a peer is not off" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.peerRelay | nindent 8 }}
+      ports:
+        - { port: {{ include "neotags.peerRelayPort" . }}, protocol: TCP }
+    {{- end }}
     {{- if and (include "neotags.port3001Enabled" .) .Values.networkPolicy.metrics }}
     - from: {{- toYaml .Values.networkPolicy.metrics | nindent 8 }}
       ports:

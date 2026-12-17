@@ -129,6 +129,8 @@ export interface Rendered {
 /** One cited result: its link in O2 when there is one, and a fallback label from what ran. */
 export interface EvidenceRef {
   url?: string;
+  /** Who answered, when it was a peer agent: shown before the label so its claims read as its own. */
+  via?: string;
   fallbackLabel: string;
 }
 
@@ -211,7 +213,8 @@ export function citedIds(out: TriageOutput): string[] {
 function references(c: Citations, refs: ReadonlyMap<string, EvidenceRef>, labels: ReadonlyMap<string, string>, L: Labels) {
   const items = c.order.slice(0, SHOWN_EVIDENCE).map((id, i) => {
     const ref = refs.get(id)!;
-    const label = `[${i + 1}] ${esc(cut(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label))}`;
+    const text = esc(cut(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label));
+    const label = `[${i + 1}] ${ref.via ? `${esc(cut(ref.via, SHOWN_CHARS.label))}: ${text}` : text}`;
     return ref.url && ref.url.length + label.length + 3 <= CONTEXT_CHARS ? `<${ref.url}|${label}>` : label;
   });
   return items.length ? context(`*${L.references}*`, ...items) : undefined;

@@ -19,6 +19,15 @@ import { AdmissionMetrics } from "./admission/metrics.js";
 import { RedisAdmissionState } from "./admission/state.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
+import { createPeerRelay } from "./entries/peer-relay.js";
+import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
+import { Delegator } from "./peers/delegator.js";
+import { createRequesterSigner } from "./peers/jwt.js";
+import { PeerMetrics } from "./peers/metrics.js";
+import { RedisPeerTaskStore } from "./peers/redis-store.js";
+import { MemoryPeerTaskStore } from "./peers/store.js";
+import type { PeerTaskStore } from "./peers/types.js";
+import { startPeerSweeper } from "./peers/sweeper.js";
 import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
@@ -163,13 +172,22 @@ let mcp: McpHub | undefined;
 let port: PortServer | undefined;
 let routines: Routines | undefined;
 
+// Peer relay (docs/design/015-peer-agents.md): starts whenever any peer isn't off, independent of agent runs, so the
+// transport works without triage. Only triage's full run is offered consult, through triageConsult below.
+let relayPort: PortServer | undefined;
+let peerSweeper: { stop(): void } | undefined;
+let peerMetrics: PeerMetrics | undefined;
+let triageConsult: TriageConsult | undefined;
+
 let shuttingDown = false;
 async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
+  peerSweeper?.stop();
   port?.drain();
+  relayPort?.drain();
   try {
     await slackEntry.stop(); // stop accepting new events
   } catch (err) {
@@ -202,9 +220,10 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.warn("alert triages still going after agent.drainSec");
     code = 1;
   }
+  await port?.close();
+  await relayPort?.close();
   await sessionLock?.releaseAll();
   redis?.disconnect();
-  await port?.close();
   await mcp?.close().catch((err: unknown) => log.warn({ err }, "failed to close MCP clients"));
   if (telemetry) {
     const timeout = new Promise<"timeout">((r) => setTimeout(r, TRACE_FLUSH_TIMEOUT_MS, "timeout").unref());
@@ -219,6 +238,36 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
 // Registered before anything listens: a SIGTERM during startup (the agent API is already taking runs while Slack
 // connects) still drains instead of killing runs mid-flight.
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shutdown(sig));
+
+const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
+if (relayPeers.length > 0) {
+  const store: PeerTaskStore = redis ? new RedisPeerTaskStore(redis, log) : new MemoryPeerTaskStore();
+  const signer = createRequesterSigner({
+    issuer: cfg.peerRelay.issuer ?? cfg.bot.name,
+    actor: cfg.bot.name,
+    key: cfg.secrets.peerSigning!.key,
+    ...(cfg.secrets.peerSigning!.nextKey !== undefined && { nextKey: cfg.secrets.peerSigning!.nextKey }),
+  });
+  const metrics = (peerMetrics = new PeerMetrics());
+  const relay = createPeerRelay({
+    peers: Object.fromEntries(relayPeers.map(([name, p]) => [name, { keys: cfg.secrets.peerKeys?.[name] ?? [], skills: p.skills }])),
+    store,
+    ...(cfg.artifacts.s3?.bucket && { files: new S3ArtifactStore({ bucket: cfg.artifacts.s3.bucket }) }),
+    jwks: () => signer.jwks(),
+    issuer: cfg.peerRelay.issuer ?? cfg.bot.name,
+    pullWaitSec: cfg.peerRelay.pullWaitSec,
+    isDraining: () => shuttingDown,
+    pod,
+    log,
+  });
+  // Shutdown 503s only pulls (the relay's own isDraining check); events, heartbeats and files go on until close.
+  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route }, log, name: "peer relay", drainAnswers503: false });
+  await relayPort.listen(cfg.peerRelay.port);
+  peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
+  const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
+  triageConsult = createTriageConsult({ delegator, botName: cfg.bot.name });
+  log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
+}
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   if (!llmModels) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
@@ -320,11 +369,19 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         ...(versions.triage && { version: versions.triage }),
         captureContent: cfg.telemetry.captureContent,
         shorten: o2Shortener(cfg.mcp.servers, process.env),
+        ...(triageConsult && { peers: triageConsult }),
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
     }
-    const metrics = createMetrics({ runs, capacity: cfg.agent.concurrency.total, ...(jobSlots && { jobSlots }), ...(admissionMetrics && { admission: admissionMetrics }), draining: () => shuttingDown });
+    const metrics = createMetrics({
+      runs,
+      capacity: cfg.agent.concurrency.total,
+      ...(jobSlots && { jobSlots }),
+      ...(admissionMetrics && { admission: admissionMetrics }),
+      ...(peerMetrics && { peers: peerMetrics }),
+      draining: () => shuttingDown,
+    });
     port = createPortServer({ routes, log, name: "agent api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, o2: cfg.o2Gateway.enabled, jobsApi: cfg.jobsApi.enabled, orgs: cfg.o2Gateway.orgs, routines: Object.keys(cfg.routines) }, "agent api listening");

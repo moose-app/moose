@@ -40,8 +40,11 @@ export interface ListResult {
 export interface ArtifactStore {
   /** Undefined when there is no object. */
   get(key: string): Promise<StoredObject | undefined>;
-  /** Throws PreconditionError when `cond` does not hold. Returns the new etag. */
-  put(key: string, body: string, cond?: Condition): Promise<{ etag: string }>;
+  /**
+   * Throws PreconditionError when `cond` does not hold. Returns the new etag. `body` may be bytes (peer images);
+   * `opts.contentType` overrides the content type otherwise chosen from the key's extension.
+   */
+  put(key: string, body: string | Uint8Array, cond?: Condition, opts?: { contentType?: string }): Promise<{ etag: string }>;
   /** Without a condition, deleting a missing key is not an error. Throws PreconditionError when `cond` does not hold. */
   delete(key: string, cond?: Pick<Condition, "ifMatch">): Promise<void>;
   /** Every key (and, with `delimiter`, common prefix) under `prefix`, all pages. */
