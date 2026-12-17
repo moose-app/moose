@@ -28,6 +28,22 @@ config:
   #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod],
   #                allowedChannels: [C0123456789], allowedDmUsers: [U0123456789] }   # optional: where it may start
   #   kb-collect: { triggers: ["file (?:this|it)"] }
+  # Other teams' agents (docs/design/015-peer-agents.md): peers dial out to the relay; the chart adds the relay's
+  # container and Service ports when any peer's state is not off.
+  peers: {}
+  #   team-agent:
+  #     displayName: Team agent
+  #     owner: { team: networking, slack: C0123456789 }
+  #     keyFromEnv: TEAM_AGENT_KEY     # Secret; optional nextKeyFromEnv while rotating the key
+  #     description: Answers questions about the team's networks and services.
+  #     skills: [path, topology]
+  #     mode: [consult]
+  #     state: "on"                    # off (default), shadow, on: anything else starts the relay; quote it
+  # The relay peers dial out to (docs/design/015 §5); its port must differ from slack.port and o2Gateway.port.
+  # peerRelay:
+  #   port: 3002                     # default
+  #   issuer: neotags                # JWT iss; default bot.name
+  #   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY    # Secret; Ed25519 PKCS#8 PEM; optional nextSigningKeyFromEnv
   onyx:
     baseUrl: https://onyx.example.com
     ingestionPath: /api/ingestion
@@ -105,8 +121,9 @@ routinesJob:
 
 # Secret holding SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with config.jira.baseUrl), LLM_API_KEY (optional), O2_AGENT_API_KEY (with
 # config.o2Gateway.enabled), the jobsApi callers' keys (config.jobsApi.callers[].keyFromEnv), O2_ADMISSION_KEY (with
-# config.admission.enabled) and the MCP header values
-# named in config.mcp.servers[].headersFromEnv.
+# config.admission.enabled), the MCP header values
+# named in config.mcp.servers[].headersFromEnv, and with config.peers the peers' keys (keyFromEnv, and
+# nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv).
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
 existingSecret: neotags-secrets
 
@@ -168,6 +185,19 @@ service:
   port: 80
   o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
 
+# The relay peers dial out to (docs/design/015 §5.3), its own Service and optional Ingress (templates/peer-relay.yaml;
+# rendered when any config.peers entry's state is not off). The edge needs a proxy read timeout of at least 30 s (a pull
+# holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post answers.
+peerRelay:
+  service:
+    port: 80
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: relay.example.com
+    tls: []          # [{secretName: ..., hosts: [...]}]
+
 # Ingress NetworkPolicy for the Pod (off: the cluster's own policies apply). Only the listed peers reach each port.
 networkPolicy:
   enabled: false
@@ -177,6 +207,9 @@ networkPolicy:
   o2Gateway:         # peers of the O2 entry port: OpenObserve
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: openobserve }
+  # Peers of the relay port, e.g. the edge or the peers' egress: [{ namespaceSelector: {...}, podSelector: {...} }].
+  # Required while any peer's state is not off: an empty list would block every peer.
+  peerRelay: []
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).
   jobsApi: []

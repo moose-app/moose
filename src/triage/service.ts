@@ -19,7 +19,8 @@ import {
   type FollowUp,
   type TriageMemory,
 } from "./followup.js";
-import { Ledger, type Evidence } from "./ledger.js";
+import { onlyAgentEvidence, Ledger, type Evidence } from "./ledger.js";
+import { CONSULT_NOTE, type TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
 import { POSTING, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
@@ -111,7 +112,9 @@ export interface TriageCommand {
 export const TRIAGE_COMMAND = /^\s*triage(?:\s+(?:this|it))?(\s+again)?[\s.!?]*$/i;
 
 export interface TriageOptions {
-  cfg: Pick<Config, "triage">;
+  cfg: Pick<Config, "triage" | "agent">;
+  /** Peer agents the full run may consult (`ask_peer`); absent when no peer is configured. */
+  peers?: TriageConsult;
   runs: Pick<RunManager, "submit">;
   slack: TriageSlack;
   /** A firing's threads and who analyses it, across Pods: one triage per firing, its replies in every thread. */
@@ -632,10 +635,11 @@ export class TriageService {
       },
       notes: [...FOLLOW_UP_NOTES, FOLLOW_UP_LANGUAGE[lang], `The alert's org is ${e.org}; query it with the ${o.server}__ tools.`],
       mcp: { only: [o.server] },
+      packs: this.packsOf(f.channel),
     };
     let refused: string | undefined;
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
-    const run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, prior, (why) => (refused = why));
+    const run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, prior, { refused: (why) => (refused = why) });
     const answered = run && (run.record.state === "done" || run.record.state === "budget_exhausted") && run.answer.trim() ? run : undefined;
     if (answered) {
       // Merged into the memory as it is now: a follow-up that finished meanwhile may have added to it.
@@ -877,7 +881,8 @@ export class TriageService {
       end.input = JSON.stringify(context);
       // No person asked for an alert's own triage: name the alert, so traces don't read "Unknown user".
       const userLabel = run.requestedBy ? await this.nameOf(run.requestedBy) : `alert:${e.alertName}`;
-      const base = { source: "triage" as const, sessionId, userLabel, mcp: { only: [server] }, ...(traceparent && { traceparent }) };
+      const packs = this.packsOf(e.channel);
+      const base = { source: "triage" as const, sessionId, userLabel, mcp: { only: [server] }, packs, ...(traceparent && { traceparent }) };
       const orgOf = (s: string) => (s === server ? e.org : undefined);
       const started = this.now();
       const phases: Record<string, PhaseRecord> = {};
@@ -901,12 +906,33 @@ export class TriageService {
       const fullContext = contextFor(groups);
       end.input = JSON.stringify(fullContext);
       const joined = groups.length > firstGroups.length ? [`The first look saw ${firstGroups.length} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
-      const full = await this.phase({ ...base, notes: notesFor(groups, joined), phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf, ids);
+      // The full run's ledger is made here so forRun can record peer answers into the very ledger its tools write to.
+      const fullLedger = new Ledger(orgOf);
+      let consult: RunInput["runTools"];
+      try {
+        consult = await this.o.peers?.forRun({ channel: e.channel, lang, ledger: fullLedger, ...(traceparent && { traceparent }) });
+      } catch (err) {
+        this.o.log.warn({ err, ...ids }, "triage: peer consult unavailable");
+      }
+      const fullNotes = [...notesFor(groups, joined), ...(consult ? [CONSULT_NOTE] : [])];
+      const full = await this.phase(
+        { ...base, notes: fullNotes, phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA },
+        orgOf,
+        ids,
+        {},
+        { ledger: fullLedger, ...(consult && { tools: () => consult }) },
+      );
       if (full) {
         phases.full = full.record;
         end.phases.full = full.record.state;
       }
       const fullOut = full?.record.output;
+      if (fullOut && onlyAgentEvidence(full!.ledger, citedIds(fullOut))) {
+        // A verdict cannot rest on peer agents' claims alone, nor on citing nothing it observed: mark it low.
+        fullOut.confidence = "low";
+        this.o.log.warn({ ...ids, channel: e.channel, ts: e.ts }, "triage: answer cites only agent evidence; confidence lowered");
+        triageEvent(span, "consult.agent_only", { "neotags.triage.confidence": "low" });
+      }
       const done = this.now();
       const rating = { ratingKey: key, ...(traceparent && { ratingTrace: traceparent }) };
       const onset = { onsetUs: e.firingStartedAt, identity: e.identity };
@@ -949,6 +975,7 @@ export class TriageService {
         endedAt: this.now().toISOString(),
         ...(this.o.version && { version: this.o.version }),
         ...(traceId && { traceId }),
+        packs,
         phases,
       });
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
@@ -965,6 +992,11 @@ export class TriageService {
     return this.o.cfg.triage.channelLanguages[channel] ?? this.o.cfg.triage.language;
   }
 
+  /** The packs a triage run in `channel` gets: the triage entry's plus that channel's own, once each. */
+  private packsOf(channel: string): string[] {
+    return [...new Set([...(this.o.cfg.agent.entries.triage ?? []), ...(this.o.cfg.triage.channelPacks[channel] ?? [])])];
+  }
+
   /**
    * The cited evidence's links in O2 (shortened when a Shortener is set, else the long ones) and fallback labels.
    * Shortening runs in parallel and each call is bounded, so a slow O2 delays the reply by seconds at most.
@@ -977,7 +1009,8 @@ export class TriageService {
         if (!e) return;
         const long = evidenceUrl(e, baseUrl, ledger);
         const url = long && ((i < MAX_LINKED ? await this.o.shorten?.(e.server, long) : undefined) ?? long);
-        refs.set(id, { ...(url && { url }), fallbackLabel: e.sql ? `SQL · ${e.sql.stream_name}` : e.promql ? "PromQL" : e.tool });
+        const fallbackLabel = e.peer ? `${e.peer.displayName} · ${e.peer.skill}` : e.sql ? `SQL · ${e.sql.stream_name}` : e.promql ? "PromQL" : e.tool;
+        refs.set(id, { ...(url && { url }), ...(e.peer?.displayName && { via: e.peer.displayName }), fallbackLabel });
       }),
     );
     return refs;
@@ -992,13 +1025,14 @@ export class TriageService {
     orgOf: (server: string) => string | undefined,
     ctx: { firing: string; record: string },
     prior: ConstructorParameters<typeof Ledger>[1] = {},
-    refused?: (why: string) => void,
+    opts: { refused?: (why: string) => void; tools?: (l: Ledger) => RunInput["runTools"]; ledger?: Ledger } = {},
   ): Promise<{ record: PhaseRecord; ledger: Ledger; answer: string } | undefined> {
-    const ledger = new Ledger(orgOf, prior);
-    const submitted = this.o.runs.submit({ ...input, annotateTool: ledger.annotate }, { toolEnd: (c) => ledger.record(c) });
+    const ledger = opts.ledger ?? new Ledger(orgOf, prior);
+    const runTools = opts.tools?.(ledger);
+    const submitted = this.o.runs.submit({ ...input, ...(runTools && { runTools }), annotateTool: ledger.annotate }, { toolEnd: (c) => ledger.record(c) });
     if (!submitted.ok) {
       this.o.log.warn({ ...ctx, phase: input.phase, sessionId: input.sessionId, code: submitted.code, why: submitted.message }, "triage run not started");
-      refused?.(submitted.message);
+      opts.refused?.(submitted.message);
       return undefined;
     }
     const r = await submitted.run.result;

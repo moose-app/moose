@@ -66,6 +66,22 @@ describe("port server drain", () => {
     expect(counted.connections).toBe(2);
   });
 
+  it("answers routes while draining when drainAnswers503 is false", async () => {
+    const server = createPortServer({
+      routes: { "/peers/v1/": async (_req, res) => void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}') },
+      log: { error: () => {} },
+      name: "test",
+      drainAnswers503: false,
+    });
+    servers.push(server);
+    await server.listen(0, "127.0.0.1");
+    const url = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}/peers/v1/events`;
+    server.drain();
+    const got = await fetch(url);
+    expect(got.status).toBe(200);
+    expect(await got.text()).toBe('{"ok":true}');
+  });
+
   it("keeps the connection alive when not draining", async () => {
     const { url, agent, release, counted } = await serve();
     release();

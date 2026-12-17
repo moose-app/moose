@@ -1,10 +1,11 @@
 import { panelTool, sqlCallArgs, type SqlCallArgs } from "../entries/o2-events.js";
 import { splitToolName } from "../guardrails/tools.js";
+import type { PeerLedger } from "../peers/ask-peer.js";
 
-/** One query a triage run made, numbered in call order: what the answer cites as [E<n>]. */
+/** One result a triage run got, numbered in call order: what the answer cites as [E<n>]. */
 export interface Evidence {
   id: string;
-  /** The MCP server and the O2 tool (tools_call unwrapped). */
+  /** The MCP server and the O2 tool (tools_call unwrapped), or `peer:<name>` for a peer's answer. */
   server: string;
   tool: string;
   /** The O2 org the server queries, when it is the run's org's server (triage.platforms). */
@@ -19,6 +20,10 @@ export interface Evidence {
   alertId?: string;
   /** What the tool returned, as the observer saw it (capped). */
   output?: string;
+  /** Where the entry came from: an observed query (absent, for old records too) or a peer agent's answer. */
+  trust?: "observed" | "agent";
+  /** For a peer's answer: which peer and skill answered, and how long it took. */
+  peer?: { name: string; displayName: string; skill: string; taskId: string; durationMs: number };
 }
 
 /** Most entries a run gets; later calls are not numbered, so the answer can't cite past what is shown. */
@@ -28,7 +33,7 @@ const MAX_ENTRIES = 60;
  * The evidence ledger of one triage run: every MCP query that ran gets an id, written before its result so the model
  * can cite it, and code builds the links from what actually ran (never from what the model writes).
  */
-export class Ledger {
+export class Ledger implements PeerLedger {
   private byCall = new Map<string, Evidence>();
   private list: Evidence[];
   /** Alert id → folder id, from ListAlerts results: an alert's page needs its folder. */
@@ -73,6 +78,26 @@ export class Ledger {
     return `Evidence ${id}: cite this result as [${id}].`;
   };
 
+  /**
+   * A peer agent's answer, numbered like a query so the answer can cite it: trust is `agent`, never an observation.
+   * Returns the id to cite, or undefined when the run already has MAX_ENTRIES.
+   */
+  addPeer(e: { peer: string; displayName: string; skill: string; taskId: string; question: string; params?: Record<string, unknown>; output: string; durationMs: number }): string | undefined {
+    if (this.added >= MAX_ENTRIES) return undefined;
+    const id = `E${this.next++}`;
+    this.added++;
+    this.list.push({
+      id,
+      server: `peer:${e.peer}`,
+      tool: e.skill,
+      args: { question: e.question, ...(e.params !== undefined && { params: e.params }) },
+      trust: "agent",
+      peer: { name: e.peer, displayName: e.displayName, skill: e.skill, taskId: e.taskId, durationMs: e.durationMs },
+      output: e.output,
+    });
+    return id;
+  }
+
   /** RunObserver.toolEnd: keeps what the call returned with its entry, and the folders ListAlerts named. */
   record(end: { id: string; output: string }): void {
     const e = this.byCall.get(end.id);
@@ -101,6 +126,19 @@ export class Ledger {
   entries(): readonly Evidence[] {
     return this.list;
   }
+}
+
+/**
+ * True when the run consulted a peer (its ledger holds an agent entry) and the answer cites no resolving observed
+ * entry: every citation that resolves is a peer agent's claim, or none resolves at all. A verdict resting only on
+ * agent claims — or on nothing the run observed — drops to low confidence. With no agent entry it is always false.
+ */
+export function onlyAgentEvidence(ledger: Pick<Ledger, "get" | "entries">, ids: readonly string[]): boolean {
+  if (!ledger.entries().some((e) => e.trust === "agent")) return false;
+  return !ids.some((id) => {
+    const e = ledger.get(id);
+    return e !== undefined && e.trust !== "agent";
+  });
 }
 
 /** The alerts of a ListAlerts result (its JSON, after any evidence line the annotation put first). */
