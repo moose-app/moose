@@ -199,7 +199,7 @@ describe("delegate mode warning", () => {
     try {
       const c = cfgFor({ peers: peer({ mode: ["delegate"] }) });
       expect(c.peers.net?.mode).toEqual(["delegate"]);
-      expect(emit).toHaveBeenCalledWith(expect.stringMatching(/peers\.net.*delegate/), "NeotagsConfigWarning");
+      expect(emit).toHaveBeenCalledWith(expect.stringContaining('peers.net: mode "delegate"'), "NeotagsConfigWarning");
     } finally {
       emit.mockRestore();
     }

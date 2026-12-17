@@ -65,9 +65,12 @@ function unverifiedText(s: string): string {
   return flat.length > CARD_TEXT_CHARS ? `${flat.slice(0, CARD_TEXT_CHARS - 1)}…` : flat;
 }
 
-/** Peer-authored text cannot mention the channel, a group or a user: `<!channel>` and `<@U…>` lose their `<`. */
+/**
+ * Peer-authored text cannot mention the channel, a group or a user: `<!channel>` and `<@U…>` lose their `<`. Every
+ * `<` in a match goes, since `<@x<!channel>` is one match with a live mention inside it.
+ */
 function neutraliseMentions(s: string): string {
-  return s.replace(/<!channel>|<!here>|<!subteam\^[^>]*>|<@[^>]+>/gi, (m) => m.replace("<", "‹"));
+  return s.replace(/<!channel>|<!here>|<!subteam\^[^>]*>|<@[^>]+>/gi, (m) => m.replace(/</g, "‹"));
 }
 
 /** Every peer-authored piece is redacted, mention-neutralised and cannot close the fence tag. */

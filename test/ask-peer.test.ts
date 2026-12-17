@@ -182,6 +182,14 @@ describe("ask_peer tool", () => {
     ]);
   });
 
+  it("neutralises a mention nested inside another match", async () => {
+    const s = setup({ outcome: completed({ text: "ping <@x<!channel> and <@U1<!here>" }) });
+    const { exec } = await s.make();
+    const text = (await exec({ peer: "net", skill: "qa", question: "why?", params: { q: "x" } })).content[0]!.text;
+    expect(text).not.toMatch(/<!channel>|<!here>|<@/);
+    expect(text).toContain("‹@x‹!channel>");
+  });
+
   it("validates peer, skill, question and params against the card schema without spending budget", async () => {
     const s = setup();
     const { exec } = await s.make();
