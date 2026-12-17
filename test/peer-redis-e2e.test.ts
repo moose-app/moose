@@ -20,7 +20,7 @@ import type { PeerTaskStore, TaskEnvelope } from "../src/peers/types.js";
 
 const url = process.env.NEOTAGS_TEST_REDIS_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Pick<Logger, "info" | "warn" | "error">;
-const NET_KEY = "net-key-0123456789-abcdefghijklmnop";
+const NET_KEY = "n".repeat(36);
 const NET_HEADERS = { authorization: `Bearer ${NET_KEY}` };
 const POD = "pod-e2e";
 const WIDE = 1234567890123456;

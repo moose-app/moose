@@ -9,9 +9,9 @@ import { createPeerRelay, type PeerRelayOptions } from "../src/entries/peer-rela
 import { MemoryPeerTaskStore, PeerStoreUnavailable } from "../src/peers/store.js";
 import type { Jwk, PeerTaskStore, TaskEnvelope } from "../src/peers/types.js";
 
-const NET_KEY = "net-key-0123456789-abcdefghijklmnop";
-const NET_NEXT_KEY = "net-next-0123456789-abcdefghijklmnop";
-const OTHER_KEY = "other-key-0123456789-abcdefghijklmnop";
+const NET_KEY = "n".repeat(36);
+const NET_NEXT_KEY = "m".repeat(36);
+const OTHER_KEY = "o".repeat(36);
 const POD = "pod-a";
 const NET_AUTH = { authorization: `Bearer ${NET_KEY}` };
 const OTHER_AUTH = { authorization: `Bearer ${OTHER_KEY}` };
