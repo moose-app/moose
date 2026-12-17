@@ -119,7 +119,7 @@ function memoryOutput(e: Evidence): string | undefined {
   if (e.trust !== "agent") return e.output;
   const peer = e.peer?.name ?? e.server.replace(/^peer:/, "");
   const skill = e.peer?.skill ?? e.tool;
-  const body = e.output.replace(/<\/peer_answer/gi, "&lt;/peer_answer");
+  const body = e.output.replace(/<(\/?peer_answer)/gi, "&lt;$1");
   return `<peer_answer peer="${peer}" skill="${skill}" untrusted="true">${body}</peer_answer>`;
 }
 

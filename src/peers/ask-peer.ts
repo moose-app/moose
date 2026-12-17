@@ -36,16 +36,18 @@ export const CONSULT_NOTE = [
 
 const MAX_CALLS = 4;
 const MAX_QA = 2;
-const QA_CAP_MS = 300_000;
 const CHECK_CAP_MS = 120_000;
-const QA_MIN_MS = 60_000;
+// qa gets the run's remaining wall clock less the margin (design 015 §3.3); the peer applies its own wrap cap.
+const QA_MIN_MS = 120_000;
 const CHECK_MIN_MS = 15_000;
-/** Time kept for the run's wrap-up after a peer task's deadline. */
-const RUN_MARGIN_MS = 15_000;
+/** Time kept for the run's wrap-up after a peer task's deadline: qa total is remaining − 10 s (design 015 §3.3). */
+const RUN_MARGIN_MS = 10_000;
 const MAX_DETAIL_CHARS = 8 * 1024;
 const MAX_DATA_CHARS = 8 * 1024;
 const MAX_TABLE_ROWS = 50;
 const CARD_TEXT_CHARS = 200;
+// A card schema is peer-authored untrusted input like card prose, so its serialized form is capped too.
+const SCHEMA_CHARS = 2000;
 
 /** Only the fields the model needs; card-supplied prose would be an injection vector in the tool description. */
 function stripSchema(schema: unknown): unknown {
@@ -73,9 +75,9 @@ function neutraliseMentions(s: string): string {
   return s.replace(/<!channel>|<!here>|<!subteam\^[^>]*>|<@[^>]+>/gi, (m) => m.replace(/</g, "‹"));
 }
 
-/** Every peer-authored piece is redacted, mention-neutralised and cannot close the fence tag. */
+/** Every peer-authored piece is redacted, mention-neutralised and cannot open or close the fence tag. */
 function cleanPeerText(s: string): string {
-  return neutraliseMentions(redact(s).text).replace(/<\/peer_answer/gi, "&lt;/peer_answer");
+  return neutraliseMentions(redact(s).text).replace(/<(\/?peer_answer)/gi, "&lt;$1");
 }
 
 function describePeers(peers: ConsultPeer[]): string {
@@ -85,7 +87,7 @@ function describePeers(peers: ConsultPeer[]): string {
     if (p.notFor) lines.push(`  Not for: ${p.notFor}`);
     for (const s of p.skills) {
       const parts = [`  Skill "${s.name}" (kind ${s.kind}, deadline ${s.deadlineSec} s)`];
-      if (s.params) parts.push(`parameters schema: ${JSON.stringify(stripSchema(s.params))}`);
+      if (s.params) parts.push(`parameters schema: ${capText(JSON.stringify(stripSchema(s.params)), SCHEMA_CHARS)}`);
       if (s.cardText) parts.push(`from the peer's card, unverified: "${unverifiedText(s.cardText)}"`);
       lines.push(parts.join("; "));
     }
@@ -180,7 +182,8 @@ export function createTriageConsult(o: { delegator: Delegator; botName: string; 
             if (isQa && qa >= MAX_QA) return fail(`qa budget for this run is used up (${MAX_QA} qa calls). Use a check or report a blind spot.`);
 
             const timeoutMs = (o.delegator.timeoutSec(peerName) ?? 1200) * 1000;
-            const capMs = isQa ? QA_CAP_MS : CHECK_CAP_MS;
+            // qa has no cap here: it gets the run's remaining wall clock (design 015 §3.3) and the peer wraps it up.
+            const capMs = isQa ? Infinity : CHECK_CAP_MS;
             const minMs = isQa ? QA_MIN_MS : CHECK_MIN_MS;
             const deadlineMs = Math.min(capMs, skill.deadlineSec * 1000, timeoutMs, softDeadline - now() - RUN_MARGIN_MS);
             if (deadlineMs < minMs) {
