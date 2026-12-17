@@ -62,12 +62,29 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) -}}true{{- end -}}
 {{- end }}
 
+{{/* The peer relay is on while any config.peers entry has a state other than "off" (absent means off). */}}
+{{- define "neotags.peerRelayEnabled" -}}
+{{- range $name, $peer := (.Values.config.peers | default dict) -}}
+{{- if kindIs "map" $peer -}}
+{{- $state := get $peer "state" -}}
+{{- /* YAML reads an unquoted on/off as a bool; the app needs the string, so fail early with the fix. */}}
+{{- if kindIs "bool" $state -}}
+{{- fail (printf "config.peers.%s.state is a YAML boolean (%v): quote it as state: \"on\" or \"off\" (or \"shadow\")" $name $state) -}}
+{{- else if ne (toString (default "off" $state)) "off" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "neotags.peerRelayPort" -}}
+{{- (and .Values.config.peerRelay .Values.config.peerRelay.port) | default 3002 -}}
+{{- end }}
+
 {{/*
 Agent routes: config.routes keys other than the built-in routes (src/config/index.ts BUILTIN_ROUTES). They start agent
 runs and hold their Slack task until the run answers, so shutdown drains for agent.drainSec.
 */}}
 {{- define "neotags.agentRoutes" -}}
-{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" -}}
+{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "admission" "ticket-create" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- end }}
 

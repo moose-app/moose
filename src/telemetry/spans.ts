@@ -800,3 +800,118 @@ export function recordTriageRating(r: { record: string; sessionId: string; ratin
       .end();
   }, undefined);
 }
+
+/** The submit side of one peer task, `peer_submit <peer>`: the task's root until the peer's answer is recorded. */
+export function startPeerSubmitSpan(p: { peer: string; skill: string; taskId: string; contextId: string }): Span {
+  return guarded(
+    () =>
+      tracer.startSpan(
+        `peer_submit ${p.peer}`,
+        {
+          kind: SpanKind.INTERNAL,
+          attributes: {
+            "gen_ai.operation.name": "peer_submit",
+            "neotags.peer.name": p.peer,
+            "neotags.peer.skill": p.skill,
+            "neotags.peer.task_id": p.taskId,
+            "gen_ai.conversation.id": p.contextId,
+            "session.id": p.contextId,
+          },
+        },
+        context.active(),
+      ),
+    NOOP_SPAN,
+  );
+}
+
+/**
+ * The peer task as the Pod that ends it saw it, `invoke_agent <peer>` (CLIENT), with the stored start and end times so
+ * the span covers the wait, lease and run together. When the submit span's trace context is available on this Pod and
+ * sampled, the span is its child, so the peer call stays in the triage trace; an unsampled or missing submit span is
+ * linked only (as every other caller trace is), so the sampling decision cannot drop the span.
+ */
+export function recordPeerTask(p: {
+  peer: string;
+  skill: string;
+  taskId: string;
+  state: string;
+  attempts: number;
+  startMs: number;
+  endMs: number;
+  submit?: Span;
+  captureContent: boolean;
+  question?: string;
+  answer?: string;
+}): void {
+  guarded(() => {
+    const submit = p.submit?.spanContext();
+    const valid = submit && isSpanContextValid(submit) ? submit : undefined;
+    const links = valid ? [{ context: valid }] : undefined;
+    const sampled = valid && (valid.traceFlags & TraceFlags.SAMPLED) === TraceFlags.SAMPLED;
+    const parent = valid && sampled ? trace.setSpanContext(ROOT_CONTEXT, valid) : ROOT_CONTEXT;
+    const span = tracer.startSpan(
+      `invoke_agent ${p.peer}`,
+      {
+        kind: SpanKind.CLIENT,
+        startTime: new Date(p.startMs),
+        ...(links && { links }),
+        attributes: {
+          "gen_ai.operation.name": "invoke_agent",
+          ...agentAttrs(p.peer),
+          "neotags.peer.name": p.peer,
+          "neotags.peer.skill": p.skill,
+          "neotags.peer.task_id": p.taskId,
+          "neotags.peer.state": p.state,
+          "neotags.peer.attempts": p.attempts,
+        },
+      },
+      parent,
+    );
+    try {
+      if (p.captureContent) {
+        if (p.question !== undefined) span.setAttribute("gen_ai.input.messages", messagesAttr([{ role: "user", content: recorded(p.question) }]));
+        if (p.answer !== undefined) span.setAttribute("gen_ai.output.messages", messagesAttr([{ role: "assistant", content: recorded(p.answer) }]));
+      }
+      if (p.state === "failed") fail(span, p.answer ?? "peer task failed", "peer_failed");
+    } finally {
+      span.end(new Date(p.endMs));
+    }
+  }, undefined);
+}
+
+/**
+ * One relay operation, `peer_relay <op>` (SERVER), linked to the task's trace when the envelope carried a traceparent
+ * so an operator can jump from the peer's request to the task that caused it.
+ */
+export function startRelaySpan(op: string, p: { peer?: string; taskId?: string; traceparent?: string }): Span {
+  return guarded(() => {
+    const caller = callerContext(p.traceparent);
+    return tracer.startSpan(
+      `peer_relay ${op}`,
+      {
+        kind: SpanKind.SERVER,
+        ...(caller.link && { links: [{ context: caller.link }] }),
+        attributes: {
+          "neotags.peer.op": op,
+          ...(p.peer && { "neotags.peer.name": p.peer, ...agentAttrs(p.peer) }),
+          ...(p.taskId && { "neotags.peer.task_id": p.taskId }),
+        },
+      },
+      caller.parent ?? ROOT_CONTEXT,
+    );
+  }, NOOP_SPAN);
+}
+
+export function endRelaySpan(span: Span, o: { status: number; code?: string }): void {
+  guarded(() => {
+    try {
+      span.setAttributes({
+        "neotags.peer.status": o.status,
+        ...(o.code && { "neotags.peer.code": o.code }),
+      });
+      if (o.status >= 500) fail(span, o.code ?? `HTTP ${o.status}`, "relay_error");
+    } finally {
+      span.end();
+    }
+  }, undefined);
+}

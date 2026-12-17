@@ -17,6 +17,8 @@ redis:
 - Client: [ioredis](https://github.com/redis/ioredis), maintained by Redis. Its `commandTimeout`, `enableOfflineQueue: false` and `maxRetriesPerRequest: 0` give the behaviour §4 needs without wrapping every call: each command answers or fails within 500 ms, and fails at once while disconnected instead of waiting in a queue. Connecting (with the TLS handshake) may take 2 s. It reconnects in the background; one warning per outage, one info line when it is back.
 - Every key starts with `<bot name>:` (`bot.name`, ioredis `keyPrefix`), so several bots can share one Redis.
 
+The peer task store (§6) uses the same client and configuration; without `redis` it runs in memory, on one replica.
+
 ## 2. Event dedupe: `EventDedupe`
 
 `src/entries/dedupe.ts`: `isDuplicate(eventId)` and `forget(eventId)` (a failed task lets Slack's retry run again). The Slack entry awaits both.
@@ -47,8 +49,20 @@ A command that fails or times out (500 ms) never stops a question being answered
 - Session lock: the run goes ahead under this Pod's own lock. At worst the session runs on two Pods at once. The run holds the lock as if granted, since a `SET` that timed out may still land: renewal and release then clear it, and touch nothing if it did not. Failed renewals and releases are logged; the lock expires within its TTL.
 - Shutdown does not wait for a lock request still in flight: if its `SET` lands after the connection closes, that session is locked on the other Pods until the TTL ends.
 
-Each fallback logs a warning and increments `neotags_shared_state_errors_total{op="dedupe"|"session_lock"|"admission"}` (003 §9).
+Each fallback logs a warning and increments `neotags_shared_state_errors_total{op="dedupe"|"session_lock"|"admission"}` (003 §9). The peer task store is the exception: no fallback (see §6).
 
 ## 5. Tests
 
 `test/shared-state.test.ts` runs against a real Redis or Valkey at `NEOTAGS_TEST_REDIS_URL`; CI starts one as a service and fails without it, locally the Redis tests are skipped when it is unset. They cover two "Pods" (two clients, one Redis) handling an event once and again after `forget`, a session running on one Pod while the other's run waits and then starts, a killed holder's lock expiring within its TTL, releasing only one's own lock, a lost lock no longer renewed, `releaseAll`, and both fallbacks (an unreachable Redis and a paused one, whose late `SET` is still released) with their counts.
+
+## 6. Peer task store (amendment for design 015 §5.4)
+
+The peer task store (`src/peers/redis-store.ts`, `src/peers/store.ts`) is shared state that decides an outcome, so it has **no memory fallback** when `redis` is configured and failing: a task in one Pod's memory would never be pulled from another Pod. Its `SharedStateOp` is `peer_task` (015 §5.4).
+
+- Every store method throws `PeerStoreUnavailable` and increments `neotags_shared_state_errors_total{op="peer_task"}`; it is not counted as a fallback.
+- `ask_peer` answers "unavailable" without submitting; the relay answers 503 `store_unavailable` with `Retry-After: 5`; the sweeper skips the tick.
+- A waiter (the run's tool call) keeps polling until its local deadline and then reports a blind spot (`timeout`), trying a cancel.
+- When `redis` is not configured, the same state machine runs in memory (`MemoryPeerTaskStore`), and the chart forces a single replica. On SIGTERM the relay answers pulls with 503 while events, heartbeats and files keep being accepted until the port closes; tasks are not cancelled.
+- A Redis failover can lose a queued or running task; the waiter reports a blind spot, and the team module's ledger keeps a redelivered task from running twice (015 §10).
+
+Everything else in this document stands: other shared state still falls back per §4.
