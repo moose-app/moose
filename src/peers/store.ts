@@ -42,8 +42,9 @@ export const MAX_TEXT_BYTES = 128 * 1024;
 export const MAX_FILES = 4;
 export const MAX_FILE_BYTES = 12 * 1024 * 1024;
 /**
- * Events a task may record in all (docs/design/015-peer-agents.md §4): only `status` can repeat without bound
+ * Non-final events a task may record (docs/design/015-peer-agents.md §4): only `status` can repeat without bound
  * (`accepted` and `final` are one-shot, artifacts are text-capped), so this bounds an unthrottled peer's stream.
+ * A `final` is always accepted, so a task's event list holds at most MAX_EVENTS + 1 entries.
  */
 export const MAX_EVENTS = 256;
 
@@ -327,8 +328,9 @@ export class MemoryPeerTaskStore implements PeerTaskStore {
     if (TERMINAL.has(t.state)) return { ok: false, code: "task_ended" };
     if (t.leaseId !== e.leaseId) return { ok: false, code: "lease_superseded" };
     if (e.seq !== t.seq + 1) return { ok: false, code: "seq_gap", lastSeq: t.seq };
-    // Checked before any state change, so a rejected event leaves `seq` and the task as they were.
-    if (t.events.length >= MAX_EVENTS) return { ok: false, code: "too_many_events" };
+    // Checked before any state change, so a rejected event leaves `seq` and the task as they were. A `final` is
+    // never refused by the cap: a chatty peer's answer must still land after MAX_EVENTS status events.
+    if (e.kind !== "final" && t.events.length >= MAX_EVENTS) return { ok: false, code: "too_many_events" };
     // The event does not fit the state (a `status` before `accepted`, a second `accepted`): the lease does not own
     // the state it names. The frozen answer set has no `bad_state` for events; `lease_superseded` is the one that
     // makes a conforming peer stop instead of resending, and a buggy one cannot corrupt the state machine with it.

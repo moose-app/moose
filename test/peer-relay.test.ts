@@ -794,17 +794,34 @@ describe("peer relay: files", () => {
     const { url, store, files } = await serve({ files: true });
     const lease = await leasedTask(store, "net", "t-1");
     await post(url, "/peers/v1/tasks/t-1/events", accepted(lease.leaseId, 1));
+    const headers = { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "a.png" };
+    for (let i = 0; i < 4; i++) {
+      expect((await upload(url, "t-1", Buffer.concat([PNG, Buffer.from([i])]), headers)).status).toBe(201);
+    }
     const warn = vi.spyOn(log, "warn");
     try {
-      const key = `peers/net/t-1/${sha(PNG)}.png`;
+      // A deterministic rejection (too_many) gets cleaned up; the cleanup's failure is logged, not thrown.
+      const rejectedBytes = Buffer.concat([PNG, Buffer.from([9])]);
+      const key = `peers/net/t-1/${sha(rejectedBytes)}.png`;
       files!.failNext("delete", key, () => new Error("s3 down"));
-      const rejected = await upload(url, "t-1", PNG, { "content-type": "image/png", "x-lease-id": "wrong", "x-file-name": "a.png" });
+      const rejected = await upload(url, "t-1", rejectedBytes, headers);
       expect(rejected.status).toBe(409);
-      expect(detail(rejected).code).toBe("lease_superseded");
+      expect(detail(rejected).code).toBe("too_many");
       expect(warn).toHaveBeenCalledWith({ err: expect.any(Error), key }, "peer relay: could not delete a rejected upload");
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("leaves the object in the store when an upload is rejected as lease_superseded", async () => {
+    const { url, store, files } = await serve({ files: true });
+    const lease = await leasedTask(store, "net", "t-1");
+    await post(url, "/peers/v1/tasks/t-1/events", accepted(lease.leaseId, 1));
+    const stale = await upload(url, "t-1", PNG, { "content-type": "image/png", "x-lease-id": "wrong", "x-file-name": "a.png" });
+    expect(stale.status).toBe(409);
+    expect(detail(stale).code).toBe("lease_superseded");
+    // No cleanup on the racy rejection: a concurrent upload of the same sha may be about to accept the object.
+    expect(files!.objects.has(`peers/net/t-1/${sha(PNG)}.png`)).toBe(true);
   });
 
   it("does not delete a stored object when a rejected upload shares its sha with an accepted file", async () => {
@@ -962,6 +979,8 @@ describe("peer relay: files", () => {
     const superseded = await upload(url, "t-1", PNG, { "content-type": "image/png", "x-lease-id": "wrong", "x-file-name": "a.png" });
     expect(superseded.status).toBe(409);
     expect(detail(superseded).code).toBe("lease_superseded");
+    // The racy rejection left its object behind (no cleanup), unlike the deterministic too_many below.
+    expect(files!.objects.has(`peers/net/t-1/${sha(PNG)}.png`)).toBe(true);
     const unknown = await upload(url, "never", PNG, { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "a.png" });
     expect(unknown.status).toBe(404);
     expect(detail(unknown).code).toBe("unknown_task");
@@ -974,9 +993,9 @@ describe("peer relay: files", () => {
     const fifth = await upload(url, "t-1", distinct(5), { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "f5.png" });
     expect(fifth.status).toBe(409);
     expect(detail(fifth).code).toBe("too_many");
-    // The rejected upload leaves no orphan object behind.
+    // The rejected upload leaves no orphan object behind; only the superseded PNG and the four accepted files remain.
     expect(files!.objects.has(`peers/net/t-1/${sha(distinct(5))}.png`)).toBe(false);
-    expect(files!.objects.size).toBe(4);
+    expect(files!.objects.size).toBe(5);
     await post(url, "/peers/v1/tasks/t-1/events", finalEv(lease.leaseId, 2, { state: "COMPLETED" }));
     const ended = await upload(url, "t-1", PNG, { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "a.png" });
     expect(ended.status).toBe(410);

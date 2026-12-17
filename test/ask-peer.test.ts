@@ -161,7 +161,7 @@ describe("createTriageConsult", () => {
     expect(run!.notes.join("\n")).not.toContain(CONSULT_NOTE);
     expect(run!.tools).toBeUndefined();
 
-    // Peers off/none: no note, no tool, no store call.
+    // Peers off/none: no note, no tool.
     const none = setup();
     none.delegator.consultable.mockResolvedValueOnce({ peers: [], unreachable: [] });
     expect(await none.consult.forRun({ channel: "C1", lang: "en", ledger: none.ledger })).toBeUndefined();

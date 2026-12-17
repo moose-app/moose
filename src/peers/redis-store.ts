@@ -112,7 +112,8 @@ return {
 
 // ARGV: seq, leaseId, kind, payloadJson, textBytes. The checks run in the frozen order: unknown → duplicate →
 // terminal → lease → gap → event count; a duplicate answers before the terminal check so the peer's outbox can
-// always drain. The count check runs before any write, so a rejected event leaves `seq` and state untouched.
+// always drain. The count check bounds non-final events and runs before any write, so a rejected event leaves
+// `seq` and state untouched; a `final` is never refused by the cap, so a chatty peer's answer always lands.
 // An event whose kind does not fit the state answers `superseded` — the frozen set has no `bad_state` for events.
 const EVENT = `
 ${NOW}
@@ -126,7 +127,7 @@ local state = redis.call("HGET", task, "state")
 if ${IS_TERMINAL} then return "ended" end
 if redis.call("HGET", task, "leaseId") ~= leaseId then return "superseded" end
 if seq ~= lastSeq + 1 then return "gap:" .. lastSeq end
-if redis.call("LLEN", ev) >= ${MAX_EVENTS} then return "too_many_events" end
+if kind ~= "final" and redis.call("LLEN", ev) >= ${MAX_EVENTS} then return "too_many_events" end
 local setState = function(to)
   redis.call("HSET", task, "state", to)
   redis.call("HINCRBY", n, state, -1)

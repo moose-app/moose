@@ -585,28 +585,39 @@ export function createPeerRelay(o: PeerRelayOptions): { route: Route } {
     const sha = createHash("sha256").update(bytes).digest("hex");
     const key = fileKey(peer, taskId, sha, mime);
     // Content-addressed: a duplicate upload rewrites the same bytes. Only after the object is stored does addFile
-    // check the lease and caps and count the file (once per fileId); a rejected upload deletes the object again
-    // unless the record already lists the sha (another request's duplicate was accepted), so no orphan is left.
+    // check the lease and caps and count the file (once per fileId). A deterministic rejection deletes the object
+    // again unless the record already lists the sha (another request's duplicate was accepted), so no orphan is
+    // left. A racy rejection (lease_superseded, bad_state) leaves the object: another request with the same sha may
+    // be about to be accepted by a concurrent addFile, and deleting here would orphan that accepted upload.
     await store.put(key, bytes, undefined, { contentType: mime });
     const added = await o.store.addFile(peer, taskId, leaseId, sha, bytes.length);
     if (!added.ok) {
-      // Best effort: the rejection is the caller's answer; a failed cleanup is logged, not thrown.
-      try {
-        const rec = await o.store.get(peer, taskId);
-        if (!rec?.fileIds.includes(sha)) await store.delete(key);
-      } catch (err) {
-        o.log.warn({ err, key }, "peer relay: could not delete a rejected upload");
-      }
+      // Best effort for deterministic codes only: the rejection is the caller's answer; a failed cleanup is
+      // logged, not thrown.
+      const cleanup = async () => {
+        try {
+          const rec = await o.store.get(peer, taskId);
+          if (!rec?.fileIds.includes(sha)) await store.delete(key);
+        } catch (err) {
+          o.log.warn({ err, key }, "peer relay: could not delete a rejected upload");
+        }
+      };
       switch (added.code) {
         case "unknown_task":
+          await cleanup();
           throw new RelayError(404, "unknown_task", "no such task");
         case "task_ended":
+          await cleanup();
           throw new RelayError(410, "task_ended", "the task has ended");
         case "too_large":
+          await cleanup();
           throw new RelayError(413, "too_large", "the task's files are over the size limit");
         case "too_many":
+          await cleanup();
           throw new RelayError(409, "too_many", "the task already has the maximum number of files");
         default:
+          // lease_superseded / bad_state: racy; an orphan is rare and bounded (the peer racing itself with a stale
+          // lease), safer than deleting an object a concurrent upload is about to accept.
           throw new RelayError(409, added.code, "the file cannot be added to this task");
       }
     }

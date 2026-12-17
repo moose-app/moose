@@ -256,6 +256,32 @@ const suite = (get: () => Harness) => {
     expect(await h.store.event(PEER, t.taskId, status(MAX_EVENTS, e!.leaseId), 0)).toMatchObject({ ok: true, dup: true, lastSeq: MAX_EVENTS });
   });
 
+  it("always accepts a final even past the event cap, so a chatty peer's answer lands", async () => {
+    const h = get();
+    await h.store.seen(PEER, "pod-a");
+    const t = task();
+    await h.store.submit(t, { maxQueued: 20 });
+    const [e] = await h.store.lease(PEER, { path: 1 });
+    expect(await h.store.event(PEER, t.taskId, accepted(1, e!.leaseId), 0)).toMatchObject({ ok: true, lastSeq: 1 });
+    for (let seq = 2; seq <= MAX_EVENTS; seq++) {
+      expect(await h.store.event(PEER, t.taskId, status(seq, e!.leaseId), 0)).toMatchObject({ ok: true, lastSeq: seq });
+    }
+    // A 257th non-final event is still refused.
+    expect(await h.store.event(PEER, t.taskId, status(MAX_EVENTS + 1, e!.leaseId), 0)).toEqual({ ok: false, code: "too_many_events" });
+    // The final at seq MAX_EVENTS + 1 is accepted and ends the task with the peer's outcome.
+    expect(await h.store.event(PEER, t.taskId, finalEvent(MAX_EVENTS + 1, e!.leaseId, { state: "FAILED", reason: "peer gave up" }), 0)).toMatchObject({
+      ok: true,
+      lastSeq: MAX_EVENTS + 1,
+      state: "failed",
+    });
+    expect(await h.store.get(PEER, t.taskId)).toMatchObject({
+      seq: MAX_EVENTS + 1,
+      state: "failed",
+      reason: "peer gave up",
+      final: { state: "FAILED", reason: "peer gave up" },
+    });
+  });
+
   it("removes a task from its queue when leased, so the queue bound frees up", async () => {
     const h = get();
     await h.store.seen(PEER, "pod-a");

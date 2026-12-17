@@ -473,7 +473,7 @@ triage:
         <li><b>Know-how:</b> <code>triage.channelPacks</code> gives a team's channels a pack that says which clusters and questions fit each alert type; <code>agent.entries.triage</code> still applies to every triage.</li>
         <li><b>What comes back:</b> the peer's answer enters the triage ledger as an <code>agent</code> entry, cited with the peer's name, and is fenced as untrusted data in tool output. A verdict needs an observed entry too; when every resolving citation is <code>agent</code> trust, the verdict's confidence drops to <code>low</code>.</li>
         <li><b>Who is asking:</b> the relay signs an EdDSA (Ed25519) requester JWT per task and publishes the JWKS on the relay port; the team's module verifies every task and applies its own channel and user checks.</li>
-        <li><b>When it fails:</b> a late or failed answer is a blind spot in the reply, never a delay. Peer tasks live in Redis with <b>no memory fallback</b>: with Redis configured and failing, <code>ask_peer</code> answers unavailable and the relay answers 503. Without Redis, the store is in memory and the chart allows one replica.</li>
+        <li><b>When it fails:</b> a late or failed answer is a blind spot in the reply, never a delay. Peer tasks live in Redis with <b>no memory fallback</b>: with Redis configured and failing, the peer is not offered, the full run gets a blind-spot note naming the unreachable peer (the failure is not cached as absence), and the relay answers 503. Without Redis, the store is in memory and the chart allows one replica.</li>
         <li><b>Not built yet:</b> Slack delegation, <code>mode: delegate</code>, delivery states, and the O2 panel's waiting use (phase 2).</li>
       </ul>
 <pre>peers:

@@ -128,7 +128,7 @@ A2A-shaped objects in a relay envelope (`kind`-tagged parts, `messageId`, `conte
 
 **Events** (`POST /peers/v1/tasks/{taskId}/events`, body ≤ 256 KiB): `{seq, leaseId, kind, payload}`, `seq` from 1 without gaps; duplicates by `(taskId, seq)` are accepted and ignored, a gap gets the last contiguous `seq` back. Kinds: `accepted` (in the peer's pool, with its queue position), `status` (`WORKING`, logged and on the span; not posted), `artifact`, `final` with one of `COMPLETED`, `FAILED` (a readable reason), `REJECTED`, `INPUT_REQUIRED` (the question; choices as data), `CANCELED`.
 
-Enforced caps: at most 256 events on one task (a further new event gets 413 `too_many_events`, and its `seq` is not recorded); a `status` message and an `answer` are ≤ 4000 characters; a final reason ≤ 500; a question ≤ 1000; choices ≤ 20; a table ≤ 100 rows and 20 columns; slots per kind on `hello` and `pull` 0–16. Over an artifact or file cap gets 413 `too_large`.
+Enforced caps: at most 256 non-final events on one task (a further non-final event gets 413 `too_many_events`, and its `seq` is not recorded; a `final` is always accepted, so a task's list holds at most 257 events); a `status` message and an `answer` are ≤ 4000 characters; a final reason ≤ 500; a question ≤ 1000; choices ≤ 20; a table ≤ 100 rows and 20 columns; slots per kind on `hello` and `pull` 0–16. Over a table's rows or columns, a `status` message, a final reason, a question, or choices gets 400 `bad_event`; slots out of range get 400 `bad_card` on `hello` and 400 `bad_request` on `pull`; an `answer` over 4000 characters, cumulative text artifacts over 128 KiB, a single artifact or file over its size cap, or a request body over its cap gets 413 `too_large`.
 
 `INPUT_REQUIRED` ends the relay task; the user's answer is a new task in the same context, which the peer reads with the context's earlier parameters. (In A2A the same task continues; `transport: a2a` follows the spec.)
 
@@ -278,10 +278,11 @@ stateDiagram-v2
   leased --> failed: third attempt not accepted
   leased --> running: accepted (lease 90 s)
   leased --> leased: pulled again, adopted
-  leased --> completed: final COMPLETED (rejected before accepted)
+  leased --> completed: final COMPLETED (finished before accepted)
   leased --> needs_input: final INPUT_REQUIRED
   leased --> failed: final FAILED
   leased --> rejected: final REJECTED
+  leased --> canceled: final CANCELED
   queued --> canceled: cancel (ends canceled at once)
   leased --> canceled: cancel (ends canceled at once)
   queued --> failed: queueWaitSec passed (busy)
@@ -293,6 +294,7 @@ stateDiagram-v2
   running --> needs_input: final INPUT_REQUIRED
   running --> failed: final FAILED
   running --> rejected: final REJECTED
+  running --> canceled: final CANCELED
   completed --> delivering
   needs_input --> delivering
   failed --> delivering
@@ -331,9 +333,10 @@ Errors are `{detail: {code, message, ...}}`:
 | 405 | `method_not_allowed` | wrong HTTP method |
 | 409 | `seq_gap`, `lease_superseded`, `bad_state`, `too_many`, `hello_required` | out-of-order event (with `lastSeq`), stale lease, wrong state, file count cap, pull before hello |
 | 410 | `task_ended` | the task has ended |
-| 413 | `too_large`, `too_many_events` | body, file, or text/artifact cap; more than 256 events on a task |
+| 413 | `too_large`, `too_many_events` | body, file, or text/artifact cap; more than 256 non-final events on a task |
 | 415 | `unsupported_media` | file type or magic bytes not PNG/JPEG |
 | 429 | `too_many_pulls` | more than 2 pulls at once for one peer |
+| 500 | `internal_error` | unhandled relay error |
 | 501 | `files_unavailable` | no artifact store configured |
 | 503 | `store_unavailable`, `shutting_down` | Redis unavailable (`Retry-After: 5`); draining relay |
 
@@ -342,7 +345,7 @@ Errors are `{detail: {code, message, ...}}`:
 - **State changes are atomic.** Every transition is one compare-and-set on the task's `(state, leaseId)` (a Lua script on Redis): leasing, `accepted`, heartbeats, re-queueing, ending. ioredis `keyPrefix` applies only to the keys passed in `KEYS`; the queue and context keys are derived from prefixes passed in `KEYS` (`q:` and `ctx:` under the peer's `{<peer>}` hash tag) by appending the kind or context id read from the task hash, so every key stays under the prefix and hash tag. All timers use Redis `TIME` inside Lua, so lease timing never depends on a Pod's clock. Whoever makes a task terminal (a `final` event, the sweeper, a cancel) also claims its delivery in the same step (phase 1: none does; see G9 note under **Waiting runs**).
 - **Delivery to the peer.** A pulled task not `accepted` within its lease goes back to its queue; after 3 attempts it ends `FAILED` ("the networking agent did not take the request"). A requeued task keeps its original queue window, so one past that window ends `FAILED` as `not_accepted`. An `accepted` task is never handed to another worker. If the same peer pulls a task again (its `accepted` was lost), the module adopts it under the new lease (§10).
 - **A peer that is down.** A peer is up while it has pulled within the last 60 s. A request for a peer that is down is answered at once ("unavailable; ask in <owner channel>"). A queued task waits at most `queueWaitSec` (default 60 s for deterministic skills, 300 s for Q&A) before it ends `FAILED` as busy, and a queue holds at most `maxQueued` tasks per peer and kind (default 20); past that the request is refused as busy. An accepted task whose heartbeats stop ends `FAILED` after one more lease.
-- **Store.** Per task, keyed by `taskId`: the envelope, state, lease, attempt, last contiguous `seq`, deadline, reply target (channel, thread, the triggering message), the span's start time and trace context, and the Slack delivery steps done. Applied events go in a Redis LIST per task (pulled with `LRANGE`, then one lease script per id that `LREM`s it), capped at 256 events: a new event past the cap gets 413 `too_many_events` and changes no state or `seq`. Cards and liveness per peer. A peer's keys share the hash tag `{<peer>}` for Redis cluster. Records and their event lists expire together, a day after the deadline. Files in the artifact store under `peers/<peer>/<taskId>/` (S3, a lifecycle rule of 7 days; `ArtifactStore.put` takes a binary body); an upload the task rejects is deleted again (best effort) so no orphan is left.
+- **Store.** Per task, keyed by `taskId`: the envelope, state, lease, attempt, last contiguous `seq`, deadline, reply target (channel, thread, the triggering message), the span's start time and trace context, and the Slack delivery steps done. Applied events go in a Redis LIST per task (pulled with `LRANGE`, then one lease script per id that `LREM`s it), capped at 256 non-final events: a new non-final event past the cap gets 413 `too_many_events` and changes no state or `seq`; a `final` is always accepted, so the list holds at most 257 events. Cards and liveness per peer. A peer's keys share the hash tag `{<peer>}` for Redis cluster. Records and their event lists expire together, a day after the deadline. Files in the artifact store under `peers/<peer>/<taskId>/` (S3, a lifecycle rule of 7 days; `ArtifactStore.put` takes a binary body); an upload the task rejects with a deterministic code (`unknown_task`, `task_ended`, `too_large`, `too_many`) is deleted again (best effort) so no orphan is left; a racy rejection (`lease_superseded`, `bad_state`) leaves the object, since a concurrent upload of the same sha may be about to accept it.
 - **Pull from any Pod.** A Pod serves a pull by polling the peer's queues with short, non-blocking commands every 500 ms within the long poll: the shared client's limits (500 ms timeout, no offline queue) hold, with no blocking command and no dedicated connection. A draining Pod answers pulls with 503 at once; a task leased by a response that could not be written comes back after its 30 s lease.
 - **Slack delivery from any Pod.** The Pod that ends a task posts the answer: the attribution line and text (its `ts` recorded at once), then each file, each recorded, as the Outbox does (`src/outbox/`); a retry skips the recorded steps, so a Pod dying mid-post never posts twice. The hourglass reaction on the triggering message marks a task in progress, as for agent routes; there are no placeholder edits.
 - **Waiting runs.** `ask_peer` (a run's tool call) and the O2 panel wait for the task in the run: they poll only the task's state every 500 ms with short commands until it ends, then read the record once for the outcome and artifacts; they keep their slot and the run's remaining wall clock (the task's deadline is cut to it, from `RunInput.runTools`' `softDeadline`), and cancel the task when the run is cancelled or its stream closes. They do not use Slack delivery. Phase 1 tasks are `mode: "wait"` only: no code moves a task into `delivering`, and the states stay in the type, reserved. The phase-1 backstop is the waiter's own timer: past deadline + 2 s the result is `timeout` and the task is cancelled, whatever the store says.
@@ -365,6 +368,7 @@ Errors are `{detail: {code, message, ...}}`:
 004 keeps shared state out of the decision whether a question is answered, and builds no cross-Pod queue (004 §3, §4; `src/state/redis.ts`; AGENTS.md). Peer tasks are the exception: 004 and the comment in `redis.ts` carry this amendment; AGENTS.md names the peer task store under `src/peers/`.
 - The task store decides delivery, and its queues span Pods.
 - The peer task store (`op="peer_task"` in `SharedStateOp`) has **no memory fallback** when Redis is configured and failing: a task in one Pod's memory would never be pulled from another. Store methods throw `PeerStoreUnavailable` and count `neotags_shared_state_errors_total{op="peer_task"}`. `ask_peer` answers "unavailable" without submitting; the relay answers 503 `store_unavailable` (`Retry-After: 5`); waiters keep polling until their deadline and report a blind spot (`timeout`), trying a cancel; the sweeper skips the tick.
+- When the store is unavailable at full-run start, the peer is not offered, the failure is not cached as absence (the next run or call tries again), and the run gets a blind-spot note naming the unreachable peer(s).
 - Without Redis configured: an in-memory store (`MemoryPeerTaskStore`) and one replica, as the chart enforces.
 - A failover can lose a queued or running task: the waiter reports a blind spot, and the peer's ledger (§10) keeps a redelivered task from running twice.
 - Everything else in 004 stands.
