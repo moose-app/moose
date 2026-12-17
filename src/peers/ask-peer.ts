@@ -167,7 +167,9 @@ export function createTriageConsult(o: { delegator: Delegator; botName: string; 
             if (skill.params) {
               try {
                 const validate = schemaValidator(skill.params);
-                if (!validate(params ?? {})) return fail(`params do not match the ${skillName} schema:\n${schemaErrors(validate)}`);
+                // ajv error params echo the peer's pattern/enum/const strings and property names, so the same
+                // cap-and-clean treatment the schema itself gets applies to the errors too.
+                if (!validate(params ?? {})) return fail(`params do not match the ${skillName} schema:\n${capText(cleanPeerText(schemaErrors(validate)), SCHEMA_CHARS)}`);
               } catch {
                 return fail(`the ${skillName} parameter schema is unusable; call without params or use another skill.`);
               }
