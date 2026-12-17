@@ -184,7 +184,8 @@ describe("Delegator.consultable", () => {
         ],
       }),
     );
-    const list = await h.delegator.consultable("C1");
+    const { peers: list, unreachable } = await h.delegator.consultable("C1");
+    expect(unreachable).toEqual([]);
     expect(list).toEqual([
       {
         name: "net",
@@ -206,18 +207,18 @@ describe("Delegator.consultable", () => {
 
     // The card is cached 30 s.
     const spy = vi.spyOn(h.store, "card");
-    expect(await h.delegator.consultable("C1")).toHaveLength(1);
+    expect((await h.delegator.consultable("C1")).peers).toHaveLength(1);
     expect(spy.mock.calls.filter(([p]) => p === "net")).toHaveLength(0);
     h.clock.t += 30_001;
-    expect(await h.delegator.consultable("C1")).toHaveLength(1);
+    expect((await h.delegator.consultable("C1")).peers).toHaveLength(1);
     expect(spy.mock.calls.filter(([p]) => p === "net")).toHaveLength(1);
   });
 
   it("respects allowedChannels and drops skills from the card that are not readOnly", async () => {
     const h = harness({ cfg: makeCfg({ allowedChannels: ["C2"] }) });
     await h.store.hello("net", storedCard());
-    expect(await h.delegator.consultable("C1")).toEqual([]);
-    expect(await h.delegator.consultable("C2")).toHaveLength(1);
+    expect(await h.delegator.consultable("C1")).toEqual({ peers: [], unreachable: [] });
+    expect((await h.delegator.consultable("C2")).peers).toHaveLength(1);
     await h.store.hello(
       "net",
       storedCard({
@@ -228,13 +229,29 @@ describe("Delegator.consultable", () => {
     );
     // Cached card still readOnly; after the TTL the non-readOnly card leaves no skills and the peer is not listed.
     h.clock.t += 30_001;
-    expect(await h.delegator.consultable("C2")).toEqual([]);
+    expect(await h.delegator.consultable("C2")).toEqual({ peers: [], unreachable: [] });
   });
 
-  it("treats a store outage while reading the card as no card", async () => {
+  it("reports a store outage while reading the card as unreachable, not absence, and does not cache the failure", async () => {
     const h = harness();
-    vi.spyOn(h.store, "card").mockRejectedValue(new PeerStoreUnavailable("down"));
-    expect(await h.delegator.consultable("C1")).toEqual([]);
+    const cardSpy = vi.spyOn(h.store, "card").mockRejectedValueOnce(new PeerStoreUnavailable("down"));
+    // Unreachable is distinguishable from no peers: the peer is named and offered to nobody, but it is not absence.
+    expect(await h.delegator.consultable("C1")).toEqual({ peers: [], unreachable: ["net"] });
+    // The outage was not cached: the very next call reads the store again, and once the card is there it is offered
+    // immediately, without waiting out the 30 s card TTL.
+    expect(cardSpy).toHaveBeenCalledTimes(1);
+    await h.store.hello("net", storedCard());
+    expect((await h.delegator.consultable("C1")).peers).toHaveLength(1);
+    expect(cardSpy).toHaveBeenCalledTimes(2);
+
+    // A card that genuinely does not exist is absence (and is cached): no unreachable entry.
+    const other = harness({ cfg: makeCfg({}, { "no-card": { ...peerYaml().net, state: "on", keyFromEnv: "PEER_D_KEY" } }) });
+    expect(await other.delegator.consultable("C1")).toEqual({ peers: [], unreachable: [] });
+    // The absence was cached: a card appearing within the TTL is not seen until it expires.
+    await other.store.hello("net", storedCard());
+    expect(await other.delegator.consultable("C1")).toEqual({ peers: [], unreachable: [] });
+    other.clock.t += 30_001;
+    expect((await other.delegator.consultable("C1")).peers).toHaveLength(1);
   });
 });
 
@@ -493,6 +510,18 @@ describe("Delegator.call outcomes", () => {
     ac.abort();
     release();
     expect(await first).toMatchObject({ state: "canceled" });
+  });
+
+  it("keeps a store outage on the kind lookup from failing the call", async () => {
+    const h = harness();
+    await up(h.store);
+    vi.spyOn(h.store, "card").mockRejectedValueOnce(new PeerStoreUnavailable("redis down"));
+    h.onSleep(async () => {
+      for (const env of await h.store.lease("net", { ask: 1 })) {
+        await finishTask(h.store, "net", env, "COMPLETED", { artifacts: [{ artifactId: "a", name: "answer", parts: [{ kind: "text", text: "ok" }] }] });
+      }
+    });
+    expect((await h.delegator.call(baseCall())).state).toBe("completed");
   });
 
   it("treats a store outage on submit as unavailable", async () => {

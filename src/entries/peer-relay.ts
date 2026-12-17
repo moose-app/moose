@@ -4,7 +4,7 @@ import type { Span } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import type { ArtifactStore } from "../artifacts/types.js";
 import { schemaValidator } from "../runs/output.js";
-import { PeerStoreUnavailable } from "../peers/store.js";
+import { MAX_EVENTS, PeerStoreUnavailable } from "../peers/store.js";
 import { endRelaySpan, startRelaySpan } from "../telemetry/spans.js";
 import type {
   AgentCard,
@@ -537,6 +537,8 @@ export function createPeerRelay(o: PeerRelayOptions): { route: Route } {
         throw new RelayError(404, "unknown_task", "no such task");
       case "too_large":
         throw new RelayError(413, "too_large", "the text artifacts of this task are over the limit");
+      case "too_many_events":
+        throw new RelayError(413, "too_many_events", `the task has reached its limit of ${MAX_EVENTS} events`);
     }
   }
 
@@ -583,10 +585,18 @@ export function createPeerRelay(o: PeerRelayOptions): { route: Route } {
     const sha = createHash("sha256").update(bytes).digest("hex");
     const key = fileKey(peer, taskId, sha, mime);
     // Content-addressed: a duplicate upload rewrites the same bytes. Only after the object is stored does addFile
-    // check the lease and caps and count the file (once per fileId).
+    // check the lease and caps and count the file (once per fileId); a rejected upload deletes the object again
+    // unless the record already lists the sha (another request's duplicate was accepted), so no orphan is left.
     await store.put(key, bytes, undefined, { contentType: mime });
     const added = await o.store.addFile(peer, taskId, leaseId, sha, bytes.length);
     if (!added.ok) {
+      // Best effort: the rejection is the caller's answer; a failed cleanup is logged, not thrown.
+      try {
+        const rec = await o.store.get(peer, taskId);
+        if (!rec?.fileIds.includes(sha)) await store.delete(key);
+      } catch (err) {
+        o.log.warn({ err, key }, "peer relay: could not delete a rejected upload");
+      }
       switch (added.code) {
         case "unknown_task":
           throw new RelayError(404, "unknown_task", "no such task");

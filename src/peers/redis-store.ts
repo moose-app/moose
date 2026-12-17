@@ -12,6 +12,7 @@ import { uuidv7 } from "./ids.js";
 import {
   LEASE_MS,
   MAX_ATTEMPTS,
+  MAX_EVENTS,
   MAX_FILES,
   MAX_FILE_BYTES,
   MAX_TEXT_BYTES,
@@ -110,7 +111,8 @@ return {
 }`;
 
 // ARGV: seq, leaseId, kind, payloadJson, textBytes. The checks run in the frozen order: unknown → duplicate →
-// terminal → lease → gap; a duplicate answers before the terminal check so the peer's outbox can always drain.
+// terminal → lease → gap → event count; a duplicate answers before the terminal check so the peer's outbox can
+// always drain. The count check runs before any write, so a rejected event leaves `seq` and state untouched.
 // An event whose kind does not fit the state answers `superseded` — the frozen set has no `bad_state` for events.
 const EVENT = `
 ${NOW}
@@ -124,6 +126,7 @@ local state = redis.call("HGET", task, "state")
 if ${IS_TERMINAL} then return "ended" end
 if redis.call("HGET", task, "leaseId") ~= leaseId then return "superseded" end
 if seq ~= lastSeq + 1 then return "gap:" .. lastSeq end
+if redis.call("LLEN", ev) >= ${MAX_EVENTS} then return "too_many_events" end
 local setState = function(to)
   redis.call("HSET", task, "state", to)
   redis.call("HINCRBY", n, state, -1)
@@ -497,6 +500,7 @@ export class RedisPeerTaskStore implements PeerTaskStore {
     if (head === "ok") return { ok: true, lastSeq: Number(rest[0]), dup: false, state: rest[1]! as PeerTaskState };
     if (head === "dup") return { ok: true, lastSeq: Number(rest[0]), dup: true, state: rest[1]! as PeerTaskState };
     if (head === "gap") return { ok: false, code: "seq_gap", lastSeq: Number(rest[0]) };
+    if (head === "too_many_events") return { ok: false, code: "too_many_events" };
     if (head === "too_large") return { ok: false, code: "too_large" };
     if (head === "ended") return { ok: false, code: "task_ended" };
     if (head === "unknown") return { ok: false, code: "unknown_task" };

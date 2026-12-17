@@ -10,6 +10,7 @@ import { RedisPeerTaskStore } from "../src/peers/redis-store.js";
 import {
   LEASE_MS,
   MAX_ATTEMPTS,
+  MAX_EVENTS,
   MAX_FILES,
   MAX_FILE_BYTES,
   MAX_TEXT_BYTES,
@@ -235,6 +236,24 @@ const suite = (get: () => Harness) => {
     // Images were counted at upload, so naming one costs no text budget.
     expect(await h.store.event(PEER, t.taskId, imageArtifact(3, e!.leaseId), 0)).toMatchObject({ ok: true, lastSeq: 3 });
     expect((await h.store.get(PEER, t.taskId))?.artifacts).toHaveLength(2);
+  });
+
+  it("caps events per task without recording the rejected one or advancing seq", async () => {
+    const h = get();
+    await h.store.seen(PEER, "pod-a");
+    const t = task();
+    await h.store.submit(t, { maxQueued: 20 });
+    const [e] = await h.store.lease(PEER, { path: 1 });
+    expect(await h.store.event(PEER, t.taskId, accepted(1, e!.leaseId), 0)).toMatchObject({ ok: true, lastSeq: 1 });
+    for (let seq = 2; seq <= MAX_EVENTS; seq++) {
+      expect(await h.store.event(PEER, t.taskId, status(seq, e!.leaseId), 0)).toMatchObject({ ok: true, lastSeq: seq });
+    }
+    expect(await h.store.event(PEER, t.taskId, status(MAX_EVENTS + 1, e!.leaseId), 0)).toEqual({ ok: false, code: "too_many_events" });
+    // The rejection persisted nothing: seq stays at the cap and the task stays running.
+    expect(await h.store.get(PEER, t.taskId)).toMatchObject({ seq: MAX_EVENTS, state: "running" });
+    expect(await h.store.event(PEER, t.taskId, status(MAX_EVENTS + 1, e!.leaseId), 0)).toEqual({ ok: false, code: "too_many_events" });
+    // A duplicate of an accepted event still drains the outbox even at the cap.
+    expect(await h.store.event(PEER, t.taskId, status(MAX_EVENTS, e!.leaseId), 0)).toMatchObject({ ok: true, dup: true, lastSeq: MAX_EVENTS });
   });
 
   it("removes a task from its queue when leased, so the queue bound frees up", async () => {

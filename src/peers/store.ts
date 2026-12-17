@@ -41,6 +41,11 @@ export const RECORD_TTL_MS = 24 * 3600_000;
 export const MAX_TEXT_BYTES = 128 * 1024;
 export const MAX_FILES = 4;
 export const MAX_FILE_BYTES = 12 * 1024 * 1024;
+/**
+ * Events a task may record in all (docs/design/015-peer-agents.md §4): only `status` can repeat without bound
+ * (`accepted` and `final` are one-shot, artifacts are text-capped), so this bounds an unthrottled peer's stream.
+ */
+export const MAX_EVENTS = 256;
 
 /** Which state each event kind may arrive in. `final` from `leased` is allowed: the module may reject before accepting. */
 const VALID_FOR: Record<PeerEvent["kind"], readonly PeerTaskState[]> = {
@@ -322,6 +327,8 @@ export class MemoryPeerTaskStore implements PeerTaskStore {
     if (TERMINAL.has(t.state)) return { ok: false, code: "task_ended" };
     if (t.leaseId !== e.leaseId) return { ok: false, code: "lease_superseded" };
     if (e.seq !== t.seq + 1) return { ok: false, code: "seq_gap", lastSeq: t.seq };
+    // Checked before any state change, so a rejected event leaves `seq` and the task as they were.
+    if (t.events.length >= MAX_EVENTS) return { ok: false, code: "too_many_events" };
     // The event does not fit the state (a `status` before `accepted`, a second `accepted`): the lease does not own
     // the state it names. The frozen answer set has no `bad_state` for events; `lease_superseded` is the one that
     // makes a conforming peer stop instead of resending, and a buggy one cannot corrupt the state machine with it.

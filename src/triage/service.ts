@@ -20,7 +20,7 @@ import {
   type TriageMemory,
 } from "./followup.js";
 import { onlyAgentEvidence, Ledger, type Evidence } from "./ledger.js";
-import { CONSULT_NOTE, type TriageConsult } from "../peers/ask-peer.js";
+import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
 import { POSTING, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
@@ -908,19 +908,21 @@ export class TriageService {
       const joined = groups.length > firstGroups.length ? [`The first look saw ${firstGroups.length} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
       // The full run's ledger is made here so forRun can record peer answers into the very ledger its tools write to.
       const fullLedger = new Ledger(orgOf);
-      let consult: RunInput["runTools"];
+      let consult: RunConsult | undefined;
       try {
         consult = await this.o.peers?.forRun({ channel: e.channel, lang, ledger: fullLedger, ...(traceparent && { traceparent }) });
       } catch (err) {
         this.o.log.warn({ err, ...ids }, "triage: peer consult unavailable");
       }
-      const fullNotes = [...notesFor(groups, joined), ...(consult ? [CONSULT_NOTE] : [])];
+      // A peer store outage yields a blind-spot note even without the tool (design 015 §5.4, 014 §8).
+      const fullNotes = [...notesFor(groups, joined), ...(consult?.notes ?? [])];
+      const runTools = consult?.tools;
       const full = await this.phase(
         { ...base, notes: fullNotes, phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA },
         orgOf,
         ids,
         {},
-        { ledger: fullLedger, ...(consult && { tools: () => consult }) },
+        { ledger: fullLedger, ...(runTools && { tools: () => runTools }) },
       );
       if (full) {
         phases.full = full.record;

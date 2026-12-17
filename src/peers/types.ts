@@ -40,7 +40,7 @@ export interface StoredCard { card: AgentCard; agent: { name: string; version: s
 export interface NewPeerTask { taskId: string; peer: string; kind: string; skill: string; contextId: string; message: PeerMessage; requester: Requester; traceparent?: string; submitTrace?: string; deadlineMs: number; queueWaitMs: number; mode: "wait" }
 export interface PeerTaskRecord { taskId: string; peer: string; kind: string; skill: string; contextId: string; state: PeerTaskState; attempt: number; seq: number; createdAt: number; deadlineAt: number; endedAt?: number; reason?: string; final?: PeerFinal; dropped?: boolean; artifacts: PeerArtifact[]; fileIds: string[] }
 export type SubmitResult = { ok: true } | { ok: false; why: "down" | "busy" | "context_busy" };
-export type EventResult = { ok: true; lastSeq: number; dup: boolean; state: PeerTaskState } | { ok: false; code: "seq_gap"; lastSeq: number } | { ok: false; code: "lease_superseded" | "task_ended" | "unknown_task" | "too_large" };
+export type EventResult = { ok: true; lastSeq: number; dup: boolean; state: PeerTaskState } | { ok: false; code: "seq_gap"; lastSeq: number } | { ok: false; code: "lease_superseded" | "task_ended" | "unknown_task" | "too_large" | "too_many_events" };
 export type HeartbeatResult = { ok: true; cancel: boolean; deadlineSec: number } | { ok: false; code: "lease_superseded" | "task_ended" | "unknown_task" | "bad_state" };
 export type SweepResult = { changed: false } | { changed: true; from: PeerTaskState; to: PeerTaskState; reason: string };
 

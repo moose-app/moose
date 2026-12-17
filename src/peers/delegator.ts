@@ -95,29 +95,41 @@ export class Delegator {
     this.pollMs = o.pollMs ?? 500;
   }
 
-  /** A 30-second cache of a peer's card: consultable() and kind lookup run per call and per run. */
-  private async card(peer: string): Promise<StoredCard | undefined> {
+  /**
+   * A 30-second cache of a peer's card: consultable() and kind lookup run per call and per run. A store outage is
+   * not cached as absence: a transient outage must not hide the peer from consult for the next 30 s (design 015 §5.4).
+   */
+  private async card(peer: string): Promise<{ ok: true; card: StoredCard | undefined } | { ok: false }> {
     const t = this.now();
     const hit = this.cards.get(peer);
-    if (hit && t - hit.at < CARD_TTL_MS) return hit.card;
-    let card: StoredCard | undefined;
+    if (hit && t - hit.at < CARD_TTL_MS) return { ok: true, card: hit.card };
     try {
-      card = await this.o.store.card(peer);
+      const card = await this.o.store.card(peer);
+      this.cards.set(peer, { card, at: t });
+      return { ok: true, card };
     } catch (err) {
       if (!(err instanceof PeerStoreUnavailable)) throw err;
-      card = undefined;
+      return { ok: false };
     }
-    this.cards.set(peer, { card, at: t });
-    return card;
   }
 
-  /** Peers with state on, mode consult, the channel allowed, skills = registry ∩ card readOnly (card cached 30 s). */
-  async consultable(channel: string): Promise<ConsultPeer[]> {
+  /**
+   * Peers with state on, mode consult, the channel allowed, skills = registry ∩ card readOnly (card cached 30 s).
+   * An allowed peer whose card could not be read because the store is unavailable is returned in `unreachable`
+   * rather than silently dropped, so the full run can name what it could not see (014 §8, 015 §5.4 amendment).
+   */
+  async consultable(channel: string): Promise<{ peers: ConsultPeer[]; unreachable: string[] }> {
     const out: ConsultPeer[] = [];
+    const unreachable: string[] = [];
     for (const [name, peer] of Object.entries(this.o.cfg.peers)) {
       if (peer.state !== "on" || !peer.mode.includes("consult")) continue;
       if (peer.allowedChannels.length && !peer.allowedChannels.includes(channel)) continue;
-      const stored = await this.card(name);
+      const found = await this.card(name);
+      if (!found.ok) {
+        unreachable.push(name);
+        continue;
+      }
+      const stored = found.card;
       if (!stored) continue;
       const skills: ConsultPeer["skills"] = [];
       for (const skillName of peer.skills) {
@@ -140,7 +152,7 @@ export class Delegator {
         skills,
       });
     }
-    return out;
+    return { peers: out, unreachable };
   }
 
   /** The peer's configured `timeoutSec`: the upper bound on any task deadline, the same for every skill. */
@@ -150,8 +162,9 @@ export class Delegator {
 
   /** The peer's pool kind for a skill: the card's kind, or the conventions when the card is gone. */
   private async kindOf(peer: string, skill: string): Promise<string> {
-    const stored = await this.card(peer);
-    return stored?.card.skills.find((s) => s.name === skill)?.kind ?? (skill === "qa" ? "ask" : "path");
+    const found = await this.card(peer);
+    const kind = found.ok ? found.card?.card.skills.find((s) => s.name === skill)?.kind : undefined;
+    return kind ?? (skill === "qa" ? "ask" : "path");
   }
 
   /** Serialise tasks per peer and context: the next call starts once the previous one ends. */

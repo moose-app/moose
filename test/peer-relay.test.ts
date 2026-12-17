@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/memory.js";
 import { createPortServer, type PortServer } from "../src/entries/http.js";
 import { createPeerRelay, type PeerRelayOptions } from "../src/entries/peer-relay.js";
-import { MemoryPeerTaskStore, PeerStoreUnavailable } from "../src/peers/store.js";
-import type { Jwk, PeerTaskStore, TaskEnvelope } from "../src/peers/types.js";
+import { MAX_EVENTS, MemoryPeerTaskStore, PeerStoreUnavailable } from "../src/peers/store.js";
+import type { Jwk, PeerEvent, PeerTaskStore, TaskEnvelope } from "../src/peers/types.js";
 
 const NET_KEY = "n".repeat(36);
 const NET_NEXT_KEY = "m".repeat(36);
@@ -605,6 +605,23 @@ describe("peer relay: events", () => {
     expect(okTable.status).toBe(200);
   });
 
+  it("maps the per-task event cap to 413 too_many_events without recording the rejected event", async () => {
+    const { url, store } = await serve();
+    const lease = await leasedTask(store, "net", "t-1");
+    // Fill to the cap through the store, then check the relay's mapping and that seq did not advance.
+    for (let seq = 1; seq <= MAX_EVENTS; seq++) {
+      const ev: PeerEvent =
+        seq === 1
+          ? { seq, leaseId: lease.leaseId, kind: "accepted", payload: { queuePosition: 0 } }
+          : { seq, leaseId: lease.leaseId, kind: "status", payload: { state: "WORKING" } };
+      expect(await store.event("net", "t-1", ev, 0)).toMatchObject({ ok: true, lastSeq: seq });
+    }
+    const over = await post(evUrl(url, "t-1"), "", statusEv(lease.leaseId, MAX_EVENTS + 1));
+    expect(over.status).toBe(413);
+    expect(detail(over).code).toBe("too_many_events");
+    expect((await store.get("net", "t-1"))?.seq).toBe(MAX_EVENTS);
+  });
+
   it("enforces the 128 KiB total text artifacts cap through the store with 413 too_large", async () => {
     const { url, store } = await serve();
     const lease = await leasedTask(store, "net", "t-1");
@@ -773,6 +790,36 @@ describe("peer relay: files", () => {
     expect(detail(fifth).code).toBe("too_many");
   });
 
+  it("keeps the rejection when deleting a rejected upload fails, logging the failure", async () => {
+    const { url, store, files } = await serve({ files: true });
+    const lease = await leasedTask(store, "net", "t-1");
+    await post(url, "/peers/v1/tasks/t-1/events", accepted(lease.leaseId, 1));
+    const warn = vi.spyOn(log, "warn");
+    try {
+      const key = `peers/net/t-1/${sha(PNG)}.png`;
+      files!.failNext("delete", key, () => new Error("s3 down"));
+      const rejected = await upload(url, "t-1", PNG, { "content-type": "image/png", "x-lease-id": "wrong", "x-file-name": "a.png" });
+      expect(rejected.status).toBe(409);
+      expect(detail(rejected).code).toBe("lease_superseded");
+      expect(warn).toHaveBeenCalledWith({ err: expect.any(Error), key }, "peer relay: could not delete a rejected upload");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not delete a stored object when a rejected upload shares its sha with an accepted file", async () => {
+    const { url, store, files } = await serve({ files: true });
+    const lease = await leasedTask(store, "net", "t-1");
+    await post(url, "/peers/v1/tasks/t-1/events", accepted(lease.leaseId, 1));
+    const headers = { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "a.png" };
+    expect((await upload(url, "t-1", PNG, headers)).status).toBe(201);
+    // A stale lease replaying the same bytes is rejected, but the object belongs to the accepted upload.
+    const stale = await upload(url, "t-1", PNG, { ...headers, "x-lease-id": "wrong" });
+    expect(stale.status).toBe(409);
+    expect(detail(stale).code).toBe("lease_superseded");
+    expect(files!.objects.has(`peers/net/t-1/${sha(PNG)}.png`)).toBe(true);
+  });
+
   it("stores no object for an upload to an ended or unknown task", async () => {
     const { url, store, files } = await serve({ files: true });
     const lease = await leasedTask(store, "net", "t-1");
@@ -906,7 +953,7 @@ describe("peer relay: files", () => {
   });
 
   it("maps task errors and the per-task caps to 404, 410, 409 and 413", async () => {
-    const { url, store } = await serve({ files: true });
+    const { url, store, files } = await serve({ files: true });
     const lease = await leasedTask(store, "net", "t-1");
     const beforeAccept = await upload(url, "t-1", PNG, { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "a.png" });
     expect(beforeAccept.status).toBe(409);
@@ -927,6 +974,9 @@ describe("peer relay: files", () => {
     const fifth = await upload(url, "t-1", distinct(5), { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "f5.png" });
     expect(fifth.status).toBe(409);
     expect(detail(fifth).code).toBe("too_many");
+    // The rejected upload leaves no orphan object behind.
+    expect(files!.objects.has(`peers/net/t-1/${sha(distinct(5))}.png`)).toBe(false);
+    expect(files!.objects.size).toBe(4);
     await post(url, "/peers/v1/tasks/t-1/events", finalEv(lease.leaseId, 2, { state: "COMPLETED" }));
     const ended = await upload(url, "t-1", PNG, { "content-type": "image/png", "x-lease-id": lease.leaseId, "x-file-name": "a.png" });
     expect(ended.status).toBe(410);

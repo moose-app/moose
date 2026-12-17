@@ -191,7 +191,7 @@ function fakeConsult() {
     async forRun(o) {
       calls.push({ channel: o.channel, lang: o.lang, ...(o.traceparent && { traceparent: o.traceparent }) });
       expect(o.ledger.addPeer({ peer: "payments", displayName: "Payments", skill: "qa", taskId: "t1", question: "why restarts", output: "release 2.4 changed the restart policy", durationMs: 1200 })).toBe("E1");
-      return () => [{ name: "ask_peer" } as unknown as AgentTool<any>];
+      return { notes: [CONSULT_NOTE], tools: () => [{ name: "ask_peer" } as unknown as AgentTool<any>] };
     },
   };
   return { calls, peers };
@@ -225,6 +225,45 @@ describe("triage peers", () => {
     expect(full!.runTools).toBeDefined();
     expect(full!.runTools!({ softDeadline: 1000 }).map((x) => x.name)).toEqual(["ask_peer"]);
     expect(full!.notes!.join("\n")).toContain(CONSULT_NOTE);
+  });
+
+  it("tells the full run which peer was unreachable when the store is down, with no ask_peer tool", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const peers: TriageConsult = {
+      async forRun() {
+        return { notes: ['Peer "payments" was unreachable (the peer task store was unavailable); it was not consulted. Report this as a blind spot: the output names what it could not see.'] };
+      },
+    };
+    const { slack } = fakeSlack();
+    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+
+    const [first, full] = runs.inputs;
+    expect(first!.runTools).toBeUndefined();
+    expect(first!.notes!.join("\n")).not.toContain("unreachable");
+    expect(full!.runTools).toBeUndefined();
+    expect(full!.notes!.join("\n")).not.toContain(CONSULT_NOTE);
+    expect(full!.notes!.join("\n")).toContain('Peer "payments" was unreachable');
+    expect(full!.notes!.join("\n")).toContain("blind spot");
+  });
+
+  it("gives no note and no tool when no peer is consultable or none is configured", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const peers: TriageConsult = {
+      async forRun() {
+        return undefined;
+      },
+    };
+    const { slack } = fakeSlack();
+    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+
+    const full = runs.inputs[1]!;
+    expect(full.runTools).toBeUndefined();
+    expect(full.notes!.join("\n")).not.toContain(CONSULT_NOTE);
+    expect(full.notes!.join("\n")).not.toContain("unreachable");
   });
 
   it("gives each channel's triage its deduped packs on the first look, the full run and follow-ups, and records them", async () => {

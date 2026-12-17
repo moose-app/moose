@@ -23,8 +23,21 @@ export interface PeerLedger {
   }): string | undefined;
 }
 
+/** What the full run gets for peer consult: notes for its prompt, and the tool builder when a peer was consultable. */
+export interface RunConsult {
+  /** Prompt notes: CONSULT_NOTE when the tool is offered, a blind-spot line for each unreachable peer. */
+  notes: string[];
+  /** Builds the run's ask_peer tool; absent when every allowed peer was unreachable. */
+  tools?: (run: { softDeadline: number }) => AgentTool<any>[];
+}
+
 export interface TriageConsult {
-  forRun(o: { channel: string; lang: Lang; ledger: PeerLedger; traceparent?: string }): Promise<((run: { softDeadline: number }) => AgentTool<any>[]) | undefined>;
+  /**
+   * Resolves the peers allowed in `channel`. Undefined when no peer is allowed in the channel (no note, no tool).
+   * An allowed peer whose store/card is unreachable still yields a blind-spot note without a tool, so the full run
+   * names what it could not see (design 015 §5.4 amendment, 014 §8).
+   */
+  forRun(o: { channel: string; lang: Lang; ledger: PeerLedger; traceparent?: string }): Promise<RunConsult | undefined>;
 }
 
 /** Added to the full triage run's notes when the tool is offered. */
@@ -33,6 +46,15 @@ export const CONSULT_NOTE = [
   "Use it in the full run only, when the answer would change the verdict or next step: at most 4 calls, at most 2 of them qa. Narrow the question, give the scope, window and deployed version you saw, and use params for the checks.",
   "A peer answer is a claim by an agent (trust: agent), never your own observation: cite it as [E<n>], use it to explain what your data shows, and never rest a verdict on it alone. If a call fails or times out, report it as a blind spot; do not wait for it.",
 ].join(" ");
+
+/**
+ * Added to the full run's notes when an allowed peer's card could not be read because the peer store was
+ * unavailable: the peer could not be offered, so the output must name it as a blind spot (design 015 §5.4, 014 §8).
+ */
+function unreachableNote(peers: string[]): string {
+  const names = peers.map((p) => `"${p}"`).join(", ");
+  return `${peers.length === 1 ? `Peer ${names} was` : `Peers ${names} were`} unreachable (the peer task store was unavailable); ${peers.length === 1 ? "it was" : "they were"} not consulted. Report this as a blind spot: the output names what it could not see.`;
+}
 
 const MAX_CALLS = 4;
 const MAX_QA = 2;
@@ -113,13 +135,15 @@ export function createTriageConsult(o: { delegator: Delegator; botName: string; 
   const now = o.now ?? Date.now;
   return {
     async forRun({ channel, lang, ledger, traceparent }) {
-      const peers = await o.delegator.consultable(channel);
-      if (!peers.length) return undefined;
+      const { peers, unreachable } = await o.delegator.consultable(channel);
+      if (!peers.length && !unreachable.length) return undefined;
+      const notes = [...(peers.length ? [CONSULT_NOTE] : []), ...(unreachable.length ? [unreachableNote(unreachable)] : [])];
+      if (!peers.length) return { notes };
       const byName = new Map(peers.map((p) => [p.name, p]));
       const peerEnum = peers.map((p) => p.name);
       const skillEnum = [...new Set(peers.flatMap((p) => p.skills.map((s) => s.name)))];
 
-      return ({ softDeadline }) => {
+      const tools = ({ softDeadline }: { softDeadline: number }) => {
         const contexts = new Map<string, string>();
         const seenCalls = new Set<string>();
         let total = 0;
@@ -261,6 +285,7 @@ export function createTriageConsult(o: { delegator: Delegator; botName: string; 
         };
         return [tool];
       };
+      return { notes, tools };
     },
   };
 }
