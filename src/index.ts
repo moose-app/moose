@@ -1,8 +1,17 @@
 // `node dist/index.js fire <routine> ...` is a routine's CronJob: it only calls the bot's internal API and never
 // reads the bot's configuration, so nothing of the bot is loaded for it. Without arguments: the bot.
+import { pino } from "pino";
+import { loadAwsSecretsEnv } from "./config/aws-secrets.js";
+
+// Secrets Manager values merge under env vars before either path reads them; mutate process.env so direct readers
+// (config, MCP header env, telemetry) all see the same merged values.
+const env = await loadAwsSecretsEnv(process.env, {
+  onLoaded: (r) => pino({ level: process.env.LOG_LEVEL || "info" }).info(r, "aws secrets manager: loaded"),
+});
 if (process.argv[2] === "fire") {
   const { fireMain } = await import("./routines/fire.js");
-  process.exit(await fireMain(process.argv.slice(3), process.env));
+  process.exit(await fireMain(process.argv.slice(3), env));
 } else {
+  for (const [key, value] of Object.entries(env)) if (value !== undefined && process.env[key] === undefined) process.env[key] = value;
   await import("./server.js");
 }

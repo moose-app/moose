@@ -106,6 +106,55 @@ describe.skipIf(!helm)("chart: routines", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
+  it("passes secret ids and region to the neotags container and env still overrides", () => {
+    const d = render(
+      "awsSecretsManager.enabled=true",
+      "awsSecretsManager.secretIds={neotags/moose,neotags/extra}",
+      "awsSecretsManager.region=us-east-1",
+    ).find((x) => x.kind === "Deployment")!;
+    const c = d.spec.template.spec.containers[0];
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "neotags/moose,neotags/extra" });
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_REGION", value: "us-east-1" });
+    expect(c.envFrom).toEqual([{ secretRef: { name: "neotags-secrets" } }]);
+  });
+
+  it("omits the Secret mount when existingSecret is empty", () => {
+    const d = render("existingSecret=", "routines=null", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={neotags/moose}").find(
+      (x) => x.kind === "Deployment",
+    )!;
+    expect(d.spec.template.spec.containers[0].envFrom).toBeUndefined();
+  });
+
+  it("gives the fire Pod its own secret and role, never the bot's, and fire's own key name", () => {
+    const docs = render(
+      "existingSecret=",
+      "config.jobsApi.callers.job.keyFromEnv=ROUTINES_KEY",
+      "awsSecretsManager.enabled=true",
+      "awsSecretsManager.secretIds={neotags/moose}",
+      "awsSecretsManager.region=us-east-1",
+      "serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:aws:iam::1:role/moose",
+      "routinesJob.awsSecretsManager.secretIds={neotags/moose-job-key}",
+      "routinesJob.serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:aws:iam::1:role/moose-job",
+    );
+    const c = docs.find((x) => x.kind === "CronJob")!.spec.jobTemplate.spec.template.spec.containers[0];
+    expect(c.env.map((e: { name: string }) => e.name)).toEqual(["JOB_NAME", "MOOSE_URL", "AWS_SECRETS_MANAGER_SECRET_IDS", "AWS_SECRETS_MANAGER_REGION"]);
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "neotags/moose-job-key" });
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_REGION", value: "us-east-1" });
+    const sa = docs.find((d) => d.kind === "ServiceAccount" && d.metadata.name === "moose-job-fire")!;
+    expect(sa.metadata.annotations).toEqual({ "eks.amazonaws.com/role-arn": "arn:aws:iam::1:role/moose-job" });
+    expect(renderError("existingSecret=", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={neotags/moose}")).toMatch(/routinesJob\.awsSecretsManager\.secretIds/);
+  });
+
+  it("refuses no credential source at all", () => {
+    expect(renderError("existingSecret=", "routines=null")).toMatch(/no credential source/);
+  });
+
+  it("refuses enabled without secretIds", () => {
+    expect(renderError("awsSecretsManager.enabled=true")).toMatch(/awsSecretsManager\.secretIds/);
+  });
+});
+
 describe.skipIf(!helm)("chart: peers", () => {
   it("refuses an unquoted YAML boolean state and says to quote it", () => {
     expect(renderError("config.peers.example-peer.state=true")).toMatch(/config\.peers\.example-peer\.state is a YAML boolean.*quote it/);

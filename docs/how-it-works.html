@@ -363,7 +363,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>PEER_RELAY_SIGNING_KEY</code></td><td>Requester JWTs on peer tasks (<code>openssl genpkey -algorithm ed25519</code>)</td><td>Moose to the team's agent, as the requester</td></tr>
           </tbody>
         </table></div>
-        <p class="src">All come from the <code>neotags-secrets</code> Kubernetes Secret; see <code>deploy/helm/neotags/values.yaml</code>.</p>
+        <p class="src">They come from the <code>neotags-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/neotags/values.yaml</code>.</p>
     </section>
   </section>
 

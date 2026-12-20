@@ -22,6 +22,17 @@
 {{- if and .Values.ingress.enabled (eq (default "events-http" (default dict .Values.config.slack).mode) "socket") -}}
 {{- fail "ingress.enabled with config.slack.mode socket: Slack delivers over an outbound WebSocket, so the public /slack/events route would serve nothing" -}}
 {{- end -}}
+{{- if .Values.awsSecretsManager.enabled -}}
+{{- if not .Values.awsSecretsManager.secretIds -}}
+{{- fail "awsSecretsManager.enabled needs awsSecretsManager.secretIds: nothing would be fetched from AWS Secrets Manager" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not .Values.existingSecret) (not .Values.awsSecretsManager.enabled) (not .Values.extraEnv) -}}
+{{- fail "no credential source: set existingSecret, awsSecretsManager.enabled or extraEnv, or the bot starts without its Slack token" -}}
+{{- end -}}
+{{- if and (not .Values.existingSecret) .Values.routines (not (default dict .Values.routinesJob.awsSecretsManager).secretIds) -}}
+{{- fail "routines need existingSecret or routinesJob.awsSecretsManager.secretIds: the fire Pod needs its job key from one of them" -}}
+{{- end -}}
 {{- $sp := default dict .Values.config.skillPacks -}}
 {{- if or $sp.packs $sp.refs -}}
 {{- if not .Values.skillPacks.configMap -}}
@@ -160,12 +171,22 @@ spec:
             - name: OTEL_RESOURCE_ATTRIBUTES
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.awsSecretsManager.enabled }}
+            - name: AWS_SECRETS_MANAGER_SECRET_IDS
+              value: {{ join "," .Values.awsSecretsManager.secretIds | quote }}
+            {{- with .Values.awsSecretsManager.region }}
+            - name: AWS_SECRETS_MANAGER_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- with .Values.existingSecret }}
           envFrom:
             - secretRef:
-                name: {{ .Values.existingSecret }}
+                name: {{ . }}
+          {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 10
