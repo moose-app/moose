@@ -4,6 +4,9 @@ to the bot's internal API and waits for the outcome; the bot does the work (docs
 The bot checks each routine in full at startup; the chart checks only what it needs to render.
 */}}
 {{- if .Values.routines }}
+{{- /* No Secret: the fire Pods read the job key from their own Secrets Manager secret, as their own IAM role. */ -}}
+{{- $fireAws := not .Values.existingSecret -}}
+{{- $fireSm := default dict .Values.routinesJob.awsSecretsManager -}}
 {{- if not (include "neotags.jobsApiEnabled" .) -}}
 {{- fail "routines need config.jobsApi.enabled: their CronJobs call the internal API" -}}
 {{- end -}}
@@ -88,16 +91,26 @@ spec:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
                 capabilities: { drop: [ALL] }
-              # Only the job key from the Secret (never envFrom): the Pod needs nothing else of the bot's.
+              # Only the job key from the Secret (never envFrom), or with no Secret the job key's own Secrets Manager
+              # secret (routinesJob.awsSecretsManager): its JSON key is MOOSE_JOB_KEY, whatever the bot's keyFromEnv is.
               env:
                 - name: JOB_NAME
                   valueFrom:
                     fieldRef: { fieldPath: "metadata.labels['batch.kubernetes.io/job-name']" }
                 - name: MOOSE_URL
                   value: {{ $url | quote }}
+                {{- if $fireAws }}
+                - name: AWS_SECRETS_MANAGER_SECRET_IDS
+                  value: {{ join "," $fireSm.secretIds | quote }}
+                {{- with (default $.Values.awsSecretsManager.region $fireSm.region) }}
+                - name: AWS_REGION
+                  value: {{ . | quote }}
+                {{- end }}
+                {{- else }}
                 - name: MOOSE_JOB_KEY
                   valueFrom:
                     secretKeyRef: { name: {{ $.Values.existingSecret }}, key: {{ $keyEnv }} }
+                {{- end }}
               resources: {{- toYaml $.Values.routinesJob.resources | nindent 16 }}
           {{- with $.Values.nodeSelector }}
           nodeSelector: {{- toYaml . | nindent 12 }}
@@ -110,7 +123,9 @@ spec:
           {{- end }}
 {{- end }}
 ---
-# The routines' Pods call only the bot: no Kubernetes API token, no cloud credentials.
+# The routines' Pods call only the bot: no Kubernetes API token, and no cloud credentials unless they read the job
+# key from AWS Secrets Manager (existingSecret empty): then routinesJob.serviceAccount.annotations names a role that can
+# read that one secret, never the bot's.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -118,5 +133,10 @@ metadata:
   labels:
     {{- include "neotags.labels" . | nindent 4 }}
     app.kubernetes.io/component: {{ $component }}
+  {{- if $fireAws }}
+  {{- with .Values.routinesJob.serviceAccount.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
 automountServiceAccountToken: false
 {{- end }}
