@@ -27,6 +27,9 @@
 {{- fail "awsSecretsManager.enabled needs awsSecretsManager.secretIds: nothing would be fetched from AWS Secrets Manager" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (not .Values.existingSecret) (not .Values.awsSecretsManager.enabled) (not .Values.extraEnv) -}}
+{{- fail "no credential source: set existingSecret, awsSecretsManager.enabled or extraEnv, or the bot starts without its Slack token" -}}
+{{- end -}}
 {{- if and (not .Values.existingSecret) .Values.routines (not (default dict .Values.routinesJob.awsSecretsManager).secretIds) -}}
 {{- fail "routines need existingSecret or routinesJob.awsSecretsManager.secretIds: the fire Pod needs its job key from one of them" -}}
 {{- end -}}
@@ -172,7 +175,7 @@ spec:
             - name: AWS_SECRETS_MANAGER_SECRET_IDS
               value: {{ join "," .Values.awsSecretsManager.secretIds | quote }}
             {{- with .Values.awsSecretsManager.region }}
-            - name: AWS_REGION
+            - name: AWS_SECRETS_MANAGER_REGION
               value: {{ . | quote }}
             {{- end }}
             {{- end }}

@@ -145,7 +145,7 @@ existingSecret: neotags-secrets
 awsSecretsManager:
   enabled: false
   secretIds: []      # secret names or ARNs; e.g. [neotags/moose]
-  region: ""         # AWS_REGION; empty: the SDK's default (e.g. injected by IRSA)
+  region: ""         # AWS_SECRETS_MANAGER_REGION, for these secrets only; empty: AWS_REGION (e.g. injected by IRSA)
 
 # Skill packs (Agent Skills) mounted read-only at /etc/neotags/skills. The ConfigMap is made outside the chart (its keys
 # are paths, which ConfigMap keys cannot hold, so it is mapped with `items`): one item per file, key -> path, e.g.

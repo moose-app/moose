@@ -115,7 +115,7 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
     ).find((x) => x.kind === "Deployment")!;
     const c = d.spec.template.spec.containers[0];
     expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "neotags/moose,neotags/extra" });
-    expect(c.env).toContainEqual({ name: "AWS_REGION", value: "us-east-1" });
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_REGION", value: "us-east-1" });
     expect(c.envFrom).toEqual([{ secretRef: { name: "neotags-secrets" } }]);
   });
 
@@ -138,12 +138,16 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
       "routinesJob.serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:aws:iam::1:role/moose-job",
     );
     const c = docs.find((x) => x.kind === "CronJob")!.spec.jobTemplate.spec.template.spec.containers[0];
-    expect(c.env.map((e: { name: string }) => e.name)).toEqual(["JOB_NAME", "MOOSE_URL", "AWS_SECRETS_MANAGER_SECRET_IDS", "AWS_REGION"]);
+    expect(c.env.map((e: { name: string }) => e.name)).toEqual(["JOB_NAME", "MOOSE_URL", "AWS_SECRETS_MANAGER_SECRET_IDS", "AWS_SECRETS_MANAGER_REGION"]);
     expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "neotags/moose-job-key" });
-    expect(c.env).toContainEqual({ name: "AWS_REGION", value: "us-east-1" });
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_REGION", value: "us-east-1" });
     const sa = docs.find((d) => d.kind === "ServiceAccount" && d.metadata.name === "moose-job-fire")!;
     expect(sa.metadata.annotations).toEqual({ "eks.amazonaws.com/role-arn": "arn:aws:iam::1:role/moose-job" });
     expect(renderError("existingSecret=", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={neotags/moose}")).toMatch(/routinesJob\.awsSecretsManager\.secretIds/);
+  });
+
+  it("refuses no credential source at all", () => {
+    expect(renderError("existingSecret=", "routines=null")).toMatch(/no credential source/);
   });
 
   it("refuses enabled without secretIds", () => {

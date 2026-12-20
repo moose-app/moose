@@ -1,5 +1,7 @@
 /** Secret ids/ARNs to read, comma-separated; unset or empty: no AWS Secrets Manager call. */
 export const AWS_SECRET_IDS_ENV = "AWS_SECRETS_MANAGER_SECRET_IDS";
+/** Region of the secrets only; AWS_REGION stays the SDK default for every other client (S3). */
+export const AWS_SECRETS_REGION_ENV = "AWS_SECRETS_MANAGER_REGION";
 
 /** The part of SecretsManagerClient this module uses; tests pass a fake. */
 export interface SecretsManagerLike {
@@ -79,7 +81,13 @@ export async function loadAwsSecretsEnv(
   if (!ids.length) return { ...env };
   // Loaded here, not at the top: the SDK is skipped (and its load time saved) whenever no secret is configured.
   const sdk = await import("@aws-sdk/client-secrets-manager");
-  const client = opts.client ?? (new sdk.SecretsManagerClient(env.AWS_REGION ? { region: env.AWS_REGION } : {}) as unknown as SecretsManagerLike);
+  // Bounded: a blocked egress must fail startup in under a minute (3 attempts), not hang it.
+  const client =
+    opts.client ??
+    (new sdk.SecretsManagerClient({
+      ...(env[AWS_SECRETS_REGION_ENV] && { region: env[AWS_SECRETS_REGION_ENV] }),
+      requestHandler: { connectionTimeout: 5_000, requestTimeout: 10_000 },
+    }) as unknown as SecretsManagerLike);
   const layers = await Promise.all(ids.map((id) => fetchSecret(client, id, (SecretId) => new sdk.GetSecretValueCommand({ SecretId }))));
   const merged = mergeSecretEnv(env, layers);
   const keys = new Set(layers.flatMap((l) => Object.keys(l)));

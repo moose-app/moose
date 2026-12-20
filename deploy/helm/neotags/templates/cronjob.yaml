@@ -103,7 +103,7 @@ spec:
                 - name: AWS_SECRETS_MANAGER_SECRET_IDS
                   value: {{ join "," $fireSm.secretIds | quote }}
                 {{- with (default $.Values.awsSecretsManager.region $fireSm.region) }}
-                - name: AWS_REGION
+                - name: AWS_SECRETS_MANAGER_REGION
                   value: {{ . | quote }}
                 {{- end }}
                 {{- else }}

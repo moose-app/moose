@@ -6,4 +6,3 @@ config/neotags.yaml
 .claude/
 __pycache__/
 *.pyc
-.vitest/
