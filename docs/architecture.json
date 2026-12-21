@@ -463,6 +463,20 @@
         200,
         64
       ]
+    },
+    {
+      "id": "opshubgw",
+      "type": "external",
+      "label": "OpsHub gateway",
+      "sublabel": "read-only GETs as the asking user",
+      "pos": [
+        1340,
+        690
+      ],
+      "size": [
+        200,
+        64
+      ]
     }
   ],
   "boundaries": [
@@ -793,6 +807,14 @@
       "from": "peerrelay",
       "to": "peerstore",
       "label": "tasks · leases · events"
+    },
+    {
+      "id": "og1",
+      "from": "skills",
+      "to": "opshubgw",
+      "label": "opshub-ask: plan -> GET as the asker",
+      "fromSide": "right",
+      "toSide": "left"
     }
   ],
   "cards": [
@@ -838,6 +860,7 @@
         "Route registry: fixed triggers, then an LLM router (optional faster model) that sees the thread; agent routes from config, with only their MCP servers",
         "kb-collect: thread reader, redaction, summarizer, Onyx upsert + Undo",
         "ticket-create: a Jira ticket drafted from a thread (redacted, one LLM call, checked against config, duplicate search), created by the requester's click on Create; link posted in the thread",
+        "opshub-ask: read-only OpsHub lookups as the asking user (one LLM plan, GET-only reads over the gateway, masked ephemeral reply)",
         "OpenAI-compatible gateway via pi-ai, verified live; Agent factory + tool guard ready",
         "LLM traces over OTLP: one trace per task, agent run or alert triage, a span per LLM request (model, tokens, latency, its reasoning) and tool call",
         "OpenObserve assistant: O2 entry (:3001, SSE), agent runs with O2 MCP tools, evidence links and navigation",

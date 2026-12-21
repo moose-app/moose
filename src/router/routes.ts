@@ -69,7 +69,7 @@ export function codeRoute(skill: CodeSkill, context: () => SkillContext | undefi
     kind: "code",
     description: skill.description,
     triggers,
-    available: () => true,
+    available: (c) => skill.available?.(c) ?? true,
     ...(skill.defaultForQuestions && { defaultFor: (c: RouteContext) => !c.boundTriage }),
     async run(task) {
       const ctx = context();

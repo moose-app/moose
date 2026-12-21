@@ -40,6 +40,8 @@ import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPa
 import { createSkillExecutor } from "./sandbox/index.js";
 import type { Slots } from "./sandbox/slots.js";
 import { skillsFor } from "./skills/registry.js";
+import { AdminGatewayClient } from "./integrations/admin-gateway.js";
+import { OpsHubReader } from "./integrations/opshub.js";
 import type { SkillContext } from "./skills/types.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
@@ -124,6 +126,29 @@ const tickets: SkillContext["tickets"] =
         maxDuplicates: cfg.jira.maxDuplicates,
       }
     : undefined;
+// opshub-ask: the admin gateway client (signature creds from env) and the reader over it. The asker's token is
+// fetched per request in the skill; nothing here holds one.
+const opshubGateway =
+  cfg.opshub.baseUrl && cfg.secrets.opshub
+    ? new AdminGatewayClient({
+        baseUrl: cfg.opshub.baseUrl,
+        appName: cfg.opshub.appName!,
+        accessKey: cfg.secrets.opshub.accessKey,
+        apiSecret: cfg.secrets.opshub.apiSecret,
+        timeoutMs: cfg.opshub.timeoutMs,
+      })
+    : undefined;
+const opshub: SkillContext["opshub"] =
+  opshubGateway && cfg.opshub.baseUrl
+    ? {
+        reader: new OpsHubReader((token, opts) => opshubGateway.request(token, opts), { maxResults: cfg.opshub.maxResults }),
+        gatewayToken: (email) => opshubGateway.tokenFor(email).then((r) => r.token),
+        ...(cfg.opshub.webBaseUrl && { webBaseUrl: cfg.opshub.webBaseUrl }),
+        emailDomains: cfg.opshub.emailDomains,
+        maxResults: cfg.opshub.maxResults,
+        ...(cfg.opshub.label && { label: cfg.opshub.label }),
+      }
+    : undefined;
 const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   new Router({
     botName: cfg.bot.name,
@@ -147,6 +172,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
           llm,
           onyx,
           tickets,
+          opshub,
           log,
           botName: cfg.bot.name,
           allowPrivateChannels: cfg.slack.allowPrivateChannels,

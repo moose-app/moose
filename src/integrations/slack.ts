@@ -40,8 +40,27 @@ export interface SlackReader {
   permalink(channel: string, ts: string): Promise<string>;
   channel(channel: string): Promise<ChannelInfo>;
   userName(userId: string): Promise<string>;
+  /**
+   * Who a Slack user is, for acting on their behalf (opshub-ask): account flags and the profile email.
+   * Not cached — the account can change between calls. Throws when Slack cannot describe the user.
+   */
+  userIdentity(userId: string): Promise<SlackIdentity>;
   /** Fetch a file's bytes. Throws SlackFileError (message safe to show) when it can't be read or is over `maxBytes`. */
   download(file: SlackFile, maxBytes: number): Promise<Buffer>;
+}
+
+/** The parts of a Slack profile that decide whether the bot may act for a user. */
+export interface SlackIdentity {
+  /** The profile's email; missing when Slack does not share it (scope not granted, or none set). */
+  email?: string;
+  /** A bot or app user, never a person. */
+  bot: boolean;
+  /** The account is deactivated. */
+  deleted: boolean;
+  /** A single-channel or multi-channel guest. */
+  guest: boolean;
+  /** An external user from outside the workspace. */
+  stranger: boolean;
 }
 
 export class SlackFileError extends Error {
@@ -88,7 +107,16 @@ export interface SlackWebApi {
   };
   users: {
     info(a: { user: string }): Promise<{
-      user?: { real_name?: string; name?: string; profile?: { display_name?: string } };
+      user?: {
+        real_name?: string;
+        name?: string;
+        profile?: { display_name?: string; email?: string };
+        is_bot?: boolean;
+        deleted?: boolean;
+        is_restricted?: boolean;
+        is_ultra_restricted?: boolean;
+        is_stranger?: boolean;
+      };
     }>;
   };
   chat: { getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }> };
@@ -152,6 +180,18 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
 
   return {
     userName,
+
+    async userIdentity(userId: string): Promise<SlackIdentity> {
+      const u = (await api.users.info({ user: userId })).user;
+      if (!u) throw new Error(`Slack returned no profile for user ${userId}`);
+      return {
+        email: u.profile?.email,
+        bot: Boolean(u.is_bot),
+        deleted: Boolean(u.deleted),
+        guest: Boolean(u.is_restricted || u.is_ultra_restricted),
+        stranger: Boolean(u.is_stranger),
+      };
+    },
 
     async thread(channel, threadTs) {
       const raw: RawMessage[] = [];

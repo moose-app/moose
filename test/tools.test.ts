@@ -149,6 +149,30 @@ describe("createSlackReader", () => {
     expect(await r.userName("U9")).toBe("Ann");
   });
 
+  it("reads a user's identity: email and account flags (opshub-ask)", async () => {
+    const a = api();
+    a.users.info = vi.fn().mockResolvedValue({ user: { profile: { email: "ann@example.test" } } });
+    expect(await createSlackReader(a).userIdentity("U1")).toEqual({ email: "ann@example.test", bot: false, deleted: false, guest: false, stranger: false });
+  });
+
+  it("marks bots, deleted accounts, guests and strangers, and an email is optional", async () => {
+    const a = api();
+    a.users.info = vi.fn().mockResolvedValue({ user: { is_bot: true } });
+    expect(await createSlackReader(a).userIdentity("U1")).toMatchObject({ bot: true, deleted: false, guest: false, stranger: false });
+    const b = api();
+    b.users.info = vi.fn().mockResolvedValue({ user: { deleted: true, is_restricted: true } });
+    expect(await createSlackReader(b).userIdentity("U1")).toMatchObject({ bot: false, deleted: true, guest: true });
+    const c = api();
+    c.users.info = vi.fn().mockResolvedValue({ user: { is_ultra_restricted: true, is_stranger: true, profile: {} } });
+    expect(await createSlackReader(c).userIdentity("U1")).toMatchObject({ guest: true, stranger: true, email: undefined });
+  });
+
+  it("throws when Slack returns no profile", async () => {
+    const a = api();
+    a.users.info = vi.fn().mockResolvedValue({});
+    await expect(createSlackReader(a).userIdentity("U1")).rejects.toThrow(/no profile for user U1/);
+  });
+
   it("classifies channels as public, private or dm", async () => {
     const r = (c: object) => createSlackReader(api({ info: vi.fn().mockResolvedValue({ channel: c }) })).channel("C1");
     expect((await r({ id: "C1", name: "ops" })).kind).toBe("public");

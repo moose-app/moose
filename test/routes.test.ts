@@ -261,6 +261,46 @@ describe("agent routes", () => {
   });
 });
 
+describe("codeRoute availability", () => {
+  // codeRoute must honour skill.available (the per-user/per-channel gate): for a user it rejects the route is
+  // gone from the trigger scan, the system prompt and the help text alike.
+  const gatedSetup = () => {
+    const sent: string[] = [];
+    const notifier: Notifier = { reply: vi.fn(async (_t, text) => void sent.push(text)), react: vi.fn(async () => {}) };
+    const ran: string[] = [];
+    const chat = vi.fn(async (_m: unknown) => ({ text: '{"route":"none"}', usage: { promptTokens: 1, completionTokens: 1 } }));
+    // A built-in-named skill so config triggers merge in without creating a second (agent) route.
+    const gated = { name: "ticket-create", description: "drafts a ticket", available: (c: { user: string }) => c.user === "U1", run: vi.fn(async () => void ran.push("ticket-create")) };
+    const router = routerFor({
+      botName: "moose", notifier, log, llm: { chat },
+      skills: [gated as never],
+      context: () => ({}) as never,
+      routes: { "ticket-create": { triggers: ["gated thing"] } } as never,
+    });
+    const task = (text: string, user: string): Task => ({
+      id: "e1", source: "slack", actor: { id: user }, text, triggerTs: "102", reply: { kind: "slack", channel: "C1", threadTs: "100" },
+    });
+    return { router, task, chat, sent, ran, gated };
+  };
+
+  it("runs the route for a user skill.available allows", async () => {
+    const s = gatedSetup();
+    await s.router.handle(s.task("gated thing", "U1"));
+    expect(s.ran).toEqual(["ticket-create"]); // trigger matched without the LLM
+    expect(s.chat).not.toHaveBeenCalled();
+  });
+
+  it("hides the route from triggers, the system prompt and help for a user it rejects", async () => {
+    const s = gatedSetup();
+    await s.router.handle(s.task("gated thing", "U9"));
+    expect(s.ran).toHaveLength(0);
+    expect(s.sent[0]).toMatch(/not sure what you need/); // help text, not the gated route's trigger
+    const system = (s.chat.mock.calls[0]![0] as { content: string }[])[0]!.content;
+    expect(system).not.toMatch(/drafts a ticket/);
+    expect(system).not.toMatch(/gated thing/);
+  });
+});
+
 describe("routes config", () => {
   const load = (yaml: string) => () =>
     loadConfig(
