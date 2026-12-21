@@ -95,7 +95,9 @@ export function createAgent(cfg: Config, spec: AgentSpec, llmModels: LlmModels =
       maxRetries: cfg.llm.maxRetries,
       ...(cfg.llm.extraBody && { extraBody: cfg.llm.extraBody }),
       ...(step?.effortBody && { effortBody: step.effortBody }),
-      ...(effort && { effort: () => effort }),
+      // Unconditional like the runner's (pi-runner.ts): an unset chain effort sends no reasoning setting at all,
+      // not the "none" effortBody, leaving the gateway's default.
+      effort: () => effort,
       // Resolved sampling temperature: a number sends it, null sends none.
       ...(typeof step?.temperature === "number" && { temperature: step.temperature }),
       // One chat span per gateway request, retries included; `priced` records the model's cost.

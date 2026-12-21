@@ -39,7 +39,7 @@ describe("thinking_blocks replay in createAgent tool loops", () => {
     server = undefined;
   });
 
-  async function gateway(turns: Chunk[][], o: { maxRetries?: number } = {}) {
+  async function gateway(turns: Chunk[][], o: { maxRetries?: number; models?: string; agentChain?: string } = {}) {
     const seen: Record<string, unknown>[] = [];
     server = createServer((req, res) => {
       let body = "";
@@ -58,9 +58,9 @@ describe("thinking_blocks replay in createAgent tool loops", () => {
   baseUrl: ${url}
   maxRetries: ${o.maxRetries ?? 0}
   models:
-    flash: { id: flash-model, reasoning: true }
+    ${o.models ?? "flash: { id: flash-model, reasoning: true }"}
   chains:
-    agent: [{ model: flash }]
+    agent: [${o.agentChain ?? "{ model: flash }"}]
     job: [{ model: flash }]
     gate: [{ model: flash }]
     summary: [{ model: flash }]
@@ -83,7 +83,9 @@ describe("thinking_blocks replay in createAgent tool loops", () => {
   it("replays the streamed thinking blocks with the assistant message that made the tool call", async () => {
     const gw = await gateway([thinkingToolTurn(), finalTurn()]);
     await gw.agent.prompt("look at it");
-    expect(gw.agent.state.messages.at(-1)).toMatchObject({ role: "assistant" });
+    const last = gw.agent.state.messages.at(-1) as { role: string; content: { type: string; text?: string }[]; stopReason?: string };
+    expect(last).toMatchObject({ role: "assistant", stopReason: "stop" });
+    expect(last.content).toEqual([{ type: "text", text: "final answer" }]);
 
     expect(gw.seen).toHaveLength(2);
     const assistant = assistantOf(gw.seen[1]!);
@@ -98,5 +100,17 @@ describe("thinking_blocks replay in createAgent tool loops", () => {
 
     expect(gw.seen).toHaveLength(3);
     expect(assistantOf(gw.seen[2]!)?.thinking_blocks).toEqual([{ type: "thinking", thinking: "Let me check.", signature: "sig-1" }]);
+  });
+
+  it("sends no reasoning setting when the chain sets no effort, not even effortBody.none", async () => {
+    const gw = await gateway([thinkingToolTurn(), finalTurn()], {
+      models: "flash: { id: flash-model, reasoning: true, effortBody: { none: { chat_template_kwargs: { enable_thinking: false } } } }",
+    });
+    await gw.agent.prompt("look at it");
+
+    // The chain's unset effort must send no reasoning field at all: the gateway's default applies.
+    expect(gw.seen[0]).not.toHaveProperty("reasoning");
+    expect(gw.seen[0]).not.toHaveProperty("chat_template_kwargs");
+    expect(gw.seen[0]).not.toHaveProperty("thinking");
   });
 });
