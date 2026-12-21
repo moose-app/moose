@@ -714,6 +714,12 @@
       "variant": "security"
     },
     {
+      "id": "r5",
+      "from": "internal",
+      "to": "triage",
+      "label": "triage records read"
+    },
+    {
       "id": "d1",
       "from": "internal",
       "to": "outbox",

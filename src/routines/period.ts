@@ -353,6 +353,7 @@ export function createRoutines(o: RoutinesOptions) {
         if (!o.executor) throw new PeriodFailed("no sandbox executor: pipeline steps cannot run");
         const r = await runPipeline(p satisfies PeriodHandle, {
           cfg: o.cfg,
+          store,
           executor: o.executor,
           slots: o.jobs.slots,
           runJob: o.jobs.runJob,
