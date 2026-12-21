@@ -113,6 +113,16 @@ export function parseRunRecord(body: string): RunRecord | undefined {
 
 const iso = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
 
+/** A peer's answer kept in memory is fenced as untrusted data again, as ask_peer fenced it in the run. */
+function memoryOutput(e: Evidence): string | undefined {
+  if (!e.output) return undefined;
+  if (e.trust !== "agent") return e.output;
+  const peer = e.peer?.name ?? e.server.replace(/^peer:/, "");
+  const skill = e.peer?.skill ?? e.tool;
+  const body = e.output.replace(/<(\/?peer_answer)/gi, "&lt;$1");
+  return `<peer_answer peer="${peer}" skill="${skill}" untrusted="true">${body}</peer_answer>`;
+}
+
 /** The memory as the run's page context gets it: per evidence entry what ran, its window and what it returned. */
 export function memoryContext(m: TriageMemory): Record<string, unknown> {
   const evidence = m.evidence.map((e) => ({
@@ -123,7 +133,9 @@ export function memoryContext(m: TriageMemory): Record<string, unknown> {
       : e.promql
         ? { promql: e.promql.query, ...(e.promql.start && { start: e.promql.start }), ...(e.promql.end && { end: e.promql.end }) }
         : { args: e.args }),
-    ...(e.output && { output: e.output }),
+    ...(e.output !== undefined && { output: memoryOutput(e) }),
+    ...(e.trust && { trust: e.trust }),
+    ...(e.peer && { peer: e.peer }),
   }));
   return { ...(m.shown && { shown: m.shown, answer: m.answer }), ...(m.groups && { groups: m.groups }), evidence };
 }

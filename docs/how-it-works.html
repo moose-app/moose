@@ -291,6 +291,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><b>Session</b></td><td>One conversation. Runs in the same session take turns. In Slack it is the channel plus the thread's first message.</td><td><code>C0123ABCD:1765430000.000100</code></td></tr>
             <tr><td><b>Delivery</b></td><td>Posting the result: the Notifier, the Outbox, triage's replies, or the O2 panel's stream.</td><td></td></tr>
             <tr><td><b>LLM gateway</b></td><td>Only the remote model endpoint. Still called a gateway: it is not part of Moose.</td><td>an OpenAI-compatible URL</td></tr>
+            <tr><td><b>Peer agent</b></td><td>Another team's agent reached over the relay: a <code>qa</code>, <code>path</code>, <code>topology</code> or <code>versions</code> skill consulted from triage through <code>ask_peer</code>. Not a route in phase 1.</td><td>the networking team's agent</td></tr>
           </tbody>
         </table></div>
         <p class="src">Source: the Vocabulary table in <code>AGENTS.md</code>. Config keys keep their old names (<code>o2Gateway</code>, <code>llm.routerModel</code>) because they are public API.</p>
@@ -359,9 +360,11 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>ONYX_API_KEY</code>, <code>LLM_API_KEY</code></td><td>Knowledge base; LLM gateway</td><td>Moose to those services</td></tr>
             <tr><td>Extra gateway keys</td><td>Each <code>llm.gateways.&lt;name&gt;.apiKeyEnv</code> names an env var in the Secret, with the <code>LLM_</code> prefix (<code>^LLM_[A-Z0-9_]+$</code>); the chart exposes every key in the Secret to the container through <code>envFrom</code></td><td>Moose to that LLM gateway</td></tr>
             <tr><td><code>JIRA_API_TOKEN</code>, <code>JIRA_EMAIL</code> (Cloud)</td><td>Jira tickets (<code>jira.baseUrl</code>)</td><td>Moose to Jira, as a service account</td></tr>
+            <tr><td><code>PEER_&lt;NAME&gt;_KEY</code></td><td>Each peer entry's relay calls (<code>keyFromEnv</code>)</td><td>The team's agent to Moose's relay</td></tr>
+            <tr><td><code>PEER_RELAY_SIGNING_KEY</code></td><td>Requester JWTs on peer tasks (<code>openssl genpkey -algorithm ed25519</code>)</td><td>Moose to the team's agent, as the requester</td></tr>
           </tbody>
         </table></div>
-        <p class="src">All come from the <code>neotags-secrets</code> Kubernetes Secret; see <code>deploy/helm/neotags/values.yaml</code>.</p>
+        <p class="src">They come from the <code>neotags-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/neotags/values.yaml</code>.</p>
     </section>
     <section class="sub" id="llm-gateways" aria-labelledby="llm-gateways-h">
       <h3 id="llm-gateways-h"><a class="anchor" href="#llm-gateways">LLM gateways and cost</a></h3>
@@ -380,7 +383,7 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="builtin" aria-labelledby="builtin-h">
     <h2 id="builtin-h"><a class="anchor" href="#builtin">Built-in flows</a></h2>
     <p class="lede">What Moose does out of the box: how to turn each flow on, what you can change, and what stays in code. To add a capability of your own, see <a href="#extend">Extend Moose</a>. Config keys are in <code>config/neotags.example.yaml</code>; in the Helm chart they go under <code>config:</code>.</p>
-    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
+    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-peers">Team agents</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
 
     <section class="sub" id="flows-summary" aria-labelledby="flows-summary-h">
       <h3 id="flows-summary-h"><a class="anchor" href="#flows-summary">At a glance</a></h3>
@@ -391,6 +394,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><b>Jira tickets</b><br>ticket-create</td><td>A Slack mention in a thread (<code>create a ticket</code>, <code>建单</code>)</td><td><code>jira.baseUrl</code>, <code>JIRA_API_TOKEN</code> (and <code>JIRA_EMAIL</code> on Cloud)</td><td><code>jira.projects</code>, <code>labels</code>, <code>issueTypes</code>, <code>createdBy</code>, extra <code>triggers</code></td><td>Reading and redacting the thread, the duplicate search, the draft's checks, the Create click as the only write</td></tr>
             <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
             <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
+            <tr><td><b>Team agents</b><br>peers</td><td>Triage full runs (<code>ask_peer</code>), in a team's channels</td><td><code>peers.&lt;name&gt;</code>, <code>peerRelay</code>, a Redis store or one replica, and the team's module dialing out</td><td><code>allowedChannels</code>, <code>skills</code>, <code>mode</code>, <code>state</code>, <code>timeoutSec</code>, <code>queueWaitSec</code>, <code>triage.channelPacks</code></td><td>The relay, leases and deadlines, the signed requester, the read-only check, the ledger entry and verdict cap</td></tr>
             <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>The deadline (3 s by default, about 15 s with the live check) and fail-open, the cache, the checks' logic, the policy's safety limits</td></tr>
             <tr><td><b>Routines</b></td><td>A CronJob, through the internal API</td><td><code>jobsApi.enabled</code>, <code>artifacts.s3</code>, <code>outbox</code>, <code>routines.&lt;name&gt;</code></td><td>Schedule, packs, MCP servers, instructions, delivery; a pipeline's type and params</td><td>Leases, run records, the pipeline engine, the Outbox, owner notices</td></tr>
           </tbody>
@@ -470,6 +474,32 @@ triage:
   channels: [C0123456789]
   platforms: [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }]   <span class="c"># org -> mcp.servers entry</span></pre>
       <p class="src">Code: <code>src/triage/</code>; design: <code>docs/design/006-alert-triage.md</code>.</p>
+    </section>
+
+    <section class="sub" id="flow-peers" aria-labelledby="flow-peers-h">
+      <h3 id="flow-peers-h"><a class="anchor" href="#flow-peers">Consulting a team agent</a></h3>
+      <p>A triage full run can ask another team's agent for what its own tools cannot see: code, configuration, docs, and the team's self-service checks (<code>qa</code>, <code>path</code>, <code>topology</code>, <code>versions</code>). The team's agent opens no inbound port: it dials out to Moose's relay on port <code>peerRelay.port</code> (3002), pulls tasks, and posts events and files back.</p>
+      <ul>
+        <li><b>Turn on:</b> a <code>peers.&lt;name&gt;</code> entry with its key in <code>PEER_&lt;NAME&gt;_KEY</code> (at least 32 characters, distinct per peer), <code>peerRelay.signingKeyFromEnv</code> naming an Ed25519 key (<code>openssl genpkey -algorithm ed25519</code>), and the peer's <code>state: on</code>. The relay starts whenever any peer's <code>state</code> is not <code>off</code>.</li>
+        <li><b><code>ask_peer { peer, skill, question, params? }</code></b> is offered only in triage full runs, never the first look, at most 4 calls (2 to <code>qa</code>) within the run's remaining wall clock. <code>params</code> is checked against the skill's schema from the peer's card before anything is sent.</li>
+        <li><b>Where it is offered:</b> <code>allowedChannels</code> (empty means everywhere; phase 1 checks the triage channel). <code>mode</code> is consult only in phase 1; <code>state: shadow</code> records without offering.</li>
+        <li><b>Know-how:</b> <code>triage.channelPacks</code> gives a team's channels a pack that says which clusters and questions fit each alert type; <code>agent.entries.triage</code> still applies to every triage.</li>
+        <li><b>What comes back:</b> the peer's answer enters the triage ledger as an <code>agent</code> entry, cited with the peer's name, and is fenced as untrusted data in tool output. A verdict needs an observed entry too; when every resolving citation is <code>agent</code> trust, the verdict's confidence drops to <code>low</code>.</li>
+        <li><b>Who is asking:</b> the relay signs an EdDSA (Ed25519) requester JWT per task and publishes the JWKS on the relay port; the team's module verifies every task and applies its own channel and user checks.</li>
+        <li><b>When it fails:</b> a late or failed answer is a blind spot in the reply, never a delay. Peer tasks live in Redis with <b>no memory fallback</b>: with Redis configured and failing, the peer is not offered, the full run gets a blind-spot note naming the unreachable peer (the failure is not cached as absence), and the relay answers 503. Without Redis, the store is in memory and the chart allows one replica.</li>
+        <li><b>Not built yet:</b> Slack delegation, <code>mode: delegate</code>, delivery states, and the O2 panel's waiting use (phase 2).</li>
+      </ul>
+<pre>peers:
+  networking:
+    keyFromEnv: PEER_NETWORKING_KEY
+    skills: [qa, path, topology, versions]
+    mode: [consult]
+    state: on
+    allowedChannels: [C0123456789]
+peerRelay:
+  port: 3002
+  signingKeyFromEnv: PEER_RELAY_SIGNING_KEY</pre>
+      <p class="src">Code: <code>src/peers/</code>, <code>src/entries/peer-relay.ts</code>; design: <code>docs/design/015-peer-agents.md</code>.</p>
     </section>
 
     <section class="sub" id="flow-admission" aria-labelledby="flow-admission-h">
@@ -718,7 +748,7 @@ const NODES = {
   mcp:    { col: "svc", kind: "ext", name: "MCP tool servers", sub: "OpenObserve logs · metrics · alerts",
             what: "The tools agent runs can use, such as OpenObserve logs, metrics and alerts. Calls run as Moose's read-only service account; in the O2 panel they can run as the asking user instead (<code>o2Gateway.auth: user</code>). Each run gets only the servers its entry or route names." },
   redis:  { col: "svc", kind: "store", name: "Redis", sub: "shared short-term memory",
-            what: "Shared state between Moose replicas: events already seen, conversation locks, which copy owns an alert, and the alert admission verdict cache. If Redis is down, each copy falls back to its own memory." },
+            what: "Shared state between Moose replicas: events already seen, conversation locks, which copy owns an alert, the alert admission verdict cache, and peer tasks for the relay. If Redis is down, each copy falls back to its own memory for all of these except peer tasks, which have no fallback: the relay and <code>ask_peer</code> answer unavailable." },
   s3:     { col: "svc", kind: "store", name: "S3", sub: "run records · leases",
             what: "Durable records: routine leases and results, report bundles, triage runs and ratings." },
   conf:   { col: "svc", kind: "ext", name: "Confluence", sub: "report pages",

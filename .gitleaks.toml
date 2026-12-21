@@ -18,3 +18,12 @@ paths = [
 description = "redaction test fixtures"
 targetRules = ["curl-auth-header", "generic-api-key", "github-pat"]
 paths = ['''test/tools\.test\.ts''']
+
+# A synthetic relay key the first peer-relay commit used as a test fixture, before the fixtures became repeated
+# letters. Only that commit, that rule and that file.
+[[allowlists]]
+description = "synthetic peer relay test key in its first commit"
+condition = "AND"
+targetRules = ["generic-api-key"]
+commits = ["778d0450e9c7b34cd24fd4e2c20d7714d6b454a7"]
+paths = ['''test/peer-relay\.test\.ts''']

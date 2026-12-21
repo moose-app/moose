@@ -152,7 +152,9 @@ export class PiAgentRunner implements AgentRunner {
     const shared = [...(submit ? [submit] : []), ...skillPackTools(index), ...extra];
     const taken = new Set(shared.map((t) => t.name));
     // A run's own tool never shadows a shared one: two tools with one name would leave the guard unable to tell them apart.
-    const own = (input.tools ?? []).filter((t) => {
+    // `runTools` are built from the run's soft deadline (triage's `ask_peer`), so a run scoped tool stays inside its budget.
+    const runTools = input.runTools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
+    const own = [...(input.tools ?? []), ...runTools].filter((t) => {
       if (!taken.has(t.name)) {
         taken.add(t.name);
         return true;

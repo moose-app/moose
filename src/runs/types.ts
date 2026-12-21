@@ -100,6 +100,11 @@ export interface RunInput {
   /** Tools of this run only, next to the shared ones (O2: opening a query in the user's page). Set by the entry's code. */
   tools?: AgentTool<any>[];
   /**
+   * Tools of this run that need its budget (triage: `ask_peer`, whose deadline is `softDeadline` less a wrap-up
+   * margin). Called once when the run starts, with the run's soft deadline; merged with `tools` before shared names win.
+   */
+  runTools?: (run: { softDeadline: number }) => AgentTool<any>[];
+  /**
    * A line the model sees before a tool's result, set by the entry's code (triage: the evidence id to cite). Called
    * once for each tool call that ran, with the arguments that ran; undefined leaves the result as it is.
    */

@@ -28,6 +28,22 @@ config:
   #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod],
   #                allowedChannels: [C0123456789], allowedDmUsers: [U0123456789] }   # optional: where it may start
   #   kb-collect: { triggers: ["file (?:this|it)"] }
+  # Other teams' agents (docs/design/015-peer-agents.md): peers dial out to the relay; the chart adds the relay's
+  # container and Service ports when any peer's state is not off.
+  peers: {}
+  #   team-agent:
+  #     displayName: Team agent
+  #     owner: { team: networking, slack: C0123456789 }
+  #     keyFromEnv: TEAM_AGENT_KEY     # Secret; optional nextKeyFromEnv while rotating the key
+  #     description: Answers questions about the team's networks and services.
+  #     skills: [path, topology]
+  #     mode: [consult]
+  #     state: "on"                    # off (default), shadow, on: anything else starts the relay; quote it
+  # The relay peers dial out to (docs/design/015 §5); its port must differ from slack.port and o2Gateway.port.
+  # peerRelay:
+  #   port: 3002                     # default
+  #   issuer: neotags                # JWT iss; default bot.name
+  #   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY    # Secret; Ed25519 PKCS#8 PEM; optional nextSigningKeyFromEnv
   onyx:
     baseUrl: https://onyx.example.com
     ingestionPath: /api/ingestion
@@ -102,13 +118,34 @@ routinesJob:
   resources:
     requests: { cpu: 10m, memory: 64Mi }
     limits: { memory: 256Mi }
+  # With existingSecret empty the Pods read the job key from AWS Secrets Manager instead of the Secret. Give them a
+  # secret of their own holding only the job key (SecretString {"MOOSE_JOB_KEY": "..."}: the name fire reads, whatever
+  # config.jobsApi.callers.job.keyFromEnv is) and a role that can read only it, so a Job never reaches the bot's
+  # secrets. The bot's own secret needs the same key under keyFromEnv.
+  awsSecretsManager:
+    secretIds: []    # e.g. [neotags/moose-job-key]
+    region: ""       # empty: awsSecretsManager.region
+  serviceAccount:
+    annotations: {}  # e.g. eks.amazonaws.com/role-arn for IRSA (not needed with EKS Pod Identity)
 
 # Secret holding SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with config.jira.baseUrl), LLM_API_KEY (optional), O2_AGENT_API_KEY (with
 # config.o2Gateway.enabled), the jobsApi callers' keys (config.jobsApi.callers[].keyFromEnv), O2_ADMISSION_KEY (with
-# config.admission.enabled) and the MCP header values
-# named in config.mcp.servers[].headersFromEnv.
+# config.admission.enabled), the MCP header values
+# named in config.mcp.servers[].headersFromEnv, and with config.peers the peers' keys (keyFromEnv, and
+# nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv).
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
+# Empty: no Secret is mounted (neotags then needs awsSecretsManager or extraEnv for its credentials).
 existingSecret: neotags-secrets
+
+# Credentials from AWS Secrets Manager, merged under env vars (env wins). Each secret's SecretString is a JSON object
+# mapping env var names to string values, e.g. { "SLACK_BOT_TOKEN": "xoxb-..." }; multiple secrets merge in listed
+# order, later ones winning. Needs AWS credentials on the Pod (serviceAccount.annotations for IRSA, or Pod Identity)
+# and IAM permission to call secretsmanager:GetSecretValue on these secrets. Env vars from existingSecret, extraEnv
+# and the chart still take priority. The routines' Pods do not use this: see routinesJob.awsSecretsManager.
+awsSecretsManager:
+  enabled: false
+  secretIds: []      # secret names or ARNs; e.g. [neotags/moose]
+  region: ""         # AWS_SECRETS_MANAGER_REGION, for these secrets only; empty: AWS_REGION (e.g. injected by IRSA)
 
 # Skill packs (Agent Skills) mounted read-only at /etc/neotags/skills. The ConfigMap is made outside the chart (its keys
 # are paths, which ConfigMap keys cannot hold, so it is mapped with `items`): one item per file, key -> path, e.g.
@@ -168,6 +205,19 @@ service:
   port: 80
   o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
 
+# The relay peers dial out to (docs/design/015 §5.3), its own Service and optional Ingress (templates/peer-relay.yaml;
+# rendered when any config.peers entry's state is not off). The edge needs a proxy read timeout of at least 30 s (a pull
+# holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post answers.
+peerRelay:
+  service:
+    port: 80
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: relay.example.com
+    tls: []          # [{secretName: ..., hosts: [...]}]
+
 # Ingress NetworkPolicy for the Pod (off: the cluster's own policies apply). Only the listed peers reach each port.
 networkPolicy:
   enabled: false
@@ -177,6 +227,9 @@ networkPolicy:
   o2Gateway:         # peers of the O2 entry port: OpenObserve
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: openobserve }
+  # Peers of the relay port, e.g. the edge or the peers' egress: [{ namespaceSelector: {...}, podSelector: {...} }].
+  # Required while any peer's state is not off: an empty list would block every peer.
+  peerRelay: []
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).
   jobsApi: []
@@ -187,6 +240,8 @@ networkPolicy:
   # sandboxes reach only their declared hosts through its proxy, and that proxy's own reach is what this allows.
   # Empty: egress is not restricted by this chart. Set it to the LLM gateway, MCP servers, Onyx, the OTLP collector
   # and the hosts skill packs declare, e.g. [{ to: [{ namespaceSelector: {...} }], ports: [{ port: 443 }] }].
+  # With awsSecretsManager (or S3 artifacts) also allow the regional AWS endpoints on 443: secretsmanager.<region>,
+  # sts.<region> (IRSA's AssumeRoleWithWebIdentity), s3.<region>; EKS Pod Identity adds the agent at 169.254.170.23:80.
   # DNS (port 53 to networkPolicy.dns) is added when this list is set.
   egress: []
   # Where DNS goes when egress is restricted: CoreDNS pods in any namespace by default. With NodeLocal DNSCache add

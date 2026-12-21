@@ -25,7 +25,7 @@ export class MemoryArtifactStore implements ArtifactStore {
     return o && { ...o };
   }
 
-  async put(key: string, body: string, cond: Condition = {}): Promise<{ etag: string }> {
+  async put(key: string, body: string | Uint8Array, cond: Condition = {}, _opts?: { contentType?: string }): Promise<{ etag: string }> {
     this.fault("put", key);
     const cur = this.objects.get(key);
     if (cond.ifNoneMatch === "*" && cur) throw new PreconditionError(412, key);
@@ -34,7 +34,9 @@ export class MemoryArtifactStore implements ArtifactStore {
       if (cur.etag !== cond.ifMatch) throw new PreconditionError(412, key);
     }
     const etag = `"m${++this.seq}"`;
-    this.objects.set(key, { body, etag });
+    // Same text view as S3's `get` (its Body is decoded as UTF-8); bytes are not kept as a byte array here.
+    const text = typeof body === "string" ? body : Buffer.from(body).toString("utf8");
+    this.objects.set(key, { body: text, etag });
     return { etag };
   }
 

@@ -212,6 +212,26 @@ describe("S3 artifact store", () => {
       { Bucket: "b", Prefix: "jobs/r/", Delimiter: "/", ContinuationToken: "t2" },
     ]);
   });
+
+  it("sends bytes and an explicit content type for peer images, and the extension type otherwise", async () => {
+    const { store, sent } = fake(() => ({ ETag: '"new"' }));
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await store.put("peers/net/t-1/abc.png", png, undefined, { contentType: "image/png" });
+    expect(sent[0]!.input).toMatchObject({ Key: "peers/net/t-1/abc.png", Body: png, ContentType: "image/png" });
+    expect(sent[0]!.input.Body).toBe(png);
+    const text = new TextEncoder().encode("hi");
+    await store.put("peers/net/t-1/abc.bin", text);
+    expect(sent[1]!.input).toMatchObject({ Body: text, ContentType: "text/plain; charset=utf-8" });
+  });
+});
+
+describe("memory artifacts with bytes", () => {
+  it("stores ASCII bytes as the same text get() returns, and ignores contentType", async () => {
+    const store = new MemoryArtifactStore();
+    await store.put("peers/net/t-1/a.txt", new TextEncoder().encode("hi there"), undefined, { contentType: "image/png" });
+    expect(await store.get("peers/net/t-1/a.txt")).toMatchObject({ body: "hi there" });
+    expect(store.objects.get("peers/net/t-1/a.txt")?.body).toBe("hi there");
+  });
 });
 
 describe("S3 answers to the lease and its records", () => {
