@@ -2,10 +2,11 @@ export { EXECUTED_ARGS, executedArgs, RESULT_DATA, resultData, SPAN_ATTRIBUTES, 
 import { Agent, type AgentTool, type BeforeToolCallResult, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Config, Effort } from "../config/index.js";
 import type { Decision } from "../guardrails/policy.js";
-import { endChatSpan, guarded, startChatSpan, ToolSpans, type ChatRequest } from "../telemetry/spans.js";
+import { endChatSpan, startChatSpan, ToolSpans, type ChatRequest } from "../telemetry/spans.js";
 import { executedArgs, spanAttributes } from "./executed.js";
 import { promptMessages } from "./message.js";
-import { createLlmModels, type LlmModels } from "../llm/models.js";
+import { createLlmModels, isPriced, type LlmModels } from "../llm/models.js";
+import { resilientStream } from "../runs/stream.js";
 
 /** The configured effort as a pi thinking level; unset leaves the gateway's default. */
 export const thinkingLevel = (e: Effort | undefined): ThinkingLevel | undefined => (e === undefined ? undefined : e === "none" ? "off" : e);
@@ -54,11 +55,12 @@ export function agentChatRequest(
   model: { id: string },
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
-  o: { captureContent: boolean; effort?: string; phase?: string; attempt?: number; images?: number },
+  o: { captureContent: boolean; gateway?: string; effort?: string; phase?: string; attempt?: number; images?: number },
 ): ChatRequest {
   return {
     model: model.id,
     chain: "agent",
+    ...(o.gateway && { gateway: o.gateway }),
     ...(o.effort && { effort: o.effort }),
     purpose: "agent",
     ...(o.images && { images: o.images }),
@@ -72,33 +74,10 @@ export function agentChatRequest(
   };
 }
 
-/** Each model turn of an agent loop becomes a chat span, like a PiLlmClient call; tool calls show in its reply. */
-export function tracedStreamFn(inner: StreamFn, opts: { captureContent: boolean; effort?: string }): StreamFn {
-  return async (model, context, options) => {
-    const span = startChatSpan(agentChatRequest(model, context, options, opts));
-    let stream: Awaited<ReturnType<StreamFn>>;
-    try {
-      stream = await inner(model, context, options);
-    } catch (err) {
-      endChatSpan(span, { error: (err as Error).message });
-      throw err;
-    }
-    // Not awaited: the agent loop consumes the stream. Both handlers are guarded, so neither can reject.
-    guarded(
-      () =>
-        stream.result().then(
-          (msg) => endChatSpan(span, { msg, captureContent: opts.captureContent }),
-          (err: unknown) => endChatSpan(span, { error: String((err as Error)?.message ?? err) }),
-        ),
-      undefined,
-    );
-    return stream;
-  };
-}
-
 /** A tool-using agent on the configured gateway. Every tool call passes `guard` first. */
 export function createAgent(cfg: Config, spec: AgentSpec, llmModels: LlmModels = createLlmModels(cfg)): Agent {
-  const effort = llmModels.policy.steps("agent")[0]?.effort;
+  const step = llmModels.policy.steps("agent")[0];
+  const effort = step?.effort;
   const level = thinkingLevel(effort);
   const tools = new ToolSpans({ captureContent: cfg.telemetry.captureContent });
   const agent = new Agent({
@@ -108,9 +87,32 @@ export function createAgent(cfg: Config, spec: AgentSpec, llmModels: LlmModels =
       tools: spec.tools,
       ...(level && { thinkingLevel: level }),
     },
-    streamFn: tracedStreamFn(llmModels.models.streamSimple.bind(llmModels.models), {
-      captureContent: cfg.telemetry.captureContent,
-      ...(effort && { effort }),
+    // Same stream wrapper as the RunManager's runner: thinking-block capture/replay (a thinking model fails its
+    // second tool-loop request without it), transient retries, and the request-body fields a one-shot call adds.
+    streamFn: resilientStream(llmModels.models.streamSimple.bind(llmModels.models), {
+      firstTokenMs: cfg.llm.failover.firstTokenTimeoutSec * 1000,
+      idleMs: cfg.llm.timeoutMs,
+      maxRetries: cfg.llm.maxRetries,
+      ...(cfg.llm.extraBody && { extraBody: cfg.llm.extraBody }),
+      ...(step?.effortBody && { effortBody: step.effortBody }),
+      // Unconditional like the runner's (pi-runner.ts): an unset chain effort sends no reasoning setting at all,
+      // not the "none" effortBody, leaving the gateway's default.
+      effort: () => effort,
+      // Resolved sampling temperature: a number sends it, null sends none.
+      ...(typeof step?.temperature === "number" && { temperature: step.temperature }),
+      // One chat span per gateway request, retries included; `priced` records the model's cost.
+      onAttempt: (attempt, request, options) => {
+        const span = startChatSpan({
+          ...agentChatRequest(llmModels.model, request, options, {
+            captureContent: cfg.telemetry.captureContent,
+            ...(step?.gateway && { gateway: step.gateway }),
+            ...(effort && { effort }),
+            attempt,
+          }),
+          priced: isPriced(llmModels.model),
+        });
+        return (msg) => endChatSpan(span, { msg, captureContent: cfg.telemetry.captureContent });
+      },
     }),
     beforeToolCall: toBeforeToolCall(spec.guard, (id, reason) => tools.denied(id, reason)),
   });
