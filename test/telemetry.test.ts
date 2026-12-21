@@ -1,9 +1,12 @@
 import { pino } from "pino";
+import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { diag } from "@opentelemetry/api";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
-import { tracedStreamFn } from "../src/agent/index.js";
+import { agentChatRequest } from "../src/agent/index.js";
+import { resilientStream } from "../src/runs/stream.js";
+import { scripted, type Reply } from "./fake-stream.js";
 import { endChatSpan, inSpan, MAX_PROMPT_CHARS, recordedPrompt, startChatSpan } from "../src/telemetry/spans.js";
 import { PiLlmClient } from "../src/llm/client.js";
 import { createLlmModels } from "../src/llm/models.js";
@@ -35,6 +38,17 @@ const msg = (over: object = {}) =>
     role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", model: "m1",
     usage: { input: 30, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 37 }, ...over,
   }) as never;
+
+/** The chat-span wiring both agent paths (createAgent, the RunManager's runner) share: resilientStream + onAttempt. */
+const tracedAgentStream = (inner: ReturnType<typeof scripted>, o: { captureContent: boolean; effort?: string }) =>
+  resilientStream(inner as never, {
+    firstTokenMs: 1000,
+    maxRetries: 0,
+    onAttempt: (attempt, request, options) => {
+      const span = startChatSpan(agentChatRequest({ id: "m1" }, request as never, options as never, { captureContent: o.captureContent, ...(o.effort && { effort: o.effort }), attempt }));
+      return (m) => endChatSpan(span, { msg: m as never, captureContent: o.captureContent });
+    },
+  });
 
 describe("telemetry config", () => {
   it("is on only when an OTLP endpoint is set and the SDK is not disabled", () => {
@@ -270,9 +284,7 @@ describe("agent traces", () => {
       content: [{ type: "toolCall", id: "1", name: "search", arguments: { q: "disk" } }],
       stopReason: "toolUse",
     });
-    const inner = vi.fn(async () => ({ result: async () => reply }) as never);
-    const stream = tracedStreamFn(inner, { captureContent: true, effort: "high" });
-    const s = await stream({ id: "m1" } as never, { messages: [{ role: "user", content: "why is disk full?", timestamp: 0 }] } as never);
+    const s = await tracedAgentStream(scripted([reply]), { captureContent: true, effort: "high" })({ id: "m1" } as never, { messages: [{ role: "user", content: "why is disk full?", timestamp: 0 }] } as never);
     await s.result();
     const [span] = (await flushed()).filter((x) => x.name === "chat m1");
     expect(span!.attributes).toMatchObject({
@@ -284,7 +296,8 @@ describe("agent traces", () => {
     expect(messages(span!, "output")).toEqual([
       { role: "assistant", content: 'search({"q":"disk"})', parts: [{ type: "tool_call", id: "1", name: "search", arguments: '{"q":"disk"}' }], finish_reason: "tool_calls" },
     ]);
-    expect(span!.attributes["neotags.llm.attempt"]).toBeUndefined();
+    // One span per gateway request, retries included: even the only attempt is numbered.
+    expect(span!.attributes["neotags.llm.attempt"]).toBe(0);
   });
 
   // An eval reads each round's thinking, not only what the model said; reasoning is content, redacted like it.
@@ -355,10 +368,19 @@ describe("tracing never fails the traced work", () => {
   });
 
   it("does not leave an unhandled rejection when an agent reply cannot be traced", async () => {
-    const inner = vi.fn(async () => ({ result: async () => ({ content: null }) }) as never);
-    const s = await tracedStreamFn(inner, { captureContent: true })({ id: "m1" } as never, { messages: [{ role: "user", content: 1 }] } as never);
+    // A reply whose content cannot be walked (null): tracing it must not reject the agent's result() either.
+    const broken = fauxAssistantMessage(null as never);
+    const inner = vi.fn(async () => {
+      const s = createAssistantMessageEventStream();
+      void (async () => {
+        s.push({ type: "start", partial: { ...broken, content: [] } });
+        s.push({ type: "done", reason: "stop", message: broken });
+      })();
+      return s;
+    });
+    const s = await tracedAgentStream(inner as never, { captureContent: true })({ id: "m1" } as never, { messages: [{ role: "user", content: 1 }] } as never);
     await s.result();
-    await new Promise((r) => setTimeout(r, 0)); // vitest fails the run on an unhandled rejection
+    await new Promise<void>((r) => setImmediate(r)); // vitest fails the run on an unhandled rejection
   });
 
   it("records what inSpan's work threw, and rethrows it as it was", async () => {
