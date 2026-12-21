@@ -37,6 +37,7 @@ function fakes(o: { draft?: object; jira?: Partial<JiraClient>; deps?: Partial<T
     permalink: vi.fn(async (_c: string, ts: string) => `https://slack.test/p/${ts}`),
     channel: vi.fn(async () => ({ id: "C1", name: "ops", kind: o.kind ?? ("public" as const) })),
     userName: vi.fn(async (id) => (id === "U1" ? "Ann" : id)),
+    userIdentity: vi.fn(async () => ({ bot: false, deleted: false, guest: false, stranger: false })),
     download: vi.fn(async () => Buffer.alloc(0)),
   };
   const llm: LlmClient = {

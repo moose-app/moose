@@ -1,12 +1,14 @@
 import { createKbAsk } from "./kb-ask/index.js";
 import { createKbCollect } from "./kb-collect/index.js";
 import { createKbFiles } from "./kb-files/index.js";
+import { createOpshubAsk } from "./opshub-ask/index.js";
 import { createTicketCreate } from "./ticket-create/index.js";
 import type { Config } from "../config/index.js";
 import type { CodeSkill } from "./types.js";
 
 /** Every skill the bot ships with, in the order the router lists them. */
-export const allSkills = (): CodeSkill[] => [createKbCollect(), createKbFiles(), createKbAsk(), createTicketCreate()];
+export const allSkills = (cfg: Pick<Config, "opshub">): CodeSkill[] =>
+  [createKbCollect(), createKbFiles(), createKbAsk(), createTicketCreate(), createOpshubAsk(cfg)];
 
 /**
  * The skills left after `skills.disabled`. A disabled skill is not registered at all, so the router
@@ -26,7 +28,15 @@ export function selectSkills(all: CodeSkill[], disabled: string[]): CodeSkill[] 
  * Without jira.baseUrl it is not registered at all, so its fixed triggers ("create a ticket") don't take requests from
  * a configured agent route or the router.
  */
-export function skillsFor(cfg: Pick<Config, "skills" | "jira">): CodeSkill[] {
-  const off = cfg.jira.baseUrl ? cfg.skills.disabled : [...new Set([...cfg.skills.disabled, "ticket-create"])];
-  return selectSkills(allSkills(), off);
+export function skillsFor(cfg: Pick<Config, "skills" | "jira" | "opshub">): CodeSkill[] {
+  // ticket-create needs Jira, opshub-ask the gateway: without baseUrl each is not registered at all, so its
+  // fixed triggers don't take requests from a configured agent route or the router.
+  const off = [
+    ...new Set([
+      ...(cfg.jira.baseUrl ? [] : ["ticket-create"]),
+      ...(cfg.opshub.baseUrl ? [] : ["opshub-ask"]),
+      ...cfg.skills.disabled,
+    ]),
+  ];
+  return selectSkills(allSkills(cfg), off);
 }

@@ -37,6 +37,7 @@ function fakes(opts: { messages?: SlackMessage[]; kind?: "public" | "private" | 
     permalink: vi.fn(async (_c: string, ts: string) => `https://slack.test/p/${ts}`),
     channel: vi.fn(async () => ({ id: "C1", name: "ops", kind: opts.kind ?? "public" })),
     userName: vi.fn(async (id) => (id === "U1" ? "Ann" : id)),
+    userIdentity: vi.fn(async () => ({ email: "ann@example.test", bot: false, deleted: false, guest: false, stranger: false })),
     download: vi.fn(async () => Buffer.alloc(0)),
   };
   const replies = [...(opts.llmReplies ?? [JSON.stringify(goodSummary)])];

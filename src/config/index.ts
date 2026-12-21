@@ -14,7 +14,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create", "opshub-ask"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -191,6 +191,34 @@ const fileSchema = z.object({
       maxDuplicates: z.number().int().min(0).max(10).default(3),
     })
     .prefault({}),
+  // opshub-ask: read-only OpsHub lookups (tickets, incidents, alerts, devices, racks) answered as the asking
+  // user over a signed-ticket admin gateway. Off without baseUrl. Secrets from env: OPSHUB_GATEWAY_ACCESS_KEY,
+  // OPSHUB_GATEWAY_API_SECRET (with opshub.baseUrl, missing either fails startup). Answers are ephemeral:
+  // only the asker sees them, with the asker's own OpsHub permissions.
+  opshub: z
+    .object({
+      // The admin gateway's base url, e.g. https://gw.example.internal
+      baseUrl: z.string().url().optional(),
+      // The gateway app this deployment signs tickets as (part of the signature; set by the gateway owner).
+      appName: z.string().min(1).optional(),
+      // OpsHub's web ui, for deep links in answers; without it no links are rendered.
+      webBaseUrl: z.string().url().optional(),
+      // Slack user ids that may use opshub-ask; empty: anyone (still needs a profile email).
+      allowedUsers: z.array(z.string()).default([]),
+      // Channel ids where opshub-ask answers; empty: DMs and any channel. DMs are always allowed.
+      allowedChannels: z.array(z.string()).default([]),
+      // Profile email suffixes allowed to identify the asker; empty: any email domain.
+      emailDomains: z.array(z.string()).default([]),
+      // Results per list op (clamped into every request).
+      maxResults: z.number().int().positive().max(25).default(10),
+      // One gateway call's deadline, ticket and exchange included.
+      timeoutMs: z.number().int().positive().default(10_000),
+      // Names the OpsHub environment in the ephemeral footer (e.g. a test/staging name); default "OpsHub".
+      label: z.string().min(1).optional(),
+      // Allow a plain-http gateway baseUrl. The gateway token is the asker's full session, so http is opt-in.
+      allowInsecure: z.boolean().default(false),
+    })
+    .prefault({}),
   onyx: z
     .object({
       baseUrl: z.string().url().optional(),
@@ -272,6 +300,7 @@ const fileSchema = z.object({
           fileSummary: z.number().int().positive().default(1200), // description, contents, key facts of a file
           answer: z.number().int().positive().default(1200), // kb-ask answer
           ticket: z.number().int().positive().default(1500), // ticket-create: one draft (summary, description, labels)
+          lookup: z.number().int().positive().default(400), // opshub-ask: one lookup plan JSON
         })
         .prefault({}),
       // Prompt budget for summaries and answers, in tokens. Default: half the context window minus the
@@ -677,6 +706,15 @@ const fileSchema = z.object({
   if (cfg.o2Gateway.enabled && cfg.o2Gateway.auth === "user" && Object.keys(cfg.o2Gateway.orgs).length === 0) {
     ctx.addIssue({ code: "custom", path: ["o2Gateway", "auth"], message: 'auth "user" needs o2Gateway.orgs: a run only gets its page org\'s server' });
   }
+  // The gateway signs every ticket request with the app name; without it no signature is possible.
+  if (cfg.opshub.baseUrl && !cfg.opshub.appName) {
+    ctx.addIssue({ code: "custom", path: ["opshub", "appName"], message: "opshub.baseUrl needs opshub.appName (the gateway app this deployment signs as)" });
+  }
+  // The exchanged token is the asker's full gateway session: refuse to send it over the network in cleartext.
+  // Parsed with URL (zod's .url() already accepted it) so casing cannot skip the check and only https passes.
+  if (cfg.opshub.baseUrl && new URL(cfg.opshub.baseUrl).protocol !== "https:" && !cfg.opshub.allowInsecure) {
+    ctx.addIssue({ code: "custom", path: ["opshub", "baseUrl"], message: "opshub.baseUrl must be https unless opshub.allowInsecure is set (the gateway token is a full session)" });
+  }
   for (const [name, r] of Object.entries(cfg.routes)) {
     const at = (...path: (string | number)[]) => ["routes", name, ...path];
     r.triggers.forEach((t, i) => {
@@ -795,6 +833,8 @@ export interface Secrets {
   onyxApiKey?: string;
   /** The Jira account behind ticket-create: JIRA_API_TOKEN, plus JIRA_EMAIL with jira.flavor cloud. Set with jira.baseUrl. */
   jira?: { email?: string; token: string };
+  /** The gateway credentials opshub-ask signs tickets with: OPSHUB_GATEWAY_ACCESS_KEY, OPSHUB_GATEWAY_API_SECRET. Set with opshub.baseUrl. */
+  opshub?: { accessKey: string; apiSecret: string };
   /** Bearer key for the LLM gateway; optional for gateways that need none. */
   llmApiKey?: string;
   /** Keys of extra LLM gateways (llm.gateways.<name>.apiKeyEnv), by gateway name; never from the config file. */
@@ -918,10 +958,16 @@ function peerSigning(env: NodeJS.ProcessEnv, relay: Config["peerRelay"]): { key:
  * Startup warnings from config that are not errors (e.g. a peer's `delegate` mode, not built in phase 1). Returned
  * and emitted by `loadConfig` as Node process warnings so an operator sees them without failing startup.
  */
-export function configWarnings(cfg: Pick<Config, "peers">): string[] {
+export function configWarnings(cfg: Pick<Config, "peers" | "opshub">): string[] {
   const warnings: string[] = [];
   for (const [name, peer] of Object.entries(cfg.peers)) {
     if (peer.mode.includes("delegate")) warnings.push(`peers.${name}: mode "delegate" is not built in phase 1; only "consult" is offered`);
+  }
+  if (cfg.opshub.baseUrl && cfg.opshub.allowedUsers.length === 0) {
+    warnings.push("opshub.allowedUsers is empty: every Slack user with a profile email can ask OpsHub lookups as themselves");
+  }
+  if (cfg.opshub.baseUrl && cfg.opshub.allowInsecure) {
+    warnings.push("opshub.allowInsecure is on: the gateway session token travels in cleartext");
   }
   return warnings;
 }
@@ -986,6 +1032,7 @@ export function loadConfig(
       slackAppToken: file.slack.mode === "socket" ? required(env, "SLACK_APP_TOKEN") : undefined,
       onyxApiKey: env.ONYX_API_KEY,
       ...(file.jira.baseUrl && { jira: { ...(file.jira.flavor === "cloud" && { email: required(env, "JIRA_EMAIL") }), token: required(env, "JIRA_API_TOKEN") } }),
+      ...(file.opshub.baseUrl && { opshub: { accessKey: required(env, "OPSHUB_GATEWAY_ACCESS_KEY"), apiSecret: required(env, "OPSHUB_GATEWAY_API_SECRET") } }),
       llmApiKey: env.LLM_API_KEY || undefined,
       gatewayKeys,
       o2AgentKey,

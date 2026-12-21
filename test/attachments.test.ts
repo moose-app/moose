@@ -326,6 +326,7 @@ function fakes(opts: { messages?: SlackMessage[]; kind?: "public" | "private" | 
     permalink: vi.fn(async (_c: string, ts: string) => `https://slack.test/p/${ts}`),
     channel: vi.fn(async () => ({ id: "C1", name: "ops", kind: opts.kind ?? "public" })),
     userName: vi.fn(async (id) => id),
+    userIdentity: vi.fn(async () => ({ bot: false, deleted: false, guest: false, stranger: false })),
     download: vi.fn(async (f: SlackFile) => {
       const d = opts.downloads?.[f.id];
       if (d instanceof Error) throw d;

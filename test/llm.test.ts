@@ -33,7 +33,7 @@ describe("llm config", () => {
 describe("llm limits config", () => {
   it("defaults to the previously hard-coded values", () => {
     const { llm } = cfgFor();
-    expect(llm.outputTokens).toEqual({ router: 200, admission: 200, notes: 1500, summary: 3000, fileSummary: 1200, answer: 1200, ticket: 1500 });
+    expect(llm.outputTokens).toEqual({ router: 200, admission: 200, notes: 1500, summary: 3000, fileSummary: 1200, answer: 1200, ticket: 1500, lookup: 400 });
     expect(llm).toMatchObject({ temperature: 0, charsPerToken: 4, contextWindow: 128_000, maxTokens: 8192 });
     expect(llm.extraBody).toEqual({});
   });
