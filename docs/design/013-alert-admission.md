@@ -167,7 +167,7 @@ On `GET /metrics`; label values are fixed sets.
 | `neotags_admission_tripwire_total` | counter | |
 | `neotags_shared_state_errors_total` | counter (existing) | new `op="admission"` |
 
-The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `neotags.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`; a holdout sample adds `holdout: true` and `firing_started_at`). Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
+The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `neotags.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`, and the request's `firing_started_at`, left out when null; a holdout sample adds `holdout: true`). A firing is evaluated many times, so count firings by `org`, `alert_id`, `group_key` hash and `firing_started_at`. Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
 
 ## 6. Fixtures
 
@@ -257,7 +257,7 @@ A share of the decisions that would suppress is answered `annotate` instead, so 
 Triage handles a sampled alert like any other, and its 👍/👎 is the label for the decision that would have been made. To join them:
 
 1. Find the sample: span events `admission.result` with `holdout = true`; the event gives `id`, and its span gives `neotags.admission.org` and `.alert_id`.
-2. Find the sampled notification's Slack thread (the caller stores `id` with the notification). The event's `firing_started_at` is an extra check that it is the same firing. Triage's reply in it carries message metadata whose `record` is the run record key (`replyMetadata`, 006).
+2. Find the sampled notification's Slack thread (the caller stores `id` with the notification). The event's `firing_started_at`, when present, is an extra check that it is the same firing. Triage's reply in it carries message metadata whose `record` is the run record key (`replyMetadata`, 006).
 3. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` equals the record key.
 
 When the reply's metadata has `triage` (a burst member shown under its leader's triage), the record and its ratings belong to the leader's triage, not to the sampled group: count them separately or leave them out.
