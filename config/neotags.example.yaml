@@ -23,6 +23,8 @@ skills:
 #                                 # bot answers; either: closed wherever they don't open it
 #     ephemeral: false            # reply only to the asker (postEphemeral) in a channel thread; a DM replies normally.
 #                                 # Required when mcp lists an auth: requester server, unless the route is DM-only
+#     linkHosts: []               # hosts whose http(s) links may stay in an answer of a route that lists an
+#                                 # auth: requester server; any other link becomes "[link removed]" (default: all)
 #   kb-collect: { triggers: ['file (?:this|it)'] }   # a built-in route takes only more triggers
 onyx:
   baseUrl: https://onyx.example.com
@@ -197,8 +199,9 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   requester:                    # signing for servers with auth: requester
 #     issuer: moose-requester     # JWT iss; default bot.name; must differ from the peer relay's issuer
 #     tokenTtlSec: 30             # JWT lifetime in seconds (exp - iat), 5..60; default 30
-#     emailDomains: []            # allowed email domains e.g. [example.com]; empty allows any; matched on the
-#                                 # domain of the email in the asker's Slack profile (needs the users:read.email scope)
+#     emailDomains: []            # allowed email domains e.g. [example.com]; required (non-empty) when any server has
+#                                 # auth: requester; matched on the domain of the email in the asker's Slack profile
+#                                 # (needs the users:read.email scope)
 #   maxArgChars: 16000
 #   connectTimeoutSec: 10
 #   callTimeoutSec: 60

@@ -10,6 +10,7 @@ import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { duration, listedDashboards, McpGuard, trailingLimit, type McpServerPolicy } from "../src/guardrails/tools.js";
 import { createMcpRequesterSigner, McpHub, startMcp, type McpRequesterSigner, type McpServerConfig } from "../src/mcp/index.js";
+import { neutralizeLinks } from "../src/router/agent.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { RunContext } from "../src/runs/types.js";
 import { SkillPackIndex } from "../src/skillpacks/index.js";
@@ -616,7 +617,7 @@ describe("MCP requester-authenticated servers", () => {
     await hub.start();
     expect(f.headers).toEqual([]);
     expect(hub.tools()).toEqual([]);
-    expect(hub.unavailable()).toEqual(["tools (needs the requester's identity)"]);
+    expect(hub.unavailable()).toEqual([]);
 
     const access = { asRequester: { userId: "U123", email: "Alice@Example.com", runId: "r-9" } };
     const run = await hub.forRun(access);
@@ -745,11 +746,13 @@ describe("MCP requester-authenticated servers", () => {
 mcp:
   servers:
     - { name: tools, url: "${f.url()}", auth: requester, allowTools: [tool_search] }
+  requester:
+    emailDomains: [example.com]
 routes:
   ask: { description: d, packs: [p], mcp: [tools], ephemeral: true }
 `;
     const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY }, () => yaml);
-    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: [] });
+    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: ["example.com"] });
     expect(cfg.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
     const hub = await startMcp(cfg, log, { MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY });
     cleanup.push(() => hub.close());
@@ -778,9 +781,11 @@ describe("mcp config", () => {
     expect(() => load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [] }\n")).toThrow();
   });
 
+  const requesterServer = { name: "tools", url: "https://tools.example.com/mcp", auth: "requester", allowTools: ["search"] };
+  const requesterDomains = { emailDomains: ["example.com"] };
   const requesterBase = (over: Record<string, unknown> = {}) => ({
     skillPacks: { packs: ["p"] },
-    mcp: { servers: [{ name: "tools", url: "https://tools.example.com/mcp", auth: "requester", allowTools: ["search"] }] },
+    mcp: { servers: [requesterServer], requester: requesterDomains },
     routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ephemeral: true } },
     ...over,
   });
@@ -796,18 +801,18 @@ describe("mcp config", () => {
     expect(cfg.mcp.servers[0]).not.toHaveProperty("audience");
     expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: [] });
     expect(cfg.secrets.requesterSigning).toBeUndefined();
-    const req = withKey(requesterBase({ mcp: { servers: [{ name: "tools", url: "https://tools.example.com/mcp", auth: "requester", audience: "t", allowTools: ["search"] }], requester: { tokenTtlSec: 60 } } }));
+    const req = withKey(requesterBase({ mcp: { servers: [{ ...requesterServer, audience: "t" }], requester: { tokenTtlSec: 60, ...requesterDomains } } }));
     expect(req.mcp.servers[0]).toMatchObject({ auth: "requester", audience: "t" });
-    expect(req.mcp.requester).toEqual({ tokenTtlSec: 60, emailDomains: [] });
+    expect(req.mcp.requester).toEqual({ tokenTtlSec: 60, emailDomains: ["example.com"] });
     expect(req.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
-    expect(withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 5 } } })).mcp.requester.tokenTtlSec).toBe(5);
-    expect(() => withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 4 } } }))).toThrow();
-    expect(() => withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 61 } } }))).toThrow();
+    expect(withKey(requesterBase({ mcp: { servers: [requesterServer], requester: { tokenTtlSec: 5, ...requesterDomains } } })).mcp.requester.tokenTtlSec).toBe(5);
+    expect(() => withKey(requesterBase({ mcp: { servers: [requesterServer], requester: { tokenTtlSec: 4, ...requesterDomains } } }))).toThrow();
+    expect(() => withKey(requesterBase({ mcp: { servers: [requesterServer], requester: { tokenTtlSec: 61, ...requesterDomains } } }))).toThrow();
   });
 
   it("refuses a requester server with headersFromEnv, missing or invalid signing keys and the peer relay's key", () => {
     const headerServer = requesterBase({
-      mcp: { servers: [{ ...requesterBase().mcp.servers[0], headersFromEnv: { Authorization: "TOKEN" } }] },
+      mcp: { servers: [{ ...requesterServer, headersFromEnv: { Authorization: "TOKEN" } }], requester: requesterDomains },
     });
     expect(() => withKey(headerServer)).toThrow(/cannot also set headersFromEnv/);
     // No requester server: the env var is not needed.
@@ -822,7 +827,7 @@ describe("mcp config", () => {
     // The relay's key (current or next) may not also sign requester tokens.
     const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: REQUESTER_KEY };
     const peerYaml = requesterBase({
-      mcp: { servers: requesterBase().mcp.servers, requester: { issuer: "neotags-requester" } },
+      mcp: { servers: [requesterServer], requester: { issuer: "neotags-requester", ...requesterDomains } },
       peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
       skillPacks: { packs: ["p", "qa"] },
     });
@@ -846,7 +851,7 @@ describe("mcp config", () => {
   });
 
   it("allows a requester server only in an agent route, never in a routine, triage or an O2 gateway org", () => {
-    const servers = requesterBase().mcp.servers;
+    const servers = [requesterServer];
     // No route lists it.
     expect(() => withKey(requesterBase({ routes: {} }))).toThrow(/needs an agent route that lists/);
     // A built-in route cannot list MCP servers at all.
@@ -854,7 +859,7 @@ describe("mcp config", () => {
     expect(() => withKey(requesterBase({ o2Gateway: { orgs: { default: "tools" } } }))).toThrow(/the O2 entry has no Slack requester to sign for/);
     const routine = {
       skillPacks: { packs: ["p"] },
-      mcp: { servers },
+      mcp: { servers, requester: requesterDomains },
       routines: {
         r1: {
           kind: "agent",
@@ -870,19 +875,19 @@ describe("mcp config", () => {
     expect(() => withKey(routine)).toThrow(/a routine has no Slack requester to sign for/);
     const triage = {
       skillPacks: { packs: ["p"] },
-      mcp: { servers },
+      mcp: { servers, requester: requesterDomains },
       triage: { platforms: [{ baseUrl: "https://obs.example.com", orgs: { default: "tools" } }] },
     };
     expect(() => withKey(triage)).toThrow(/triage has no Slack requester to sign for/);
   });
 
   it("keeps the requester issuer different from the peer relay's", () => {
-    const servers = requesterBase().mcp.servers;
+    const servers = [requesterServer];
     const routes = requesterBase().routes;
     expect(() =>
       withKey({
         skillPacks: { packs: ["p"] },
-        mcp: { servers, requester: { issuer: "relay" } },
+        mcp: { servers, requester: { issuer: "relay", ...requesterDomains } },
         routes,
         peerRelay: { issuer: "relay" },
       }),
@@ -891,26 +896,31 @@ describe("mcp config", () => {
       peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
     };
     const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: requesterKeypair() };
-    const base = { skillPacks: { packs: ["p", "qa"] }, mcp: { servers }, routes, ...peerOn };
+    const base = { skillPacks: { packs: ["p", "qa"] }, mcp: { servers, requester: requesterDomains }, routes, ...peerOn };
     // Default issuer equals the relay's default (bot.name): refused while peers are on.
     expect(() => withKey(base, peerEnv)).toThrow(/set it: the default \(neotags\) is the peer relay's issuer/);
     // An explicit, different issuer is accepted.
-    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "neotags-requester" } } }, peerEnv).mcp.requester.issuer).toBe("neotags-requester");
+    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "neotags-requester", ...requesterDomains } } }, peerEnv).mcp.requester.issuer).toBe("neotags-requester");
     // A configured relay issuer is checked even when no peer is active.
-    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers, requester: { issuer: "x" } }, routes, peerRelay: { issuer: "x" } })).toThrow(/must differ from the peer relay's issuer \(x\)/);
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers, requester: { issuer: "x", ...requesterDomains } }, routes, peerRelay: { issuer: "x" } })).toThrow(/must differ from the peer relay's issuer \(x\)/);
     // Without peers processing or a relay issuer, the default is fine.
-    expect(withKey(requesterBase()).mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: [] });
+    expect(withKey(requesterBase()).mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: ["example.com"] });
   });
 
-  it("allows email domains on requester config, compared case-insensitively, defaulting to any domain", () => {
+  it("allows email domains on requester config, compared case-insensitively, and requires them with a requester server", () => {
     expect(load("").mcp.requester.emailDomains).toEqual([]);
     const cfg = withKey(requesterBase({ mcp: { ...requesterBase().mcp, requester: { emailDomains: ["Example.com"] } } }));
     expect(cfg.mcp.requester.emailDomains).toEqual(["Example.com"]);
     expect(() => withKey(requesterBase({ mcp: { ...requesterBase().mcp, requester: { emailDomains: [""] } } }))).toThrow();
+    // A requester server needs at least one allowed domain: an empty list fails at startup, not open.
+    expect(() => withKey(requesterBase({ mcp: { servers: [requesterServer], requester: { emailDomains: [] } } }))).toThrow(/must list at least one email domain/);
+    expect(() => withKey(requesterBase({ mcp: { servers: [requesterServer] } }))).toThrow(/must list at least one email domain/);
+    // Without a requester server, an empty list is fine.
+    expect(withKey({ skillPacks: { packs: ["p"] }, mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["x"] }] } }).mcp.requester.emailDomains).toEqual([]);
   });
 
   it("requires ephemeral replies on a channel route with a requester server, unless it is DM-only", () => {
-    const servers = requesterBase().mcp.servers;
+    const servers = [requesterServer];
     const route = (over: Record<string, unknown>) => requesterBase({ routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ...over } } });
     expect(() => withKey(route({}))).toThrow(/must set ephemeral: true/);
     expect(withKey(route({ ephemeral: true })).routes.ask!.ephemeral).toBe(true);
@@ -931,6 +941,19 @@ describe("mcp config", () => {
     expect(service.routes.ask!.ephemeral).toBe(false);
     expect(service.mcp.requester.emailDomains).toEqual([]);
     expect(servers).toHaveLength(1);
+    // A built-in route cannot take linkHosts either.
+    expect(() => load("routes:\n  kb-collect:\n    linkHosts: [tools.example.com]\n")).toThrow(/a built-in route takes only triggers/);
+  });
+
+  it("neutralizes links in requester-route answers except for linkHosts", () => {
+    expect(neutralizeLinks("see https://tools.example.com/a", [])).toBe("see [link removed]");
+    expect(neutralizeLinks("see https://tools.example.com/a", ["tools.example.com"])).toBe("see https://tools.example.com/a");
+    expect(neutralizeLinks("see HTTPS://TOOLS.EXAMPLE.COM.:443/a.", ["tools.example.com"])).toBe("see HTTPS://TOOLS.EXAMPLE.COM.:443/a.");
+    expect(neutralizeLinks("see https://evil.example.com/a", ["tools.example.com"])).toBe("see [link removed]");
+    expect(neutralizeLinks("<https://evil.example.com/x|click>", ["tools.example.com"])).toBe("[link removed]");
+    expect(neutralizeLinks("<https://tools.example.com/x|doc>", ["tools.example.com"])).toBe("<https://tools.example.com/x|doc>");
+    expect(neutralizeLinks("<@U1> and <#C1|ops>", [])).toBe("<@U1> and <#C1|ops>");
+    expect(neutralizeLinks("http://evil.example.com/?q=secret", ["https://tools.example.com/mcp"])).toBe("[link removed]");
   });
 
   it("refuses query defaults above their limits", () => {

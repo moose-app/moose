@@ -660,6 +660,8 @@ describe("requester sandbox conflicts", () => {
 mcp:
   servers:
     - { name: files, url: "${url}", auth: ${auth}, allowTools: [read] }
+  requester:
+    emailDomains: [example.com]
 routes:
   ask: { description: d, packs: [runner], mcp: [files], ephemeral: true }
 `;
@@ -671,7 +673,7 @@ routes:
     const cfg = cfgFor(requesterYaml("https://api.example.com/mcp"), { MCP_REQUESTER_SIGNING_KEY: KEY });
     expect(cfg.mcp.servers[0]!.auth).toBe("requester");
     expect(() => createSkillExecutor(cfg, index, memLog().log)).toThrow(
-      'invalid sandbox.net: skill pack "runner" lists api.example.com:8080 in sandbox.net, the host of MCP server "files" with auth "requester"; the sandbox must not be able to reach a requester server',
+      'invalid sandbox.net: skill pack "runner" lists api.example.com:8080 in sandbox.net, the host of MCP server "files" with auth "requester"; the sandbox must not reach a requester server',
     );
     // A host comparison ignores case, a trailing dot, a port in the URL and IPv6 brackets.
     expect(() => createSkillExecutor(cfgFor(requesterYaml("https://API.Example.COM.:8443/mcp"), { MCP_REQUESTER_SIGNING_KEY: KEY }), index, memLog().log)).toThrow(/invalid sandbox.net/);
@@ -681,5 +683,30 @@ routes:
     expect(() => createSkillExecutor(cfgFor(requesterYaml("https://api.example.com/mcp", "service")), index, memLog().log)).not.toThrow();
     // A requester server on another host is not a conflict.
     expect(() => createSkillExecutor(cfgFor(requesterYaml("https://other.example.com/mcp"), { MCP_REQUESTER_SIGNING_KEY: KEY }), index, memLog().log)).not.toThrow();
+  });
+
+  it("refuses Kubernetes service aliases of a requester server's host in sandbox.net", () => {
+    const withNet = (net: string[]) => new SkillPackIndex(new Map([["runner", pack("runner", { ...spec, net, credentials: [] })]]));
+    const exec = (url: string, net: string[]) =>
+      createSkillExecutor(cfgFor(requesterYaml(url), { MCP_REQUESTER_SIGNING_KEY: KEY }), withNet(net), memLog().log);
+    const fqdn = "https://files.default.svc.cluster.local/mcp";
+    for (const alias of [
+      "files.default.svc.cluster.local",
+      "files.default.svc",
+      "files.default",
+      "files",
+      "files:8080",
+      "files.default.svc.cluster.local:443",
+    ]) {
+      expect(() => exec(fqdn, [alias]), alias).toThrow(/invalid sandbox\.net/);
+    }
+    // The short service forms also match a short server host, and a plain k8s host aliases to its name.
+    expect(() => exec("https://files.default/mcp", ["files"])).toThrow(/invalid sandbox\.net/);
+    expect(() => exec("https://files/mcp", ["files.default.svc.cluster.local"])).not.toThrow();
+    // Different service, namespace or a plain DNS name on another host is not a conflict.
+    expect(() => exec(fqdn, ["other.default.svc.cluster.local", "files.other.svc.cluster.local", "api.example.com"])).not.toThrow();
+    // A plain DNS host only matches itself, not its first label.
+    expect(() => exec("https://api.example.com/mcp", ["api", "api.example.com"])).toThrow(/invalid sandbox\.net/);
+    expect(() => exec("https://api.example.com/mcp", ["api"])).not.toThrow();
   });
 });

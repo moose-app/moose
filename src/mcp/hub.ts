@@ -97,7 +97,8 @@ export class McpHub {
   /**
    * Servers that are down right now, by name. Under a run's `access`: only the ones it may see, its user server only
    * when the run got no tools for it (the run's calls to it do not go through the shared client), and a requester
-   * server when the run had no requester identity to sign for or the listing with it got no tools.
+   * server only when the run asked for a requester identity: without one it is not a source for that run. With one
+   * it is named when there is no signer or the listing with the identity got no tools.
    */
   unavailable(access?: RunMcpAccess): string[] {
     const userServer = access?.asUser?.server;
@@ -105,7 +106,8 @@ export class McpHub {
     for (const s of this.states) {
       if (!visible(access, s.cfg.name)) continue;
       if (s.cfg.auth === "requester") {
-        if (!access?.asRequester || !this.o.requester) out.push(`${s.cfg.name} (needs the requester's identity)`);
+        if (!access?.asRequester) continue;
+        if (!this.o.requester) out.push(`${s.cfg.name} (needs the requester's identity)`);
         else if (!this.requesterTools.get(access)?.has(s.cfg.name)) out.push(s.cfg.name);
       } else if (s.cfg.name === userServer ? !(this.userTools.get(access!) ?? s.defs.length > 0) : s.down !== undefined) {
         out.push(s.cfg.name);
@@ -194,7 +196,7 @@ export class McpHub {
     await Promise.all(
       this.states.map(async (s) => {
         clearTimeout(s.timer);
-        await s.client?.close().catch(() => undefined);
+        if (s.client) await closeSession(s.client);
         s.client = undefined;
       }),
     );
@@ -231,7 +233,7 @@ export class McpHub {
       clearTimeout(s.timer);
       this.o.log.info({ server: cfg.name, tools: defs.length }, "mcp: connected");
     } catch (err) {
-      await client?.close().catch(() => undefined);
+      if (client) await closeSession(client);
       this.markDown(s, message(err));
     }
   }
@@ -240,7 +242,7 @@ export class McpHub {
   private markDown(s: ServerState, why: string): void {
     const client = s.client;
     s.client = undefined;
-    void client?.close().catch(() => undefined);
+    if (client) void closeSession(client);
     s.down = why;
     if (this.closed) return;
     this.o.log.warn({ server: s.cfg.name, error: why, retryInSec: s.retryMs / 1000 }, "mcp: server unavailable");
@@ -386,7 +388,7 @@ export class McpHub {
       if (s.client !== failed) return undefined;
       // Closing fails the other calls on it with "connection closed"; they then wait for this reconnect.
       s.client = undefined;
-      void failed.close().catch(() => undefined);
+      void closeSession(failed);
     }
     await abortable(this.connect(s), signal);
     return s.client ? { client: s.client, gen: s.gen } : undefined;
@@ -564,7 +566,7 @@ class RunClient {
     if (!failed || this.client !== failed) return;
     this.current = undefined;
     this.client = undefined;
-    void failed.close().catch(() => undefined);
+    void closeSession(failed);
   }
 
   async close(): Promise<void> {
@@ -572,18 +574,28 @@ class RunClient {
     const c = this.current;
     this.current = undefined;
     this.client = undefined;
-    await c?.then((client) => client.close()).catch(() => undefined);
+    await c?.then((client) => closeSession(client)).catch(() => undefined);
   }
 
   private async open(): Promise<Client> {
     const client = await this.dial(this.timeoutMs);
     // The run ended while this connected: nobody closes it otherwise.
     if (this.closed) {
-      await client.close().catch(() => undefined);
+      await closeSession(client);
       throw new Error(RUN_ENDED);
     }
     return client;
   }
+}
+
+/**
+ * End the MCP session with a DELETE, then close the client. A stateful server would otherwise keep the session until
+ * it expires; a stateless one has none, and any error here (a gone server, a failed session) is ignored.
+ */
+async function closeSession(client: Client): Promise<void> {
+  const transport = client.transport as unknown as { terminateSession?: () => Promise<void> } | undefined;
+  await transport?.terminateSession?.().catch(() => undefined);
+  await client.close().catch(() => undefined);
 }
 
 /** An MCP tool result as text: text parts as is, embedded text resources inlined, other parts as `[type]`. */

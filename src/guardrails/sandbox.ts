@@ -119,17 +119,50 @@ function netHost(entry: string): string {
 }
 
 /**
- * Skill packs whose `sandbox.net` reaches the host of an MCP server with `auth: "requester"`. The executor sidecar
- * shares the pod's network, so a pack that could reach that host would let sandboxed commands call the server (without
- * a valid JWT, but it must not reach it at all); startup refuses with these messages. Only requester servers matter:
- * a service server is reachable with its own configured headers anyway.
+ * The Kubernetes service names that resolve to an in-cluster host: `name.ns.svc.cluster.local`, `name.ns.svc`,
+ * `name.ns` and `name`, plus the cluster zone's own variants. A host that is not a k8s service name (an FQDN such as
+ * `api.example.com` or an IP) yields only itself.
+ */
+function k8sAliases(host: string): string[] {
+  const labels = host.split(".").filter(Boolean);
+  if (labels.length === 0) return [];
+  const name = labels[0]!;
+  const ns = labels[1];
+  const suffix = labels.slice(ns ? 2 : 1).join(".");
+  // Short pod-service names: a single label, or `name.ns` (two labels with no FQDN suffix). `name.svc...` and
+  // `name.ns.svc...` also resolve; any other suffix is a regular DNS name (example.com) and only matches itself.
+  const aliases = new Set<string>([host]);
+  if (labels.length === 1) return [host];
+  if (labels.length === 2 && ns) {
+    aliases.add(name);
+    aliases.add(`${name}.${ns}`);
+    return [...aliases];
+  }
+  if (suffix === "svc" || suffix === "svc.cluster.local" || suffix.startsWith("svc.")) {
+    aliases.add(name);
+    if (ns) {
+      aliases.add(`${name}.${ns}`);
+      aliases.add(`${name}.${ns}.svc`);
+      aliases.add(`${name}.${ns}.${suffix}`);
+    }
+  }
+  return [...aliases];
+}
+
+/**
+ * Skill packs whose `sandbox.net` reaches the host of an MCP server with `auth: "requester"`, or a Kubernetes service
+ * alias of its host, with or without a port. The executor sidecar shares the pod's network, so a pack that could
+ * reach that host could call the server without a valid JWT; startup refuses with these messages. This is a guard
+ * against obvious overlap, not a network boundary: the JWT is the control. Only requester servers matter: a service
+ * server is reachable with its own configured headers anyway.
  */
 export function requesterSandboxConflicts(servers: readonly { name: string; url: string; auth: string }[], index: SkillPackIndex): string[] {
   const guarded = new Map<string, string>();
   for (const s of servers) {
     if (s.auth !== "requester") continue;
     try {
-      guarded.set(urlHost(new URL(s.url).hostname), s.name);
+      const host = urlHost(new URL(s.url).hostname);
+      for (const alias of k8sAliases(host)) guarded.set(alias, s.name);
     } catch {
       // An invalid URL fails config validation; nothing to compare here.
     }
@@ -140,7 +173,7 @@ export function requesterSandboxConflicts(servers: readonly { name: string; url:
     for (const entry of pack.sandbox?.net ?? []) {
       const server = guarded.get(netHost(entry));
       if (server) {
-        out.push(`skill pack "${pack.name}" lists ${entry} in sandbox.net, the host of MCP server "${server}" with auth "requester"; the sandbox must not be able to reach a requester server`);
+        out.push(`skill pack "${pack.name}" lists ${entry} in sandbox.net, the host of MCP server "${server}" with auth "requester"; the sandbox must not reach a requester server`);
       }
     }
   }

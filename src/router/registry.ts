@@ -10,8 +10,8 @@ import { DEFAULT_TRIGGERS, admissionRoute, codeRoute, trigger, triageRoutes, typ
 
 export interface RegistryDeps {
   cfg: Pick<Config, "routes"> & { mcp?: Pick<Config["mcp"], "servers" | "requester"> };
-  /** Slack reader with `userIdentity` for routes that list a requester server. */
-  slack?: Pick<SlackReader, "userIdentity">;
+  /** Slack reader with `userIdentity` and `botWorkspace` for routes that list a requester server. */
+  slack?: Pick<SlackReader, "userIdentity" | "botWorkspace">;
   /** The code skills left after skills.disabled, in the order the router lists them. */
   skills: CodeSkill[];
   /** Builds the per-request skill context (Slack reader, Onyx, ...); undefined without an LLM. */
@@ -53,6 +53,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           allowedChannels: r.allowedChannels,
           allowedDmUsers: r.allowedDmUsers,
           ephemeral: r.ephemeral,
+          linkHosts: r.linkHosts,
           requester: r.mcp.some((m) => requesterServers.has(m)),
         },
         {

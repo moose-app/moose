@@ -39,6 +39,21 @@ describe("requester identity checks", () => {
     expect(checkSlackIdentity("U1", human({ deleted: true }), [])).toEqual({ ok: false, reason: "deleted" });
     expect(checkSlackIdentity("U1", human({ guest: true }), [])).toEqual({ ok: false, reason: "guest" });
     expect(checkSlackIdentity("U1", human({ stranger: true }), [])).toEqual({ ok: false, reason: "stranger" });
+    expect(checkSlackIdentity("U1", human({ appUser: true }), [])).toEqual({ ok: false, reason: "app_user" });
+  });
+
+  it("refuses a user from another team or enterprise and accepts the bot's own workspace", () => {
+    const bot = { teamId: "T1", enterpriseId: "E1" };
+    expect(checkSlackIdentity("U1", human({ teamId: "T2", enterpriseId: "E1" }), [], bot)).toEqual({ ok: true, userId: "U1", email: "asker@example.com" });
+    expect(checkSlackIdentity("U1", human({ teamId: "T1" }), [], bot)).toEqual({ ok: true, userId: "U1", email: "asker@example.com" });
+    expect(checkSlackIdentity("U1", human({ teamId: "T2" }), [], bot)).toEqual({ ok: false, reason: "workspace" });
+    expect(checkSlackIdentity("U1", human({ teamId: "T2", enterpriseId: "E2" }), [], bot)).toEqual({ ok: false, reason: "workspace" });
+    expect(checkSlackIdentity("U1", human({ enterpriseId: "E2" }), [], bot)).toEqual({ ok: false, reason: "workspace" });
+    // Without an enterprise on both sides, the team decides; missing ids on either side are not a mismatch.
+    expect(checkSlackIdentity("U1", human({ teamId: "T2" }), [], { teamId: "T1" })).toEqual({ ok: false, reason: "workspace" });
+    expect(checkSlackIdentity("U1", human({ teamId: "T1" }), [], { teamId: "T1" })).toEqual({ ok: true, userId: "U1", email: "asker@example.com" });
+    expect(checkSlackIdentity("U1", human(), [], bot)).toEqual({ ok: true, userId: "U1", email: "asker@example.com" });
+    expect(checkSlackIdentity("U1", human({ teamId: "T2" }), [], undefined)).toEqual({ ok: true, userId: "U1", email: "asker@example.com" });
   });
 
   it("refuses a missing or malformed email", () => {
@@ -57,6 +72,16 @@ describe("requester identity checks", () => {
     const ok = { userIdentity: vi.fn(async () => human()) };
     expect(await resolveRequesterIdentity(ok, "U1", ["example.com"])).toEqual({ ok: true, userId: "U1", email: "asker@example.com" });
     expect(ok.userIdentity).toHaveBeenCalledWith("U1");
+    // The bot's workspace comes from the reader; a failure there is a lookup failure, not a pass.
+    const wrongTeam = { userIdentity: vi.fn(async () => human({ teamId: "T2" })), botWorkspace: vi.fn(async () => ({ teamId: "T1" })) };
+    expect(await resolveRequesterIdentity(wrongTeam, "U1", ["example.com"])).toEqual({ ok: false, reason: "workspace" });
+    const workspaceFails = {
+      userIdentity: vi.fn(async () => human()),
+      botWorkspace: vi.fn(async () => {
+        throw new Error("auth.test failed");
+      }),
+    };
+    expect(await resolveRequesterIdentity(workspaceFails, "U1", ["example.com"])).toEqual({ ok: false, reason: "lookup_failed" });
   });
 
   it("uses a generic refusal that names neither the reason nor the email", () => {
@@ -101,6 +126,41 @@ describe("SlackReader.userIdentity", () => {
       guest: true,
       stranger: true,
     });
+  });
+
+  it("maps team, enterprise and app-user fields when Slack sends them", async () => {
+    const { r } = reader({ team_id: "T1", enterprise_id: "E1", is_app_user: true, profile: {} });
+    expect(await r.userIdentity!("U1")).toMatchObject({ teamId: "T1", enterpriseId: "E1", appUser: true });
+  });
+
+  it("caches auth.test for the bot's workspace across lookups", async () => {
+    const test = vi.fn(async () => ({ team_id: "T1", enterprise_id: "E9" }));
+    const api = {
+      conversations: { replies: vi.fn(), info: vi.fn() },
+      users: { info: vi.fn(async () => ({ user: { team_id: "T2", profile: { email: "a@example.com" } } })) },
+      auth: { test },
+      chat: { getPermalink: vi.fn() },
+    } as unknown as SlackWebApi;
+    const r = createSlackReader(api);
+    expect(test).not.toHaveBeenCalled();
+    expect(await resolveRequesterIdentity(r, "U1", ["example.com"])).toEqual({ ok: false, reason: "workspace" });
+    expect(await r.botWorkspace!()).toEqual({ teamId: "T1", enterpriseId: "E9" });
+    expect(await r.botWorkspace!()).toEqual({ teamId: "T1", enterpriseId: "E9" });
+    expect(test).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the workspace unknown when auth.test is unavailable, and fails the lookup when it throws", async () => {
+    const withoutAuth = reader({ team_id: "T2", profile: { email: "a@example.com" } });
+    expect(await withoutAuth.r.botWorkspace!()).toBeUndefined();
+    expect(await resolveRequesterIdentity(withoutAuth.r, "U1", ["example.com"])).toEqual({ ok: true, userId: "U1", email: "a@example.com" });
+
+    const failingApi = {
+      conversations: { replies: vi.fn(), info: vi.fn() },
+      users: { info: vi.fn(async () => ({ user: { profile: { email: "a@example.com" } } })) },
+      auth: { test: vi.fn(async () => Promise.reject(new Error("invalid_auth"))) },
+      chat: { getPermalink: vi.fn() },
+    } as unknown as SlackWebApi;
+    expect(await resolveRequesterIdentity(createSlackReader(failingApi), "U1", ["example.com"])).toEqual({ ok: false, reason: "lookup_failed" });
   });
 
   it("throws when Slack returns no profile for the user", async () => {

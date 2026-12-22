@@ -20,7 +20,7 @@ mcp:
   requester:
     issuer: moose-requester      # optional, default bot.name; must differ from the peer relay's issuer
     tokenTtlSec: 30              # 5..60, default 30
-    emailDomains: [example.com]  # optional; empty allows any domain
+    emailDomains: [example.com]  # required (non-empty) when any server has auth: requester
 
 routes:
   ask-tools:
@@ -28,6 +28,7 @@ routes:
     packs: [ops-check]
     mcp: [tools]                                  # only this route's servers are listed to it
     ephemeral: true                               # required for a channel route with a requester server
+    linkHosts: []                                 # optional; hosts whose links may stay in answers of this route
     allowedChannels: [C0123456789]
 ```
 
@@ -96,6 +97,8 @@ without the email. Nothing is retried and no fallback identity exists.
 | deactivated account | `deleted` |
 | guest (`is_restricted` or `is_ultra_restricted`) | `guest` |
 | stranger (`is_stranger`) | `stranger` |
+| Slack app user (`is_app_user`) | `app_user` |
+| team or enterprise differs from the bot's (`auth.test`) | `workspace` |
 | no email on the profile | `email_missing` |
 | `is_email_confirmed === false` | `email_unconfirmed` |
 | email has no local part or domain | `email_invalid` |
@@ -105,7 +108,11 @@ Details:
 
 - A profile with no `is_email_confirmed` field is accepted (Slack does not always send it); only an explicit `false`
   refuses. `emailDomains` is matched on the domain part; entries are trimmed, lowercased and may carry a leading
-  `@`. An empty list allows any domain.
+  `@`. It must list at least one domain when any server has `auth: requester`; startup refuses an empty list.
+- Workspace: the bot's `team_id` and `enterprise_id` come from `auth.test`, fetched once and cached (a failed
+  lookup refuses with `lookup_failed`). When both sides name an enterprise, the enterprises must match (an
+  enterprise install spans teams); otherwise, when both name a team, the teams must match. A missing id on either
+  side is not a mismatch, so a Slack response that omits them is accepted.
 - The log line is `requester identity refused` with `{ taskId, route, actor, reason }`. The email is never logged,
   at any level. The user-facing text is one fixed sentence that names neither the reason nor the email.
 - Identity is resolved only when a route lists a requester server; routes with only service servers never call it.
@@ -128,6 +135,13 @@ error message from an unexpected failure. The route never falls back to a public
 notifier lacks an ephemeral method, it logs an error and posts nothing. The route's whole body is guarded so a
 failure does not leak a stack or a cause into the thread.
 
+**Link neutralization.** An answer of a route that lists a requester server has every http(s) URL replaced by
+`[link removed]` unless its host is in the route's `linkHosts` (default `[]`; an entry may be a host, `host:port`
+or a full URL, compared case-insensitively by host, port ignored). Slack `<url|text>` and `<url>` links are
+treated the same; other Slack markup (mentions, channels) is left alone. Applied to the raw answer before Slack
+mrkdwn conversion, so the model cannot spend the asker's data in a clickable URL or hide it behind link text.
+Route option `linkHosts` is accepted only on agent routes, like `ephemeral`.
+
 ## 6. Guard patterns
 
 Requester servers change the default posture in a few places. Keep these rules in code, not prompts:
@@ -141,8 +155,10 @@ Requester servers change the default posture in a few places. Keep these rules i
   whose route listed the server. A run cannot borrow another route's requester identity or server.
 - **The sandbox must not reach a requester server.** The executor sidecar shares the pod's network, so a skill
   pack with `sandbox.net` covering the host of a requester server could call it without a valid JWT. Startup refuses
-  such a pack (`requesterSandboxConflicts`): the host of a requester server must not appear in any pack's
-  `sandbox.net`, with or without a port, IPv6 brackets, or a trailing dot.
+  such a pack (`requesterSandboxConflicts`): the host of a requester server, its Kubernetes service aliases
+  (`name`, `name.ns`, `name.ns.svc`, `name.ns.svc.cluster.local`, derived from the URL host) must not appear in
+  any pack's `sandbox.net`, with or without a port, IPv6 brackets, or a trailing dot. This is a guard against
+  obvious overlap, not a network boundary; the requester JWT is the real control.
 - **Least lifetime.** Keep `tokenTtlSec` small (default 30 s). Never put the token in a log, an answer or a file.
 
 ## 7. Failure behavior
@@ -156,9 +172,11 @@ Requester servers change the default posture in a few places. Keep these rules i
 | server refuses the person (403) | tool result names the access refusal; the model sees it as an answer |
 | route has `ephemeral: true` and notifier lacks `ephemeral` | error logged; nothing posted publicly |
 | route with requester server lacks `ephemeral: true` (not DM-only) | startup refuses the config |
+| requester server and `mcp.requester.emailDomains` empty | startup refuses the config |
 | requester signing key missing, not Ed25519, or equal to the relay key | startup refuses |
-| sandbox pack reaches a requester server's host | startup refuses |
+| sandbox pack reaches a requester server's host or Kubernetes service alias | startup refuses |
 | O2 entry, routine or triage lists a requester server | startup refuses |
+| requester route answer has a link outside `linkHosts` | replaced with `[link removed]` |
 
 ## 8. Server verification checklist
 

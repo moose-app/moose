@@ -32,6 +32,8 @@ function setup(
     mcp?: string;
     identity?: (userId: string) => Promise<SlackIdentity>;
     log?: Logger;
+    answer?: string;
+    ephemeral?: boolean;
   } = {},
 ) {
   const logger = o.log ?? log;
@@ -39,7 +41,7 @@ function setup(
   const ephemeral: { user: string; text: string }[] = [];
   const notifier: Notifier = {
     reply: vi.fn(async (_t, text) => void sent.push(text)),
-    ephemeral: vi.fn(async (_t, user, text) => void ephemeral.push({ user, text })),
+    ...(o.ephemeral !== false && { ephemeral: vi.fn(async (_t, user, text) => void ephemeral.push({ user, text })) }),
     react: vi.fn(async () => {}),
   };
   const slack = {
@@ -57,8 +59,12 @@ function setup(
   const submitted: RunInput[] = [];
   const runs = {
     submit: vi.fn((input: RunInput) => {
-      submitted.push(input);
-      return { ok: true, run: { id: "r1", sessionId: input.sessionId, state: "done", cancel: () => false, result: Promise.resolve({ id: "r1", state: "done", answer: "**Healthy**: no errors", steps: 2, toolCalls: 1 }) } };
+      // As the RunManager does: the run id is stamped onto a copy with a requester identity.
+      const stamped = input.mcp?.asRequester
+        ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: "r1" } } }
+        : input;
+      submitted.push(stamped);
+      return { ok: true, run: { id: "r1", sessionId: input.sessionId, state: "done", cancel: () => false, result: Promise.resolve({ id: "r1", state: "done", answer: o.answer ?? "**Healthy**: no errors", steps: 2, toolCalls: 1 }) } };
     }),
   } as unknown as RunManager;
   const signingKey = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
@@ -316,6 +322,7 @@ describe("agent routes", () => {
       [{ emailConfirmed: false }, "email_unconfirmed"],
       [{ email: "not-an-email" }, "email_invalid"],
       [{ email: "Asker@Other.example" }, "email_domain"],
+      [{ appUser: true }, "app_user"],
       [new Error("rate limited"), "lookup_failed"],
     ];
     for (const [value, reason] of reasons) {
@@ -398,6 +405,37 @@ describe("agent routes", () => {
     expect(dm.sent).toEqual(["*Healthy*: no errors"]);
   });
 
+  it("neutralizes links in answers of routes that use a requester server, keeping only linkHosts", async () => {
+    const linksRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [tools]\n    ephemeral: true\n    linkHosts: [tools.example.com]\n";
+    const answer = "See https://tools.example.com/a, https://evil.example.com/b and <https://evil.example.com/x|click> and <https://tools.example.com/doc|doc>.";
+    const s = setup({ channel: "C9", routes: linksRoute, mcp: requesterMcp, identity: identity(), answer, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral).toHaveLength(1);
+    const posted = s.ephemeral[0]!.text;
+    expect(posted).toContain("https://tools.example.com/a");
+    expect(posted).not.toContain("evil.example.com");
+    expect(posted.match(/\[link removed\]/g)).toHaveLength(2);
+    // Markdown escaping turns the kept Slack link's angle brackets into entities; the URL itself stays.
+    expect(posted).toContain("https://tools.example.com/doc|doc");
+  });
+
+  it("removes every link by default when linkHosts is not set", async () => {
+    const s = setup({ channel: "C9", routes: requesterRoute, mcp: requesterMcp, identity: identity(), answer: "Open https://tools.example.com/a?q=1", llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral[0]!.text).toBe("Open [link removed]");
+  });
+
+  it("posts nothing publicly when an ephemeral route's notifier has no ephemeral method", async () => {
+    const lines: string[] = [];
+    const capture = pino({ level: "error" }, { write: (line: string) => void lines.push(line) });
+    const ephemeralRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [o2-prod]\n    ephemeral: true\n";
+    const s = setup({ channel: "C9", routes: ephemeralRoute, ephemeral: false, log: capture, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.sent).toEqual([]);
+    expect(s.ephemeral).toEqual([]);
+    expect(lines.join("")).toContain("ephemeral reply requested, but the notifier has no ephemeral method");
+  });
+
   it("declares the users:read.email scope the requester identity needs", () => {
     const manifest = readFileSync(new URL("../deploy/slack-app-manifest.yaml", import.meta.url), "utf8");
     expect(manifest).toMatch(/^\s+- users:read\.email\b/m);
@@ -412,7 +450,9 @@ describe("routes config", () => {
     );
 
   it("accepts an agent route and triggers on a built-in", () => {
-    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({ packs: ["ops-check"], mcp: ["o2-prod"], triggers: [], allowedChannels: [], allowedDmUsers: [] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({ packs: ["ops-check"], mcp: ["o2-prod"], triggers: [], allowedChannels: [], allowedDmUsers: [], linkHosts: [] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], linkHosts: [tools.example.com] }\n")().routes["ops-check"]!.linkHosts).toEqual(["tools.example.com"]);
+    expect(load("routes:\n  kb-collect: { linkHosts: [tools.example.com] }\n")).toThrow(/a built-in route takes only triggers/);
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedChannels: [C9], allowedDmUsers: [U1] }\n")().routes["ops-check"]).toMatchObject({ allowedChannels: ["C9"], allowedDmUsers: ["U1"] });
   });
 
@@ -425,6 +465,7 @@ describe("routes config", () => {
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedUsers: [U1] }\n")).toThrow(/allowedUsers/);
     expect(load("routes:\n  ops-check: { packs: [ops-check] }\n")).toThrow(/needs a description/);
     expect(load("routes:\n  Ops_Check: { description: d, packs: [ops-check] }\n")).toThrow(/lowercase letters, digits and dashes/);
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], linkHosts: [''] }\n")).toThrow();
     expect(load("routes:\n  none: { description: d, packs: [ops-check] }\n")).toThrow(/none is reserved/);
   });
 });

@@ -45,6 +45,11 @@ export interface SlackReader {
    * only read threads (tests, entries without requester auth) need not implement it; requester routes need it.
    */
   userIdentity?(userId: string): Promise<SlackIdentity>;
+  /**
+   * The bot's own team and enterprise ids (from `auth.test`), to confirm the asker belongs to the same workspace.
+   * Optional: absent or undefined leaves the team/enterprise comparison to the fields on the identity alone.
+   */
+  botWorkspace?(): Promise<{ teamId?: string; enterpriseId?: string } | undefined>;
   /** Fetch a file's bytes. Throws SlackFileError (message safe to show) when it can't be read or is over `maxBytes`. */
   download(file: SlackFile, maxBytes: number): Promise<Buffer>;
 }
@@ -59,6 +64,17 @@ export interface SlackIdentity {
   stranger: boolean;
   /** False only when Slack explicitly says the email is unconfirmed; absent when Slack omits the field. */
   emailConfirmed?: boolean;
+  /** The user's home team and enterprise (Slack Connect users carry their own). Absent when Slack omits them. */
+  teamId?: string;
+  enterpriseId?: string;
+  /** A Slack app user (`is_app_user`), not a person. */
+  appUser?: boolean;
+}
+
+/** The bot's workspace, as `auth.test` reports it. */
+export interface SlackWorkspace {
+  teamId?: string;
+  enterpriseId?: string;
 }
 
 /** Why a Slack account cannot be the requester for a requester-authenticated MCP server. */
@@ -69,6 +85,8 @@ export type RequesterIdentityRefusal =
   | "deleted"
   | "guest"
   | "stranger"
+  | "app_user"
+  | "workspace"
   | "email_missing"
   | "email_unconfirmed"
   | "email_invalid"
@@ -81,12 +99,31 @@ export type RequesterIdentityResult =
 /** Generic refusal the asker sees; it never names the reason, email or domain. */
 export const REQUESTER_REFUSAL = "I couldn't verify your Slack account for this request, so I didn't run it.";
 
+/**
+ * Whether the user belongs to the bot's workspace: the enterprise must match when both sides name one (an enterprise
+ * install spans teams), otherwise the team must match when both sides name one. Unknown on either side is not a
+ * mismatch, so a Slack response that omits the ids is not refused here.
+ */
+function sameWorkspace(id: SlackIdentity, workspace?: SlackWorkspace): boolean {
+  if (workspace?.enterpriseId && id.enterpriseId && workspace.enterpriseId !== id.enterpriseId) return false;
+  if (workspace?.enterpriseId && id.enterpriseId) return true;
+  if (workspace?.teamId && id.teamId) return workspace.teamId === id.teamId;
+  return true;
+}
+
 /** Check a looked-up Slack identity against the requester rules; returns the lowercased email on success. */
-export function checkSlackIdentity(userId: string, id: SlackIdentity, emailDomains: readonly string[]): RequesterIdentityResult {
+export function checkSlackIdentity(
+  userId: string,
+  id: SlackIdentity,
+  emailDomains: readonly string[],
+  workspace?: SlackWorkspace,
+): RequesterIdentityResult {
   if (id.bot) return { ok: false, reason: "bot" };
   if (id.deleted) return { ok: false, reason: "deleted" };
   if (id.guest) return { ok: false, reason: "guest" };
   if (id.stranger) return { ok: false, reason: "stranger" };
+  if (id.appUser) return { ok: false, reason: "app_user" };
+  if (!sameWorkspace(id, workspace)) return { ok: false, reason: "workspace" };
   const email = id.email?.trim().toLowerCase();
   if (!email) return { ok: false, reason: "email_missing" };
   if (id.emailConfirmed === false) return { ok: false, reason: "email_unconfirmed" };
@@ -100,18 +137,20 @@ export function checkSlackIdentity(userId: string, id: SlackIdentity, emailDomai
 
 /** Look up who the Slack user is and apply the requester rules. Never throws; failure is a refusal reason only. */
 export async function resolveRequesterIdentity(
-  slack: Pick<SlackReader, "userIdentity"> | undefined,
+  slack: Pick<SlackReader, "userIdentity" | "botWorkspace"> | undefined,
   userId: string,
   emailDomains: readonly string[],
 ): Promise<RequesterIdentityResult> {
   if (!slack?.userIdentity) return { ok: false, reason: "lookup_unavailable" };
   let identity: SlackIdentity;
+  let workspace: SlackWorkspace | undefined;
   try {
     identity = await slack.userIdentity(userId);
+    workspace = await slack.botWorkspace?.();
   } catch {
     return { ok: false, reason: "lookup_failed" };
   }
-  return checkSlackIdentity(userId, identity, emailDomains);
+  return checkSlackIdentity(userId, identity, emailDomains, workspace);
 }
 
 export class SlackFileError extends Error {
@@ -168,9 +207,14 @@ export interface SlackWebApi {
         is_ultra_restricted?: boolean;
         is_stranger?: boolean;
         is_email_confirmed?: boolean;
+        is_app_user?: boolean;
+        team_id?: string;
+        enterprise_id?: string;
       };
     }>;
   };
+  /** The bot's own workspace; optional so readers that never check identity need not fake it. */
+  auth?: { test(a?: Record<string, never>): Promise<{ team_id?: string; enterprise_id?: string }> };
   chat: { getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }> };
 }
 
@@ -199,6 +243,17 @@ function toFile(f: RawFile): SlackFile | undefined {
 
 export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings): SlackReader {
   const names = new Map<string, Promise<string>>();
+  let workspace: Promise<SlackWorkspace | undefined> | undefined;
+  // Fetched once and cached (a failed lookup is cached too: a wrong or dead token fails the same way every time).
+  const botWorkspace = (): Promise<SlackWorkspace | undefined> => {
+    workspace ??= api.auth
+      ? api.auth.test().then((r) => ({
+          ...(r.team_id !== undefined && { teamId: r.team_id }),
+          ...(r.enterprise_id !== undefined && { enterpriseId: r.enterprise_id }),
+        }))
+      : Promise.resolve(undefined);
+    return workspace;
+  };
 
   const userIdentity = async (id: string): Promise<SlackIdentity> => {
     const u = (await api.users.info({ user: id })).user;
@@ -210,6 +265,9 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
       guest: Boolean(u.is_restricted || u.is_ultra_restricted),
       stranger: Boolean(u.is_stranger),
       ...(u.is_email_confirmed !== undefined && { emailConfirmed: u.is_email_confirmed }),
+      ...(u.is_app_user !== undefined && { appUser: u.is_app_user }),
+      ...(u.team_id !== undefined && { teamId: u.team_id }),
+      ...(u.enterprise_id !== undefined && { enterpriseId: u.enterprise_id }),
     };
   };
   const userName = (id: string): Promise<string> => {
@@ -340,5 +398,6 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
         throw err;
       }
     },
+    botWorkspace,
   };
 }

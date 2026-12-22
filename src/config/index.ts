@@ -171,6 +171,9 @@ const fileSchema = z.object({
         // Send every reply of the route as an ephemeral message visible only to the asker (in a channel thread; a DM
         // replies normally). Required when the route lists a server with auth "requester", unless it is DM-only.
         ephemeral: z.boolean().default(false),
+        // Hosts whose http(s) links may stay in an answer of a route that lists a server with auth "requester". Any
+        // other http(s) URL, and any Slack <url|text> link, is replaced with "[link removed]" before posting.
+        linkHosts: z.array(z.string().min(1)).default([]),
       }),
     )
     .default({}),
@@ -437,8 +440,8 @@ const fileSchema = z.object({
           issuer: z.string().min(1).optional(),
           // JWT lifetime (exp - iat), seconds; the signer caps it at 60 and the MCP server refuses more.
           tokenTtlSec: z.number().int().min(5).max(60).default(30),
-          // Email domains a requester may belong to, e.g. ["example.com"]; empty allows any domain. Compared
-          // case-insensitively against the domain of the email in the asker's Slack profile.
+          // Email domains a requester may belong to, e.g. ["example.com"]; compared case-insensitively against the
+          // domain of the email in the asker's Slack profile. Required (non-empty) when any server has auth "requester".
           emailDomains: z.array(z.string().min(1)).default([]),
         })
         .prefault({}),
@@ -734,7 +737,15 @@ const fileSchema = z.object({
       }
     });
     if ((BUILTIN_ROUTES as readonly string[]).includes(name)) {
-      if (r.description !== undefined || r.packs !== undefined || r.mcp.length || r.allowedChannels.length || r.allowedDmUsers.length || r.ephemeral) {
+      if (
+        r.description !== undefined ||
+        r.packs !== undefined ||
+        r.mcp.length ||
+        r.allowedChannels.length ||
+        r.allowedDmUsers.length ||
+        r.ephemeral ||
+        r.linkHosts.length
+      ) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
       }
       continue;
@@ -771,6 +782,13 @@ const fileSchema = z.object({
       ctx.addIssue({ code: "custom", path: ["mcp", "servers", i, "auth"], message: `auth "requester" needs an agent route that lists "${s.name}" in its mcp` });
     }
   });
+  if (requesterServers.size > 0 && cfg.mcp.requester.emailDomains.length === 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["mcp", "requester", "emailDomains"],
+      message: 'must list at least one email domain when an MCP server has auth "requester"',
+    });
+  }
   // A requester token and a peer relay token are different kinds of bearer; their issuer (and, in loadConfig, their
   // signing key) must not be interchangeable.
   if (requesterServers.size > 0) {

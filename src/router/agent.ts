@@ -20,8 +20,42 @@ export interface AgentRouteSpec {
   allowedDmUsers: string[];
   /** Send every reply as an ephemeral message to the asker (in a channel thread; DMs reply normally). */
   ephemeral: boolean;
+  /** Hosts whose links may stay in an answer of a route that lists a requester server; all other links are removed. */
+  linkHosts: string[];
   /** The route lists at least one MCP server with `auth: "requester"`. */
   requester: boolean;
+}
+
+/**
+ * Neutralize links in an answer of a route that lists a requester server: any http(s) URL (bare or in Slack
+ * `<url|text>` markup) whose host is not in `linkHosts` becomes "[link removed]". The model does not control the
+ * host, and the asker's data must not leave the bot in a link.
+ */
+export function neutralizeLinks(answer: string, linkHosts: readonly string[]): string {
+  const bare = (h: string) => h.trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  const allowed = new Set<string>();
+  for (const entry of linkHosts) {
+    try {
+      allowed.add(bare(new URL(entry.includes("://") ? entry : `http://${entry}`).hostname));
+    } catch {
+      allowed.add(bare(entry));
+    }
+  }
+  const keep = (url: string) => {
+    try {
+      return allowed.has(bare(new URL(url).hostname));
+    } catch {
+      return false;
+    }
+  };
+  return answer.replace(/<[^<>]+>|https?:\/\/[^\s<>|]+/gi, (match) => {
+    if (match.startsWith("<")) {
+      const inner = match.slice(1, -1).split("|")[0]!.trim();
+      if (!/^https?:\/\//i.test(inner)) return match;
+      return keep(inner) ? match : "[link removed]";
+    }
+    return keep(match.replace(/[.,;:!?)\]}]+$/, "")) ? match : "[link removed]";
+  });
 }
 
 /** Earlier thread messages a run gets as history: the latest, oldest first, within both caps. */
@@ -58,9 +92,9 @@ export function agentRoute(
     notifier: Notifier;
     log: Logger;
     userName?: (id: string) => Promise<string> | undefined;
-    /** The reader the requester identity comes from (Slack's `users.info`); absent refuses requester routes. */
-    slack?: Pick<SlackReader, "userIdentity">;
-    /** Email domains allowed for requester routes; empty allows any domain. */
+    /** The reader the requester identity comes from (Slack's `users.info` and `auth.test`); absent refuses requester routes. */
+    slack?: Pick<SlackReader, "userIdentity" | "botWorkspace">;
+    /** Email domains allowed for requester routes. */
     emailDomains?: readonly string[];
   },
 ): Route {
@@ -113,11 +147,6 @@ export function agentRoute(
           mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
         };
         const submitted = runs.submit(input);
-        if (requester && submitted.ok) {
-          // The run's id names the run in requester JWTs for the server's audit log. The manager stamps its own
-          // copy with the run id it allocates; this also records it on the submitted input for other managers.
-          input.mcp = { only: spec.mcp, asRequester: { ...requester, runId: submitted.run.id } };
-        }
         if (!submitted.ok) {
           deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
           return await say(
@@ -131,7 +160,8 @@ export function agentRoute(
         }
         const r = await submitted.run.result;
         deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls }, "agent route answered");
-        await say(toMrkdwn(r.answer) || "I couldn't put an answer together.");
+        const answer = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
+        await say(toMrkdwn(answer) || "I couldn't put an answer together.");
       } catch (err) {
         deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
         await say("Something went wrong handling that. It has been logged.").catch(() => {});
