@@ -45,16 +45,27 @@ export function triageOutputSchema(full: boolean): Record<string, unknown> {
     additionalProperties: false,
     required: full ? [...required, "revision"] : required,
     properties: {
-      verdict: { enum: ["real", "false_positive", "duplicate", "unconfirmed"], description: "The skill's verdict rules." },
+      verdict: {
+        enum: ["real", "false_positive", "duplicate", "unconfirmed"],
+        description: full
+          ? "The skill's verdict rules. false_positive needs the reason it fired, or the report looked wrong, while nothing is wrong."
+          : "The skill's verdict rules.",
+      },
       confidence: { enum: ["high", "medium", "low"] },
       urgency: { enum: ["act_now", "watch", "no_action"], description: "From the evidence, not from the alert's priority." },
       state: text("A few words, from its own query: 'still firing' or 'normal since <time UTC>'."),
       summary: text(`One or two plain sentences a person on call reads first: the conclusion and why. ${CITE}`),
       problem: text(`One sentence: what is wrong, on which object, since when, with the key number. ${CITE}`),
       cause: text(
-        `One or two sentences: the cause, confirmed or inferred. If undetermined, say so, what was ruled out, and the one check that decides it. ${CITE}`,
+        full
+          ? `One or two sentences: the cause, confirmed or inferred. If undetermined, say so, what was ruled out, and the one check that decides it (outside your query tools, or not run for lack of budget). ${CITE}`
+          : `One or two sentences: the cause, confirmed or inferred. If undetermined, say so, what was ruled out, and the one check that decides it. ${CITE}`,
       ),
-      impact: text(`One sentence: who or what is affected, or that none was found. ${CITE}`),
+      impact: text(
+        full
+          ? `One sentence: who or what is affected and, when the object has comparable ones, how many of them (e.g. 3 of 40 nodes), or that none was found. ${CITE}`
+          : `One sentence: who or what is affected, or that none was found. ${CITE}`,
+      ),
       rule: text("Only when the rule is at fault: one sentence on its wrong priority, defect or noise. Leave it out when the rule fits."),
       actions: {
         type: "array",

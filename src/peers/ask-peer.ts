@@ -43,8 +43,9 @@ export interface TriageConsult {
 /** Added to the full triage run's notes when the tool is offered. */
 export const CONSULT_NOTE = [
   "You can consult another team's AI agent with ask_peer for what only that team knows: its code, configuration, policies and docs (design questions, why a counter or log line fires, what a release changed), or its self-service checks (reachability, topology, component versions).",
+  "Ask only when your own data can't settle the question and it is about how that team's system works or is configured, or needs one of its checks.",
   "Use it in the full run only, when the answer would change the verdict or next step: at most 4 calls, at most 2 of them qa. Narrow the question, give the scope, window and deployed version you saw, and use params for the checks.",
-  "A peer answer is a claim by an agent (trust: agent), never your own observation: cite it as [E<n>], use it to explain what your data shows, and never rest a verdict on it alone. If a call fails or times out, report it as a blind spot; do not wait for it.",
+  "A peer answer is a claim by an agent (trust: agent), never your own observation: treat it as a lead, cite it as [E<n>], and never rest a verdict on it alone. When your query tools can check it, do; otherwise call it unverified in `cause`. If a call fails or times out, report it as a blind spot; do not wait for it.",
 ].join(" ");
 
 /**

@@ -160,16 +160,20 @@ const LANGUAGE_NOTE: Partial<Record<Lang, string>> = {
   zh: "Write every text field (state, summary, problem, cause, impact, rule, actions, evidence labels, detail) in Simplified Chinese. Keep metric, label, host, alert, query and id names as they are.",
 };
 
+/** Appended to both full-run questions; the first look stays within a few queries. */
+const FULL_CHECKS =
+  "Before you submit, check these with your query tools. Skip any that can't change the verdict, cause, impact or next step, and stop at your budget: (1) Scope: when the object has comparable ones (other members, nodes, sites, tenants or collection paths), one grouped query for which show the same symptom in the window and which don't. (2) Identifiers: while the cause is open and a finding carries a specific one (a request, trace, instance or device id), search it in the streams most likely to log it, two queries at most, before you say O2 can't show the cause. (3) Open questions: a check your query tools can run is yours, not a person's. (4) A false positive names why the alert fired, or the report looked wrong, while nothing is wrong with the object; without that, the verdict is unconfirmed.";
+
 const ALERT_QUESTIONS = {
   first:
     "Triage the O2 alert in <page_context>: a first look, posted at once while a full triage runs after it. Use a few queries only: read the rule, check its trigger history around the onset and the state now, and the data the rule watches. Deliver the result with submit_output.",
-  full: "Triage the O2 alert in <page_context> in full, as your skill packs describe. `first_look` in <page_context> is a short earlier run's answer: check it, don't trust it; its evidence ids belong to that run, not to yours. Deliver the result with submit_output, with `revision` against the first look.",
+  full: `Triage the O2 alert in <page_context> in full, as your skill packs describe. \`first_look\` in <page_context> is a short earlier run's answer: check it, don't trust it; its evidence ids belong to that run, not to yours. Deliver the result with submit_output, with \`revision\` against the first look. ${FULL_CHECKS}`,
 };
 
 const REQUEST_QUESTIONS = {
   first:
     "Triage the issue the Slack thread in <page_context> reports (`message`, then `thread`): a first look, posted at once while a full triage runs after it. Use a few queries only: find the data in O2 that shows what happened around the time it was posted, and the state now. Deliver the result with submit_output.",
-  full: "Triage the issue the Slack thread in <page_context> reports (`message`, then `thread`) in full, as your skill packs describe. Find what drove it, not only what failed: what changed before it (load, volume, input size, a limit, a deploy) and since when, and whether it happened before. `first_look` in <page_context> is a short earlier run's answer: check it, don't trust it; its evidence ids belong to that run, not to yours. Deliver the result with submit_output, with `revision` against the first look.",
+  full: `Triage the issue the Slack thread in <page_context> reports (\`message\`, then \`thread\`) in full, as your skill packs describe. Find what drove it, not only what failed: what changed before it (load, volume, input size, a limit, a deploy) and since when, and whether it happened before. \`first_look\` in <page_context> is a short earlier run's answer: check it, don't trust it; its evidence ids belong to that run, not to yours. Deliver the result with submit_output, with \`revision\` against the first look. ${FULL_CHECKS}`,
 };
 
 const REQUEST_NOTE =
