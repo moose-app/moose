@@ -308,7 +308,7 @@ describe("tripwire", () => {
     expect(t.record(true, 20_000)).toBe(false);
   });
 
-  it("does not count duplicates: a firing held back is asked about again at every evaluation", async () => {
+  it("does not count suppressed duplicates: a firing held back is asked about again at every evaluation", async () => {
     const redis = fakeRedis();
     const triage = new MemoryTriageState();
     const req = multi();
@@ -319,6 +319,22 @@ describe("tripwire", () => {
       const out = await ask(req, decide, cfg, redis.client);
       expect(out.results.every((r) => r.verdict === "suppress" && r.reason === "duplicate")).toBe(true);
     }
+    expect(redis.data.has("admission:tripwire")).toBe(false);
+  });
+
+  it("R1-1: annotated duplicates are sent, so they count as non-suppressed samples", async () => {
+    const redis = fakeRedis();
+    const triage = new MemoryTriageState();
+    const req = multi();
+    for (const g of req.groups) await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
+    const cfg = cfgFor("policy: { suppressReasons: [flapping], tripwire: { minSamples: 1 } }");
+    let flaps = false;
+    const { hub } = fakeHub((sql) => (flaps && sql.includes("lag(_timestamp)") ? flapRows : '{"hits":[]}'));
+    const decide = decider(history(hub), cfg, { triage, state: new RedisAdmissionState(redis.client, log) });
+    expect((await ask(req, decide, cfg, redis.client)).results.every((r) => r.verdict === "annotate" && r.reason === "duplicate")).toBe(true);
+    flaps = true;
+    const other = { ...req, alert: { ...req.alert, id: "OtherAlert1" }, groups: [req.groups[1]!] };
+    expect((await ask(other, decide, cfg, redis.client)).results[0]).toMatchObject({ verdict: "suppress", reason: "flapping" });
     expect(redis.data.has("admission:tripwire")).toBe(false);
   });
 
