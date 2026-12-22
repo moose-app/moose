@@ -38,10 +38,11 @@ function setup(
 ) {
   const logger = o.log ?? log;
   const sent: string[] = [];
-  const ephemeral: { user: string; text: string }[] = [];
+  const replyBlocks: (unknown[] | undefined)[] = [];
+  const ephemeral: { user: string; text: string; blocks?: unknown[] }[] = [];
   const notifier: Notifier = {
-    reply: vi.fn(async (_t, text) => void sent.push(text)),
-    ...(o.ephemeral !== false && { ephemeral: vi.fn(async (_t, user, text) => void ephemeral.push({ user, text })) }),
+    reply: vi.fn(async (_t, text, blocks) => void (sent.push(text), replyBlocks.push(blocks))),
+    ...(o.ephemeral !== false && { ephemeral: vi.fn(async (_t, user, text, blocks) => void ephemeral.push({ user, text, blocks })) }),
     react: vi.fn(async () => {}),
   };
   const slack = {
@@ -88,7 +89,7 @@ function setup(
   });
   const system = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[0]!.content;
   const user = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[1]!.content;
-  return { router, task, chat, ran, sent, ephemeral, hooks, submitted, runs, system, user };
+  return { router, task, chat, ran, sent, replyBlocks, ephemeral, hooks, submitted, runs, system, user };
 }
 
 describe("route triggers", () => {
@@ -217,6 +218,31 @@ describe("agent routes", () => {
       history: [{ role: "user", content: "Ann: checkout looks slow" }, { role: "assistant", content: "earlier answer" }],
     });
     expect(s.sent).toEqual(["*Healthy*: no errors"]);
+    expect(s.replyBlocks).toEqual([[{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }]]);
+  });
+
+  it("render an answer's table as a Slack table block, keeping URLs and mentions plain in raw_text cells", async () => {
+    const answer = "Check this:\n\n| who | link |\n| --- | --- |\n| <!channel> <@U1> | https://evil.test/x |";
+    const s = setup({ channel: "C9", routes: route, answer, llm: ['{"route":"ops-check"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.replyBlocks[0]).toEqual([
+      { type: "section", text: { type: "mrkdwn", text: "Check this:" } },
+      {
+        type: "table",
+        rows: [[{ type: "raw_text", text: "who" }, { type: "raw_text", text: "link" }], [{ type: "raw_text", text: "<!channel> <@U1>" }, { type: "raw_text", text: "https://evil.test/x" }]],
+        column_settings: [{ is_wrapped: true }, { is_wrapped: true }],
+      },
+    ]);
+    expect(s.sent[0]).toContain("| who | link |");
+  });
+
+  it("neutralizes links in a table cell before rendering, on requester routes", async () => {
+    const linksRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [tools]\n    ephemeral: true\n    linkHosts: [tools.example.com]\n";
+    const answer = "| doc |\n| --- |\n| https://evil.test/S and https://tools.example.com/ok |";
+    const s = setup({ channel: "C9", routes: linksRoute, mcp: requesterMcp, identity: identity(), answer, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    const block = s.ephemeral[0]!.blocks![0] as { rows: { text: string }[][] };
+    expect(block.rows[1]![0]!.text).toBe("[link removed] and https://tools.example.com/ok");
   });
 
   it("get no MCP servers unless they list some, and match their own triggers", async () => {
@@ -308,7 +334,7 @@ describe("agent routes", () => {
       only: ["tools"],
       asRequester: { userId: "U7", email: "asker@example.com", runId: "r1" },
     });
-    expect(s.ephemeral).toEqual([{ user: "U7", text: "*Healthy*: no errors" }]);
+    expect(s.ephemeral).toEqual([{ user: "U7", text: "*Healthy*: no errors", blocks: [{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }] }]);
     expect(s.sent).toEqual([]);
   });
 
@@ -372,7 +398,7 @@ describe("agent routes", () => {
     const s = setup({ channel: "C9", routes: ephemeralRoute, llm: ['{"route":"ask-tools"}', '{"route":"ask-tools"}', '{"route":"ask-tools"}', '{"route":"ask-tools"}'] });
     // Answer.
     await s.router.handle(s.task("is checkout healthy?"));
-    expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: "*Healthy*: no errors" });
+    expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: "*Healthy*: no errors", blocks: [{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }] });
     // Rate limited.
     vi.mocked(s.runs.submit).mockReturnValueOnce({ ok: false, code: "rate_limited", message: "limit", retryAfterSec: 120 });
     await s.router.handle(s.task("is checkout healthy?"));
@@ -403,6 +429,7 @@ describe("agent routes", () => {
     await dm.router.handle(dm.task("is checkout healthy?", { dm: true, reply: { kind: "slack", channel: "D1" } }));
     expect(dm.ephemeral).toEqual([]);
     expect(dm.sent).toEqual(["*Healthy*: no errors"]);
+    expect(dm.replyBlocks[0]).toEqual([{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }]);
   });
 
   it("neutralizes links in answers of routes that use a requester server, keeping only linkHosts", async () => {

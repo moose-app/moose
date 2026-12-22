@@ -29,7 +29,7 @@ export interface Task {
 export interface Notifier {
   /** `text` is the plain fallback; `blocks` (Slack Block Kit) carry the rich layout and buttons. */
   reply(target: ReplyTarget, text: string, blocks?: unknown[]): Promise<void>;
-  /** Visible only to `user`. */
-  ephemeral?(target: ReplyTarget, user: string, text: string): Promise<void>;
+  /** Visible only to `user`. `blocks` carry the rich layout like `reply`. */
+  ephemeral?(target: ReplyTarget, user: string, text: string, blocks?: unknown[]): Promise<void>;
   react(target: ReplyTarget, ts: string, emoji: string): Promise<void>;
 }
