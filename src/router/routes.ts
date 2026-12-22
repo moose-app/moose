@@ -141,12 +141,12 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
   ];
 }
 
-/** `admission release|off|on` (src/admission/commands.ts): operators only, answered to the sender alone, never by the model. */
+/** `admission release|off|on|review` (src/admission/commands.ts): operators only, answered to the sender alone, never by the model. */
 export function admissionRoute(hooks: () => { run(c: AdmissionCommand | { error: string }, user: string): Promise<string> } | undefined, notifier: Notifier): Route {
   return {
     name: "admission",
     kind: "code",
-    description: "Alert admission commands for operators: `admission release <adm_id>`, `admission off <rule> [2h]`, `admission on <rule>`.",
+    description: "Alert admission commands for operators: `admission release <adm_id>`, `admission off <rule> [2h]`, `admission on <rule>`, `admission review <correct|wrong|unsure> <adm_id>...`.",
     triggers: [],
     available: () => !!hooks(),
     offered: () => false,

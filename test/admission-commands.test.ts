@@ -226,6 +226,58 @@ describe("permission and audit", () => {
   });
 });
 
+describe("review", () => {
+  const id = (n: number | string) => `adm_${String(n).padStart(32, "0")}`;
+  const spans = async () => {
+    await telemetry.flush();
+    return exporter.getFinishedSpans().filter((s) => s.name === "admission command").map((s) => s.attributes);
+  };
+  const fresh = async () => {
+    await telemetry.flush();
+    exporter.reset();
+  };
+  const usage = expect.objectContaining({ error: expect.stringContaining("Usage") });
+
+  it("parses: case, commas, newlines, backticks, repeats once", () => {
+    expect(parseAdmissionCommand(`Admission REVIEW Wrong \`${id(1)}\`, ${id("a").toUpperCase()},${id(1)}\n${id(3)}.`)).toEqual({ kind: "review", review: "wrong", ids: [id(1), id("a"), id(3)] });
+    expect(DEFAULT_TRIGGERS.admission!.map(trigger).some((r) => r.test(`admission review correct ${id(1)}\n${id(2)}`))).toBe(true);
+  });
+
+  it("refuses the whole command for a bad conclusion or id, no ids, or more than 50", () => {
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => id(i)).join(" ");
+    for (const t of ["", `maybe ${id(1)}`, "correct", `correct ${id(1)} nonsense`, "wrong adm_3f9a1c", `wrong ${id("g")}`, `unsure ${ids(51)}`]) expect(parseAdmissionCommand(`admission review ${t}`)).toEqual(usage);
+    expect(parseAdmissionCommand(`admission review unsure ${ids(50)} ${id(0)}`)).toMatchObject({ kind: "review" });
+  });
+
+  it("one span and log line per id, without looking the id up", async () => {
+    await fresh();
+    const t = build();
+    const lookup = vi.spyOn(t.cache, "fpOf");
+    const out = await t.commands.run(parseAdmissionCommand(`admission review correct ${id(1)} ${id(2)} ${id(1)}`)!, "UOP");
+    expect(out).toBe("Recorded 2 decisions as `correct`.");
+    expect(await spans()).toEqual([id(1), id(2)].map((target) => ({ "neotags.admission.command": "review", "neotags.admission.target": target, "neotags.admission.review": "correct", "neotags.admission.result": "ok", "user.id": "UOP" })));
+    expect(t.logs).toEqual([id(1), id(2)].map((target) => ({ m: "admission command", command: "review", target, user: "UOP", result: "ok", review: "correct" })));
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("a non-operator or a bad command records one span with no conclusion", async () => {
+    await fresh();
+    const t = build();
+    expect(await t.commands.run(parseAdmissionCommand(`admission review wrong ${id(1)} ${id(2)}`)!, "UNOPE")).toMatch(/permission/);
+    await t.commands.run(parseAdmissionCommand(`admission review wrong ${id(1)} oops`)!, "UOP");
+    const got = await spans();
+    expect(got.map((a) => a["neotags.admission.result"])).toEqual(["denied", "invalid"]);
+    for (const a of got) expect(a).not.toHaveProperty(["neotags.admission.review"]);
+  });
+
+  it("does not change decisions", async () => {
+    const t = build();
+    const first = await t.ask();
+    await t.commands.run({ kind: "review", review: "wrong", ids: [first.id] }, "UOP");
+    expect(await t.ask()).toMatchObject({ verdict: "suppress", reason: "known_case" });
+  });
+});
+
 describe("the route", () => {
   function setup(operators: string[]) {
     const t = build(operators);
