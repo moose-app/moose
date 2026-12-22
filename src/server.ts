@@ -139,6 +139,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       triage: () => triage,
       admission: () => admissionCommands,
       runs: () => runs,
+      slack,
       log,
       context: () =>
         llm && {

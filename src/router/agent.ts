@@ -1,8 +1,9 @@
 import type { Logger } from "pino";
-import type { HistoryTurn, RunManager } from "../runs/index.js";
+import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../skills/kb-ask/index.js";
 import type { Notifier, Task } from "../task.js";
 import { redact } from "../integrations/redact.js";
+import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
 import type { Route, RouteContext } from "./routes.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */
@@ -17,6 +18,68 @@ export interface AgentRouteSpec {
   allowedChannels: string[];
   /** Users who may start it in a DM, where only the asker reads the answer. */
   allowedDmUsers: string[];
+  /** Send every reply as an ephemeral message to the asker (in a channel thread; DMs reply normally). */
+  ephemeral: boolean;
+  /** Hosts whose links may stay in an answer of a route that lists a requester server; all other links are removed. */
+  linkHosts: string[];
+  /** The route lists at least one MCP server with `auth: "requester"`. */
+  requester: boolean;
+}
+
+/** TLDs common enough that a bare `host.tld` (no path) is a link, not a file name or abbreviation. */
+const AUTOLINK_TLDS = new Set(
+  "com net org io ai dev app co info biz me cn us uk de jp sg hk tw xyz top site online cloud tech link click".split(" "),
+);
+/** File extensions Slack does not autolink, even with a `:port`/path/query glued to them (`config.yaml:12`, `values.yaml#L5`). */
+const FILE_EXTENSIONS = new Set(
+  "yaml yml json ts tsx js jsx mjs cjs md py go rs sh txt log conf cfg ini toml tf tfvars hcl html htm css xml csv sql lock env pem key".split(" "),
+);
+/** A dotted hostname with an alphabetic TLD of 2+ characters. */
+const HOSTNAME = String.raw`(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}`;
+// An http(s) URL, or a scheme-less link Slack would autolink: a `www.` host or a dotted host (with optional port and
+// path/query/fragment), not preceded by a word character, `@`, dot, slash or hyphen (so emails, file paths and the
+// middle of names are not matched). The scheme-less branch is filtered in the callback for hosts without a path/port.
+const LINK_RE = new RegExp(String.raw`https?:\/\/[^\s<>|]+|(?<![\w@./-])${HOSTNAME}(?::\d+)?(?:[/?#][^\s<>|]*)?`, "gi");
+
+/**
+ * Neutralize links in an answer of a route that lists a requester server: every URL anywhere in the text — http(s)
+ * URLs (bare, in Slack `<url|text>` markup, or inside prose), `www.` hosts, and scheme-less `host.tld` links Slack
+ * autolinks (with a common TLD, or followed by a path/query/fragment/port unless the last label is a file extension)
+ * — whose host is not in `linkHosts` has its URL replaced with "[link removed]", keeping the surrounding text and
+ * trailing punctuation. Email addresses are left alone. The model does not control the host, and the asker's data
+ * must not leave the bot in a link.
+ */
+export function neutralizeLinks(answer: string, linkHosts: readonly string[]): string {
+  const bare = (h: string) => h.trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  const allowed = new Set<string>();
+  for (const entry of linkHosts) {
+    try {
+      allowed.add(bare(new URL(entry.includes("://") ? entry : `http://${entry}`).hostname));
+    } catch {
+      allowed.add(bare(entry));
+    }
+  }
+  const keep = (url: string) => {
+    try {
+      return allowed.has(bare(new URL(url).hostname));
+    } catch {
+      return false;
+    }
+  };
+  return answer.replace(LINK_RE, (match) => {
+    const url = match.replace(/[.,;:!?)\]}]+$/, "");
+    const scheme = /^https?:\/\//i.test(url);
+    if (!scheme) {
+      const cut = url.search(/[/?#]/);
+      const authority = cut === -1 ? url : url.slice(0, cut);
+      const host = authority.replace(/:\d+$/, "");
+      const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase();
+      // A link when `www.`-prefixed, a common TLD, or any path/query/fragment/port on a non-file-extension label.
+      const suffix = cut !== -1 || host !== authority;
+      if (!/^www\./i.test(host) && !AUTOLINK_TLDS.has(tld) && !(suffix && !FILE_EXTENSIONS.has(tld))) return match;
+    }
+    return keep(scheme ? url : `http://${url}`) ? match : `[link removed]${match.slice(url.length)}`;
+  });
 }
 
 /** Earlier thread messages a run gets as history: the latest, oldest first, within both caps. */
@@ -48,7 +111,16 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
 export function agentRoute(
   name: string,
   spec: AgentRouteSpec,
-  deps: { runs: () => RunManager | undefined; notifier: Notifier; log: Logger; userName?: (id: string) => Promise<string> | undefined },
+  deps: {
+    runs: () => RunManager | undefined;
+    notifier: Notifier;
+    log: Logger;
+    userName?: (id: string) => Promise<string> | undefined;
+    /** The reader the requester identity comes from (Slack's `users.info` and `auth.test`); absent refuses requester routes. */
+    slack?: Pick<SlackReader, "userIdentity" | "botWorkspace">;
+    /** Email domains allowed for requester routes. */
+    emailDomains?: readonly string[];
+  },
 ): Route {
   return {
     name,
@@ -62,36 +134,62 @@ export function agentRoute(
       return c.dm ? spec.allowedDmUsers.includes(c.user) : spec.allowedChannels.includes(c.channel);
     },
     async run(task, c) {
-      const say = (text: string) => deps.notifier.reply(task.reply, text);
-      const runs = deps.runs();
-      if (!runs) return say("That needs agent runs, and they are not started here (no LLM is configured).");
-      const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
-      // For traces only; the lookup falls back to the id itself and never fails the run.
-      const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
-      const submitted = runs.submit({
-        source: "slack",
-        sessionId: `${task.reply.channel}:${anchor}`,
-        user: task.actor.id,
-        ...(userLabel && { userLabel }),
-        question: redact(task.text).text,
-        history: threadHistory(c, task),
-        packs: spec.packs,
-        mcp: { only: spec.mcp },
-      });
-      if (!submitted.ok) {
-        deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
-        return say(
-          submitted.code === "rate_limited"
-            ? `You've reached the limit of questions per hour; try again in about ${Math.ceil(submitted.retryAfterSec / 60)} min.`
-            : "I'm restarting; ask again in a minute.",
-        );
+      // A route marked ephemeral answers in a channel only through postEphemeral; a DM is already visible only to the asker.
+      const privateReply = spec.ephemeral && !task.dm;
+      const say = (text: string): Promise<void> => {
+        if (!privateReply) return deps.notifier.reply(task.reply, text);
+        const ephemeral = deps.notifier.ephemeral;
+        if (!ephemeral) {
+          deps.log.error({ taskId: task.id, route: name }, "ephemeral reply requested, but the notifier has no ephemeral method");
+          return Promise.resolve();
+        }
+        return ephemeral(task.reply, task.actor.id, text);
+      };
+      try {
+        const runs = deps.runs();
+        if (!runs) return await say("That needs agent runs, and they are not started here (no LLM is configured).");
+        let requester: { userId: string; email: string } | undefined;
+        if (spec.requester) {
+          const identity = await resolveRequesterIdentity(deps.slack, task.actor.id, deps.emailDomains ?? []);
+          if (!identity.ok) {
+            deps.log.info({ taskId: task.id, route: name, actor: task.actor.id, reason: identity.reason }, "requester identity refused");
+            return await say(REQUESTER_REFUSAL);
+          }
+          requester = { userId: identity.userId, email: identity.email };
+        }
+        const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
+        // For traces only; the lookup falls back to the id itself and never fails the run.
+        const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
+        const input: RunInput = {
+          source: "slack",
+          sessionId: `${task.reply.channel}:${anchor}`,
+          user: task.actor.id,
+          ...(userLabel && { userLabel }),
+          question: redact(task.text).text,
+          history: threadHistory(c, task),
+          packs: spec.packs,
+          mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
+        };
+        const submitted = runs.submit(input);
+        if (!submitted.ok) {
+          deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
+          return await say(
+            submitted.code === "rate_limited"
+              ? `You've reached the limit of questions per hour; try again in about ${Math.ceil(submitted.retryAfterSec / 60)} min.`
+              : "I'm restarting; ask again in a minute.",
+          );
+        }
+        if (task.triggerTs) {
+          await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
+        }
+        const r = await submitted.run.result;
+        deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls }, "agent route answered");
+        const answer = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
+        await say(toMrkdwn(answer) || "I couldn't put an answer together.");
+      } catch (err) {
+        deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
+        await say("Something went wrong handling that. It has been logged.").catch(() => {});
       }
-      if (task.triggerTs) {
-        await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
-      }
-      const r = await submitted.run.result;
-      deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls }, "agent route answered");
-      await say(toMrkdwn(r.answer) || "I couldn't put an answer together.");
     },
   };
 }

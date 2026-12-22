@@ -21,11 +21,12 @@ export interface RequesterSigner {
 
 /** The verifier's leeway: a minute each way for `exp` and `nbf` between hosts whose clocks are not the same. */
 const LEEWAY_SEC = 60;
-const NBF_SKEW_SEC = 5;
+export const NBF_SKEW_SEC = 5;
 
-type KeyPair = { privateKey: KeyObject; jwk: Jwk };
+export type KeyPair = { privateKey: KeyObject; jwk: Jwk };
 
-function keyPair(pem: string, what: string): KeyPair {
+/** An Ed25519 PKCS#8 PEM private key and its public JWK (with its `kid` derived from the raw public key). */
+export function keyPair(pem: string, what: string): KeyPair {
   let privateKey: KeyObject;
   try {
     privateKey = createPrivateKey({ key: pem, format: "pem", type: "pkcs8" });

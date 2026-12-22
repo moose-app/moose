@@ -45,6 +45,20 @@ function submitted(m: RunManager, input: RunInput, observer = {}) {
 }
 
 describe("RunManager", () => {
+  it("stamps the run's own id into a requester identity without mutating the caller's input", async () => {
+    const { runner, pending } = controlled();
+    const m = manager(runner);
+    const access = { asRequester: { userId: "U1", email: "a@example.com" } };
+    const input = q("s1", { source: "slack", mcp: { only: ["tools"], ...access } });
+    const run = submitted(m, input);
+    await tick();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.input.mcp).toEqual({ only: ["tools"], asRequester: { userId: "U1", email: "a@example.com", runId: run.id } });
+    expect(input.mcp?.asRequester).not.toHaveProperty("runId");
+    pending[0]!.finish(ok("done"));
+    await run.result;
+  });
+
   it("moves a run through queued → running → done and reports it", async () => {
     const { runner, pending } = controlled();
     const m = manager(runner);

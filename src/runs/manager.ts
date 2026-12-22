@@ -166,9 +166,14 @@ export class RunManager {
     }
     let resolve!: (r: RunResult) => void;
     const result = new Promise<RunResult>((r) => (resolve = r));
+    const id = this.o.newId?.() ?? randomUUID();
+    // The requester JWT names the run for the server's audit log; only the manager knows the run's id.
+    const stamped = input.mcp?.asRequester
+      ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: id } } }
+      : input;
     const run: Run = {
-      id: this.o.newId?.() ?? randomUUID(),
-      input,
+      id,
+      input: stamped,
       observer: safeObserver(observer, this.o.log),
       state: "queued",
       controller: new AbortController(),

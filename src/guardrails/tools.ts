@@ -1,8 +1,11 @@
 import type { Config } from "../config/index.js";
 import { redact } from "../integrations/redact.js";
+import { matchesPathPattern } from "./paths.js";
 import type { Decision } from "./policy.js";
 
-export type McpServerPolicy = Pick<Config["mcp"]["servers"][number], "name" | "allowTools" | "innerAllow" | "argAllow">;
+export type McpServerPolicy = Pick<Config["mcp"]["servers"][number], "name" | "allowTools" | "innerAllow" | "argAllow"> & {
+  argPatternAllow?: Config["mcp"]["servers"][number]["argPatternAllow"];
+};
 export type QueryLimits = Config["agent"]["queryLimits"];
 
 export interface McpGuardOptions {
@@ -78,7 +81,8 @@ export interface ListedData {
  * - `prepare` (the tools' `prepareArguments`) fills in what may safely be defaulted: a missing time range becomes the
  *   last `defaultRangeSec`, SQL without a LIMIT gets `sqlDefaultLimit`, a range query without a step gets one.
  * - `check` (the runner's `beforeToolCall`) decides: allowlisted tool, inner tool of tools_call in `innerAllow`,
- *   `argAllow` values, argument size, and the query limits. A refusal goes back to the model with the reason.
+ *   `argAllow` values, `argPatternAllow` path patterns, argument size, and the query limits. A refusal goes back to
+ *   the model with the reason.
  * - `output` redacts a result, then cuts it to `outputChars`; `result` first cuts a ListDashboards or ListAlerts result
  *   down to the fields of each item (the full detail level carries every panel, query and condition) and hands the list
  *   to code.
@@ -122,6 +126,8 @@ export class McpGuard {
 
     const outer = this.allowedValues(server, id.tool, call.args);
     if (!outer.ok) return outer;
+    const outerPath = this.allowedPatterns(server, id.tool, call.args);
+    if (!outerPath.ok) return outerPath;
     let tool = id.tool;
     let args: Obj = call.args;
     if (tool === TOOLS_CALL) {
@@ -135,6 +141,8 @@ export class McpGuard {
       args = isObj(args.args) ? args.args : {};
       const d = this.allowedValues(server, tool, args);
       if (!d.ok) return d;
+      const p = this.allowedPatterns(server, tool, args);
+      if (!p.ok) return p;
     }
 
     if (tool === SEARCH_SQL) return this.checkSql(args);
@@ -153,6 +161,17 @@ export class McpGuard {
       const v = args[param];
       if (typeof v !== "string" || !values.includes(v)) {
         return deny(`${tool} ${param} must be one of ${values.join(", ")}, not ${JSON.stringify(v ?? null)}`);
+      }
+    }
+    return OK;
+  }
+
+  /** `argPatternAllow` of `tool`: each listed parameter must be a safe path matching one of its patterns. */
+  private allowedPatterns(server: McpServerPolicy, tool: string, args: Obj): Decision {
+    for (const [param, patterns] of Object.entries(server.argPatternAllow?.[tool] ?? {})) {
+      const v = args[param];
+      if (typeof v !== "string" || !patterns.some((p) => matchesPathPattern(v, p))) {
+        return deny(`${tool} ${param} must match one of ${patterns.join(", ")}, not ${JSON.stringify(v ?? null)}`);
       }
     }
     return OK;

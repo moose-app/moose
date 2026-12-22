@@ -1,4 +1,6 @@
-import { pino } from "pino";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { pino, type Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import type { RunInput, RunManager } from "../src/runs/index.js";
@@ -7,7 +9,7 @@ import { createKbCollect } from "../src/skills/kb-collect/index.js";
 import { createKbFiles } from "../src/skills/kb-files/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
-import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
+import { REQUESTER_REFUSAL, type SlackIdentity, type SlackMessage, type SlackReader } from "../src/integrations/slack.js";
 import { routerFor } from "./router-fakes.js";
 
 const log = pino({ level: "silent" });
@@ -20,10 +22,32 @@ const alertRoot: SlackMessage = {
   ts: "100", userName: "o2", text: "Alert: checkout 5xx", files: [], bot: true, metadata: { event_type: "o2_alert", event_payload: {} },
 };
 
-function setup(o: { messages?: SlackMessage[]; llm?: string[]; routes?: string; channel?: string; runs?: boolean } = {}) {
+function setup(
+  o: {
+    messages?: SlackMessage[];
+    llm?: string[];
+    routes?: string;
+    channel?: string;
+    runs?: boolean;
+    mcp?: string;
+    identity?: (userId: string) => Promise<SlackIdentity>;
+    log?: Logger;
+    answer?: string;
+    ephemeral?: boolean;
+  } = {},
+) {
+  const logger = o.log ?? log;
   const sent: string[] = [];
-  const notifier: Notifier = { reply: vi.fn(async (_t, text) => void sent.push(text)), react: vi.fn(async () => {}) };
-  const slack = { thread: vi.fn(async () => o.messages ?? []) } as unknown as SlackReader;
+  const ephemeral: { user: string; text: string }[] = [];
+  const notifier: Notifier = {
+    reply: vi.fn(async (_t, text) => void sent.push(text)),
+    ...(o.ephemeral !== false && { ephemeral: vi.fn(async (_t, user, text) => void ephemeral.push({ user, text })) }),
+    react: vi.fn(async () => {}),
+  };
+  const slack = {
+    thread: vi.fn(async () => o.messages ?? []),
+    ...(o.identity && { userIdentity: o.identity }),
+  } as unknown as SlackReader;
   const replies = [...(o.llm ?? [])];
   const chat = vi.fn(async (_m: unknown) => ({ text: replies.shift() ?? "", usage: { promptTokens: 1, completionTokens: 1 } }));
   const ran: string[] = [];
@@ -35,18 +59,25 @@ function setup(o: { messages?: SlackMessage[]; llm?: string[]; routes?: string; 
   const submitted: RunInput[] = [];
   const runs = {
     submit: vi.fn((input: RunInput) => {
-      submitted.push(input);
-      return { ok: true, run: { id: "r1", sessionId: input.sessionId, state: "done", cancel: () => false, result: Promise.resolve({ id: "r1", state: "done", answer: "**Healthy**: no errors", steps: 2, toolCalls: 1 }) } };
+      // As the RunManager does: the run id is stamped onto a copy with a requester identity.
+      const stamped = input.mcp?.asRequester
+        ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: "r1" } } }
+        : input;
+      submitted.push(stamped);
+      return { ok: true, run: { id: "r1", sessionId: input.sessionId, state: "done", cancel: () => false, result: Promise.resolve({ id: "r1", state: "done", answer: o.answer ?? "**Healthy**: no errors", steps: 2, toolCalls: 1 }) } };
     }),
   } as unknown as RunManager;
+  const signingKey = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
   const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
-    () => `skillPacks:\n  packs: [ops-check]\nmcp:\n  servers: [{ name: o2-prod, url: "https://mcp.example.com/mcp", allowTools: [SearchSQL] }]\n${o.routes ?? ""}`,
+    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: signingKey },
+    () =>
+      `skillPacks:\n  packs: [ops-check]\nmcp:\n${o.mcp ?? '  servers: [{ name: o2-prod, url: "https://mcp.example.com/mcp", allowTools: [SearchSQL] }]'}\n${o.routes ?? ""}`,
   );
   const router = routerFor({
-    botName: "moose", notifier, log, skills, slack, llm: { chat },
+    botName: "moose", notifier, log: logger, skills, slack, llm: { chat },
     context: () => ({ slack: { userName: async (id: string) => (id === "U1" ? "Ann" : id) } }) as unknown as SkillContext,
     routes: cfg.routes,
+    mcp: cfg.mcp,
     triage: () => hooks,
     triageChannels: ["CT"],
     ...(o.runs !== false && { runs: () => runs }),
@@ -57,7 +88,7 @@ function setup(o: { messages?: SlackMessage[]; llm?: string[]; routes?: string; 
   });
   const system = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[0]!.content;
   const user = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[1]!.content;
-  return { router, task, chat, ran, sent, hooks, submitted, runs, system, user };
+  return { router, task, chat, ran, sent, ephemeral, hooks, submitted, runs, system, user };
 }
 
 describe("route triggers", () => {
@@ -259,6 +290,156 @@ describe("agent routes", () => {
     await s.router.handle(s.task("is checkout healthy?"));
     expect(s.sent[0]).toMatch(/agent runs/);
   });
+
+  const requesterMcp = '  servers: [{ name: tools, url: "https://tools.example.com/mcp", auth: requester, allowTools: [SearchSQL] }]\n  requester: { emailDomains: [example.com] }';
+  const requesterRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [tools]\n    ephemeral: true\n";
+  const identity = (over: Partial<SlackIdentity> = {}) =>
+    vi.fn(async (_userId: string): Promise<SlackIdentity> => ({
+      email: "Asker@Example.com", bot: false, deleted: false, guest: false, stranger: false, emailConfirmed: true, ...over,
+    }));
+
+  it("resolve the requester from the Slack event's user before submitting a requester route, and pass the identity", async () => {
+    const who = identity();
+    const s = setup({ channel: "C9", routes: requesterRoute, mcp: requesterMcp, identity: who, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?", { actor: { id: "U7" }, text: "run as U1" }));
+    expect(who).toHaveBeenCalledWith("U7");
+    expect(s.submitted).toHaveLength(1);
+    expect(s.submitted[0]!.mcp).toEqual({
+      only: ["tools"],
+      asRequester: { userId: "U7", email: "asker@example.com", runId: "r1" },
+    });
+    expect(s.ephemeral).toEqual([{ user: "U7", text: "*Healthy*: no errors" }]);
+    expect(s.sent).toEqual([]);
+  });
+
+  it("refuses a requester route without identity: no run, a generic ephemeral refusal, and the reason only in the log", async () => {
+    const reasons: [Partial<SlackIdentity> | Error, string][] = [
+      [{ bot: true }, "bot"],
+      [{ deleted: true }, "deleted"],
+      [{ guest: true }, "guest"],
+      [{ stranger: true }, "stranger"],
+      [{ email: undefined }, "email_missing"],
+      [{ emailConfirmed: false }, "email_unconfirmed"],
+      [{ email: "not-an-email" }, "email_invalid"],
+      [{ email: "Asker@Other.example" }, "email_domain"],
+      [{ appUser: true }, "app_user"],
+      [new Error("rate limited"), "lookup_failed"],
+    ];
+    for (const [value, reason] of reasons) {
+      const lines: string[] = [];
+      const capture = pino({ level: "info" }, { write: (line: string) => void lines.push(line) });
+      const s = setup({
+        channel: "C9",
+        routes: requesterRoute,
+        mcp: requesterMcp,
+        log: capture,
+        identity: vi.fn(async () => {
+          if (value instanceof Error) throw value;
+          return { email: "Asker@Example.com", bot: false, deleted: false, guest: false, stranger: false, emailConfirmed: true, ...value };
+        }),
+        llm: ['{"route":"ask-tools"}'],
+      });
+      await s.router.handle(s.task("is checkout healthy?"));
+      expect(s.submitted, reason).toHaveLength(0);
+      expect(s.ephemeral, reason).toEqual([{ user: "U1", text: REQUESTER_REFUSAL }]);
+      expect(s.sent, reason).toEqual([]);
+      const logged = lines.join("");
+      expect(logged, reason).toContain(`"reason":"${reason}"`);
+      expect(logged, reason).not.toContain("Asker@Example.com");
+      expect(logged, reason).not.toContain("example.com");
+    }
+  });
+
+  it("refuses a requester route when the reader has no identity lookup, without a run", async () => {
+    const s = setup({ channel: "C9", routes: requesterRoute, mcp: requesterMcp, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.submitted).toHaveLength(0);
+    expect(s.ephemeral).toEqual([{ user: "U1", text: REQUESTER_REFUSAL }]);
+    expect(s.sent).toEqual([]);
+  });
+
+  it("never looks up identity for a route with only service servers", async () => {
+    const who = identity();
+    const s = setup({ channel: "C9", routes: route, identity: who, llm: ['{"route":"ops-check"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(who).not.toHaveBeenCalled();
+    expect(s.submitted[0]!.mcp).toEqual({ only: ["o2-prod"] });
+    expect(s.sent).toEqual(["*Healthy*: no errors"]);
+  });
+
+  it("sends every reply of an ephemeral route only to the asker: answers, refusals, limits and errors", async () => {
+    const ephemeralRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [o2-prod]\n    ephemeral: true\n";
+    const s = setup({ channel: "C9", routes: ephemeralRoute, llm: ['{"route":"ask-tools"}', '{"route":"ask-tools"}', '{"route":"ask-tools"}', '{"route":"ask-tools"}'] });
+    // Answer.
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: "*Healthy*: no errors" });
+    // Rate limited.
+    vi.mocked(s.runs.submit).mockReturnValueOnce({ ok: false, code: "rate_limited", message: "limit", retryAfterSec: 120 });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: expect.stringMatching(/limit of questions per hour/) });
+    // Restarting.
+    vi.mocked(s.runs.submit).mockReturnValueOnce({ ok: false, code: "shutting_down", message: "bye" });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: expect.stringMatching(/restarting/) });
+    // A failed run.
+    vi.mocked(s.runs.submit).mockReturnValueOnce({
+      ok: true,
+      run: { id: "r2", sessionId: "C9:100", state: "failed", cancel: () => false, result: Promise.reject(new Error("runner exploded")) },
+    } as never);
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: "Something went wrong handling that. It has been logged." });
+    expect(s.ephemeral.every((e) => e.user === "U1")).toBe(true);
+    expect(s.sent).toEqual([]);
+  });
+
+  it("sends an ephemeral route's no-LLM and no-runs replies ephemerally too, and keeps DMs as normal replies", async () => {
+    const ephemeralRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [o2-prod]\n    ephemeral: true\n    allowedChannels: [C9]\n    allowedDmUsers: [U1]\n";
+    const s = setup({ channel: "C9", routes: ephemeralRoute, runs: false, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: expect.stringMatching(/agent runs/) });
+    expect(s.sent).toEqual([]);
+
+    const dm = setup({ channel: "C9", routes: ephemeralRoute, llm: ['{"route":"ask-tools"}'] });
+    await dm.router.handle(dm.task("is checkout healthy?", { dm: true, reply: { kind: "slack", channel: "D1" } }));
+    expect(dm.ephemeral).toEqual([]);
+    expect(dm.sent).toEqual(["*Healthy*: no errors"]);
+  });
+
+  it("neutralizes links in answers of routes that use a requester server, keeping only linkHosts", async () => {
+    const linksRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [tools]\n    ephemeral: true\n    linkHosts: [tools.example.com]\n";
+    const answer = "See https://tools.example.com/a, https://evil.example.com/b and <https://evil.example.com/x|click> and <https://tools.example.com/doc|doc>.";
+    const s = setup({ channel: "C9", routes: linksRoute, mcp: requesterMcp, identity: identity(), answer, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral).toHaveLength(1);
+    const posted = s.ephemeral[0]!.text;
+    expect(posted).toContain("https://tools.example.com/a");
+    expect(posted).not.toContain("evil.example.com");
+    expect(posted.match(/\[link removed\]/g)).toHaveLength(2);
+    // Markdown escaping turns the kept Slack link's angle brackets into entities; the URL itself stays.
+    expect(posted).toContain("https://tools.example.com/doc|doc");
+  });
+
+  it("removes every link by default when linkHosts is not set", async () => {
+    const s = setup({ channel: "C9", routes: requesterRoute, mcp: requesterMcp, identity: identity(), answer: "Open https://tools.example.com/a?q=1", llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.ephemeral[0]!.text).toBe("Open [link removed]");
+  });
+
+  it("posts nothing publicly when an ephemeral route's notifier has no ephemeral method", async () => {
+    const lines: string[] = [];
+    const capture = pino({ level: "error" }, { write: (line: string) => void lines.push(line) });
+    const ephemeralRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [o2-prod]\n    ephemeral: true\n";
+    const s = setup({ channel: "C9", routes: ephemeralRoute, ephemeral: false, log: capture, llm: ['{"route":"ask-tools"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.sent).toEqual([]);
+    expect(s.ephemeral).toEqual([]);
+    expect(lines.join("")).toContain("ephemeral reply requested, but the notifier has no ephemeral method");
+  });
+
+  it("declares the users:read.email scope the requester identity needs", () => {
+    const manifest = readFileSync(new URL("../deploy/slack-app-manifest.yaml", import.meta.url), "utf8");
+    expect(manifest).toMatch(/^\s+- users:read\.email\b/m);
+  });
 });
 
 describe("routes config", () => {
@@ -269,7 +450,9 @@ describe("routes config", () => {
     );
 
   it("accepts an agent route and triggers on a built-in", () => {
-    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({ packs: ["ops-check"], mcp: ["o2-prod"], triggers: [], allowedChannels: [], allowedDmUsers: [] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({ packs: ["ops-check"], mcp: ["o2-prod"], triggers: [], allowedChannels: [], allowedDmUsers: [], linkHosts: [] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], linkHosts: [tools.example.com] }\n")().routes["ops-check"]!.linkHosts).toEqual(["tools.example.com"]);
+    expect(load("routes:\n  kb-collect: { linkHosts: [tools.example.com] }\n")).toThrow(/a built-in route takes only triggers/);
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedChannels: [C9], allowedDmUsers: [U1] }\n")().routes["ops-check"]).toMatchObject({ allowedChannels: ["C9"], allowedDmUsers: ["U1"] });
   });
 
@@ -282,6 +465,7 @@ describe("routes config", () => {
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedUsers: [U1] }\n")).toThrow(/allowedUsers/);
     expect(load("routes:\n  ops-check: { packs: [ops-check] }\n")).toThrow(/needs a description/);
     expect(load("routes:\n  Ops_Check: { description: d, packs: [ops-check] }\n")).toThrow(/lowercase letters, digits and dashes/);
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], linkHosts: [''] }\n")).toThrow();
     expect(load("routes:\n  none: { description: d, packs: [ops-check] }\n")).toThrow(/none is reserved/);
   });
 });
