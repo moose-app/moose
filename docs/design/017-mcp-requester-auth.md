@@ -157,8 +157,10 @@ Requester servers change the default posture in a few places. Keep these rules i
   pack with `sandbox.net` covering the host of a requester server could call it without a valid JWT. Startup refuses
   such a pack (`requesterSandboxConflicts`): the host of a requester server, its Kubernetes service aliases
   (`name`, `name.ns`, `name.ns.svc`, `name.ns.svc.cluster.local`, derived from the URL host) must not appear in
-  any pack's `sandbox.net`, with or without a port, IPv6 brackets, or a trailing dot. This is a guard against
-  obvious overlap, not a network boundary; the requester JWT is the real control.
+  any pack's `sandbox.net`, with or without a port, IPv6 brackets, or a trailing dot. A short `name.ns` or
+  `name.ns.svc` host expands to all four forms. A two-label public host (`example.com`) also yields its first label
+  and the `.svc`/`.svc.cluster.local` forms, so it may refuse more packs than strictly needed; that over-match is
+  fail-closed. This is a guard against obvious overlap, not a network boundary; the requester JWT is the real control.
 - **Least lifetime.** Keep `tokenTtlSec` small (default 30 s). Never put the token in a log, an answer or a file.
 
 ## 7. Failure behavior

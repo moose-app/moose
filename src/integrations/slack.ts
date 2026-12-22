@@ -244,15 +244,23 @@ function toFile(f: RawFile): SlackFile | undefined {
 export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings): SlackReader {
   const names = new Map<string, Promise<string>>();
   let workspace: Promise<SlackWorkspace | undefined> | undefined;
-  // Fetched once and cached (a failed lookup is cached too: a wrong or dead token fails the same way every time).
+  // Fetched once and cached; a failed lookup clears the cache so a transient failure recovers, while the request
+  // that saw it still refuses (fails closed).
   const botWorkspace = (): Promise<SlackWorkspace | undefined> => {
-    workspace ??= api.auth
-      ? api.auth.test().then((r) => ({
-          ...(r.team_id !== undefined && { teamId: r.team_id }),
-          ...(r.enterprise_id !== undefined && { enterpriseId: r.enterprise_id }),
-        }))
-      : Promise.resolve(undefined);
-    return workspace;
+    if (workspace) return workspace;
+    if (!api.auth) return Promise.resolve(undefined);
+    const p = api.auth.test().then(
+      (r) => ({
+        ...(r.team_id !== undefined && { teamId: r.team_id }),
+        ...(r.enterprise_id !== undefined && { enterpriseId: r.enterprise_id }),
+      }),
+      (err) => {
+        if (workspace === p) workspace = undefined;
+        throw err;
+      },
+    );
+    workspace = p;
+    return p;
   };
 
   const userIdentity = async (id: string): Promise<SlackIdentity> => {

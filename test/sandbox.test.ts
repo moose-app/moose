@@ -701,7 +701,12 @@ routes:
       expect(() => exec(fqdn, [alias]), alias).toThrow(/invalid sandbox\.net/);
     }
     // The short service forms also match a short server host, and a plain k8s host aliases to its name.
-    expect(() => exec("https://files.default/mcp", ["files"])).toThrow(/invalid sandbox\.net/);
+    for (const alias of ["files", "files.default", "files.default.svc", "files.default.svc.cluster.local"]) {
+      expect(() => exec("https://files.default/mcp", [alias]), alias).toThrow(/invalid sandbox\.net/);
+    }
+    for (const alias of ["files", "files.default", "files.default.svc", "files.default.svc.cluster.local"]) {
+      expect(() => exec("https://files.default.svc/mcp", [alias]), alias).toThrow(/invalid sandbox\.net/);
+    }
     expect(() => exec("https://files/mcp", ["files.default.svc.cluster.local"])).not.toThrow();
     // Different service, namespace or a plain DNS name on another host is not a conflict.
     expect(() => exec(fqdn, ["other.default.svc.cluster.local", "files.other.svc.cluster.local", "api.example.com"])).not.toThrow();

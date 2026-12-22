@@ -163,6 +163,24 @@ describe("SlackReader.userIdentity", () => {
     expect(await resolveRequesterIdentity(createSlackReader(failingApi), "U1", ["example.com"])).toEqual({ ok: false, reason: "lookup_failed" });
   });
 
+  it("recovers after a transient auth.test rejection while refusing the request that saw it", async () => {
+    const test = vi
+      .fn<() => Promise<{ team_id: string }>>()
+      .mockRejectedValueOnce(new Error("rate_limited"))
+      .mockResolvedValue({ team_id: "T1" });
+    const api = {
+      conversations: { replies: vi.fn(), info: vi.fn() },
+      users: { info: vi.fn(async () => ({ user: { team_id: "T1", profile: { email: "a@example.com" } } })) },
+      auth: { test },
+      chat: { getPermalink: vi.fn() },
+    } as unknown as SlackWebApi;
+    const r = createSlackReader(api);
+    expect(await resolveRequesterIdentity(r, "U1", ["example.com"])).toEqual({ ok: false, reason: "lookup_failed" });
+    expect(await resolveRequesterIdentity(r, "U1", ["example.com"])).toEqual({ ok: true, userId: "U1", email: "a@example.com" });
+    expect(await r.botWorkspace!()).toEqual({ teamId: "T1" });
+    expect(test).toHaveBeenCalledTimes(2);
+  });
+
   it("throws when Slack returns no profile for the user", async () => {
     const { r } = reader(undefined);
     await expect(r.userIdentity!("U9")).rejects.toThrow(/no profile/);

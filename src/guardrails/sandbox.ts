@@ -129,13 +129,17 @@ function k8sAliases(host: string): string[] {
   const name = labels[0]!;
   const ns = labels[1];
   const suffix = labels.slice(ns ? 2 : 1).join(".");
-  // Short pod-service names: a single label, or `name.ns` (two labels with no FQDN suffix). `name.svc...` and
-  // `name.ns.svc...` also resolve; any other suffix is a regular DNS name (example.com) and only matches itself.
+  // Short pod-service names: a single label, or `name.ns` (two labels with no FQDN suffix, which also expand to
+  // `name.ns.svc` and `name.ns.svc.cluster.local`). `name.svc...` and `name.ns.svc...` resolve and expand to the
+  // longer forms; any other suffix is a regular DNS name (example.com) and only matches itself. A two-label public
+  // host yields its first label and the longer `.svc` forms as extra aliases; that over-matches, and refusing more
+  // configs than needed fails closed.
   const aliases = new Set<string>([host]);
   if (labels.length === 1) return [host];
   if (labels.length === 2 && ns) {
     aliases.add(name);
-    aliases.add(`${name}.${ns}`);
+    aliases.add(`${name}.${ns}.svc`);
+    aliases.add(`${name}.${ns}.svc.cluster.local`);
     return [...aliases];
   }
   if (suffix === "svc" || suffix === "svc.cluster.local" || suffix.startsWith("svc.")) {
@@ -143,7 +147,8 @@ function k8sAliases(host: string): string[] {
     if (ns) {
       aliases.add(`${name}.${ns}`);
       aliases.add(`${name}.${ns}.svc`);
-      aliases.add(`${name}.${ns}.${suffix}`);
+      aliases.add(`${name}.${ns}.svc.cluster.local`);
+      if (suffix.startsWith("svc.")) aliases.add(`${name}.${ns}.${suffix}`);
     }
   }
   return [...aliases];

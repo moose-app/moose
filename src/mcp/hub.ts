@@ -196,7 +196,7 @@ export class McpHub {
     await Promise.all(
       this.states.map(async (s) => {
         clearTimeout(s.timer);
-        if (s.client) await closeSession(s.client);
+        if (s.client) await closeSession(s.client, this.o.connectTimeoutMs);
         s.client = undefined;
       }),
     );
@@ -233,7 +233,7 @@ export class McpHub {
       clearTimeout(s.timer);
       this.o.log.info({ server: cfg.name, tools: defs.length }, "mcp: connected");
     } catch (err) {
-      if (client) await closeSession(client);
+      if (client) await closeSession(client, this.o.connectTimeoutMs);
       this.markDown(s, message(err));
     }
   }
@@ -242,7 +242,7 @@ export class McpHub {
   private markDown(s: ServerState, why: string): void {
     const client = s.client;
     s.client = undefined;
-    if (client) void closeSession(client);
+    if (client) void closeSession(client, this.o.connectTimeoutMs);
     s.down = why;
     if (this.closed) return;
     this.o.log.warn({ server: s.cfg.name, error: why, retryInSec: s.retryMs / 1000 }, "mcp: server unavailable");
@@ -388,7 +388,7 @@ export class McpHub {
       if (s.client !== failed) return undefined;
       // Closing fails the other calls on it with "connection closed"; they then wait for this reconnect.
       s.client = undefined;
-      void closeSession(failed);
+      void closeSession(failed, this.o.connectTimeoutMs);
     }
     await abortable(this.connect(s), signal);
     return s.client ? { client: s.client, gen: s.gen } : undefined;
@@ -566,7 +566,7 @@ class RunClient {
     if (!failed || this.client !== failed) return;
     this.current = undefined;
     this.client = undefined;
-    void closeSession(failed);
+    void closeSession(failed, this.timeoutMs);
   }
 
   async close(): Promise<void> {
@@ -574,14 +574,14 @@ class RunClient {
     const c = this.current;
     this.current = undefined;
     this.client = undefined;
-    await c?.then((client) => closeSession(client)).catch(() => undefined);
+    await c?.then((client) => closeSession(client, this.timeoutMs)).catch(() => undefined);
   }
 
   private async open(): Promise<Client> {
     const client = await this.dial(this.timeoutMs);
     // The run ended while this connected: nobody closes it otherwise.
     if (this.closed) {
-      await closeSession(client);
+      await closeSession(client, this.timeoutMs);
       throw new Error(RUN_ENDED);
     }
     return client;
@@ -592,9 +592,16 @@ class RunClient {
  * End the MCP session with a DELETE, then close the client. A stateful server would otherwise keep the session until
  * it expires; a stateless one has none, and any error here (a gone server, a failed session) is ignored.
  */
-async function closeSession(client: Client): Promise<void> {
+async function closeSession(client: Client, timeoutMs: number): Promise<void> {
   const transport = client.transport as unknown as { terminateSession?: () => Promise<void> } | undefined;
-  await transport?.terminateSession?.().catch(() => undefined);
+  if (transport?.terminateSession) {
+    // A stuck server can hold the DELETE indefinitely; closing the client aborts it, so bound the wait.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      transport.terminateSession().catch(() => undefined),
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.min(timeoutMs, 2000)))),
+    ]).finally(() => clearTimeout(timer));
+  }
   await client.close().catch(() => undefined);
 }
 

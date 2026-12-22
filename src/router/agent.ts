@@ -27,9 +27,10 @@ export interface AgentRouteSpec {
 }
 
 /**
- * Neutralize links in an answer of a route that lists a requester server: any http(s) URL (bare or in Slack
- * `<url|text>` markup) whose host is not in `linkHosts` becomes "[link removed]". The model does not control the
- * host, and the asker's data must not leave the bot in a link.
+ * Neutralize links in an answer of a route that lists a requester server: every http(s) URL anywhere in the text
+ * (bare, in Slack `<url|text>` markup, or inside prose) whose host is not in `linkHosts` has its URL replaced with
+ * "[link removed]", keeping the surrounding text and trailing punctuation. The model does not control the host, and
+ * the asker's data must not leave the bot in a link.
  */
 export function neutralizeLinks(answer: string, linkHosts: readonly string[]): string {
   const bare = (h: string) => h.trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
@@ -48,13 +49,9 @@ export function neutralizeLinks(answer: string, linkHosts: readonly string[]): s
       return false;
     }
   };
-  return answer.replace(/<[^<>]+>|https?:\/\/[^\s<>|]+/gi, (match) => {
-    if (match.startsWith("<")) {
-      const inner = match.slice(1, -1).split("|")[0]!.trim();
-      if (!/^https?:\/\//i.test(inner)) return match;
-      return keep(inner) ? match : "[link removed]";
-    }
-    return keep(match.replace(/[.,;:!?)\]}]+$/, "")) ? match : "[link removed]";
+  return answer.replace(/https?:\/\/[^\s<>|]+/gi, (match) => {
+    const url = match.replace(/[.,;:!?)\]}]+$/, "");
+    return keep(url) ? match : `[link removed]${match.slice(url.length)}`;
   });
 }
 

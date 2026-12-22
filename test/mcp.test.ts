@@ -124,13 +124,13 @@ async function fake(): Promise<FakeMcp> {
 
 function hubFor(
   servers: ({ name: string; url: string } & Partial<McpServerConfig>)[],
-  o: { env?: NodeJS.ProcessEnv; outputChars?: number; reconnectMinMs?: number; signer?: McpRequesterSigner } = {},
+  o: { env?: NodeJS.ProcessEnv; outputChars?: number; reconnectMinMs?: number; connectTimeoutMs?: number; signer?: McpRequesterSigner } = {},
 ) {
   const cfgs = servers.map((s) => ({ ...o2Policy, headersFromEnv: {}, argPatternAllow: {}, auth: "service" as const, ...s }));
   const hub = new McpHub({
     servers: cfgs,
     guard: guardFor(cfgs, o.outputChars),
-    connectTimeoutMs: 2000,
+    connectTimeoutMs: o.connectTimeoutMs ?? 2000,
     callTimeoutMs: 2000,
     reconnectMinMs: o.reconnectMinMs ?? 20,
     reconnectMaxMs: Math.max(40, o.reconnectMinMs ?? 0),
@@ -384,6 +384,76 @@ describe("MCP client", () => {
     await hub.start();
     expect(hub.unavailable()).toEqual(["o2"]);
     expect(f.headers).toEqual([]);
+  });
+
+  it("bounds a session DELETE to a stuck server on startup and shutdown", async () => {
+    /** A stateful server: answers initialize with a session id and tools/list, then stops answering `stall` methods. */
+    const stall = new Set<string>();
+    const server: Server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        if (req.method === "DELETE") {
+          if (stall.has("DELETE")) return;
+          res.writeHead(200).end();
+          return;
+        }
+        if (req.method !== "POST" || !body) return void res.writeHead(202).end();
+        const msg = JSON.parse(body) as { id?: number; method?: string };
+        if (stall.has(msg.method ?? "")) return;
+        if (msg.method === "initialize") {
+          res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s1" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } },
+            }),
+          );
+          return;
+        }
+        if (msg.method === "tools/list") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { tools: [{ name: "tool_search", description: "search", inputSchema: { type: "object" } }] },
+            }),
+          );
+          return;
+        }
+        res.writeHead(202).end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    cleanup.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    });
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+
+    // Startup: the server stops answering after initialize. start() gives up at connectTimeout, marks it down and
+    // bounds the session DELETE; a previous implementation waited for the DELETE until undici timed out.
+    stall.clear();
+    stall.add("tools/list");
+    stall.add("DELETE");
+    const stuck = hubFor([{ name: "o2", url }], { connectTimeoutMs: 300, reconnectMinMs: 60_000 });
+    const startedAt = Date.now();
+    await stuck.start();
+    expect(Date.now() - startedAt).toBeLessThan(1500);
+    expect(stuck.unavailable()).toEqual(["o2"]);
+    await expect(stuck.close()).resolves.toBeUndefined();
+
+    // Shutdown: a connected server that stops answering the session DELETE does not hold up hub.close().
+    stall.clear();
+    const hub = hubFor([{ name: "o2", url }], { connectTimeoutMs: 300, reconnectMinMs: 60_000 });
+    await hub.start();
+    expect(hub.unavailable()).toEqual([]);
+    stall.add("DELETE");
+    const closingAt = Date.now();
+    await hub.close();
+    expect(Date.now() - closingAt).toBeLessThan(1500);
   });
 
   it("startMcp builds the hub from config", async () => {
@@ -950,10 +1020,17 @@ describe("mcp config", () => {
     expect(neutralizeLinks("see https://tools.example.com/a", ["tools.example.com"])).toBe("see https://tools.example.com/a");
     expect(neutralizeLinks("see HTTPS://TOOLS.EXAMPLE.COM.:443/a.", ["tools.example.com"])).toBe("see HTTPS://TOOLS.EXAMPLE.COM.:443/a.");
     expect(neutralizeLinks("see https://evil.example.com/a", ["tools.example.com"])).toBe("see [link removed]");
-    expect(neutralizeLinks("<https://evil.example.com/x|click>", ["tools.example.com"])).toBe("[link removed]");
+    expect(neutralizeLinks("<https://evil.example.com/x|click>", ["tools.example.com"])).toBe("<[link removed]|click>");
     expect(neutralizeLinks("<https://tools.example.com/x|doc>", ["tools.example.com"])).toBe("<https://tools.example.com/x|doc>");
     expect(neutralizeLinks("<@U1> and <#C1|ops>", [])).toBe("<@U1> and <#C1|ops>");
     expect(neutralizeLinks("http://evil.example.com/?q=secret", ["https://tools.example.com/mcp"])).toBe("[link removed]");
+    // URLs inside <...> or prose are still scanned; only the URL goes, trailing punctuation stays.
+    const ok = ["tools.example.com"];
+    expect(neutralizeLinks("<https://tools.example.com|see https://evil.test/?d=SECRET>", ok)).toBe("<https://tools.example.com|see [link removed]>");
+    expect(neutralizeLinks("<x https://evil.test/?d=SECRET>", ok)).toBe("<x [link removed]>");
+    expect(neutralizeLinks("a < b https://evil.test/?d=SECRET > c", ok)).toBe("a < b [link removed] > c");
+    expect(neutralizeLinks("[click](https://evil.test/x)", ok)).toBe("[click]([link removed])");
+    expect(neutralizeLinks("see https://evil.test/a.", ok)).toBe("see [link removed].");
   });
 
   it("refuses query defaults above their limits", () => {
