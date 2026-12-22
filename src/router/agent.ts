@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../skills/kb-ask/index.js";
+import { answerBlocks } from "./slack-blocks.js";
 import type { Notifier, Task } from "../task.js";
 import { redact } from "../integrations/redact.js";
 import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
@@ -136,14 +137,14 @@ export function agentRoute(
     async run(task, c) {
       // A route marked ephemeral answers in a channel only through postEphemeral; a DM is already visible only to the asker.
       const privateReply = spec.ephemeral && !task.dm;
-      const say = (text: string): Promise<void> => {
-        if (!privateReply) return deps.notifier.reply(task.reply, text);
+      const say = (text: string, blocks?: unknown[]): Promise<void> => {
+        if (!privateReply) return deps.notifier.reply(task.reply, text, blocks);
         const ephemeral = deps.notifier.ephemeral;
         if (!ephemeral) {
           deps.log.error({ taskId: task.id, route: name }, "ephemeral reply requested, but the notifier has no ephemeral method");
           return Promise.resolve();
         }
-        return ephemeral(task.reply, task.actor.id, text);
+        return ephemeral(task.reply, task.actor.id, text, blocks);
       };
       try {
         const runs = deps.runs();
@@ -185,7 +186,15 @@ export function agentRoute(
         const r = await submitted.run.result;
         deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls }, "agent route answered");
         const answer = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
-        await say(toMrkdwn(answer) || "I couldn't put an answer together.");
+        const fallback = toMrkdwn(answer);
+        if (!fallback) return await say("I couldn't put an answer together.");
+        let blocks: unknown[] | undefined;
+        try {
+          blocks = answerBlocks(answer);
+        } catch (err) {
+          deps.log.warn({ err, taskId: task.id }, "answer blocks failed; sending text only");
+        }
+        await say(fallback, blocks);
       } catch (err) {
         deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
         await say("Something went wrong handling that. It has been logged.").catch(() => {});

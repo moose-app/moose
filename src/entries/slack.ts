@@ -82,16 +82,40 @@ export function createSlack(
   let started = false;
   let stopped = false;
 
+  /** Slack's Web API code when it rejected the message's blocks or their size (only these errors retry as text). */
+  const rejectedBlocks = (err: unknown): string | undefined => {
+    const code = (err as { data?: { error?: unknown } } | undefined)?.data?.error;
+    return typeof code === "string" &&
+      (code === "invalid_blocks" || code === "invalid_blocks_format" || code === "msg_blocks_too_long" || code === "msg_too_long")
+      ? code
+      : undefined;
+  };
+
   const notifier: Notifier = {
     async reply(t: ReplyTarget, text: string, blocks?: unknown[]) {
-      await app.client.chat.postMessage({
-        channel: t.channel,
-        thread_ts: t.threadTs,
-        text,
-        ...(blocks && { blocks: blocks as never }),
-      });
+      if (blocks) {
+        try {
+          await app.client.chat.postMessage({ channel: t.channel, thread_ts: t.threadTs, text, blocks: blocks as never });
+          return;
+        } catch (err) {
+          const code = rejectedBlocks(err);
+          if (!code) throw err;
+          log.warn({ err, code, what: "reply", channel: t.channel }, "slack rejected blocks; retrying as text");
+        }
+      }
+      await app.client.chat.postMessage({ channel: t.channel, thread_ts: t.threadTs, text });
     },
-    async ephemeral(t: ReplyTarget, user: string, text: string) {
+    async ephemeral(t: ReplyTarget, user: string, text: string, blocks?: unknown[]) {
+      if (blocks) {
+        try {
+          await app.client.chat.postEphemeral({ channel: t.channel, user, thread_ts: t.threadTs, text, blocks: blocks as never });
+          return;
+        } catch (err) {
+          const code = rejectedBlocks(err);
+          if (!code) throw err;
+          log.warn({ err, code, what: "ephemeral", channel: t.channel }, "slack rejected blocks; retrying as text");
+        }
+      }
       await app.client.chat.postEphemeral({ channel: t.channel, user, thread_ts: t.threadTs, text });
     },
     async react(t: ReplyTarget, ts: string, emoji: string) {
