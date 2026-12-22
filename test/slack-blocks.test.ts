@@ -262,6 +262,47 @@ describe("answerBlocks", () => {
     expect(blocks[0]!.text!.text).toBe("```kubectl get pods```\nThen check:");
   });
 
+  it("does not throw when a hard split leaves exactly one code unit before a surrogate pair (prose, fence, code table)", () => {
+    // Prose: ~2,998 chars then a >3,000-char line starting with an emoji.
+    for (const prefix of [2_994, 2_995, 2_996, 2_997, 2_998, 2_999]) {
+      const blocks = answerBlocks("p".repeat(prefix) + "\n" + "😀".repeat(2_000)) as Block[];
+      for (const b of blocks) {
+        expect(b.text!.text.length).toBeLessThanOrEqual(3_000);
+        expect(b.text!.text).toMatch(/^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDFFF])*$/);
+      }
+    }
+    // Fence: code line fills a reopened chunk to one unit of room, then an emoji line.
+    for (const fill of [2_988, 2_989, 2_990, 2_991]) {
+      const blocks = answerBlocks("```\n" + "a".repeat(fill) + "\n" + "😀".repeat(200) + "\n```") as Block[];
+      for (const b of blocks) {
+        expect(b.text!.text.length).toBeLessThanOrEqual(3_000);
+        expect(b.text!.text).toMatch(/^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDFFF])*$/);
+      }
+    }
+    // Code-table fallback: wide table with a row filling a code block to one unit of room, then an emoji row.
+    const wrap = (cells: string[]) => "| " + cells.join(" | ") + " |";
+    for (const fill of [2_960, 2_970, 2_975, 2_980, 2_985, 2_990]) {
+      const header = wrap(Array.from({ length: 21 }, (_, i) => `c${i}`));
+      const sep = wrap(Array.from({ length: 21 }, () => "---"));
+      const heavy = wrap(Array.from({ length: 21 }, (_, i) => (i === 0 ? "a".repeat(fill) : "x")));
+      const emoji = wrap(Array.from({ length: 21 }, (_, i) => (i === 0 ? "😀".repeat(200) : "y")));
+      const blocks = answerBlocks(`${header}\n${sep}\n${heavy}\n${emoji}`) as Block[];
+      for (const b of blocks) {
+        expect(b.text!.text.length).toBeLessThanOrEqual(3_000);
+        expect(b.text!.text).toMatch(/^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDFFF])*$/);
+      }
+    }
+  });
+
+  it("caps sections when the closing fence line is padded or the info string is long", () => {
+    const padded = "```" + " ".repeat(2_990);
+    const blocks = answerBlocks("```\n" + Array.from({ length: 120 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n") + `\n${padded}`) as Block[];
+    for (const b of blocks) expect(b.text!.text.length).toBeLessThanOrEqual(3_000);
+    const longInfo = "``` " + "i".repeat(100);
+    const blocks2 = answerBlocks(`${longInfo}\n${Array.from({ length: 120 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n")}\n${padded}`) as Block[];
+    for (const b of blocks2) expect(b.text!.text.length).toBeLessThanOrEqual(3_000);
+  });
+
   it("keeps kb-ask's toMrkdwn slice unchanged while markdownToMrkdwn is unsliced", () => {
     const long = "x".repeat(5_000);
     expect(toMrkdwn(long)).toHaveLength(2_800);

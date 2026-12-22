@@ -12,6 +12,18 @@ import type { Notifier, Task } from "../src/task.js";
 import { REQUESTER_REFUSAL, type SlackIdentity, type SlackMessage, type SlackReader } from "../src/integrations/slack.js";
 import { routerFor } from "./router-fakes.js";
 
+const blocksFail = vi.hoisted(() => ({ fail: false }));
+vi.mock("../src/router/slack-blocks.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/router/slack-blocks.js")>();
+  return {
+    ...actual,
+    answerBlocks: (answer: string) => {
+      if (blocksFail.fail) throw new Error("blocks boom");
+      return actual.answerBlocks(answer);
+    },
+  };
+});
+
 const log = pino({ level: "silent" });
 const BOT = "UBOT";
 const triageReply = (user = BOT): SlackMessage => ({
@@ -234,6 +246,21 @@ describe("agent routes", () => {
       },
     ]);
     expect(s.sent[0]).toContain("| who | link |");
+  });
+
+  it("falls back to a text-only reply when rendering blocks throws", async () => {
+    const lines: string[] = [];
+    const capture = pino({ level: "warn" }, { write: (line: string) => void lines.push(line) });
+    blocksFail.fail = true;
+    try {
+      const s = setup({ channel: "C9", routes: route, answer: "**Healthy**: no errors", log: capture, llm: ['{"route":"ops-check"}'] });
+      await s.router.handle(s.task("is checkout healthy?"));
+      expect(s.sent).toEqual(["*Healthy*: no errors"]);
+      expect(s.replyBlocks).toEqual([undefined]);
+      expect(lines.join("")).toContain("answer blocks failed; sending text only");
+    } finally {
+      blocksFail.fail = false;
+    }
   });
 
   it("neutralizes links in a table cell before rendering, on requester routes", async () => {

@@ -66,13 +66,6 @@ const fenceCloses = (line: string, fence: Fence): boolean => {
   return !!m && m[1]![0] === fence.char && m[1]!.length >= fence.len;
 };
 
-/** Cut `s` to `room` chars, asserting the split consumes at least one code unit so no loop can stall. */
-function mustCut(s: string, room: number): number {
-  const n = cutAt(s, room);
-  if (n <= 0) throw new Error("slack-blocks: split made no progress");
-  return n;
-}
-
 /**
  * Section blocks for mrkdwn `text`, split at line boundaries within 3,000 chars (hard cut on an over-long line).
  * A fenced code block that spans sections is closed at the end of each and reopened (with its marker and a short
@@ -107,9 +100,9 @@ function sectionBlocks(text: string): SectionBlock[] {
   for (const line of trimmed.split("\n")) {
     if (fence) {
       const reserve = 1 + fence.close.length; // "\n" + closing marker
-      if (fenceCloses(line, fence) && line.length + 1 <= MAX_SECTION_CHARS) {
-        if (buf && buf.length + 1 + line.length > MAX_SECTION_CHARS) breakChunk();
-        buf = buf ? `${buf}\n${line}` : line;
+      if (fenceCloses(line, fence)) {
+        if (buf && buf.length + 1 + fence.close.length > MAX_SECTION_CHARS) breakChunk();
+        buf = buf ? `${buf}\n${fence.close}` : fence.close;
         fence = undefined;
         continue;
       }
@@ -125,11 +118,15 @@ function sectionBlocks(text: string): SectionBlock[] {
       while (rest.length > 0) {
         const sep = buf ? 1 : 0;
         const room = MAX_SECTION_CHARS - buf.length - sep - reserve;
-        if (room <= 0) {
-          breakChunk();
-          continue;
+        const n = cutAt(rest, room);
+        if (n <= 0) {
+          // A surrogate pair at the start needs 2 code units; break to a fresh reopened chunk when one has content.
+          if (buf.length > fence.reopen.length) {
+            breakChunk();
+            continue;
+          }
+          throw new Error("slack-blocks: fence split made no progress");
         }
-        const n = mustCut(rest, room);
         buf = buf ? `${buf}\n${rest.slice(0, n)}` : rest.slice(0, n);
         rest = rest.slice(n);
         if (rest.length > 0) breakChunk();
@@ -139,8 +136,8 @@ function sectionBlocks(text: string): SectionBlock[] {
     const open = fenceOpen(line);
     if (
       open &&
-      line.length + 1 + open.close.length <= MAX_SECTION_CHARS &&
-      open.reopen.length + 1 + 1 + 1 + open.close.length <= MAX_SECTION_CHARS
+      line.length + 1 + 2 + 1 + open.close.length <= MAX_SECTION_CHARS &&
+      open.reopen.length + 1 + 2 + 1 + open.close.length <= MAX_SECTION_CHARS
     ) {
       // Give the fence its own section room: flush prose so the opener always leaves space for content and its closer.
       if (buf) {
@@ -163,12 +160,16 @@ function sectionBlocks(text: string): SectionBlock[] {
     while (rest.length > 0) {
       const sep = buf ? 1 : 0;
       const room = MAX_SECTION_CHARS - buf.length - sep;
-      if (room <= 0) {
-        pushBlock(buf);
-        buf = "";
-        continue;
+      const n = cutAt(rest, room);
+      if (n <= 0) {
+        // A surrogate pair at the start needs 2 code units; start a new section when the current one has content.
+        if (buf) {
+          pushBlock(buf);
+          buf = "";
+          continue;
+        }
+        throw new Error("slack-blocks: split made no progress");
       }
-      const n = mustCut(rest, room);
       buf = buf ? `${buf}\n${rest.slice(0, n)}` : rest.slice(0, n);
       rest = rest.slice(n);
       if (rest.length > 0) {
@@ -215,11 +216,15 @@ function codeTableBlocks(lines: string[]): SectionBlock[] {
     while (s.length > 0) {
       const sep = buf.length ? 1 : 0;
       const room = budget - used - sep;
-      if (room <= 0) {
-        flush();
-        continue;
+      const n = cutAt(s, room);
+      if (n <= 0) {
+        // A surrogate pair at the start needs 2 code units; flush and retry from an empty code block.
+        if (buf.length) {
+          flush();
+          continue;
+        }
+        throw new Error("slack-blocks: code-table split made no progress");
       }
-      const n = mustCut(s, room);
       const piece = s.slice(0, n);
       buf.push(piece);
       used += sep + piece.length;

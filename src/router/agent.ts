@@ -188,7 +188,13 @@ export function agentRoute(
         const answer = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
         const fallback = toMrkdwn(answer);
         if (!fallback) return await say("I couldn't put an answer together.");
-        await say(fallback, answerBlocks(answer));
+        let blocks: unknown[] | undefined;
+        try {
+          blocks = answerBlocks(answer);
+        } catch (err) {
+          deps.log.warn({ err, taskId: task.id }, "answer blocks failed; sending text only");
+        }
+        await say(fallback, blocks);
       } catch (err) {
         deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
         await say("Something went wrong handling that. It has been logged.").catch(() => {});
