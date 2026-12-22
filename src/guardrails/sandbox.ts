@@ -98,3 +98,51 @@ export function checkExec(index: SkillPackIndex, call: ExecCall, packs?: readonl
 export function execDecision(d: ExecDecision): Decision {
   return d.ok ? { ok: true } : { ok: false, reason: d.reason };
 }
+
+const bareHost = (h: string) => h.trim().toLowerCase().replace(/\.$/, "");
+
+/** A URL's hostname as the comparison uses it: lowercase, no trailing dot, IPv6 brackets removed. */
+const urlHost = (h: string) => bareHost(h).replace(/^\[|\]$/g, "");
+
+/** The host of a `sandbox.net` entry (with or without a port), as the executor matches it: without port or brackets. */
+function netHost(entry: string): string {
+  const e = bareHost(entry);
+  // A bracketed IPv6 literal is `[addr]` or `[addr]:port`.
+  if (e.startsWith("[")) {
+    const end = e.indexOf("]");
+    return end > 0 ? e.slice(1, end) : e;
+  }
+  // A bare IPv6 literal has more than one colon and no port.
+  if (e.split(":").length > 2) return e;
+  const colon = e.indexOf(":");
+  return colon >= 0 ? e.slice(0, colon) : e;
+}
+
+/**
+ * Skill packs whose `sandbox.net` reaches the host of an MCP server with `auth: "requester"`. The executor sidecar
+ * shares the pod's network, so a pack that could reach that host would let sandboxed commands call the server (without
+ * a valid JWT, but it must not reach it at all); startup refuses with these messages. Only requester servers matter:
+ * a service server is reachable with its own configured headers anyway.
+ */
+export function requesterSandboxConflicts(servers: readonly { name: string; url: string; auth: string }[], index: SkillPackIndex): string[] {
+  const guarded = new Map<string, string>();
+  for (const s of servers) {
+    if (s.auth !== "requester") continue;
+    try {
+      guarded.set(urlHost(new URL(s.url).hostname), s.name);
+    } catch {
+      // An invalid URL fails config validation; nothing to compare here.
+    }
+  }
+  const out: string[] = [];
+  if (guarded.size === 0) return out;
+  for (const pack of index.list()) {
+    for (const entry of pack.sandbox?.net ?? []) {
+      const server = guarded.get(netHost(entry));
+      if (server) {
+        out.push(`skill pack "${pack.name}" lists ${entry} in sandbox.net, the host of MCP server "${server}" with auth "requester"; the sandbox must not be able to reach a requester server`);
+      }
+    }
+  }
+  return out;
+}

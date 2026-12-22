@@ -1,13 +1,15 @@
+import { createPublicKey, generateKeyPairSync, verify as cryptoVerify, type JsonWebKeyInput } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { stringify } from "yaml";
 import { z } from "zod";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { duration, listedDashboards, McpGuard, trailingLimit, type McpServerPolicy } from "../src/guardrails/tools.js";
-import { McpHub, startMcp, type McpServerConfig } from "../src/mcp/index.js";
+import { createMcpRequesterSigner, McpHub, startMcp, type McpRequesterSigner, type McpServerConfig } from "../src/mcp/index.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { RunContext } from "../src/runs/types.js";
 import { SkillPackIndex } from "../src/skillpacks/index.js";
@@ -39,6 +41,10 @@ class FakeMcp {
   hang = false;
   /** Start hanging once the `failNext` failures are used up. */
   hangAfterFailures = false;
+  /** Called on every request first; a status rejects it (401/403 as the server's answer about its caller). */
+  checkAuth?: (authorization: string | undefined) => number | undefined;
+  /** Body of a `failNext` failure; "$AUTH" echoes the request's Authorization header. */
+  failBody?: string;
   output = "ok";
   private http?: Server;
   port = 0;
@@ -73,10 +79,13 @@ class FakeMcp {
       this.headers.push(req.headers);
       if (this.hang) return;
       if (this.down) return void req.socket.destroy();
+      const denied = this.checkAuth?.(req.headers.authorization);
+      if (denied) return void res.writeHead(denied).end("denied");
       if (this.failNext > 0) {
         this.failNext--;
         if (this.failNext === 0 && this.hangAfterFailures) this.hang = true;
-        res.writeHead(this.failStatus).end("down");
+        const body = this.failBody === "$AUTH" ? String(req.headers.authorization ?? "") : (this.failBody ?? "down");
+        res.writeHead(this.failStatus).end(body);
         return;
       }
       const server = this.build();
@@ -112,8 +121,11 @@ async function fake(): Promise<FakeMcp> {
   return f;
 }
 
-function hubFor(servers: ({ name: string; url: string } & Partial<McpServerConfig>)[], o: { env?: NodeJS.ProcessEnv; outputChars?: number; reconnectMinMs?: number } = {}) {
-  const cfgs = servers.map((s) => ({ ...o2Policy, headersFromEnv: {}, ...s }));
+function hubFor(
+  servers: ({ name: string; url: string } & Partial<McpServerConfig>)[],
+  o: { env?: NodeJS.ProcessEnv; outputChars?: number; reconnectMinMs?: number; signer?: McpRequesterSigner } = {},
+) {
+  const cfgs = servers.map((s) => ({ ...o2Policy, headersFromEnv: {}, argPatternAllow: {}, auth: "service" as const, ...s }));
   const hub = new McpHub({
     servers: cfgs,
     guard: guardFor(cfgs, o.outputChars),
@@ -122,6 +134,7 @@ function hubFor(servers: ({ name: string; url: string } & Partial<McpServerConfi
     reconnectMinMs: o.reconnectMinMs ?? 20,
     reconnectMaxMs: Math.max(40, o.reconnectMinMs ?? 0),
     env: o.env ?? {},
+    ...(o.signer && { requester: o.signer }),
     log,
   });
   cleanup.push(() => hub.close());
@@ -410,6 +423,26 @@ describe("McpGuard", () => {
     expect(inner.check({ name: "o2__tools_call", args: { tool: "manage_rules", args: { operation: "create" } } })).toMatchObject({ ok: false });
   });
 
+  it("allows only argPatternAllow path patterns, for the outer tool and the inner tool of tools_call", () => {
+    const p = guardFor([
+      {
+        ...o2Policy,
+        argPatternAllow: { SearchSQL: { path: ["/users/{userId}/files/", "/reports/summary"] } },
+      },
+    ]);
+    const inner = (args: Record<string, unknown>) => p.check({ name: "o2__tools_call", args: { tool: "SearchSQL", args: { request_body: { query: { sql: "SELECT 1 LIMIT 1", start_time: NOW_US - HOUR_US, end_time: NOW_US } }, path: args.path } } });
+    expect(inner({ path: "/users/U123/files/a/report.txt" })).toEqual({ ok: true });
+    expect(inner({ path: "/reports/summary" })).toEqual({ ok: true });
+    expect(inner({ path: "/reports/summary/" })).toEqual({ ok: false, reason: 'SearchSQL path must match one of /users/{userId}/files/, /reports/summary, not "/reports/summary/"' });
+    for (const bad of ["/users/U123/files/../secret", "/users/U123/files/%2e%2e/secret", "/users//files/a", "/reports/summary?x=1", "/users/U123/other", "/users/U123/files/a b", 42, undefined]) {
+      expect(inner({ path: bad }), JSON.stringify(bad)).toMatchObject({ ok: false, reason: expect.stringContaining("SearchSQL path must match one of") });
+    }
+    // The outer parameter of tools_call is checked before its inner tool runs.
+    const outer = guardFor([{ ...o2Policy, argPatternAllow: { tools_call: { detail: ["/reports/"] } } }]);
+    expect(outer.check({ name: "o2__tools_call", args: { tool: "StreamList", args: {}, detail: "/reports/x" } })).toEqual({ ok: true });
+    expect(outer.check({ name: "o2__tools_call", args: { tool: "StreamList", args: {}, detail: "/other/x" } })).toEqual({ ok: false, reason: 'tools_call detail must match one of /reports/, not "/other/x"' });
+  });
+
   it("caps the argument size", () => {
     expect(g.check({ name: "o2__tools_call", args: { tool: "SearchSQL", args: '{"request_body":{}}' } })).toEqual({ ok: false, reason: "tools_call args must be an object" });
     expect(g.prepare("o2__tools_call", { tool: "SearchSQL", args: "{}" })).toEqual({ tool: "SearchSQL", args: "{}" });
@@ -547,6 +580,188 @@ describe("McpGuard", () => {
   });
 });
 
+const requesterKeypair = () => generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+const REQUESTER_KEY = requesterKeypair();
+const REQUESTER_NOW = Date.parse("2026-12-16T12:00:00Z");
+const requesterSignerFor = (o: Record<string, unknown> = {}): McpRequesterSigner =>
+  createMcpRequesterSigner({ issuer: "requester-bot", key: REQUESTER_KEY, now: () => REQUESTER_NOW, ...o });
+
+/** Verifies each request's bearer JWT against the signer's JWKS; records what it saw. */
+const requesterAuth = (signer: McpRequesterSigner, seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[]) => {
+  return (authorization: string | undefined): number | undefined => {
+    if (!authorization?.startsWith("Bearer ")) return 401;
+    const token = authorization.slice("Bearer ".length);
+    const [h, b, sig] = token.split(".");
+    if (!h || !b || !sig) return 401;
+    const header = JSON.parse(Buffer.from(h, "base64url").toString()) as Record<string, unknown>;
+    const claims = JSON.parse(Buffer.from(b, "base64url").toString()) as Record<string, unknown>;
+    const jwk = signer.jwks().keys.find((k) => k.kid === header.kid);
+    let ok = false;
+    if (jwk) {
+      const pub = createPublicKey({ key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x }, format: "jwk" } as JsonWebKeyInput);
+      ok = cryptoVerify(null, Buffer.from(`${h}.${b}`), pub, Buffer.from(sig, "base64url"));
+    }
+    seen.push({ token, header, claims, ok });
+    return ok ? undefined : 401;
+  };
+};
+
+describe("MCP requester-authenticated servers", () => {
+  it("never connects a requester server at startup; each run lists and calls it with a fresh signed JWT per request", async () => {
+    const f = await fake();
+    const signer = requesterSignerFor({ ttlSec: 20 });
+    const seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[] = [];
+    f.checkAuth = requesterAuth(signer, seen);
+    const hub = hubFor([{ name: "tools", url: f.url(), auth: "requester", audience: "tools-aud", allowTools: ["tool_search"] }], { signer });
+    await hub.start();
+    expect(f.headers).toEqual([]);
+    expect(hub.tools()).toEqual([]);
+    expect(hub.unavailable()).toEqual(["tools (needs the requester's identity)"]);
+
+    const access = { asRequester: { userId: "U123", email: "Alice@Example.com", runId: "r-9" } };
+    const run = await hub.forRun(access);
+    expect(run.tools.map((t) => t.name)).toEqual(["tools__tool_search"]);
+    expect(hub.unavailable(access)).toEqual([]);
+    const call = run.tools[0]!.execute("c1", hub.guard.prepare("tools__tool_search", { query: "a" }) as never, undefined, undefined as never);
+    await expect(call).resolves.toMatchObject({ content: [{ text: "ok" }] });
+    expect(f.calls).toEqual([{ tool: "tool_search", args: { query: "a" } }]);
+    const jwk = signer.jwks().keys[0]!;
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(seen.every((s) => s.ok)).toBe(true);
+    expect(new Set(seen.map((s) => s.claims.jti)).size).toBe(seen.length);
+    for (const s of seen) {
+      expect(s.header).toEqual({ alg: "EdDSA", typ: "JWT", kid: jwk.kid });
+      expect(s.claims).toEqual({
+        iss: "requester-bot",
+        aud: "tools-aud",
+        sub: "slack:U123",
+        email: "alice@example.com",
+        iat: REQUESTER_NOW / 1000,
+        nbf: REQUESTER_NOW / 1000 - 5,
+        exp: REQUESTER_NOW / 1000 + 20,
+        jti: expect.any(String),
+        run: "r-9",
+      });
+    }
+    await run.close();
+    // Another run has its own identity and no run claim; startMcp's default audience is the server name.
+    const other = await hub.forRun({ asRequester: { userId: "U456", email: "Bob@Example.com" } });
+    expect(other.tools.map((t) => t.name)).toEqual(["tools__tool_search"]);
+    await other.close();
+    const last = seen[seen.length - 1]!;
+    expect(last.claims).toMatchObject({ aud: "tools-aud", sub: "slack:U456", email: "bob@example.com" });
+    expect(last.claims).not.toHaveProperty("run");
+  });
+
+  it("gives a run outside the route no requester tools, and names the server when the run's listing fails", async () => {
+    const f = await fake();
+    const signer = requesterSignerFor();
+    const seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[] = [];
+    f.checkAuth = requesterAuth(signer, seen);
+    const hub = hubFor([{ name: "tools", url: f.url(), auth: "requester", allowTools: ["tool_search"] }], { signer });
+    await hub.start();
+    expect((await hub.forRun()).tools).toEqual([]);
+    expect((await hub.forRun({ only: [] })).tools).toEqual([]);
+    const hidden = { only: ["other"] };
+    expect((await hub.forRun(hidden)).tools).toEqual([]);
+    expect(hub.unavailable(hidden)).toEqual([]);
+    expect(f.headers).toEqual([]);
+    // A failed listing leaves the run without tools for that server, and reports it unavailable.
+    const deny = f.checkAuth;
+    f.checkAuth = () => 401;
+    const access = { asRequester: { userId: "U1", email: "a@example.com" } };
+    const failed = await hub.forRun(access);
+    expect(failed.tools).toEqual([]);
+    expect(hub.unavailable(access)).toEqual(["tools"]);
+    await failed.close();
+    f.checkAuth = deny;
+    const ok = await hub.forRun(access);
+    expect(ok.tools.map((t) => t.name)).toEqual(["tools__tool_search"]);
+    expect(hub.unavailable(access)).toEqual([]);
+    await ok.close();
+    // Without a configured signer the server's tools are never offered, whatever the run's access says.
+    const unsigned = hubFor([{ name: "tools", url: f.url(), auth: "requester", allowTools: ["tool_search"] }]);
+    await unsigned.start();
+    const before = f.headers.length;
+    const noSigner = await unsigned.forRun(access);
+    expect(noSigner.tools).toEqual([]);
+    expect(unsigned.unavailable(access)).toEqual(["tools (needs the requester's identity)"]);
+    expect(f.headers.length).toBe(before);
+  });
+
+  it("retries a 401 once on a fresh connection and JWT, and turns a second 401 or a 403 into the model's answer without echoing the token", async () => {
+    const f = await fake();
+    const signer = requesterSignerFor();
+    const seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[] = [];
+    f.checkAuth = requesterAuth(signer, seen);
+    const hub = hubFor([{ name: "tools", url: f.url(), auth: "requester", allowTools: ["tool_search"] }], { signer, reconnectMinMs: 60_000 });
+    await hub.start();
+    const access = { asRequester: { userId: "U1", email: "a@example.com" } };
+    const run = await hub.forRun(access);
+    const tool = run.tools[0]!;
+    const call = () => tool.execute("c1", hub.guard.prepare("tools__tool_search", { query: "a" }) as never, undefined, undefined as never);
+    const count = seen.length;
+    f.failNext = 1;
+    f.failStatus = 401;
+    await expect(call()).resolves.toMatchObject({ content: [{ text: "ok" }] });
+    expect(f.calls).toEqual([{ tool: "tool_search", args: { query: "a" } }]);
+    // The retry reconnected (initialize, initialized, tools/call): each request had its own JWT.
+    expect(seen.length).toBeGreaterThanOrEqual(count + 3);
+    expect(new Set(seen.map((s) => s.claims.jti)).size).toBe(seen.length);
+
+    // A second 401 after the retry is the server's answer about the signer, not the connection.
+    f.failNext = 10;
+    f.failStatus = 401;
+    f.failBody = "$AUTH";
+    const err401 = await call().then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err401?.message).toMatch(/could not verify who you are for this question.*ask the question again/);
+    expect(err401?.message).not.toMatch(/unauthorized|forbidden|Bearer|eyJ/);
+    expect(hub.unavailable(access)).toEqual([]);
+
+    // A 403 is not retried: the server refused the user's account.
+    f.failNext = 1;
+    f.failStatus = 403;
+    f.failBody = "$AUTH";
+    const err403 = await call().then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(err403?.message).toMatch(/refused this call for the user's account.*cannot see it/);
+    expect(err403?.message).not.toMatch(/unauthorized|forbidden|Bearer|eyJ/);
+    expect(f.calls).toHaveLength(1);
+    // The rejected failure body carried the bearer token; it never reaches the model or the log.
+    await run.close();
+  });
+
+  it("startMcp builds the requester signer from config and MCP_REQUESTER_SIGNING_KEY", async () => {
+    const f = await fake();
+    const signer = requesterSignerFor({ issuer: "neotags" });
+    const seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[] = [];
+    f.checkAuth = requesterAuth(signer, seen);
+    const yaml = `skillPacks: { packs: [p] }
+mcp:
+  servers:
+    - { name: tools, url: "${f.url()}", auth: requester, allowTools: [tool_search] }
+routes:
+  ask: { description: d, packs: [p], mcp: [tools] }
+`;
+    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY }, () => yaml);
+    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30 });
+    expect(cfg.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
+    const hub = await startMcp(cfg, log, { MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY });
+    cleanup.push(() => hub.close());
+    const access = { asRequester: { userId: "U1", email: "a@example.com" } };
+    const run = await hub.forRun(access);
+    expect(run.tools.map((t) => t.name)).toEqual(["tools__tool_search"]);
+    await run.close();
+    expect(seen[0]?.ok).toBe(true);
+    expect(seen[0]?.claims).toMatchObject({ iss: "neotags", aud: "tools", sub: "slack:U1" });
+  });
+});
+
 describe("mcp config", () => {
   const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => yaml);
 
@@ -561,6 +776,130 @@ describe("mcp config", () => {
     expect(() => load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [x] }\n    - { name: o2, url: http://b.example.com/mcp, allowTools: [x] }\n")).toThrow(/duplicate MCP server/);
     expect(() => load("mcp:\n  servers:\n    - { name: o2_prod, url: http://a.example.com/mcp, allowTools: [x] }\n")).toThrow(/lowercase/);
     expect(() => load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [] }\n")).toThrow();
+  });
+
+  const requesterBase = (over: Record<string, unknown> = {}) => ({
+    skillPacks: { packs: ["p"] },
+    mcp: { servers: [{ name: "tools", url: "https://tools.example.com/mcp", auth: "requester", allowTools: ["search"] }] },
+    routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"] } },
+    ...over,
+  });
+  const withKey = (yaml: Record<string, unknown>, extra: Record<string, string> = {}) =>
+    loadConfig(
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY, ...extra },
+      () => stringify(yaml),
+    );
+
+  it("defaults auth to service, audience unset, arg pattern allow empty and requester TTL 30", () => {
+    const cfg = load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [x] }\n");
+    expect(cfg.mcp.servers[0]).toMatchObject({ auth: "service", argPatternAllow: {} });
+    expect(cfg.mcp.servers[0]).not.toHaveProperty("audience");
+    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30 });
+    expect(cfg.secrets.requesterSigning).toBeUndefined();
+    const req = withKey(requesterBase({ mcp: { servers: [{ name: "tools", url: "https://tools.example.com/mcp", auth: "requester", audience: "t", allowTools: ["search"] }], requester: { tokenTtlSec: 60 } } }));
+    expect(req.mcp.servers[0]).toMatchObject({ auth: "requester", audience: "t" });
+    expect(req.mcp.requester).toEqual({ tokenTtlSec: 60 });
+    expect(req.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
+    expect(withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 5 } } })).mcp.requester.tokenTtlSec).toBe(5);
+    expect(() => withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 4 } } }))).toThrow();
+    expect(() => withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 61 } } }))).toThrow();
+  });
+
+  it("refuses a requester server with headersFromEnv, missing or invalid signing keys and the peer relay's key", () => {
+    const headerServer = requesterBase({
+      mcp: { servers: [{ ...requesterBase().mcp.servers[0], headersFromEnv: { Authorization: "TOKEN" } }] },
+    });
+    expect(() => withKey(headerServer)).toThrow(/cannot also set headersFromEnv/);
+    // No requester server: the env var is not needed.
+    expect(load("mcp:\n  servers: []\n").secrets.requesterSigning).toBeUndefined();
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(requesterBase()))).toThrow(/missing required env var MCP_REQUESTER_SIGNING_KEY/);
+    expect(() => withKey(requesterBase(), { MCP_REQUESTER_SIGNING_KEY: "not a pem" })).toThrow(/MCP_REQUESTER_SIGNING_KEY is not a valid PKCS#8 PEM private key/);
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    expect(() => withKey(requesterBase(), { MCP_REQUESTER_SIGNING_KEY: rsa })).toThrow(/MCP_REQUESTER_SIGNING_KEY is not an Ed25519 key \(make one with: openssl genpkey -algorithm ed25519\)/);
+    expect(() => withKey(requesterBase(), { MCP_REQUESTER_NEXT_SIGNING_KEY: "bad" })).toThrow(/MCP_REQUESTER_NEXT_SIGNING_KEY is not a valid PKCS#8 PEM private key/);
+    const next = requesterKeypair();
+    expect(withKey(requesterBase(), { MCP_REQUESTER_NEXT_SIGNING_KEY: next }).secrets.requesterSigning).toEqual({ key: REQUESTER_KEY, nextKey: next });
+    // The relay's key (current or next) may not also sign requester tokens.
+    const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: REQUESTER_KEY };
+    const peerYaml = requesterBase({
+      mcp: { servers: requesterBase().mcp.servers, requester: { issuer: "neotags-requester" } },
+      peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
+      skillPacks: { packs: ["p", "qa"] },
+    });
+    expect(() => withKey(peerYaml, peerEnv)).toThrow(/the key in MCP_REQUESTER_SIGNING_KEY must differ from the peer relay's signing key/);
+    expect(() => withKey(peerYaml, { ...peerEnv, PEER_RELAY_SIGNING_KEY: requesterKeypair(), MCP_REQUESTER_SIGNING_KEY: next, MCP_REQUESTER_NEXT_SIGNING_KEY: peerEnv.PEER_RELAY_SIGNING_KEY })).not.toThrow();
+    expect(() => withKey(peerYaml, { ...peerEnv, PEER_RELAY_SIGNING_KEY: next, MCP_REQUESTER_SIGNING_KEY: requesterKeypair(), MCP_REQUESTER_NEXT_SIGNING_KEY: next })).toThrow(/the key in MCP_REQUESTER_NEXT_SIGNING_KEY must differ from the peer relay's signing key/);
+  });
+
+  it("validates argPatternAllow path patterns", () => {
+    const server = (patterns: string[]) => ({
+      skillPacks: { packs: ["p"] },
+      mcp: {
+        servers: [{ name: "files", url: "https://files.example.com/mcp", allowTools: ["read"], argPatternAllow: { read: { path: patterns } } }],
+      },
+    });
+    expect(withKey(server(["/files/", "/users/{userId}/files"])).mcp.servers[0]!.argPatternAllow).toEqual({ read: { path: ["/files/", "/users/{userId}/files"] } });
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["files/x"])))).toThrow(/pattern .*files\/x/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["/a/../b"])))).toThrow(/pattern .*a\/\.\.\/b/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["/a?b"])))).toThrow(/must not contain/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server([])))).toThrow();
+  });
+
+  it("allows a requester server only in an agent route, never in a routine, triage or an O2 gateway org", () => {
+    const servers = requesterBase().mcp.servers;
+    // No route lists it.
+    expect(() => withKey(requesterBase({ routes: {} }))).toThrow(/needs an agent route that lists/);
+    // A built-in route cannot list MCP servers at all.
+    expect(() => withKey(requesterBase({ routes: { triage: { triggers: [], mcp: ["tools"] } } }))).toThrow(/a built-in route takes only triggers/);
+    expect(() => withKey(requesterBase({ o2Gateway: { orgs: { default: "tools" } } }))).toThrow(/the O2 entry has no Slack requester to sign for/);
+    const routine = {
+      skillPacks: { packs: ["p"] },
+      mcp: { servers },
+      routines: {
+        r1: {
+          kind: "agent",
+          trigger: { schedule: "0 10 * * 1", timeZone: "UTC" },
+          owner: { slack: "C1" },
+          packs: ["p"],
+          mcp: ["tools"],
+          instructions: "x",
+          delivery: { slack: [{ channel: "C1", lang: "en" }] },
+        },
+      },
+    };
+    expect(() => withKey(routine)).toThrow(/a routine has no Slack requester to sign for/);
+    const triage = {
+      skillPacks: { packs: ["p"] },
+      mcp: { servers },
+      triage: { platforms: [{ baseUrl: "https://obs.example.com", orgs: { default: "tools" } }] },
+    };
+    expect(() => withKey(triage)).toThrow(/triage has no Slack requester to sign for/);
+  });
+
+  it("keeps the requester issuer different from the peer relay's", () => {
+    const servers = requesterBase().mcp.servers;
+    const routes = requesterBase().routes;
+    expect(() =>
+      withKey({
+        skillPacks: { packs: ["p"] },
+        mcp: { servers, requester: { issuer: "relay" } },
+        routes,
+        peerRelay: { issuer: "relay" },
+      }),
+    ).toThrow(/must differ from the peer relay's issuer \(relay\)/);
+    const peerOn = {
+      peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
+    };
+    const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: requesterKeypair() };
+    const base = { skillPacks: { packs: ["p", "qa"] }, mcp: { servers }, routes, ...peerOn };
+    // Default issuer equals the relay's default (bot.name): refused while peers are on.
+    expect(() => withKey(base, peerEnv)).toThrow(/set it: the default \(neotags\) is the peer relay's issuer/);
+    // An explicit, different issuer is accepted.
+    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "neotags-requester" } } }, peerEnv).mcp.requester.issuer).toBe("neotags-requester");
+    // A configured relay issuer is checked even when no peer is active.
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers, requester: { issuer: "x" } }, routes, peerRelay: { issuer: "x" } })).toThrow(/must differ from the peer relay's issuer \(x\)/);
+    // Without peers processing or a relay issuer, the default is fine.
+    expect(withKey(requesterBase()).mcp.requester).toEqual({ tokenTtlSec: 30 });
   });
 
   it("refuses query defaults above their limits", () => {

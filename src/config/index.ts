@@ -2,6 +2,7 @@ import { createPrivateKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
+import { pathPatternError } from "../guardrails/paths.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
 
 export { ROUTINE_NAME, type Routine } from "./routines.js";
@@ -390,6 +391,18 @@ const fileSchema = z.object({
             // Per tool, the values a parameter may take, e.g. { alerting_manage_rules: { operation: [list, get] } }.
             // Also applies to the inner tool of a tools_call.
             argAllow: z.record(z.string().min(1), z.record(z.string().min(1), z.array(z.string()).min(1))).default({}),
+            // Per tool, the path patterns a parameter must match, e.g. { gateway_get: { path: ["/api/v1/items/", "/api/{kind}/{id}"] } }.
+            // Literal segments and {name} placeholders (one path segment each); a trailing / matches anything under it,
+            // as long as the value has no traversal, encoded escapes, query or fragment. Also applies to tools_call's inner
+            // tool. Defense in depth: the MCP server's own allowlist is the boundary.
+            argPatternAllow: z
+              .record(z.string().min(1), z.record(z.string().min(1), z.array(z.string().min(1)).min(1)))
+              .default({}),
+            // service (default): one shared client for every run, with `headersFromEnv`.
+            // requester: per-request signed JWT naming the Slack user who asked; never the shared client or env headers.
+            auth: z.enum(["service", "requester"]).default("service"),
+            // The JWT aud a requester server expects; default the server's name.
+            audience: z.string().min(1).optional(),
           }),
         )
         .default([])
@@ -398,8 +411,31 @@ const fileSchema = z.object({
           servers.forEach((s, i) => {
             if (seen.has(s.name)) ctx.addIssue({ code: "custom", path: [i, "name"], message: `duplicate MCP server "${s.name}"` });
             seen.add(s.name);
+            if (s.auth === "requester" && Object.keys(s.headersFromEnv).length > 0) {
+              ctx.addIssue({ code: "custom", path: [i, "headersFromEnv"], message: `MCP server "${s.name}": auth "requester" cannot also set headersFromEnv` });
+            }
+            for (const [tool, params] of Object.entries(s.argPatternAllow)) {
+              for (const [param, patterns] of Object.entries(params)) {
+                patterns.forEach((p, j) => {
+                  const why = pathPatternError(p);
+                  if (why) {
+                    ctx.addIssue({ code: "custom", path: [i, "argPatternAllow", tool, param, j], message: `pattern ${JSON.stringify(p)} ${why}` });
+                  }
+                });
+              }
+            }
           });
         }),
+      // Signing for servers with auth "requester" (env MCP_REQUESTER_SIGNING_KEY, optionally
+      // MCP_REQUESTER_NEXT_SIGNING_KEY: Ed25519 PKCS#8 PEM, a different key from the peer relay's).
+      requester: z
+        .object({
+          // JWT iss; default bot.name. Must differ from the peer relay's issuer when that relay is in use.
+          issuer: z.string().min(1).optional(),
+          // JWT lifetime (exp - iat), seconds; the signer caps it at 60 and the MCP server refuses more.
+          tokenTtlSec: z.number().int().min(5).max(60).default(30),
+        })
+        .prefault({}),
       // Arguments of one call, as JSON.
       maxArgChars: z.number().int().positive().default(16_000),
       connectTimeoutSec: z.number().positive().default(10),
@@ -666,10 +702,15 @@ const fileSchema = z.object({
   logLevel: z.string().default("info"),
 }).superRefine((cfg, ctx) => {
   const servers = new Set(cfg.mcp.servers.map((s) => s.name));
+  const requesterServers = new Set(cfg.mcp.servers.filter((s) => s.auth === "requester").map((s) => s.name));
+  const requesterUsed = new Set<string>();
   // One server per org: "current org" is decided by the server a query went through.
   const taken = new Map<string, string>();
   for (const [org, server] of Object.entries(cfg.o2Gateway.orgs)) {
     if (!servers.has(server)) ctx.addIssue({ code: "custom", path: ["o2Gateway", "orgs", org], message: `MCP server "${server}" is not in mcp.servers` });
+    else if (requesterServers.has(server)) {
+      ctx.addIssue({ code: "custom", path: ["o2Gateway", "orgs", org], message: `MCP server "${server}" has auth "requester": the O2 entry has no Slack requester to sign for` });
+    }
     const other = taken.get(server);
     if (other !== undefined) ctx.addIssue({ code: "custom", path: ["o2Gateway", "orgs", org], message: `MCP server "${server}" already queries org ${other}` });
     taken.set(server, org);
@@ -699,7 +740,38 @@ const fileSchema = z.object({
     });
     r.mcp.forEach((m, i) => {
       if (!servers.has(m)) ctx.addIssue({ code: "custom", path: at("mcp", i), message: `MCP server "${m}" is not in mcp.servers` });
+      else if (requesterServers.has(m)) requesterUsed.add(m);
     });
+  }
+  for (const [name, r] of Object.entries(cfg.routines)) {
+    r.mcp.forEach((m, i) => {
+      if (requesterServers.has(m)) {
+        ctx.addIssue({ code: "custom", path: ["routines", name, "mcp", i], message: `MCP server "${m}" has auth "requester": a routine has no Slack requester to sign for` });
+      }
+    });
+  }
+  cfg.mcp.servers.forEach((s, i) => {
+    if (s.auth !== "requester") return;
+    if (!requesterUsed.has(s.name)) {
+      ctx.addIssue({ code: "custom", path: ["mcp", "servers", i, "auth"], message: `auth "requester" needs an agent route that lists "${s.name}" in its mcp` });
+    }
+  });
+  // A requester token and a peer relay token are different kinds of bearer; their issuer (and, in loadConfig, their
+  // signing key) must not be interchangeable.
+  if (requesterServers.size > 0) {
+    const requesterIssuer = cfg.mcp.requester.issuer ?? cfg.bot.name;
+    const relayIssuer = cfg.peerRelay.issuer ?? cfg.bot.name;
+    const relayOn = cfg.peerRelay.issuer !== undefined || Object.values(cfg.peers).some((p) => p.state !== "off");
+    if (relayOn && requesterIssuer === relayIssuer) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["mcp", "requester", "issuer"],
+        message:
+          cfg.mcp.requester.issuer !== undefined
+            ? `must differ from the peer relay's issuer (${relayIssuer})`
+            : `set it: the default (${relayIssuer}) is the peer relay's issuer`,
+      });
+    }
   }
   for (const [entry, packs] of Object.entries(cfg.agent.entries)) {
     (packs ?? []).forEach((p, i) => {
@@ -726,6 +798,9 @@ const fileSchema = z.object({
     for (const [org, server] of Object.entries(p.orgs)) {
       const path = ["triage", "platforms", i, "orgs", org];
       if (!servers.has(server)) ctx.addIssue({ code: "custom", path, message: `MCP server "${server}" is not in mcp.servers` });
+      else if (requesterServers.has(server)) {
+        ctx.addIssue({ code: "custom", path, message: `MCP server "${server}" has auth "requester": triage has no Slack requester to sign for` });
+      }
       const other = triageServer.get(server);
       if (other !== undefined) ctx.addIssue({ code: "custom", path, message: `MCP server "${server}" already queries ${other}` });
       triageServer.set(server, `org ${org} of ${p.baseUrl}`);
@@ -809,6 +884,8 @@ export interface Secrets {
   peerKeys?: Record<string, string[]>;
   /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
   peerSigning?: { key: string; nextKey?: string };
+  /** MCP requester JWT signing key as PKCS#8 PEM (and its next rotation), from MCP_REQUESTER_SIGNING_KEY(_NEXT); set when a server has auth "requester". */
+  requesterSigning?: { key: string; nextKey?: string };
   /** The Outbox's Confluence account (CONFLUENCE_EMAIL, CONFLUENCE_WRITE_TOKEN, both set); routines' Confluence targets need it. */
   confluence?: { email: string; token: string };
   /** From redis.urlFromEnv; set when redis is configured. */
@@ -914,6 +991,33 @@ function peerSigning(env: NodeJS.ProcessEnv, relay: Config["peerRelay"]): { key:
   return { key, ...(nextKey !== undefined && { nextKey }) };
 }
 
+const REQUESTER_SIGNING_KEY_ENV = "MCP_REQUESTER_SIGNING_KEY";
+const REQUESTER_NEXT_SIGNING_KEY_ENV = "MCP_REQUESTER_NEXT_SIGNING_KEY";
+
+/** The MCP requester signing key(s): PKCS#8 PEM that must parse as Ed25519, distinct from the peer relay's key. */
+function requesterSigning(env: NodeJS.ProcessEnv, relay: { key: string; nextKey?: string } | undefined): { key: string; nextKey?: string } {
+  const key = required(env, REQUESTER_SIGNING_KEY_ENV);
+  const nextKey = env[REQUESTER_NEXT_SIGNING_KEY_ENV] || undefined;
+  // The key's DER, so the same key written with different PEM line wrapping still compares equal.
+  const check = (pem: string, envName: string): string => {
+    let k;
+    try {
+      k = createPrivateKey(pem);
+    } catch {
+      throw new Error(`mcp.requester: the key in ${envName} is not a valid PKCS#8 PEM private key`);
+    }
+    if (k.asymmetricKeyType !== "ed25519") throw new Error(`mcp.requester: the key in ${envName} is not an Ed25519 key (make one with: openssl genpkey -algorithm ed25519)`);
+    return k.export({ type: "pkcs8", format: "der" }).toString("base64");
+  };
+  const der = new Map<string, string>([[REQUESTER_SIGNING_KEY_ENV, check(key, REQUESTER_SIGNING_KEY_ENV)]]);
+  if (nextKey !== undefined) der.set(REQUESTER_NEXT_SIGNING_KEY_ENV, check(nextKey, REQUESTER_NEXT_SIGNING_KEY_ENV));
+  const relayDers = relay ? [relay.key, relay.nextKey].filter((k): k is string => k !== undefined).map((k) => createPrivateKey(k).export({ type: "pkcs8", format: "der" }).toString("base64")) : [];
+  for (const [envName, d] of der) {
+    if (relayDers.includes(d)) throw new Error(`mcp.requester: the key in ${envName} must differ from the peer relay's signing key`);
+  }
+  return { key, ...(nextKey !== undefined && { nextKey }) };
+}
+
 /**
  * Startup warnings from config that are not errors (e.g. a peer's `delegate` mode, not built in phase 1). Returned
  * and emitted by `loadConfig` as Node process warnings so an operator sees them without failing startup.
@@ -973,6 +1077,7 @@ export function loadConfig(
   const activePeers = Object.entries(file.peers).filter(([, p]) => p.state !== "off");
   const peerKeyMap = activePeers.length ? peerKeys(env, activePeers, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue]) : undefined;
   const peerSigningKeys = activePeers.length ? peerSigning(env, file.peerRelay) : undefined;
+  const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
   // Config warnings are not errors (e.g. delegate mode, not built in phase 1): emit them through Node's warning
@@ -993,6 +1098,7 @@ export function loadConfig(
       admissionKey: admissionKeyValue,
       peerKeys: peerKeyMap,
       peerSigning: peerSigningKeys,
+      requesterSigning: requesterSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
     },

@@ -88,7 +88,9 @@ config:
   #   images: { enabled: true }   # O2 panel images (docs/design/012); needs a model with `vision: true` in llm.models
   #                               # (or llm.vision: true) in the agent chain, else the config is refused at startup
   #   concurrency.exemptUsers: [eval@example.com]   # emails not counted against perUserPerHour (an eval account)
-  # mcp: { servers: [...] }       # MCP tools of agent runs; header values come from Secret env vars (headersFromEnv)
+  # mcp: { servers: [...], requester: { issuer, tokenTtlSec } }   # MCP tools of agent runs. Service servers use
+  #                               # headersFromEnv (Secret env vars); servers with auth: requester sign a per-request JWT
+  #                               # (Secret env MCP_REQUESTER_SIGNING_KEY, optional MCP_REQUESTER_NEXT_SIGNING_KEY)
   # Alert triage in O2 alert threads (docs/design/006-alert-triage.md): needs the Slack app's metadata events
   # (deploy/slack-app-manifest.yaml), agent.entries.triage and o2Gateway or jobsApi enabled; records go to artifacts.s3.
   # triage: { enabled: true, channels: [C0123456789], platforms: [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }] }
@@ -131,7 +133,8 @@ routinesJob:
 # Secret holding SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with config.jira.baseUrl), LLM_API_KEY (optional), O2_AGENT_API_KEY (with
 # config.o2Gateway.enabled), the jobsApi callers' keys (config.jobsApi.callers[].keyFromEnv), O2_ADMISSION_KEY (with
 # config.admission.enabled), the MCP header values
-# named in config.mcp.servers[].headersFromEnv, and with config.peers the peers' keys (keyFromEnv, and
+# named in config.mcp.servers[].headersFromEnv, with a server of auth: requester MCP_REQUESTER_SIGNING_KEY (+ MCP_REQUESTER_NEXT_SIGNING_KEY
+# while rotating; a different Ed25519 PKCS#8 PEM from the peer relay's), and with config.peers the peers' keys (keyFromEnv, and
 # nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv).
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
 # Empty: no Secret is mounted (neotags then needs awsSecretsManager or extraEnv for its credentials).

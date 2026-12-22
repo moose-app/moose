@@ -181,6 +181,24 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     shareThread: false
 #     timeoutSec: 1200
 #     queueWaitSec: { default: 60, qa: 300 }
+# mcp:                            # MCP servers over Streamable HTTP (agent runs)
+#   servers:
+#     - name: o2                  # prefix of tool names <name>__<tool>; lowercase letters, digits and dashes
+#       url: https://o2.example.com/api/default/mcp
+#       auth: service             # service: one shared client with headersFromEnv. requester: per-request signed JWT naming
+#                                 # the Slack asker (no headersFromEnv; needs mcp.requester and env MCP_REQUESTER_SIGNING_KEY)
+#       audience: o2              # requester only: the JWT aud the server expects; default its name
+#       headersFromEnv: { Authorization: O2_MCP_AUTH }   # header -> env var name; never a value; service only
+#       allowTools: [SearchSQL]   # only these tools are offered to the model
+#       argAllow: {}              # per tool, parameter -> exact values [{ manage_rules: { operation: [list, get] } }]
+#       argPatternAllow: {}       # per tool, parameter -> allowed path patterns [{ gateway_get: { path: ["/api/v1/items/", "/api/{kind}/{id}"] } }]
+#   requester:                    # signing for servers with auth: requester
+#     issuer: moose-requester     # JWT iss; default bot.name; must differ from the peer relay's issuer
+#     tokenTtlSec: 30             # JWT lifetime in seconds (exp - iat), 5..60; default 30
+#   maxArgChars: 16000
+#   connectTimeoutSec: 10
+#   callTimeoutSec: 60
+#   reconnectMaxSec: 300
 # peerRelay:                      # relay port and signing key (required when a peer is not off)
 #   port: 3002                    # must differ from slack.port and o2Gateway.port
 #   issuer: moose                 # JWT iss; default bot.name
@@ -258,4 +276,5 @@ logLevel: info
 # Secrets come from env: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN instead with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with jira.baseUrl), LLM_API_KEY (optional if the gateway needs none),
 # O2_AGENT_API_KEY (with o2Gateway.enabled), each jobsApi caller's keyFromEnv (with jobsApi.enabled), admission.keyFromEnv (with admission.enabled),
 # redis.urlFromEnv (with redis), each peer's keyFromEnv/nextKeyFromEnv (with a peer not off), peerRelay.signingKeyFromEnv/nextSigningKeyFromEnv
-# (with a peer not off; Ed25519 PKCS#8 PEM)
+# (with a peer not off; Ed25519 PKCS#8 PEM), MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
+# entry auth: requester; Ed25519 PKCS#8 PEM, a different key from the peer relay's).

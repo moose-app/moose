@@ -47,6 +47,11 @@ export interface RunMcpAccess {
   only?: readonly string[];
   /** Calls to `server` go out on a client of this run only, as `Authorization: Bearer <bearer>`. */
   asUser?: { server: string; bearer: Credential };
+  /**
+   * For servers configured `auth: "requester"`: calls go out on clients of this run only, each HTTP request carrying
+   * a freshly signed `Authorization: Bearer <JWT>` for this identity (never model text). Fixed by the entry's code.
+   */
+  asRequester?: { userId: string; email: string; runId?: string };
 }
 
 /** An image attached to a question, validated by the entry (images.ts). Untrusted content. */

@@ -1,4 +1,5 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -650,5 +651,35 @@ describe("no direct execution path", () => {
     walk(root);
     const spawning = files.filter((f) => /\bchild_process\b|\bnode:worker_threads\b|\bprocess\.binding\b/.test(readFileSync(f, "utf8")));
     expect(spawning).toEqual([]);
+  });
+});
+
+describe("requester sandbox conflicts", () => {
+  const requesterYaml = (url: string, auth = "requester") =>
+    `skillPacks: { packs: [runner] }
+mcp:
+  servers:
+    - { name: files, url: "${url}", auth: ${auth}, allowTools: [read] }
+routes:
+  ask: { description: d, packs: [runner], mcp: [files] }
+`;
+  const cfgFor = (yaml: string, extra: Record<string, string> = {}) =>
+    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", ...extra }, () => yaml);
+  const KEY = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+
+  it("refuses a pack whose sandbox.net reaches a requester server's host, even with the sandbox backend off", () => {
+    const cfg = cfgFor(requesterYaml("https://api.example.com/mcp"), { MCP_REQUESTER_SIGNING_KEY: KEY });
+    expect(cfg.mcp.servers[0]!.auth).toBe("requester");
+    expect(() => createSkillExecutor(cfg, index, memLog().log)).toThrow(
+      'invalid sandbox.net: skill pack "runner" lists api.example.com:8080 in sandbox.net, the host of MCP server "files" with auth "requester"; the sandbox must not be able to reach a requester server',
+    );
+    // A host comparison ignores case, a trailing dot, a port in the URL and IPv6 brackets.
+    expect(() => createSkillExecutor(cfgFor(requesterYaml("https://API.Example.COM.:8443/mcp"), { MCP_REQUESTER_SIGNING_KEY: KEY }), index, memLog().log)).toThrow(/invalid sandbox.net/);
+    const v6 = new SkillPackIndex(new Map([["v6", pack("v6", { ...spec, net: ["[2001:db8::1]:443"], credentials: [] })]]));
+    expect(() => createSkillExecutor(cfgFor(requesterYaml("https://[2001:db8::1]/mcp"), { MCP_REQUESTER_SIGNING_KEY: KEY }), v6, memLog().log)).toThrow(/invalid sandbox.net/);
+    // A service server on the same host is not a conflict.
+    expect(() => createSkillExecutor(cfgFor(requesterYaml("https://api.example.com/mcp", "service")), index, memLog().log)).not.toThrow();
+    // A requester server on another host is not a conflict.
+    expect(() => createSkillExecutor(cfgFor(requesterYaml("https://other.example.com/mcp"), { MCP_REQUESTER_SIGNING_KEY: KEY }), index, memLog().log)).not.toThrow();
   });
 });
