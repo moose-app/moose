@@ -5,6 +5,7 @@ import { isDmMessage } from "../src/entries/dm.js";
 import { stripMention } from "../src/entries/mention.js";
 import { pino } from "pino";
 import { createSlack } from "../src/entries/slack.js";
+import type { Notifier } from "../src/task.js";
 import { authorize } from "../src/guardrails/policy.js";
 
 describe("stripMention", () => {
@@ -95,6 +96,69 @@ describe("Dedupe.forget", () => {
     expect(d.isDuplicate("e1")).toBe(false);
     d.forget("e1");
     expect(d.isDuplicate("e1")).toBe(false);
+  });
+});
+
+describe("createSlack notifier", () => {
+  const cfg = loadConfig(
+    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+    () => "slack:\n  port: 0\n",
+  );
+  const platformError = (error: string) => Object.assign(new Error(error), { code: "slack_webapi_platform_error", data: { ok: false, error } });
+  const build = (postMessage: (...args: unknown[]) => Promise<unknown>, postEphemeral = postMessage) => {
+    const lines: string[] = [];
+    const log = pino({ level: "warn" }, { write: (line: string) => void lines.push(line) });
+    let notifier: Notifier | undefined;
+    const g = createSlack(cfg, log, (d) => ((notifier = d.notifier), {} as never));
+    Object.assign(g.app.client.chat, { postMessage, postEphemeral });
+    return { notifier: notifier!, lines };
+  };
+  const blocks = [{ type: "section", text: { type: "mrkdwn", text: "hi" } }];
+  const t = { kind: "slack" as const, channel: "C1", threadTs: "100" };
+
+  it("sends blocks with the text fallback, and retries once text-only when Slack rejects them", async () => {
+    const calls: unknown[] = [];
+    const ok = build(async (a) => void calls.push(a));
+    await ok.notifier.reply(t, "fallback", blocks);
+    await ok.notifier.ephemeral!(t, "U1", "fallback", blocks);
+    expect(calls).toEqual([
+      { channel: "C1", thread_ts: "100", text: "fallback", blocks },
+      { channel: "C1", user: "U1", thread_ts: "100", text: "fallback", blocks },
+    ]);
+    expect(ok.lines).toEqual([]);
+
+    for (const code of ["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "msg_too_long"]) {
+      for (const kind of ["reply", "ephemeral"] as const) {
+        const seen: unknown[] = [];
+        const lines: string[] = [];
+        const log = pino({ level: "warn" }, { write: (line: string) => void lines.push(line) });
+        let notifier: Notifier | undefined;
+        const g = createSlack(cfg, log, (d) => ((notifier = d.notifier), {} as never));
+        const post = async (a: unknown) => {
+          seen.push(a);
+          if (seen.length === 1) throw platformError(code);
+        };
+        Object.assign(g.app.client.chat, { postMessage: post, postEphemeral: post });
+        if (kind === "reply") await notifier!.reply(t, "fallback", blocks);
+        else await notifier!.ephemeral!(t, "U1", "fallback", blocks);
+        expect(seen, `${kind} ${code}`).toEqual([
+          kind === "reply" ? { channel: "C1", thread_ts: "100", text: "fallback", blocks } : { channel: "C1", user: "U1", thread_ts: "100", text: "fallback", blocks },
+          kind === "reply" ? { channel: "C1", thread_ts: "100", text: "fallback" } : { channel: "C1", user: "U1", thread_ts: "100", text: "fallback" },
+        ]);
+        expect(lines.join(""), `${kind} ${code}`).toContain(`"code":"${code}"`);
+      }
+    }
+  });
+
+  it("does not retry other Slack errors", async () => {
+    let n = 0;
+    const { notifier } = build(async () => {
+      n++;
+      throw platformError("ratelimited");
+    });
+    await expect(notifier.reply(t, "fallback", blocks)).rejects.toThrow(/ratelimited/);
+    await expect(notifier.ephemeral!(t, "U1", "fallback", blocks)).rejects.toThrow(/ratelimited/);
+    expect(n).toBe(2);
   });
 });
 
