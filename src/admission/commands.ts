@@ -45,8 +45,9 @@ export function parseAdmissionCommand(raw: string): AdmissionCommand | { error: 
     const [first = "", ...rest] = arg.split(/[\s,]+/).filter(Boolean);
     const review = first.toLowerCase();
     if (review !== "correct" && review !== "wrong" && review !== "unsure") return { error: ADMISSION_USAGE };
-    const ids = rest.map(decisionId);
-    if (!ids.length || !ids.every((id) => id !== undefined)) return { error: `Give decision ids only after \`${review}\`. ${ADMISSION_USAGE}` };
+    const ids = rest.map((s) => decisionId(s) ?? "");
+    // Nothing looks a reviewed id up, so a truncated paste is caught by its length alone.
+    if (!ids.length || !ids.every((id) => /^adm_[0-9a-f]{32}$/.test(id))) return { error: `Give decision ids only after \`${review}\`. ${ADMISSION_USAGE}` };
     const unique = [...new Set(ids)];
     return unique.length > REVIEW_MAX_IDS ? { error: `At most ${REVIEW_MAX_IDS} ids at a time. ${ADMISSION_USAGE}` } : { kind: "review", review, ids: unique };
   }

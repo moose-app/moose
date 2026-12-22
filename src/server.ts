@@ -108,7 +108,7 @@ log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
 // Slack entry on each alert event.
 let triage: TriageService | undefined;
-// Slack `admission release|off|on`: set with the admission endpoint below.
+// Slack `admission release|off|on|review`: set with the admission endpoint below.
 let admissionCommands: AdmissionCommands | undefined;
 // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
 let runs: RunManager | undefined;
