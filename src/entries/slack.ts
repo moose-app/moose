@@ -82,10 +82,13 @@ export function createSlack(
   let started = false;
   let stopped = false;
 
-  /** Slack's Web API code when it rejected the message's blocks (only these errors retry without them). */
+  /** Slack's Web API code when it rejected the message's blocks or their size (only these errors retry as text). */
   const rejectedBlocks = (err: unknown): string | undefined => {
     const code = (err as { data?: { error?: unknown } } | undefined)?.data?.error;
-    return typeof code === "string" && (code === "invalid_blocks" || code === "invalid_blocks_format") ? code : undefined;
+    return typeof code === "string" &&
+      (code === "invalid_blocks" || code === "invalid_blocks_format" || code === "msg_blocks_too_long" || code === "msg_too_long")
+      ? code
+      : undefined;
   };
 
   const notifier: Notifier = {

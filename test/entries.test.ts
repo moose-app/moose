@@ -127,7 +127,7 @@ describe("createSlack notifier", () => {
     ]);
     expect(ok.lines).toEqual([]);
 
-    for (const code of ["invalid_blocks", "invalid_blocks_format"]) {
+    for (const code of ["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "msg_too_long"]) {
       for (const kind of ["reply", "ephemeral"] as const) {
         const seen: unknown[] = [];
         const lines: string[] = [];

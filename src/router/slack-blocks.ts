@@ -1,11 +1,39 @@
 import { markdownToMrkdwn } from "../skills/kb-ask/index.js";
 
-/** Slack limits: a section's mrkdwn text, a table's rows and columns, cell characters across a message, and blocks. */
+/** Slack limits: a section's mrkdwn text, a table's rows and columns, cell characters across a message, total text, and blocks. */
 const MAX_SECTION_CHARS = 3_000;
 const MAX_TABLE_ROWS = 100;
 const MAX_TABLE_COLUMNS = 20;
 const MAX_CELL_CHARS = 10_000;
+const MAX_TOTAL_CHARS = 12_000;
 const MAX_BLOCKS = 50;
+const TRUNCATION_NOTE = "…(answer truncated)";
+
+interface SectionBlock {
+  type: "section";
+  text: { type: "mrkdwn"; text: string };
+}
+
+interface TableBlock {
+  type: "table";
+  rows: { type: "raw_text"; text: string }[][];
+  column_settings: { is_wrapped: boolean }[];
+}
+
+type Block = SectionBlock | TableBlock;
+
+interface Fence {
+  char: string;
+  len: number;
+  /** The opening line, repeated when a long fenced block continues in the next section. */
+  openLine: string;
+}
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Slack resolves plain @here/@channel/@everyone in block mrkdwn; a word joiner after @ keeps them literal. */
+const defuseMentions = (s: string): string =>
+  s.replace(/(?<![\p{L}\p{N}])@(here|channel|everyone)(?![\p{L}\p{N}])/giu, "@\u2060$1");
 
 /** Cut a string to `max` chars without splitting a surrogate pair; returns the cut length. */
 function cutAt(s: string, max: number): number {
@@ -17,51 +45,126 @@ function cutAt(s: string, max: number): number {
   return n;
 }
 
-/** A section's text chunks: `text` split at line boundaries (hard cut on an over-long line) within 3,000 chars. */
-function sectionBlocks(text: string): unknown[] {
+function fenceOpen(line: string): { char: string; len: number } | undefined {
+  const m = /^\s*(`{3,}|~{3,})/.exec(line);
+  return m ? { char: m[1]![0]!, len: m[1]!.length } : undefined;
+}
+
+const fenceCloses = (line: string, fence: { char: string; len: number }): boolean => {
+  const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+  return !!m && m[1]![0] === fence.char && m[1]!.length >= fence.len;
+};
+
+/**
+ * Section blocks for mrkdwn `text`, split at line boundaries within 3,000 chars (hard cut on an over-long line).
+ * A fenced code block that spans sections is closed at the end of each and reopened (same opening line) in the next.
+ */
+function sectionBlocks(text: string): SectionBlock[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
-  const blocks: unknown[] = [];
+  const blocks: SectionBlock[] = [];
+  const pushBlock = (content: string) => {
+    if (content) blocks.push({ type: "section", text: { type: "mrkdwn", text: content } });
+  };
   let buf = "";
-  const flush = () => {
-    if (buf) blocks.push({ type: "section", text: { type: "mrkdwn", text: buf } });
-    buf = "";
+  let fence: Fence | undefined;
+
+  /** Emit the current chunk; when inside a fence, close it and start the next chunk with the opening line. */
+  const breakChunk = () => {
+    if (!buf) return;
+    if (fence) {
+      pushBlock(`${buf}\n${fence.char.repeat(fence.len)}`);
+      buf = fence.openLine;
+    } else {
+      pushBlock(buf);
+      buf = "";
+    }
   };
-  const append = (piece: string) => {
-    buf = buf ? `${buf}\n${piece}` : piece;
-  };
+
   for (const line of trimmed.split("\n")) {
-    if (line.length <= MAX_SECTION_CHARS) {
-      if (buf && buf.length + 1 + line.length > MAX_SECTION_CHARS) flush();
-      append(line);
+    if (fence) {
+      if (fenceCloses(line, fence)) {
+        if (buf && buf.length + 1 + line.length > MAX_SECTION_CHARS) breakChunk();
+        buf = buf ? `${buf}\n${line}` : line;
+        fence = undefined;
+        continue;
+      }
+      const reserve = 1 + fence.char.length * fence.len; // "\n" + closing marker
+      const freshMax = MAX_SECTION_CHARS - fence.openLine.length - 1 - reserve;
+      if (line.length <= freshMax) {
+        if (buf && buf.length + 1 + line.length + reserve > MAX_SECTION_CHARS) breakChunk();
+        buf = buf ? `${buf}\n${line}` : line;
+        continue;
+      }
+      // A single over-long code line: hard-cut it within the space left after the closing marker.
+      let rest = line;
+      while (rest.length > 0) {
+        const sep = buf ? 1 : 0;
+        const room = MAX_SECTION_CHARS - buf.length - sep - reserve;
+        if (room <= 0) {
+          breakChunk();
+          continue;
+        }
+        const n = cutAt(rest, room);
+        buf = buf ? `${buf}\n${rest.slice(0, n)}` : rest.slice(0, n);
+        rest = rest.slice(n);
+        if (rest.length > 0) breakChunk();
+      }
       continue;
     }
-    // A single over-long line: fill the current section if there is room, then hard-cut within the cap.
+    const open = fenceOpen(line);
+    const closeLen = open ? open.char.length * open.len : 0;
+    if (open && line.length + 1 + closeLen <= MAX_SECTION_CHARS) {
+      if (buf && buf.length + 1 + line.length + 1 + closeLen > MAX_SECTION_CHARS) {
+        pushBlock(buf);
+        buf = "";
+      }
+      buf = buf ? `${buf}\n${line}` : line;
+      fence = { ...open, openLine: line };
+      continue;
+    }
+    if (line.length <= MAX_SECTION_CHARS) {
+      if (buf && buf.length + 1 + line.length > MAX_SECTION_CHARS) {
+        pushBlock(buf);
+        buf = "";
+      }
+      buf = buf ? `${buf}\n${line}` : line;
+      continue;
+    }
     let rest = line;
     while (rest.length > 0) {
-      const room = MAX_SECTION_CHARS - (buf ? buf.length + 1 : 0);
+      const sep = buf ? 1 : 0;
+      const room = MAX_SECTION_CHARS - buf.length - sep;
       if (room <= 0) {
-        flush();
+        pushBlock(buf);
+        buf = "";
         continue;
       }
       const n = cutAt(rest, room);
-      append(rest.slice(0, n));
+      buf = buf ? `${buf}\n${rest.slice(0, n)}` : rest.slice(0, n);
       rest = rest.slice(n);
-      if (rest.length > 0) flush();
+      if (rest.length > 0) {
+        pushBlock(buf);
+        buf = "";
+      }
     }
   }
-  flush();
+  if (fence) pushBlock(`${buf}\n${fence.char.repeat(fence.len)}`);
+  else pushBlock(buf);
   return blocks;
 }
 
 /** A plain text segment rendered as escaped mrkdwn section blocks, with the same escaping as the non-table path. */
-function textBlocks(text: string): unknown[] {
-  return sectionBlocks(markdownToMrkdwn(text));
+function textBlocks(text: string): SectionBlock[] {
+  return sectionBlocks(defuseMentions(markdownToMrkdwn(text)));
 }
 
-/** An over-wide table rendered as mrkdwn code blocks instead of a table block. */
-function codeTableBlocks(lines: string[]): unknown[] {
-  const blocks: unknown[] = [];
+/** Break runs of 3+ backticks (with U+200B) so content can never close a code block. */
+const breakFenceRuns = (s: string): string => s.replace(/`{3,}/g, (run) => Array.from(run).join("\u200B"));
+
+/** An over-wide (or over-budget) table rendered as escaped mrkdwn code blocks instead of a table block. */
+function codeTableBlocks(lines: string[]): SectionBlock[] {
+  const blocks: SectionBlock[] = [];
   const budget = MAX_SECTION_CHARS - "```\n\n```".length;
   let buf: string[] = [];
   let used = 0;
@@ -71,7 +174,15 @@ function codeTableBlocks(lines: string[]): unknown[] {
     buf = [];
     used = 0;
   };
-  for (const line of lines) {
+  for (const raw of lines) {
+    const line = breakFenceRuns(defuseMentions(esc(raw)));
+    if (line.length === 0) {
+      const sep = buf.length ? 1 : 0;
+      if (used + sep > budget) flush();
+      buf.push("");
+      used += buf.length > 1 ? 1 : 0;
+      continue;
+    }
     let s = line;
     while (s.length > 0) {
       const sep = buf.length ? 1 : 0;
@@ -120,29 +231,75 @@ const isSeparator = (line: string): boolean => {
 
 const isRow = (line: string): boolean => line.includes("|") && line.trim() !== "" && !fenceOpen(line);
 
-/** Table cell text: trimmed, escaped pipes unescaped, Markdown emphasis and code markers stripped. */
-const cleanCell = (cell: string): string => cell.replace(/\\\|/g, "|").replace(/\*\*|__|`/g, "").trim();
+/** Cell text outside code spans: `[label](url)` becomes `label (url)`, paired `**bold**` loses its markers. */
+const cleanPlainCell = (s: string): string =>
+  s.replace(/\[([^\]]*)\]\(([^)]+)\)/g, "$1 ($2)").replace(/\*\*(.+?)\*\*/g, "$1");
 
-function fenceOpen(line: string): { char: string; len: number } | undefined {
-  const m = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-  return m ? { char: m[1]![0]!, len: m[1]!.length } : undefined;
+/**
+ * Table cell text: trimmed, escaped pipes unescaped; a matched backtick code span keeps its contents exactly and
+ * loses only the surrounding backticks; paired `**…**` loses its markers; `__` is left alone. Slack rejects empty
+ * `raw_text`, so an empty cell becomes "-".
+ */
+function cleanCell(cell: string): string {
+  const s = cell.replace(/\\\|/g, "|");
+  let out = "";
+  let plain = "";
+  const flushPlain = () => {
+    out += cleanPlainCell(plain);
+    plain = "";
+  };
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] !== "`") {
+      plain += s[i];
+      i++;
+      continue;
+    }
+    let n = 0;
+    while (i + n < s.length && s[i + n] === "`") n++;
+    let close = -1;
+    let j = i + n;
+    while (j < s.length) {
+      if (s[j] !== "`") {
+        j++;
+        continue;
+      }
+      let m = 0;
+      while (j + m < s.length && s[j + m] === "`") m++;
+      if (m === n) {
+        close = j;
+        break;
+      }
+      j += m;
+    }
+    if (close === -1) {
+      plain += s.slice(i, i + n);
+      i += n;
+      continue;
+    }
+    flushPlain();
+    out += s.slice(i + n, close);
+    i = close + n;
+  }
+  flushPlain();
+  const cleaned = out.trim();
+  return cleaned || "-";
 }
 
-const fenceCloses = (line: string, fence: { char: string; len: number }): boolean => {
-  const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
-  return !!m && m[1]![0] === fence.char && m[1]!.length >= fence.len;
-};
+const blockTextChars = (b: Block): number =>
+  b.type === "section" ? b.text.text.length : b.rows.reduce((n, r) => n + r.reduce((m, c) => m + c.text.length, 0), 0);
 
 /**
  * Render an agent answer as Slack blocks: GFM tables (outside code fences) become `table` blocks with `raw_text`
  * cells, so Slack neither parses links nor recognizes mentions inside them; everything else stays escaped mrkdwn
  * section blocks (the existing conversion). Within Slack's limits: ≤3,000 chars per section, ≤100 rows and ≤20
- * columns per table (wider tables become code blocks), ≤10,000 cell chars across all tables (rows past the budget
- * dropped from the end, with a note), and ≤50 blocks (the tail dropped with a truncation note).
+ * columns per table (wider or over-budget headers become code blocks), ≤10,000 cell chars across all tables (rows
+ * past the budget dropped from the end, with a note), ≤12,000 total text chars and ≤50 blocks (the tail dropped
+ * with a truncation note).
  */
-export function answerBlocks(answer: string): unknown[] {
+export function answerBlocks(answer: string): Block[] {
   const lines = answer.split("\n");
-  const blocks: unknown[] = [];
+  const blocks: Block[] = [];
   let cellChars = 0;
   let text: string[] = [];
   const flushText = () => {
@@ -178,7 +335,7 @@ export function answerBlocks(answer: string): unknown[] {
     }
     flushText();
     if (header.length > MAX_TABLE_COLUMNS) {
-      // Too wide for a table block: keep the table as mrkdwn code blocks (Slack parses no links or mentions in a fence).
+      // Too wide for a table block: keep the table as mrkdwn code blocks (escaped, mentions defused, fence runs broken).
       blocks.push(...codeTableBlocks(lines.slice(i, j)));
       i = j;
       continue;
@@ -186,21 +343,26 @@ export function answerBlocks(answer: string): unknown[] {
     const cols = header.length;
     const fit = (cells: string[]) => Array.from({ length: cols }, (_, k) => cleanCell(cells[k] ?? ""));
     const cleanHeader = fit(header);
-    cellChars += cleanHeader.reduce((n, c) => n + c.length, 0);
+    const headerChars = cleanHeader.reduce((n, c) => n + c.length, 0);
+    if (headerChars > MAX_CELL_CHARS - cellChars) {
+      // The header alone would break the message's cell budget: render the table as escaped code blocks instead.
+      blocks.push(...codeTableBlocks(lines.slice(i, j)));
+      i = j;
+      continue;
+    }
+    cellChars += headerChars;
     const rows: string[][] = [cleanHeader];
-    let complete = false;
+    let dropped = 0;
     for (const raw of body) {
       const cells = fit(raw);
       const chars = cells.reduce((n, c) => n + c.length, 0);
       if (rows.length >= MAX_TABLE_ROWS || cellChars + chars > MAX_CELL_CHARS) {
-        complete = true;
+        dropped = body.length - (rows.length - 1);
         break;
       }
       cellChars += chars;
       rows.push(cells);
     }
-    // Rows dropped from the end: either over the row cap or over the message's cell-character budget.
-    const dropped = complete ? body.length - (rows.length - 1) : 0;
     blocks.push({
       type: "table",
       rows: rows.map((cells) => cells.map((text) => ({ type: "raw_text", text }))),
@@ -210,8 +372,19 @@ export function answerBlocks(answer: string): unknown[] {
     i = j;
   }
   flushText();
-  if (blocks.length > MAX_BLOCKS) {
-    return [...blocks.slice(0, MAX_BLOCKS - 1), { type: "section", text: { type: "mrkdwn", text: "…(answer truncated)" } }];
+
+  const out: Block[] = [];
+  let used = 0;
+  let truncated = false;
+  for (const b of blocks) {
+    const len = blockTextChars(b);
+    if (out.length >= MAX_BLOCKS - 1 || used + len > MAX_TOTAL_CHARS - TRUNCATION_NOTE.length) {
+      truncated = true;
+      break;
+    }
+    out.push(b);
+    used += len;
   }
-  return blocks;
+  if (truncated) out.push({ type: "section", text: { type: "mrkdwn", text: TRUNCATION_NOTE } });
+  return out;
 }

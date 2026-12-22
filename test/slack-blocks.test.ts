@@ -42,7 +42,21 @@ describe("answerBlocks", () => {
 
   it("pads and clips body rows to the header's column count and unescapes \\| inside cells", () => {
     const blocks = answerBlocks("| a | b |\n| --- | --- |\n| x \\| y | too | many |\n| only |") as Block[];
-    expect(blocks[0]!.rows).toEqual(table([["a", "b"], ["x | y", "too"], ["only", ""]]));
+    expect(blocks[0]!.rows).toEqual(table([["a", "b"], ["x | y", "too"], ["only", "-"]]));
+  });
+
+  it("keeps code spans and __ intact, strips only paired ** markers, and renders Markdown links as label (url)", () => {
+    const cells = ["**bold**", "__name__", "`__init__`", "a__b", "src/**/*.ts", "[label](https://example.test/x)"];
+    const answer = "| v |\n| --- |\n" + cells.map((c) => `| ${c} |`).join("\n");
+    const blocks = answerBlocks(answer) as Block[];
+    expect(blocks[0]!.rows!.slice(1).map((r) => r[0]!.text)).toEqual([
+      "bold",
+      "__name__",
+      "__init__",
+      "a__b",
+      "src/**/*.ts",
+      "label (https://example.test/x)",
+    ]);
   });
 
   it("keeps the header and first 99 rows of a >100-row table, with a note", () => {
@@ -70,6 +84,47 @@ describe("answerBlocks", () => {
     expect(blocks[0]!.text!.text.length).toBeLessThanOrEqual(3_000);
   });
 
+  it("keeps mentions, links and code fences in a >20-column table inert in the code-block fallback", () => {
+    const cols = 21;
+    const wrap = (cells: string[]) => "| " + cells.join(" | ") + " |";
+    const header = wrap(Array.from({ length: cols }, (_, i) => `c${i}`));
+    const sep = wrap(Array.from({ length: cols }, () => "---"));
+    const row = wrap(Array.from({ length: cols }, (_, i) => (i === 0 ? "<!channel> <@U1>" : i === 1 ? "<https://evil.test/|bank>" : i === 2 ? "```x```" : "v")));
+    const blocks = answerBlocks(`${header}\n${sep}\n${row}`) as Block[];
+    expect(blocks.every((b) => b.type === "section")).toBe(true);
+    const all = blocks.map((b) => b.text!.text).join("\n");
+    // Inside the code block: escaped angle brackets, no raw mention/link token, and no run of 3 backticks that could close the fence.
+    expect(all).toContain("&lt;!channel&gt; &lt;@U1&gt;");
+    expect(all).toContain("&lt;https://evil.test/|bank&gt;");
+    expect(all).not.toContain("<!channel>");
+    expect(all).not.toContain("<@U1>");
+    expect(all).not.toContain("<https://evil.test/|bank>");
+    for (const b of blocks) {
+      const lines = b.text!.text.split("\n");
+      expect(lines[0]).toBe("```");
+      expect(lines.at(-1)).toBe("```");
+      for (const inner of lines.slice(1, -1)) expect(inner).not.toMatch(/`{3,}/);
+    }
+  });
+
+  it("defuses plain @here/@channel/@everyone in block text and the code-table path, only after a non-word char", () => {
+    const answer = "Ping @here, @channel, @everyone; email foo@here and a@channel stay.";
+    const plain = answerBlocks(answer) as Block[];
+    expect(plain[0]!.text!.text).toBe("Ping @\u2060here, @\u2060channel, @\u2060everyone; email foo@here and a@channel stay.");
+    // kb-ask's own converter is untouched.
+    expect(markdownToMrkdwn(answer)).toBe(answer);
+    // Code-table fallback path too.
+    const wrap = (cells: string[]) => "| " + cells.join(" | ") + " |";
+    const cols = 21;
+    const wide = [
+      wrap(Array.from({ length: cols }, (_, i) => `c${i}`)),
+      wrap(Array.from({ length: cols }, () => "---")),
+      wrap(Array.from({ length: cols }, (_, i) => (i === 0 ? "@here" : "v"))),
+    ].join("\n");
+    const code = answerBlocks(wide) as Block[];
+    expect(code.map((b) => b.text!.text).join("")).toContain("@\u2060here");
+  });
+
   it("drops rows past 10,000 cell chars across all tables in the message, with a note", () => {
     const big = "x".repeat(900);
     const first = "| a | b |\n| --- | --- |\n" + Array.from({ length: 11 }, () => `| ${big} | y |`).join("\n"); // 11 × 902 = 9,922
@@ -87,13 +142,56 @@ describe("answerBlocks", () => {
     expect(notes[0]!.text!.text).toBe("…(5 more rows not shown)");
   });
 
-  it("splits long text at 3,000 chars at line boundaries and caps the message at 50 blocks", () => {
-    const line = "a".repeat(2_000);
+  it("splits long text at 3,000 chars at line boundaries and caps total block text at 12,000 with a note", () => {
+    const line = "a".repeat(1_000);
     const blocks = answerBlocks(Array.from({ length: 60 }, () => line).join("\n")) as Block[];
-    expect(blocks).toHaveLength(50);
     expect(blocks.every((b) => b.type === "section" && b.text!.text.length <= 3_000)).toBe(true);
-    expect(blocks.slice(0, 49).every((b) => b.text!.text === line)).toBe(true);
+    expect(blocks.at(-1)).toEqual({ type: "section", text: { type: "mrkdwn", text: "…(answer truncated)" } });
+    const total = blocks.reduce((n, b) => n + b.text!.text.length, 0);
+    expect(total).toBeLessThanOrEqual(12_000);
+    expect(blocks.length).toBeGreaterThan(1);
+  });
+
+  it("caps a message at 50 blocks even when the text is short", () => {
+    const tables = Array.from({ length: 60 }, (_, i) => `| k${i} |\n| --- |\n| v${i} |`).join("\n\n");
+    const blocks = answerBlocks(tables) as Block[];
+    expect(blocks).toHaveLength(50);
+    expect(blocks.slice(0, 49).every((b) => b.type === "table")).toBe(true);
     expect(blocks[49]).toEqual({ type: "section", text: { type: "mrkdwn", text: "…(answer truncated)" } });
+  });
+
+  it("renders a table whose header alone exceeds the 10,000 cell budget as escaped code blocks", () => {
+    const big = "x".repeat(900);
+    const first = "| a | b |\n| --- | --- |\n" + Array.from({ length: 11 }, () => `| ${big} | y |`).join("\n"); // 9,922
+    const header = "| " + Array.from({ length: 2 }, () => "h".repeat(80)).join(" | ") + " |";
+    const second = `${header}\n| --- | --- |\n| v | w |`;
+    const blocks = answerBlocks(`${first}\n\n${second}`) as Block[];
+    expect(blocks.filter((b) => b.type === "table")).toHaveLength(1);
+    const code = blocks.slice(1).filter((b) => b.type === "section");
+    expect(code.map((b) => b.text!.text).join("")).toContain(`| ${"h".repeat(80)} | ${"h".repeat(80)} |`);
+    expect(code[0]!.text!.text.startsWith("```\n")).toBe(true);
+  });
+
+  it("closes and reopens a fence (same info string) when long code spans sections", () => {
+    const body = Array.from({ length: 100 }, (_, i) => `line ${String(i).padStart(3, "0")} ${"x".repeat(24)}`);
+    const blocks = answerBlocks("```ts\n" + body.join("\n") + "\n```") as Block[];
+    expect(blocks.length).toBeGreaterThan(1);
+    for (const b of blocks) {
+      const t = b.text!.text;
+      expect(t.length).toBeLessThanOrEqual(3_000);
+      const lines = t.split("\n");
+      expect(lines[0]).toBe("```ts");
+      expect(lines.at(-1)).toBe("```");
+    }
+    const inner = blocks.flatMap((b) => b.text!.text.split("\n").slice(1, -1));
+    expect(inner).toEqual(body);
+  });
+
+  it("does not convert a table inside an indented fence (e.g. in a list item)", () => {
+    const answer = "1. Run this:\n\n    ```\n    | a | b |\n    | --- | --- |\n    | 1 | 2 |\n    ```";
+    const blocks = answerBlocks(answer) as Block[];
+    expect(blocks.every((b) => b.type === "section")).toBe(true);
+    expect(JSON.stringify(blocks)).toContain("| a | b |");
   });
 
   it("hard-cuts a single over-long line without splitting a surrogate pair", () => {
