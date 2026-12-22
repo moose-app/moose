@@ -1040,6 +1040,8 @@ describe("mcp config", () => {
     expect(neutralizeLinks("see www.evil.example.com", ok)).toBe("see [link removed]");
     expect(neutralizeLinks("see evil.example.com", ok)).toBe("see [link removed]");
     expect(neutralizeLinks("see evil.example.com:8443/p", ok)).toBe("see [link removed]");
+    expect(neutralizeLinks("see evil.zip/?d=x", ok)).toBe("see [link removed]");
+    expect(neutralizeLinks("see evil.example/?d=x", ok)).toBe("see [link removed]");
     expect(neutralizeLinks("see evil.example.com.", ok)).toBe("see [link removed].");
     expect(neutralizeLinks("<evil.example.com/?d=x|click>", ok)).toBe("<[link removed]|click>");
     // Allowed hosts stay, matched as for scheme URLs (case-insensitive, port ignored, trailing dot allowed).
@@ -1053,7 +1055,9 @@ describe("mcp config", () => {
     // Ordinary text, file names, versions, abbreviations and email addresses are left alone.
     const plain = "config.yaml src/router/agent.ts index.ts v1.2.3 node.js foo.bar() e.g. i.e. user@evil.example.com";
     expect(neutralizeLinks(plain, ok)).toBe(plain);
-    expect(neutralizeLinks("config.yaml:12", ok)).toBe("[link removed]");
+    // File references with `:line`/`#L`/`?` stay: Slack does not autolink common file extensions.
+    const files = "config.yaml:12 values.yaml#L5 deploy/helm/values.yaml run.sh?";
+    expect(neutralizeLinks(files, ok)).toBe(files);
   });
 
   it("refuses query defaults above their limits", () => {

@@ -138,11 +138,13 @@ failure does not leak a stack or a cause into the thread.
 **Link neutralization.** An answer of a route that lists a requester server has every link URL replaced by
 `[link removed]` unless its host is in the route's `linkHosts` (default `[]`; an entry may be a host, `host:port`
 or a full URL, compared case-insensitively by host, port ignored). This covers http(s) URLs, Slack `<url|text>`
-and `<url>` links, and scheme-less links Slack would autolink: `www.`-prefixed hosts (with or without a path) and
-`host.tld` names followed by a path, query, fragment or port, or ending in a common TLD (e.g. `com`, `net`, `org`,
-`io`, `dev`, `cn`). Bare `host.tld` text with no path or port and an uncommon TLD, file names and code extensions
-(`config.yaml`, `agent.ts`), version numbers (`v1.2.3`), abbreviations (`e.g.`), function-like text (`foo.bar()`)
-and email addresses are left alone. Other Slack markup (mentions, channels) is left alone. Applied to the raw
+and `<url>` links, and scheme-less links Slack would autolink: `www.`-prefixed hosts (with or without a path),
+`host.tld` names ending in a common TLD (e.g. `com`, `net`, `org`, `io`, `dev`, `cn`), and `host.tld` names followed
+by a path, query, fragment or port whose last label is not a common file extension (`yaml`, `json`, `ts`, `md`,
+`sh`, …). Bare `host.tld` text with no path or port and an uncommon TLD, file names and code extensions
+(`config.yaml`, `agent.ts`, `deploy/helm/values.yaml`), version numbers (`v1.2.3`), abbreviations (`e.g.`),
+function-like text (`foo.bar()`) and email addresses are left alone. Other Slack markup (mentions, channels) is left
+alone. Applied to the raw
 answer before Slack mrkdwn conversion, so the model cannot spend the asker's data in a clickable URL or hide it
 behind link text. Route option `linkHosts` is accepted only on agent routes, like `ephemeral`.
 

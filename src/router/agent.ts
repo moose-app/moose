@@ -30,6 +30,10 @@ export interface AgentRouteSpec {
 const AUTOLINK_TLDS = new Set(
   "com net org io ai dev app co info biz me cn us uk de jp sg hk tw xyz top site online cloud tech link click".split(" "),
 );
+/** File extensions Slack does not autolink, even with a `:port`/path/query glued to them (`config.yaml:12`, `values.yaml#L5`). */
+const FILE_EXTENSIONS = new Set(
+  "yaml yml json ts tsx js jsx mjs cjs md py go rs sh txt log conf cfg ini toml tf tfvars hcl html htm css xml csv sql lock env pem key".split(" "),
+);
 /** A dotted hostname with an alphabetic TLD of 2+ characters. */
 const HOSTNAME = String.raw`(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}`;
 // An http(s) URL, or a scheme-less link Slack would autolink: a `www.` host or a dotted host (with optional port and
@@ -40,9 +44,10 @@ const LINK_RE = new RegExp(String.raw`https?:\/\/[^\s<>|]+|(?<![\w@./-])${HOSTNA
 /**
  * Neutralize links in an answer of a route that lists a requester server: every URL anywhere in the text — http(s)
  * URLs (bare, in Slack `<url|text>` markup, or inside prose), `www.` hosts, and scheme-less `host.tld` links Slack
- * autolinks (followed by a path/query/fragment/port, or with a common TLD) — whose host is not in `linkHosts` has its
- * URL replaced with "[link removed]", keeping the surrounding text and trailing punctuation. Email addresses are left
- * alone. The model does not control the host, and the asker's data must not leave the bot in a link.
+ * autolinks (with a common TLD, or followed by a path/query/fragment/port unless the last label is a file extension)
+ * — whose host is not in `linkHosts` has its URL replaced with "[link removed]", keeping the surrounding text and
+ * trailing punctuation. Email addresses are left alone. The model does not control the host, and the asker's data
+ * must not leave the bot in a link.
  */
 export function neutralizeLinks(answer: string, linkHosts: readonly string[]): string {
   const bare = (h: string) => h.trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
@@ -69,9 +74,9 @@ export function neutralizeLinks(answer: string, linkHosts: readonly string[]): s
       const authority = cut === -1 ? url : url.slice(0, cut);
       const host = authority.replace(/:\d+$/, "");
       const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase();
-      // A bare host with no port or path is a link only when it is `www.`-prefixed or ends in a common TLD.
-      const port = host !== authority;
-      if (cut === -1 && !port && !/^www\./i.test(host) && !AUTOLINK_TLDS.has(tld)) return match;
+      // A link when `www.`-prefixed, a common TLD, or any path/query/fragment/port on a non-file-extension label.
+      const suffix = cut !== -1 || host !== authority;
+      if (!/^www\./i.test(host) && !AUTOLINK_TLDS.has(tld) && !(suffix && !FILE_EXTENSIONS.has(tld))) return match;
     }
     return keep(scheme ? url : `http://${url}`) ? match : `[link removed]${match.slice(url.length)}`;
   });
