@@ -120,6 +120,8 @@ export function startTelemetry(opts: { exporter?: SpanExporter; log?: Log } = {}
   const provider = new TracerProvider({
     resource: telemetryResource(),
     spanProcessors: [new BatchSpanProcessor({ exporter: opts.log ? new ReportingExporter(exporter, opts.log) : exporter })],
+    // An admission span holds two events for each of up to 500 groups; past the limit (default 128) the oldest are lost.
+    spanLimits: { eventCountLimit: 1000 },
   });
   // Without a context manager every span is a root: the router's task span would not parent the LLM calls.
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
