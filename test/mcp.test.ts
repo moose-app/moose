@@ -746,10 +746,10 @@ mcp:
   servers:
     - { name: tools, url: "${f.url()}", auth: requester, allowTools: [tool_search] }
 routes:
-  ask: { description: d, packs: [p], mcp: [tools] }
+  ask: { description: d, packs: [p], mcp: [tools], ephemeral: true }
 `;
     const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY }, () => yaml);
-    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30 });
+    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: [] });
     expect(cfg.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
     const hub = await startMcp(cfg, log, { MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY });
     cleanup.push(() => hub.close());
@@ -781,7 +781,7 @@ describe("mcp config", () => {
   const requesterBase = (over: Record<string, unknown> = {}) => ({
     skillPacks: { packs: ["p"] },
     mcp: { servers: [{ name: "tools", url: "https://tools.example.com/mcp", auth: "requester", allowTools: ["search"] }] },
-    routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"] } },
+    routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ephemeral: true } },
     ...over,
   });
   const withKey = (yaml: Record<string, unknown>, extra: Record<string, string> = {}) =>
@@ -794,11 +794,11 @@ describe("mcp config", () => {
     const cfg = load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [x] }\n");
     expect(cfg.mcp.servers[0]).toMatchObject({ auth: "service", argPatternAllow: {} });
     expect(cfg.mcp.servers[0]).not.toHaveProperty("audience");
-    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30 });
+    expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: [] });
     expect(cfg.secrets.requesterSigning).toBeUndefined();
     const req = withKey(requesterBase({ mcp: { servers: [{ name: "tools", url: "https://tools.example.com/mcp", auth: "requester", audience: "t", allowTools: ["search"] }], requester: { tokenTtlSec: 60 } } }));
     expect(req.mcp.servers[0]).toMatchObject({ auth: "requester", audience: "t" });
-    expect(req.mcp.requester).toEqual({ tokenTtlSec: 60 });
+    expect(req.mcp.requester).toEqual({ tokenTtlSec: 60, emailDomains: [] });
     expect(req.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
     expect(withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 5 } } })).mcp.requester.tokenTtlSec).toBe(5);
     expect(() => withKey(requesterBase({ mcp: { servers: requesterBase().mcp.servers, requester: { tokenTtlSec: 4 } } }))).toThrow();
@@ -899,7 +899,38 @@ describe("mcp config", () => {
     // A configured relay issuer is checked even when no peer is active.
     expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers, requester: { issuer: "x" } }, routes, peerRelay: { issuer: "x" } })).toThrow(/must differ from the peer relay's issuer \(x\)/);
     // Without peers processing or a relay issuer, the default is fine.
-    expect(withKey(requesterBase()).mcp.requester).toEqual({ tokenTtlSec: 30 });
+    expect(withKey(requesterBase()).mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: [] });
+  });
+
+  it("allows email domains on requester config, compared case-insensitively, defaulting to any domain", () => {
+    expect(load("").mcp.requester.emailDomains).toEqual([]);
+    const cfg = withKey(requesterBase({ mcp: { ...requesterBase().mcp, requester: { emailDomains: ["Example.com"] } } }));
+    expect(cfg.mcp.requester.emailDomains).toEqual(["Example.com"]);
+    expect(() => withKey(requesterBase({ mcp: { ...requesterBase().mcp, requester: { emailDomains: [""] } } }))).toThrow();
+  });
+
+  it("requires ephemeral replies on a channel route with a requester server, unless it is DM-only", () => {
+    const servers = requesterBase().mcp.servers;
+    const route = (over: Record<string, unknown>) => requesterBase({ routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ...over } } });
+    expect(() => withKey(route({}))).toThrow(/must set ephemeral: true/);
+    expect(withKey(route({ ephemeral: true })).routes.ask!.ephemeral).toBe(true);
+    // DM-only: only listed users in a DM can reach it, so a normal reply is already private to the asker.
+    expect(withKey(route({ allowedDmUsers: ["U1"] })).routes.ask!.ephemeral).toBe(false);
+    // A listed channel as well as DM users: not DM-only.
+    expect(() => withKey(route({ allowedDmUsers: ["U1"], allowedChannels: ["C1"] }))).toThrow(/must set ephemeral: true/);
+    // A built-in route cannot take ephemeral.
+    expect(() => load("routes:\n  kb-collect:\n    ephemeral: true\n")).toThrow(/a built-in route takes only triggers/);
+    // Without a requester server, ephemeral is optional and defaults off.
+    const service = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () =>
+      stringify({
+        skillPacks: { packs: ["p"] },
+        mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["x"] }] },
+        routes: { ask: { description: "d", packs: ["p"], mcp: ["o2"] } },
+      }),
+    );
+    expect(service.routes.ask!.ephemeral).toBe(false);
+    expect(service.mcp.requester.emailDomains).toEqual([]);
+    expect(servers).toHaveLength(1);
   });
 
   it("refuses query defaults above their limits", () => {

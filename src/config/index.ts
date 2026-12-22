@@ -168,6 +168,9 @@ const fileSchema = z.object({
         // Neither set: open wherever the bot answers. Either set: closed wherever they don't open it.
         allowedChannels: z.array(z.string().min(1)).default([]),
         allowedDmUsers: z.array(z.string().min(1)).default([]),
+        // Send every reply of the route as an ephemeral message visible only to the asker (in a channel thread; a DM
+        // replies normally). Required when the route lists a server with auth "requester", unless it is DM-only.
+        ephemeral: z.boolean().default(false),
       }),
     )
     .default({}),
@@ -434,6 +437,9 @@ const fileSchema = z.object({
           issuer: z.string().min(1).optional(),
           // JWT lifetime (exp - iat), seconds; the signer caps it at 60 and the MCP server refuses more.
           tokenTtlSec: z.number().int().min(5).max(60).default(30),
+          // Email domains a requester may belong to, e.g. ["example.com"]; empty allows any domain. Compared
+          // case-insensitively against the domain of the email in the asker's Slack profile.
+          emailDomains: z.array(z.string().min(1)).default([]),
         })
         .prefault({}),
       // Arguments of one call, as JSON.
@@ -728,7 +734,7 @@ const fileSchema = z.object({
       }
     });
     if ((BUILTIN_ROUTES as readonly string[]).includes(name)) {
-      if (r.description !== undefined || r.packs !== undefined || r.mcp.length || r.allowedChannels.length || r.allowedDmUsers.length) {
+      if (r.description !== undefined || r.packs !== undefined || r.mcp.length || r.allowedChannels.length || r.allowedDmUsers.length || r.ephemeral) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
       }
       continue;
@@ -742,6 +748,15 @@ const fileSchema = z.object({
       if (!servers.has(m)) ctx.addIssue({ code: "custom", path: at("mcp", i), message: `MCP server "${m}" is not in mcp.servers` });
       else if (requesterServers.has(m)) requesterUsed.add(m);
     });
+    // A requester-authenticated server acts as the asker: unless the route is DM-only, everyone in the channel
+    // would read the answer, so its replies must be ephemeral.
+    if (r.mcp.some((m) => requesterServers.has(m)) && !r.ephemeral && !(r.allowedDmUsers.length > 0 && r.allowedChannels.length === 0)) {
+      ctx.addIssue({
+        code: "custom",
+        path: at("ephemeral"),
+        message: `an agent route listing an MCP server with auth "requester" must set ephemeral: true (or be DM-only: allowedDmUsers set and allowedChannels empty)`,
+      });
+    }
   }
   for (const [name, r] of Object.entries(cfg.routines)) {
     r.mcp.forEach((m, i) => {

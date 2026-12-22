@@ -279,7 +279,7 @@ describe("skill pack visibility outside routines", () => {
   it("counts a pack as routine-only unless an entry other than job lists it", () => {
     expect(jobOnlyPacks(cfgFor())).toEqual(["triage"]);
     // A pack an agent route names is the route's too: its Slack runs must see it.
-    expect(jobOnlyPacks({ ...cfgFor(), routes: { "ops-check": { description: "d", packs: ["triage"], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [] } } })).toEqual([]);
+    expect(jobOnlyPacks({ ...cfgFor(), routes: { "ops-check": { description: "d", packs: ["triage"], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: false } } })).toEqual([]);
     const entries = (e: string) => jobOnlyPacks({ ...cfgFor(), agent: { ...cfgFor().agent, entries: JSON.parse(e) } });
     expect(entries('{"job": ["triage"]}')).toEqual(["triage"]);
     expect(entries('{"slack": ["triage"]}')).toEqual([]);

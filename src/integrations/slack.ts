@@ -40,8 +40,78 @@ export interface SlackReader {
   permalink(channel: string, ts: string): Promise<string>;
   channel(channel: string): Promise<ChannelInfo>;
   userName(userId: string): Promise<string>;
+  /**
+   * The user's account flags and profile email, for acting on the requester's behalf. Optional so readers that
+   * only read threads (tests, entries without requester auth) need not implement it; requester routes need it.
+   */
+  userIdentity?(userId: string): Promise<SlackIdentity>;
   /** Fetch a file's bytes. Throws SlackFileError (message safe to show) when it can't be read or is over `maxBytes`. */
   download(file: SlackFile, maxBytes: number): Promise<Buffer>;
+}
+
+/** The parts of a Slack profile that decide whether the bot may act for a user. */
+export interface SlackIdentity {
+  email?: string;
+  bot: boolean;
+  deleted: boolean;
+  /** A single-channel or multi-channel guest. */
+  guest: boolean;
+  stranger: boolean;
+  /** False only when Slack explicitly says the email is unconfirmed; absent when Slack omits the field. */
+  emailConfirmed?: boolean;
+}
+
+/** Why a Slack account cannot be the requester for a requester-authenticated MCP server. */
+export type RequesterIdentityRefusal =
+  | "lookup_unavailable"
+  | "lookup_failed"
+  | "bot"
+  | "deleted"
+  | "guest"
+  | "stranger"
+  | "email_missing"
+  | "email_unconfirmed"
+  | "email_invalid"
+  | "email_domain";
+
+export type RequesterIdentityResult =
+  | { ok: true; userId: string; email: string }
+  | { ok: false; reason: RequesterIdentityRefusal };
+
+/** Generic refusal the asker sees; it never names the reason, email or domain. */
+export const REQUESTER_REFUSAL = "I couldn't verify your Slack account for this request, so I didn't run it.";
+
+/** Check a looked-up Slack identity against the requester rules; returns the lowercased email on success. */
+export function checkSlackIdentity(userId: string, id: SlackIdentity, emailDomains: readonly string[]): RequesterIdentityResult {
+  if (id.bot) return { ok: false, reason: "bot" };
+  if (id.deleted) return { ok: false, reason: "deleted" };
+  if (id.guest) return { ok: false, reason: "guest" };
+  if (id.stranger) return { ok: false, reason: "stranger" };
+  const email = id.email?.trim().toLowerCase();
+  if (!email) return { ok: false, reason: "email_missing" };
+  if (id.emailConfirmed === false) return { ok: false, reason: "email_unconfirmed" };
+  const at = email.lastIndexOf("@");
+  if (at <= 0 || at === email.length - 1) return { ok: false, reason: "email_invalid" };
+  const domain = email.slice(at + 1);
+  const allowed = emailDomains.map((d) => d.trim().toLowerCase().replace(/^@/, ""));
+  if (allowed.length > 0 && !allowed.includes(domain)) return { ok: false, reason: "email_domain" };
+  return { ok: true, userId, email };
+}
+
+/** Look up who the Slack user is and apply the requester rules. Never throws; failure is a refusal reason only. */
+export async function resolveRequesterIdentity(
+  slack: Pick<SlackReader, "userIdentity"> | undefined,
+  userId: string,
+  emailDomains: readonly string[],
+): Promise<RequesterIdentityResult> {
+  if (!slack?.userIdentity) return { ok: false, reason: "lookup_unavailable" };
+  let identity: SlackIdentity;
+  try {
+    identity = await slack.userIdentity(userId);
+  } catch {
+    return { ok: false, reason: "lookup_failed" };
+  }
+  return checkSlackIdentity(userId, identity, emailDomains);
 }
 
 export class SlackFileError extends Error {
@@ -88,7 +158,17 @@ export interface SlackWebApi {
   };
   users: {
     info(a: { user: string }): Promise<{
-      user?: { real_name?: string; name?: string; profile?: { display_name?: string } };
+      user?: {
+        real_name?: string;
+        name?: string;
+        profile?: { display_name?: string; email?: string };
+        is_bot?: boolean;
+        deleted?: boolean;
+        is_restricted?: boolean;
+        is_ultra_restricted?: boolean;
+        is_stranger?: boolean;
+        is_email_confirmed?: boolean;
+      };
     }>;
   };
   chat: { getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }> };
@@ -120,6 +200,18 @@ function toFile(f: RawFile): SlackFile | undefined {
 export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings): SlackReader {
   const names = new Map<string, Promise<string>>();
 
+  const userIdentity = async (id: string): Promise<SlackIdentity> => {
+    const u = (await api.users.info({ user: id })).user;
+    if (!u) throw new Error(`Slack returned no profile for user ${id}`);
+    return {
+      ...(u.profile?.email !== undefined && { email: u.profile.email }),
+      bot: Boolean(u.is_bot),
+      deleted: Boolean(u.deleted),
+      guest: Boolean(u.is_restricted || u.is_ultra_restricted),
+      stranger: Boolean(u.is_stranger),
+      ...(u.is_email_confirmed !== undefined && { emailConfirmed: u.is_email_confirmed }),
+    };
+  };
   const userName = (id: string): Promise<string> => {
     let p = names.get(id);
     if (!p) {
@@ -152,6 +244,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
 
   return {
     userName,
+    userIdentity,
 
     async thread(channel, threadTs) {
       const raw: RawMessage[] = [];

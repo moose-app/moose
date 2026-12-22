@@ -1,8 +1,9 @@
 import type { Logger } from "pino";
-import type { HistoryTurn, RunManager } from "../runs/index.js";
+import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../skills/kb-ask/index.js";
 import type { Notifier, Task } from "../task.js";
 import { redact } from "../integrations/redact.js";
+import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
 import type { Route, RouteContext } from "./routes.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */
@@ -17,6 +18,10 @@ export interface AgentRouteSpec {
   allowedChannels: string[];
   /** Users who may start it in a DM, where only the asker reads the answer. */
   allowedDmUsers: string[];
+  /** Send every reply as an ephemeral message to the asker (in a channel thread; DMs reply normally). */
+  ephemeral: boolean;
+  /** The route lists at least one MCP server with `auth: "requester"`. */
+  requester: boolean;
 }
 
 /** Earlier thread messages a run gets as history: the latest, oldest first, within both caps. */
@@ -48,7 +53,16 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
 export function agentRoute(
   name: string,
   spec: AgentRouteSpec,
-  deps: { runs: () => RunManager | undefined; notifier: Notifier; log: Logger; userName?: (id: string) => Promise<string> | undefined },
+  deps: {
+    runs: () => RunManager | undefined;
+    notifier: Notifier;
+    log: Logger;
+    userName?: (id: string) => Promise<string> | undefined;
+    /** The reader the requester identity comes from (Slack's `users.info`); absent refuses requester routes. */
+    slack?: Pick<SlackReader, "userIdentity">;
+    /** Email domains allowed for requester routes; empty allows any domain. */
+    emailDomains?: readonly string[];
+  },
 ): Route {
   return {
     name,
@@ -62,36 +76,66 @@ export function agentRoute(
       return c.dm ? spec.allowedDmUsers.includes(c.user) : spec.allowedChannels.includes(c.channel);
     },
     async run(task, c) {
-      const say = (text: string) => deps.notifier.reply(task.reply, text);
-      const runs = deps.runs();
-      if (!runs) return say("That needs agent runs, and they are not started here (no LLM is configured).");
-      const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
-      // For traces only; the lookup falls back to the id itself and never fails the run.
-      const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
-      const submitted = runs.submit({
-        source: "slack",
-        sessionId: `${task.reply.channel}:${anchor}`,
-        user: task.actor.id,
-        ...(userLabel && { userLabel }),
-        question: redact(task.text).text,
-        history: threadHistory(c, task),
-        packs: spec.packs,
-        mcp: { only: spec.mcp },
-      });
-      if (!submitted.ok) {
-        deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
-        return say(
-          submitted.code === "rate_limited"
-            ? `You've reached the limit of questions per hour; try again in about ${Math.ceil(submitted.retryAfterSec / 60)} min.`
-            : "I'm restarting; ask again in a minute.",
-        );
+      // A route marked ephemeral answers in a channel only through postEphemeral; a DM is already visible only to the asker.
+      const privateReply = spec.ephemeral && !task.dm;
+      const say = (text: string): Promise<void> => {
+        if (!privateReply) return deps.notifier.reply(task.reply, text);
+        const ephemeral = deps.notifier.ephemeral;
+        if (!ephemeral) {
+          deps.log.error({ taskId: task.id, route: name }, "ephemeral reply requested, but the notifier has no ephemeral method");
+          return Promise.resolve();
+        }
+        return ephemeral(task.reply, task.actor.id, text);
+      };
+      try {
+        const runs = deps.runs();
+        if (!runs) return await say("That needs agent runs, and they are not started here (no LLM is configured).");
+        let requester: { userId: string; email: string } | undefined;
+        if (spec.requester) {
+          const identity = await resolveRequesterIdentity(deps.slack, task.actor.id, deps.emailDomains ?? []);
+          if (!identity.ok) {
+            deps.log.info({ taskId: task.id, route: name, actor: task.actor.id, reason: identity.reason }, "requester identity refused");
+            return await say(REQUESTER_REFUSAL);
+          }
+          requester = { userId: identity.userId, email: identity.email };
+        }
+        const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
+        // For traces only; the lookup falls back to the id itself and never fails the run.
+        const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
+        const input: RunInput = {
+          source: "slack",
+          sessionId: `${task.reply.channel}:${anchor}`,
+          user: task.actor.id,
+          ...(userLabel && { userLabel }),
+          question: redact(task.text).text,
+          history: threadHistory(c, task),
+          packs: spec.packs,
+          mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
+        };
+        const submitted = runs.submit(input);
+        if (requester && submitted.ok) {
+          // The run's id names the run in requester JWTs for the server's audit log. The manager stamps its own
+          // copy with the run id it allocates; this also records it on the submitted input for other managers.
+          input.mcp = { only: spec.mcp, asRequester: { ...requester, runId: submitted.run.id } };
+        }
+        if (!submitted.ok) {
+          deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
+          return await say(
+            submitted.code === "rate_limited"
+              ? `You've reached the limit of questions per hour; try again in about ${Math.ceil(submitted.retryAfterSec / 60)} min.`
+              : "I'm restarting; ask again in a minute.",
+          );
+        }
+        if (task.triggerTs) {
+          await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
+        }
+        const r = await submitted.run.result;
+        deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls }, "agent route answered");
+        await say(toMrkdwn(r.answer) || "I couldn't put an answer together.");
+      } catch (err) {
+        deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
+        await say("Something went wrong handling that. It has been logged.").catch(() => {});
       }
-      if (task.triggerTs) {
-        await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
-      }
-      const r = await submitted.run.result;
-      deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls }, "agent route answered");
-      await say(toMrkdwn(r.answer) || "I couldn't put an answer together.");
     },
   };
 }

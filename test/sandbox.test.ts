@@ -661,7 +661,7 @@ mcp:
   servers:
     - { name: files, url: "${url}", auth: ${auth}, allowTools: [read] }
 routes:
-  ask: { description: d, packs: [runner], mcp: [files] }
+  ask: { description: d, packs: [runner], mcp: [files], ephemeral: true }
 `;
   const cfgFor = (yaml: string, extra: Record<string, string> = {}) =>
     loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", ...extra }, () => yaml);

@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { AdmissionCommands } from "../admission/commands.js";
 import { BUILTIN_ROUTES, type Config } from "../config/index.js";
+import type { SlackReader } from "../integrations/slack.js";
 import type { RunManager } from "../runs/index.js";
 import type { CodeSkill, SkillContext } from "../skills/types.js";
 import type { Notifier } from "../task.js";
@@ -8,7 +9,9 @@ import { agentRoute } from "./agent.js";
 import { DEFAULT_TRIGGERS, admissionRoute, codeRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
-  cfg: Pick<Config, "routes">;
+  cfg: Pick<Config, "routes"> & { mcp?: Pick<Config["mcp"], "servers" | "requester"> };
+  /** Slack reader with `userIdentity` for routes that list a requester server. */
+  slack?: Pick<SlackReader, "userIdentity">;
   /** The code skills left after skills.disabled, in the order the router lists them. */
   skills: CodeSkill[];
   /** Builds the per-request skill context (Slack reader, Onyx, ...); undefined without an LLM. */
@@ -29,6 +32,8 @@ export interface RegistryDeps {
  */
 export function buildRoutes(d: RegistryDeps): Route[] {
   const triggersOf = (name: string) => [...(DEFAULT_TRIGGERS[name] ?? []), ...(d.cfg.routes[name]?.triggers ?? [])].map(trigger);
+  const requesterServers = new Set((d.cfg.mcp?.servers ?? []).filter((s) => s.auth === "requester").map((s) => s.name));
+  const emailDomains = d.cfg.mcp?.requester.emailDomains ?? [];
   const routes: Route[] = d.skills.map((s) => codeRoute(s, d.context, triggersOf(s.name), d.notifier));
   for (const r of triageRoutes(d.triage ?? (() => undefined), d.notifier, d.log)) {
     routes.push({ ...r, triggers: [...r.triggers, ...triggersOf(r.name)] });
@@ -40,8 +45,24 @@ export function buildRoutes(d: RegistryDeps): Route[] {
       agentRoute(
         name,
         // Config validation has made sure an agent route has both.
-        { description: r.description!, packs: r.packs!, mcp: r.mcp, triggers: r.triggers.map(trigger), allowedChannels: r.allowedChannels, allowedDmUsers: r.allowedDmUsers },
-        { runs: d.runs ?? (() => undefined), notifier: d.notifier, log: d.log, userName: (id) => d.context()?.slack.userName(id) },
+        {
+          description: r.description!,
+          packs: r.packs!,
+          mcp: r.mcp,
+          triggers: r.triggers.map(trigger),
+          allowedChannels: r.allowedChannels,
+          allowedDmUsers: r.allowedDmUsers,
+          ephemeral: r.ephemeral,
+          requester: r.mcp.some((m) => requesterServers.has(m)),
+        },
+        {
+          runs: d.runs ?? (() => undefined),
+          notifier: d.notifier,
+          log: d.log,
+          userName: (id) => d.context()?.slack.userName(id),
+          emailDomains,
+          ...(d.slack && { slack: d.slack }),
+        },
       ),
     );
   }
