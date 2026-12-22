@@ -356,7 +356,7 @@
       "id": "s3",
       "type": "external",
       "label": "S3 bucket",
-      "sublabel": "jobs/ · lease · run.json · bundle",
+      "sublabel": "jobs/ · triage/ · lease · run.json · bundle",
       "pos": [
         1340,
         60
@@ -675,7 +675,7 @@
       "id": "r3",
       "from": "internal",
       "to": "s3",
-      "label": "lease · period records",
+      "label": "lease · period and triage records",
       "fromSide": "top",
       "toSide": "top"
     },

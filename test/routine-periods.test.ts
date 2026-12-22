@@ -705,6 +705,125 @@ describe("period status", () => {
 });
 
 describe("pipeline engine", () => {
+  it("with context: [triage] writes triage.json, passes the digest to classify and later steps, and skips it otherwise", async () => {
+    const ALERT = "3MLoElD5WPMLRfpCndzI6rfra6D";
+    const store = new MemoryArtifactStore();
+    const rec = `triage/2026-12-19/${ALERT}-aaaaaaaaaaaaaaaa`;
+    store.objects.set(`${rec}/run.json`, {
+      body: JSON.stringify({
+        v: 1,
+        alert: { identity: "o2", org: "default", alertId: ALERT, firingStartedAt: Date.parse("2026-12-19T05:00:00Z") * 1000 },
+        threads: [{ channel: "C0TEST", ts: "1.2" }],
+        phases: { full: { output: { verdict: "false_positive", confidence: "high", urgency: "no_action", summary: "FP", cause: "c", actions: [], evidence: [] }, evidence: [] } },
+      }),
+      etag: '"r"',
+    });
+    const ctxPack = stepPack({ classify: { after: "pull", outputSchema: "classify/references/problems.schema.json", context: ["triage"] } });
+    const base = indexOf();
+    const index = new SkillPackIndex(new Map(base.list().map((p) => [p.name, p.name === "steps" ? ctxPack : p])));
+    const h = harness({
+      store,
+      index,
+      steps: {
+        ...defaultSteps(),
+        pull: ok({ data: { alerts: 3 }, classifyInput: "3 alerts", triageLookup: { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: ALERT }] } }),
+      },
+    });
+    await fire(h);
+    await h.routines.idle();
+    expect(h.calls.map((c) => c.step)).toEqual(["pull", "render"]);
+    const digest = h.json(`${DIR}triage.json`).digest;
+    expect(digest).toMatchObject({ from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", notes: [] });
+    expect(h.json(`${DIR}triage.json`).lookup).toEqual({ from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: ALERT }] });
+    expect(digest.alerts[0]).toMatchObject({ org: "default", alertId: ALERT, records: 1, verdicts: { false_positive: 1 } });
+    expect(digest.alerts[0].latest[0]).toMatchObject({ record: rec, phase: "full", verdict: "false_positive", ratings: { up: 0, down: 0 } });
+    expect(h.calls[1]!.input.triage).toEqual(digest);
+    expect(JSON.parse(h.model.inputs[0]!.jobInput!).triage).toEqual(digest);
+    expect(h.json<RunRecord>(`${DIR}run.json`)!.steps.map((s) => [s.name, s.state])).toEqual([
+      ["pull", "done"],
+      ["triage-context", "done"],
+      ["classify", "done"],
+      ["render", "done"],
+      ["deliver", "done"],
+    ]);
+    // A type without context gets no triage.json, no pseudo step and no `triage` key.
+    const plain = harness();
+    await fire(plain);
+    await plain.routines.idle();
+    expect(plain.store.objects.has(`${DIR}triage.json`)).toBe(false);
+    expect(plain.calls[1]!.input.triage).toBeUndefined();
+    expect(JSON.parse(plain.model.inputs[0]!.jobInput!)).toEqual({ summary: "3 alerts", previous: null, team: "vnet" });
+  });
+
+  it("with context: [triage], fails the period on a malformed triageLookup and treats an absent one as null", async () => {
+    const ctxPack = stepPack({ classify: { after: "pull", outputSchema: "classify/references/problems.schema.json", context: ["triage"] } });
+    const base = indexOf();
+    const index = new SkillPackIndex(new Map(base.list().map((p) => [p.name, p.name === "steps" ? ctxPack : p])));
+    const bad = harness({ index, steps: { ...defaultSteps(), pull: ok({ data: {}, classifyInput: "x", triageLookup: { from: "2026-12-20T01:00:00Z", to: "2026-12-19T01:00:00Z", alerts: [] } }) } });
+    await fire(bad);
+    await bad.routines.idle();
+    expect(bad.json<RunRecord>(`${DIR}run.json`)).toMatchObject({ state: "failed", reason: expect.stringMatching(/^step pull: triageLookup from must be before to/) });
+    expect(bad.model.inputs).toEqual([]);
+
+    const none = harness({ index });
+    await fire(none);
+    await none.routines.idle();
+    expect(none.json(`${DIR}triage.json`)).toEqual({ lookup: null, digest: null });
+    expect(JSON.parse(none.model.inputs[0]!.jobInput!).triage).toBeNull();
+    expect(none.calls[1]!.input.triage).toBeNull();
+    expect(none.logs.some((l) => l.msg.includes("no triageLookup"))).toBe(true);
+  });
+
+  it("with context: [triage], reuses triage.json on resume", async () => {
+    const ctxPack = stepPack({ classify: { after: "pull", outputSchema: "classify/references/problems.schema.json", context: ["triage"] } });
+    const base = indexOf();
+    const index = new SkillPackIndex(new Map(base.list().map((p) => [p.name, p.name === "steps" ? ctxPack : p])));
+    const store = new MemoryArtifactStore();
+    // Saved with a real lookup: resuming past pull has no lookup to compare, and must still reuse it.
+    const lookup = { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: "alert-1" }] };
+    const saved = { lookup, digest: { from: lookup.from, to: lookup.to, alerts: [], notes: ["kept"] } };
+    store.objects.set(`${DIR}triage.json`, { body: JSON.stringify(saved), etag: '"t"' });
+    store.objects.set(`${DIR}data.json`, { body: JSON.stringify({ after: "pull", data: { alerts: 9 }, classifyInput: "9 alerts" }), etag: '"d"' });
+    const h = harness({
+      store,
+      index,
+      steps: { ...defaultSteps(), pull: ok({ data: {}, classifyInput: "x" }) },
+    });
+    await fire(h);
+    await h.routines.idle();
+    expect(h.json<RunRecord>(`${DIR}run.json`)!.state).toBe("delivered");
+    expect(h.json(`${DIR}triage.json`)).toEqual(saved);
+    expect(JSON.parse(h.model.inputs[0]!.jobInput!).triage).toEqual(saved.digest);
+    expect(h.calls.map((c) => c.step)).toEqual(["render"]);
+  });
+
+  it("with context: [triage], rebuilds the digest when a rerun's triageLookup differs from triage.json's", async () => {
+    const ctxPack = stepPack({ classify: { after: "pull", outputSchema: "classify/references/problems.schema.json", context: ["triage"] } });
+    const base = indexOf();
+    const index = new SkillPackIndex(new Map(base.list().map((p) => [p.name, p.name === "steps" ? ctxPack : p])));
+    const store = new MemoryArtifactStore();
+    const ALERT = "3MLoElD5WPMLRfpCndzI6rfra6D";
+    const rec = `triage/2026-12-19/${ALERT}-aaaaaaaaaaaaaaaa`;
+    store.objects.set(`${rec}/run.json`, {
+      body: JSON.stringify({
+        v: 1,
+        alert: { identity: "o2", org: "default", alertId: ALERT, firingStartedAt: Date.parse("2026-12-19T05:00:00Z") * 1000 },
+        phases: { full: { output: { verdict: "real", confidence: "high", urgency: "no_action", summary: "s", cause: "c", actions: [], evidence: [] }, evidence: [] } },
+      }),
+      etag: '"r"',
+    });
+    const oldLookup = { from: "2026-12-18T01:00:00Z", to: "2026-12-19T01:00:00Z", alerts: [] };
+    store.objects.set(`${DIR}triage.json`, { body: JSON.stringify({ lookup: oldLookup, digest: { from: oldLookup.from, to: oldLookup.to, alerts: [], notes: ["old"] } }), etag: '"t"' });
+    const newLookup = { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: ALERT }] };
+    const h = harness({ store, index, steps: { ...defaultSteps(), pull: ok({ data: {}, classifyInput: "x", triageLookup: newLookup }) } });
+    await fire(h);
+    await h.routines.idle();
+    expect(h.json<RunRecord>(`${DIR}run.json`)!.state).toBe("delivered");
+    expect(h.json(`${DIR}triage.json`)).toMatchObject({ lookup: newLookup, digest: { from: newLookup.from, to: newLookup.to, alerts: [{ org: "default", alertId: ALERT, records: 1 }] } });
+    expect(h.json(`${DIR}triage.json`).digest.notes).toEqual([]);
+    expect(JSON.parse(h.model.inputs[0]!.jobInput!).triage.alerts[0].records).toBe(1);
+  });
+
   it("retries a step whose stdout is not JSON, or truncated, once; then the period fails", async () => {
     const h = harness({ steps: { ...defaultSteps(), pull: [{ stdout: "not json" }, { stdout: '{"data":', truncated: { stdout: true, stderr: false } }] } });
     await fire(h);
@@ -795,6 +914,13 @@ describe("pipeline engine", () => {
     const huge = classifyInput("b\n".repeat(150_000), null, null);
     expect(JSON.stringify(huge).length).toBeLessThanOrEqual(200_000);
     expect(String(huge.summary)).toMatch(/\[cut: the summary was over the input limit\]$/);
+    expect("triage" in huge).toBe(false);
+    expect(huge.triageOmitted).toBeUndefined();
+    const digest = { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: "a", records: 1, verdicts: {}, latest: [{ summary: "x".repeat(120_000) }] }], notes: [] };
+    const withContext = classifyInput("b\n".repeat(150_000), null, null, digest as never);
+    expect(JSON.stringify(withContext).length).toBeLessThanOrEqual(200_000);
+    expect(withContext.triage).toBeNull();
+    expect(withContext.triageOmitted).toBe("the triage digest was left out: over the input limit");
   });
 });
 
