@@ -101,6 +101,45 @@ describe("holdout sampling", () => {
 
 });
 
+describe("admission.result firing_started_at", () => {
+  const event = async (ask: (r: AdmissionRequest) => Promise<unknown>, req: AdmissionRequest) => {
+    await telemetry.flush();
+    exporter.reset();
+    await ask(req);
+    await telemetry.flush();
+    return exporter.getFinishedSpans().flatMap((s) => s.events).find((e) => e.name === "admission.result")!.attributes!;
+  };
+  const startedAt = request().groups[0]!.firing_started_at;
+
+  it("is on suppress and admit events, without holdout", async () => {
+    const { ask } = build("policy: { holdout: { ratio: 0 } }");
+    for (const [req, verdict] of [[request(), "suppress"], [single(), "admit"]] as const) {
+      const attributes = await event(ask, req);
+      expect(attributes).toMatchObject({ verdict, firing_started_at: startedAt });
+      expect(attributes).not.toHaveProperty("holdout");
+    }
+  });
+
+  it("has one event per group at the 500-group maximum", async () => {
+    const { ask } = build("");
+    const one = request();
+    const req = { ...one, groups: Array.from({ length: 500 }, (_, i) => ({ ...one.groups[0]!, group_key: `g${i}`, labels: { cluster: "c1", node: `n${i}` } })) };
+    await telemetry.flush();
+    exporter.reset();
+    await ask(AdmissionRequest.parse(req));
+    await telemetry.flush();
+    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.result");
+    expect(new Set(events.map((e) => e.attributes!.group_key)).size).toBe(500);
+  });
+
+  it("is left out when the request has null", async () => {
+    const { ask } = build("policy: { holdout: { ratio: 0 } }");
+    const req = request();
+    req.groups[0]!.firing_started_at = null;
+    expect(await event(ask, req)).not.toHaveProperty("firing_started_at");
+  });
+});
+
 describe("cached suppress", () => {
   it("is sampled when the ratio would now select it", async () => {
     const cfg = cfgFor();
