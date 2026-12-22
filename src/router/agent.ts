@@ -26,11 +26,23 @@ export interface AgentRouteSpec {
   requester: boolean;
 }
 
+/** TLDs common enough that a bare `host.tld` (no path) is a link, not a file name or abbreviation. */
+const AUTOLINK_TLDS = new Set(
+  "com net org io ai dev app co info biz me cn us uk de jp sg hk tw xyz top site online cloud tech link click".split(" "),
+);
+/** A dotted hostname with an alphabetic TLD of 2+ characters. */
+const HOSTNAME = String.raw`(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}`;
+// An http(s) URL, or a scheme-less link Slack would autolink: a `www.` host or a dotted host (with optional port and
+// path/query/fragment), not preceded by a word character, `@`, dot, slash or hyphen (so emails, file paths and the
+// middle of names are not matched). The scheme-less branch is filtered in the callback for hosts without a path/port.
+const LINK_RE = new RegExp(String.raw`https?:\/\/[^\s<>|]+|(?<![\w@./-])${HOSTNAME}(?::\d+)?(?:[/?#][^\s<>|]*)?`, "gi");
+
 /**
- * Neutralize links in an answer of a route that lists a requester server: every http(s) URL anywhere in the text
- * (bare, in Slack `<url|text>` markup, or inside prose) whose host is not in `linkHosts` has its URL replaced with
- * "[link removed]", keeping the surrounding text and trailing punctuation. The model does not control the host, and
- * the asker's data must not leave the bot in a link.
+ * Neutralize links in an answer of a route that lists a requester server: every URL anywhere in the text — http(s)
+ * URLs (bare, in Slack `<url|text>` markup, or inside prose), `www.` hosts, and scheme-less `host.tld` links Slack
+ * autolinks (followed by a path/query/fragment/port, or with a common TLD) — whose host is not in `linkHosts` has its
+ * URL replaced with "[link removed]", keeping the surrounding text and trailing punctuation. Email addresses are left
+ * alone. The model does not control the host, and the asker's data must not leave the bot in a link.
  */
 export function neutralizeLinks(answer: string, linkHosts: readonly string[]): string {
   const bare = (h: string) => h.trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
@@ -49,9 +61,19 @@ export function neutralizeLinks(answer: string, linkHosts: readonly string[]): s
       return false;
     }
   };
-  return answer.replace(/https?:\/\/[^\s<>|]+/gi, (match) => {
+  return answer.replace(LINK_RE, (match) => {
     const url = match.replace(/[.,;:!?)\]}]+$/, "");
-    return keep(url) ? match : `[link removed]${match.slice(url.length)}`;
+    const scheme = /^https?:\/\//i.test(url);
+    if (!scheme) {
+      const cut = url.search(/[/?#]/);
+      const authority = cut === -1 ? url : url.slice(0, cut);
+      const host = authority.replace(/:\d+$/, "");
+      const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase();
+      // A bare host with no port or path is a link only when it is `www.`-prefixed or ends in a common TLD.
+      const port = host !== authority;
+      if (cut === -1 && !port && !/^www\./i.test(host) && !AUTOLINK_TLDS.has(tld)) return match;
+    }
+    return keep(scheme ? url : `http://${url}`) ? match : `[link removed]${match.slice(url.length)}`;
   });
 }
 

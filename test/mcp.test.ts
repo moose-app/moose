@@ -1033,6 +1033,29 @@ describe("mcp config", () => {
     expect(neutralizeLinks("see https://evil.test/a.", ok)).toBe("see [link removed].");
   });
 
+  it("neutralizes scheme-less links Slack would autolink, keeping only linkHosts", () => {
+    const ok = ["tools.example.com"];
+    expect(neutralizeLinks("see evil.example.com/?d=x", ok)).toBe("see [link removed]");
+    expect(neutralizeLinks("see www.evil.example.com/x", ok)).toBe("see [link removed]");
+    expect(neutralizeLinks("see www.evil.example.com", ok)).toBe("see [link removed]");
+    expect(neutralizeLinks("see evil.example.com", ok)).toBe("see [link removed]");
+    expect(neutralizeLinks("see evil.example.com:8443/p", ok)).toBe("see [link removed]");
+    expect(neutralizeLinks("see evil.example.com.", ok)).toBe("see [link removed].");
+    expect(neutralizeLinks("<evil.example.com/?d=x|click>", ok)).toBe("<[link removed]|click>");
+    // Allowed hosts stay, matched as for scheme URLs (case-insensitive, port ignored, trailing dot allowed).
+    expect(neutralizeLinks("see tools.example.com/p", ok)).toBe("see tools.example.com/p");
+    expect(neutralizeLinks("see TOOLS.EXAMPLE.COM:443/x", ok)).toBe("see TOOLS.EXAMPLE.COM:443/x");
+    expect(neutralizeLinks("see www.tools.example.com/x", ok)).toBe("see [link removed]");
+    // An allowed http(s) URL is consumed as one match, so a hostname in its path is not touched.
+    expect(neutralizeLinks("https://tools.example.com/p/evil.example.com then evil.example.com/y", ok)).toBe(
+      "https://tools.example.com/p/evil.example.com then [link removed]",
+    );
+    // Ordinary text, file names, versions, abbreviations and email addresses are left alone.
+    const plain = "config.yaml src/router/agent.ts index.ts v1.2.3 node.js foo.bar() e.g. i.e. user@evil.example.com";
+    expect(neutralizeLinks(plain, ok)).toBe(plain);
+    expect(neutralizeLinks("config.yaml:12", ok)).toBe("[link removed]");
+  });
+
   it("refuses query defaults above their limits", () => {
     expect(() => load("agent:\n  queryLimits: { promMaxPoints: 1 }\n")).toThrow();
     expect(() => load("agent:\n  queryLimits: { sqlMaxLimit: 50 }\n")).toThrow(/sqlDefaultLimit.*must not exceed sqlMaxLimit|must not exceed sqlMaxLimit/s);
