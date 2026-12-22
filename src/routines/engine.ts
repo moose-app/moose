@@ -216,19 +216,19 @@ export async function runPipeline(h: PeriodHandle, d: EngineDeps): Promise<{ not
     for (const s of names.slice(0, start)) await h.stepEnded(s, { state: "skipped", reason: "data.json already written" });
   }
   await h.write("input.json", JSON.stringify(h.base));
-  // A triage-context type's digest: triage.json holds `{lookup, digest}` and is reused on resume (same or no
-  // lookup); a lookup that changed is rebuilt.
+  // A triage-context type's digest: triage.json holds `{lookup, digest}`. Resumed past the after step (no step output
+  // to compare), it is reused as saved; after a rerun of that step, only when the step gave the same lookup.
   const wantsTriage = spec.classify?.context?.includes("triage") ?? false;
   let triage: TriageDigest | null | undefined;
   let triageLoaded = false;
-  const loadTriage = async (lookupRaw: unknown, stepName: string): Promise<TriageDigest | null> => {
+  const loadTriage = async (lookupRaw: unknown, stepName: string, resumed = false): Promise<TriageDigest | null> => {
     if (triageLoaded) return triage ?? null;
     const lookup = lookupRaw === undefined ? undefined : parseTriageLookup(lookupRaw);
     if (typeof lookup === "string") throw new PeriodFailed(`step ${stepName}: triageLookup ${lookup}`);
     const saved = parseJson<unknown>(await h.read("triage.json"));
     if (isObj(saved) && "digest" in saved) {
       const savedLookup = saved.lookup ?? null;
-      const same = lookup === undefined ? savedLookup === null : JSON.stringify(savedLookup) === JSON.stringify(lookup);
+      const same = resumed || (lookup === undefined ? savedLookup === null : JSON.stringify(savedLookup) === JSON.stringify(lookup));
       if (same) {
         triage = (saved.digest ?? null) as TriageDigest | null;
         triageLoaded = true;
@@ -268,7 +268,7 @@ export async function runPipeline(h: PeriodHandle, d: EngineDeps): Promise<{ not
   for (let i = start; i < spec.steps.length; i++) {
     if (spec.classify && i === after + 1 && !classified) {
       classified = true;
-      if (wantsTriage && triage === undefined) await loadTriage(undefined, names[after]!);
+      if (wantsTriage && triage === undefined) await loadTriage(undefined, names[after]!, true);
       const c = await classify(h, d, t, summary, wantsTriage ? (triage ?? null) : undefined);
       if (c.ok) problems = c.problems;
       else {

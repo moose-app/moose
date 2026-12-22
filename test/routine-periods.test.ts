@@ -779,7 +779,9 @@ describe("pipeline engine", () => {
     const base = indexOf();
     const index = new SkillPackIndex(new Map(base.list().map((p) => [p.name, p.name === "steps" ? ctxPack : p])));
     const store = new MemoryArtifactStore();
-    const saved = { lookup: null, digest: { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [], notes: ["kept"] } };
+    // Saved with a real lookup: resuming past pull has no lookup to compare, and must still reuse it.
+    const lookup = { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: "alert-1" }] };
+    const saved = { lookup, digest: { from: lookup.from, to: lookup.to, alerts: [], notes: ["kept"] } };
     store.objects.set(`${DIR}triage.json`, { body: JSON.stringify(saved), etag: '"t"' });
     store.objects.set(`${DIR}data.json`, { body: JSON.stringify({ after: "pull", data: { alerts: 9 }, classifyInput: "9 alerts" }), etag: '"d"' });
     const h = harness({
