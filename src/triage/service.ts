@@ -190,13 +190,18 @@ export interface PhaseRecord {
   folders?: Record<string, string>;
 }
 
+/** An alert id as it appears in a record key: anything but `[A-Za-z0-9_-]` becomes `_`. */
+export function sanitizeAlertId(alertId: string): string {
+  return alertId.replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
 /**
  * Where a firing's run record and ratings live: the same for every Pod and every thread of the firing. The day is the
  * firing's start (UTC); the name, its alert id and a hash of the firing key.
  */
 export function recordKey(e: Pick<AlertEvent, "identity" | "org" | "alertId" | "groupKey" | "firingStartedAt">, firing = firingKey(e)): string {
   const day = new Date(Math.floor(e.firingStartedAt / 1000)).toISOString().slice(0, 10);
-  const id = (e.alertId || e.identity).replace(/[^A-Za-z0-9_-]/g, "_");
+  const id = sanitizeAlertId(e.alertId || e.identity);
   return `triage/${day}/${id}-${createHash("sha256").update(firing).digest("hex").slice(0, 16)}`;
 }
 

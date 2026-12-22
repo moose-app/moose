@@ -89,6 +89,15 @@ describe("step packs", () => {
     expect(t.outputSchema).toMatchObject({ required: ["problems"] });
   });
 
+  it("accepts classify.context: [triage] and rejects unknown context values", async () => {
+    const ok = await load(baseFiles(STEP_MD.replace("    after: pull", "    after: pull\n    context: [triage]")));
+    expect(ok.warnings).toEqual([]);
+    expect(ok.index.get("demo-steps")!.pipeline!.classify!.context).toEqual(["triage"]);
+    const bad = await load(baseFiles(STEP_MD.replace("    after: pull", "    after: pull\n    context: [alerts]")));
+    expect(bad.index.get("demo-steps")).toBeUndefined();
+    expect(bad.warnings.join("\n")).toMatch(/invalid pipeline declaration/);
+  });
+
   it("skips a step pack whose declaration is invalid, rather than load half of it", async () => {
     const cases: [string, RegExp][] = [
       [STEP_MD.replace("after: pull", "after: nope"), /nope is not a step/],

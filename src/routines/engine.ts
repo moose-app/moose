@@ -1,5 +1,6 @@
 import type { Span } from "@opentelemetry/api";
 import type { Logger } from "pino";
+import type { ArtifactStore } from "../artifacts/index.js";
 import type { Config, Routine } from "../config/index.js";
 import { isObj } from "../guardrails/tools.js";
 import { JobRequestError, MAX_JOB_INPUT_CHARS, type JobRunner } from "../runs/job.js";
@@ -9,6 +10,7 @@ import { SandboxError, type ExecResult } from "../sandbox/types.js";
 import { endRoutineStepSpan, startRoutineStepSpan } from "../telemetry/spans.js";
 import { redact } from "../integrations/redact.js";
 import { parseJson } from "./records.js";
+import { buildTriageDigest, parseTriageLookup, type TriageDigest } from "./triage-context.js";
 import type { RoutineType } from "./types.js";
 
 // The pipeline engine (S-D22): a routine type's steps in the sandbox, one after another, under the step pack's own
@@ -65,6 +67,8 @@ export interface PeriodHandle {
 export interface EngineDeps {
   cfg: Pick<Config, "agent">;
   executor: Pick<SkillExecutor, "exec">;
+  /** The store period records and triage records share; absent: a triage context digest is null. */
+  store?: Pick<ArtifactStore, "get" | "list">;
   /** jobsApi.concurrency, the job runner's own: taken per step, released before the classify run takes it. */
   slots: Slots;
   runJob: JobRunner["runJob"];
@@ -87,13 +91,35 @@ const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
  * The classify run's input: `{summary, previous, team}`, at most 200k characters serialized. Over it, the previous
  * period's memory goes first (the summary is what the run classifies), then the summary is cut.
  */
-export function classifyInput(summary: unknown, previous: unknown, team: unknown): Record<string, unknown> {
+export function classifyInput(summary: unknown, previous: unknown, team: unknown, triage?: TriageDigest | null): Record<string, unknown> {
   const text = typeof summary === "string" ? summary : JSON.stringify(summary ?? null);
-  const input: Record<string, unknown> = { summary: text, previous: previous ?? null, team: team ?? null };
+  // Without triage context the input is unchanged byte for byte: no `triage` key at all.
+  const input: Record<string, unknown> = { summary: text, previous: previous ?? null, team: team ?? null, ...(triage !== undefined && { triage: triage === null ? null : structuredClone(triage) }) };
   const size = () => JSON.stringify(input).length;
   if (size() <= MAX_JOB_INPUT_CHARS) return input;
+  // 1. the previous period's memory
   input.previous = null;
   input.previousOmitted = "the previous period's problems were left out: over the input limit";
+  if (size() <= MAX_JOB_INPUT_CHARS) return input;
+  // 2. triage latest entries, oldest first (the newest are the most useful to trust or re-check)
+  const t = input.triage as TriageDigest | null | undefined;
+  if (t) {
+    const refs: { alert: TriageDigest["alerts"][number]; entry: TriageDigest["alerts"][number]["latest"][number] }[] = [];
+    for (const alert of t.alerts) for (const entry of [...alert.latest].reverse()) refs.push({ alert, entry });
+    refs.sort((a, b) => Date.parse(a.entry.firingStartedAt) - Date.parse(b.entry.firingStartedAt));
+    for (const { alert, entry } of refs) {
+      if (size() <= MAX_JOB_INPUT_CHARS) break;
+      const i = alert.latest.indexOf(entry);
+      if (i >= 0) alert.latest.splice(i, 1);
+    }
+  }
+  if (size() <= MAX_JOB_INPUT_CHARS) return input;
+  // 3. the whole triage digest
+  if (input.triage) {
+    input.triage = null;
+    input.triageOmitted = "the triage digest was left out: over the input limit";
+  }
+  // 4. the summary
   for (let s = text; size() > MAX_JOB_INPUT_CHARS; ) {
     s = s.slice(0, Math.max(0, s.length - (size() - MAX_JOB_INPUT_CHARS) - SUMMARY_CUT.length - 16));
     input.summary = s + SUMMARY_CUT;
@@ -192,6 +218,54 @@ export async function runPipeline(h: PeriodHandle, d: EngineDeps): Promise<{ not
     for (const s of names.slice(0, start)) await h.stepEnded(s, { state: "skipped", reason: "data.json already written" });
   }
   await h.write("input.json", JSON.stringify(h.base));
+  // A triage-context type's digest: triage.json holds `{lookup, digest}`. Resumed past the after step (no step output
+  // to compare), it is reused as saved; after a rerun of that step, only when the step gave the same lookup.
+  const wantsTriage = spec.classify?.context?.includes("triage") ?? false;
+  let triage: TriageDigest | null | undefined;
+  let triageLoaded = false;
+  const loadTriage = async (lookupRaw: unknown, stepName: string, resumed = false): Promise<TriageDigest | null> => {
+    if (triageLoaded) return triage ?? null;
+    const lookup = lookupRaw === undefined ? undefined : parseTriageLookup(lookupRaw);
+    if (typeof lookup === "string") throw new PeriodFailed(`step ${stepName}: triageLookup ${lookup}`);
+    const saved = parseJson<unknown>(await h.read("triage.json"));
+    if (isObj(saved) && "digest" in saved) {
+      const savedLookup = saved.lookup ?? null;
+      const same = resumed || (lookup === undefined ? savedLookup === null : JSON.stringify(savedLookup) === JSON.stringify(lookup));
+      if (same) {
+        triage = (saved.digest ?? null) as TriageDigest | null;
+        triageLoaded = true;
+        return triage;
+      }
+    }
+    if (lookup === undefined) {
+      d.log.warn(
+        { routine: h.name, period: h.period, step: stepName },
+        resumed ? `resumed past ${stepName}; no triage.json saved; the digest is null` : "triage context: the step gave no triageLookup; the digest is null",
+      );
+      triage = null;
+    } else {
+      const fields = { routine: h.name, period: h.period, step: "triage-context" };
+      const span = startRoutineStepSpan(h.span, { name: h.name, period: h.period, step: "triage-context", pack: pack.name });
+      const started = Date.now();
+      try {
+        h.checkpoint();
+        await h.stepStarted("triage-context", DEFAULT_STEP_TIMEOUT_SEC);
+        d.log.info(fields, "routine step started");
+        const digest = await h.refreshing(buildTriageDigest({ store: d.store, lookup, log: d.log }));
+        h.checkpoint();
+        await h.stepEnded("triage-context", { state: "done" });
+        endRoutineStepSpan(span, { ok: true, attempts: 1, durationMs: Date.now() - started });
+        d.log.info({ ...fields, durationMs: Date.now() - started, outcome: "ok" }, "routine step finished");
+        triage = digest;
+      } catch (err) {
+        endRoutineStepSpan(span, { ok: false, attempts: 1, durationMs: Date.now() - started, reason: (err as Error).message });
+        throw err;
+      }
+    }
+    await h.write("triage.json", JSON.stringify({ lookup: lookup ?? null, digest: triage ?? null }));
+    triageLoaded = true;
+    return triage;
+  };
 
   let classified = false;
   let problems: unknown = null;
@@ -199,7 +273,8 @@ export async function runPipeline(h: PeriodHandle, d: EngineDeps): Promise<{ not
   for (let i = start; i < spec.steps.length; i++) {
     if (spec.classify && i === after + 1 && !classified) {
       classified = true;
-      const c = await classify(h, d, t, summary);
+      if (wantsTriage && triage === undefined) await loadTriage(undefined, names[after]!, true);
+      const c = await classify(h, d, t, summary, wantsTriage ? (triage ?? null) : undefined);
       if (c.ok) problems = c.problems;
       else {
         await h.noteRun(undefined, true);
@@ -211,9 +286,10 @@ export async function runPipeline(h: PeriodHandle, d: EngineDeps): Promise<{ not
       }
     }
     const step = spec.steps[i]!;
-    const input = { ...h.base, ...(data !== undefined && { data }), ...(classified && { problems }) };
+    const input = { ...h.base, ...(data !== undefined && { data }), ...(classified && { problems }), ...(wantsTriage && i > after && triage !== undefined && { triage }) };
     const out = await runStep(h, d, pack.name, step, input, pack.sandbox?.limits?.timeoutSec ?? DEFAULT_STEP_TIMEOUT_SEC);
     if (i === after && out.classifyInput === undefined) throw new PeriodFailed(`step ${step.name}: its output has no classifyInput for the classify run`);
+    if (wantsTriage && i === after && triage === undefined) await loadTriage(out.triageLookup, step.name);
     if (i === spec.steps.length - 1) final = out;
     else {
       if (out.data !== undefined) data = out.data;
@@ -305,7 +381,13 @@ async function attempt(h: PeriodHandle, d: EngineDeps, pack: string, step: { nam
 }
 
 /** The classify run, through runJob (which takes its own slot). Not ok: the engine degrades. */
-async function classify(h: PeriodHandle, d: EngineDeps, t: RoutineType, summary: unknown): Promise<{ ok: true; problems: unknown } | { ok: false; reason: string }> {
+async function classify(
+  h: PeriodHandle,
+  d: EngineDeps,
+  t: RoutineType,
+  summary: unknown,
+  triage?: TriageDigest | null,
+): Promise<{ ok: true; problems: unknown } | { ok: false; reason: string }> {
   const c = t.spec.classify!;
   const fields = { routine: h.name, period: h.period, step: "classify" };
   const budgetSec = c.budget?.wallClockSec ?? d.cfg.agent.wallClockSec.job;
@@ -322,7 +404,7 @@ async function classify(h: PeriodHandle, d: EngineDeps, t: RoutineType, summary:
     try {
       result = await h.refreshing(
         d.runJob(
-          { routine: h.name, period: h.period, dryRun: h.dryRun, packs: h.routine.packs, input: classifyInput(summary, prev, team), outputSchema: t.outputSchema, ...(c.budget && { budget: c.budget }) },
+          { routine: h.name, period: h.period, dryRun: h.dryRun, packs: h.routine.packs, input: classifyInput(summary, prev, team, triage), outputSchema: t.outputSchema, ...(c.budget && { budget: c.budget }) },
           { caller: "job", signal: h.signal, ...(h.traceparent && { traceparent: h.traceparent }) },
         ),
       );

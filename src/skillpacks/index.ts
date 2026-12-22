@@ -105,6 +105,9 @@ const pipelineSchema = z
         // `<pack>/<file>`: a file under another loaded pack's references/, read by name.
         outputSchema: z.string().regex(/^[^/]+\/references\/[^/].*$/, "<pack>/references/<file>"),
         budget: budgetSchema.optional(),
+        // Extra context the engine reads and passes to the classify run and the steps after it (triage: the
+        // triage digest of the alerts the `after` step lists in its output's `triageLookup`).
+        context: z.array(z.enum(["triage"])).optional(),
       })
       .strict()
       .optional(),
