@@ -69,6 +69,8 @@ const MAX_RATINGS = 20;
 const MAX_ACTIONS = 5;
 /** `ruleAtTriage` serialized size limit. */
 const MAX_RULE_CHARS = 4000;
+/** Evidence outputs are kept up to this many characters plus a trailing `…` (src/runs/pi-runner.ts). */
+const OBSERVED_OUTPUT_CHARS = 4000;
 /** Contract B: the longest lookup window. */
 const MAX_LOOKUP_DAYS = 8;
 /** Contract B: the most alerts in one lookup. */
@@ -115,14 +117,14 @@ interface StoredFeedback {
   user?: unknown;
 }
 
-/** The UTC days whose record keys could hold firings in [from, to): the day before `from` through `to`'s day. */
+/** The UTC days whose record keys could hold firings in [from, to): `from`'s day through `to`'s day (a record's day is its firing start day). */
 export function lookupDays(fromMs: number, toMs: number): string[] {
   const utcDay = (ms: number) => {
     const d = new Date(ms);
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   };
   const days: string[] = [];
-  for (let t = utcDay(fromMs) - DAY_MS; t <= utcDay(toMs); t += DAY_MS) days.push(new Date(t).toISOString().slice(0, 10));
+  for (let t = utcDay(fromMs); t <= utcDay(toMs); t += DAY_MS) days.push(new Date(t).toISOString().slice(0, 10));
   return days;
 }
 
@@ -185,21 +187,28 @@ export async function buildTriageDigest(o: {
   };
 
   // Candidates: every record prefix triage/<day>/<sanitized alertId>-*/ under any requested alert's prefixes, newest
-  // days first so the get cap drops the oldest records.
-  const candidates = new Set<string>();
-  for (const alert of lookup.alerts) {
+  // days first so the get cap drops the oldest records. Listings run with the same bounded concurrency.
+  const prefixes = lookup.alerts.flatMap((alert) => {
     const id = sanitizeAlertId(alert.alertId);
-    for (const day of [...days].reverse()) {
-      const prefix = `triage/${day}/${id}-`;
-      try {
-        const { prefixes } = await store.list(prefix, { delimiter: "/" });
-        for (const p of prefixes) {
-          const key = p.endsWith("/") ? p.slice(0, -1) : p;
-          if (key.startsWith(prefix)) candidates.add(key);
-        }
-      } catch (err) {
-        note(`could not list ${prefix}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    return [...days].reverse().map((day) => `triage/${day}/${id}-`);
+  });
+  const listed = await mapPool(prefixes, CONCURRENCY, async (prefix) => {
+    try {
+      return await store.list(prefix, { delimiter: "/" });
+    } catch (err) {
+      return { error: `could not list ${prefix}: ${err instanceof Error ? err.message : String(err)}` } as const;
+    }
+  });
+  const candidates = new Set<string>();
+  for (const [i, got] of listed.entries()) {
+    const prefix = prefixes[i]!;
+    if ("error" in got) {
+      note(got.error);
+      continue;
+    }
+    for (const p of got.prefixes) {
+      const key = p.endsWith("/") ? p.slice(0, -1) : p;
+      if (key.startsWith(prefix)) candidates.add(key);
     }
   }
 
@@ -293,7 +302,9 @@ export async function buildTriageDigest(o: {
       const threads = Array.isArray(r.run.threads)
         ? r.run.threads.filter(isObj).flatMap((t) => (typeof t.channel === "string" && typeof t.ts === "string" ? [{ channel: t.channel, ts: t.ts }] : []))
         : [];
-      const ruleAtTriage = ruleOf(shown.evidence, lookupAlert.alertId);
+      const rule = ruleOf(shown.evidence, lookupAlert.alertId);
+      if (rule.note && entries.length < MAX_LATEST) note(`ruleAtTriage unavailable for ${r.record}: ${rule.note}`);
+      const ruleAtTriage = rule.rule;
       entries.push({
         record: r.record,
         firingStartedAt: new Date(Math.floor(r.firingStartedAt / 1000)).toISOString(),
@@ -321,22 +332,33 @@ export async function buildTriageDigest(o: {
 /**
  * The rule as the triage saw it: the phase's GetAlert evidence for this alert, whose output starts with the tool's
  * citation line and then the alert JSON. Only query_condition and trigger_condition, verbatim; omitted when absent,
- * unparseable, or over the size limit.
+ * unparseable, or over the size limit. `note` says why a matching GetAlert's rule was unavailable.
  */
-function ruleOf(evidence: unknown, alertId: string): TriageRuleAtTriage | undefined {
-  if (!Array.isArray(evidence)) return undefined;
-  let found: unknown;
+function ruleOf(evidence: unknown, alertId: string): { rule?: TriageRuleAtTriage; note?: string } {
+  if (!Array.isArray(evidence)) return {};
+  let found: TriageRuleAtTriage | undefined;
+  let note: string | undefined;
   for (const e of evidence) {
     if (!isObj(e)) continue;
     if (e.tool !== "GetAlert") continue;
     const args = isObj(e.args) ? e.args : undefined;
     if (e.alertId !== alertId && args?.alert_id !== alertId) continue;
     if (typeof e.output !== "string") continue;
+    if (e.output.length > OBSERVED_OUTPUT_CHARS && e.output.endsWith("…")) {
+      note ??= "GetAlert output truncated";
+      continue;
+    }
     const nl = e.output.indexOf("\n");
-    if (nl < 0) continue;
+    if (nl < 0) {
+      note ??= "GetAlert output has no citation line";
+      continue;
+    }
     try {
       const parsed = JSON.parse(e.output.slice(nl + 1).trim()) as unknown;
-      if (!isObj(parsed)) continue;
+      if (!isObj(parsed)) {
+        note ??= "GetAlert output is not a JSON object";
+        continue;
+      }
       const picked: TriageRuleAtTriage = {
         ...(parsed.query_condition !== undefined && { query_condition: parsed.query_condition }),
         ...(parsed.trigger_condition !== undefined && { trigger_condition: parsed.trigger_condition }),
@@ -345,8 +367,8 @@ function ruleOf(evidence: unknown, alertId: string): TriageRuleAtTriage | undefi
       if (JSON.stringify(picked).length > MAX_RULE_CHARS) continue;
       found = picked;
     } catch {
-      // Not the alert JSON: skip this entry.
+      note ??= "GetAlert output is not parseable JSON";
     }
   }
-  return found as TriageRuleAtTriage | undefined;
+  return found ? { rule: found } : note ? { note } : {};
 }

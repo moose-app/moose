@@ -133,6 +133,15 @@ describe("triage digest", () => {
     const d = (await buildTriageDigest({ store, lookup, log }))!;
     expect(d.alerts[0]!.latest[0]!.ratings).toEqual({ up: 20, down: 0 });
     expect(d.notes.join()).toMatch(/ratings, the latest 20 read/);
+
+    const below = new MemoryArtifactStore();
+    put(below, `${rec}/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-19T05:00:00Z") * 1000, full: out("real") }));
+    const fb2 = (ms: number, user: string, rating: "up" | "down") => put(below, `${rec}/feedback/${ms}-${user}.json`, { v: 1, rating, user, at: new Date(ms).toISOString(), channel: "C0TEST" });
+    fb2(1000, "U1", "up");
+    fb2(2000, "U1", "down");
+    fb2(3000, "U2", "up");
+    const d2 = (await buildTriageDigest({ store: below, lookup, log }))!;
+    expect(d2.alerts[0]!.latest[0]!.ratings).toEqual({ up: 1, down: 1 });
   });
 
   it("is null without a store", async () => {
@@ -201,20 +210,46 @@ describe("triage digest", () => {
     expect("ruleAtTriage" in middle!).toBe(false);
     expect(newest!.record).toBe(big);
     expect("ruleAtTriage" in newest!).toBe(false);
+
+    const truncated = `triage/2026-12-19/${ALERT}-dddddddddddddddd`;
+    put(
+      store,
+      `${truncated}/run.json`,
+      runRecord({
+        firingStartedAt: Date.parse("2026-12-19T08:00:00Z") * 1000,
+        full: out("real"),
+        fullEvidence: [getAlert(ALERT, { query_condition: { x: "y".repeat(5000) }, trigger_condition: tc })].map((e) => ({ ...e, output: `${e.output.slice(0, 4000)}…` })),
+      }),
+    );
+    const unparseable = `triage/2026-12-19/${ALERT}-eeeeeeeeeeeeeeee`;
+    put(
+      store,
+      `${unparseable}/run.json`,
+      runRecord({
+        firingStartedAt: Date.parse("2026-12-19T08:30:00Z") * 1000,
+        full: out("real"),
+        fullEvidence: [getAlert(ALERT, { query_condition: qc, trigger_condition: tc })].map((e) => ({ ...e, output: `${e.output.slice(0, e.output.indexOf("\n") + 1)}{not json` })),
+      }),
+    );
+    const d2 = (await buildTriageDigest({ store, lookup, log }))!;
+    expect(d2.notes).toContain(`ruleAtTriage unavailable for ${truncated}: GetAlert output truncated`);
+    expect(d2.notes).toContain(`ruleAtTriage unavailable for ${unparseable}: GetAlert output is not parseable JSON`);
+    expect(d2.alerts[0]!.latest.find((e) => e.record === truncated)!.ruleAtTriage).toBeUndefined();
+    expect(d2.alerts[0]!.latest.find((e) => e.record === unparseable)!.ruleAtTriage).toBeUndefined();
   });
 
   it("under a small get cap, reads newest days first and notes the skipped records", async () => {
     const store = new MemoryArtifactStore();
-    put(store, `triage/2026-12-18/${ALERT}-1111111111111111/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-18T12:00:00Z") * 1000, full: out("real") }));
-    put(store, `triage/2026-12-19/${ALERT}-2222222222222222/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-19T05:00:00Z") * 1000, full: out("false_positive") }));
+    put(store, `triage/2026-12-19/${ALERT}-1111111111111111/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-19T02:00:00Z") * 1000, full: out("real") }));
+    put(store, `triage/2026-12-20/${ALERT}-2222222222222222/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-19T23:00:00Z") * 1000, full: out("false_positive") }));
     const d = (await buildTriageDigest({ store, lookup, log, maxGets: 1 }))!;
     expect(d.alerts[0]!.records).toBe(1);
     expect(d.alerts[0]!.latest[0]!.verdict).toBe("false_positive");
     expect(d.notes.join()).toMatch(/get limit reached \(1 objects\): 1 objects were not read/);
   });
 
-  it("lists day prefixes from the day before from through to", () => {
-    expect(lookupDays(Date.parse("2026-12-19T01:00:00Z"), Date.parse("2026-12-20T01:00:00Z"))).toEqual(["2026-12-18", "2026-12-19", "2026-12-20"]);
+  it("lists day prefixes from from's day through to's day", () => {
+    expect(lookupDays(Date.parse("2026-12-19T01:00:00Z"), Date.parse("2026-12-20T01:00:00Z"))).toEqual(["2026-12-19", "2026-12-20"]);
   });
 
   it("validates triageLookup", () => {

@@ -914,6 +914,13 @@ describe("pipeline engine", () => {
     const huge = classifyInput("b\n".repeat(150_000), null, null);
     expect(JSON.stringify(huge).length).toBeLessThanOrEqual(200_000);
     expect(String(huge.summary)).toMatch(/\[cut: the summary was over the input limit\]$/);
+    expect("triage" in huge).toBe(false);
+    expect(huge.triageOmitted).toBeUndefined();
+    const digest = { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: "a", records: 1, verdicts: {}, latest: [{ summary: "x".repeat(120_000) }] }], notes: [] };
+    const withContext = classifyInput("b\n".repeat(150_000), null, null, digest as never);
+    expect(JSON.stringify(withContext).length).toBeLessThanOrEqual(200_000);
+    expect(withContext.triage).toBeNull();
+    expect(withContext.triageOmitted).toBe("the triage digest was left out: over the input limit");
   });
 });
 

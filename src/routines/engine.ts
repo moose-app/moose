@@ -115,8 +115,10 @@ export function classifyInput(summary: unknown, previous: unknown, team: unknown
   }
   if (size() <= MAX_JOB_INPUT_CHARS) return input;
   // 3. the whole triage digest
-  input.triage = null;
-  input.triageOmitted = "the triage digest was left out: over the input limit";
+  if (input.triage) {
+    input.triage = null;
+    input.triageOmitted = "the triage digest was left out: over the input limit";
+  }
   // 4. the summary
   for (let s = text; size() > MAX_JOB_INPUT_CHARS; ) {
     s = s.slice(0, Math.max(0, s.length - (size() - MAX_JOB_INPUT_CHARS) - SUMMARY_CUT.length - 16));
@@ -236,7 +238,10 @@ export async function runPipeline(h: PeriodHandle, d: EngineDeps): Promise<{ not
       }
     }
     if (lookup === undefined) {
-      d.log.warn({ routine: h.name, period: h.period, step: stepName }, "triage context: the step gave no triageLookup; the digest is null");
+      d.log.warn(
+        { routine: h.name, period: h.period, step: stepName },
+        resumed ? `resumed past ${stepName}; no triage.json saved; the digest is null` : "triage context: the step gave no triageLookup; the digest is null",
+      );
       triage = null;
     } else {
       const fields = { routine: h.name, period: h.period, step: "triage-context" };
