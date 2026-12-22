@@ -214,6 +214,54 @@ describe("answerBlocks", () => {
     expect(blocks[0]!.text!.text).toBe("*Heading*\n\n• item *one*\n• &lt;!channel&gt; ping");
   });
 
+  it("terminates on a near-3,000-char fence opener followed by text or an emoji, with well-formed bounded sections", () => {
+    for (const tail of ["a", "😀"]) {
+      for (const len of [2_990, 2_995, 3_000]) {
+        const opener = "`".repeat(len);
+        const blocks = answerBlocks(`${opener}\n${tail}\n${tail}`) as Block[];
+        expect(blocks.length).toBeGreaterThan(0);
+        for (const b of blocks) {
+          const t = b.text!.text;
+          expect(t.length).toBeLessThanOrEqual(3_000);
+          expect(t).toMatch(/^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\uD800-\uDFFF])*$/);
+        }
+        expect(blocks.map((b) => b.text!.text).join("\n")).toContain(tail);
+      }
+    }
+    // Long info string (over 50 chars) reopens with the bare marker.
+    const opener = "``` " + "i".repeat(100);
+    const body = Array.from({ length: 200 }, () => "code line " + "x".repeat(30)).join("\n");
+    const blocks = answerBlocks(opener + "\n" + body + "\n```") as Block[];
+    for (const b of blocks) {
+      const t = b.text!.text;
+      expect(t.length).toBeLessThanOrEqual(3_000);
+      if (b !== blocks[0]) expect(t.startsWith("```\n") || t.startsWith("```")).toBe(true);
+    }
+  });
+
+  it("keeps prose and a partial table under the 12,000 total cap, with the rows note", () => {
+    const prose = "p".repeat(2_500);
+    const rows = Array.from({ length: 97 }, (_, i) => `| row-${String(i).padStart(3, "0")} | ${"v".repeat(100)} |`);
+    const table = "| a | b |\n| --- | --- |\n" + rows.join("\n");
+    const blocks = answerBlocks(`${prose}\n\n${table}`) as Block[];
+    expect(blocks[0]!.text!.text).toBe(prose);
+    const t = blocks.find((b) => b.type === "table")!;
+    expect(t).toBeDefined();
+    expect(t.rows!.length).toBeGreaterThan(1);
+    expect(t.rows!.length).toBeLessThan(98);
+    const note = blocks.find((b) => b.type === "section" && b.text!.text.includes("more rows not shown"));
+    expect(note).toBeDefined();
+    const total = blocks.reduce((n, b) => n + (b.type === "section" ? b.text!.text.length : b.rows!.reduce((m, r) => m + r.reduce((k, c) => k + c.text.length, 0), 0)), 0);
+    expect(total).toBeLessThanOrEqual(12_000);
+  });
+
+  it("treats a single-line ```code``` span as inline code, not an open fence", () => {
+    const answer = "```kubectl get pods```\nThen check:\n\n| a | b |\n| --- | --- |\n| 1 | 2 |";
+    const blocks = answerBlocks(answer) as Block[];
+    expect(blocks.some((b) => b.type === "table")).toBe(true);
+    expect(blocks[0]!.text!.text).toBe("```kubectl get pods```\nThen check:");
+  });
+
   it("keeps kb-ask's toMrkdwn slice unchanged while markdownToMrkdwn is unsliced", () => {
     const long = "x".repeat(5_000);
     expect(toMrkdwn(long)).toHaveLength(2_800);

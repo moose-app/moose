@@ -25,8 +25,9 @@ type Block = SectionBlock | TableBlock;
 interface Fence {
   char: string;
   len: number;
-  /** The opening line, repeated when a long fenced block continues in the next section. */
-  openLine: string;
+  /** Closing marker, and the line (marker plus a short info string) a continued fence reopens with. */
+  close: string;
+  reopen: string;
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -45,19 +46,37 @@ function cutAt(s: string, max: number): number {
   return n;
 }
 
-function fenceOpen(line: string): { char: string; len: number } | undefined {
-  const m = /^\s*(`{3,}|~{3,})/.exec(line);
-  return m ? { char: m[1]![0]!, len: m[1]!.length } : undefined;
+/**
+ * A CommonMark fence opener: any leading whitespace, 3+ backticks or tildes, then an info string. A backtick
+ * fence's info string cannot contain a backtick, so a single-line ```code``` span is not an opener.
+ */
+function fenceOpen(line: string): Fence | undefined {
+  const m = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) return undefined;
+  const marker = m[2]!;
+  const info = m[3]!;
+  if (marker[0] === "`" && info.includes("`")) return undefined;
+  const trimmed = info.trim();
+  const reopen = marker + (trimmed.length > 0 && trimmed.length <= 50 ? info.replace(/\s+$/, "") : "");
+  return { char: marker[0]!, len: marker.length, close: marker, reopen };
 }
 
-const fenceCloses = (line: string, fence: { char: string; len: number }): boolean => {
+const fenceCloses = (line: string, fence: Fence): boolean => {
   const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
   return !!m && m[1]![0] === fence.char && m[1]!.length >= fence.len;
 };
 
+/** Cut `s` to `room` chars, asserting the split consumes at least one code unit so no loop can stall. */
+function mustCut(s: string, room: number): number {
+  const n = cutAt(s, room);
+  if (n <= 0) throw new Error("slack-blocks: split made no progress");
+  return n;
+}
+
 /**
  * Section blocks for mrkdwn `text`, split at line boundaries within 3,000 chars (hard cut on an over-long line).
- * A fenced code block that spans sections is closed at the end of each and reopened (same opening line) in the next.
+ * A fenced code block that spans sections is closed at the end of each and reopened (with its marker and a short
+ * info string) in the next. Every split loop asserts it consumed input, so a near-full reopening cannot stall.
  */
 function sectionBlocks(text: string): SectionBlock[] {
   const trimmed = text.trim();
@@ -69,12 +88,16 @@ function sectionBlocks(text: string): SectionBlock[] {
   let buf = "";
   let fence: Fence | undefined;
 
-  /** Emit the current chunk; when inside a fence, close it and start the next chunk with the opening line. */
+  /** Emit the current chunk; when inside a fence, close it and start the next chunk with the fenced reopen line. */
   const breakChunk = () => {
     if (!buf) return;
     if (fence) {
-      pushBlock(`${buf}\n${fence.char.repeat(fence.len)}`);
-      buf = fence.openLine;
+      // The reopen line must leave room for at least one code unit and the closer, so breaking always makes room.
+      if (fence.reopen.length + 1 + fence.close.length > MAX_SECTION_CHARS) {
+        throw new Error("slack-blocks: fence reopen line leaves no room");
+      }
+      pushBlock(`${buf}\n${fence.close}`);
+      buf = fence.reopen;
     } else {
       pushBlock(buf);
       buf = "";
@@ -83,14 +106,15 @@ function sectionBlocks(text: string): SectionBlock[] {
 
   for (const line of trimmed.split("\n")) {
     if (fence) {
-      if (fenceCloses(line, fence)) {
+      const reserve = 1 + fence.close.length; // "\n" + closing marker
+      if (fenceCloses(line, fence) && line.length + 1 <= MAX_SECTION_CHARS) {
         if (buf && buf.length + 1 + line.length > MAX_SECTION_CHARS) breakChunk();
         buf = buf ? `${buf}\n${line}` : line;
         fence = undefined;
         continue;
       }
-      const reserve = 1 + fence.char.length * fence.len; // "\n" + closing marker
-      const freshMax = MAX_SECTION_CHARS - fence.openLine.length - 1 - reserve;
+      // Space for a line when starting a fresh (reopened) chunk; a longer line is hard-cut below.
+      const freshMax = MAX_SECTION_CHARS - fence.reopen.length - 1 - reserve;
       if (line.length <= freshMax) {
         if (buf && buf.length + 1 + line.length + reserve > MAX_SECTION_CHARS) breakChunk();
         buf = buf ? `${buf}\n${line}` : line;
@@ -105,7 +129,7 @@ function sectionBlocks(text: string): SectionBlock[] {
           breakChunk();
           continue;
         }
-        const n = cutAt(rest, room);
+        const n = mustCut(rest, room);
         buf = buf ? `${buf}\n${rest.slice(0, n)}` : rest.slice(0, n);
         rest = rest.slice(n);
         if (rest.length > 0) breakChunk();
@@ -113,14 +137,18 @@ function sectionBlocks(text: string): SectionBlock[] {
       continue;
     }
     const open = fenceOpen(line);
-    const closeLen = open ? open.char.length * open.len : 0;
-    if (open && line.length + 1 + closeLen <= MAX_SECTION_CHARS) {
-      if (buf && buf.length + 1 + line.length + 1 + closeLen > MAX_SECTION_CHARS) {
+    if (
+      open &&
+      line.length + 1 + open.close.length <= MAX_SECTION_CHARS &&
+      open.reopen.length + 1 + 1 + 1 + open.close.length <= MAX_SECTION_CHARS
+    ) {
+      // Give the fence its own section room: flush prose so the opener always leaves space for content and its closer.
+      if (buf) {
         pushBlock(buf);
         buf = "";
       }
-      buf = buf ? `${buf}\n${line}` : line;
-      fence = { ...open, openLine: line };
+      buf = line;
+      fence = open;
       continue;
     }
     if (line.length <= MAX_SECTION_CHARS) {
@@ -140,7 +168,7 @@ function sectionBlocks(text: string): SectionBlock[] {
         buf = "";
         continue;
       }
-      const n = cutAt(rest, room);
+      const n = mustCut(rest, room);
       buf = buf ? `${buf}\n${rest.slice(0, n)}` : rest.slice(0, n);
       rest = rest.slice(n);
       if (rest.length > 0) {
@@ -149,7 +177,7 @@ function sectionBlocks(text: string): SectionBlock[] {
       }
     }
   }
-  if (fence) pushBlock(`${buf}\n${fence.char.repeat(fence.len)}`);
+  if (fence) pushBlock(`${buf}\n${fence.close}`);
   else pushBlock(buf);
   return blocks;
 }
@@ -191,7 +219,7 @@ function codeTableBlocks(lines: string[]): SectionBlock[] {
         flush();
         continue;
       }
-      const n = cutAt(s, room);
+      const n = mustCut(s, room);
       const piece = s.slice(0, n);
       buf.push(piece);
       used += sep + piece.length;
@@ -344,23 +372,29 @@ export function answerBlocks(answer: string): Block[] {
     const fit = (cells: string[]) => Array.from({ length: cols }, (_, k) => cleanCell(cells[k] ?? ""));
     const cleanHeader = fit(header);
     const headerChars = cleanHeader.reduce((n, c) => n + c.length, 0);
-    if (headerChars > MAX_CELL_CHARS - cellChars) {
-      // The header alone would break the message's cell budget: render the table as escaped code blocks instead.
+    // The header alone must also fit the message's total text budget, with room for both notes.
+    const priorChars = blocks.reduce((n, b) => n + blockTextChars(b), 0);
+    const moreRowsReserve = `…(${body.length} more rows not shown)`.length;
+    const tableBudget = MAX_TOTAL_CHARS - priorChars - TRUNCATION_NOTE.length - moreRowsReserve;
+    if (headerChars > MAX_CELL_CHARS - cellChars || headerChars > tableBudget) {
+      // The header alone would break a budget: render the table as escaped code blocks instead.
       blocks.push(...codeTableBlocks(lines.slice(i, j)));
       i = j;
       continue;
     }
     cellChars += headerChars;
+    let tableChars = headerChars;
     const rows: string[][] = [cleanHeader];
     let dropped = 0;
     for (const raw of body) {
       const cells = fit(raw);
       const chars = cells.reduce((n, c) => n + c.length, 0);
-      if (rows.length >= MAX_TABLE_ROWS || cellChars + chars > MAX_CELL_CHARS) {
+      if (rows.length >= MAX_TABLE_ROWS || cellChars + chars > MAX_CELL_CHARS || tableChars + chars > tableBudget) {
         dropped = body.length - (rows.length - 1);
         break;
       }
       cellChars += chars;
+      tableChars += chars;
       rows.push(cells);
     }
     blocks.push({
