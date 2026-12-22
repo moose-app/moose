@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
+import { requesterSandboxConflicts } from "../guardrails/sandbox.js";
 import type { SkillPackIndex } from "../skillpacks/index.js";
 import { SkillExecutor } from "./exec.js";
 import { DisabledSandbox, LocalSandbox } from "./local.js";
@@ -13,6 +14,9 @@ export * from "./types.js";
  * execution is refused; with `local`, the executor sidecar's self-check is logged once, without blocking startup.
  */
 export function createSkillExecutor(cfg: Config, index: SkillPackIndex, log: Pick<Logger, "info" | "warn">): SkillExecutor {
+  // The sandbox sidecar shares the pod's network: no loaded pack's sandbox.net may name a requester MCP server's host.
+  const conflicts = requesterSandboxConflicts(cfg.mcp.servers, index);
+  if (conflicts.length) throw new Error(`invalid sandbox.net: ${conflicts.join("; ")}`);
   const s = cfg.sandbox;
   if (s.backend === "none") return new SkillExecutor({ sandbox: new DisabledSandbox(), index, log });
   const sandbox = new LocalSandbox({ socketPath: s.socket, maxConcurrency: s.maxConcurrency, queueTimeoutMs: s.queueTimeoutSec * 1000 });

@@ -20,6 +20,7 @@ export function routerFor(o: {
   llm?: LlmClient | undefined;
   slack?: SlackReader;
   routes?: Config["routes"];
+  mcp?: Config["mcp"];
   triage?: () => TriageRouteHooks | undefined;
   admission?: () => AdmissionCommands | undefined;
   triageChannels?: string[];
@@ -34,11 +35,12 @@ export function routerFor(o: {
     ...(slack && { slack }),
     ...(o.triageChannels && { triageChannels: o.triageChannels }),
     routes: buildRoutes({
-      cfg: { routes: o.routes ?? {} },
+      cfg: { routes: o.routes ?? {}, ...(o.mcp && { mcp: o.mcp }) },
       skills: o.skills,
       context: o.context,
       notifier: o.notifier,
       log: o.log,
+      ...(slack && { slack }),
       ...(o.triage && { triage: o.triage }),
       ...(o.admission && { admission: o.admission }),
       ...(o.runs && { runs: o.runs }),
