@@ -530,7 +530,7 @@ const fileSchema = z.object({
       maxDeadlineMs: z.number().int().positive().default(3000),
       // Requests in flight; beyond it a request is answered admit (reason busy), not queued.
       concurrency: z.number().int().positive().default(32),
-      // Slack user ids (U/W) who may run `admission release|off|on`; empty: nobody.
+      // Slack user ids (U/W) who may run `admission release|off|on|review`; empty: nobody.
       operators: z.array(z.string().regex(/^[UW][A-Z0-9]{2,}$/, "a Slack user id (U…)")).default([]),
       // Groups outside it are admitted (reason out_of_scope); an empty list does not restrict that axis.
       scope: z
