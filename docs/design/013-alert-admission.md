@@ -264,14 +264,17 @@ When the reply's metadata has `triage` (a burst member shown under its leader's 
 
 ## 10. Slack commands
 
-The `admission` route (code, fixed triggers, never offered to the router's LLM) takes three mentions, case-insensitive, trailing punctuation allowed. They write the markers of §8 and make no LLM call.
+The `admission` route (code, fixed triggers, never offered to the router's LLM) takes four mentions, case-insensitive, trailing punctuation allowed. `release`, `off` and `on` write the markers of §8; `review` writes none. No command makes an LLM call.
 
 | Command | Effect |
 |---|---|
 | `admission release <adm_id>` | Looks up the fingerprint under `admission:id:<id>`, sets `admission:release:<fp>` (2 h) and deletes `admission:verdict:<fp>` (best effort). An unknown or expired id changes nothing |
 | `admission off <rule name> [30m\|2h]` | Sets `admission:off:<rule name>`; default 2 h, at most 24 h, at least 1 m |
 | `admission on <rule name>` | Deletes `admission:off:<rule name>` |
+| `admission review <correct\|wrong\|unsure> <adm_id> [<adm_id>...]` | Records an operator's conclusion on decisions, in the spans and log lines below only |
+
+`review` takes ids separated by spaces, newlines or commas, optionally in backticks; repeats count once, at most 50 per command, and one bad id or conclusion refuses the whole command. Ids are not looked up (`admission:id` keeps only suppressions, for 24 h, and reviews are weekly), and nothing is written to Redis, so decisions are unaffected. The reply says how many were recorded. A permitted review records one log line and one span per id, with the id as `target` and `neotags.admission.review` (log field `review`) holding the conclusion; the last one per id counts. A refused or unreadable one records a single line and span without a conclusion.
 
 `admission:id:<id>` holds the fingerprint of every `suppress` an answer carried (cached, `duplicate`, `deferred`), for 24 h, written after the answer is recorded and not waited for; admit, annotate and holdout answers get none. It does not depend on `updated_at`. In a Pod's memory the id map keeps at most 10 000 entries, oldest dropped first. Without Redis the markers live in the Pod that took the command. The marker is written first and the cached verdict is then deleted best effort: the marker already overrides a cached suppress.
 
-Only `operators` may run them; anyone else gets "no permission" whatever they typed. An operator's unreadable command gets the usage text. Slack's `&amp;`/`&lt;`/`&gt;` and `<url|label>` links are decoded first; a trailing number without a unit in `off` is an error. Every reply is ephemeral to the sender. Each call logs one `admission command` line (`command`, `target`, `user`, `result`: `ok`, `denied`, `invalid`, `unknown` or `error`; `command` is `invalid` when it could not be read) and records an `admission command` span with the same fields.
+Only `operators` may run them; anyone else gets "no permission" whatever they typed. An operator's unreadable command gets the usage text. Slack's `&amp;`/`&lt;`/`&gt;` and `<url|label>` links are decoded first; a trailing number without a unit in `off` is an error. Every reply is ephemeral to the sender. Each call logs one `admission command` line (`command`, `target`, `user`, `result`: `ok`, `denied`, `invalid`, `unknown` or `error`; `command` is `invalid` when it could not be read) and records an `admission command` span with the same fields (a permitted `review`: one of each per id).
