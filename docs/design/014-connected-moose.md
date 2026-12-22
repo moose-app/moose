@@ -1,6 +1,6 @@
 # neotags — Design 014: Connected Moose
 
-Status: **Draft**; 015's phase 1 (relay, triage consult) is built · Date: 2026-12-14 · Builds on: 004 (shared state), 006 (alert triage), 015-peer-agents (the peer wire contract and relay)
+Status: **Draft**; 015's phase 1 (relay, triage consult) is built · Date: 2026-12-14 · Builds on: 004 (shared state), 006 (alert triage), 015-peer-agents (the peer wire contract and relay) · Exception proposed in: 018 (§6 and §10's read-only rule, for coding tasks only)
 
 Moose should answer with **everything it can reach** and should **work with other teams' agents**, so that an alert triage, a question in a thread or a routine report is as complete as the people and systems behind it can make it. Today a request goes to one route, and each route has its own memory and tools: a triage cannot read the KB, a KB answer cannot reach a triage, and no route can ask another team's agent. This design changes the structure so that those things follow from it, and so that the next source, agent, entry or capability is an addition, not a rework.
 
@@ -135,7 +135,7 @@ interface ToolProvider {
 | Peers | `ask_peer { peer, skill, question, params? }` (§7; 015 §4) | the only provider with `trust: agent` |
 | Catalog (when it exists) | `search`, `get`: owner, on-call, runbook, dependencies, last deploy | an MCP server owned elsewhere |
 
-Rules: a capability lists provider groups, not tools; the guard, argument allowlists, query limits and output redaction apply to every provider as they do to MCP now; a capability that lists many tools gets deferred loading so the prompt stays small; a `write` provider is not enabled in this design and needs the approval step in §10 first.
+Rules: a capability lists provider groups, not tools; the guard, argument allowlists, query limits and output redaction apply to every provider as they do to MCP now; a capability that lists many tools gets deferred loading so the prompt stays small; a `write` provider is not enabled in this design and needs the approval step in §10 first (018 proposes one exception: a coding task may push its own branch and open a PR, which a person reviews).
 
 ## 7. Peers
 
