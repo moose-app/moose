@@ -76,7 +76,7 @@ export interface RunInput {
    */
   user?: string;
   /**
-   * Who to show for the run in traces (a display name, or `alert:<name>` for a run no person asked for). Display only:
+   * Who to show for the run in traces (a display name, or `alert-triage` for a triage no person asked for). Display only:
    * not the rate-limit key, which is `user`. Set by the entry's code.
    */
   userLabel?: string;
