@@ -35,12 +35,17 @@ interface Ask {
   escalated?: boolean;
   key?: string;
   updatedAt?: string | null;
+  promql?: string | null;
+  /** The alert's own threshold: the critical line on a grouped alert. */
+  critical?: number;
+  destinations?: string[];
 }
 
-function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = fixture.alert.updated_at }: Ask = {}): AdmissionRequest {
+function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = null, promql = "queue_depth", critical = 20, destinations = ["a", "b"] }: Ask = {}): AdmissionRequest {
   return {
     ...fixture,
-    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt },
+    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt, promql: promql ?? undefined, threshold: { operator: ">", value: critical } },
+    destinations,
     groups: [{ group_key: key, labels, value: 20, firing_started_at: firing, escalated, ...(level !== null && { threshold: { operator, value: level } }) }],
   };
 }
@@ -216,11 +221,48 @@ describe.each([
     expect(evidence()).toContain("recent=escalated");
   });
 
-  it("neither reads nor writes a marker without alert.updated_at", async () => {
+  it("sends after an edit of the expression, then holds the new one", async () => {
     const t = setup({ policy });
-    for (let i = 0; i < 2; i++) expect(await t.ask({ updatedAt: null })).toMatchObject(sent);
-    expect(evidence()).toContain("recent=skipped:updated_at");
-    expect(t.redis.keys.filter((k) => k.includes("admission:recent:"))).toEqual([]);
+    await t.ask({ promql: "queue_depth" });
+    expect(await t.ask({ promql: "queue_depth > 0" })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=none");
+    expect(await t.ask({ promql: "queue_depth > 0" })).toMatchObject(hit);
+  });
+
+  it.each<[string, Ask]>([
+    ["destinations", { destinations: ["a", "c"] }],
+    ["priority", { priority: 3 }],
+    ["the critical threshold", { critical: 15 }],
+  ])("sends after an edit of only %s", async (_what, edit) => {
+    const t = setup({ policy });
+    await t.ask();
+    expect(await t.ask(edit)).toMatchObject(sent);
+    expect(evidence()).toContain("recent=none");
+  });
+
+  it("holds the same destinations in another order, without reordering the request", async () => {
+    const t = setup({ policy });
+    await t.ask({ destinations: ["b", "a"] });
+    const req = request({ destinations: ["b", "a"] });
+    await t.decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) });
+    expect(req.destinations).toEqual(["b", "a"]);
+    expect(await t.ask({ destinations: ["a", "b"] })).toMatchObject(hit);
+  });
+
+  it("holds a drop from the critical level to the warning one, and sends the rise back", async () => {
+    const t = setup({ policy });
+    await t.ask({ level: 20 });
+    expect(await t.ask({ level: 10 })).toMatchObject(hit);
+    const next = setup({ policy });
+    await next.ask({ level: 10 });
+    expect(await next.ask({ level: 20 })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=escalated");
+  });
+
+  it("holds an alert without an expression", async () => {
+    const t = setup({ policy });
+    await t.ask({ promql: null });
+    expect(await t.ask({ promql: null, firing: 2 })).toMatchObject(hit);
   });
 
   it("keeps groups that share a fingerprint apart by group_key", async () => {
@@ -335,16 +377,18 @@ describe("through createAdmission", () => {
 
   it.each(["", SUPPRESS])("does not cache a recently_sent verdict (%s)", async (policy) => {
     const t = run(policy);
-    await t.ask();
-    expect(await t.post(request())).toMatchObject({ reason: "recently_sent", source: "check" });
-    expect(await t.post(request())).toMatchObject({ reason: "recently_sent", source: "check" });
+    // Only a rule with an update time is cached at all.
+    const dated = { updatedAt: fixture.alert.updated_at };
+    await t.ask(dated);
+    for (let i = 0; i < 2; i++) expect(await t.post(request(dated))).toMatchObject({ reason: "recently_sent", source: "check" });
   });
 
   it("writes no marker when a cached suppress is overturned", async () => {
     const t = run("", [{ id: "k", status: "active", match: { alert: "Rule", labels: {} }, note: "Known." }]);
-    expect(await t.post(request())).toMatchObject({ verdict: "suppress", reason: "known_case" });
+    const dated = { updatedAt: fixture.alert.updated_at };
+    expect(await t.post(request(dated))).toMatchObject({ verdict: "suppress", reason: "known_case" });
     await t.state.setOff("Rule", 60);
-    expect(await t.post(request())).toMatchObject({ verdict: "annotate" });
+    expect(await t.post(request(dated))).toMatchObject({ verdict: "annotate" });
     expect(t.recent()).toEqual([]);
   });
 });
