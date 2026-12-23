@@ -264,12 +264,12 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (modelDown && decision.reason === "none") decision = { ...decision, reason: "degraded" };
     // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
-    // Nor are duplicates: a held-back one is asked about again at every evaluation, and annotated ones would dilute the ratio.
+    // Nor are suppressed duplicates: a held-back firing is asked about again at every evaluation, so a few would fill the window.
     // A suppressed recovered group is asked about again too: once per window, so a faulty check still trips.
     // A group that can never be held would dilute the ratio.
     const held = isHold(decision);
     const repeat = decision.verdict === "suppress" && decision.reason === "recovered" && !tripped && !tripwire.once(fp, t);
-    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && decision.reason !== "duplicate" && (held ? first?.created === true : decision.reason !== "deferred");
+    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && !(decision.verdict === "suppress" && decision.reason === "duplicate") && (held ? first?.created === true : decision.reason !== "deferred");
     if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();

@@ -330,7 +330,7 @@ describe("tripwire", () => {
     expect(redis.data.has("admission:tripwire")).toBe(false);
   });
 
-  it("annotated duplicates are not samples, so they do not dilute the ratio", async () => {
+  it("R1-1: annotated duplicates are sent, so they count as non-suppressed samples", async () => {
     const redis = fakeRedis();
     const triage = new MemoryTriageState();
     const req = multi();
@@ -343,7 +343,7 @@ describe("tripwire", () => {
     flaps = true;
     const other = { ...req, alert: { ...req.alert, id: "OtherAlert1" }, groups: [req.groups[1]!] };
     expect((await ask(other, decide, cfg, redis.client)).results[0]).toMatchObject({ verdict: "suppress", reason: "flapping" });
-    expect(redis.data.has("admission:tripwire")).toBe(true);
+    expect(redis.data.has("admission:tripwire")).toBe(false);
   });
 
   it("admits while the marker lives and resumes when it expires", async () => {
