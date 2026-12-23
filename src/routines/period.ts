@@ -44,7 +44,7 @@ const MAX_STATE_CHARS = 8000;
 const MAX_PREVIOUS_SCAN = 60;
 const PREVIOUS_BATCH = 6;
 
-/** The output of an agent routine's run (S-D17): fixed, not configurable. */
+/** The output of an agent routine's run (S-D17): fixed, but for `report: false`. */
 export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
@@ -55,6 +55,17 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   },
   required: ["notify", "summary", "report"],
   additionalProperties: false,
+};
+
+const { report: _report, ...withoutReport } = AGENT_OUTPUT_SCHEMA.properties as Record<string, unknown>;
+/** The same for a routine with `report: false`, whose summary is the whole message. */
+export const AGENT_SUMMARY_SCHEMA: Record<string, unknown> = {
+  ...AGENT_OUTPUT_SCHEMA,
+  properties: {
+    ...withoutReport,
+    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "The message to post, in Slack mrkdwn; the next period also reads it as its memory" },
+  },
+  required: ["notify", "summary"],
 };
 
 export class FireError extends Error {
@@ -437,7 +448,7 @@ export function createRoutines(o: RoutinesOptions) {
     try {
       r = await p.refreshing(
         o.jobs.runJob(
-          { routine: p.i.name, period: p.i.period, dryRun: p.i.dryRun, input, outputSchema: AGENT_OUTPUT_SCHEMA, instructions: routine.instructions, ...(routine.budget && { budget: routine.budget }) },
+          { routine: p.i.name, period: p.i.period, dryRun: p.i.dryRun, input, outputSchema: routine.report ? AGENT_OUTPUT_SCHEMA : AGENT_SUMMARY_SCHEMA, instructions: routine.instructions, ...(routine.budget && { budget: routine.budget }) },
           { caller: p.i.caller, signal: p.signal, ...(p.traceparent && { traceparent: p.traceparent }) },
         ),
       );

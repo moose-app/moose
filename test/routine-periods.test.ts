@@ -7,7 +7,7 @@ import { createPortServer } from "../src/entries/http.js";
 import { classifyInput } from "../src/routines/engine.js";
 import { acquireLease, LEASE_TIMING, type LeaseTiming } from "../src/routines/lease.js";
 import type { Outbox } from "../src/routines/delivery.js";
-import { AGENT_OUTPUT_SCHEMA, createRoutines, FireError } from "../src/routines/period.js";
+import { AGENT_OUTPUT_SCHEMA, AGENT_SUMMARY_SCHEMA, createRoutines, FireError } from "../src/routines/period.js";
 import type { RunRecord } from "../src/routines/records.js";
 import { routineTypes } from "../src/routines/types.js";
 import { createJobRunner } from "../src/runs/job.js";
@@ -940,6 +940,25 @@ describe("agent routines", () => {
     expect(h.json(`${AGENT_DIR}output.json`)).toMatchObject({ notify: true, summary: "one finding" });
     expect(h.json(`${AGENT_DIR}run.json`)).toMatchObject({ kind: "agent", state: "delivered" });
     expect(h.json(`${AGENT_DIR}delivery-pending.json`).targets).toEqual(["slack:C0TEAM:all:en"]);
+  });
+
+  it("asks for no report with report: false", async () => {
+    const cfg = cfgFor(`  tip:
+    kind: agent
+    trigger: { schedule: "0 9 * * *", timeZone: UTC }
+    owner: { slack: C0TEST }
+    instructions: Write a tip.
+    report: false
+    delivery: { slack: [{ channel: C0TEAM, lang: en }] }
+`);
+    const h = harness({ cfg, run: { answer: () => ({ output: { notify: true, summary: "a tip" } }) } });
+    await fire(h, {}, "tip");
+    await h.routines.idle();
+    expect(h.model.inputs[0]!.outputSchema).toBe(AGENT_SUMMARY_SCHEMA);
+    expect(AGENT_SUMMARY_SCHEMA).toMatchObject({ required: ["notify", "summary"], additionalProperties: false });
+    expect(Object.keys(AGENT_SUMMARY_SCHEMA.properties as object)).toEqual(["notify", "summary", "state"]);
+    expect(AGENT_SUMMARY_SCHEMA).toMatchObject({ properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn/) } } });
+    expect(h.json(`jobs/tip/${P}/run.json`).state).toBe("delivered");
   });
 
   it("counts a when_findings period with nothing to report as delivered, with no targets", async () => {

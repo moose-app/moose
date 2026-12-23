@@ -67,6 +67,8 @@ const agentRoutine = z
     ...common,
     // What the model is asked to do.
     instructions: z.string().min(1),
+    // false: the run writes no report, so the delivery is the summary alone, without report.md.
+    report: z.boolean().default(true),
     // Facts for the run (org, window, ...).
     context: z.record(z.string(), z.unknown()).optional(),
     // Only below the defaults (agent.wallClockSec.job, agent.maxSteps).

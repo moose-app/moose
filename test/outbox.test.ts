@@ -1,5 +1,6 @@
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { describe, expect, it } from "vitest";
+import { loadBundle } from "../src/outbox/bundle.js";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { periodMonth } from "../src/outbox/confluence.js";
@@ -419,6 +420,33 @@ describe("outbox: agent routines", () => {
     await h.fire("weekly");
     expect(h.slack.posts).toEqual([expect.objectContaining({ channel: "C0TEAM", text: `two new problems\n\n_period ${P} · run run-7_` })]);
     expect(h.slack.uploads.map((u) => [u.filename, u.file.toString()])).toEqual([["report.md", "*full report*"]]);
+  });
+
+  it("posts only the summary when the run wrote no report", async () => {
+    const store = new MemoryArtifactStore();
+    put(store, `${AGENT_DIR}output.json`, { notify: true, summary: "a tip" });
+    failedRun(store, AGENT_DIR, "agent");
+    const h = harness({ store });
+    await h.fire("weekly");
+    expect(h.json<RunRecord>(`${AGENT_DIR}run.json`)!.state).toBe("delivered");
+    expect(h.slack.posts).toHaveLength(1);
+    expect(h.slack.uploads).toEqual([]);
+  });
+
+  const agentBundle = (output: object) => {
+    const store = new MemoryArtifactStore();
+    put(store, `${AGENT_DIR}output.json`, output);
+    return loadBundle({ kind: "agent", dir: AGENT_DIR, store, routine: "weekly", period: P });
+  };
+
+  it("defuses mentions in the summary, keeping links and formatting", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "*Hi* <!channel> <@U123> <!subteam^S1|ops> <@x<!here> @everyone <https://example.com|docs>" });
+    expect((await bundle.part("all", "en"))!.slack).toBe("*Hi* &lt;!channel> &lt;@U123> &lt;!subteam^S1|ops> &lt;@x&lt;!here> @\u2060everyone <https://example.com|docs>");
+  });
+
+  it("keeps the summary's line breaks on the Confluence page", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "Tip <1>\n\n• one\n• two\n" });
+    expect((await bundle.page())!.body).toBe("<p>Tip &lt;1&gt;</p><p>• one<br/>• two</p>");
   });
 });
 
