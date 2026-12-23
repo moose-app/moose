@@ -957,6 +957,7 @@ describe("agent routines", () => {
     expect(h.model.inputs[0]!.outputSchema).toBe(AGENT_SUMMARY_SCHEMA);
     expect(AGENT_SUMMARY_SCHEMA).toMatchObject({ required: ["notify", "summary"], additionalProperties: false });
     expect(Object.keys(AGENT_SUMMARY_SCHEMA.properties as object)).toEqual(["notify", "summary", "state"]);
+    expect(AGENT_SUMMARY_SCHEMA).toMatchObject({ properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn/) } } });
     expect(h.json(`jobs/tip/${P}/run.json`).state).toBe("delivered");
   });
 

@@ -1,5 +1,6 @@
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { describe, expect, it } from "vitest";
+import { loadBundle } from "../src/outbox/bundle.js";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { periodMonth } from "../src/outbox/confluence.js";
@@ -430,6 +431,17 @@ describe("outbox: agent routines", () => {
     expect(h.json<RunRecord>(`${AGENT_DIR}run.json`)!.state).toBe("delivered");
     expect(h.slack.posts).toHaveLength(1);
     expect(h.slack.uploads).toEqual([]);
+  });
+
+  const agentBundle = (output: object) => {
+    const store = new MemoryArtifactStore();
+    put(store, `${AGENT_DIR}output.json`, output);
+    return loadBundle({ kind: "agent", dir: AGENT_DIR, store, routine: "weekly", period: P });
+  };
+
+  it("keeps the summary's line breaks on the Confluence page", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "Tip <1>\n\n• one\n• two\n" });
+    expect((await bundle.page())!.body).toBe("<p>Tip &lt;1&gt;</p><p>• one<br/>• two</p>");
   });
 });
 

@@ -43,6 +43,14 @@ const escapeXml = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+/** Plain text as paragraphs that keep their line breaks. */
+const paragraphs = (s: string) =>
+  s
+    .trim()
+    .split(/(?:\r?\n[ \t]*){2,}/)
+    .map((p) => `<p>${escapeXml(p).replace(/\r?\n/g, "<br/>")}</p>`)
+    .join("");
+
 export async function loadBundle(ctx: Pick<DeliveryContext, "kind" | "dir" | "store" | "routine" | "period">): Promise<Bundle> {
   const read = async (file: string) => (await ctx.store.get(ctx.dir + file))?.body;
   if (ctx.kind === "agent") {
@@ -55,7 +63,7 @@ export async function loadBundle(ctx: Pick<DeliveryContext, "kind" | "dir" | "st
       part: async (section) => (section === "all" ? { slack: summary, attachments } : undefined),
       page: async () => ({
         title: `${ctx.routine} ${ctx.period}`,
-        body: `<p>${escapeXml(summary)}</p>${report === undefined ? "" : `<pre>${escapeXml(report)}</pre>`}`,
+        body: `${paragraphs(summary)}${report === undefined ? "" : `<pre>${escapeXml(report)}</pre>`}`,
         attachments,
       }),
     };

@@ -58,8 +58,15 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
 };
 
 const { report: _report, ...withoutReport } = AGENT_OUTPUT_SCHEMA.properties as Record<string, unknown>;
-/** The same for a routine with `report: false`. */
-export const AGENT_SUMMARY_SCHEMA: Record<string, unknown> = { ...AGENT_OUTPUT_SCHEMA, properties: withoutReport, required: ["notify", "summary"] };
+/** The same for a routine with `report: false`, whose summary is the whole message. */
+export const AGENT_SUMMARY_SCHEMA: Record<string, unknown> = {
+  ...AGENT_OUTPUT_SCHEMA,
+  properties: {
+    ...withoutReport,
+    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "The message to post, in Slack mrkdwn; the next period also reads it as its memory" },
+  },
+  required: ["notify", "summary"],
+};
 
 export class FireError extends Error {
   constructor(
