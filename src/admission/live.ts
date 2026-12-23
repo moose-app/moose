@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { McpHub } from "../mcp/index.js";
 import { ToolSpans } from "../telemetry/spans.js";
+import type { Group } from "./decide.js";
 import type { AdmissionRequest } from "./schema.js";
 
 // The data behind an alert (docs/design/013 §8), read through the org's O2 MCP server (PrometheusRangeQuery).
@@ -173,6 +174,23 @@ function fmt(name: string, ms: readonly Matcher[]): string {
 }
 /** The rule's expression as a subexpression; the newline keeps a trailing `#` comment from swallowing the parenthesis. */
 const wrap = (expr: string) => `(${expr}\n)`;
+
+/** The threshold that fired the group; `alert.threshold` is the critical one on a multi-group alert. */
+export const thresholdOf = (group: Group, alert: Pick<AdmissionRequest["alert"], "threshold">) => group.threshold ?? alert.threshold;
+
+/** 1 while a series of the group is past the threshold, else 0; undefined when a label name cannot be written in a query. */
+export function recoveredQuery(promql: string, labels: Record<string, string>, op: string, threshold: number): string | undefined {
+  const names = Object.keys(labels);
+  if (!names.every((l) => LABEL.test(l))) return undefined;
+  let expr = wrap(promql);
+  if (names.length) {
+    // `$$`: label_replace expands `$` in the replacement.
+    const own = names.reduce((v, l) => `label_replace(${v}, "${l}", ${quoted(labels[l]!.replaceAll("$", "$$$$"))}, "", "")`, "vector(1)");
+    expr = `(${expr} and on (${names.join(", ")}) ${own})`;
+  }
+  // `>= -Inf` drops NaN series.
+  return `max((${expr} >= -Inf) ${op} bool ${threshold})`;
+}
 
 const one = (s: string, n: number) => {
   const t = s.replace(/\s+/g, " ").trim();
@@ -408,7 +426,7 @@ export function createLiveQueries(o: LiveOptions): LiveQueries {
     if (!tool || !name) {
       if (!warned) {
         warned = true;
-        o.log.warn({ org, server }, "admission: no PrometheusRangeQuery tool for the org's O2 server (o2Gateway.orgs, allowTools); the model step has no data");
+        o.log.warn({ org, server }, "admission: no PrometheusRangeQuery tool for the org's O2 server (o2Gateway.orgs, allowTools); admission queries have no data");
       }
       return undefined;
     }

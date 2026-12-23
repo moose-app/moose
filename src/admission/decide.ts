@@ -8,8 +8,9 @@ import { type Case, matchCase } from "./cases.js";
 import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
+import { recovered } from "./checks/recovered.js";
 import type { Check } from "./checks/types.js";
-import { collapse, fixedPlan, followUpLine, followUpQueries, type LiveQueries, lowRule, MAX_QUERIES, rangeLine } from "./live.js";
+import { collapse, fixedPlan, followUpLine, followUpQueries, type LiveQueries, type LiveQuery, lowRule, MAX_QUERIES, rangeLine, thresholdOf } from "./live.js";
 import { type Assessment, assess, type ModelResult, Slots } from "./model.js";
 import { ROUND1_SYSTEM, ROUND2_SYSTEM } from "./prompts.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
@@ -52,7 +53,7 @@ export interface DecideOptions {
   triage?: Pick<TriageState, "reported">;
   /** Needed for `cfg.model.enabled`. */
   llm?: Pick<LlmClient, "chat">;
-  /** Needed for `cfg.model.liveCheck.enabled`. */
+  /** Needed for `cfg.model.liveCheck.enabled` and `cfg.checks.recovered.enabled`. */
   live?: LiveQueries;
   /** llm.outputTokens.admission: the live check's replies are longer, so it takes the larger of this and its own minimum. */
   outputTokens?: number;
@@ -76,10 +77,12 @@ function followUps(raw: unknown): string[] {
   return [...new Set(out.filter((q) => q && q.length <= MAX_FOLLOW_UP_CHARS))].slice(0, MAX_FOLLOW_UPS);
 }
 
-const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate"), Check][] = [
+const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate" | "recovered"), Check][] = [
   ["flapping", flapping],
   ["collectionDown", collectionDown],
   ["duplicate", duplicate],
+  // Last: its verdict is not cached, so a lasting reason goes first.
+  ["recovered", recovered],
 ];
 
 /** Known case, then the checks, then the policy. */
@@ -99,7 +102,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (!alert.promql || !o.live || !o.llm) return { evidence: "model=skipped:noquery" };
     const budget = Math.min(lc.queryBudgetMs, left() - minLeft - RESERVE_MS);
     if (budget <= 0) return { evidence: "model=skipped:time" };
-    const plan = fixedPlan(alert.promql, group.labels, lowRule(alert.promql, alert.threshold?.operator), Math.floor(req.evaluation.end_time / 1e6));
+    const plan = fixedPlan(alert.promql, group.labels, lowRule(alert.promql, thresholdOf(group, alert)?.operator), Math.floor(req.evaluation.end_time / 1e6));
     const got = await o.live.run(req, plan.queries, { budgetMs: budget, signal: ctx.signal, limit: MAX_QUERIES });
     if (![...got.values()].some(Boolean)) return { evidence: "model=skipped:nodata" };
     // Past the request's statement limit this group has only the rule's shared results.
@@ -202,9 +205,9 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       hits.push({ reason: "known_case", note: known.note, source: "case" });
       evidence.push(`case=${known.id}`);
     } else {
-      const results = await Promise.all(
-        CHECKS.filter(([name]) => cfg.checks[name].enabled).map(([, check]) => check(group, { org, alert, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }) })),
-      );
+      const query = o.live && ((qs: LiveQuery[]) => o.live!.run(req, qs, { budgetMs: cfg.checks.queryTimeoutMs, signal: ctx.signal }));
+      const checkCtx = { org, alert, groups: req.groups.length, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }), ...(query && { query }) };
+      const results = await Promise.all(CHECKS.filter(([name]) => cfg.checks[name].enabled).map(([, check]) => check(group, checkCtx)));
       for (const r of results) {
         if (!r) continue;
         evidence.push(r.evidence);
