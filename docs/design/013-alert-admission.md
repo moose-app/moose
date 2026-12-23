@@ -193,13 +193,13 @@ Measured on staging (read only, `triggers`, 6 h and 10 min windows): the flappin
 `recovered` sends one query per group through the live check's runner (§8: same guard, `<server>__PrometheusRangeQuery` allowlisted on the org's O2 server), bounded by `queryTimeoutMs`, in parallel with the other checks and outside the 30-statement limit:
 
 ```
-max(B or max_over_time(B[10m:1m]))
+max(B or (max_over_time(B[60m:1m]) > 0))
 
 B = (((<rule>) >= -Inf) <op> bool <threshold>)
 B = ((((<rule>) and on (<labels>) label_replace(vector(1), "<label>", "<value>", "", "")) >= -Inf) <op> bool <threshold>)
 ```
 
-A series that is still there counts with its current value; one that was past the threshold within the last 10 min and is gone now counts as still past it. The second form of `B` narrows a group with labels to its own series (one `label_replace` per label). `>= -Inf` drops NaN series. The group has recovered only when every point of the answer is 0. It does not judge, and the group goes on as usual, when: the alert is priority 1 (`skipped:priority`); there is no `alert.promql`, no query runner, or a label name that cannot be written in a query (`noquery`); there is no threshold or its operator is not one of `>`, `>=`, `<`, `<=`, `=`, `==` (`=` is `==`), `!=` (`threshold`); `groups[].value` is null or not itself past the threshold (`value`); the request has more than 30 groups (`groups`); the query failed, timed out, returned no point or a point that is not a finite number (`nodata`: a component that is down has no data either). Its verdict is not cached.
+A series that is still there counts with its current value; one that is gone now counts as still past the threshold if it was past it within the last 60 min, and is left out if it was not, so a group whose series are all gone and never breached has no data. A breaching series gone for more than 60 min is not seen. The second form of `B` narrows a group with labels to its own series (one `label_replace` per label). `>= -Inf` drops NaN series. The group has recovered only when every point of the answer is 0. It does not judge, and the group goes on as usual, when: the alert is priority 1 (`skipped:priority`); there is no `alert.promql`, no query runner, or a label name that cannot be written in a query (`noquery`); there is no threshold or its operator is not one of `>`, `>=`, `<`, `<=`, `=`, `==` (`=` is `==`), `!=` (`threshold`); `groups[].value` is null or not itself past the threshold (`value`); the request has more than 30 groups (`groups`); the query failed, timed out, returned no point or a point that is not a finite number (`nodata`: a component that is down has no data either). Its verdict is not cached.
 
 A case file:
 

@@ -21,8 +21,8 @@ const history = { flappingGroups: async () => undefined, firingOnCluster: async 
 
 const on = "checks: { recovered: { enabled: true } }, policy: { holdout: { ratio: 0 } }";
 const PROMQL = "queue_depth";
-/** A series still there gives its current value, one gone within 10 min its worst. */
-const statement = (b: string) => `max(${b} or max_over_time(${b}[10m:1m]))`;
+/** A series still there gives its current value; one gone within 60 min counts only if it breached. */
+const statement = (b: string) => `max(${b} or (max_over_time(${b}[60m:1m]) > 0))`;
 
 const points = (...values: string[]): Series[] => [{ metric: {}, values: values.map((v, i) => [i, v]) }];
 

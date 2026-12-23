@@ -178,7 +178,7 @@ const wrap = (expr: string) => `(${expr}\n)`;
 /** The threshold that fired the group; `alert.threshold` is the critical one on a multi-group alert. */
 export const thresholdOf = (group: Group, alert: Pick<AdmissionRequest["alert"], "threshold">) => group.threshold ?? alert.threshold;
 
-/** 1 while a series of the group is past the threshold, or was in the last 10 min and is gone, else 0; undefined when a label name cannot be written in a query. */
+/** 1 while a series of the group is past the threshold, or was in the last 60 min and is gone, else 0; undefined when a label name cannot be written in a query. */
 export function recoveredQuery(promql: string, labels: Record<string, string>, op: string, threshold: number): string | undefined {
   const names = Object.keys(labels);
   if (!names.every((l) => LABEL.test(l))) return undefined;
@@ -190,7 +190,8 @@ export function recoveredQuery(promql: string, labels: Record<string, string>, o
   }
   // `>= -Inf` drops NaN series.
   const past = `((${expr} >= -Inf) ${op} bool ${threshold})`;
-  return `max(${past} or max_over_time(${past}[10m:1m]))`;
+  // `> 0`: a gone series that never breached must not turn no data into 0.
+  return `max(${past} or (max_over_time(${past}[60m:1m]) > 0))`;
 }
 
 const one = (s: string, n: number) => {
