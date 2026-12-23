@@ -24,6 +24,7 @@ export const Reason = z.enum([
   "out_of_scope",
   "released",
   "disabled",
+  "recently_sent",
 ]);
 export type Reason = z.infer<typeof Reason>;
 
