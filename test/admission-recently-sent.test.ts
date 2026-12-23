@@ -32,13 +32,16 @@ interface Ask {
   labels?: Record<string, string>;
   priority?: number;
   folder?: string;
+  escalated?: boolean;
+  key?: string;
+  updatedAt?: string | null;
 }
 
-function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1" }: Ask = {}): AdmissionRequest {
+function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = fixture.alert.updated_at }: Ask = {}): AdmissionRequest {
   return {
     ...fixture,
-    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder },
-    groups: [{ group_key: "g", labels, value: 20, firing_started_at: firing, escalated: true, ...(level !== null && { threshold: { operator, value: level } }) }],
+    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt },
+    groups: [{ group_key: key, labels, value: 20, firing_started_at: firing, escalated, ...(level !== null && { threshold: { operator, value: level } }) }],
   };
 }
 
@@ -111,7 +114,7 @@ describe.each([
     expect(await t.ask({ firing: 1 })).toMatchObject(sent);
     expect(evidence()).toContain("recent=none");
     t.advance(30 * MIN);
-    expect(await t.ask({ firing: 2 })).toEqual({ ...hit, note: "Sent 30 min ago at the same or a higher level." });
+    expect(await t.ask({ firing: 2 })).toEqual({ ...hit, note: "First sent 30 min ago; the level is not higher now." });
     expect(evidence()).toContain("recent=retrigger");
   });
 
@@ -185,11 +188,47 @@ describe.each([
     expect(evidence()).toContain(code);
   });
 
-  it("records a send without firing_started_at, held as a re-trigger afterwards", async () => {
+  it("writes no marker without firing_started_at", async () => {
     const t = setup({ policy });
     await t.ask({ firing: null });
+    expect(t.recent()).toEqual([]);
+    expect(await t.ask({ firing: 1 })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=none");
+  });
+
+  it("sends a firing the caller never delivered, and holds it once delivered", async () => {
+    const t = setup({ policy });
+    expect(await t.ask({ firing: 1, escalated: true })).toMatchObject(sent);
+    t.advance(MIN);
+    expect(await t.ask({ firing: 1, escalated: true })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=undelivered");
+    expect(t.recent()[0]).toMatchObject({ at: START + MIN });
+    t.advance(MIN);
     expect(await t.ask({ firing: 1 })).toMatchObject(hit);
+    expect(await t.ask({ firing: 2, escalated: true })).toMatchObject(hit);
     expect(evidence()).toContain("recent=retrigger");
+  });
+
+  it("reports a level rise on the same firing as escalated", async () => {
+    const t = setup({ policy });
+    await t.ask({ level: 10 });
+    expect(await t.ask({ level: 20, escalated: true })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=escalated");
+  });
+
+  it("neither reads nor writes a marker without alert.updated_at", async () => {
+    const t = setup({ policy });
+    for (let i = 0; i < 2; i++) expect(await t.ask({ updatedAt: null })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=skipped:updated_at");
+    expect(t.redis.keys.filter((k) => k.includes("admission:recent:"))).toEqual([]);
+  });
+
+  it("keeps groups that share a fingerprint apart by group_key", async () => {
+    const t = setup({ policy });
+    await t.ask({ key: "g1" });
+    expect(await t.ask({ key: "g2" })).toMatchObject(sent);
+    expect(await t.ask({ key: "g1" })).toMatchObject(hit);
+    expect(t.recent()).toHaveLength(2);
   });
 
   it("sends when the marker cannot be read", async () => {
@@ -243,7 +282,6 @@ describe("suppression limits", () => {
   it("comes after duplicate where both hit", async () => {
     const t = setup({ policy: "suppressReasons: [recently_sent, duplicate]", extra: { triage: { reported: async () => true } } });
     const req = request();
-    req.groups[0]!.escalated = false;
     const ask = () => t.decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) });
     // No sent marker yet: the duplicate goes out as a reminder.
     expect(await ask()).toMatchObject({ verdict: "annotate", reason: "duplicate" });

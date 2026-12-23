@@ -174,14 +174,16 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (d.verdict !== "suppress" && reminds(alert)) void o.state.markSent(fp, cfg.checks.duplicate.remindSec * 1000, t);
   };
 
+  // With group_key: the caller truncates labels, so two groups can share a fingerprint.
+  const recentKey = (fp: string, group: Group) => `${fp}:${groupHash(group.group_key)}`;
   // A send the check held is not recorded, so annotate-only counts what suppressing would, and the limit never slides.
-  const markRecent = (group: Group, d: Decision, hits: Hit[], fp: string, t: number) => {
+  const markRecent = (alert: AdmissionRequest["alert"], group: Group, d: Decision, hits: Hit[], fp: string, t: number) => {
     const { enabled, retriggerSec } = cfg.checks.recentlySent;
     if (!enabled || d.verdict === "suppress" || hits.some((h) => h.reason === "recently_sent")) return;
-    // Without labels or a level the check never reads it.
-    if (!group.threshold || !Object.keys(group.labels).length) return;
+    // The check never reads it without all of these.
+    if (!group.threshold || group.firing_started_at === null || alert.updated_at === null || !Object.keys(group.labels).length) return;
     const ttlMs = Math.max(retriggerSec, cfg.checks.duplicate.remindSec) * 1000;
-    void o.state.markRecent(fp, { at: t, firing: group.firing_started_at, ...group.threshold }, ttlMs);
+    void o.state.markRecent(recentKey(fp, group), { at: t, firing: group.firing_started_at, ...group.threshold }, ttlMs);
   };
 
   // What may overturn a cached suppress: markers, tripwire, storm. Defer is left out: it has no cached verdict to extend.
@@ -228,7 +230,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       evidence.push(`case=${known.id}`);
     } else {
       const query = o.live && ((qs: LiveQuery[]) => o.live!.run(req, qs, { budgetMs: cfg.checks.queryTimeoutMs, signal: ctx.signal }));
-      const checkCtx = { org, alert, groups: req.groups.length, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }), ...(query && { query }), lastSend: { now: t, read: () => o.state.recent(fp, t) } };
+      const checkCtx = { org, alert, groups: req.groups.length, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }), ...(query && { query }), lastSend: { now: t, read: () => o.state.recent(recentKey(fp, group), t) } };
       const results = await Promise.all(CHECKS.filter(([name]) => cfg.checks[name].enabled).map(([, check]) => check(group, checkCtx)));
       for (const r of results) {
         if (!r) continue;
@@ -290,7 +292,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     admissionEvidenceEvent({ group_key: groupHash(group.group_key), source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
     const final = holdout(decision, fp, t, cfg.policy.holdout.ratio);
     markSent(alert, final, fp, t);
-    markRecent(group, final, hits, fp, t);
+    markRecent(alert, group, final, hits, fp, t);
     return final;
   };
 

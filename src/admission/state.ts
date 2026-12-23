@@ -16,9 +16,9 @@ export interface AdmissionState {
   /** Never throws. */
   markSent(fp: string, ttlMs: number, now: number): Promise<void>;
   /** The newest `markRecent` within its ttl; undefined also when that cannot be read, which sends. */
-  recent(fp: string, now: number): Promise<SentRecord | undefined>;
+  recent(key: string, now: number): Promise<SentRecord | undefined>;
   /** Never throws. */
-  markRecent(fp: string, send: SentRecord, ttlMs: number): Promise<void>;
+  markRecent(key: string, send: SentRecord, ttlMs: number): Promise<void>;
   /**
    * When `key` (a fingerprint, with the firing's start) was first asked about (epoch ms), and whether this call made the
    * marker; `now` for the first caller. Undefined: no marker could be kept, so the ask is not held.
@@ -127,12 +127,12 @@ export class RedisAdmissionState implements AdmissionState, AdmissionMarkers {
     if (this.sentUntil.size < LOCAL_SENT_KEYS) this.sentUntil.set(fp, now + ttlMs);
   }
 
-  async recent(fp: string, now: number): Promise<SentRecord | undefined> {
-    const e = this.recents.get(fp);
+  async recent(key: string, now: number): Promise<SentRecord | undefined> {
+    const e = this.recents.get(key);
     const local = e && e.until > now ? e.send : undefined;
     if (!this.redis) return local;
     try {
-      const raw = await this.redis.get(`admission:recent:${fp}`);
+      const raw = await this.redis.get(`admission:recent:${key}`);
       const stored = raw === null ? undefined : (JSON.parse(raw) as SentRecord);
       // The Pod's is the newer one when a write to Redis failed.
       return local && (!stored || local.at > stored.at) ? local : stored;
@@ -142,22 +142,22 @@ export class RedisAdmissionState implements AdmissionState, AdmissionMarkers {
     }
   }
 
-  async markRecent(fp: string, send: SentRecord, ttlMs: number): Promise<void> {
+  async markRecent(key: string, send: SentRecord, ttlMs: number): Promise<void> {
     if (this.redis) {
       try {
-        await this.redis.set(`admission:recent:${fp}`, JSON.stringify(send), "PX", ttlMs);
+        await this.redis.set(`admission:recent:${key}`, JSON.stringify(send), "PX", ttlMs);
         return;
       } catch (err) {
         this.failed(err);
       }
     }
-    this.recents.delete(fp);
+    this.recents.delete(key);
     for (const [k, v] of this.recents) {
       if (v.until > send.at) break;
       this.recents.delete(k);
     }
     // Past the cap no marker is kept, so the next one is sent.
-    if (this.recents.size < LOCAL_RECENT_KEYS) this.recents.set(fp, { send, until: send.at + ttlMs });
+    if (this.recents.size < LOCAL_RECENT_KEYS) this.recents.set(key, { send, until: send.at + ttlMs });
   }
 
   async firstAsked(fp: string, ttlMs: number, now: number): Promise<{ at: number; created: boolean } | undefined> {

@@ -17,7 +17,7 @@ export interface CheckResult {
 
 export interface CheckContext {
   org: string;
-  alert: Pick<AdmissionRequest["alert"], "id" | "name" | "frequency_sec" | "silence_sec" | "promql" | "threshold">;
+  alert: Pick<AdmissionRequest["alert"], "id" | "name" | "frequency_sec" | "silence_sec" | "promql" | "threshold" | "updated_at">;
   /** How many groups the request has. */
   groups: number;
   cfg: Config["admission"]["checks"];
@@ -26,14 +26,14 @@ export interface CheckContext {
   query?: (queries: LiveQuery[]) => Promise<LiveResults>;
   /** Absent: triage is off, so nothing was reported. */
   triage?: Pick<TriageState, "reported">;
-  /** The fingerprint's last recorded send, and the time it is judged at. */
+  /** The group's last recorded send, and the time it is judged at. */
   lastSend?: { now: number; read: () => Promise<SentRecord | undefined> };
 }
 
 /** A send of a group: when (epoch ms), its firing's start, and the level it fired on. */
 export interface SentRecord {
   at: number;
-  firing: number | null;
+  firing: number;
   operator: string;
   value: number;
 }

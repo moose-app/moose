@@ -10,22 +10,26 @@ function higher(now: Level, then: Level): boolean {
   return now.value !== then.value;
 }
 
-export const recentlySent: Check = async (group, { cfg, lastSend }) => {
+export const recentlySent: Check = async (group, { alert, cfg, lastSend }) => {
   const miss = (why: string) => ({ hit: false, reason: "recently_sent" as const, note: "", evidence: `recent=${why}` });
   if (!lastSend) return undefined;
   if (!Object.keys(group.labels).length) return miss("skipped:ungrouped");
   if (group.firing_started_at === null) return miss("skipped:firing");
   if (!group.threshold) return miss("skipped:threshold");
+  // Without it an edit of the rule cannot be seen.
+  if (alert.updated_at === null) return miss("skipped:updated_at");
   const last = await lastSend.read();
   if (!last) return miss("none");
   const same = last.firing === group.firing_started_at;
   const age = lastSend.now - last.at;
   if (age >= (same ? cfg.duplicate.remindSec : cfg.recentlySent.retriggerSec) * 1000) return miss("expired");
   if (higher(group.threshold, last)) return miss("escalated");
+  // Still escalated on the recorded firing: the caller never delivered it.
+  if (same && group.escalated) return miss("undelivered");
   return {
     hit: true,
     reason: "recently_sent",
-    note: `Sent ${Math.round(age / 60_000)} min ago at the same or a higher level.`,
+    note: `First sent ${Math.round(age / 60_000)} min ago; the level is not higher now.`,
     evidence: `recent=${same ? "continuing" : "retrigger"}`,
   };
 };
