@@ -595,7 +595,7 @@ const fileSchema = z.object({
           modelOnlySuppress: z.boolean().default(false),
           // Hold a firing back for `sec` (`p1Sec` for priority 1), then let it through with a note; `maxSec` caps overrides.
           defer: deferSchema.prefault({}),
-          // Only alerts of these priorities are ever suppressed or held; empty: any priority.
+          // Only alerts of these priorities are ever suppressed or held; empty: any priority. P1 also needs `p1.alerts`.
           suppressPriorities: z.array(z.number().int().min(1).max(5)).default([]),
           // Alerts in these folders are annotated, never suppressed or held.
           annotateOnlyFolderIds: z.array(z.string().min(1)).default([]),

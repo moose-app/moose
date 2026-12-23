@@ -164,7 +164,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     modelOnlySuppress: false    # true: a model "likely false" may suppress (not a suppressReasons entry); false: it only annotates
 #     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred, recovered]
 #     defer: { enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }
-#     suppressPriorities: []      # only these priorities (1-5) are ever suppressed or held, the rest (and none) annotated; empty: any
+#     suppressPriorities: []      # only these priorities (1-5) are ever suppressed or held, the rest (and none) annotated; empty: any. [1] also needs p1.alerts
 #     annotateOnlyFolderIds: []   # O2 folder ids: judged and annotated, never suppressed or held (scope.excludeFolderIds: not judged)
 #     p1: { suppressReasons: [known_case, collection_down], alerts: [] }   # priority 1: only these reasons, only these rules (`*` globs)
 #     rules: {}                   # <rule name>: { suppress: false, defer: { sec: 600 } }

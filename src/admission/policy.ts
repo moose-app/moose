@@ -59,7 +59,11 @@ export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decisi
   const rule = cfg.rules[alert.name];
   const p1 = alert.priority === 1;
   const blocked = state.off || state.storm;
-  const may = (r: Reason) => !blocked && !(r === "duplicate" && state.reminderDue) && allowed(r, alert, cfg);
+  const may = (r: Reason) => !blocked && allowed(r, alert, cfg);
+
+  // A due reminder goes out whatever else would hold it.
+  const due = state.reminderDue && allowed("duplicate", alert, cfg) ? hits.find((h) => h.reason === "duplicate") : undefined;
+  if (due) return { verdict: "annotate", reason: due.reason, note: due.note, source: due.source };
 
   const hit = hits.find((h) => may(h.reason));
   if (hit) return { verdict: "suppress", reason: hit.reason, note: hit.note, source: hit.source };

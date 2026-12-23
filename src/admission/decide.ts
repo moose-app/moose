@@ -166,7 +166,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
   }
 
   // Sends are recorded only where a duplicate could be held: elsewhere nothing reads the marker.
-  const reminds = (alert: AdmissionRequest["alert"]) => cfg.checks.duplicate.enabled && allowed("duplicate", alert, cfg.policy);
+  const reminds = (alert: AdmissionRequest["alert"]) => cfg.checks.duplicate.enabled && o.triage !== undefined && allowed("duplicate", alert, cfg.policy);
   // Not awaited: a slow Redis must not hold the answer.
   const markSent = (alert: AdmissionRequest["alert"], d: Decision, fp: string, t: number) => {
     if (d.verdict !== "suppress" && reminds(alert)) void o.state.markSent(fp, cfg.checks.duplicate.remindSec * 1000, t);

@@ -91,18 +91,25 @@ export class RedisAdmissionState implements AdmissionState, AdmissionMarkers {
   }
 
   async sent(fp: string, now: number): Promise<boolean> {
-    if (!this.redis) return (this.sentUntil.get(fp) ?? 0) > now;
-    return this.read(`admission:sent:${fp}`, false);
+    const local = (this.sentUntil.get(fp) ?? 0) > now;
+    if (!this.redis) return local;
+    try {
+      return (await this.redis.get(`admission:sent:${fp}`)) !== null || local;
+    } catch (err) {
+      this.failed(err);
+      return false;
+    }
   }
 
   async markSent(fp: string, ttlMs: number, now: number): Promise<void> {
     if (this.redis) {
       try {
         await this.redis.set(`admission:sent:${fp}`, "1", "PX", ttlMs);
+        return;
       } catch (err) {
+        // Kept in the Pod below, or every repeat would be sent while writes fail.
         this.failed(err);
       }
-      return;
     }
     this.sentUntil.delete(fp);
     for (const [k, until] of this.sentUntil) {

@@ -4,6 +4,7 @@ import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
 import type { Case } from "../src/admission/cases.js";
 import type { LiveQueries } from "../src/admission/live.js";
+import { fingerprint } from "../src/admission/fingerprint.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
 import { decideByPolicy, type Hit } from "../src/admission/policy.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
@@ -83,6 +84,29 @@ const request = (priority: number, job = "a", promql?: string): AdmissionRequest
 });
 const cases: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labels: {} }, note: "Known noisy." }];
 
+describe("a due reminder", () => {
+  const dup: Hit = { reason: "duplicate", note: "d", source: "check" };
+  const down: Hit = { reason: "collection_down", note: "c", source: "check" };
+  const due = (hits: Hit[], reasons: string, extra = "", firstAskedAt = NOW) =>
+    decideByPolicy({ hits, alert: { name: "Rule", priority: 1, frequency_sec: 60 }, cfg: cfgOf(`p1: { alerts: ["*"], suppressReasons: [${reasons}] }${extra}`).policy, state: { ...state, firstAskedAt, reminderDue: true } });
+
+  it("goes out although another hit could hold it", () => {
+    expect(due([down, dup], "duplicate, collection_down")).toEqual({ verdict: "annotate", reason: "duplicate", note: "d", source: "check" });
+  });
+
+  it("leaves the other hit in charge where duplicate may not suppress", () => {
+    expect(due([down, dup], "collection_down")).toMatchObject({ verdict: "suppress", reason: "collection_down" });
+  });
+
+  it("is not deferred", () => {
+    expect(due([dup], "duplicate, deferred", ", defer: { enabled: true }")).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+  });
+
+  it("does not let a known case through", () => {
+    expect(due([known], "duplicate, known_case")).toMatchObject({ verdict: "suppress", reason: "known_case" });
+  });
+});
+
 describe("through the endpoint", () => {
   it("does not release a cached suppress once the priority is no longer allowed", async () => {
     const cfg = cfgOf();
@@ -124,12 +148,14 @@ function fakeRedis(clock: () => number) {
   const data = new Map<string, { v: string; until: number }>();
   const redis = {
     broken: false,
+    readOnly: false,
     get: async (k: string) => {
       if (redis.broken && k.startsWith("admission:sent:")) throw new Error("down");
       const e = data.get(k);
       return e && e.until > clock() ? e.v : null;
     },
     set: async (k: string, v: string, mode: string, n: number, nx?: string) => {
+      if (redis.readOnly) throw new Error("READONLY");
       if (nx === "NX" && (await redis.get(k)) !== null) return null;
       data.set(k, { v, until: clock() + n * (mode === "EX" ? 1000 : 1) });
       return "OK";
@@ -146,14 +172,14 @@ describe("repeat reminders (checks.duplicate.remindSec)", () => {
   const triage = { reported: async () => true };
 
   /** `pods` deciders over one marker store, asking about one P1 group. */
-  function setup(o: { redis?: boolean; policy?: string; rest?: string } = {}) {
+  function setup(o: { redis?: boolean; policy?: string; rest?: string; triaged?: boolean } = {}) {
     let at = Date.parse("2026-12-01T00:00:00Z");
     const clock = () => at;
     const cfg = cfgOf(o.policy ?? policy, o.rest ?? rest);
     const redis = fakeRedis(clock);
     const pod = () => {
       const st = new RedisAdmissionState(o.redis ? (redis as unknown as AdmissionRedis) : undefined, log);
-      const decide = createDecide({ cfg, history, state: st, triage, log, now: clock });
+      const decide = createDecide({ cfg, history, state: st, ...(o.triaged !== false && { triage }), log, now: clock });
       return async (escalated = false) => {
         const req = request(1);
         req.groups[0]!.escalated = escalated;
@@ -219,11 +245,58 @@ describe("repeat reminders (checks.duplicate.remindSec)", () => {
     expect(await ask(mk(0))).toMatchObject({ verdict: "suppress", reason: "duplicate" });
   });
 
+  it("remembers a send in the Pod when Redis takes no writes", async () => {
+    const t = setup({ redis: true });
+    t.redis.readOnly = true;
+    const ask = t.pod();
+    await ask();
+    expect(await ask()).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+    t.advance(HOUR);
+    expect(await ask()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+    t.redis.broken = true;
+    expect(await ask()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+  });
+
+  describe("through createAdmission", () => {
+    const run = () => {
+      const cfg = cfgOf('p1: { alerts: ["*"] }');
+      const redis = fakeRedis(Date.now);
+      const st = new RedisAdmissionState(redis as unknown as AdmissionRedis, log);
+      const known: Case[] = [];
+      const decide = createDecide({ cfg: cfgOf(`p1: { alerts: ["*"], suppressReasons: [known_case, duplicate] }`), history, state: st, triage: { reported: async () => false }, cases: known, log });
+      const handle = createAdmission({ cfg, metrics: new AdmissionMetrics(), log, decide, override: decide.override });
+      const set = vi.spyOn(redis, "set");
+      const writes = () => set.mock.calls.filter(([k]) => k.startsWith("admission:sent:")).length;
+      return { st, known, writes, ask: async (req: AdmissionRequest) => (await handle(async () => req)).results[0] };
+    };
+
+    it("records the send when a cached suppress is overturned", async () => {
+      const t = run();
+      t.known.push(...cases);
+      const req = request(1);
+      expect(await t.ask(req)).toMatchObject({ verdict: "suppress", reason: "known_case" });
+      expect(t.writes()).toBe(0);
+      await t.st.setOff("Rule", 60);
+      expect(await t.ask(req)).toMatchObject({ verdict: "annotate" });
+      expect(t.writes()).toBe(1);
+      expect(await t.st.sent(fingerprint(req.org, req.alert.id, req.alert.updated_at, req.groups[0]!.labels), Date.now())).toBe(true);
+    });
+
+    it("does not refresh the marker on a cached admit", async () => {
+      const t = run();
+      const req = request(1);
+      expect(await t.ask(req)).toMatchObject({ verdict: "admit" });
+      expect(await t.ask(req)).toMatchObject({ verdict: "admit", source: "cache" });
+      expect(t.writes()).toBe(1);
+    });
+  });
+
   it.each([
     ["the duplicate check is off", "checks: { duplicate: { enabled: false } }", policy],
     ["the policy could not hold the group", rest, `suppressPriorities: [2], ${policy}`],
-  ])("writes no marker when %s", async (_name, checks, p) => {
-    const t = setup({ redis: true, rest: checks, policy: p });
+    ["triage is off", rest, policy, false],
+  ])("writes no marker when %s", async (_name, checks, p, triaged = true) => {
+    const t = setup({ redis: true, rest: checks, policy: p, triaged });
     const set = vi.spyOn(t.redis, "set");
     await t.pod()();
     expect(set.mock.calls.filter(([k]) => k.startsWith("admission:sent:"))).toEqual([]);
