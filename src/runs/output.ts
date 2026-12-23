@@ -54,6 +54,13 @@ function describe(v: ValidateFunction): string {
   return lines.join("\n");
 }
 
+/**
+ * On an output schema: move leaked fields back even from valid arguments, whatever tag or line break ends the field they
+ * are in, and refuse a leak that cannot be moved. For schemas whose optional fields must not get lost. A symbol, so it
+ * never goes to the model API.
+ */
+export const REPAIR_VALID = Symbol("repairValid");
+
 // Tool-call markup a model leaks into a string: `text</a>\n<parameter name="b">value of b`.
 const LEAKED_FIELD = /<parameter name="([^"<>]*)">/;
 const CLOSING_TAG = /^<\/([\w:-]+)>$/;
@@ -75,13 +82,30 @@ function splitClosingTags(text: string, field: string): { body: string; tags: st
   }
 }
 
+/** Whether `text`, right before a `<parameter>` tag, ends like a finished field; quoted markup sits mid-line. */
+const endsField = (text: string, field: string) => splitClosingTags(text, field).tags.length > 0 || text.slice(text.trimEnd().length).includes("\n");
+
+/** The first of the schema's fields leaked into a string field of `args`. */
+function leakedField(properties: Record<string, unknown>, args: unknown): string | undefined {
+  if (!isObj(args)) return undefined;
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value !== "string") continue;
+    const parts = value.split(LEAKED_FIELD);
+    for (let i = 1; i < parts.length; i += 2) if (Object.hasOwn(properties, parts[i]!) && endsField(parts[i - 1]!, key)) return parts[i];
+  }
+  return undefined;
+}
+
 const isText = (p: unknown) => !isObj(p) || p.type === "string" || (Array.isArray(p.enum) && p.enum.every((v) => typeof v === "string"));
 
 /** `args` with the fields leaked into string fields moved back, if the result then validates; else `args` itself. */
-function moveLeakedFields(validate: ValidateFunction, properties: Record<string, unknown>, args: unknown): unknown {
+function moveLeakedFields(validate: ValidateFunction, properties: Record<string, unknown>, args: unknown, repairValid: boolean): unknown {
   if (!isObj(args)) return args;
   const valid = validate(args);
   const out = { ...args };
+  // A model may leak a field and also send it empty.
+  const taken = (name: string) => Object.hasOwn(out, name) && !(repairValid && typeof out[name] === "string" && !out[name].trim());
+  let moved = false;
   for (const [key, value] of Object.entries(args)) {
     if (typeof value !== "string" || !value.includes('<parameter name="')) continue;
     // [own value, name, value, name, value, ...]
@@ -89,19 +113,19 @@ function moveLeakedFields(validate: ValidateFunction, properties: Record<string,
     if (parts.length === 1) continue;
     for (let i = 0; i < parts.length; i += 2) {
       const name = i === 0 ? key : parts[i - 1]!;
-      if (i > 0 && (!Object.hasOwn(properties, name) || Object.hasOwn(out, name))) return args;
+      if (i > 0 && (!Object.hasOwn(properties, name) || taken(name))) return args;
       const { body, tags } = splitClosingTags(parts[i]!, name);
       // Valid arguments may only quote the markup: a real leak then closes the field it is in.
-      if (valid && i < parts.length - 1 && tags[0] !== name) return args;
+      if (valid && i < parts.length - 1 && !(repairValid ? endsField(parts[i]!, name) : tags[0] === name)) return args;
       try {
         out[name] = isText(properties[name]) ? body : JSON.parse(body);
       } catch {
         return args;
       }
+      if (i > 0) moved = true;
     }
   }
-  const changed = Object.keys(out).length > Object.keys(args).length;
-  return changed && validate(out) ? out : args;
+  return moved && validate(out) ? out : args;
 }
 
 /**
@@ -118,7 +142,7 @@ export function submitOutputTool(schema: Record<string, unknown>, onValid: (outp
       "Deliver the result of this run. The arguments are the result and must match the schema exactly. Call it once, when the work is done; if it returns errors, fix them and call it again.",
     parameters,
     prepareArguments: (args: unknown) => {
-      const fixed = moveLeakedFields(validate, isObj(schema.properties) ? schema.properties : {}, args);
+      const fixed = moveLeakedFields(validate, isObj(schema.properties) ? schema.properties : {}, args, REPAIR_VALID in schema);
       if (fixed !== args) markRepaired(args as object);
       return fixed as never;
     },
@@ -126,6 +150,10 @@ export function submitOutputTool(schema: Record<string, unknown>, onValid: (outp
     execute: async (_id, params) => {
       if (!validate(params)) {
         return { content: [{ type: "text", text: `The output does not match the schema:\n${describe(validate)}\nFix it and call ${SUBMIT_TOOL} again.` }], details: undefined, isError: true };
+      }
+      const leaked = REPAIR_VALID in schema ? leakedField(isObj(schema.properties) ? schema.properties : {}, params) : undefined;
+      if (leaked) {
+        return { content: [{ type: "text", text: `A text field contains tool-call markup for "${leaked}". Pass "${leaked}" as its own argument, without the markup, and call ${SUBMIT_TOOL} again.` }], details: undefined, isError: true };
       }
       onValid(params);
       return { content: [{ type: "text", text: "Output accepted." }], details: undefined, terminate: true };

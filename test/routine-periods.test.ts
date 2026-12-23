@@ -7,7 +7,8 @@ import { createPortServer } from "../src/entries/http.js";
 import { classifyInput } from "../src/routines/engine.js";
 import { acquireLease, LEASE_TIMING, type LeaseTiming } from "../src/routines/lease.js";
 import type { Outbox } from "../src/routines/delivery.js";
-import { AGENT_OUTPUT_SCHEMA, AGENT_SUMMARY_SCHEMA, createRoutines, FireError } from "../src/routines/period.js";
+import { outputValidator, submitOutputTool } from "../src/runs/output.js";
+import { AGENT_OUTPUT_SCHEMA, createRoutines, FireError } from "../src/routines/period.js";
 import type { RunRecord } from "../src/routines/records.js";
 import { routineTypes } from "../src/routines/types.js";
 import { createJobRunner } from "../src/runs/job.js";
@@ -928,37 +929,77 @@ describe("agent routines", () => {
   it("runs one run with the routine's instructions and budget, the previous summary and state as memory", async () => {
     const store = new MemoryArtifactStore();
     store.objects.set("jobs/weekly/2026-11-19T09:00:00Z/run.json", { body: JSON.stringify({ state: "delivered" }), etag: '"r"' });
-    store.objects.set("jobs/weekly/2026-11-19T09:00:00Z/output.json", { body: JSON.stringify({ notify: false, summary: "quiet", report: "r", state: "s".repeat(9000) }), etag: '"o"' });
+    store.objects.set("jobs/weekly/2026-11-19T09:00:00Z/output.json", { body: JSON.stringify({ notify: false, summary: "q".repeat(5000), report: "r", state: "s".repeat(9000) }), etag: '"o"' });
     const h = harness({ store });
     await fire(h, {}, "weekly");
     await h.routines.idle();
     const input = h.model.inputs[0]!;
     expect(input).toMatchObject({ question: "Review the alerts.", outputSchema: AGENT_OUTPUT_SCHEMA, budget: { wallClockSec: 600 }, packs: ["assistant"] });
     const job = JSON.parse(input.jobInput!);
-    expect(job.previous_period.summary).toBe("quiet");
+    expect(job.previous_period.summary).toHaveLength(4000);
     expect(job.previous_period.state).toHaveLength(8000);
     expect(h.json(`${AGENT_DIR}output.json`)).toMatchObject({ notify: true, summary: "one finding" });
     expect(h.json(`${AGENT_DIR}run.json`)).toMatchObject({ kind: "agent", state: "delivered" });
     expect(h.json(`${AGENT_DIR}delivery-pending.json`).targets).toEqual(["slack:C0TEAM:all:en"]);
   });
 
-  it("asks for no report with report: false", async () => {
+  it("leaves the report to the instructions: a run without one is delivered", async () => {
     const cfg = cfgFor(`  tip:
     kind: agent
     trigger: { schedule: "0 9 * * *", timeZone: UTC }
     owner: { slack: C0TEST }
     instructions: Write a tip.
-    report: false
     delivery: { slack: [{ channel: C0TEAM, lang: en }] }
 `);
     const h = harness({ cfg, run: { answer: () => ({ output: { notify: true, summary: "a tip" } }) } });
     await fire(h, {}, "tip");
     await h.routines.idle();
-    expect(h.model.inputs[0]!.outputSchema).toBe(AGENT_SUMMARY_SCHEMA);
-    expect(AGENT_SUMMARY_SCHEMA).toMatchObject({ required: ["notify", "summary"], additionalProperties: false });
-    expect(Object.keys(AGENT_SUMMARY_SCHEMA.properties as object)).toEqual(["notify", "summary", "state"]);
-    expect(AGENT_SUMMARY_SCHEMA).toMatchObject({ properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn/) } } });
+    expect(h.model.inputs[0]!.outputSchema).toBe(AGENT_OUTPUT_SCHEMA);
+    expect(AGENT_OUTPUT_SCHEMA).toMatchObject({
+      required: ["notify", "summary"],
+      properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn, at most 38000 characters/) }, report: { description: expect.stringMatching(/Only when the instructions ask/) } },
+    });
     expect(h.json(`jobs/tip/${P}/run.json`).state).toBe("delivered");
+  });
+
+  it.each(["</parameter>\n", "</summary>", "\n"])("moves a report leaked into the summary back (closed by %j)", (closing) => {
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
+    const args = { notify: true, summary: `two problems${closing}<parameter name="report">*details*` };
+    expect(tool.prepareArguments!(args)).toEqual({ notify: true, summary: "two problems", report: "*details*" });
+  });
+
+  it("moves a report leaked into the state back, and leaves quoted markup alone", () => {
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
+    expect(tool.prepareArguments!({ notify: true, summary: "s", state: 'seen p1</parameter>\n<parameter name="report">*details*' })).toEqual({ notify: true, summary: "s", state: "seen p1", report: "*details*" });
+    const quoted = { notify: true, summary: '3 runs leaked <parameter name="command"> into their text' };
+    expect(tool.prepareArguments!(quoted)).toBe(quoted);
+    expect(outputValidator(AGENT_OUTPUT_SCHEMA)(quoted)).toBe(true);
+    for (const name of ["report", "state"]) {
+      const own = { notify: true, summary: `3 runs leaked <parameter name="${name}"> into the summary; fix the prompt` };
+      expect(tool.prepareArguments!(own)).toBe(own);
+    }
+    expect(JSON.stringify(tool.parameters)).not.toMatch(/"not"|repairValid/);
+  });
+
+  it("moves a leaked report over an empty one", () => {
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
+    expect(tool.prepareArguments!({ notify: true, summary: 'two problems</summary>\n<parameter name="report">*details*', report: "" })).toEqual({ notify: true, summary: "two problems", report: "*details*" });
+  });
+
+  it("refuses a leak it cannot move, and accepts quoted markup and a long message", async () => {
+    const got: unknown[] = [];
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, (v) => got.push(v));
+    const submit = (args: object) => tool.execute("id", tool.prepareArguments!(args));
+    const bad = await submit({ notify: true, summary: 'two problems</summary>\n<parameter name="notify">true</notify>\n<parameter name="report">*details*' });
+    expect(bad).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/markup for "notify"/) }] });
+    expect(got).toEqual([]);
+    const fine = [{ notify: true, summary: 'leaked <parameter name="report"> into it' }, { notify: true, summary: "x".repeat(6000) }];
+    for (const args of fine) await submit(args);
+    expect(got).toEqual(fine);
+  });
+
+  it("accepts an empty report", () => {
+    expect(outputValidator(AGENT_OUTPUT_SCHEMA)({ notify: true, summary: "a tip", report: "" })).toBe(true);
   });
 
   it("counts a when_findings period with nothing to report as delivered, with no targets", async () => {

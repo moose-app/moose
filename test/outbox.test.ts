@@ -439,6 +439,12 @@ describe("outbox: agent routines", () => {
     return loadBundle({ kind: "agent", dir: AGENT_DIR, store, routine: "weekly", period: P });
   };
 
+  it("treats a blank report as none", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "a tip", report: " \n" });
+    expect((await bundle.part("all", "en"))!.attachments).toEqual({});
+    expect(await bundle.page()).toMatchObject({ body: "<p>a tip</p>", attachments: {} });
+  });
+
   it("defuses mentions in the summary, keeping links and formatting", async () => {
     const bundle = await agentBundle({ notify: true, summary: "*Hi* <!channel> <@U123> <!subteam^S1|ops> <@x<!here> @everyone <https://example.com|docs>" });
     expect((await bundle.part("all", "en"))!.slack).toBe("*Hi* &lt;!channel> &lt;@U123> &lt;!subteam^S1|ops> &lt;@x&lt;!here> @\u2060everyone <https://example.com|docs>");

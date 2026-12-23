@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type { ArtifactStore } from "../artifacts/index.js";
 import type { Config, JobCaller, Routine } from "../config/index.js";
 import { JobRequestError, type JobRunner } from "../runs/job.js";
+import { REPAIR_VALID } from "../runs/output.js";
 import type { SkillExecutor } from "../sandbox/exec.js";
 import { endRoutineSpan, spanTraceId, startRoutineSpan, traceparentOf } from "../telemetry/spans.js";
 import { PeriodFailed, runPipeline, Stop, type PeriodHandle } from "./engine.js";
@@ -40,32 +41,31 @@ const DELIVERY_BUDGET_SEC = 600;
 /** An agent routine's memory: the previous period's summary and state, at most this long. */
 const MAX_SUMMARY_CHARS = 4000;
 const MAX_STATE_CHARS = 8000;
+/** An agent routine's message: the Outbox cuts a Slack text at 38,000 characters. */
+const MAX_MESSAGE_CHARS = 38_000;
 /** Periods looked at, newest first, for the previous completed one. */
 const MAX_PREVIOUS_SCAN = 60;
 const PREVIOUS_BATCH = 6;
 
-/** The output of an agent routine's run (S-D17): fixed, but for `report: false`. */
+/** The output of an agent routine's run (S-D17): fixed; the instructions decide whether there is a report. */
 export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
     notify: { type: "boolean", description: "Whether there is anything worth posting (delivery.notify when_findings posts only then)" },
-    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "A short summary; the next period reads it as its memory" },
-    report: { type: "string", minLength: 1, description: "The full report, in Slack mrkdwn" },
+    summary: {
+      type: "string",
+      minLength: 1,
+      maxLength: MAX_MESSAGE_CHARS,
+      description: `The whole message to post, in Slack mrkdwn, at most ${MAX_MESSAGE_CHARS} characters; the next period also reads its first ${MAX_SUMMARY_CHARS} as its memory`,
+    },
+    // No minLength: some models send "" for a field they leave out; the bundle ignores it.
+    report: { type: "string", description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
     state: { type: "string", maxLength: MAX_STATE_CHARS, description: "Optional notes for the next period (ids to keep, open items)" },
   },
-  required: ["notify", "summary", "report"],
-  additionalProperties: false,
-};
-
-const { report: _report, ...withoutReport } = AGENT_OUTPUT_SCHEMA.properties as Record<string, unknown>;
-/** The same for a routine with `report: false`, whose summary is the whole message. */
-export const AGENT_SUMMARY_SCHEMA: Record<string, unknown> = {
-  ...AGENT_OUTPUT_SCHEMA,
-  properties: {
-    ...withoutReport,
-    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "The message to post, in Slack mrkdwn; the next period also reads it as its memory" },
-  },
   required: ["notify", "summary"],
+  additionalProperties: false,
+  // The report is optional, so the arguments are valid without one that leaked into another field.
+  [REPAIR_VALID]: true,
 };
 
 export class FireError extends Error {
@@ -448,7 +448,7 @@ export function createRoutines(o: RoutinesOptions) {
     try {
       r = await p.refreshing(
         o.jobs.runJob(
-          { routine: p.i.name, period: p.i.period, dryRun: p.i.dryRun, input, outputSchema: routine.report ? AGENT_OUTPUT_SCHEMA : AGENT_SUMMARY_SCHEMA, instructions: routine.instructions, ...(routine.budget && { budget: routine.budget }) },
+          { routine: p.i.name, period: p.i.period, dryRun: p.i.dryRun, input, outputSchema: AGENT_OUTPUT_SCHEMA, instructions: routine.instructions, ...(routine.budget && { budget: routine.budget }) },
           { caller: p.i.caller, signal: p.signal, ...(p.traceparent && { traceparent: p.traceparent }) },
         ),
       );
