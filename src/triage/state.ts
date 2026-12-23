@@ -2,6 +2,7 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { sharedStateErrors } from "../entries/metrics.js";
 import type { TriageMemory } from "./followup.js";
+import type { PeerImage } from "../peers/types.js";
 import type { Rendered } from "./render.js";
 
 /** One Slack message an alert firing was posted as: its channel and ts. */
@@ -20,6 +21,8 @@ export interface Snapshot {
    * burst member, its leader's. Missing on snapshots published before replies named it.
    */
   shows?: { firing: string; record: string };
+  /** Peer images of the full run, uploaded once per thread when this snapshot is shown there. */
+  peerImages?: PeerImage[];
 }
 
 /** A thread and the bot's reply in it: a ts once posted, "posting" while one Pod is posting it. */
@@ -62,6 +65,8 @@ export interface TriageState {
   setReply(firing: string, thread: AlertThread, replyTs: string): Promise<void>;
   /** Gives up a claimed reply that couldn't be posted, so a later fan-out claims and posts it again. */
   releaseReply(firing: string, thread: AlertThread): Promise<void>;
+  /** True for the one caller that is to post this thread's peer images (once per firing and thread). */
+  claimPeerImages(firing: string, thread: AlertThread): Promise<boolean>;
   publish(firing: string, s: Snapshot): Promise<void>;
   snapshot(firing: string): Promise<Snapshot | undefined>;
   /** What a follow-up in one of the firing's threads is told of its triage; kept once the triage ends. */
@@ -99,6 +104,7 @@ const threadId = (t: AlertThread) => `${t.channel}/${t.ts}`;
 interface Entry {
   claimed: boolean;
   threads: Map<string, ThreadState>;
+  peerImages?: Set<string>;
   snapshot?: Snapshot;
   burst?: BurstState;
   memory?: TriageMemory;
@@ -164,6 +170,14 @@ export class MemoryTriageState implements TriageState {
   async releaseReply(firing: string, thread: AlertThread): Promise<void> {
     const t = this.entry(firing).threads.get(threadId(thread));
     if (t?.reply === POSTING) delete t.reply;
+  }
+
+  async claimPeerImages(firing: string, thread: AlertThread): Promise<boolean> {
+    const e = this.entry(firing);
+    e.peerImages ??= new Set();
+    if (e.peerImages.has(threadId(thread))) return false;
+    e.peerImages.add(threadId(thread));
+    return true;
   }
 
   async publish(firing: string, s: Snapshot): Promise<void> {
@@ -285,6 +299,7 @@ export class RedisTriageState implements TriageState {
       replies: `triage:replies:${firing}`,
       snapshot: `triage:snapshot:${firing}`,
       memory: `triage:memory:${firing}`,
+      peerImages: `triage:peer-images:${firing}`,
     };
   }
 
@@ -362,6 +377,18 @@ export class RedisTriageState implements TriageState {
         await this.client.hdel(this.keys(firing).replies, threadId(thread));
       },
       () => this.local.releaseReply(firing, thread),
+    );
+  }
+
+  claimPeerImages(firing: string, thread: AlertThread): Promise<boolean> {
+    const k = this.keys(firing);
+    return this.op(
+      "claim peer images",
+      async () => {
+        const res = await this.client.multi().sadd(k.peerImages, threadId(thread)).pexpire(k.peerImages, this.ttlMs).exec();
+        return res?.[0]?.[1] === 1;
+      },
+      () => this.local.claimPeerImages(firing, thread),
     );
   }
 

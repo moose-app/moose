@@ -31,5 +31,7 @@ export interface Notifier {
   reply(target: ReplyTarget, text: string, blocks?: unknown[]): Promise<void>;
   /** Visible only to `user`. `blocks` carry the rich layout like `reply`. */
   ephemeral?(target: ReplyTarget, user: string, text: string, blocks?: unknown[]): Promise<void>;
+  /** Posts a file (peer images) into the target's thread. Absent when the transport cannot upload files. */
+  upload?(target: ReplyTarget, file: { bytes: Uint8Array; name: string; title: string }): Promise<void>;
   react(target: ReplyTarget, ts: string, emoji: string): Promise<void>;
 }

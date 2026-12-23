@@ -2,6 +2,7 @@ import type { AdmissionMetrics } from "../admission/metrics.js";
 import type { PeerMetrics } from "../peers/metrics.js";
 import type { RunManager } from "../runs/manager.js";
 import type { Slots } from "../sandbox/slots.js";
+import { renderRouteDecisionMetrics } from "../router/metrics.js";
 
 // GET /metrics on the in-cluster port, in the Prometheus text format. Only counts under fixed labels: no session,
 // user or question ever becomes a label.
@@ -88,6 +89,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       "# TYPE neotags_shared_state_errors_total counter",
       ...Object.entries(sharedStateErrors).map(([op, n]) => `neotags_shared_state_errors_total{op="${op}"} ${n}`),
       ...renderLlmMetrics(),
+      ...renderRouteDecisionMetrics(),
       ...(o.admission?.render() ?? []),
       ...(o.peers?.render() ?? []),
       "",

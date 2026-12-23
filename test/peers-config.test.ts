@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { stringify } from "yaml";
-import { describe, expect, it, vi } from "vitest";
-import { configWarnings, loadConfig } from "../src/config/index.js";
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 const env = (extra: Record<string, string> = {}) => ({ ...base, ...extra });
@@ -44,9 +44,11 @@ describe("peers config schema", () => {
     expect(c.peers.net).toMatchObject({
       transport: "relay",
       notFor: "",
+      entries: ["triage", "slack", "o2"],
       mode: ["consult"],
       state: "off",
       allowedChannels: [],
+      allowedDmUsers: [],
       shareThread: false,
       timeoutSec: 1200,
       queueWaitSec: { default: 60, qa: 300 },
@@ -181,27 +183,3 @@ describe("triage.channelPacks checks", () => {
   });
 });
 
-describe("delegate mode warning", () => {
-  it("is a warning, not an error, and names the peer", () => {
-    const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
-    try {
-      const c = cfgFor({ peers: peer({ mode: ["delegate", "consult"] }) });
-      expect(configWarnings(c).join("\n")).toMatch(/peers\.net.*delegate.*phase 1/);
-      expect(c.peers.net?.mode).toEqual(["delegate", "consult"]);
-      expect(configWarnings(cfgFor({ peers: peer({ mode: ["consult"] }) }))).toEqual([]);
-    } finally {
-      emit.mockRestore();
-    }
-  });
-
-  it("loadConfig emits the warning as a process warning without failing", () => {
-    const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
-    try {
-      const c = cfgFor({ peers: peer({ mode: ["delegate"] }) });
-      expect(c.peers.net?.mode).toEqual(["delegate"]);
-      expect(emit).toHaveBeenCalledWith(expect.stringContaining('peers.net: mode "delegate"'), "NeotagsConfigWarning");
-    } finally {
-      emit.mockRestore();
-    }
-  });
-});

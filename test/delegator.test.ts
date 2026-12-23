@@ -4,7 +4,7 @@ import { stringify } from "yaml";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, type Config } from "../src/config/index.js";
-import { Delegator, type PeerCall } from "../src/peers/delegator.js";
+import { Delegator, type PeerCall, type PeerPlace } from "../src/peers/delegator.js";
 import type { RequesterSigner } from "../src/peers/jwt.js";
 import { PeerMetrics } from "../src/peers/metrics.js";
 import { MemoryPeerTaskStore, PeerStoreUnavailable } from "../src/peers/store.js";
@@ -150,6 +150,8 @@ async function finishTask(
   expect(r).toMatchObject({ ok: true });
 }
 
+const triagePlace = (channel = "C1"): PeerPlace => ({ source: "triage", channel, lang: "en" });
+
 describe("Delegator.consultable", () => {
   beforeEach(async () => {
     await telemetry.flush();
@@ -184,7 +186,7 @@ describe("Delegator.consultable", () => {
         ],
       }),
     );
-    const { peers: list, unreachable } = await h.delegator.consultable("C1");
+    const { peers: list, unreachable } = await h.delegator.consultable(triagePlace("C1"));
     expect(unreachable).toEqual([]);
     expect(list).toEqual([
       {
@@ -207,18 +209,18 @@ describe("Delegator.consultable", () => {
 
     // The card is cached 30 s.
     const spy = vi.spyOn(h.store, "card");
-    expect((await h.delegator.consultable("C1")).peers).toHaveLength(1);
+    expect((await h.delegator.consultable(triagePlace("C1"))).peers).toHaveLength(1);
     expect(spy.mock.calls.filter(([p]) => p === "net")).toHaveLength(0);
     h.clock.t += 30_001;
-    expect((await h.delegator.consultable("C1")).peers).toHaveLength(1);
+    expect((await h.delegator.consultable(triagePlace("C1"))).peers).toHaveLength(1);
     expect(spy.mock.calls.filter(([p]) => p === "net")).toHaveLength(1);
   });
 
   it("respects allowedChannels and drops skills from the card that are not readOnly", async () => {
     const h = harness({ cfg: makeCfg({ allowedChannels: ["C2"] }) });
     await h.store.hello("net", storedCard());
-    expect(await h.delegator.consultable("C1")).toEqual({ peers: [], unreachable: [] });
-    expect((await h.delegator.consultable("C2")).peers).toHaveLength(1);
+    expect(await h.delegator.consultable(triagePlace("C1"))).toEqual({ peers: [], unreachable: [] });
+    expect((await h.delegator.consultable(triagePlace("C2"))).peers).toHaveLength(1);
     await h.store.hello(
       "net",
       storedCard({
@@ -229,29 +231,110 @@ describe("Delegator.consultable", () => {
     );
     // Cached card still readOnly; after the TTL the non-readOnly card leaves no skills and the peer is not listed.
     h.clock.t += 30_001;
-    expect(await h.delegator.consultable("C2")).toEqual({ peers: [], unreachable: [] });
+    expect(await h.delegator.consultable(triagePlace("C2"))).toEqual({ peers: [], unreachable: [] });
   });
 
   it("reports a store outage while reading the card as unreachable, not absence, and does not cache the failure", async () => {
     const h = harness();
     const cardSpy = vi.spyOn(h.store, "card").mockRejectedValueOnce(new PeerStoreUnavailable("down"));
     // Unreachable is distinguishable from no peers: the peer is named and offered to nobody, but it is not absence.
-    expect(await h.delegator.consultable("C1")).toEqual({ peers: [], unreachable: ["net"] });
+    expect(await h.delegator.consultable(triagePlace("C1"))).toEqual({ peers: [], unreachable: ["net"] });
     // The outage was not cached: the very next call reads the store again, and once the card is there it is offered
     // immediately, without waiting out the 30 s card TTL.
     expect(cardSpy).toHaveBeenCalledTimes(1);
     await h.store.hello("net", storedCard());
-    expect((await h.delegator.consultable("C1")).peers).toHaveLength(1);
+    expect((await h.delegator.consultable(triagePlace("C1"))).peers).toHaveLength(1);
     expect(cardSpy).toHaveBeenCalledTimes(2);
 
     // A card that genuinely does not exist is absence (and is cached): no unreachable entry.
     const other = harness({ cfg: makeCfg({}, { "no-card": { ...peerYaml().net, state: "on", keyFromEnv: "PEER_D_KEY" } }) });
-    expect(await other.delegator.consultable("C1")).toEqual({ peers: [], unreachable: [] });
+    expect(await other.delegator.consultable(triagePlace("C1"))).toEqual({ peers: [], unreachable: [] });
     // The absence was cached: a card appearing within the TTL is not seen until it expires.
     await other.store.hello("net", storedCard());
-    expect(await other.delegator.consultable("C1")).toEqual({ peers: [], unreachable: [] });
+    expect(await other.delegator.consultable(triagePlace("C1"))).toEqual({ peers: [], unreachable: [] });
     other.clock.t += 30_001;
-    expect((await other.delegator.consultable("C1")).peers).toHaveLength(1);
+    expect((await other.delegator.consultable(triagePlace("C1"))).peers).toHaveLength(1);
+  });
+});
+
+describe("Delegator.consultable place semantics", () => {
+  const slackChannel = (channel: string, user = "U1"): PeerPlace => ({ source: "slack", channel, user, lang: "en" });
+  const slackDm = (user: string): PeerPlace => ({ source: "slack", dm: true, user, lang: "en" });
+  const o2 = (user: string): PeerPlace => ({ source: "o2", user, lang: "en" });
+  const names = (r: { peers: { name: string }[] }) => r.peers.map((p) => p.name).sort();
+
+  it("offers every allowed channel, DM and O2 place when both allowed lists are empty", async () => {
+    const h = harness();
+    await h.store.hello("net", storedCard());
+    for (const place of [slackChannel("C9"), slackDm("U9"), o2("user@example.com"), triagePlace("C9")]) {
+      expect(names(await h.delegator.consultable(place))).toEqual(["net"]);
+    }
+    // One offered run counted per place source; no metric for a place that was not offered.
+    const rendered = h.metrics.render();
+    expect(rendered).toContain('neotags_peer_offered_runs_total{peer="net",source="slack"} 2');
+    expect(rendered).toContain('neotags_peer_offered_runs_total{peer="net",source="o2"} 1');
+    expect(rendered).toContain('neotags_peer_offered_runs_total{peer="net",source="triage"} 1');
+  });
+
+  it("uses allowedChannels for channels and triage, allowedDmUsers for DMs, and O2 by entries alone", async () => {
+    const h = harness({ cfg: makeCfg({ allowedChannels: ["C2"], allowedDmUsers: ["U2"] }) });
+    await h.store.hello("net", storedCard());
+    expect(names(await h.delegator.consultable(slackChannel("C2")))).toEqual(["net"]);
+    expect(names(await h.delegator.consultable(slackChannel("C1")))).toEqual([]);
+    expect(names(await h.delegator.consultable(slackDm("U2")))).toEqual(["net"]);
+    expect(names(await h.delegator.consultable(slackDm("U1")))).toEqual([]);
+    expect(names(await h.delegator.consultable(triagePlace("C2")))).toEqual(["net"]);
+    expect(names(await h.delegator.consultable(triagePlace("C1")))).toEqual([]);
+    // O2 has no channel: allowed when its entries include o2, whatever the channel lists say.
+    expect(names(await h.delegator.consultable(o2("user@example.com")))).toEqual(["net"]);
+  });
+
+  it("offers a peer only from the sources in its entries", async () => {
+    const h = harness({ cfg: makeCfg({ entries: ["o2"] }) });
+    await h.store.hello("net", storedCard());
+    expect(names(await h.delegator.consultable(o2("user@example.com")))).toEqual(["net"]);
+    expect(names(await h.delegator.consultable(slackChannel("C1")))).toEqual([]);
+    expect(names(await h.delegator.consultable(triagePlace("C1")))).toEqual([]);
+    const slackOnly = harness({ cfg: makeCfg({ entries: ["slack"] }) });
+    await slackOnly.store.hello("net", storedCard());
+    expect(names(await slackOnly.delegator.consultable(slackDm("U1")))).toEqual(["net"]);
+    expect(names(await slackOnly.delegator.consultable(o2("user@example.com")))).toEqual([]);
+    expect(slackOnly.metrics.render()).toContain('neotags_peer_offered_runs_total{peer="net",source="slack"} 1');
+    expect(slackOnly.metrics.render()).toContain('neotags_peer_offered_runs_total{peer="net",source="o2"} 0');
+  });
+
+  it("restricts to the names in only when given", async () => {
+    const h = harness({
+      cfg: makeCfg({}, { other: { ...peerYaml().net, mode: ["delegate"], keyFromEnv: "PEER_A_KEY" } }),
+    });
+    await h.store.hello("net", storedCard());
+    await h.store.hello("other", storedCard());
+    expect(names(await h.delegator.consultable(triagePlace("C1")))).toEqual(["net"]);
+    expect(names(await h.delegator.consultable(triagePlace("C1"), ["other"]))).toEqual(["other"]);
+    expect(names(await h.delegator.consultable(triagePlace("C1"), ["net"]))).toEqual([]);
+    expect(names(await h.delegator.consultable(triagePlace("C1"), ["missing"]))).toEqual([]);
+    expect(h.metrics.render()).toContain('neotags_peer_offered_runs_total{peer="other",source="triage"} 1');
+  });
+
+  it("offers a delegate-only peer to its peer route (only set) but not to consult, and an only peer with no card as unreachable", async () => {
+    const h = harness({
+      cfg: makeCfg({}, { "delegate-only": { ...peerYaml().net, mode: ["delegate"], keyFromEnv: "PEER_A_KEY" } }),
+    });
+    await h.store.hello("net", storedCard());
+    await h.store.hello("delegate-only", storedCard());
+    // Without only, delegate-only has no consult mode: not offered.
+    expect(names(await h.delegator.consultable(slackChannel("C1")))).toEqual(["net"]);
+    // Its peer route names it in only: offered with its readOnly card skills.
+    expect(names(await h.delegator.consultable(slackChannel("C1"), ["delegate-only"]))).toEqual(["delegate-only"]);
+    // The only peer's card is gone: its route still reports the blind spot instead of dropping it silently.
+    const missing = harness({ cfg: makeCfg({}, { "no-card": { ...peerYaml().net, mode: ["delegate"], keyFromEnv: "PEER_A_KEY" } }) });
+    expect(await missing.delegator.consultable(slackChannel("C1"), ["no-card"])).toEqual({ peers: [], unreachable: ["no-card"] });
+    expect(await missing.delegator.consultable(slackChannel("C1"))).toEqual({ peers: [], unreachable: [] });
+    // The only peer's card has no read-only skill in common with the config: also unreachable for its route.
+    const noSkill = harness({ cfg: makeCfg({}, { "no-skill": { ...peerYaml().net, mode: ["delegate"], skills: ["versions"], keyFromEnv: "PEER_A_KEY" } }) });
+    await noSkill.store.hello("no-skill", storedCard());
+    expect(await noSkill.delegator.consultable(slackChannel("C1"), ["no-skill"])).toEqual({ peers: [], unreachable: ["no-skill"] });
+    expect(await noSkill.delegator.consultable(slackChannel("C1"))).toEqual({ peers: [], unreachable: [] });
   });
 });
 
@@ -291,7 +374,7 @@ describe("Delegator.call", () => {
       detail: "full log excerpt",
       data: { rows: 3 },
       table: { columns: ["pod", "n"], rows: [["p1", "2"]] },
-      images: 1,
+      images: [{ key: `peers/net/${taskId}/f1.png`, name: "chart.png", mimeType: "image/png" }],
       attempts: 1,
     });
     expect(out.durationMs).toBe(500);

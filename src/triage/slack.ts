@@ -17,6 +17,9 @@ export interface TriageWebApi {
     history(a: { channel: string; latest: string; oldest: string; inclusive: true; limit: 1; include_all_metadata: true }): Promise<{ messages?: SlackMessageLike[] }>;
     replies(a: { channel: string; ts: string; limit: number; cursor?: string; include_all_metadata?: true }): Promise<{ messages?: SlackMessageLike[]; response_metadata?: { next_cursor?: string } }>;
   };
+  files?: {
+    uploadV2(a: { channel_id: string; thread_ts: string; file: Buffer; filename: string; title: string }): Promise<unknown>;
+  };
 }
 
 interface TextObj {
@@ -130,6 +133,10 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
     },
     async notice(channel: string, threadTs: string, user: string, text: string) {
       await api.chat.postEphemeral({ channel, user, thread_ts: threadTs, text });
+    },
+    async upload(channel, threadTs, file) {
+      if (!api.files) throw new Error("the Slack client cannot upload files");
+      await api.files.uploadV2({ channel_id: channel, thread_ts: threadTs, file: Buffer.from(file.bytes), filename: file.name, title: file.title });
     },
   };
 }

@@ -35,6 +35,23 @@ export interface Jwk { kty: "OKP"; crv: "Ed25519"; x: string; kid: string; alg: 
 // The store-facing types (the store interface itself is in store.ts, with its memory implementation): here so every
 // other slice imports the peer types from one place.
 
+export type ImageMime = "image/png" | "image/jpeg";
+
+/** Where the relay stored a peer's uploaded image: the one place the key format lives (relay writes, delegator reads). */
+export function peerImageKey(peer: string, taskId: string, sha: string, mime: ImageMime): string {
+  return `peers/${peer}/${taskId}/${sha}.${mime === "image/png" ? "png" : "jpg"}`;
+}
+
+/** An image a peer attached to its answer, ready to be posted in the Slack thread. */
+export interface PeerImage {
+  /** ArtifactStore key of the stored bytes. */
+  key: string;
+  name: string;
+  mimeType: ImageMime;
+  peer: string;
+  displayName: string;
+}
+
 export type PeerTaskState = "queued" | "leased" | "running" | "canceling" | "completed" | "needs_input" | "failed" | "rejected" | "canceled";
 export interface StoredCard { card: AgentCard; agent: { name: string; version: string }; slots: Record<string, number>; at: number }
 export interface NewPeerTask { taskId: string; peer: string; kind: string; skill: string; contextId: string; message: PeerMessage; requester: Requester; traceparent?: string; submitTrace?: string; deadlineMs: number; queueWaitMs: number; mode: "wait" }

@@ -221,6 +221,9 @@ describe.runIf(url)("shared state on Redis", () => {
     await pod2.join("f1", c2);
     expect([await pod1.claim("f1"), await pod2.claim("f1")]).toEqual([true, false]);
     expect([await pod2.claimReply("f1", c1), await pod1.claimReply("f1", c1)]).toEqual([true, false]);
+    // Peer images are claimed once per firing and thread across Pods.
+    expect([await pod1.claimPeerImages("f1", c1), await pod2.claimPeerImages("f1", c1)]).toEqual([true, false]);
+    expect([await pod2.claimPeerImages("f1", c2), await pod1.claimPeerImages("f1", c2)]).toEqual([true, false]);
     await pod2.setReply("f1", c1, "1.5");
     const threads = await pod1.threads("f1");
     expect(threads.sort((x, y) => x.channel.localeCompare(y.channel))).toEqual([{ ...c1, reply: "1.5" }, c2]);
@@ -241,6 +244,7 @@ describe.runIf(url)("shared state on Redis", () => {
     clients.push(raw);
     expect(await raw.pttl(`${b}:triage:replies:f1`)).toBeGreaterThan(23 * 3600_000);
     expect(await raw.pttl(`${b}:triage:memory:f1`)).toBeGreaterThan(23 * 3600_000);
+    expect(await raw.pttl(`${b}:triage:peer-images:f1`)).toBeGreaterThan(23 * 3600_000);
   });
 
   it("shares exact marks and a text alert's first post across Pods, and opens a new window after it", async () => {
