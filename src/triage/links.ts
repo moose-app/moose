@@ -1,18 +1,21 @@
 import type { Evidence, Ledger } from "./ledger.js";
 import { logsLink } from "./ledger.js";
 
-/** Microseconds of an RFC 3339 time or epoch seconds, as O2's pages take `from` and `to`; undefined when unreadable. */
+/** Microseconds of an RFC 3339 time or an epoch in seconds, milliseconds or microseconds (told apart by size), as O2's pages take `from` and `to`; undefined when unreadable. */
 function micros(t: string | undefined): number | undefined {
   if (!t) return undefined;
-  const ms = /^\d+(\.\d+)?$/.test(t) ? Number(t) * 1000 : Date.parse(t);
+  const n = Number(t);
+  const ms = /^\d+(\.\d+)?$/.test(t) ? (n < 1e11 ? n * 1000 : n < 1e14 ? n : n / 1000) : Date.parse(t);
   return Number.isFinite(ms) ? Math.round(ms * 1000) : undefined;
 }
 
 /** O2's metrics page with a PromQL query and its window: the page's own share-link scheme (buildMetricsUrl). */
 export function metricsLink(baseUrl: string, org: string, promql: NonNullable<Evidence["promql"]>): string {
   const params = new URLSearchParams({ org_identifier: org, query_type: "promql", query: Buffer.from(promql.query, "utf8").toString("base64") });
-  const from = micros(promql.start);
-  const to = micros(promql.end);
+  let from = micros(promql.start);
+  let to = micros(promql.end);
+  // An instant query (start == end) has no window to show: 5 minutes either side of it.
+  if (from !== undefined && from === to) [from, to] = [from - 300e6, to + 300e6];
   if (from !== undefined && to !== undefined && to > from) {
     params.set("from", String(from));
     params.set("to", String(to));

@@ -17,6 +17,7 @@ import {
 } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { ARGS_REPAIRED, wasRepaired } from "../agent/executed.js";
 import { messageText, thinkingChars } from "../agent/message.js";
 import { recordLlmUsage } from "../entries/metrics.js";
 import { redact } from "../integrations/redact.js";
@@ -463,7 +464,7 @@ export function endRunSpan(span: Span, o: RunSpanOutcome) {
  * or the tool errors. Parented to `parent` (the run) when given, else to the active span at the call.
  */
 export class ToolSpans {
-  private open = new Map<string, { span: Span; denied?: string }>();
+  private open = new Map<string, { span: Span; args: unknown; denied?: string }>();
 
   constructor(private o: { captureContent: boolean; parent?: Context }) {}
 
@@ -478,7 +479,7 @@ export class ToolSpans {
       };
       if (this.o.captureContent) attributes["gen_ai.tool.call.arguments"] = recorded(JSON.stringify(call.args ?? null));
       const span = tracer.startSpan(`execute_tool ${call.name}`, { kind: SpanKind.INTERNAL, attributes }, this.o.parent ?? context.active());
-      this.open.set(call.id, { span });
+      this.open.set(call.id, { span, args: call.args });
     }, undefined);
   }
 
@@ -499,6 +500,7 @@ export class ToolSpans {
     guarded(() => {
       try {
         if (call.attributes) t.span.setAttributes(call.attributes);
+        if (wasRepaired(t.args)) t.span.setAttribute(ARGS_REPAIRED, true);
         if (this.o.captureContent) {
           if (call.args !== undefined) t.span.setAttribute("gen_ai.tool.call.arguments", recorded(JSON.stringify(call.args)));
           t.span.setAttribute("gen_ai.tool.call.result", recorded(call.output));

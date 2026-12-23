@@ -27,3 +27,11 @@ export function spanAttributes(result: unknown): Record<string, number | string 
   }
   return Object.keys(out).length ? out : undefined;
 }
+
+/** Span attribute of a call whose arguments were repaired before validation. */
+export const ARGS_REPAIRED = "neotags.tool.args_repaired";
+// pi gives `prepareArguments` the same object its start event carries, and `execute` only a copy: so not result details.
+const repaired = new WeakSet<object>();
+/** `args`: the model's own arguments, as `prepareArguments` got them. */
+export const markRepaired = (args: object): void => void repaired.add(args);
+export const wasRepaired = (args: unknown): boolean => typeof args === "object" && args !== null && repaired.has(args);

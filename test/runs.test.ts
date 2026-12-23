@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { compactToBudget, STUB } from "../src/runs/budget.js";
 import { contextPackage } from "../src/runs/degrade.js";
 import { RateLimiter, limitKey } from "../src/runs/limits.js";
+import { userPrompt } from "../src/runs/prompt.js";
 import { RunManager, type RunManagerOptions } from "../src/runs/manager.js";
 import { RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome } from "../src/runs/types.js";
 
@@ -354,5 +355,11 @@ describe("context package", () => {
     expect(text).toContain("password=[REDACTED]");
     expect(text).not.toContain("empty");
     expect(text).not.toContain("stream");
+  });
+});
+
+describe("userPrompt", () => {
+  it("gives the current time in epoch microseconds too", () => {
+    expect(userPrompt(q("s1"), new Date("2026-11-07T12:00:00Z"))).toContain("Current time: 2026-11-07T12:00:00.000Z (1794052800000000 microseconds since the epoch)");
   });
 });

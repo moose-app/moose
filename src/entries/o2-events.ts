@@ -1,4 +1,4 @@
-import { isObj, LIST_ALERTS, LIST_DASHBOARDS, splitToolName, type ListedAlert, type ListedDashboard } from "../guardrails/tools.js";
+import { isObj, LIST_ALERTS, LIST_DASHBOARDS, splitToolName, type ListedAlert, type ListedDashboard, PAST_WINDOW_NOTE } from "../guardrails/tools.js";
 import type { AnswerLang } from "../lang.js";
 import { redact } from "../integrations/redact.js";
 
@@ -188,7 +188,8 @@ function dataRows(data: string, format: unknown): number | undefined {
 export function resultSummary(output: string): { count?: number; took?: number } | undefined {
   let v: unknown;
   try {
-    v = JSON.parse(output);
+    // The guard may append a note after the JSON.
+    v = JSON.parse(output.split(PAST_WINDOW_NOTE)[0]!);
   } catch {
     return undefined;
   }

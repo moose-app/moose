@@ -311,6 +311,22 @@ describe("O2 entry: a full turn", () => {
     expect(first).toContain("<page_context>");
   });
 
+  it("shows the SQL on the card of a call whose request_body came as a string", async () => {
+    const args = { request_body: JSON.stringify({ query: { sql: SQL, start_time: T0, end_time: T1 } }).slice(0, -1) };
+    const { runner } = stubRunner(async (_input, ctx) => {
+      ctx.observer.toolStart?.({ id: "c1", name: "o2__SearchSQL", args });
+      ctx.observer.toolStart?.({ id: "c2", name: "o2__tools_call", args: { tool: "SearchSQL", args } });
+      return { state: "done", answer: "ok", steps: 1, toolCalls: 2, usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const { url } = await serve(runner);
+    const cards = data(parse(await (await post(url)).text())).filter((e) => e.type === "tool_call");
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(card).toMatchObject({ tool: "SearchSQL", message: "Querying app_logs", context: { request_body: { query: { sql: SQL, start_time: T0, end_time: T1 } } } });
+    }
+    expect(typeof args.request_body).toBe("string");
+  });
+
   it("starts a later turn with a ping, passes history, and separates text after a tool from text before it", async () => {
     const { runner, inputs } = stubRunner(async (_input, ctx) => {
       ctx.observer.delta?.("Looking at the error rate.");
