@@ -292,6 +292,11 @@ describe("evidence links", () => {
     expect(evidenceUrl(l.get("E2")!, BASE, l)).toBe(`${BASE}/web/alerts/detail/3N2RK?folder=753&org_identifier=default`);
     expect(evidenceUrl(l.get("E3")!, BASE, l)).toBe(`${BASE}/web/alerts/detail/3N2RK?folder=753&org_identifier=default`);
     expect(metricsLink(BASE, "default", { query: "up" })).toBe(`${BASE}/web/metrics?org_identifier=default&query_type=promql&query=dXA%3D`);
+    const at = "2026-12-08T20:00:00Z";
+    expect(metricsLink(BASE, "default", { query: "up", start: at, end: at })).toContain("&from=1796759700000000&to=1796760300000000");
+    for (const t of ["1796760000", "1796760000000", "1796760000000000"]) {
+      expect(metricsLink(BASE, "default", { query: "up", start: t, end: t })).toContain("&from=1796759700000000&to=1796760300000000");
+    }
   });
 
   it("shortens through O2's short-URL API with the MCP server's headers, and only for O2 MCP servers", async () => {

@@ -5,6 +5,7 @@ import { SpanStatusCode, trace, TraceFlags } from "@opentelemetry/api";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SPAN_ATTRIBUTES, traceToolCalls } from "../src/agent/index.js";
+import { McpGuard } from "../src/guardrails/tools.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { RunManager } from "../src/runs/manager.js";
@@ -118,6 +119,29 @@ describe("agent run traces", () => {
     expect(tools[0]!.attributes).toMatchObject({ "neotags.sandbox.queue_ms": 42, "neotags.sandbox.busy_retries": 1 });
     expect(tools[0]!.attributes).not.toHaveProperty("gen_ai.usage.input_tokens");
     expect(tools[0]!.attributes).not.toHaveProperty("neotags.bad");
+  });
+
+  it("marks a call whose arguments were repaired, on its execute_tool span", async () => {
+    const guard = new McpGuard({ servers: [], maxArgChars: 2000, outputChars: 2000, limits: cfg.agent.queryLimits });
+    const repairing: AgentTool<any> = {
+      ...search,
+      parameters: { type: "object", properties: { request_body: { type: "object" } } } as never,
+      prepareArguments: (args) => guard.prepare("o2__SearchSQL", args) as never,
+    };
+    const body = '{"query":{"sql":"SELECT 1"}';
+    const { tools } = await run(
+      [callTool("o2__SearchSQL", { request_body: body }, "call-1"), callTool("o2__SearchSQL", { request_body: { query: { sql: "SELECT 1" } } }, "call-2"), say("draft"), say("final")],
+      { runner: { tools: [repairing] } },
+    );
+    const byId = Object.fromEntries(tools.map((t) => [t.attributes["gen_ai.tool.call.id"], t.attributes["neotags.tool.args_repaired"]]));
+    expect(byId).toEqual({ "call-1": true, "call-2": undefined });
+  });
+
+  it("marks a repaired submit_output on its span", async () => {
+    const outputSchema = { type: "object", required: ["a", "b"], properties: { a: { type: "string" }, b: { type: "string" } } };
+    const { result, tools } = await run([callTool("submit_output", { a: 'one</a>\n<parameter name="b">two' }, "call-1")], { input: { ...input, outputSchema } });
+    expect(result).toMatchObject({ state: "done", output: { a: "one", b: "two" } });
+    expect(tools[0]!.attributes).toMatchObject({ "neotags.tool.args_repaired": true });
   });
 
   it("shows a run's user label as user.id and keeps the asker's id in neotags.user.id", async () => {

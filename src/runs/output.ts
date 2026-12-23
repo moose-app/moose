@@ -2,6 +2,8 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
+import { markRepaired } from "../agent/executed.js";
+import { isObj } from "../guardrails/tools.js";
 
 /** The tool a run with an `outputSchema` delivers its result through (S-D11). */
 export const SUBMIT_TOOL = "submit_output";
@@ -52,6 +54,56 @@ function describe(v: ValidateFunction): string {
   return lines.join("\n");
 }
 
+// Tool-call markup a model leaks into a string: `text</a>\n<parameter name="b">value of b`.
+const LEAKED_FIELD = /<parameter name="([^"<>]*)">/;
+const CLOSING_TAG = /^<\/([\w:-]+)>$/;
+
+/**
+ * `text` without the closing tags it ends with, and their names, the last one first. Stops at `field`'s own: tags
+ * before it belong to the text. A loop: one regex backtracks.
+ */
+function splitClosingTags(text: string, field: string): { body: string; tags: string[] } {
+  let body = text.trimEnd();
+  const tags: string[] = [];
+  for (;;) {
+    const at = body.lastIndexOf("</");
+    const tag = at < 0 ? null : CLOSING_TAG.exec(body.slice(at));
+    if (!tag) return { body, tags };
+    tags.push(tag[1]!);
+    body = body.slice(0, at).trimEnd();
+    if (tag[1] === field) return { body, tags };
+  }
+}
+
+const isText = (p: unknown) => !isObj(p) || p.type === "string" || (Array.isArray(p.enum) && p.enum.every((v) => typeof v === "string"));
+
+/** `args` with the fields leaked into string fields moved back, if the result then validates; else `args` itself. */
+function moveLeakedFields(validate: ValidateFunction, properties: Record<string, unknown>, args: unknown): unknown {
+  if (!isObj(args)) return args;
+  const valid = validate(args);
+  const out = { ...args };
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value !== "string" || !value.includes('<parameter name="')) continue;
+    // [own value, name, value, name, value, ...]
+    const parts = value.split(LEAKED_FIELD);
+    if (parts.length === 1) continue;
+    for (let i = 0; i < parts.length; i += 2) {
+      const name = i === 0 ? key : parts[i - 1]!;
+      if (i > 0 && (!Object.hasOwn(properties, name) || Object.hasOwn(out, name))) return args;
+      const { body, tags } = splitClosingTags(parts[i]!, name);
+      // Valid arguments may only quote the markup: a real leak then closes the field it is in.
+      if (valid && i < parts.length - 1 && tags[0] !== name) return args;
+      try {
+        out[name] = isText(properties[name]) ? body : JSON.parse(body);
+      } catch {
+        return args;
+      }
+    }
+  }
+  const changed = Object.keys(out).length > Object.keys(args).length;
+  return changed && validate(out) ? out : args;
+}
+
 /**
  * `submit_output`: its parameters are the output schema, and a call is the run's result once it validates. An
  * invalid call is a tool error with ajv's errors, so the model can fix it. `onValid` gets the arguments.
@@ -65,6 +117,11 @@ export function submitOutputTool(schema: Record<string, unknown>, onValid: (outp
     description:
       "Deliver the result of this run. The arguments are the result and must match the schema exactly. Call it once, when the work is done; if it returns errors, fix them and call it again.",
     parameters,
+    prepareArguments: (args: unknown) => {
+      const fixed = moveLeakedFields(validate, isObj(schema.properties) ? schema.properties : {}, args);
+      if (fixed !== args) markRepaired(args as object);
+      return fixed as never;
+    },
     executionMode: "sequential",
     execute: async (_id, params) => {
       if (!validate(params)) {
