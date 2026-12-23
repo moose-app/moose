@@ -1,4 +1,5 @@
 import { isObj } from "../guardrails/tools.js";
+import { defuseMentions } from "../router/slack-blocks.js";
 import { DeliveryError, type DeliveryContext } from "../routines/delivery.js";
 import { parseJson } from "../routines/records.js";
 
@@ -43,6 +44,9 @@ const escapeXml = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+/** The model's mrkdwn with no live mention (channel, group or user); links and formatting stay. */
+const withoutMentions = (s: string) => defuseMentions(s.replace(/<(?=[!@])/g, "&lt;"));
+
 /** Plain text as paragraphs that keep their line breaks. */
 const paragraphs = (s: string) =>
   s
@@ -60,7 +64,7 @@ export async function loadBundle(ctx: Pick<DeliveryContext, "kind" | "dir" | "st
     const { summary, report } = out as { summary: string; report?: string };
     const attachments: Record<string, string> = report === undefined ? {} : { [AGENT_REPORT_FILE]: report };
     return {
-      part: async (section) => (section === "all" ? { slack: summary, attachments } : undefined),
+      part: async (section) => (section === "all" ? { slack: withoutMentions(summary), attachments } : undefined),
       page: async () => ({
         title: `${ctx.routine} ${ctx.period}`,
         body: `${paragraphs(summary)}${report === undefined ? "" : `<pre>${escapeXml(report)}</pre>`}`,

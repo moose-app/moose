@@ -439,6 +439,11 @@ describe("outbox: agent routines", () => {
     return loadBundle({ kind: "agent", dir: AGENT_DIR, store, routine: "weekly", period: P });
   };
 
+  it("defuses mentions in the summary, keeping links and formatting", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "*Hi* <!channel> <@U123> <!subteam^S1|ops> <@x<!here> @everyone <https://example.com|docs>" });
+    expect((await bundle.part("all", "en"))!.slack).toBe("*Hi* &lt;!channel> &lt;@U123> &lt;!subteam^S1|ops> &lt;@x&lt;!here> @\u2060everyone <https://example.com|docs>");
+  });
+
   it("keeps the summary's line breaks on the Confluence page", async () => {
     const bundle = await agentBundle({ notify: true, summary: "Tip <1>\n\n• one\n• two\n" });
     expect((await bundle.page())!.body).toBe("<p>Tip &lt;1&gt;</p><p>• one<br/>• two</p>");
