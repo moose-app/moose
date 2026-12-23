@@ -255,7 +255,7 @@ describe("duplicate check and escalated", () => {
 });
 
 describe("duplicate check with an empty group_key", () => {
-  it("hits a firing triage reported under an empty group key", async () => {
+  it("hits a firing triage reported under an empty group key, and only annotates it", async () => {
     const r = request("single-admit.request.json");
     const g = { ...r.groups[0]!, group_key: "", labels: {} };
     const req = { ...r, groups: [g] };
@@ -265,7 +265,7 @@ describe("duplicate check with an empty group_key", () => {
     const decide = decider(history(hub), cfgFor(), { triage });
     await ask(req, decide);
     const out = await ask(req, decide);
-    expect(out.results.map((x) => [x.group_key, x.verdict, x.reason])).toEqual([["", "suppress", "duplicate"]]);
+    expect(out.results.map((x) => [x.group_key, x.verdict, x.reason])).toEqual([["", "annotate", "duplicate"]]);
   });
 });
 
