@@ -1,14 +1,14 @@
 # neotags — Design 015: Team connectors: site runners and peer agents
 
-Status: **Phase 1 built** (relay, peer module, triage consult); phases 2–5 as §12 · Date: 2026-12-16 · Used by: 014 (Connected Moose: peers as capabilities and tool providers, §7 there) · Amends: 004 (§5.4)
+Status: **Phases 1–2 built** (relay, peer module, triage consult, peers everywhere: Slack/O2/triage `ask_peer`, peer routes, shadow routing, peer images); phases 3–5 as §12 · Date: 2026-12-16 · Used by: 014 (Connected Moose: peers as capabilities and tool providers, §7 there) · Amends: 004 (§5.4)
 
-(v5, renumbered from the draft 013-peer-agents: the transport is a relay that peers dial out to, §5, after a survey of how products reach agents without inbound ports and a read of the team agents' source; the team side is a module of the skeleton they fork, §10. v6: site runners, §11. v7: triage consults a team's agent for code, configuration and docs, §3.3, because a triage comparison showed that is what the bot lacked on the alerts it lost most; site runners only where a data gap remains after that.)
+(v5, renumbered from the draft 013-peer-agents: the transport is a relay that peers dial out to, §5, after a survey of how products reach agents without inbound ports and a read of the team agents' source; the team side is a module of the skeleton they fork, §10. v6: site runners, §11. v7: triage consults a team's agent for code, configuration and docs, §3.3, because a triage comparison showed that is what the bot lacked on the alerts it lost most; site runners only where a data gap remains after that. v8: peers everywhere: Slack, O2 and triage runs consult through one `ask_peer`, delegate peers are router routes, shadow routing, peer images (§3.2, §6, §7, §12).)
 
 The bot is meant to be the one entry point for every team: one alert triage for all teams' alerts, one place to ask. Teams' own systems and agents hold what it needs, in networks it cannot reach. Two connectors, on one relay that the team side dials out to:
 
 - **Peer agents** (§3 to §10): a team's own AI agent (a networking team's: Q&A over its code, configuration and docs, path analysis between two addresses, topology, component versions; a storage team's: Q&A).
   - In **triage**, the bot asks it narrow questions about code, configuration and docs, and cites the answers next to its own observed evidence (§3.3).
-  - In **Slack and DMs**, the bot routes requests to it, so people need not know which agent to ask.
+  - In **Slack, DMs and the O2 panel**, every agent run that answers a person may consult it through `ask_peer` (chat runs attribute the peer's facts; triage cites them as evidence). A peer with `mode: delegate` is also a router route, an agent run that consults only that peer, so people need not know which agent to ask (§3.2).
 - **Site runners** (§11), only where a triage gap remains after that: the bot's own executor, placed inside a team's network, runs the read-only commands of that team's skill pack where its databases, clusters and nodes are.
 
 **Adding the next team must be quick and need no code in the bot**: a registry entry and one module in the team's agent, a triage knowledge pack, and a site runner only if needed.
@@ -21,7 +21,7 @@ The bot is meant to be the one entry point for every team: one alert triage for 
 1. **A peer is a black box.** The bot does not copy a peer's tools, prompts, databases or credentials. The team keeps ownership, and keeps its own Slack bot.
 2. **Peers dial out.** A team agent opens no inbound port for the bot: it connects out to one relay endpoint (§5). An agent that already serves A2A over HTTPS is called directly instead (§5.5).
 3. **One contract, one module.** Payloads are A2A-shaped objects (`kind`-tagged parts, `messageId`, `contextId`, `artifactId`), not yet validated against the v1.0 schema. Teams on the shared agent skeleton get the client by porting one module (§10).
-4. **The bot owns the conversation; the peer owns the answer.** The bot routes, picks the skill, enforces guardrails, keeps the thread, delivers and measures. A delegated answer reaches the user as the peer wrote it, with attribution.
+4. **The bot owns the conversation; the peer owns the answer.** The bot routes, enforces guardrails, keeps the thread, delivers and measures. The run that asks picks the skill and its parameters from the request and the thread; the answer keeps the peer's facts and says they come from it (triage cites it in the ledger).
 5. **Read-only, and identity from day one.** Only skills a peer declares read-only are called, and every task carries a signed requester (§8). Skills that write (create tickets, commit, approve, merge) stay on the team's own bot until per-skill authorization on that identity is proven.
 
 ## 2. What others do
@@ -59,23 +59,25 @@ So the bot names the skill and its parameters (the team's dispatcher never sees 
 
 ```mermaid
 flowchart LR
-  U[Slack, O2 panel, triage] --> C["peer:name capability / ask_peer (014)"]
-  C --> D[Delegator]
+  U["Slack agent routes, O2 panel, triage full run"] --> C["agent run: RunInput.peers"]
+  C -->|"ask_peer (PeerConsult)"| D[Delegator]
+  R[Router: peer routes, mode delegate] -->|"agent run with only ask_peer"| C
   D --> S[("Peer task store: Redis; files in S3")]
   E[Relay port] --> S
   P1[Networking team agent] -->|"dial out: pull, events, files"| E
   P2[Storage team agent] -->|dial out| E
-  S --> N[Slack delivery: the Pod that ends the task]
-  S --> W[ask_peer and O2: the waiting run polls]
+  S --> W[ask_peer: the waiting run polls, then posts images]
 ```
 
-- **Delegator** (`src/peers/`): puts a task in the store. For a Slack delegation it returns at once (no run slot, no connection held); `ask_peer` and the O2 panel wait for the result (§5.2). In phase 1 only `ask_peer` is built.
-- **Relay** (`src/entries/peer-relay.ts`): a separate port and Service where peers pull tasks and post events and files (§5.3).
-- **Slack delivery**: whichever Pod makes a task terminal posts the answer from the reply target stored with it (§5.2).
+- **Delegator** (`src/peers/`): puts a task in the store; the waiting run polls it (§5.2). Every task is `mode: "wait"`: an agent run holds the turn while `ask_peer` waits. Each run that answers a person gets `RunInput.peers` (place, optional ledger, context key, and for a peer route `only: [peer]`), resolved to `ask_peer` by `PeerConsult` (`src/peers/ask-peer.ts`).
+- **Where `ask_peer` is offered:** every Slack agent route except requester routes (`auth: "requester"` runs hold data fetched as the asker), the O2 panel, and triage full runs. Job runs never get it. `entries` on the peer lists the run sources where it may be offered (`triage`, `slack`, `o2`); `allowedChannels`/`allowedDmUsers` restrict the place (`slack` channel or DM user, triage channel); O2 ignores both and follows `entries`.
+- **When the model asks:** in chat runs the note says a question inside a listed peer's domain is that team's to answer — ask before answering from general knowledge or guessing, say which facts come from the peer, don't ask what the run's own tools show or anything outside the peer's description and `notFor`, and ask the user for a missing parameter. In triage the note is evidence-first: answers are `agent`-trust claims cited as `[E#]`, and a verdict needs observed evidence (§3.3).
+- **Peer route (`mode: delegate`):** the router sees one agent route per delegate peer (its description, `notFor`, channel and DM allowlists). When picked, it runs an agent run with only `ask_peer` for that peer and a note to answer by consulting it, keep its facts, say they come from it, and ask the user for any missing input. A shadow peer route is measured by the router and never runs (§7).
+- **Relay** (`src/entries/peer-relay.ts`): a separate port and Service where peers pull tasks and post events and files (§5.3). Relay-side Slack delivery is not used: peer routes answer through the agent run's reply, and peer images are posted in the thread after it.
+- **Peer images:** an answer's PNG/JPEG images (at most 4, deduped by key) are posted in the thread after the reply (`postPeerImages`, `src/peers/images.ts`); triage posts them once per firing and thread. A reply that cannot carry files (an ephemeral Slack reply, the O2 panel) asks for no images (`RunInput.peers.images: "none"`): nothing is collected or posted, and the model is told the peer attached N images that cannot be shown here. A peer route's peer that never connected (no card) or offers no read-only skill is reported unreachable like one whose store is unavailable, with a neutral "could not be reached" note (§5.4).
+- **Context:** a stable `contextId` per conversation and peer (`derivedContextId(contextKey, peer, rotation)` from the Slack session or O2 session), rotated after a timeout or cancel. There is no thread-binding metadata or `peer_params` call: the run picks skill and params from the thread and the peer's card in the tool.
 
-**Skill and parameters are picked by the bot.** After the router picks `peer:<name>` (014), one tool-less `LlmClient` call (`purpose: peer_params`, its `chat` span) picks a skill from the peer's card and fills its parameters against the skill's JSON Schema; the card's text is untrusted in that prompt, as in the router's. For a follow-up ("and port 443?") the call also sees the context's last skill and parameters (`lastSkill`, `lastParams` on the work object's `peers[name]`, 014). A missing required parameter is asked in the thread by the bot; free-form questions go to the peer's Q&A skill as text. No bot model writes the answer.
-
-**Thread binding until 014's bindings exist.** A peer's reply carries message metadata (`neotags_peer: {peer, contextId}`). A mention in a thread whose latest bot reply has it, within 30 minutes, makes that peer's capability the default for the mention (as `triage-followup` is for triaged threads, `src/router/routes.ts`); the router still sees the other routes. 014's bindings replace this when they land.
+**Skill and parameters are picked by the run.** `ask_peer` lists the peers offered, with each peer's skills and description; the model picks a skill from the peer's card and fills its parameters, validated in code with ajv against the skill's JSON Schema before anything is sent. A missing required parameter or a peer `INPUT_REQUIRED` returns the question and choices to the model, which asks the user or calls again with the chosen params. No bot model writes the peer's answer.
 
 ### 3.3 Consulting a peer from triage
 
@@ -102,7 +104,7 @@ sequenceDiagram
 - **Know-how: the team's triage pack.** A skill pack with no commands, given only to triage runs of that team's channels (`triage.channelPacks`: channel → packs): which environment and cluster to query for which alert, staying inside the alert's own scope and firing time, how to find the caller from logs and pod metadata, runbooks per alert type, known false positives, and which questions to put to the team's agent. Triage runs (first look, full run, follow-ups) get `agent.entries.triage` plus their channel's packs; `run.json` records the packs used. Written with the team; a team that runs its own alert bot has most of it in that bot's prompts.
 - **Requester.** The triage's system actor (§8), signed like any other.
 
-**One open task per peer and context.** A mention while the context's task is queued or running gets "still working on the previous one" (as the team agents do for their own threads); the answer to an `INPUT_REQUIRED` question is not such a mention. `ask_peer` runs with `executionMode: "sequential"` (Pi may call tools in parallel), its `contextId` is one per (run, peer), rotated after a timeout or cancel, and the store serialises tasks per context.
+**One open task per peer and context.** A mention while the context's task is queued or running gets "still working on the previous one" (as the team agents do for their own threads); the answer to an `INPUT_REQUIRED` question is not such a mention. `ask_peer` runs with `executionMode: "sequential"` (Pi may call tools in parallel), its `contextId` comes from the conversation key (`derivedContextId(contextKey, peer, rotation)`; triage has none, so one per run), rotated after a timeout or cancel, and the store serialises tasks per context.
 
 ## 4. The wire contract
 
@@ -117,7 +119,7 @@ A2A-shaped objects in a relay envelope (`kind`-tagged parts, `messageId`, `conte
 | Field | Meaning |
 |---|---|
 | `taskId` | UUIDv7; the idempotency key for everything about this task |
-| `contextId` | the conversation with this peer, generated by the bot: 014's `peers[name].contextId` once work objects exist, until then one per thread and peer; never the Slack ts, so it never collides with the peer's own sessions |
+| `contextId` | the conversation with this peer, derived by the bot from the run's context key (the Slack or O2 session) and the peer, rotated after a timeout or cancel (`derivedContextId`); triage has no conversation key, so one per run; never the Slack ts, so it never collides with the peer's own sessions |
 | `message` | A2A `Message`: a text part (the user's request, redacted) and, for skills with params, a data part with them |
 | `skill` | always set; a skill of the card |
 | `requester` | §8, including the signed token |
@@ -147,7 +149,7 @@ The relay carries two kinds of work with the same pull, leases, store and keys: 
 
 ### 5.0 Overview
 
-**Where everything runs.** Arrows point the way connections are opened: nothing enters the team's network, and the bot's only new inbound path is the relay port behind the public edge. Every Pod runs the same code; any of them can create a task, serve a pull, take an event, sweep or deliver.
+**Where everything runs.** Arrows point the way connections are opened: nothing enters the team's network, and the bot's only new inbound path is the relay port behind the public edge. Every Pod runs the same code; any of them can create a task, serve a pull, take an event or sweep. The delivery boxes are reserved and unused: every task is `mode: "wait"`, read by the waiting run.
 
 ```mermaid
 flowchart TB
@@ -176,16 +178,16 @@ flowchart TB
     subgraph K8S["Bot namespace: default deny"]
       subgraph POD["Each bot Pod (2 or more, same code)"]
         SLE["Slack entry (Socket Mode)"]
-        RT["Router + peer_params call"]
+        RT["Router: routes, peer routes (delegate)"]
         DEL["Delegator"]
         REL["Relay handlers :3002"]
         SWP["Sweeper, every 10 s"]
-        DLV["Slack delivery (recorded steps)"]
-        RUN["Runs: ask_peer, O2 panel"]
+        DLV["Slack delivery (reserved, unused)"]
+        RUN["Runs: ask_peer in Slack, O2, triage"]
       end
       subgraph RD["Redis: peer task store"]
         Q[("Queues per peer and kind")]
-        REC[("Task records: state, lease, deadline, delivery steps")]
+        REC[("Task records: state, lease, deadline; delivery steps reserved")]
         EVS[("Event lists per task")]
         CARD[("Cards + liveness per peer")]
       end
@@ -205,10 +207,11 @@ flowchart TB
   REL -->|files| S3
   SWP <-->|"leases, deadlines"| RD
   RUN -.->|"poll 500 ms"| RD
-  REL -->|"4 final: claims delivery"| DLV
-  SWP -->|"timeout: claims delivery"| DLV
-  S3 --> DLV
-  DLV -->|"5 text, then files"| USER
+  REL -->|"4 final: waiting run reads"| RUN
+  RUN -->|"5 answer, then images"| USER
+  SWP -.->|"reserved: delivery states"| DLV
+  S3 -->|"reserved"| DLV
+  DLV -.->|"reserved"| USER
   LOOP --> LED
   LOOP --> POOL
   POOL --> PSK
@@ -240,10 +243,9 @@ sequenceDiagram
     B->>R: take from queues (short commands)
   end
   U->>A: @bot is 192.0.2.10 to 198.51.100.7:443 reachable in stage?
-  A->>A: router picks peer:net
-  A->>A: peer_params: skill path, params from the card's schema
-  A->>R: create task (state queued, reply target, deadline) and enqueue
-  A->>U: hourglass reaction
+  A->>A: router picks peer:net (mode delegate)
+  A->>A: agent run: ask_peer picks skill path, params from the card's schema
+  A->>R: create task (state queued, deadline) and enqueue
   B->>R: compare-and-set queued to leased (leaseId, 30 s)
   B-->>M: task envelope (taskId, contextId, skill, params, requester token, deadlineSec)
   M->>M: ledger: taskId new, record lease
@@ -260,15 +262,13 @@ sequenceDiagram
   C->>F: put peers/net/taskId/path.png
   M->>C: event seq 2 artifact (text, file reference, detail)
   M->>C: event seq 3 final COMPLETED
-  C->>R: compare-and-set running to delivering (claim)
-  C->>U: post "via Networking agent" + text, record ts
-  C->>F: read PNG
-  C->>U: upload PNG in the thread, record step
-  C->>R: delivering to delivered
+  C->>R: compare-and-set running to completed
+  A->>R: poll 500 ms: terminal, read answer + images
+  A->>U: reply keeps the peer's facts, attributed; then posts PNG in the thread
   M->>M: ledger: taskId done
 ```
 
-**Task states.** Every arrow is one compare-and-set on `(state, leaseId)` in Redis; whoever moves a task into a terminal state also claims its delivery. Self-loops: a heartbeat extends the lease; a peer that pulls a task again (its `accepted` was lost) adopts it under the new lease; a Pod that died mid-post leaves `delivering`, and the sweeper resumes at the next unrecorded step.
+**Task states.** Every arrow is one compare-and-set on `(state, leaseId)` in Redis. Self-loops: a heartbeat extends the lease; a peer that pulls a task again (its `accepted` was lost) adopts it under the new lease. The `delivering`/`delivered` transitions stay in the type, reserved and unused (relay-side thread posting would have claimed them).
 
 ```mermaid
 stateDiagram-v2
@@ -305,7 +305,7 @@ stateDiagram-v2
   delivered --> [*]: record expires a day after the deadline
 ```
 
-Phase 1 tasks are `mode: "wait"` only (`ask_peer`): the waiting run reads the terminal state and the artifacts itself, and cancels the task if it ends first. `delivering` and `delivered` are reserved for phase 2's Slack tasks, where the Pod that makes a task terminal claims delivery. A Slack task canceled at its deadline is posted as "timed out". `needs_input` posts the peer's question; the user's answer is a new task in the same context.
+Every task is `mode: "wait"` (`ask_peer`): the waiting run reads the terminal state and the artifacts itself, and cancels the task if it ends first. `delivering` and `delivered` stay in the type, reserved; no code moves a task into them (relay-side Slack delivery is not built). `needs_input` returns the peer's question and choices to the run, which asks the user or calls again with the chosen params.
 
 `final` is accepted from `leased` as well as `running` (a module may reject before accepting); from `canceling` its output is dropped and the task ends `canceled`. A cancel of a `queued` or `leased` task ends it `canceled` at once; only a `running` task goes to `canceling`, keeping its lease until a final or one more lease.
 
@@ -319,7 +319,7 @@ On the relay port, `Authorization: Bearer <peer key>`; the key names the peer, a
 | `POST /peers/v1/pull` `{slots: {kind: n}}` | long poll, held up to 20 s; returns up to `n` tasks per kind with free slots, from one queue per peer and kind, each with a lease of 30 s |
 | `POST /peers/v1/tasks/{id}/events` | §4; `accepted` must come within the lease, which then becomes a heartbeat lease |
 | `POST /peers/v1/tasks/{id}/heartbeat` | every 15 s while running; extends the lease to 90 s; `cancel: true` in the response when the bot wants it stopped |
-| `POST /peers/v1/tasks/{id}/files` | one file per request as a raw body, with `Content-Type`, `X-Lease-Id` and `X-File-Name` headers; type and size checked, sha256 returned; the `artifact` event that references it follows. Without `artifacts.s3` it answers 501 `files_unavailable` and the module carries on without the image |
+| `POST /peers/v1/tasks/{id}/files` | one file per request as a raw body, with `Content-Type`, `X-Lease-Id` and `X-File-Name` headers; `X-File-Name` must match `^[A-Za-z0-9._-]{1,100}$` (else 400), and an image artifact's `file.name` must match the same rule (an event with another name is rejected with 400 `bad_event`); type and size checked, sha256 returned; the `artifact` event that references it follows. Without `artifacts.s3` it answers 501 `files_unavailable` and the module carries on without the image |
 
 A peer pulls only for kinds with free slots, so its pool is the back-pressure; it reconnects with jittered backoff (1 s doubling to 30 s) and honours `Retry-After`. Any operation on a task that has ended gets 410, which means stop; an event or heartbeat with a superseded `leaseId` gets 409 `lease_superseded`.
 
@@ -342,17 +342,17 @@ Errors are `{detail: {code, message, ...}}`:
 
 ### 5.2 Semantics
 
-- **State changes are atomic.** Every transition is one compare-and-set on the task's `(state, leaseId)` (a Lua script on Redis): leasing, `accepted`, heartbeats, re-queueing, ending. ioredis `keyPrefix` applies only to the keys passed in `KEYS`; the queue and context keys are derived from prefixes passed in `KEYS` (`q:` and `ctx:` under the peer's `{<peer>}` hash tag) by appending the kind or context id read from the task hash, so every key stays under the prefix and hash tag. All timers use Redis `TIME` inside Lua, so lease timing never depends on a Pod's clock. Whoever makes a task terminal (a `final` event, the sweeper, a cancel) also claims its delivery in the same step (phase 1: none does; see G9 note under **Waiting runs**).
+- **State changes are atomic.** Every transition is one compare-and-set on the task's `(state, leaseId)` (a Lua script on Redis): leasing, `accepted`, heartbeats, re-queueing, ending. ioredis `keyPrefix` applies only to the keys passed in `KEYS`; the queue and context keys are derived from prefixes passed in `KEYS` (`q:` and `ctx:` under the peer's `{<peer>}` hash tag) by appending the kind or context id read from the task hash, so every key stays under the prefix and hash tag. All timers use Redis `TIME` inside Lua, so lease timing never depends on a Pod's clock. Delivery states are reserved and unused; ending a task claims nothing.
 - **Delivery to the peer.** A pulled task not `accepted` within its lease goes back to its queue; after 3 attempts it ends `FAILED` ("the networking agent did not take the request"). A requeued task keeps its original queue window, so one past that window ends `FAILED` as `not_accepted`. An `accepted` task is never handed to another worker. If the same peer pulls a task again (its `accepted` was lost), the module adopts it under the new lease (§10).
 - **A peer that is down.** A peer is up while it has pulled within the last 60 s. A request for a peer that is down is answered at once ("unavailable; ask in <owner channel>"). A queued task waits at most `queueWaitSec` (default 60 s for deterministic skills, 300 s for Q&A) before it ends `FAILED` as busy, and a queue holds at most `maxQueued` tasks per peer and kind (default 20); past that the request is refused as busy. An accepted task whose heartbeats stop ends `FAILED` after one more lease.
-- **Store.** Per task, keyed by `taskId`: the envelope, state, lease, attempt, last contiguous `seq`, deadline, reply target (channel, thread, the triggering message), the span's start time and trace context, and the Slack delivery steps done. Applied events go in a Redis LIST per task (pulled with `LRANGE`, then one lease script per id that `LREM`s it), capped at 256 non-final events: a new non-final event past the cap gets 413 `too_many_events` and changes no state or `seq`; a `final` is always accepted, so the list holds at most 257 events. Cards and liveness per peer. A peer's keys share the hash tag `{<peer>}` for Redis cluster. Records and their event lists expire together, a day after the deadline. Files in the artifact store under `peers/<peer>/<taskId>/` (S3, a lifecycle rule of 7 days; `ArtifactStore.put` takes a binary body); an upload the task rejects with a deterministic code (`unknown_task`, `task_ended`, `too_large`, `too_many`) is deleted again (best effort) so no orphan is left; a racy rejection (`lease_superseded`, `bad_state`) leaves the object, since a concurrent upload of the same sha may be about to accept it.
+- **Store.** Per task, keyed by `taskId`: the envelope, state, lease, attempt, last contiguous `seq`, deadline, reply target (channel, thread, the triggering message; reserved, unused), the span's start time and trace context; delivery steps are reserved and unused. Applied events go in a Redis LIST per task (pulled with `LRANGE`, then one lease script per id that `LREM`s it), capped at 256 non-final events: a new non-final event past the cap gets 413 `too_many_events` and changes no state or `seq`; a `final` is always accepted, so the list holds at most 257 events. Cards and liveness per peer. A peer's keys share the hash tag `{<peer>}` for Redis cluster. Records and their event lists expire together, a day after the deadline. Files in the artifact store under `peers/<peer>/<taskId>/` (S3, a lifecycle rule of 7 days; `ArtifactStore.put` takes a binary body); an upload the task rejects with a deterministic code (`unknown_task`, `task_ended`, `too_large`, `too_many`) is deleted again (best effort) so no orphan is left; a racy rejection (`lease_superseded`, `bad_state`) leaves the object, since a concurrent upload of the same sha may be about to accept it.
 - **Pull from any Pod.** A Pod serves a pull by polling the peer's queues with short, non-blocking commands every 500 ms within the long poll: the shared client's limits (500 ms timeout, no offline queue) hold, with no blocking command and no dedicated connection. A draining Pod answers pulls with 503 at once; a task leased by a response that could not be written comes back after its 30 s lease.
-- **Slack delivery from any Pod.** The Pod that ends a task posts the answer: the attribution line and text (its `ts` recorded at once), then each file, each recorded, as the Outbox does (`src/outbox/`); a retry skips the recorded steps, so a Pod dying mid-post never posts twice. The hourglass reaction on the triggering message marks a task in progress, as for agent routes; there are no placeholder edits.
-- **Waiting runs.** `ask_peer` (a run's tool call) and the O2 panel wait for the task in the run: they poll only the task's state every 500 ms with short commands until it ends, then read the record once for the outcome and artifacts; they keep their slot and the run's remaining wall clock (the task's deadline is cut to it, from `RunInput.runTools`' `softDeadline`), and cancel the task when the run is cancelled or its stream closes. They do not use Slack delivery. Phase 1 tasks are `mode: "wait"` only: no code moves a task into `delivering`, and the states stay in the type, reserved. The phase-1 backstop is the waiter's own timer: past deadline + 2 s the result is `timeout` and the task is cancelled, whatever the store says.
-- **Sweeper.** On every Pod, every 10 s, each task changed by a compare-and-set (a short lock only avoids duplicate work): expired leases, overdue queue waits and deadlines, stuck deliveries. For two lease periods after Redis comes back from an outage, heartbeat lapses do not fail tasks (the peers' heartbeats got 503).
-- **Backstop.** The Pod that created a Slack task keeps a timer for its deadline plus a minute; if the record is gone or not delivered then, it posts that the peer did not answer. A task lost with its Pod and its record (a failover during a restart) leaves only the hourglass reaction. Phase 1 has no Slack tasks; the waiter's own timer above is the backstop.
+- **Slack delivery from any Pod (reserved, unused).** Relay-side delivery is not built: peer routes and all other runs answer through the run's own reply, and the run posts peer images afterwards (§3.2).
+- **Waiting runs.** `ask_peer` (a run's tool call) waits for the task in the run: it polls only the task's state every 500 ms with short commands until it ends, then reads the record once for the outcome and artifacts; it keeps its slot and the run's remaining wall clock (the task's deadline is cut to it: the runner builds the peer tools from `RunConsult.tools({softDeadline})`, using the run budget's `softDeadline`, when it resolves `input.peers`), and cancels the task when the run is cancelled or its stream closes. The backstop is the waiter's own timer: past deadline + 2 s the result is `timeout` and the task is cancelled, whatever the store says.
+- **Sweeper.** On every Pod, every 10 s, each task changed by a compare-and-set (a short lock only avoids duplicate work): expired leases, overdue queue waits and deadlines, stuck deliveries (reserved). For two lease periods after Redis comes back from an outage, heartbeat lapses do not fail tasks (the peers' heartbeats got 503).
+- **Backstop.** All tasks are `mode: "wait"`; the waiter's own timer above is the backstop. A task lost with its Pod and its record (a failover during a restart) is reported as a timeout when the waiter's timer fires.
 - **Cancel.** Past the deadline, or when the waiting run ends: `cancel` on the next heartbeat. Skills that cannot stop mid-way finish, and their output is dropped.
-- **Deadlines.** The skill's `deadlineSec` from the card, capped by the entry's `timeoutSec`: deterministic skills 120 s, Q&A 1200 s by default; `ask_peer` gets the run's remaining wall clock through `RunInput.runTools` (`run.softDeadline`; 006 §4 for triage).
+- **Deadlines.** The skill's `deadlineSec` from the card, capped by the entry's `timeoutSec`: deterministic skills 120 s, Q&A 1200 s by default; `ask_peer` gets the run's remaining wall clock from `RunConsult.tools({softDeadline})`, built by the runner from its budget's `softDeadline` when it resolves `input.peers` (006 §4 for triage).
 - **Without Redis** (one replica, as the chart enforces): the same store in memory (`MemoryPeerTaskStore`). On SIGTERM the relay answers pulls with 503 while events, heartbeats and files keep being accepted until the port closes; tasks are not cancelled.
 
 ### 5.3 Network
@@ -368,7 +368,7 @@ Errors are `{detail: {code, message, ...}}`:
 004 keeps shared state out of the decision whether a question is answered, and builds no cross-Pod queue (004 §3, §4; `src/state/redis.ts`; AGENTS.md). Peer tasks are the exception: 004 and the comment in `redis.ts` carry this amendment; AGENTS.md names the peer task store under `src/peers/`.
 - The task store decides delivery, and its queues span Pods.
 - The peer task store (`op="peer_task"` in `SharedStateOp`) has **no memory fallback** when Redis is configured and failing: a task in one Pod's memory would never be pulled from another. Store methods throw `PeerStoreUnavailable` and count `neotags_shared_state_errors_total{op="peer_task"}`. `ask_peer` answers "unavailable" without submitting; the relay answers 503 `store_unavailable` (`Retry-After: 5`); waiters keep polling until their deadline and report a blind spot (`timeout`), trying a cancel; the sweeper skips the tick.
-- When the store is unavailable at full-run start, the peer is not offered, the failure is not cached as absence (the next run or call tries again), and the run gets a blind-spot note naming the unreachable peer(s).
+- When a peer cannot be reached at run start, it is not offered, the failure is not cached as absence (the next run or call tries again), and the run gets a blind-spot note naming the peer(s) with a neutral "could not be reached". Peer unreachable covers a card that cannot be read (the task store is unavailable) and, for a peer route, a peer that never connected (no card) or shares no read-only skill.
 - Without Redis configured: an in-memory store (`MemoryPeerTaskStore`) and one replica, as the chart enforces.
 - A failover can lose a queued or running task: the waiter reports a blind spot, and the peer's ledger (§10) keeps a redelivered task from running twice.
 - Everything else in 004 stands.
@@ -392,11 +392,13 @@ peers:
     description: >-                   # what the router reads; reviewed text, never the card's
       Whether traffic between two addresses gets through and where it is dropped, tenant or VPC
       topology, network component versions, networking design and code questions.
-    notFor: "Kubernetes networking, DNS, logs or metrics of a service, storage"
+    notFor: "Kubernetes networking, DNS, logs or metrics of a service, storage"   # sent to the router next to the description
     skills: [qa, path, topology, versions]   # each readOnly in the card
-    mode: [delegate, consult]         # 014 §7; phase 1 consult only (delegate is a warning)
-    state: "shadow"                   # quote it: off | shadow | on (§7); phase 1 offers consult only when on
-    allowedChannels: []               # where it is offered; empty: everywhere. Phase 1 checks the triage channel only; allowedDmUsers is phase 2
+    entries: [triage, slack, o2]      # where ask_peer may be offered (job runs never)
+    mode: [delegate, consult]         # consult: ask_peer in runs; delegate: also a router route (agent run with only ask_peer)
+    state: "shadow"                   # quote it: off | shadow | on (§7); shadow offers no ask_peer and measures the route; on offers both
+    allowedChannels: []               # Slack/triage place allowlist; empty both lists: everywhere
+    allowedDmUsers: []                # DM user ids allowed; same place rules as agent routes
     shareThread: false                # send the thread excerpt with Q&A requests
     timeoutSec: 1200
     queueWaitSec: { default: 60, qa: 300 }
@@ -406,13 +408,13 @@ peerRelay:
 
 A read-only skill a team adds later (a new self-service check) is a function in its module (§10), a line in its `PEER_SKILLS` and card, its name in `skills`, and routing cases for it (§7); the bot's code does not change.
 
-Startup checks as for `routes` and `mcp`: strict keys, names, keys present, ≥ 32 characters and distinct. A peer name matches `^[a-z][a-z0-9-]*$` and may equal neither a built-in route nor a configured route (they share the router namespace later). `notFor` is rendered into the router's prompt next to the description (a change to the prompt, which renders only `name: description` today).
+Startup checks as for `routes` and `mcp`: strict keys, names, keys present, ≥ 32 characters and distinct. A peer name matches `^[a-z][a-z0-9-]*$` and may equal neither a built-in route nor a configured route (they share the router namespace; both are checked at startup). `notFor` is rendered into the router's prompt next to the description (` (Not for: ...)`), and a delegate peer's route is offered only where its `state`, `entries` and place allowlist allow it.
 
 ## 7. Onboarding
 
 1. **Module**: the team ports §10 to its agent, lists its read-only skills with kinds and parameter schemas, and passes the conformance script: hello; one task per skill; a write skill refused; an `INPUT_REQUIRED` round trip; a lost `accepted` (the task adopted, not run twice); the agent killed mid-task (reported `FAILED` after restart); a deadline that runs out in the queue.
 2. **Entry and routing set**: a change to the private configuration with the entry, ≥ 20 requests that should reach the peer and ≥ 20 near misses. The routing harness lives in this repo; the sets and the model credentials come from the private configuration, and it runs there (this repo's CI has no secrets). A new entry may not lower another's score, and near-duplicate descriptions fail.
-3. **Shadow**: the router sees the peer; when it picks it, the bot logs the decision, routes again without the peer (one more router call, only on those requests) and answers that way. `neotags_route_decisions_total{route, mode}` (`mode`: `live`, `shadow`) counts both. The owner reviews a week.
+3. **Shadow**: a peer with `state: shadow` and `mode: delegate` has a shadow route the router sees but never falls back to; when the router picks it, the bot logs the decision, counts `neotags_route_decisions_total{route, mode="shadow"}`, removes that route from the candidates and calls the router again (repeating if another shadow route is picked), then answers with the chosen live route. A live pick counts `mode="live"`. Shadow offers no `ask_peer`. The owner reviews a week.
 4. **On**: feedback and failures go to the owner channel; per-peer accuracy, latency and outcomes are on `/metrics`.
 
 Past about 20 peers, an embedding shortlist runs before the router call.
@@ -420,7 +422,7 @@ Past about 20 peers, an embedding shortlist runs before the router call.
 ## 8. Identity and security
 
 - **Peer → bot**: the peer key authenticates the peer at the relay; the peer authenticates the bot by the relay's TLS certificate.
-- **Requester**: `{source: slack | o2 | triage, slackUser?, o2User?, channel?, lang, token}`. Slack requests carry the Slack user id (same workspace, so a peer can apply its own user checks), O2 requests the O2 user from the panel's header, triage a system actor. No email; a DM is `channel: "dm"`.
+- **Requester**: `{source: slack | o2 | triage, slackUser?, o2User?, channel?, lang, token}`. Slack requests carry the Slack user id (same workspace, so a peer can apply its own user checks) and the channel or `"dm"`, O2 requests the O2 user from the panel's header, triage a system actor carrying the alert channel. No email; a DM is `channel: "dm"`. Requester routes (`auth: "requester"` MCP) get no peer at all: their runs hold data fetched as the asker.
 - **Signed requester, from the first enabled day**: `token` is an EdDSA (Ed25519) JWT the bot signs per task (`sub` the requester, `act.sub` the bot, `aud` the peer, `scope` the skill, expiring with the deadline), with keys on a JWKS endpoint of the relay port. Node's `crypto` signs it natively; the Python module verifies **every** task with `cryptography>=42`, and a token that fails verification (or is missing) is `REJECTED`. Write skills become eligible only on it, one at a time, per peer, when a team asks.
 - **Read-only enforcement**: the bot sends only skills in the entry that the card marks read-only; the module refuses any skill not in its own `PEER_SKILLS` with `REJECTED`. Both sides decide; neither trusts the other.
 - **The team's own gates**: the module applies its agent's Slack-side checks (its channel allowlist, its denied users) to the requester before any skill runs, through a module-level `allowed(channel, user, is_dm)` with no side effects (the Slack path uses the same function) and `peer_permitted(requester)`, so a person gets through the bot no more than the team's bot would give them directly. A triage requester's `channel` is the alert channel, so with `ALLOWED_CHANNELS` set the team must list that channel (§7). `topology` returns a tenant's networks and instance addresses and needs the verified token like every task.
@@ -430,7 +432,8 @@ Past about 20 peers, an embedding shortlist runs before the router call.
 ## 9. Observability
 
 - Spans: `peer_submit <peer>` when the task is created; `invoke_agent <peer>` (kind `CLIENT`) recorded by the Pod that ends the task, with the stored start time and trace context, linked to the submit span, with `neotags.peer.skill`, `.task_id`, `.state`, `.attempts`; `peer_relay <op>` per relay operation, linked to the task's. `traceparent` in the envelope lets a traced peer continue the trace.
-- `/metrics` (new): `neotags_peer_tasks_total{peer, outcome}` (per Pod, sum them), `neotags_peer_tasks{peer, state}` and `neotags_peer_up{peer}` (from the shared store, the same on every Pod: use `max`), `neotags_route_decisions_total{route, mode}`. They are served on port 3001 through the `peers` option to `createMetrics` (never on the relay port); store-backed gauges are cached and refreshed on each sweeper tick, since `/metrics` renders synchronously.
+- `/metrics`: `neotags_peer_tasks_total{peer, outcome}` (per Pod, sum them), `neotags_peer_tasks{peer, state}` and `neotags_peer_up{peer}` (from the shared store, the same on every Pod: use `max`), `neotags_peer_offered_runs_total{peer, source}` (runs offered `ask_peer`, `source`: `triage`, `slack`, `o2`; per Pod, sum them), `neotags_route_decisions_total{route, mode}` (router pick per route or `none`; `mode`: `live`, `shadow`; process-local per Pod). They are served on port 3001 through the `peers` option to `createMetrics` (never on the relay port); store-backed gauges are cached and refreshed on each sweeper tick, since `/metrics` renders synchronously.
+- Run spans carry `neotags.peer.offered` (the offered peers, comma-joined) and `neotags.peer.calls` (the `ask_peer` calls made) whenever the run had peers.
 - One log line per task end (`peer`, `skill`, `state`, `attempts`, `durationMs`, `taskId`), never the text.
 - Ownership: the bot's owners own routing, delivery and availability; the team owns the answer. Every delegated answer names both.
 
@@ -547,10 +550,10 @@ The same pack carries the knowledge, in its `SKILL.md` and references, owned wit
 
 The relay is built once. Triage consult comes first: it closes the triage gap the comparison found (§11.1) with the least new access.
 
-1. **Relay, the peer module and triage consult** (built): the relay core (pull, leases, store, keys, the separate port and Service, the 004 amendment), tasks with compare-and-set transitions and queues per kind, the sweeper and the waiter's timer, waiting runs, the signed requester (EdDSA) and JWKS, spans and metrics; `ask_peer` in triage full runs on triage's ledger and `triage.channelPacks` (§3.3); the networking team's triage pack; with the networking team, the peer module and its `qa`, `path`, `topology` and `versions` skills (in triage their text, tables and data are evidence; their images are posted once phase 2's uploads exist). Acceptance: the 50-alert replay with the same judges, by alert type, against the team's alert bot.
-2. **Delegation in Slack and DMs**: Slack delivery with recorded steps, the interim thread binding, the O2 panel's waiting run, `ArtifactStore` binary bodies, `Notifier.upload` (new), unfurls off and mentions neutralized on replies, skill and parameter picking. Tests (both phases): lease expiry before and after `accepted`, a lost `accepted` adopted, `seq` gaps and duplicates, two Pods racing a `final`, a sweeper racing a heartbeat, a `final` on a Pod that did not create the task, a Pod killed mid-post, drain during a long poll, a peer that stops pulling, queue wait and queue bound, each terminal state, `INPUT_REQUIRED` across two mentions, a second mention while a task runs, a write skill refused on both sides, oversized and non-image files, deadline and cancel, Redis down and back.
+1. **Relay, the peer module and triage consult** (built): the relay core (pull, leases, store, keys, the separate port and Service, the 004 amendment), tasks with compare-and-set transitions and queues per kind, the sweeper and the waiter's timer, waiting runs, the signed requester (EdDSA) and JWKS, spans and metrics; `ask_peer` in triage full runs on triage's ledger and `triage.channelPacks` (§3.3); the networking team's triage pack; with the networking team, the peer module and its `qa`, `path`, `topology` and `versions` skills (in triage their text, tables and data are evidence; their images are now posted with the answer, §12 phase 2). Acceptance: the 50-alert replay with the same judges, by alert type, against the team's alert bot.
+2. **Peers everywhere** (built): `ask_peer` offered in every agent run that answers a person (Slack agent routes except requester routes, O2 panel, triage full run) through `RunInput.peers` and `PeerConsult`, with chat vs triage prompt notes and no ledger in chat runs; peer `entries` and `allowedDmUsers`; the peer route (`mode: delegate`), an agent run with only `ask_peer` (shadow route measured and re-decided, `neotags_route_decisions_total{route, mode}`); peer images posted after the answer in the Slack thread and once per triage thread (`Notifier.upload`/`uploadV2`, `ArtifactStore.getBytes`, PNG/JPEG by magic bytes, at most 4 deduped; a reply that cannot carry files, an ephemeral Slack reply or the O2 panel, collects no images and the model is told the attached images cannot be shown here); `neotags_peer_offered_runs_total{peer, source}` and run span attributes; `INPUT_REQUIRED` question and choices returned to the model. Still open: Slack buttons for `INPUT_REQUIRED` (Q5); relay-side Slack delivery and the `delivering`/`delivered` states stay reserved. Tests (both phases): lease expiry before and after `accepted`, a lost `accepted` adopted, `seq` gaps and duplicates, two Pods racing a `final`, a sweeper racing a heartbeat, a `final` on a Pod that did not create the task, a Pod killed mid-post, drain during a long poll, a peer that stops pulling, queue wait and queue bound, each terminal state, `INPUT_REQUIRED` across two mentions, a second mention while a task runs, a write skill refused on both sides, oversized and non-image files, deadline and cancel, Redis down and back.
 3. **Site runners** (§11), only for the alert types where the phase-1 replay still trails and the missing evidence is a team's systems: the `exec` work kind, the `remote` sandbox backend, `site` and `net.tcp` in pack declarations, the runner deployment, the team's wrappers hardened.
-4. **Second team**, the conformance script, the routing harness, shadow.
+4. **Second team**, the conformance script, the routing harness (shadow routing is built, §7).
 5. **Write skills** one at a time where a team asks; `transport: a2a` when a listening agent comes.
 
 ## 13. Open questions

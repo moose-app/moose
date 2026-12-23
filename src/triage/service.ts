@@ -19,8 +19,9 @@ import {
   type FollowUp,
   type TriageMemory,
 } from "./followup.js";
+import { postPeerImages } from "../peers/images.js";
+import type { PeerImage } from "../peers/types.js";
 import { onlyAgentEvidence, Ledger, type Evidence } from "./ledger.js";
-import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
 import { POSTING, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
@@ -94,6 +95,8 @@ export interface TriageSlack {
   thread(channel: string, ts: string): Promise<SlackMessageLike[]>;
   /** A line only `user` sees, in the thread. */
   notice(channel: string, threadTs: string, user: string, text: string): Promise<void>;
+  /** Posts a file (peer images) into a thread. Absent when the transport cannot upload files. */
+  upload?(channel: string, threadTs: string, file: { bytes: Uint8Array; name: string; title: string }): Promise<void>;
   /** A person's display name, for traces; best effort (the id itself when it can't be read). */
   userName?(userId: string): Promise<string>;
 }
@@ -113,14 +116,14 @@ export const TRIAGE_COMMAND = /^\s*triage(?:\s+(?:this|it))?(\s+again)?[\s.!?]*$
 
 export interface TriageOptions {
   cfg: Pick<Config, "triage" | "agent">;
-  /** Peer agents the full run may consult (`ask_peer`); absent when no peer is configured. */
-  peers?: TriageConsult;
   runs: Pick<RunManager, "submit">;
   slack: TriageSlack;
   /** A firing's threads and who analyses it, across Pods: one triage per firing, its replies in every thread. */
   state: TriageState;
   /** Run records and ratings, under triage/; without one they are only logged. */
   store?: ArtifactStore;
+  /** The artifact store holding peer images (C5); absent means images cannot be posted. */
+  files?: ArtifactStore;
   /** Agent versions (skill packs) of the triage entry, kept with each record. */
   version?: string;
   /** Put the alert's context and the answer shown on the triage's root span (telemetry.captureContent). */
@@ -787,9 +790,38 @@ export class TriageService {
   private async fanOut(firing: string, s: Snapshot): Promise<void> {
     for (const t of await this.o.state.threads(firing)) {
       if (t.reply === POSTING) continue;
-      if (t.reply) await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
-      else if (await this.o.state.claimReply(firing, t)) await this.post(firing, t, s);
+      if (t.reply) {
+        await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
+        await this.postImages(firing, t, s);
+      } else if (await this.o.state.claimReply(firing, t)) {
+        const replyTs = await this.post(firing, t, s);
+        if (replyTs) await this.postImages(firing, t, s);
+      }
     }
+  }
+
+  /**
+   * Uploads the snapshot's peer images into a thread, once per firing and thread; a later edit or re-render never
+   * uploads them again. The upload lands in the alert thread the reply is posted to (Slack needs the parent).
+   * A failure logs and is swallowed by postPeerImages.
+   */
+  private async postImages(firing: string, t: AlertThread, s: Snapshot): Promise<void> {
+    const images = s.peerImages ?? [];
+    if (!images.length) return;
+    const upload = this.o.slack.upload;
+    if (!upload) {
+      this.o.log.warn({ firing, channel: t.channel, ts: t.ts, count: images.length }, "triage: peer images not posted: slack cannot upload files");
+      return;
+    }
+    if (!(await this.o.state.claimPeerImages(firing, t))) return;
+    const notifier = { upload: (target: { channel: string; threadTs?: string }, file: { bytes: Uint8Array; name: string; title: string }) => upload(target.channel, target.threadTs ?? t.ts, file) };
+    await postPeerImages({
+      images,
+      files: this.o.files ?? this.o.store,
+      notifier: notifier as unknown as Parameters<typeof postPeerImages>[0]["notifier"],
+      target: { kind: "slack", channel: t.channel, threadTs: t.ts },
+      log: this.o.log,
+    });
   }
 
   /**
@@ -819,17 +851,20 @@ export class TriageService {
     let shown = (await this.o.state.snapshot(firing)) ?? { seq: 0, rendered: renderPending(this.langOf(thread.channel)) };
     const replyTs = await this.post(firing, thread, shown);
     if (!replyTs) return;
+    // A thread that joins after the triage finished shows its final snapshot already: upload its images once.
+    await this.postImages(firing, thread, shown);
     for (;;) {
       const latest = await this.o.state.snapshot(firing);
       if (!latest || latest.seq <= shown.seq) return;
       shown = latest;
       await this.update(firing, thread, replyTs, shown.rendered, replyMetadata(firing, shown));
+      await this.postImages(firing, thread, shown);
     }
   }
 
   /** Publishes and fans out what the firing's threads show: `shows` is the triage it is (a burst member's: its leader's). */
-  private async show(firing: string, shows: TriageRef, seq: number, rendered: Rendered): Promise<void> {
-    const s = { seq, rendered, shows };
+  private async show(firing: string, shows: TriageRef, seq: number, rendered: Rendered, peerImages?: PeerImage[]): Promise<void> {
+    const s: Snapshot = { seq, rendered, shows, ...(peerImages?.length && { peerImages }) };
     await this.o.state.publish(firing, s);
     await this.fanOut(firing, s);
   }
@@ -911,23 +946,22 @@ export class TriageService {
       const fullContext = contextFor(groups);
       end.input = JSON.stringify(fullContext);
       const joined = groups.length > firstGroups.length ? [`The first look saw ${firstGroups.length} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
-      // The full run's ledger is made here so forRun can record peer answers into the very ledger its tools write to.
+      // The full run's ledger is made here so the run's peer tool records its answers into the very ledger its tools write to.
       const fullLedger = new Ledger(orgOf);
-      let consult: RunConsult | undefined;
-      try {
-        consult = await this.o.peers?.forRun({ channel: e.channel, lang, ledger: fullLedger, ...(traceparent && { traceparent }) });
-      } catch (err) {
-        this.o.log.warn({ err, ...ids }, "triage: peer consult unavailable");
-      }
-      // A peer store outage yields a blind-spot note even without the tool (design 015 §5.4, 014 §8).
-      const fullNotes = [...notesFor(groups, joined), ...(consult?.notes ?? [])];
-      const runTools = consult?.tools;
       const full = await this.phase(
-        { ...base, notes: fullNotes, phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA },
+        {
+          ...base,
+          notes: notesFor(groups, joined),
+          peers: { place: { source: "triage", channel: e.channel, lang }, ledger: fullLedger, images: "post" },
+          phase: "full",
+          question: questions.full,
+          context: { ...fullContext, ...(firstOut && { first_look: firstOut }) },
+          outputSchema: FULL_SCHEMA,
+        },
         orgOf,
         ids,
         {},
-        { ledger: fullLedger, ...(runTools && { tools: () => runTools }) },
+        { ledger: fullLedger },
       );
       if (full) {
         phases.full = full.record;
@@ -966,7 +1000,7 @@ export class TriageService {
       }
       // Before the final reply: a follow-up to it finds the memory.
       await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups }));
-      await this.show(firing, own, FINAL_SEQ, final);
+      await this.show(firing, own, FINAL_SEQ, final, full?.peerImages);
       triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
 
       const all = await this.o.state.threads(firing);
@@ -1032,11 +1066,10 @@ export class TriageService {
     orgOf: (server: string) => string | undefined,
     ctx: { firing: string; record: string },
     prior: ConstructorParameters<typeof Ledger>[1] = {},
-    opts: { refused?: (why: string) => void; tools?: (l: Ledger) => RunInput["runTools"]; ledger?: Ledger } = {},
-  ): Promise<{ record: PhaseRecord; ledger: Ledger; answer: string } | undefined> {
+    opts: { refused?: (why: string) => void; ledger?: Ledger } = {},
+  ): Promise<{ record: PhaseRecord; ledger: Ledger; answer: string; peerImages?: PeerImage[] } | undefined> {
     const ledger = opts.ledger ?? new Ledger(orgOf, prior);
-    const runTools = opts.tools?.(ledger);
-    const submitted = this.o.runs.submit({ ...input, ...(runTools && { runTools }), annotateTool: ledger.annotate }, { toolEnd: (c) => ledger.record(c) });
+    const submitted = this.o.runs.submit({ ...input, annotateTool: ledger.annotate }, { toolEnd: (c) => ledger.record(c) });
     if (!submitted.ok) {
       this.o.log.warn({ ...ctx, phase: input.phase, sessionId: input.sessionId, code: submitted.code, why: submitted.message }, "triage run not started");
       opts.refused?.(submitted.message);
@@ -1059,7 +1092,7 @@ export class TriageService {
     if (Object.keys(folders).length > 0) record.folders = folders;
     const { output: _output, evidence: _evidence, folders: _folders, ...summary } = record;
     this.o.log.info({ ...ctx, phase: input.phase, ...summary, answered: input.outputSchema ? record.output !== undefined : !!r.answer.trim() }, "triage: run finished");
-    return { record, ledger, answer: r.answer };
+    return { record, ledger, answer: r.answer, ...(r.peerImages?.length && { peerImages: r.peerImages }) };
   }
 
   private async update(firing: string, t: AlertThread, replyTs: string, m: Rendered, metadata?: { event_type: string; event_payload: Record<string, unknown> }): Promise<void> {

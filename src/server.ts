@@ -20,7 +20,7 @@ import { RedisAdmissionState } from "./admission/state.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
-import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
+import { createPeerConsult, type PeerConsult } from "./peers/ask-peer.js";
 import { Delegator } from "./peers/delegator.js";
 import { createRequesterSigner } from "./peers/jwt.js";
 import { PeerMetrics } from "./peers/metrics.js";
@@ -112,6 +112,8 @@ let triage: TriageService | undefined;
 let admissionCommands: AdmissionCommands | undefined;
 // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
 let runs: RunManager | undefined;
+// The artifact store for peer images (C5): one instance shared by the relay, agent routes and triage.
+const artifactFiles = cfg.artifacts.s3?.bucket ? new S3ArtifactStore({ bucket: cfg.artifacts.s3.bucket }) : undefined;
 const tickets: SkillContext["tickets"] =
   cfg.jira.baseUrl && cfg.secrets.jira
     ? {
@@ -141,6 +143,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       runs: () => runs,
       slack,
       log,
+      ...(artifactFiles && { files: artifactFiles }),
       context: () =>
         llm && {
           notifier,
@@ -174,11 +177,11 @@ let port: PortServer | undefined;
 let routines: Routines | undefined;
 
 // Peer relay (docs/design/015-peer-agents.md): starts whenever any peer isn't off, independent of agent runs, so the
-// transport works without triage. Only triage's full run is offered consult, through triageConsult below.
+// transport works without triage. Every run that names a peer place is offered consult, through peerConsult below.
 let relayPort: PortServer | undefined;
 let peerSweeper: { stop(): void } | undefined;
 let peerMetrics: PeerMetrics | undefined;
-let triageConsult: TriageConsult | undefined;
+let peerConsult: PeerConsult | undefined;
 
 let shuttingDown = false;
 async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
@@ -253,7 +256,7 @@ if (relayPeers.length > 0) {
   const relay = createPeerRelay({
     peers: Object.fromEntries(relayPeers.map(([name, p]) => [name, { keys: cfg.secrets.peerKeys?.[name] ?? [], skills: p.skills }])),
     store,
-    ...(cfg.artifacts.s3?.bucket && { files: new S3ArtifactStore({ bucket: cfg.artifacts.s3.bucket }) }),
+    ...(artifactFiles && { files: artifactFiles }),
     jwks: () => signer.jwks(),
     issuer: cfg.peerRelay.issuer ?? cfg.bot.name,
     pullWaitSec: cfg.peerRelay.pullWaitSec,
@@ -266,7 +269,7 @@ if (relayPeers.length > 0) {
   await relayPort.listen(cfg.peerRelay.port);
   peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
   const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
-  triageConsult = createTriageConsult({ delegator, botName: cfg.bot.name });
+  peerConsult = createPeerConsult({ delegator, botName: cfg.bot.name });
   log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
 }
 
@@ -281,7 +284,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     log.info({ versions }, "agent versions");
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
-    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
+    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(sessionLock && { sessionLock }), ...(peerConsult && { peers: peerConsult }) });
     const routes: Record<string, Route> = {};
     let jobSlots: Slots | undefined;
     let admissionMetrics: AdmissionMetrics | undefined;
@@ -367,10 +370,10 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         slack: triageSlack(slackEntry.app.client as unknown as TriageWebApi),
         state: triageState!,
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
+        ...(artifactFiles && { files: artifactFiles }),
         ...(versions.triage && { version: versions.triage }),
         captureContent: cfg.telemetry.captureContent,
         shorten: o2Shortener(cfg.mcp.servers, process.env),
-        ...(triageConsult && { peers: triageConsult }),
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");

@@ -150,6 +150,21 @@ describe("createSlack notifier", () => {
     }
   });
 
+  it("uploads a file into the target's thread with files.uploadV2", async () => {
+    const lines: string[] = [];
+    const log = pino({ level: "warn" }, { write: (line: string) => void lines.push(line) });
+    let notifier: Notifier | undefined;
+    const g = createSlack(cfg, log, (d) => ((notifier = d.notifier), {} as never));
+    const calls: unknown[] = [];
+    Object.assign(g.app.client.files, { uploadV2: async (a: unknown) => void calls.push(a) });
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    await notifier!.upload!({ kind: "slack", channel: "C1", threadTs: "100" }, { bytes, name: "a.png", title: "Networking agent: a.png" });
+    expect(calls).toEqual([
+      { channel_id: "C1", thread_ts: "100", file: Buffer.from(bytes), filename: "a.png", title: "Networking agent: a.png" },
+    ]);
+    await expect(notifier!.upload!({ kind: "slack", channel: "C1" }, { bytes, name: "a.png", title: "t" })).rejects.toThrow(/thread/);
+  });
+
   it("does not retry other Slack errors", async () => {
     let n = 0;
     const { notifier } = build(async () => {

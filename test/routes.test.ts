@@ -2,7 +2,11 @@ import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pino, type Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
-import { loadConfig } from "../src/config/index.js";
+import { MemoryArtifactStore } from "../src/artifacts/index.js";
+import type { PeerImage } from "../src/peers/types.js";
+import { loadConfig, type Config } from "../src/config/index.js";
+import { createMetrics } from "../src/entries/metrics.js";
+import { PEER_ROUTE_NOTE } from "../src/router/registry.js";
 import type { RunInput, RunManager } from "../src/runs/index.js";
 import { createKbAsk } from "../src/skills/kb-ask/index.js";
 import { createKbCollect } from "../src/skills/kb-collect/index.js";
@@ -46,15 +50,20 @@ function setup(
     log?: Logger;
     answer?: string;
     ephemeral?: boolean;
+    peers?: Config["peers"];
+    peerImages?: PeerImage[];
+    files?: MemoryArtifactStore;
   } = {},
 ) {
   const logger = o.log ?? log;
   const sent: string[] = [];
   const replyBlocks: (unknown[] | undefined)[] = [];
   const ephemeral: { user: string; text: string; blocks?: unknown[] }[] = [];
+  const upload = vi.fn(async () => {});
   const notifier: Notifier = {
     reply: vi.fn(async (_t, text, blocks) => void (sent.push(text), replyBlocks.push(blocks))),
     ...(o.ephemeral !== false && { ephemeral: vi.fn(async (_t, user, text, blocks) => void ephemeral.push({ user, text, blocks })) }),
+    upload,
     react: vi.fn(async () => {}),
   };
   const slack = {
@@ -77,7 +86,23 @@ function setup(
         ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: "r1" } } }
         : input;
       submitted.push(stamped);
-      return { ok: true, run: { id: "r1", sessionId: input.sessionId, state: "done", cancel: () => false, result: Promise.resolve({ id: "r1", state: "done", answer: o.answer ?? "**Healthy**: no errors", steps: 2, toolCalls: 1 }) } };
+      return {
+        ok: true,
+        run: {
+          id: "r1",
+          sessionId: input.sessionId,
+          state: "done",
+          cancel: () => false,
+          result: Promise.resolve({
+            id: "r1",
+            state: "done",
+            answer: o.answer ?? "**Healthy**: no errors",
+            steps: 2,
+            toolCalls: 1,
+            ...(o.peerImages && { peerImages: o.peerImages }),
+          }),
+        },
+      };
     }),
   } as unknown as RunManager;
   const signingKey = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
@@ -91,9 +116,11 @@ function setup(
     context: () => ({ slack: { userName: async (id: string) => (id === "U1" ? "Ann" : id) } }) as unknown as SkillContext,
     routes: cfg.routes,
     mcp: cfg.mcp,
+    ...(o.peers && { peers: o.peers }),
     triage: () => hooks,
     triageChannels: ["CT"],
     ...(o.runs !== false && { runs: () => runs }),
+    ...(o.files && { files: o.files }),
   });
   const task = (text: string, over: Partial<Task> = {}): Task => ({
     id: "e1", source: "slack", actor: { id: "U1" }, text, botUserId: BOT, triggerTs: "102",
@@ -101,7 +128,7 @@ function setup(
   });
   const system = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[0]!.content;
   const user = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[1]!.content;
-  return { router, task, chat, ran, sent, replyBlocks, ephemeral, hooks, submitted, runs, system, user };
+  return { router, task, chat, ran, sent, replyBlocks, ephemeral, hooks, submitted, runs, system, user, upload, notifier };
 }
 
 describe("route triggers", () => {
@@ -227,8 +254,10 @@ describe("agent routes", () => {
     expect(s.submitted[0]).toMatchObject({
       source: "slack", sessionId: "C9:100", user: "U1", userLabel: "Ann", question: "is checkout healthy?",
       packs: ["ops-check"], mcp: { only: ["o2-prod"] },
+      peers: { place: { source: "slack", channel: "C9", user: "U1", lang: "en" }, contextKey: "C9:100", images: "post" },
       history: [{ role: "user", content: "Ann: checkout looks slow" }, { role: "assistant", content: "earlier answer" }],
     });
+    expect(s.submitted[0]!.peers!.only).toBeUndefined();
     expect(s.sent).toEqual(["*Healthy*: no errors"]);
     expect(s.replyBlocks).toEqual([[{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }]]);
   });
@@ -270,6 +299,51 @@ describe("agent routes", () => {
     await s.router.handle(s.task("is checkout healthy?"));
     const block = s.ephemeral[0]!.blocks![0] as { rows: { text: string }[][] };
     expect(block.rows[1]![0]!.text).toBe("[link removed] and https://tools.example.com/ok");
+  });
+
+  it("gives a DM run a DM peer place without a channel", async () => {
+    const s = setup({ channel: "C9", routes: route, llm: ['{"route":"ops-check"}'] });
+    await s.router.handle(s.task("is checkout healthy?", { dm: true, reply: { kind: "slack", channel: "D1" } }));
+    expect(s.submitted[0]!.peers).toMatchObject({ place: { source: "slack", dm: true, user: "U1", lang: "en" }, contextKey: "D1:100" });
+    expect(s.submitted[0]!.peers!.place).not.toHaveProperty("channel");
+  });
+
+  describe("peer images", () => {
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const image: PeerImage = { key: "peers/net/t1/a.png", name: "a.png", mimeType: "image/png", peer: "net", displayName: "Networking agent" };
+
+    it("uploads the run's peer images in the answer's thread after the answer is posted", async () => {
+      const files = new MemoryArtifactStore();
+      await files.put(image.key, PNG);
+      const s = setup({ channel: "C9", routes: route, answer: "**Healthy**: no errors", peerImages: [image], files, llm: ['{"route":"ops-check"}'] });
+      await s.router.handle(s.task("is checkout healthy?", { reply: { kind: "slack", channel: "C9" }, triggerTs: "102" }));
+      expect(s.sent).toEqual(["*Healthy*: no errors"]);
+      const replyCall = vi.mocked(s.notifier.reply).mock.invocationCallOrder[0];
+      const uploadCall = s.upload.mock.invocationCallOrder[0];
+      expect(replyCall).toBeDefined();
+      expect(uploadCall).toBeGreaterThan(replyCall!);
+      expect(s.upload.mock.calls).toEqual([
+        [{ kind: "slack", channel: "C9", threadTs: "102" }, { bytes: PNG, name: "a.png", title: "Networking agent: a.png" }],
+      ]);
+    });
+
+    it("does not upload or mention images on an ephemeral reply", async () => {
+      const iphemeralRoute = "routes:\n  ops-check:\n    description: Check a service's health\n    packs: [ops-check]\n    mcp: [o2-prod]\n    ephemeral: true\n";
+      const files = new MemoryArtifactStore();
+      await files.put(image.key, PNG);
+      const s = setup({ channel: "C9", routes: iphemeralRoute, peerImages: [image], files, llm: ['{"route":"ops-check"}'] });
+      await s.router.handle(s.task("is checkout healthy?"));
+      expect(s.upload).not.toHaveBeenCalled();
+      expect(s.sent).toEqual([]);
+      expect(s.ephemeral[0]!.user).toBe("U1");
+      expect(s.ephemeral[0]!.text).toBe("*Healthy*: no errors");
+    });
+
+    it("does not upload when the run has no peer images", async () => {
+      const s = setup({ channel: "C9", routes: route, llm: ['{"route":"ops-check"}'] });
+      await s.router.handle(s.task("is checkout healthy?"));
+      expect(s.upload).not.toHaveBeenCalled();
+    });
   });
 
   it("get no MCP servers unless they list some, and match their own triggers", async () => {
@@ -361,6 +435,8 @@ describe("agent routes", () => {
       only: ["tools"],
       asRequester: { userId: "U7", email: "asker@example.com", runId: "r1" },
     });
+    // A requester run holds data fetched as the asker: it is never offered a peer.
+    expect(s.submitted[0]).not.toHaveProperty("peers");
     expect(s.ephemeral).toEqual([{ user: "U7", text: "*Healthy*: no errors", blocks: [{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }] }]);
     expect(s.sent).toEqual([]);
   });
@@ -493,6 +569,126 @@ describe("agent routes", () => {
   it("declares the users:read.email scope the requester identity needs", () => {
     const manifest = readFileSync(new URL("../deploy/slack-app-manifest.yaml", import.meta.url), "utf8");
     expect(manifest).toMatch(/^\s+- users:read\.email\b/m);
+  });
+});
+
+describe("peer routes", () => {
+  const peerCfg = (over: Partial<Config["peers"][string]> = {}): Config["peers"] => ({
+    net: {
+      displayName: "Networking agent",
+      owner: { team: "networking", slack: "C1" },
+      transport: "relay",
+      keyFromEnv: "PEER_NET_KEY",
+      description: "Network reachability and topology",
+      notFor: "application logs and database queries",
+      skills: ["qa", "path"],
+      entries: ["triage", "slack", "o2"],
+      mode: ["delegate"],
+      state: "on",
+      allowedChannels: [],
+      allowedDmUsers: [],
+      shareThread: false,
+      timeoutSec: 1200,
+      queueWaitSec: { default: 60, qa: 300 },
+      ...over,
+    },
+  });
+  const page = () => createMetrics({ runs: { stats: () => ({ running: 0, queued: 0 }) }, capacity: 0, draining: () => false })();
+  const metric = (p: string, series: string): number => {
+    const line = p.split("\n").find((l) => l.startsWith(`${series} `));
+    return line ? Number(line.slice(series.length + 1)) : 0;
+  };
+
+  it("renders the peer route with its description and Not for, and runs it with only the peer note", async () => {
+    const s = setup({ channel: "C9", peers: peerCfg(), llm: ['{"route":"net"}'] });
+    await s.router.handle(s.task("can checkout reach the database?"));
+    expect(s.system()).toContain(
+      "- net: Networking agent: Network reachability and topology (Not for: application logs and database queries)",
+    );
+    expect(s.submitted).toHaveLength(1);
+    expect(s.submitted[0]).toMatchObject({
+      packs: [],
+      mcp: { only: [] },
+      notes: [PEER_ROUTE_NOTE("Networking agent")],
+      peers: { place: { source: "slack", channel: "C9", user: "U1", lang: "en" }, only: ["net"], contextKey: "C9:100", images: "post" },
+    });
+  });
+
+  it("keeps a shadow peer route out of the help list", async () => {
+    // Help lines are `• *net*: …`, so the check matches the bold name, not a `- net:` hint bullet.
+    const s = setup({ channel: "C9", peers: peerCfg({ state: "shadow" }), llm: ['{"route":"net"}'] });
+    await s.router.handle(s.task(""));
+    expect(s.sent.at(-1)).not.toContain("*net*");
+    const on = setup({ channel: "C9", peers: peerCfg(), llm: ['{"route":"net"}'] });
+    await on.router.handle(on.task(""));
+    expect(on.sent.at(-1)).toContain("*net*: Networking agent");
+  });
+
+  it("is absent without delegate mode or when off, and present when on or shadow", async () => {
+    for (const [peers, shown] of [
+      [peerCfg({ mode: ["consult"], state: "on" }), false],
+      [peerCfg({ mode: ["consult", "delegate"], state: "off" }), false],
+      [peerCfg({ mode: ["delegate"], state: "shadow" }), true],
+      [peerCfg({ mode: ["delegate"], state: "on" }), true],
+    ] as const) {
+      const s = setup({ channel: "C9", peers, llm: ['{"route":"none"}'] });
+      await s.router.handle(s.task("can checkout reach the database?"));
+      expect(s.system().includes("- net:"), JSON.stringify(peers)).toBe(shown);
+    }
+  });
+
+  it("is available only with slack in entries and where its channel and DM lists open it", async () => {
+    const none = '{"route":"none"}';
+    const noSlack = setup({ channel: "C9", peers: peerCfg({ entries: ["triage", "o2"] }), llm: [none] });
+    await noSlack.router.handle(noSlack.task("is checkout reachable?"));
+    expect(noSlack.system()).not.toContain("- net:");
+
+    const limited = setup({
+      channel: "C9",
+      peers: peerCfg({ allowedChannels: ["C9"], allowedDmUsers: ["U1"] }),
+      llm: [none, none, none, '{"route":"net"}'],
+    });
+    // The listed channel is open to anyone in it; another channel and an unlisted DM user are not.
+    await limited.router.handle(limited.task("is checkout reachable?", { actor: { id: "U2" } }));
+    expect(limited.system(0)).toContain("- net:");
+    await limited.router.handle(limited.task("is checkout reachable?", { reply: { kind: "slack", channel: "C8", threadTs: "100" } }));
+    expect(limited.system(1)).not.toContain("- net:");
+    await limited.router.handle(limited.task("is checkout reachable?", { dm: true, actor: { id: "U2" }, reply: { kind: "slack", channel: "D1" } }));
+    expect(limited.system(2)).not.toContain("- net:");
+    expect(limited.submitted).toHaveLength(0);
+    await limited.router.handle(limited.task("is checkout reachable?", { dm: true, actor: { id: "U1" }, reply: { kind: "slack", channel: "D1" } }));
+    expect(limited.system(3)).toContain("- net:");
+    expect(limited.submitted).toHaveLength(1);
+  });
+
+  it("on a shadow pick logs and counts it, decides again without it, runs the second pick and counts both", async () => {
+    const lines: string[] = [];
+    const capture = pino({ level: "info" }, { write: (line: string) => void lines.push(line) });
+    const before = page();
+    const s = setup({ channel: "C9", peers: peerCfg({ state: "shadow" }), log: capture, llm: ['{"route":"net"}', '{"route":"kb-ask"}'] });
+    await s.router.handle(s.task("can checkout reach the database?"));
+    expect(s.chat).toHaveBeenCalledTimes(2);
+    expect(s.system(0)).toContain("- net:");
+    expect(s.system(1)).not.toContain("- net:");
+    // The shadow peer is never the fallback: the default-for-questions route still is.
+    expect(s.system(0)).toMatch(/no other route handles goes to kb-ask/);
+    expect(s.ran).toEqual(["kb-ask"]);
+    expect(lines.join("")).toMatch(/"route":"net".*"mode":"shadow"|"mode":"shadow".*"route":"net"/);
+    const after = page();
+    expect(metric(after, 'neotags_route_decisions_total{route="net",mode="shadow"}') - metric(before, 'neotags_route_decisions_total{route="net",mode="shadow"}')).toBe(1);
+    expect(metric(after, 'neotags_route_decisions_total{route="kb-ask",mode="live"}') - metric(before, 'neotags_route_decisions_total{route="kb-ask",mode="live"}')).toBe(1);
+    expect(after).toContain("# TYPE neotags_route_decisions_total counter");
+  });
+
+  it("counts a live pick for every final route, none included", async () => {
+    const before = page();
+    const s = setup({ channel: "C9", peers: peerCfg(), llm: ['{"route":"net"}', '{"route":"none","clarification":"What do you need?"}'] });
+    await s.router.handle(s.task("can checkout reach the database?"));
+    await s.router.handle(s.task("can checkout reach the database?"));
+    const after = page();
+    expect(metric(after, 'neotags_route_decisions_total{route="net",mode="live"}') - metric(before, 'neotags_route_decisions_total{route="net",mode="live"}')).toBe(1);
+    expect(metric(after, 'neotags_route_decisions_total{route="none",mode="live"}') - metric(before, 'neotags_route_decisions_total{route="none",mode="live"}')).toBe(1);
+    expect(metric(after, 'neotags_route_decisions_total{route="net",mode="shadow"}') - metric(before, 'neotags_route_decisions_total{route="net",mode="shadow"}')).toBe(0);
   });
 });
 

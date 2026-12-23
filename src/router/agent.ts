@@ -1,9 +1,12 @@
 import type { Logger } from "pino";
+import type { ArtifactStore } from "../artifacts/types.js";
 import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../skills/kb-ask/index.js";
 import { answerBlocks } from "./slack-blocks.js";
 import type { Notifier, Task } from "../task.js";
 import { redact } from "../integrations/redact.js";
+import { answerLang } from "../lang.js";
+import { postPeerImages } from "../peers/images.js";
 import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
 import type { Route, RouteContext } from "./routes.js";
 
@@ -25,6 +28,10 @@ export interface AgentRouteSpec {
   linkHosts: string[];
   /** The route lists at least one MCP server with `auth: "requester"`. */
   requester: boolean;
+  /** The one peer this route consults (a peer route): `input.peers.only` is `[peerOnly]`. */
+  peerOnly?: string;
+  /** Notes for the run's prompt (peer route: how to answer by consulting its peer). */
+  notes?: string[];
 }
 
 /** TLDs common enough that a bare `host.tld` (no path) is a link, not a file name or abbreviation. */
@@ -121,6 +128,8 @@ export function agentRoute(
     slack?: Pick<SlackReader, "userIdentity" | "botWorkspace">;
     /** Email domains allowed for requester routes. */
     emailDomains?: readonly string[];
+    /** The artifact store holding peer images; absent means images cannot be posted. */
+    files?: ArtifactStore;
   },
 ): Route {
   return {
@@ -159,15 +168,21 @@ export function agentRoute(
           requester = { userId: identity.userId, email: identity.email };
         }
         const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
+        const sessionId = `${task.reply.channel}:${anchor}`;
         // For traces only; the lookup falls back to the id itself and never fails the run.
         const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
+        // Peers: every agent route is offered ask_peer except a requester route, whose run holds data fetched as the
+        // asker and must not send it to another team's agent. The thread's session keeps one peer context across runs.
+        const peerPlace = { source: "slack" as const, ...(task.dm ? { dm: true } : { channel: task.reply.channel }), user: task.actor.id, lang: answerLang(task.text) };
         const input: RunInput = {
           source: "slack",
-          sessionId: `${task.reply.channel}:${anchor}`,
+          sessionId,
           user: task.actor.id,
           ...(userLabel && { userLabel }),
           question: redact(task.text).text,
           history: threadHistory(c, task),
+          ...(spec.notes?.length && { notes: spec.notes }),
+          ...(!spec.requester && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
           packs: spec.packs,
           mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
         };
@@ -184,7 +199,9 @@ export function agentRoute(
           await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
         }
         const r = await submitted.run.result;
-        deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls }, "agent route answered");
+        deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls, peerCalls: r.peerCalls ?? 0 }, "agent route answered");
+        const peerImages = r.peerImages ?? [];
+        // Slack cannot attach files to an ephemeral message; ask_peer already told the model its images cannot be shown here.
         const answer = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
         const fallback = toMrkdwn(answer);
         if (!fallback) return await say("I couldn't put an answer together.");
@@ -195,6 +212,10 @@ export function agentRoute(
           deps.log.warn({ err, taskId: task.id }, "answer blocks failed; sending text only");
         }
         await say(fallback, blocks);
+        if (!privateReply && peerImages.length) {
+          const target = { ...task.reply, threadTs: task.reply.threadTs ?? task.triggerTs };
+          await postPeerImages({ images: peerImages, files: deps.files, notifier: deps.notifier, target, log: deps.log });
+        }
       } catch (err) {
         deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
         await say("Something went wrong handling that. It has been logged.").catch(() => {});

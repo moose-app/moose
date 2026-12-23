@@ -155,6 +155,30 @@ describe("agent run traces", () => {
     expect(root.attributes).not.toHaveProperty("neotags.user.id");
   });
 
+  it("records the peers offered and asked on the run span, and hands the run's traceparent to the peer consult", async () => {
+    const seen: (string | undefined)[] = [];
+    const place = { source: "o2" as const, lang: "en" as const };
+    const { root } = await run([say("ok")], {
+      input: { ...input, peers: { place, contextKey: "sess-1", images: "none" } },
+      runner: {
+        peerConsult: {
+          async forRun(o) {
+            seen.push(o.traceparent);
+            return { notes: [], peers: ["net"], images: () => [], tools: () => [] };
+          },
+        },
+      },
+    });
+    expect(root.attributes).toMatchObject({ "neotags.peer.offered": "net", "neotags.peer.calls": 0 });
+    expect(seen).toEqual([expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/)]);
+
+    // Without a peer place, a runner holding a PeerConsult offers nothing and sets no peer attributes.
+    exporter.reset();
+    const plain = await run([say("ok")]);
+    expect(plain.root.attributes).not.toHaveProperty("neotags.peer.offered");
+    expect(plain.root.attributes).not.toHaveProperty("neotags.peer.calls");
+  });
+
   it("makes one invoke_agent per run with a chat span per request and an execute_tool span per call", async () => {
     const { result, spans, root, chats, tools } = await run([callTool("o2__SearchSQL", { sql: "SELECT 1" }, "call-1"), say("draft"), say("final answer")]);
     expect(result).toMatchObject({ state: "done", answer: "final answer" });

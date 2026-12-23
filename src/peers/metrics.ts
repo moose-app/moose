@@ -7,6 +7,7 @@ export type PeerOutcomeLabel = "completed" | "needs_input" | "failed" | "rejecte
 
 const OUTCOMES: readonly PeerOutcomeLabel[] = ["completed", "needs_input", "failed", "rejected", "canceled", "timeout", "unavailable", "busy"];
 const STATES = ["queued", "leased", "running", "canceling"] as const;
+const SOURCES = ["triage", "slack", "o2"] as const;
 type PeerCounts = { up: boolean; queued: number; leased: number; running: number; canceling: number };
 
 const escapeLabel = (v: string) => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
@@ -14,12 +15,20 @@ const escapeLabel = (v: string) => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 export class PeerMetrics {
   private peers = new Set<string>();
   private totals = new Map<string, number>();
+  private offeredRuns = new Map<string, number>();
   private counts = new Map<string, PeerCounts>();
 
   ended(peer: string, outcome: PeerOutcomeLabel): void {
     this.peers.add(peer);
     const k = `${peer}\0${outcome}`;
     this.totals.set(k, (this.totals.get(k) ?? 0) + 1);
+  }
+
+  /** One run was offered ask_peer for this peer from this source (run source); task rate per source = tasks/offered. */
+  offered(peer: string, source: (typeof SOURCES)[number]): void {
+    this.peers.add(peer);
+    const k = `${peer}\0${source}`;
+    this.offeredRuns.set(k, (this.offeredRuns.get(k) ?? 0) + 1);
   }
 
   /** Refresh the cached store-backed gauges for every configured peer; a failing read keeps the last known counts. */
@@ -44,6 +53,12 @@ export class PeerMetrics {
       ...peers.flatMap((peer) => {
         const p = escapeLabel(peer);
         return OUTCOMES.map((outcome) => `neotags_peer_tasks_total{peer="${p}",outcome="${outcome}"} ${this.totals.get(`${peer}\0${outcome}`) ?? 0}`);
+      }),
+      "# HELP neotags_peer_offered_runs_total Runs offered ask_peer for this peer, by peer and source.",
+      "# TYPE neotags_peer_offered_runs_total counter",
+      ...peers.flatMap((peer) => {
+        const p = escapeLabel(peer);
+        return SOURCES.map((source) => `neotags_peer_offered_runs_total{peer="${p}",source="${source}"} ${this.offeredRuns.get(`${peer}\0${source}`) ?? 0}`);
       }),
       "# HELP neotags_peer_tasks Peer tasks in the shared store, by peer and state.",
       "# TYPE neotags_peer_tasks gauge",

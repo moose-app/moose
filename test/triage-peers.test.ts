@@ -3,9 +3,8 @@ import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trac
 import { beforeEach, describe, expect, it } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { CONSULT_NOTE, type TriageConsult } from "../src/peers/ask-peer.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
+import type { PeerImage } from "../src/peers/types.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
 import { memoryContext, memoryOf, parseRunRecord } from "../src/triage/followup.js";
@@ -113,7 +112,7 @@ const peerOnlyOut = (over: Partial<TriageOutput> = {}): TriageOutput =>
     ...over,
   });
 
-function fakeRuns(plans: ({ output?: TriageOutput; answer?: string } | "refuse")[]) {
+function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; peer?: boolean; peerImages?: PeerImage[] } | "refuse")[]) {
   const inputs: RunInput[] = [];
   return {
     inputs,
@@ -122,6 +121,8 @@ function fakeRuns(plans: ({ output?: TriageOutput; answer?: string } | "refuse")
       const plan = plans.shift() ?? {};
       if (plan === "refuse") return { ok: false, code: "shutting_down", message: "draining" };
       const id = `run${inputs.length}`;
+      // A peer answer the run's ask_peer tool recorded into the run's ledger; the run's own query becomes E2.
+      if (plan.peer) expect(input.peers!.ledger!.addPeer({ peer: "payments", displayName: "Payments", skill: "qa", taskId: "t1", question: "why restarts", output: "release 2.4 changed the restart policy", durationMs: 1200 })).toBe("E1");
       const tool = `${input.mcp?.only?.[0] ?? "o2"}__SearchSQL`;
       input.annotateTool?.({ id: "q1", name: tool, args: sqlArgs('SELECT * FROM "triggers" LIMIT 10'), isError: false });
       observer.toolEnd?.({ id: "q1", name: tool, isError: false, output: "10 rows" });
@@ -131,6 +132,7 @@ function fakeRuns(plans: ({ output?: TriageOutput; answer?: string } | "refuse")
         state: "done",
         answer: plan.answer ?? "",
         ...(plan.output && { output: plan.output }),
+        ...(plan.peerImages && { peerImages: plan.peerImages }),
         steps: 1,
         toolCalls: 1,
         usage: { inputTokens: 1, outputTokens: 1 },
@@ -143,6 +145,7 @@ function fakeRuns(plans: ({ output?: TriageOutput; answer?: string } | "refuse")
 
 function fakeSlack() {
   const calls: { op: string; channel: string; ts: string; m?: Rendered; metadata?: unknown; text?: string; user?: string }[] = [];
+  const uploads: { channel: string; threadTs: string; name: string; title: string; bytes: Uint8Array }[] = [];
   const replies: (SlackMessageLike & { channel: string })[] = [];
   const first = (ts: string): SlackMessageLike => ({
     ts,
@@ -175,26 +178,16 @@ function fakeSlack() {
     async notice(channel, threadTs, user, text) {
       calls.push({ op: "notice", channel, ts: threadTs, user, text });
     },
+    async upload(channel, threadTs, file) {
+      uploads.push({ channel, threadTs, ...file });
+    },
   };
-  return { slack, calls };
+  return { slack, calls, uploads, replies };
 }
 
 const blockText = (r: Rendered) => JSON.stringify(r.blocks);
 async function settle(t: TriageService) {
   expect(await t.drain(1000)).toBe(true);
-}
-
-/** A peer consult that answers as `payments`/`qa`, recording E1 in the full run's ledger. */
-function fakeConsult() {
-  const calls: { channel: string; lang: string; traceparent?: string }[] = [];
-  const peers: TriageConsult = {
-    async forRun(o) {
-      calls.push({ channel: o.channel, lang: o.lang, ...(o.traceparent && { traceparent: o.traceparent }) });
-      expect(o.ledger.addPeer({ peer: "payments", displayName: "Payments", skill: "qa", taskId: "t1", question: "why restarts", output: "release 2.4 changed the restart policy", durationMs: 1200 })).toBe("E1");
-      return { notes: [CONSULT_NOTE], tools: () => [{ name: "ask_peer" } as unknown as AgentTool<any>] };
-    },
-  };
-  return { calls, peers };
 }
 
 function recordingLog() {
@@ -209,69 +202,29 @@ beforeEach(async () => {
 });
 
 describe("triage peers", () => {
-  it("offers ask_peer and the consult note to the full run only", async () => {
+  it("gives the full run its peer place and a ledger, and never the first look", async () => {
     const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
-    const { calls: consultCalls, peers } = fakeConsult();
     const { slack } = fakeSlack();
-    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), log, now: () => at });
-    await t.onAlert(alert);
-    await settle(t);
-
-    expect(consultCalls).toMatchObject([{ channel: "C1", lang: "en" }]);
-    expect(consultCalls[0]!.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-    const [first, full] = runs.inputs;
-    expect(first!.runTools).toBeUndefined();
-    expect(first!.notes!.join("\n")).not.toContain(CONSULT_NOTE);
-    expect(full!.runTools).toBeDefined();
-    expect(full!.runTools!({ softDeadline: 1000 }).map((x) => x.name)).toEqual(["ask_peer"]);
-    expect(full!.notes!.join("\n")).toContain(CONSULT_NOTE);
-  });
-
-  it("tells the full run which peer was unreachable when the store is down, with no ask_peer tool", async () => {
-    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
-    const peers: TriageConsult = {
-      async forRun() {
-        return { notes: ['Peer "payments" was unreachable (the peer task store was unavailable); it was not consulted. Report this as a blind spot: the output names what it could not see.'] };
-      },
-    };
-    const { slack } = fakeSlack();
-    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
 
     const [first, full] = runs.inputs;
-    expect(first!.runTools).toBeUndefined();
-    expect(first!.notes!.join("\n")).not.toContain("unreachable");
-    expect(full!.runTools).toBeUndefined();
-    expect(full!.notes!.join("\n")).not.toContain(CONSULT_NOTE);
-    expect(full!.notes!.join("\n")).toContain('Peer "payments" was unreachable');
-    expect(full!.notes!.join("\n")).toContain("blind spot");
-  });
-
-  it("gives no note and no tool when no peer is consultable or none is configured", async () => {
-    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
-    const peers: TriageConsult = {
-      async forRun() {
-        return undefined;
-      },
-    };
-    const { slack } = fakeSlack();
-    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), log, now: () => at });
-    await t.onAlert(alert);
-    await settle(t);
-
-    const full = runs.inputs[1]!;
-    expect(full.runTools).toBeUndefined();
-    expect(full.notes!.join("\n")).not.toContain(CONSULT_NOTE);
-    expect(full.notes!.join("\n")).not.toContain("unreachable");
+    expect(first!.peers).toBeUndefined();
+    expect(full!.peers).toMatchObject({
+      place: { source: "triage", channel: "C1", lang: "en" },
+      ledger: expect.any(Ledger),
+    });
+    expect(full!.peers!.only).toBeUndefined();
+    expect(full!.peers!.contextKey).toBeUndefined();
+    expect(full!.peers!.images).toBe("post");
   });
 
   it("gives each channel's triage its deduped packs on the first look, the full run and follow-ups, and records them", async () => {
     const runs = fakeRuns([{ output: out() }, { output: observedOut() }, { answer: "because [E2]" }]);
-    const { peers } = fakeConsult();
     const { slack } = fakeSlack();
     const store = new MemoryArtifactStore();
-    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), store, log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store, log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     expect(runs.inputs.map((i) => i.packs)).toEqual([PACKS, PACKS]);
@@ -284,11 +237,10 @@ describe("triage peers", () => {
   });
 
   it("renders a peer answer with its attribution and remembers whose claim it is", async () => {
-    const runs = fakeRuns([{ output: out() }, { output: peerOut() }, { answer: "because [E1]" }]);
-    const { peers } = fakeConsult();
+    const runs = fakeRuns([{ output: out() }, { output: peerOut(), peer: true }, { answer: "because [E1]" }]);
     const { slack, calls } = fakeSlack();
     const store = new MemoryArtifactStore();
-    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), store, log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store, log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
 
@@ -368,11 +320,10 @@ describe("triage peers", () => {
 
   it("lowers a verdict that cites only peer evidence to low confidence and says why", async () => {
     const { lines, log: rec } = recordingLog();
-    const runs = fakeRuns([{ output: out() }, { output: peerOnlyOut() }]);
-    const { peers } = fakeConsult();
+    const runs = fakeRuns([{ output: out() }, { output: peerOnlyOut(), peer: true }]);
     const { slack, calls } = fakeSlack();
     const store = new MemoryArtifactStore();
-    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), store, log: rec, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store, log: rec, now: () => at });
     await t.onAlert(alert);
     await settle(t);
 
@@ -391,11 +342,10 @@ describe("triage peers", () => {
   it("lowers a verdict that consulted a peer and cites nothing observed to low confidence", async () => {
     const uncited = out({ summary: "probably fine", problem: "collector restarted", cause: "unknown", impact: "none found", evidence: [] });
     const { lines, log: rec } = recordingLog();
-    const runs = fakeRuns([{ output: out() }, { output: uncited }]);
-    const { peers } = fakeConsult();
+    const runs = fakeRuns([{ output: out() }, { output: uncited, peer: true }]);
     const { slack, calls } = fakeSlack();
     const store = new MemoryArtifactStore();
-    const t = new TriageService({ cfg, peers, runs, slack, state: new MemoryTriageState(), store, log: rec, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store, log: rec, now: () => at });
     await t.onAlert(alert);
     await settle(t);
 
@@ -419,6 +369,68 @@ describe("triage peers", () => {
     const saved = JSON.parse((await store.get(`${recordKey(alert)}/run.json`))!.body);
     expect(saved.phases.full.output.confidence).toBe("high");
     expect(lines.some(([m]) => m === "triage: answer cites only agent evidence; confidence lowered")).toBe(false);
+  });
+
+  describe("peer images", () => {
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const image: PeerImage = { key: "peers/payments/t1/a.png", name: "a.png", mimeType: "image/png", peer: "payments", displayName: "Payments" };
+
+    it("uploads the full run's peer images once per thread after its reply is posted, not on edits", async () => {
+      const files = new MemoryArtifactStore();
+      await files.put(image.key, PNG);
+      const runs = fakeRuns([{ output: out() }, { output: peerOut(), peer: true, peerImages: [image] }]);
+      const { slack, calls, uploads } = fakeSlack();
+      const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: files, files, log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+
+      // The pending reply was posted, then updated for the first look and the full answer; one upload only.
+      expect(calls.filter((c) => c.op === "reply")).toHaveLength(1);
+      expect(uploads).toHaveLength(1);
+      expect(uploads[0]).toMatchObject({ channel: "C1", name: "a.png", title: "Payments: a.png", bytes: PNG });
+      // The upload lands in the alert thread (the parent), after the bot's reply was posted.
+      expect(uploads[0]!.threadTs).toBe(alert.ts);
+      expect(calls.filter((c) => c.op === "update").length).toBeGreaterThanOrEqual(2);
+    });
+
+    it("uploads into every thread of the firing once, and only when the full run has images", async () => {
+      const files = new MemoryArtifactStore();
+      await files.put(image.key, PNG);
+      const runs = fakeRuns([{ output: out() }, { output: peerOut(), peer: true, peerImages: [image] }]);
+      const { slack, uploads } = fakeSlack();
+      const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: files, files, log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      // A follow-up to the final answer re-renders nothing and uploads nothing again.
+      await t.onFollowUp({ channel: "C1", threadTs: alert.ts, ts: "1796549950.000001", user: "U7", text: "why?", botUserId: BOT });
+      await settle(t);
+      expect(uploads).toHaveLength(1);
+    });
+
+    it("uploads the images into a thread that joins after the triage finished", async () => {
+      const files = new MemoryArtifactStore();
+      await files.put(image.key, PNG);
+      const runs = fakeRuns([{ output: out() }, { output: peerOut(), peer: true, peerImages: [image] }]);
+      const { slack, uploads } = fakeSlack();
+      const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: files, files, log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      expect(uploads.map((u) => u.threadTs)).toEqual([alert.ts]);
+      const late = { ...alert, ts: "1796549775.999999" };
+      await t.onAlert(late);
+      await settle(t);
+      expect(uploads.map((u) => u.threadTs)).toEqual([alert.ts, late.ts]);
+    });
+
+    it("uploads nothing when the full run has no peer images", async () => {
+      const runs = fakeRuns([{ output: out() }, { output: peerOut(), peer: true }]);
+      const { slack, uploads } = fakeSlack();
+      const files = new MemoryArtifactStore();
+      const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: files, files, log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      expect(uploads).toHaveLength(0);
+    });
   });
 
   it("loads old ledger and memory records without trust as observed evidence", () => {

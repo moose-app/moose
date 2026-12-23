@@ -237,6 +237,9 @@ export function createO2Entry(o: O2EntryOptions) {
       ...(mcp && { mcp }),
       ...(credentialDeadline && { credentialDeadline }),
       ...(trace && { traceparent: traceparent! }),
+      // A peer allowed in O2 is offered ask_peer when the user is known (a peer question needs a requester); the
+      // session keeps one peer context across the panel's turns. O2 cannot show images: tell the model so.
+      ...(user && { peers: { place: { source: "o2", user, lang }, contextKey: session, images: "none" as const } }),
     };
     // The user may have pressed Stop while the body was still arriving: no run for a turn nobody reads.
     if (res.destroyed || req.socket.destroyed) return;

@@ -19,6 +19,7 @@ import type {
   PeerTaskStore,
   SkillCard,
 } from "../peers/types.js";
+import { peerImageKey } from "../peers/types.js";
 import { header, HttpError, keyMatches, TRACEPARENT, type Route } from "./http.js";
 
 // The peer relay (docs/design/015-peer-agents.md §5.3, local://peer-relay-plan.md §2a): the public API a peer
@@ -334,7 +335,7 @@ function parseArtifact(v: unknown): { artifact: PeerArtifact; textBytes: number;
       if (!isPlain(part) || part.kind !== "file" || !isPlain(part.file)) badEvent("an image artifact needs a file part");
       const f = part.file;
       if (typeof f.fileId !== "string" || !/^[a-f0-9]{64}$/.test(f.fileId)) badEvent("an image fileId is a sha256 hex");
-      if (typeof f.name !== "string" || !f.name) badEvent("an image needs a file name");
+      if (typeof f.name !== "string" || !FILE_NAME.test(f.name)) badEvent("an image file name must match ^[A-Za-z0-9._-]{1,100}$");
       if (f.mimeType !== "image/png" && f.mimeType !== "image/jpeg") badEvent("an image mimeType is image/png or image/jpeg");
       return {
         artifact: { artifactId: v.artifactId, name: "image", parts: [{ kind: "file", file: { fileId: f.fileId, name: f.name, mimeType: f.mimeType } }] },
@@ -427,9 +428,7 @@ export interface PeerRelayOptions {
 
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-function fileKey(peer: string, taskId: string, sha: string, mime: ImageMime): string {
-  return `peers/${peer}/${taskId}/${sha}.${mime === "image/png" ? "png" : "jpg"}`;
-}
+const fileKey = peerImageKey;
 
 function sendRelayError(req: IncomingMessage, res: ServerResponse, err: unknown, log: Pick<Logger, "error">): { status: number; code: string } {
   const { reply, code } = errorReply(err, log);

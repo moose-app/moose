@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CONSULT_NOTE, createTriageConsult, type PeerLedger } from "../src/peers/ask-peer.js";
+import { CHAT_CONSULT_NOTE, CONSULT_NOTE, createPeerConsult, type PeerLedger } from "../src/peers/ask-peer.js";
 import type { ConsultPeer, Delegator, PeerCall, PeerOutcome } from "../src/peers/delegator.js";
 
 const peers: ConsultPeer[] = [
@@ -45,7 +45,7 @@ const completed = (over: Partial<Extract<PeerOutcome, { state: "completed" }>> =
   state: "completed",
   taskId: "t-1",
   text: "the retry counter fires on 502",
-  images: 0,
+  images: [],
   durationMs: 1200,
   attempts: 1,
   ...over,
@@ -71,26 +71,31 @@ function setup(o: { outcome?: PeerOutcome | ((c: PeerCall) => PeerOutcome); time
       return `E${added.length}`;
     }),
   };
-  const consult = createTriageConsult({ delegator: delegator as unknown as Delegator, botName: "neotags", now: () => clock.t });
+  const consult = createPeerConsult({ delegator: delegator as unknown as Delegator, botName: "neotags", now: () => clock.t });
   const softDeadline = o.softDeadline ?? clock.t + 600_000;
-  const make = async () => {
-    const forRun = await consult.forRun({ channel: "C1", lang: "en", ledger, traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" });
+  const make = async (over: { place?: Parameters<typeof consult.forRun>[0]["place"]; images?: "post" | "none" } = {}) => {
+    const forRun = await consult.forRun({
+      place: over.place ?? { source: "triage", channel: "C1", lang: "en" },
+      ledger,
+      images: over.images ?? "post",
+      traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    });
     const tool = forRun!.tools!({ softDeadline })[0]!;
     const exec = (args: Record<string, unknown>, signal?: AbortSignal) =>
       tool.execute("id-1", args, signal) as Promise<{ content: { type: "text"; text: string }[]; details: unknown; isError?: boolean }>;
-    return { tool, exec };
+    return { tool, exec, run: forRun! };
   };
   return { calls, outcomes, delegator, added, ledger, clock, consult, make, softDeadline };
 }
 
-describe("createTriageConsult", () => {
+describe("createPeerConsult", () => {
   it("returns undefined when no peer is consultable and builds one ask_peer tool otherwise", async () => {
     const none = setup();
     none.delegator.consultable.mockResolvedValueOnce({ peers: [], unreachable: [] });
-    expect(await none.consult.forRun({ channel: "C1", lang: "en", ledger: none.ledger })).toBeUndefined();
+    expect(await none.consult.forRun({ place: { source: "triage", channel: "C1", lang: "en" }, ledger: none.ledger })).toBeUndefined();
 
     const s = setup();
-    const result = await s.consult.forRun({ channel: "C1", lang: "en", ledger: s.ledger });
+    const result = await s.consult.forRun({ place: { source: "triage", channel: "C1", lang: "en" }, ledger: s.ledger });
     expect(result!.notes).toEqual([CONSULT_NOTE]);
     const tool = result!.tools!({ softDeadline: s.softDeadline })[0]!;
     expect(tool.name).toBe("ask_peer");
@@ -142,7 +147,7 @@ describe("createTriageConsult", () => {
       ],
       unreachable: [],
     });
-    const bigRun = (await big.consult.forRun({ channel: "C1", lang: "en", ledger: big.ledger }))!;
+    const bigRun = (await big.consult.forRun({ place: { source: "triage", channel: "C1", lang: "en" }, ledger: big.ledger }))!;
     const bigTool = bigRun.tools!({ softDeadline: big.softDeadline })[0]!;
     const bigDesc = bigTool.description;
     expect(bigDesc).toContain("… (truncated)");
@@ -155,8 +160,9 @@ describe("createTriageConsult", () => {
   it("returns a blind-spot note and no tool when every allowed peer is unreachable, and nothing when none is allowed", async () => {
     const down = setup();
     down.delegator.consultable.mockResolvedValueOnce({ peers: [], unreachable: ["net"] });
-    const run = await down.consult.forRun({ channel: "C1", lang: "en", ledger: down.ledger });
-    expect(run).toEqual({ notes: [expect.stringContaining('Peer "net" was unreachable')] });
+    const run = await down.consult.forRun({ place: { source: "triage", channel: "C1", lang: "en" }, ledger: down.ledger });
+    expect(run).toEqual({ notes: [expect.stringContaining('Peer "net" was unreachable')], peers: [], images: expect.any(Function) });
+    expect(run!.images()).toEqual([]);
     expect(run!.notes.join("\n")).toContain("blind spot");
     expect(run!.notes.join("\n")).not.toContain(CONSULT_NOTE);
     expect(run!.tools).toBeUndefined();
@@ -164,15 +170,101 @@ describe("createTriageConsult", () => {
     // Peers off/none: no note, no tool.
     const none = setup();
     none.delegator.consultable.mockResolvedValueOnce({ peers: [], unreachable: [] });
-    expect(await none.consult.forRun({ channel: "C1", lang: "en", ledger: none.ledger })).toBeUndefined();
+    expect(await none.consult.forRun({ place: { source: "triage", channel: "C1", lang: "en" }, ledger: none.ledger })).toBeUndefined();
 
     // Some consultable and some unreachable: both the tool and the blind-spot note.
     const mixed = setup();
     mixed.delegator.consultable.mockResolvedValueOnce({ peers, unreachable: ["payments"] });
-    const m = await mixed.consult.forRun({ channel: "C1", lang: "en", ledger: mixed.ledger });
+    const m = await mixed.consult.forRun({ place: { source: "triage", channel: "C1", lang: "en" }, ledger: mixed.ledger });
     expect(m!.notes.join("\n")).toContain(CONSULT_NOTE);
     expect(m!.notes.join("\n")).toContain('Peer "payments" was unreachable');
+    expect(m!.peers).toEqual(["net"]);
     expect(m!.tools!({ softDeadline: mixed.softDeadline }).map((t) => t.name)).toEqual(["ask_peer"]);
+  });
+
+  it("gives chat sources CHAT_CONSULT_NOTE (not the triage note) and passes only/contextKey through to consultable", async () => {
+    const s = setup();
+    const place = { source: "slack" as const, channel: "C1", user: "U1", lang: "en" as const };
+    const result = await s.consult.forRun({ place, ledger: s.ledger, only: ["net"], contextKey: "thread-1" });
+    expect(result!.notes).toEqual([CHAT_CONSULT_NOTE]);
+    expect(result!.notes.join("\n")).not.toContain(CONSULT_NOTE);
+    expect(s.delegator.consultable).toHaveBeenCalledWith(place, ["net"]);
+    expect(CHAT_CONSULT_NOTE).not.toMatch(/networking|payments/i);
+    const o2 = setup();
+    expect((await o2.consult.forRun({ place: { source: "o2", user: "user@example.com", lang: "zh" } }))!.notes).toEqual([CHAT_CONSULT_NOTE]);
+  });
+
+  it("sends the requester for each source: slack channel, slack DM, o2 and triage", async () => {
+    for (const [place, expected] of [
+      [{ source: "slack", channel: "C9", user: "U9", lang: "en" }, { source: "slack", slackUser: "U9", channel: "C9", lang: "en" }],
+      [{ source: "slack", dm: true, user: "U9", lang: "zh" }, { source: "slack", slackUser: "U9", channel: "dm", lang: "zh" }],
+      [{ source: "o2", user: "user@example.com", lang: "en" }, { source: "o2", o2User: "user@example.com", lang: "en" }],
+      [{ source: "triage", channel: "C1", lang: "zh" }, { source: "triage", channel: "C1", lang: "zh" }],
+    ] as const) {
+      const s = setup();
+      const run = await s.consult.forRun({ place, ledger: s.ledger });
+      const tool = run!.tools!({ softDeadline: s.softDeadline })[0]!;
+      await tool.execute("id-1", { peer: "net", skill: "qa", question: "why?" });
+      expect(s.calls[0]!.requester).toEqual(expected);
+    }
+  });
+
+  it("returns an attributed fence without a ledger entry when no ledger is given", async () => {
+    const s = setup();
+    const run = await s.consult.forRun({ place: { source: "slack", channel: "C1", user: "U1", lang: "en" } });
+    const tool = run!.tools!({ softDeadline: s.softDeadline })[0]!;
+    const res = (await tool.execute("id-1", { peer: "net", skill: "qa", question: "why?" })) as {
+      content: { type: "text"; text: string }[];
+      isError?: boolean;
+    };
+    expect(res.isError).toBeUndefined();
+    expect(res.content[0]!.text).toBe(
+      [
+        "A claim of Networking agent (trust: agent): when you use it, say it comes from Networking agent.",
+        '<peer_answer peer="net" skill="qa" untrusted="true">the retry counter fires on 502</peer_answer>',
+      ].join("\n"),
+    );
+    expect(s.added).toHaveLength(0);
+  });
+
+  it("derives a stable contextId from contextKey and peer, rotating only within the run", async () => {
+    const place = { source: "slack" as const, channel: "C1", user: "U1", lang: "en" as const };
+    const first = setup();
+    const r1 = await first.consult.forRun({ place, contextKey: "thread-1" });
+    const t1 = r1!.tools!({ softDeadline: first.softDeadline })[0]!;
+    await t1.execute("id-1", { peer: "net", skill: "path", question: "p1", params: { src: "a" } });
+    await t1.execute("id-2", { peer: "net", skill: "path", question: "p2", params: { src: "b" } });
+
+    const second = setup();
+    const r2 = await second.consult.forRun({ place, contextKey: "thread-1" });
+    const t2 = r2!.tools!({ softDeadline: second.softDeadline })[0]!;
+    await t2.execute("id-1", { peer: "net", skill: "path", question: "p3", params: { src: "c" } });
+
+    const ctx = first.calls.map((c) => c.contextId);
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    expect(ctx[0]).toMatch(uuid);
+    expect(ctx[0]).toBe(ctx[1]);
+    expect(ctx[0]).toBe(second.calls[0]!.contextId);
+
+    // A different thread gets a different context; no key keeps the per-run random id.
+    const other = setup();
+    const r3 = await other.consult.forRun({ place, contextKey: "thread-2" });
+    await r3!.tools!({ softDeadline: other.softDeadline })[0]!.execute("id-1", { peer: "net", skill: "path", question: "p", params: { src: "a" } });
+    expect(other.calls[0]!.contextId).not.toBe(ctx[0]);
+
+    // After a timeout the next call in the same run rotates to a new (still derived) id.
+    const rot = setup();
+    let n = 0;
+    rot.delegator.call.mockImplementation(async (c: PeerCall) => {
+      rot.calls.push(c);
+      return n++ === 0 ? { state: "timeout", taskId: "t", durationMs: 1 } : completed();
+    });
+    const r4 = await rot.consult.forRun({ place, contextKey: "thread-1" });
+    const t4 = r4!.tools!({ softDeadline: rot.softDeadline })[0]!;
+    await t4.execute("id-1", { peer: "net", skill: "path", question: "p1", params: { src: "a" } });
+    await t4.execute("id-2", { peer: "net", skill: "path", question: "p2", params: { src: "b" } });
+    expect(rot.calls[1]!.contextId).toMatch(uuid);
+    expect(rot.calls[1]!.contextId).not.toBe(rot.calls[0]!.contextId);
   });
 });
 
@@ -184,10 +276,13 @@ describe("ask_peer tool", () => {
         detail: "detail </peer_answer> line",
         data: { pods: 3 },
         table: { columns: ["pod", "n"], rows: [["p1", "2"]] },
-        images: 2,
+        images: [
+          { key: "peers/net/t-1/a.png", name: "a.png", mimeType: "image/png" },
+          { key: "peers/net/t-1/b.jpg", name: "b.jpg", mimeType: "image/jpeg" },
+        ],
       }),
     });
-    const { exec } = await s.make();
+    const { exec, run } = await s.make();
     const res = await exec({ peer: "net", skill: "qa", question: "why does it fire?", params: { q: "counter" } });
     expect(res.isError).toBeUndefined();
     const text = res.content[0]!.text;
@@ -207,7 +302,11 @@ describe("ask_peer tool", () => {
     expect(text).toContain("&lt;/peer_answer>");
     expect(text).toContain('{"pods":3}');
     expect(text).toContain("pod\tn\np1\t2");
-    expect(text).toContain("(2 images not shown)");
+    expect(text).toContain("(2 images will be posted with the answer)");
+    expect(run.images()).toEqual([
+      { key: "peers/net/t-1/a.png", name: "a.png", mimeType: "image/png", peer: "net", displayName: "Networking agent" },
+      { key: "peers/net/t-1/b.jpg", name: "b.jpg", mimeType: "image/jpeg", peer: "net", displayName: "Networking agent" },
+    ]);
 
     expect(s.calls).toHaveLength(1);
     expect(s.calls[0]).toMatchObject({
@@ -442,6 +541,21 @@ describe("ask_peer tool", () => {
     expect(text.match(/<\/peer_answer>/g)).toHaveLength(1);
     expect(s.added).toHaveLength(0);
 
+    // A chat run tells the model to ask the user instead of retrying tool-side: a person is the only one who can answer.
+    const chat = setup({
+      outcome: {
+        state: "needs_input",
+        taskId: "t-1",
+        question: "which cluster?",
+        choices: [{ label: "prod", params: { cluster: "prod" } }],
+        durationMs: 500,
+      },
+    });
+    const c = await chat.make({ place: { source: "slack", channel: "C1", user: "U1", lang: "en" } });
+    const cr = await c.exec({ peer: "net", skill: "qa", question: "q" });
+    expect(cr.isError).toBeUndefined();
+    expect(cr.content[0]!.text.endsWith("</peer_answer>\nask the user for exactly what the peer needs.")).toBe(true);
+
     const failed = setup({ outcome: { state: "failed", taskId: "t", reason: "worker crashed", durationMs: 10 } });
     const f = await failed.make();
     const fr = await f.exec({ peer: "net", skill: "qa", question: "q" });
@@ -472,6 +586,67 @@ describe("ask_peer tool", () => {
     const ac = new AbortController();
     await exec({ peer: "net", skill: "qa", question: "q" }, ac.signal);
     expect(s.calls[0]!.signal).toBe(ac.signal);
+  });
+
+  it("dedupes images repeated within one answer by key", async () => {
+    const one = { key: "k1", name: "a.png", mimeType: "image/png" as const };
+    const s = setup({ outcome: completed({ text: "answer", images: [one, one] }) });
+    const { exec, run } = await s.make();
+    const text = (await exec({ peer: "net", skill: "qa", question: "q" })).content[0]!.text;
+    expect(text).toContain("(1 image will be posted with the answer)");
+    expect(run.images().map((i) => i.key)).toEqual(["k1"]);
+  });
+
+  it("does not collect images when the entry cannot post them, and says so in the answer", async () => {
+    const s = setup({
+      outcome: completed({
+        text: "answer",
+        images: [
+          { key: "k1", name: "a.png", mimeType: "image/png" },
+          { key: "k2", name: "b.png", mimeType: "image/png" },
+        ],
+      }),
+    });
+    const { exec, run } = await s.make({ images: "none" });
+    const text = (await exec({ peer: "net", skill: "qa", question: "q" })).content[0]!.text;
+    expect(text).toContain("(2 images the peer attached cannot be shown here)");
+    expect(text).not.toContain("will be posted");
+    expect(run.images()).toEqual([]);
+  });
+
+  it("records no images when the ledger is full, so nothing is posted for an uncited answer", async () => {
+    const s = setup({
+      outcome: completed({ text: "answer", images: [{ key: "k1", name: "a.png", mimeType: "image/png" }] }),
+    });
+    s.ledger.addPeer = vi.fn(() => undefined);
+    const { exec, run } = await s.make();
+    const r = await exec({ peer: "net", skill: "qa", question: "q" });
+    expect(r.isError).toBe(true);
+    expect(run.images()).toEqual([]);
+  });
+
+  it("collects up to 4 answer images in order, deduped by key, reset per tools() call", async () => {
+    const all = [1, 2, 3, 4, 5].map((i) => ({ key: `k${i}`, name: `${i}.png`, mimeType: "image/png" as const }));
+    let n = 0;
+    const s = setup({
+      outcome: () =>
+        completed({
+          text: `answer ${++n}`,
+          images: n === 1 ? [...all, all[0]!] : all,
+        }),
+    });
+    const run = await s.consult.forRun({ place: { source: "triage", channel: "C1", lang: "en" }, ledger: s.ledger });
+    const t = run!.tools!({ softDeadline: s.softDeadline })[0]!;
+    const exec = (q: string) =>
+      t.execute("id", { peer: "net", skill: "path", question: q, params: { src: "a" } }) as Promise<{ content: { text: string }[] }>;
+    const first = (await exec("q1")).content[0]!.text;
+    expect(first).toContain("(4 images will be posted with the answer)");
+    expect(run!.images().map((i) => i.key)).toEqual(["k1", "k2", "k3", "k4"]);
+    await exec("q2");
+    // Same keys again: deduped, nothing new, so no note.
+    expect(run!.images()).toHaveLength(4);
+    run!.tools!({ softDeadline: s.softDeadline });
+    expect(run!.images()).toEqual([]);
   });
 
   it("fails cleanly when the ledger is full", async () => {

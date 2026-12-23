@@ -118,6 +118,10 @@ export function createSlack(
       }
       await app.client.chat.postEphemeral({ channel: t.channel, user, thread_ts: t.threadTs, text });
     },
+    async upload(t: ReplyTarget, file: { bytes: Uint8Array; name: string; title: string }) {
+      if (!t.threadTs) throw new Error("upload needs a thread");
+      await app.client.files.uploadV2({ channel_id: t.channel, thread_ts: t.threadTs, file: Buffer.from(file.bytes), filename: file.name, title: file.title });
+    },
     async react(t: ReplyTarget, ts: string, emoji: string) {
       await app.client.reactions.add({ channel: t.channel, timestamp: ts, name: emoji });
     },
