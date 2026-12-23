@@ -348,7 +348,9 @@ describe("O2 entry: a full turn", () => {
       question: "Why did these errors increase?",
       history: request.body.history,
       traceparent: request.headers.traceparent,
+      peers: { place: { source: "o2", user: "user@example.com", lang: "en" }, contextKey: SESSION, images: "none" },
     });
+    expect(inputs[0]!.peers!.only).toBeUndefined();
     expect(inputs[0]!.context).toMatchObject({ org_id: "default", currentSQLQuery: request.body.context.currentSQLQuery });
   });
 
@@ -516,6 +518,8 @@ describe("O2 entry: before the stream", () => {
     const anon = { "x-o2-user-email": "" };
     expect((await post(url, { headers: anon })).status).toBe(200);
     expect(inputs[0]).not.toHaveProperty("user");
+    // A peer question needs a requester: no user means no peer is offered.
+    expect(inputs[0]!.peers).toBeUndefined();
     expect((await post(url, { headers: anon })).status).toBe(429);
     expect((await post(url, { headers: { ...anon, "x-o2-assistant-session-id": "019a5b3c-1d2e-7f40-8a1b-000000000000" } })).status).toBe(200);
   });

@@ -48,6 +48,17 @@ export class S3ArtifactStore implements ArtifactStore {
     return { body: (await out.Body?.transformToString()) ?? "", etag: out.ETag ?? "" };
   }
 
+  async getBytes(key: string): Promise<Uint8Array | undefined> {
+    let out: { Body?: { transformToByteArray(): Promise<Uint8Array> } };
+    try {
+      out = (await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }))) as typeof out;
+    } catch (err) {
+      if (status(err) === 404 || (err as { name?: string }).name === "NoSuchKey") return undefined;
+      throw err;
+    }
+    return (await out.Body?.transformToByteArray()) ?? new Uint8Array();
+  }
+
   async put(key: string, body: string | Uint8Array, cond: Condition = {}, opts?: { contentType?: string }): Promise<{ etag: string }> {
     try {
       const out = (await this.client.send(

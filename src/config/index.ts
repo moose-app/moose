@@ -114,9 +114,12 @@ const peerSchema = z.strictObject({
   description: z.string().min(1).max(600), // reviewed text; never the card's
   notFor: z.string().max(300).default(""),
   skills: z.array(z.string().regex(SKILL_NAME)).min(1),
-  mode: z.array(z.enum(["delegate", "consult"])).min(1).default(["consult"]),
-  state: z.enum(["off", "shadow", "on"]).default("off"), // phase 1: consult offered only when "on"
+  // Where the peer is offered as ask_peer (run sources; job runs never).
+  entries: z.array(z.enum(["triage", "slack", "o2"])).min(1).default(["triage", "slack", "o2"]),
+  mode: z.array(z.enum(["delegate", "consult"])).min(1).default(["consult"]), // consult: ask_peer; delegate: router route
+  state: z.enum(["off", "shadow", "on"]).default("off"), // shadow: router route in shadow; on: consult + route live
   allowedChannels: z.array(z.string().min(1)).default([]), // 015 §6 `channels`, renamed (G5)
+  allowedDmUsers: z.array(z.string().min(1)).default([]),
   shareThread: z.boolean().default(false),
   timeoutSec: z.number().int().positive().max(3600).default(1200),
   queueWaitSec: z.object({ default: z.number().int().positive().default(60) }).catchall(z.number().int().positive()).default({ default: 60, qa: 300 }),
@@ -1057,18 +1060,6 @@ function requesterSigning(env: NodeJS.ProcessEnv, relay: { key: string; nextKey?
   return { key, ...(nextKey !== undefined && { nextKey }) };
 }
 
-/**
- * Startup warnings from config that are not errors (e.g. a peer's `delegate` mode, not built in phase 1). Returned
- * and emitted by `loadConfig` as Node process warnings so an operator sees them without failing startup.
- */
-export function configWarnings(cfg: Pick<Config, "peers">): string[] {
-  const warnings: string[] = [];
-  for (const [name, peer] of Object.entries(cfg.peers)) {
-    if (peer.mode.includes("delegate")) warnings.push(`peers.${name}: mode "delegate" is not built in phase 1; only "consult" is offered`);
-  }
-  return warnings;
-}
-
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (p) => readFileSync(p, "utf8"),
@@ -1119,9 +1110,6 @@ export function loadConfig(
   const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
-  // Config warnings are not errors (e.g. delegate mode, not built in phase 1): emit them through Node's warning
-  // channel (stderr, testable) instead of failing parse; the server's pino logger starts only after loadConfig.
-  for (const w of configWarnings(file)) process.emitWarning(w, "NeotagsConfigWarning");
   return {
     ...file,
     secrets: {

@@ -130,7 +130,7 @@
       "id": "router",
       "type": "backend",
       "label": "Router",
-      "sublabel": "triggers, then LLM → route",
+      "sublabel": "triggers, LLM → route · shadow",
       "pos": [
         870,
         420
@@ -158,7 +158,7 @@
       "id": "agentrt",
       "type": "backend",
       "label": "Agent runs",
-      "sublabel": "model drives · tools in a loop",
+      "sublabel": "model drives · tools · ask_peer",
       "pos": [
         760,
         240
@@ -356,7 +356,7 @@
       "id": "s3",
       "type": "external",
       "label": "S3 bucket",
-      "sublabel": "jobs/ · triage/ · lease · run.json · bundle",
+      "sublabel": "jobs/ · triage/ · lease · run.json · peers/",
       "pos": [
         1340,
         60
@@ -824,7 +824,7 @@
       "dot": "violet",
       "title": "Code skills vs agent runs",
       "items": [
-        "Every Slack mention is routed from one registry: code skills, triage and triage-followup, and agent routes added with config only",
+        "Every Slack mention is routed from one registry: code skills, triage and triage-followup, agent routes added with config only, and peer routes from `mode: delegate` peers (an agent run with only `ask_peer` for that peer; its Not for line is in the router prompt; a shadow route is excluded from fallback and re-decided without it)",
         "kb-collect and ticket-create call the LLM client, Onyx or Jira and Notifier directly: no agent loop needed; Jira is written only by a click",
         "The O2 assistant runs a pi Agent per question (RunManager: queue, per-session lock, budgets, drain)",
         "Every agent tool call passes a code-side guard first: MCP Tool Guard, or the sandbox guard for skill-pack commands"
@@ -849,7 +849,9 @@
         "Routine periods: fire answers 202 and runs the period in the background under an S3 lease (renewed, taken over once expired); run.json per step; pipeline engine runs a routine type's steps in the sandbox around one classify run",
         "Outbox: each Slack target as a message then its files in the thread, Confluence page in a month folder with attachments; every step recorded in delivered.json so a retry only does what is left; owner failure notices",
         "Alert triage: O2's o2_alert message metadata (exact), or an O2 alert another bot posted, read from its text and its O2 link, starts one triage per firing (or @bot triage in its thread, on request), answers follow-up questions in its thread with the triage's memory and new O2 queries, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), a short reply (verdict and summary, problem, cause, impact, next steps) in the channel's language (en, zh) with evidence as numbered O2 short links built from what ran (logs, metrics, alert pages), 👍/👎 ratings and run records under triage/ in S3, and one trace per triage (both runs and the ratings under a root with the alert and verdict) for evals",
-        "Peer relay (:3002, teams dial out): pull with leases, an EdDSA signed requester with JWKS, file uploads; the peer task store in Redis with no memory fallback; ask_peer in triage full runs adds the peer's answer to the ledger as agent-trust evidence (verdict confidence capped at low) with channel packs (triage.channelPacks)"
+        "Peer agents (:3002, teams dial out): pull with leases, an EdDSA signed requester with JWKS, file uploads; the peer task store in Redis with no memory fallback; ask_peer offered through RunInput.peers in every agent run that answers a person (Slack agent routes except requester routes, O2 panel, triage full run; job runs never), gated by the peer's entries, mode, state and place allowlists (allowedChannels, allowedDmUsers); budgets 4 calls and 2 qa, params checked against the card's schema, sequential; chat prompt rule (ask the domain's team, say which facts come from it) vs triage evidence-first rule (ledger agent-trust entry, verdict confidence capped at low); triage.channelPacks",
+        "Peer routes and shadow: one agent route per mode: delegate peer, run with only ask_peer for it; a shadow route is never a fallback, a pick is logged and counted mode=shadow, removed and the router decides again; neotags_route_decisions_total{route, mode}, neotags_peer_offered_runs_total{peer, source}, run span neotags.peer.offered/.calls",
+        "Peer images: up to 4 deduped PNG/JPEG (magic bytes) from a peer answer posted in the Slack thread after the reply (Notifier.upload via files.uploadV2, bytes from S3), once per triage firing and thread; a reply that cannot carry files (ephemeral Slack reply, O2 panel) collects no images and the model is told the attached images cannot be shown here; X-File-Name and file.name must match ^[A-Za-z0-9._-]{1,100}$"
       ]
     },
     {
@@ -859,7 +861,7 @@
         "Live verification: Slack, Onyx and the O2 assistant end to end",
         "Slack answers on the Agent runtime; alert triage's grouping, memory and helper runs (design 006)",
         "Routines on alert webhooks; GitHub/GitLab bot",
-        "Peer agents phase 2: delegation in Slack and DMs, delivery states"
+        "Peer agents next: site runners (design 015 §11), write skills, Slack buttons for INPUT_REQUIRED (relay-side delivery states stay reserved)"
       ]
     }
   ]

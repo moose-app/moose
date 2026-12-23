@@ -11,7 +11,18 @@ import { uuidv7 } from "./ids.js";
 import type { RequesterIdentity, RequesterSigner } from "./jwt.js";
 import type { PeerMetrics, PeerOutcomeLabel } from "./metrics.js";
 import { PeerStoreUnavailable, TERMINAL } from "./store.js";
-import type { PeerChoice, PeerMessage, PeerTaskRecord, PeerTaskStore, StoredCard, SubmitResult } from "./types.js";
+import { peerImageKey, type ImageMime, type PeerChoice, type PeerMessage, type PeerTaskRecord, type PeerTaskStore, type StoredCard, type SubmitResult } from "./types.js";
+
+/** Where a run answers from: which source, and the Slack channel/DM user or O2 user it answers. */
+export interface PeerPlace {
+  source: "slack" | "o2" | "triage";
+  /** Slack channel id (slack, triage); absent for a DM and O2. */
+  channel?: string;
+  dm?: boolean;
+  /** Slack user id (slack) or O2 user (o2). */
+  user?: string;
+  lang: "en" | "zh";
+}
 
 export interface ConsultPeer {
   name: string;
@@ -41,7 +52,7 @@ export type PeerOutcome =
       detail?: string;
       data?: unknown;
       table?: { columns: string[]; rows: string[][] };
-      images: number;
+      images: { key: string; name: string; mimeType: ImageMime }[];
       durationMs: number;
       attempts: number;
     }
@@ -113,24 +124,39 @@ export class Delegator {
     }
   }
 
+  /** Whether a peer is allowed in this place: open everywhere, or the place's channel/DM user is listed. O2 has no channel. */
+  private allowed(peer: Config["peers"][string], place: PeerPlace): boolean {
+    if (place.source === "o2") return true;
+    if (!peer.allowedChannels.length && !peer.allowedDmUsers.length) return true;
+    return place.dm ? !!place.user && peer.allowedDmUsers.includes(place.user) : !!place.channel && peer.allowedChannels.includes(place.channel);
+  }
+
   /**
-   * Peers with state on, mode consult, the channel allowed, skills = registry ∩ card readOnly (card cached 30 s).
-   * An allowed peer whose card could not be read because the store is unavailable is returned in `unreachable`
-   * rather than silently dropped, so the full run can name what it could not see (014 §8, 015 §5.4 amendment).
+   * Peers with state on, mode consult (or delegate when `only` names the peer, for its peer route), offered in
+   * place.source, allowed in the place, in `only` when given, skills = registry ∩ card readOnly (card cached 30 s). An
+   * allowed peer whose card could not be read because the store is unavailable is returned in `unreachable` rather than
+   * silently dropped, so the run can name what it could not see (014 §8, 015 §5.4 amendment). A peer named in `only`
+   * whose card is gone is also unreachable: its route must still state the blind spot.
    */
-  async consultable(channel: string): Promise<{ peers: ConsultPeer[]; unreachable: string[] }> {
+  async consultable(place: PeerPlace, only?: readonly string[]): Promise<{ peers: ConsultPeer[]; unreachable: string[] }> {
     const out: ConsultPeer[] = [];
     const unreachable: string[] = [];
     for (const [name, peer] of Object.entries(this.o.cfg.peers)) {
-      if (peer.state !== "on" || !peer.mode.includes("consult")) continue;
-      if (peer.allowedChannels.length && !peer.allowedChannels.includes(channel)) continue;
+      if (peer.state !== "on") continue;
+      if (only ? !peer.mode.includes("delegate") : !peer.mode.includes("consult")) continue;
+      if (!peer.entries.includes(place.source)) continue;
+      if (only && !only.includes(name)) continue;
+      if (!this.allowed(peer, place)) continue;
       const found = await this.card(name);
       if (!found.ok) {
         unreachable.push(name);
         continue;
       }
       const stored = found.card;
-      if (!stored) continue;
+      if (!stored) {
+        if (only) unreachable.push(name);
+        continue;
+      }
       const skills: ConsultPeer["skills"] = [];
       for (const skillName of peer.skills) {
         const cardSkill = stored.card.skills.find((s) => s.name === skillName);
@@ -143,7 +169,10 @@ export class Delegator {
           ...(cardSkill.description && { cardText: cardSkill.description }),
         });
       }
-      if (!skills.length) continue;
+      if (!skills.length) {
+        if (only) unreachable.push(name);
+        continue;
+      }
       out.push({
         name,
         displayName: peer.displayName,
@@ -151,6 +180,7 @@ export class Delegator {
         notFor: peer.notFor,
         skills,
       });
+      this.o.metrics?.offered(name, place.source);
     }
     return { peers: out, unreachable };
   }
@@ -198,19 +228,19 @@ export class Delegator {
     const queueWaitSec = peer?.queueWaitSec[c.skill] ?? peer?.queueWaitSec[kind] ?? peer?.queueWaitSec.default ?? 60;
     const question = redact(c.question).text;
     const submitSpan = startPeerSubmitSpan({ peer: c.peer, skill: c.skill, taskId, contextId: c.contextId });
-    const token = this.o.signer.sign({
-      requester: c.requester,
-      peer: c.peer,
-      skill: c.skill,
-      taskId,
-      contextId: c.contextId,
-      deadlineSec: Math.max(1, Math.ceil(deadlineMs / 1000)),
-    });
     const parts: PeerMessage["parts"] = [{ kind: "text", text: question }];
     if (c.params) parts.push({ kind: "data", data: c.params });
     const submitTrace = traceparentOf(submitSpan);
     let result: SubmitResult;
     try {
+      const token = this.o.signer.sign({
+        requester: c.requester,
+        peer: c.peer,
+        skill: c.skill,
+        taskId,
+        contextId: c.contextId,
+        deadlineSec: Math.max(1, Math.ceil(deadlineMs / 1000)),
+      });
       result = await this.o.store.submit(
         {
           taskId,
@@ -339,7 +369,7 @@ function toOutcome(taskId: string, r: PeerTaskRecord, durationMs: number): PeerO
     let detail: string | undefined;
     let data: unknown;
     let table: { columns: string[]; rows: string[][] } | undefined;
-    let images = 0;
+    let images: { key: string; name: string; mimeType: ImageMime }[] = [];
     for (const a of r.artifacts) {
       if (a.name === "answer") text = a.parts[0]?.text ?? text;
       else if (a.name === "detail") detail = a.parts[0]?.text;
@@ -347,7 +377,12 @@ function toOutcome(taskId: string, r: PeerTaskRecord, durationMs: number): PeerO
       else if (a.name === "table") {
         const d = a.parts[0]?.data;
         if (d) table = { columns: d.columns, rows: d.rows };
-      } else if (a.name === "image") images++;
+      } else if (a.name === "image") {
+        const f = a.parts[0]?.file;
+        if (!f) continue;
+        const mimeType = f.mimeType;
+        images.push({ key: peerImageKey(r.peer, taskId, f.fileId, mimeType), name: f.name, mimeType });
+      }
     }
     return {
       state: "completed",

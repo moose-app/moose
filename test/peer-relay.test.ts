@@ -661,6 +661,23 @@ describe("peer relay: events", () => {
     expect(detail(missing).code).toBe("bad_event");
   });
 
+  it("refuses an image artifact whose file name has unsafe characters with 400 bad_event", async () => {
+    const { url, store } = await serve({ files: true });
+    const lease = await leasedTask(store, "net", "t-1");
+    await post(evUrl(url, "t-1"), "", accepted(lease.leaseId, 1));
+    const bad = await post(
+      evUrl(url, "t-1"),
+      "",
+      artifactEv(lease.leaseId, 2, {
+        artifactId: "img",
+        name: "image",
+        parts: [{ kind: "file", file: { fileId: "a".repeat(64), name: "my diagram.png", mimeType: "image/png" } }],
+      }),
+    );
+    expect(bad.status).toBe(400);
+    expect(detail(bad).code).toBe("bad_event");
+  });
+
   it("refuses malformed JSON with bad_event and the body over 256 KiB with 413", async () => {
     const { url, store } = await serve();
     const lease = await leasedTask(store, "net", "t-1");

@@ -4,6 +4,7 @@ import type { ToolGuard } from "../agent/index.js";
 import type { LlmModels } from "../llm/models.js";
 import { JOB_CALLERS, type Config } from "../config/index.js";
 import type { McpHub } from "../mcp/index.js";
+import type { PeerConsult } from "../peers/ask-peer.js";
 import { EXEC_TOOL, skillExecTool, type SkillExecutor } from "../sandbox/index.js";
 import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../skillpacks/index.js";
 import { RunManager, type SessionLock } from "./manager.js";
@@ -60,6 +61,8 @@ export function createRunManager(
     /** Command execution behind the sandbox tool guard; a run gets `run_skill_command` only when one of its packs can run something. */
     executor?: SkillExecutor;
     sessionLock?: SessionLock;
+    /** Peer consult (`ask_peer`) for runs whose input names a peer place; absent: no run is offered peers. */
+    peers?: PeerConsult;
   },
 ): RunManager {
   const a = cfg.agent;
@@ -99,6 +102,7 @@ export function createRunManager(
     ...(tools && { tools }),
     ...(guard && { guard }),
     ...(mcp && { unavailable: (input: RunInput) => mcp.unavailable(input.mcp) }),
+    ...(deps.peers && { peerConsult: deps.peers }),
     firstTokenTimeoutMs: cfg.llm.failover.firstTokenTimeoutSec * 1000,
     idleTimeoutMs: cfg.llm.timeoutMs,
     maxRetries: cfg.llm.maxRetries,
