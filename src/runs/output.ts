@@ -55,25 +55,42 @@ function describe(v: ValidateFunction): string {
 }
 
 // Tool-call markup a model leaks into a string: `text</a>\n<parameter name="b">value of b`.
-const LEAKED_FIELD = /(?:<\/[\w:-]+>)?\s*<parameter name="([^"<>]*)">/;
-const CLOSING_TAGS_AT_END = /(?:\s*<\/[\w:-]+>)+\s*$/;
+const LEAKED_FIELD = /<parameter name="([^"<>]*)">/;
+const CLOSING_TAG = /^<\/([\w:-]+)>$/;
+
+/** `text` without the closing tags it ends with, and their names, the last one first. A loop: one regex backtracks. */
+function splitClosingTags(text: string): { body: string; tags: string[] } {
+  let body = text.trimEnd();
+  const tags: string[] = [];
+  for (;;) {
+    const at = body.lastIndexOf("</");
+    const tag = at < 0 ? null : CLOSING_TAG.exec(body.slice(at));
+    if (!tag) return { body, tags };
+    tags.push(tag[1]!);
+    body = body.slice(0, at).trimEnd();
+  }
+}
 
 const isText = (p: unknown) => !isObj(p) || p.type === "string" || (Array.isArray(p.enum) && p.enum.every((v) => typeof v === "string"));
 
 /** `args` with the fields leaked into string fields moved back, if the result then validates; else `args` itself. */
 function moveLeakedFields(validate: ValidateFunction, properties: Record<string, unknown>, args: unknown): unknown {
   if (!isObj(args)) return args;
+  const valid = validate(args);
   const out = { ...args };
   for (const [key, value] of Object.entries(args)) {
     if (typeof value !== "string" || !value.includes('<parameter name="')) continue;
     // [own value, name, value, name, value, ...]
     const parts = value.split(LEAKED_FIELD);
-    parts.push(parts.pop()!.replace(CLOSING_TAGS_AT_END, ""));
+    if (parts.length === 1) continue;
     for (let i = 0; i < parts.length; i += 2) {
       const name = i === 0 ? key : parts[i - 1]!;
       if (i > 0 && (!Object.hasOwn(properties, name) || Object.hasOwn(out, name))) return args;
+      const { body, tags } = splitClosingTags(parts[i]!);
+      // Valid arguments may only quote the markup: a real leak then closes the field it is in.
+      if (valid && i < parts.length - 1 && tags[0] !== name) return args;
       try {
-        out[name] = isText(properties[name]) ? parts[i] : JSON.parse(parts[i]!);
+        out[name] = isText(properties[name]) ? body : JSON.parse(body);
       } catch {
         return args;
       }

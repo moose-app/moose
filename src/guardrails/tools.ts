@@ -308,7 +308,7 @@ const PAST_WINDOW_DAYS = 30;
 export const PAST_WINDOW_NOTE = "\n\n[No rows.";
 
 /** A SearchSQL `request_body` sent as a JSON string, often without its last `}`, parsed; else `args` itself. */
-function repairArgs(tool: string, args: Obj): Obj {
+export function repairArgs(tool: string, args: Obj): Obj {
   if (tool !== SEARCH_SQL || typeof args.request_body !== "string") return args;
   for (const text of [args.request_body, `${args.request_body}}`]) {
     const body = parseJson(text);

@@ -31,6 +31,21 @@ describe("submit_output repair of leaked tool-call markup", () => {
     expect(prepare(args)).toEqual({ summary: "s", actions: [{ who: "a" }], problem: "p" });
   });
 
+  it("consumes a whole run of closing tags before a leaked field", () => {
+    const args = { summary: `s</label></item>\n</evidence>\n<parameter name="problem">p`, actions: [] };
+    expect(prepare(args)).toEqual({ summary: "s", problem: "p", actions: [] });
+  });
+
+  it("moves a leak out of valid arguments only past the field's own closing tag", () => {
+    const full = { problem: "p", actions: [] };
+    const leaked = { ...full, summary: `s${leak("verdict", "real")}` };
+    expect(prepare(leaked)).toEqual({ ...full, summary: "s", verdict: "real" });
+    for (const summary of ['the log shows <parameter name="verdict">real', `s${leak("verdict", "real", "parameter")}`]) {
+      const quoted = { ...full, summary };
+      expect(prepare(quoted)).toBe(quoted);
+    }
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ["a field already present", { summary: `s${leak("problem", "p")}`, problem: "kept", actions: [] }],
     ["an unknown field name", { summary: `s${leak("problem", "p")}${leak("extra", "x")}`, actions: [] }],
