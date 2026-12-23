@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type { ArtifactStore } from "../artifacts/index.js";
 import type { Config, JobCaller, Routine } from "../config/index.js";
 import { JobRequestError, type JobRunner } from "../runs/job.js";
+import { REPAIR_VALID } from "../runs/output.js";
 import type { SkillExecutor } from "../sandbox/exec.js";
 import { endRoutineSpan, spanTraceId, startRoutineSpan, traceparentOf } from "../telemetry/spans.js";
 import { PeriodFailed, runPipeline, Stop, type PeriodHandle } from "./engine.js";
@@ -53,8 +54,6 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
       type: "string",
       minLength: 1,
       maxLength: MAX_SUMMARY_CHARS,
-      // A report leaked into the summary makes it invalid, so submit_output moves it back whatever tag closed the summary.
-      not: { pattern: '<parameter name="' },
       description: `The whole message to post, in Slack mrkdwn, at most ${MAX_SUMMARY_CHARS} characters; the next period also reads it as its memory`,
     },
     // No minLength: some models send "" for a field they leave out; the bundle ignores it.
@@ -63,6 +62,8 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   },
   required: ["notify", "summary"],
   additionalProperties: false,
+  // The report is optional, so the arguments are valid without one that leaked into another field.
+  [REPAIR_VALID]: true,
 };
 
 export class FireError extends Error {

@@ -54,6 +54,12 @@ function describe(v: ValidateFunction): string {
   return lines.join("\n");
 }
 
+/**
+ * On an output schema: move leaked fields back even from valid arguments, whatever tag closed the field they are in. For
+ * schemas whose optional fields must not get lost. A symbol, so it never goes to the model API.
+ */
+export const REPAIR_VALID = Symbol("repairValid");
+
 // Tool-call markup a model leaks into a string: `text</a>\n<parameter name="b">value of b`.
 const LEAKED_FIELD = /<parameter name="([^"<>]*)">/;
 const CLOSING_TAG = /^<\/([\w:-]+)>$/;
@@ -78,7 +84,7 @@ function splitClosingTags(text: string, field: string): { body: string; tags: st
 const isText = (p: unknown) => !isObj(p) || p.type === "string" || (Array.isArray(p.enum) && p.enum.every((v) => typeof v === "string"));
 
 /** `args` with the fields leaked into string fields moved back, if the result then validates; else `args` itself. */
-function moveLeakedFields(validate: ValidateFunction, properties: Record<string, unknown>, args: unknown): unknown {
+function moveLeakedFields(validate: ValidateFunction, properties: Record<string, unknown>, args: unknown, repairValid: boolean): unknown {
   if (!isObj(args)) return args;
   const valid = validate(args);
   const out = { ...args };
@@ -92,7 +98,7 @@ function moveLeakedFields(validate: ValidateFunction, properties: Record<string,
       if (i > 0 && (!Object.hasOwn(properties, name) || Object.hasOwn(out, name))) return args;
       const { body, tags } = splitClosingTags(parts[i]!, name);
       // Valid arguments may only quote the markup: a real leak then closes the field it is in.
-      if (valid && i < parts.length - 1 && tags[0] !== name) return args;
+      if (valid && !repairValid && i < parts.length - 1 && tags[0] !== name) return args;
       try {
         out[name] = isText(properties[name]) ? body : JSON.parse(body);
       } catch {
@@ -118,7 +124,7 @@ export function submitOutputTool(schema: Record<string, unknown>, onValid: (outp
       "Deliver the result of this run. The arguments are the result and must match the schema exactly. Call it once, when the work is done; if it returns errors, fix them and call it again.",
     parameters,
     prepareArguments: (args: unknown) => {
-      const fixed = moveLeakedFields(validate, isObj(schema.properties) ? schema.properties : {}, args);
+      const fixed = moveLeakedFields(validate, isObj(schema.properties) ? schema.properties : {}, args, REPAIR_VALID in schema);
       if (fixed !== args) markRepaired(args as object);
       return fixed as never;
     },

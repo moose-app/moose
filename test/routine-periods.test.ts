@@ -968,6 +968,15 @@ describe("agent routines", () => {
     expect(tool.prepareArguments!(args)).toEqual({ notify: true, summary: "two problems", report: "*details*" });
   });
 
+  it("moves a report leaked into the state back, and leaves quoted markup alone", () => {
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
+    expect(tool.prepareArguments!({ notify: true, summary: "s", state: 'seen p1</parameter>\n<parameter name="report">*details*' })).toEqual({ notify: true, summary: "s", state: "seen p1", report: "*details*" });
+    const quoted = { notify: true, summary: '3 runs leaked <parameter name="command"> into their text' };
+    expect(tool.prepareArguments!(quoted)).toBe(quoted);
+    expect(outputValidator(AGENT_OUTPUT_SCHEMA)(quoted)).toBe(true);
+    expect(JSON.stringify(tool.parameters)).not.toMatch(/"not"|repairValid/);
+  });
+
   it("accepts an empty report", () => {
     expect(outputValidator(AGENT_OUTPUT_SCHEMA)({ notify: true, summary: "a tip", report: "" })).toBe(true);
   });
