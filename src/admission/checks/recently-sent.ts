@@ -10,14 +10,12 @@ function higher(now: Level, then: Level): boolean {
   return now.value !== then.value;
 }
 
-export const recentlySent: Check = async (group, { alert, cfg, lastSend }) => {
+export const recentlySent: Check = async (group, { cfg, lastSend }) => {
   const miss = (why: string) => ({ hit: false, reason: "recently_sent" as const, note: "", evidence: `recent=${why}` });
   if (!lastSend) return undefined;
   if (!Object.keys(group.labels).length) return miss("skipped:ungrouped");
   if (group.firing_started_at === null) return miss("skipped:firing");
   if (!group.threshold) return miss("skipped:threshold");
-  // Without it an edit of the rule cannot be seen.
-  if (alert.updated_at === null) return miss("skipped:updated_at");
   const last = await lastSend.read();
   if (!last) return miss("none");
   const same = last.firing === group.firing_started_at;
