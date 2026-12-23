@@ -36,6 +36,11 @@ describe("submit_output repair of leaked tool-call markup", () => {
     expect(prepare(args)).toEqual({ summary: "s", problem: "p", actions: [] });
   });
 
+  it("keeps the closing tags of the text before the field's own", () => {
+    const args = { summary: `has <replicas>0</replicas></summary></parameter>\n<parameter name="problem">p <b>x</b></problem>`, actions: [] };
+    expect(prepare(args)).toEqual({ summary: "has <replicas>0</replicas>", problem: "p <b>x</b>", actions: [] });
+  });
+
   it("moves a leak out of valid arguments only past the field's own closing tag", () => {
     const full = { problem: "p", actions: [] };
     const leaked = { ...full, summary: `s${leak("verdict", "real")}` };

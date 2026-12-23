@@ -58,8 +58,11 @@ function describe(v: ValidateFunction): string {
 const LEAKED_FIELD = /<parameter name="([^"<>]*)">/;
 const CLOSING_TAG = /^<\/([\w:-]+)>$/;
 
-/** `text` without the closing tags it ends with, and their names, the last one first. A loop: one regex backtracks. */
-function splitClosingTags(text: string): { body: string; tags: string[] } {
+/**
+ * `text` without the closing tags it ends with, and their names, the last one first. Stops at `field`'s own: tags
+ * before it belong to the text. A loop: one regex backtracks.
+ */
+function splitClosingTags(text: string, field: string): { body: string; tags: string[] } {
   let body = text.trimEnd();
   const tags: string[] = [];
   for (;;) {
@@ -68,6 +71,7 @@ function splitClosingTags(text: string): { body: string; tags: string[] } {
     if (!tag) return { body, tags };
     tags.push(tag[1]!);
     body = body.slice(0, at).trimEnd();
+    if (tag[1] === field) return { body, tags };
   }
 }
 
@@ -86,7 +90,7 @@ function moveLeakedFields(validate: ValidateFunction, properties: Record<string,
     for (let i = 0; i < parts.length; i += 2) {
       const name = i === 0 ? key : parts[i - 1]!;
       if (i > 0 && (!Object.hasOwn(properties, name) || Object.hasOwn(out, name))) return args;
-      const { body, tags } = splitClosingTags(parts[i]!);
+      const { body, tags } = splitClosingTags(parts[i]!, name);
       // Valid arguments may only quote the markup: a real leak then closes the field it is in.
       if (valid && i < parts.length - 1 && tags[0] !== name) return args;
       try {
