@@ -6,6 +6,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { z } from "zod";
+import { wasRepaired } from "../src/agent/executed.js";
+import { resultSummary } from "../src/entries/o2-events.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { duration, listedDashboards, McpGuard, trailingLimit, type McpServerPolicy } from "../src/guardrails/tools.js";
@@ -524,7 +526,7 @@ describe("McpGuard", () => {
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", ...range }))).toEqual({ ok: true });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10" }))).toMatchObject({ ok: false, reason: expect.stringContaining("microseconds") });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW - 3600_000, end_time: NOW }))).toMatchObject({ ok: false, reason: expect.stringContaining("16 digits") });
-    expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW_US, end_time: NOW_US - 1 }))).toMatchObject({ ok: false, reason: "end_time must be after start_time" });
+    expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW_US, end_time: NOW_US - 1 }))).toEqual({ ok: false, reason: `end_time must be after start_time; the current time is ${NOW_US} microseconds (2026-11-07T12:00:00.000Z)` });
     expect(g.check(sql({ sql: "SELECT 1", ...range }))).toEqual({ ok: false, reason: "the SQL needs a LIMIT at the end" });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 5000", ...range }))).toMatchObject({ ok: false, reason: expect.stringContaining("LIMIT 5000 is above 1000") });
     expect(g.check({ name: "o2__SearchSQL", args: {} })).toEqual({ ok: false, reason: "SearchSQL needs request_body.query.sql" });
@@ -565,6 +567,61 @@ describe("McpGuard", () => {
     expect(call({ start: String(NOW / 1000 - 600), end: NOW / 1000, step: 30 })).toEqual({ ok: true });
     expect(call({ start: "yesterday", end: "now", step: "1m" })).toMatchObject({ ok: false, reason: expect.stringContaining("RFC 3339") });
     expect(call({ start: "2026-11-07T11:00:00Z", end: "2026-11-07T12:00:00Z", step: "1 minute" })).toMatchObject({ ok: false, reason: expect.stringContaining("duration") });
+  });
+
+  it("parses a SearchSQL request_body sent as a string, adding the one missing brace", () => {
+    const body = JSON.stringify({ query: { sql: "SELECT 1", ...range } });
+    for (const request_body of [body, body.slice(0, -1)]) {
+      const args = { request_body };
+      const out = g.prepare("o2__SearchSQL", args);
+      expect(out).toEqual({ request_body: { query: { sql: "SELECT 1\nLIMIT 100", ...range, size: 100 } } });
+      expect(g.check({ name: "o2__SearchSQL", args: out })).toEqual({ ok: true });
+      expect(args).toEqual({ request_body });
+      expect(wasRepaired(args)).toBe(true);
+    }
+    const viaCall = { tool: "SearchSQL", args: { request_body: body.slice(0, -1) } };
+    expect(g.prepare("o2__tools_call", viaCall)).toMatchObject({ args: { request_body: { query: { size: 100 } } } });
+    expect(wasRepaired(viaCall)).toBe(true);
+  });
+
+  it("leaves a request_body string it cannot repair", () => {
+    for (const request_body of ['{"query":{"sql":"SELECT 1"', "nonsense", '{"query":"SELECT 1"}', "[1]"]) {
+      const args = { request_body };
+      expect(g.prepare("o2__SearchSQL", args)).toEqual(args);
+      expect(wasRepaired(args)).toBe(false);
+      expect(g.check({ name: "o2__SearchSQL", args })).toEqual({ ok: false, reason: "SearchSQL needs request_body.query.sql" });
+    }
+  });
+
+  it("allows an instant PromQL query (start == end) and refuses end before start with the current time", () => {
+    const at = "2026-11-07T11:00:00Z";
+    const out = g.prepare("o2__PrometheusRangeQuery", { query: "up", start: at, end: at });
+    expect(out).toMatchObject({ step: "1s" });
+    expect(g.check({ name: "o2__PrometheusRangeQuery", args: out })).toEqual({ ok: true });
+    expect(g.check({ name: "o2__PrometheusRangeQuery", args: { query: "up", start: at, end: "2026-11-07T10:59:59Z", step: "1m" } })).toEqual({
+      ok: false,
+      reason: "end must not be before start; the current time is 2026-11-07T12:00:00.000Z",
+    });
+  });
+
+  it("says how old an empty SearchSQL window is, only when it ended more than 30 days ago", () => {
+    const empty = JSON.stringify({ total: 0, hits: [] });
+    const at = (daysAgo: number) => ({ request_body: { query: { sql: "SELECT 1 LIMIT 1", end_time: NOW_US - daysAgo * 24 * HOUR_US } } });
+    const note = `\n\n[No rows. This query's window ended 365 days ago; the current time is ${NOW_US} microseconds since the epoch.]`;
+    expect(g.result("o2__SearchSQL", at(365), empty, false).text).toBe(empty + note);
+    expect(g.result("o2__tools_call", { tool: "SearchSQL", args: at(365) }, empty, false).text).toBe(empty + note);
+    expect(g.result("o2__SearchSQL", at(29), empty, false).text).toBe(empty);
+    expect(resultSummary(g.result("o2__SearchSQL", at(365), empty, false).text)).toEqual({ count: 0 });
+    // O2's CSV shape: rows are in `data`, `hits` stays empty.
+    const csv = (total: number, data: string) => JSON.stringify({ took: 81, hits: [], total, from: 0, size: 200, scan_size: 0, data, format: "csv", is_partial: false });
+    for (const text of [csv(0, ""), csv(0, "n\n")]) {
+      expect(g.result("o2__SearchSQL", at(365), text, false).text).toBe(text + note);
+      expect(resultSummary(text + note)).toEqual({ count: 0, took: 81 });
+    }
+    for (const text of [JSON.stringify({ total: 1, hits: [{}] }), csv(2, "n\n1\n2\n"), "not json"]) {
+      expect(g.result("o2__SearchSQL", at(365), text, false).text).toBe(text);
+    }
+    expect(g.result("o2__SearchSQL", at(365), empty, true).text).toBe(empty);
   });
 
   it("picks a default step that fits a small promMaxPoints", () => {

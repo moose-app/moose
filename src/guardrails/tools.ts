@@ -1,3 +1,4 @@
+import { markRepaired } from "../agent/executed.js";
 import type { Config } from "../config/index.js";
 import { redact } from "../integrations/redact.js";
 import { matchesPathPattern } from "./paths.js";
@@ -78,14 +79,15 @@ export interface ListedData {
 /**
  * Tool Guard for MCP tools, enforced in code before and after every call; the model cannot bypass it.
  *
- * - `prepare` (the tools' `prepareArguments`) fills in what may safely be defaulted: a missing time range becomes the
- *   last `defaultRangeSec`, SQL without a LIMIT gets `sqlDefaultLimit`, a range query without a step gets one.
+ * - `prepare` (the tools' `prepareArguments`) repairs a SearchSQL `request_body` sent as a JSON string, and fills in
+ *   what may safely be defaulted: a missing time range becomes the last `defaultRangeSec`, SQL without a LIMIT gets
+ *   `sqlDefaultLimit`, a range query without a step gets one.
  * - `check` (the runner's `beforeToolCall`) decides: allowlisted tool, inner tool of tools_call in `innerAllow`,
  *   `argAllow` values, `argPatternAllow` path patterns, argument size, and the query limits. A refusal goes back to
  *   the model with the reason.
  * - `output` redacts a result, then cuts it to `outputChars`; `result` first cuts a ListDashboards or ListAlerts result
  *   down to the fields of each item (the full detail level carries every panel, query and condition) and hands the list
- *   to code.
+ *   to code. It also notes the age of a long-past window on an empty SearchSQL result.
  */
 export class McpGuard {
   private servers: Map<string, McpServerPolicy>;
@@ -96,7 +98,7 @@ export class McpGuard {
     this.now = o.now ?? Date.now;
   }
 
-  /** Arguments with the defaults filled in. Never throws and never mutates `args`; `check` judges the result. */
+  /** Arguments repaired and with the defaults filled in. Never throws and never mutates `args`; `check` judges the result. */
   prepare(name: string, args: unknown): unknown {
     const id = splitToolName(name);
     if (!id || !isObj(args)) return args;
@@ -104,13 +106,18 @@ export class McpGuard {
       if (typeof args.tool !== "string") return args;
       // Not an object (a model that sends the inner arguments as a JSON string): left as is, so `check` refuses it.
       if (args.args !== undefined && !isObj(args.args)) return args;
-      const inner = this.prepareQuery(args.tool, isObj(args.args) ? args.args : {});
+      const raw = isObj(args.args) ? args.args : {};
+      const fixed = repairArgs(args.tool, raw);
+      if (fixed !== raw) markRepaired(args);
+      const inner = this.prepareQuery(args.tool, fixed);
       // Only the full detail level has each dashboard's folder_id and each alert's alert_id, which opening one needs;
       // `result` drops the rest.
       if (ID_LISTS.has(args.tool)) return { ...args, args: inner, detail: "full" };
       return { ...args, args: inner };
     }
-    return this.prepareQuery(id.tool, args);
+    const fixed = repairArgs(id.tool, args);
+    if (fixed !== args) markRepaired(args);
+    return this.prepareQuery(id.tool, fixed);
   }
 
   /** May this call run? Calls of tools that are not MCP tools (`read_skill`, ...) are left to the runner. */
@@ -184,6 +191,10 @@ export class McpGuard {
   result(name: string, args: unknown, text: string, isError: boolean): { text: string; data?: ListedData } {
     const id = splitToolName(name);
     const inner = id?.tool === TOOLS_CALL && isObj(args) ? args.tool : id?.tool;
+    if (!isError && inner === SEARCH_SQL) {
+      const ran = id?.tool === TOOLS_CALL && isObj(args) ? args.args : args;
+      return { text: this.output(text) + this.pastWindowNote(ran, text) };
+    }
     if (isError || typeof inner !== "string" || !ID_LISTS.has(inner)) return { text: this.output(text) };
     const items = inner === LIST_DASHBOARDS ? listedDashboards(text) : listedAlerts(text);
     if (!items) return { text: this.output(text) };
@@ -192,6 +203,14 @@ export class McpGuard {
       text: boundedOutput(JSON.stringify({ total: items.length, items }), this.o.outputChars, hint),
       data: inner === LIST_DASHBOARDS ? { dashboards: items as ListedDashboard[] } : { alerts: items as ListedAlert[] },
     };
+  }
+
+  /** No rows from a window long past is often a miscomputed epoch (a year off): says how old the window is. */
+  private pastWindowNote(args: unknown, text: string): string {
+    const end = isObj(args) ? num(sqlQuery(args)?.query.end_time) : undefined;
+    const nowUs = this.now() * 1000;
+    if (end === undefined || nowUs - end <= PAST_WINDOW_DAYS * DAY_US || !noRows(text)) return "";
+    return `${PAST_WINDOW_NOTE} This query's window ended ${Math.floor((nowUs - end) / DAY_US)} days ago; the current time is ${nowUs} microseconds since the epoch.]`;
   }
 
   private prepareQuery(tool: string, args: Obj): Obj {
@@ -235,10 +254,11 @@ export class McpGuard {
     const q = found.query;
     const start = num(q.start_time);
     const end = num(q.end_time);
+    const current = `the current time is ${this.now() * 1000} microseconds (${new Date(this.now()).toISOString()})`;
     // 16 digits: anything else is seconds, milliseconds or nanoseconds, or 0, which O2 rejects or misreads.
     const us = (v: number | undefined) => v !== undefined && v >= 1e15 && v < 1e17;
-    if (!us(start) || !us(end)) return deny("start_time and end_time must be microseconds since the epoch (16 digits)");
-    if (end! <= start!) return deny("end_time must be after start_time");
+    if (!us(start) || !us(end)) return deny(`start_time and end_time must be microseconds since the epoch (16 digits); ${current}`);
+    if (end! <= start!) return deny(`end_time must be after start_time; ${current}`);
     const range = (end! - start!) / 1e6;
     if (range > this.o.limits.maxRangeSec) return deny(`the time range is ${hours(range)}; one query covers at most ${hours(this.o.limits.maxRangeSec)}: narrow it or split it`);
     const ambiguous = ambiguousSql(q.sql as string);
@@ -260,7 +280,7 @@ export class McpGuard {
     // About 60 points per series, as the skill pack asks for, and never more than promMaxPoints: a step of
     // ceil(range / n) gives at most n + 1 points.
     const n = Math.max(1, Math.min(60, this.o.limits.promMaxPoints - 1));
-    if (missing(a.step) && start !== undefined && end !== undefined && end > start) a.step = `${Math.max(1, Math.ceil((end - start) / n))}s`;
+    if (missing(a.step) && start !== undefined && end !== undefined && end >= start) a.step = `${Math.max(1, Math.ceil((end - start) / n))}s`;
     return a;
   }
 
@@ -269,7 +289,8 @@ export class McpGuard {
     const start = promTime(args.start);
     const end = promTime(args.end);
     if (start === undefined || end === undefined) return deny("start and end must be RFC 3339 times or Unix seconds");
-    if (end <= start) return deny("end must be after start");
+    // start == end is an instant query: one point.
+    if (end < start) return deny(`end must not be before start; the current time is ${new Date(this.now()).toISOString()}`);
     const range = end - start;
     if (range > this.o.limits.maxRangeSec) return deny(`the time range is ${hours(range)}; one query covers at most ${hours(this.o.limits.maxRangeSec)}: narrow it or split it`);
     const step = duration(args.step);
@@ -279,6 +300,34 @@ export class McpGuard {
     const max = this.o.limits.promMaxPoints;
     if (points > max) return deny(`step ${args.step} gives ${points} points per series; at most ${max}: use a step of at least ${Math.ceil(range / Math.max(1, max - 1))}s`);
     return OK;
+  }
+}
+
+const DAY_US = 86_400 * 1e6;
+const PAST_WINDOW_DAYS = 30;
+export const PAST_WINDOW_NOTE = "\n\n[No rows.";
+
+/** A SearchSQL `request_body` sent as a JSON string, often without its last `}`, parsed; else `args` itself. */
+function repairArgs(tool: string, args: Obj): Obj {
+  if (tool !== SEARCH_SQL || typeof args.request_body !== "string") return args;
+  for (const text of [args.request_body, `${args.request_body}}`]) {
+    const body = parseJson(text);
+    if (body !== undefined) return isObj(body) && isObj(body.query) ? { ...args, request_body: body } : args;
+  }
+  return args;
+}
+
+/** A SearchSQL result without rows. CSV output moves them to `data`, which is then empty or a lone header. */
+function noRows(text: string): boolean {
+  const v = parseJson(text);
+  return isObj(v) && v.total === 0 && Array.isArray(v.hits) && v.hits.length === 0 && !(typeof v.data === "string" && v.data.trim().includes("\n"));
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 
@@ -337,12 +386,7 @@ export function listedAlerts(text: string): ListedAlert[] | undefined {
 
 /** The objects of a list result: O2 normalizes lists to `{ total, items }`; `key` is the endpoint's own list key. */
 function listOf(text: string, key: string): Obj[] | undefined {
-  let v: unknown;
-  try {
-    v = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
+  const v = parseJson(text);
   if (!isObj(v)) return undefined;
   const list = Array.isArray(v.items) ? v.items : Array.isArray(v[key]) ? v[key] : undefined;
   return list?.filter(isObj);

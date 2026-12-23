@@ -74,7 +74,7 @@ export function userPrompt(input: RunInput, now: Date): string {
   if (input.jobInput !== undefined) parts.push(`<job_input>\n${clean(input.jobInput)}\n</job_input>`);
   // Written by the entry's code, so outside the untrusted tags; still neutralized, as values in them come from a request.
   if (input.notes?.length) parts.push(input.notes.map(neutralize).join("\n"));
-  parts.push(`<question>\n${clean(input.question)}\n</question>`, `Current time: ${now.toISOString()}`);
+  parts.push(`<question>\n${clean(input.question)}\n</question>`, `Current time: ${now.toISOString()} (${now.getTime() * 1000} microseconds since the epoch)`);
   return parts.join("\n\n");
 }
 
