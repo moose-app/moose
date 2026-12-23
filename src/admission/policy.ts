@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Config } from "../config/index.js";
 import type { Decision } from "./decide.js";
+import { globToRegExp } from "./history.js";
 import type { Reason, Source } from "./schema.js";
 
 // Which decision the evidence and the configuration allow (docs/design/013 §3). Pure: everything it reads is an argument.
@@ -19,13 +20,15 @@ export interface PolicyState {
   tripwire: boolean;
   /** The group's cluster has more groups than storm.maxPerCluster in the window. */
   storm: boolean;
+  /** No send is on record within `checks.duplicate.remindSec`: a duplicate is let through. */
+  reminderDue?: boolean;
   /** Epoch ms of the fingerprint's first request. */
   firstAskedAt: number;
 }
 
 export interface PolicyInput {
   hits: Hit[];
-  alert: { name: string; priority: number | null; frequency_sec: number };
+  alert: { name: string; priority: number | null; frequency_sec: number; folder_id?: string };
   cfg: Config["admission"]["policy"];
   state: PolicyState;
 }
@@ -37,14 +40,30 @@ export function deferWindowSec(d: { sec: number; p1Sec: number; maxSec: number }
   return Math.min(Math.max(p1 ? d.p1Sec : d.sec, frequencySec + 60), d.maxSec);
 }
 
+/** Whether the alert's priority or folder rules out any hold, whatever the hits. */
+export function barred({ priority, folder_id }: Pick<PolicyInput["alert"], "priority" | "folder_id">, cfg: PolicyInput["cfg"]): boolean {
+  if (folder_id !== undefined && cfg.annotateOnlyFolderIds.includes(folder_id)) return true;
+  return cfg.suppressPriorities.length > 0 && (priority === null || !cfg.suppressPriorities.includes(priority));
+}
+
+/** Whether the configuration lets `reason` hold the alert back, markers and windows aside. */
+export function allowed(reason: Reason, alert: PolicyInput["alert"], cfg: PolicyInput["cfg"]): boolean {
+  if (barred(alert, cfg) || cfg.rules[alert.name]?.suppress === false) return false;
+  if (!(reason === "model" ? cfg.modelOnlySuppress : (cfg.suppressReasons as string[]).includes(reason))) return false;
+  return alert.priority !== 1 || ((cfg.p1.suppressReasons as string[]).includes(reason) && cfg.p1.alerts.some((g) => globToRegExp(g).test(alert.name)));
+}
+
 export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decision {
   if (state.released) return admit("released");
   if (state.tripwire) return admit("disabled");
   const rule = cfg.rules[alert.name];
   const p1 = alert.priority === 1;
-  const blocked = state.off || rule?.suppress === false || state.storm;
-  const may = (r: Reason) =>
-    !blocked && (r === "model" ? cfg.modelOnlySuppress : (cfg.suppressReasons as string[]).includes(r)) && (!p1 || ((cfg.p1.suppressReasons as string[]).includes(r) && cfg.p1.alerts.includes(alert.name)));
+  const blocked = state.off || state.storm;
+  const may = (r: Reason) => !blocked && allowed(r, alert, cfg);
+
+  // A due reminder goes out whatever else would hold it.
+  const due = state.reminderDue && allowed("duplicate", alert, cfg) ? hits.find((h) => h.reason === "duplicate") : undefined;
+  if (due) return { verdict: "annotate", reason: due.reason, note: due.note, source: due.source };
 
   const hit = hits.find((h) => may(h.reason));
   if (hit) return { verdict: "suppress", reason: hit.reason, note: hit.note, source: hit.source };

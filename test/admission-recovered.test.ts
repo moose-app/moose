@@ -23,6 +23,7 @@ const on = "checks: { recovered: { enabled: true } }, policy: { holdout: { ratio
 const PROMQL = "queue_depth";
 /** A series still there gives its current value; one gone within 60 min counts only if it breached. */
 const statement = (b: string) => `max(${b} or (max_over_time(${b}[60m:1m]) > 0))`;
+const cycles = (b: string) => `max(resets(${b}[60m:1m]))`;
 
 const points = (...values: string[]): Series[] => [{ metric: {}, values: values.map((v, i) => [i, v]) }];
 
@@ -77,7 +78,8 @@ describe("recovered check", () => {
     });
     const back = build();
     const out = await back.ask(req);
-    expect(back.queries.map((q) => q.promql)).toEqual([statement(`(((queue_depth\n) >= -Inf) ${promop} bool 10)`)]);
+    const b = `(((queue_depth\n) >= -Inf) ${promop} bool 10)`;
+    expect(back.queries.map((q) => q.promql)).toEqual([statement(b), cycles(b)]);
     expect(out.results[0]).toMatchObject({ verdict: "suppress", reason: "recovered", source: "check", note: "The value is back within the threshold." });
     expect(out.evidence).toContain("recovered=true");
 
@@ -100,7 +102,6 @@ describe("recovered check", () => {
   });
 
   it.each<[string, string, (r: AdmissionRequest) => void]>([
-    ["priority 1", "priority", (r) => void (r.alert.priority = 1)],
     ["no promql", "noquery", (r) => void delete r.alert.promql],
     ["a label name that cannot be written in a query", "noquery", (r) => void (r.groups[0]!.labels = { "a)b": "x" })],
     ["no threshold", "threshold", (r) => void delete r.alert.threshold],
@@ -127,12 +128,27 @@ describe("recovered check", () => {
     expect(out.evidence).toContain("recovered=skipped:nodata");
   });
 
+  it.each<[string, Series[] | undefined, string, string]>([
+    ["no recovery", points("0"), "suppress", "true"],
+    ["one recovery", points("1"), "suppress", "true"],
+    ["two recoveries", points("2"), "admit", "skipped:cycles"],
+    ["two recoveries at any point", points("0", "2", "1"), "admit", "skipped:cycles"],
+    ["a failed count query", undefined, "admit", "skipped:nodata"],
+    ["no count", [], "admit", "skipped:nodata"],
+    ["a count that is not a number", points("NaN"), "admit", "skipped:nodata"],
+  ])("with the value back and %s", async (_name, count, verdict, evidence) => {
+    const t = build((q) => (q.startsWith("max(resets(") ? count : points("0")));
+    const out = await t.ask(request());
+    expect(out.results[0]).toMatchObject({ verdict });
+    expect(out.evidence).toContain(`recovered=${evidence}`);
+    expect(t.options).toHaveLength(1);
+  });
+
   it("narrows the rule to the group's series, label values escaped", async () => {
     const t = build();
     await t.ask(request((r) => void (r.groups[0]!.labels = { job: "node", path: 'a"b\\c$1' })));
-    expect(t.queries[0]!.promql).toBe(
-      statement(`((((queue_depth\n) and on (job, path) label_replace(label_replace(vector(1), "job", "node", "", ""), "path", "a\\"b\\\\c$$1", "", "")) >= -Inf) > bool 10)`),
-    );
+    const b = `((((queue_depth\n) and on (job, path) label_replace(label_replace(vector(1), "job", "node", "", ""), "path", "a\\"b\\\\c$$1", "", "")) >= -Inf) > bool 10)`;
+    expect(t.queries.map((q) => q.promql)).toEqual([statement(b), cycles(b)]);
   });
 
   it("judges each group on its own", async () => {
@@ -154,7 +170,7 @@ describe("recovered check", () => {
     expect((await t.ask(request())).results[0]).toMatchObject({ verdict: "suppress", reason: "recovered" });
     now = "1";
     expect((await t.ask(request())).results[0]).toMatchObject({ verdict: "admit", reason: "none" });
-    expect(t.queries).toHaveLength(2);
+    expect(t.queries).toHaveLength(4);
   });
 
   it("is off by default and then asks nothing", async () => {
