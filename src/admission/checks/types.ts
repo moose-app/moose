@@ -26,6 +26,16 @@ export interface CheckContext {
   query?: (queries: LiveQuery[]) => Promise<LiveResults>;
   /** Absent: triage is off, so nothing was reported. */
   triage?: Pick<TriageState, "reported">;
+  /** The fingerprint's last recorded send, and the time it is judged at. */
+  lastSend?: { now: number; read: () => Promise<SentRecord | undefined> };
+}
+
+/** A send of a group: when (epoch ms), its firing's start, and the level it fired on. */
+export interface SentRecord {
+  at: number;
+  firing: number | null;
+  operator: string;
+  value: number;
 }
 
 /** A check that cannot tell (no evidence) returns undefined. */

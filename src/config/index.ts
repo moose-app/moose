@@ -30,7 +30,7 @@ const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const effortSchema = z.enum(EFFORTS);
 
-const admissionReason = z.enum(["flapping", "collection_down", "duplicate", "recovered", "known_case", "deferred", "model"]);
+const admissionReason = z.enum(["flapping", "collection_down", "duplicate", "recovered", "known_case", "deferred", "model", "recently_sent"]);
 const deferSchema = z.object({ enabled: z.boolean().default(false), sec: z.number().int().positive().default(300), p1Sec: z.number().int().positive().default(120), maxSec: z.number().int().positive().default(900) });
 const deferSec = z.number().int().positive();
 
@@ -562,6 +562,8 @@ const fileSchema = z.object({
           duplicate: z.object({ enabled: z.boolean().default(true), remindSec: z.number().int().positive().default(14400) }).prefault({}),
           // The rule run again at the evaluation time: the group's value is back within the threshold.
           recovered: z.object({ enabled: z.boolean().default(false) }).prefault({}),
+          // The group was sent recently and its level is not higher; the same firing is held for `duplicate.remindSec` instead.
+          recentlySent: z.object({ enabled: z.boolean().default(false), retriggerSec: z.number().int().positive().default(7200) }).prefault({}),
           // The trigger-history queries are reused per (org, alert_id) for this long.
           historyCacheSec: z.number().int().positive().default(60),
           queryTimeoutMs: z.number().int().positive().default(800),

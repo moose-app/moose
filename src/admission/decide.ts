@@ -8,6 +8,7 @@ import { type Case, matchCase } from "./cases.js";
 import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
+import { recentlySent } from "./checks/recently-sent.js";
 import { recovered } from "./checks/recovered.js";
 import type { Check } from "./checks/types.js";
 import { collapse, fixedPlan, followUpLine, followUpQueries, type LiveQueries, type LiveQuery, lowRule, MAX_QUERIES, rangeLine, thresholdOf } from "./live.js";
@@ -77,10 +78,11 @@ function followUps(raw: unknown): string[] {
   return [...new Set(out.filter((q) => q && q.length <= MAX_FOLLOW_UP_CHARS))].slice(0, MAX_FOLLOW_UPS);
 }
 
-const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate" | "recovered"), Check][] = [
+const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate" | "recentlySent" | "recovered"), Check][] = [
   ["flapping", flapping],
   ["collectionDown", collectionDown],
   ["duplicate", duplicate],
+  ["recentlySent", recentlySent],
   // Last: its verdict is not cached, so a lasting reason goes first.
   ["recovered", recovered],
 ];
@@ -172,6 +174,16 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (d.verdict !== "suppress" && reminds(alert)) void o.state.markSent(fp, cfg.checks.duplicate.remindSec * 1000, t);
   };
 
+  // A send the check held is not recorded, so annotate-only counts what suppressing would, and the limit never slides.
+  const markRecent = (group: Group, d: Decision, hits: Hit[], fp: string, t: number) => {
+    const { enabled, retriggerSec } = cfg.checks.recentlySent;
+    if (!enabled || d.verdict === "suppress" || hits.some((h) => h.reason === "recently_sent")) return;
+    // Without labels or a level the check never reads it.
+    if (!group.threshold || !Object.keys(group.labels).length) return;
+    const ttlMs = Math.max(retriggerSec, cfg.checks.duplicate.remindSec) * 1000;
+    void o.state.markRecent(fp, { at: t, firing: group.firing_started_at, ...group.threshold }, ttlMs);
+  };
+
   // What may overturn a cached suppress: markers, tripwire, storm. Defer is left out: it has no cached verdict to extend.
   const overridePolicy = { ...cfg.policy, defer: { ...cfg.policy.defer, enabled: false }, rules: Object.fromEntries(Object.entries(cfg.policy.rules).map(([k, r]) => [k, { ...r, defer: { enabled: false } }])) };
 
@@ -216,7 +228,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       evidence.push(`case=${known.id}`);
     } else {
       const query = o.live && ((qs: LiveQuery[]) => o.live!.run(req, qs, { budgetMs: cfg.checks.queryTimeoutMs, signal: ctx.signal }));
-      const checkCtx = { org, alert, groups: req.groups.length, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }), ...(query && { query }) };
+      const checkCtx = { org, alert, groups: req.groups.length, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }), ...(query && { query }), lastSend: { now: t, read: () => o.state.recent(fp, t) } };
       const results = await Promise.all(CHECKS.filter(([name]) => cfg.checks[name].enabled).map(([, check]) => check(group, checkCtx)));
       for (const r of results) {
         if (!r) continue;
@@ -264,12 +276,12 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (modelDown && decision.reason === "none") decision = { ...decision, reason: "degraded" };
     // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
-    // Nor are suppressed duplicates: a held-back firing is asked about again at every evaluation, so a few would fill the window.
+    // Nor are suppressed repeats (duplicate, recently_sent): they are asked about at every evaluation, so a few would fill the window.
     // A suppressed recovered group is asked about again too: once per window, so a faulty check still trips.
     // A group that can never be held would dilute the ratio.
     const held = isHold(decision);
     const repeat = decision.verdict === "suppress" && decision.reason === "recovered" && !tripped && !tripwire.once(fp, t);
-    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && !(decision.verdict === "suppress" && decision.reason === "duplicate") && (held ? first?.created === true : decision.reason !== "deferred");
+    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && !(decision.verdict === "suppress" && (decision.reason === "duplicate" || decision.reason === "recently_sent")) && (held ? first?.created === true : decision.reason !== "deferred");
     if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();
@@ -278,6 +290,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     admissionEvidenceEvent({ group_key: groupHash(group.group_key), source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
     const final = holdout(decision, fp, t, cfg.policy.holdout.ratio);
     markSent(alert, final, fp, t);
+    markRecent(group, final, hits, fp, t);
     return final;
   };
 
