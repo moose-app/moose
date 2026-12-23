@@ -5,6 +5,7 @@ import { createAdmission } from "../src/admission/handler.js";
 import type { Case } from "../src/admission/cases.js";
 import type { LiveQueries } from "../src/admission/live.js";
 import { fingerprint } from "../src/admission/fingerprint.js";
+import { labelsSig } from "../src/admission/history.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
 import { decideByPolicy, type Hit } from "../src/admission/policy.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
@@ -87,6 +88,7 @@ const cases: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labe
 describe("a due reminder", () => {
   const dup: Hit = { reason: "duplicate", note: "d", source: "check" };
   const down: Hit = { reason: "collection_down", note: "c", source: "check" };
+  const flaps: Hit = { reason: "flapping", note: "f", source: "check" };
   const due = (hits: Hit[], reasons: string, extra = "", firstAskedAt = NOW) =>
     decideByPolicy({ hits, alert: { name: "Rule", priority: 1, frequency_sec: 60 }, cfg: cfgOf(`p1: { alerts: ["*"], suppressReasons: [${reasons}] }${extra}`).policy, state: { ...state, firstAskedAt, reminderDue: true } });
 
@@ -105,7 +107,8 @@ describe("a due reminder", () => {
   it("holds an ungrouped alert for another hit, not as a duplicate", () => {
     const ungrouped = (hits: Hit[]) =>
       decideByPolicy({ hits, alert: { name: "Rule", priority: 2, frequency_sec: 60, ungrouped: true }, cfg: cfgOf().policy, state: { ...state, reminderDue: true } });
-    expect(ungrouped([dup, down])).toMatchObject({ verdict: "suppress", reason: "collection_down" });
+    expect(ungrouped([flaps, dup])).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+    expect(decideByPolicy({ hits: [flaps, dup], alert: { name: "Rule", priority: 2, frequency_sec: 60, ungrouped: true }, cfg: cfgOf().policy, state })).toMatchObject({ verdict: "suppress", reason: "flapping" });
     expect(ungrouped([dup])).toMatchObject({ verdict: "annotate", reason: "duplicate" });
   });
 
@@ -179,14 +182,14 @@ describe("repeat reminders (checks.duplicate.remindSec)", () => {
   const triage = { reported: async () => true };
 
   /** `pods` deciders over one marker store, asking about one P1 group. */
-  function setup(o: { redis?: boolean; policy?: string; rest?: string; triaged?: boolean } = {}) {
+  function setup(o: { redis?: boolean; policy?: string; rest?: string; triaged?: boolean; history?: typeof history } = {}) {
     let at = Date.parse("2026-12-01T00:00:00Z");
     const clock = () => at;
     const cfg = cfgOf(o.policy ?? policy, o.rest ?? rest);
     const redis = fakeRedis(clock);
     const pod = () => {
       const st = new RedisAdmissionState(o.redis ? (redis as unknown as AdmissionRedis) : undefined, log);
-      const decide = createDecide({ cfg, history, state: st, ...(o.triaged !== false && { triage }), log, now: clock });
+      const decide = createDecide({ cfg, history: o.history ?? history, state: st, ...(o.triaged !== false && { triage }), log, now: clock });
       return async (escalated = false, labels?: Record<string, string>) => {
         const req = request(1);
         if (labels) req.groups[0]!.labels = labels;
@@ -237,15 +240,20 @@ describe("repeat reminders (checks.duplicate.remindSec)", () => {
     expect(await b()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
   });
 
-  it("never holds an ungrouped alert as a duplicate, marker or not, and touches no marker", async () => {
-    const t = setup({ redis: true });
-    const { redis } = t;
-    const req = request(1);
-    await redis.set(`admission:sent:${fingerprint(req.org, req.alert.id, req.alert.updated_at, {})}`, "1", "PX", HOUR);
-    const [get, set] = [vi.spyOn(redis, "get"), vi.spyOn(redis, "set")];
-    const ask = t.pod();
+  it("annotates an ungrouped duplicate, marker or not", async () => {
+    const ask = setup().pod();
     for (let i = 0; i < 2; i++) expect(await ask(false, {})).toMatchObject({ verdict: "annotate", reason: "duplicate" });
-    expect([...get.mock.calls, ...set.mock.calls].filter(([k]) => k.startsWith("admission:sent:"))).toEqual([]);
+  });
+
+  it("holds an ungrouped flapping duplicate as flapping, and still sends the reminder", async () => {
+    const flapping = { ...(history as object), flappingGroups: async () => new Map([[labelsSig({}), 6]]) } as never;
+    const t = setup({ redis: true, policy: `p1: { alerts: ["*"], suppressReasons: [duplicate, flapping] }`, history: flapping });
+    const ask = t.pod();
+    expect(await ask(false, {})).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+    t.advance(HOUR - 1);
+    expect(await ask(false, {})).toMatchObject({ verdict: "suppress", reason: "flapping" });
+    t.advance(1);
+    expect(await ask(false, {})).toMatchObject({ verdict: "annotate", reason: "duplicate" });
   });
 
   it("still holds an ungrouped alert for another reason", async () => {

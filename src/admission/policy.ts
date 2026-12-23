@@ -49,7 +49,7 @@ export function barred({ priority, folder_id }: Pick<PolicyInput["alert"], "prio
 
 /** Whether the configuration lets `reason` hold the alert back, markers and windows aside. */
 export function allowed(reason: Reason, alert: PolicyInput["alert"], cfg: PolicyInput["cfg"]): boolean {
-  if (barred(alert, cfg) || cfg.rules[alert.name]?.suppress === false || (reason === "duplicate" && alert.ungrouped)) return false;
+  if (barred(alert, cfg) || cfg.rules[alert.name]?.suppress === false) return false;
   if (!(reason === "model" ? cfg.modelOnlySuppress : (cfg.suppressReasons as string[]).includes(reason))) return false;
   return alert.priority !== 1 || ((cfg.p1.suppressReasons as string[]).includes(reason) && cfg.p1.alerts.some((g) => globToRegExp(g).test(alert.name)));
 }
@@ -60,7 +60,7 @@ export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decisi
   const rule = cfg.rules[alert.name];
   const p1 = alert.priority === 1;
   const blocked = state.off || state.storm;
-  const may = (r: Reason) => !blocked && allowed(r, alert, cfg);
+  const may = (r: Reason) => !blocked && !(r === "duplicate" && alert.ungrouped) && allowed(r, alert, cfg);
 
   // A due reminder goes out whatever else would hold it.
   const due = state.reminderDue && allowed("duplicate", alert, cfg) ? hits.find((h) => h.reason === "duplicate") : undefined;

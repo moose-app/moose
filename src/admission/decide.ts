@@ -43,8 +43,6 @@ export const newId = (): string => `adm_${randomUUID().replaceAll("-", "")}`;
 
 const isHold = (d: Decision): boolean => d.verdict === "suppress" && d.reason === "deferred";
 
-const subject = (alert: AdmissionRequest["alert"], group: Group) => ({ ...alert, ungrouped: Object.keys(group.labels).length === 0 });
-
 export const decideAdmit: Decide = async () => ({ verdict: "admit", reason: "none", source: "default" });
 
 export interface DecideOptions {
@@ -168,9 +166,9 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
   }
 
   // Sends are recorded only where a duplicate could be held: elsewhere nothing reads the marker.
-  const reminds = (alert: ReturnType<typeof subject>) => cfg.checks.duplicate.enabled && o.triage !== undefined && allowed("duplicate", alert, cfg.policy);
+  const reminds = (alert: AdmissionRequest["alert"]) => cfg.checks.duplicate.enabled && o.triage !== undefined && allowed("duplicate", alert, cfg.policy);
   // Not awaited: a slow Redis must not hold the answer.
-  const markSent = (alert: ReturnType<typeof subject>, d: Decision, fp: string, t: number) => {
+  const markSent = (alert: AdmissionRequest["alert"], d: Decision, fp: string, t: number) => {
     if (d.verdict !== "suppress" && reminds(alert)) void o.state.markSent(fp, cfg.checks.duplicate.remindSec * 1000, t);
   };
 
@@ -184,9 +182,9 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
     const [released, off, tripped] = await Promise.all([o.state.released(fp), o.state.off(req.alert.name), o.state.tripwire()]);
     const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" || cached.source === "model" ? cached.source : "check" };
-    const d = decideByPolicy({ hits: [hit], alert: subject(req.alert, group), cfg: overridePolicy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: t } });
+    const d = decideByPolicy({ hits: [hit], alert: req.alert, cfg: overridePolicy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: t } });
     const h = holdout(d, fp, t, cfg.policy.holdout.ratio);
-    markSent(subject(req.alert, group), h, fp, t);
+    markSent(req.alert, h, fp, t);
     return h.verdict === "suppress" ? undefined : h;
   };
 
@@ -195,6 +193,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const { org, alert } = req;
     const fp = fingerprint(org, alert.id, alert.updated_at, group.labels);
     const t = now();
+    const judged = { ...alert, ungrouped: Object.keys(group.labels).length === 0 };
     const defer = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer };
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
     // Held per firing: without firing_started_at there is no firing to hold, so no marker and no defer for this ask.
@@ -202,7 +201,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       o.state.released(fp),
       o.state.off(alert.name),
       o.state.tripwire(),
-      reminds(subject(alert, group)) ? o.state.sent(fp, t) : false,
+      reminds(alert) ? o.state.sent(fp, t) : false,
       defer.enabled && group.firing_started_at !== null
         ? o.state.firstAsked(`${fp}:${group.firing_started_at}`, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t)
         : undefined,
@@ -234,7 +233,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       if (req.groups.length > cfg.model.maxGroupsPerRequest) evidence.push("model=skipped:groups");
       else if (left < cfg.model.minRemainingMs) evidence.push("model=skipped:time");
       // The hold overrides whatever the model says.
-      else if (isHold(decideByPolicy({ hits, alert: subject(alert, group), cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, reminderDue: !sent, firstAskedAt: first?.at ?? t } }))) evidence.push("model=skipped:defer");
+      else if (isHold(decideByPolicy({ hits, alert: judged, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, reminderDue: !sent, firstAskedAt: first?.at ?? t } }))) evidence.push("model=skipped:defer");
       else if (cfg.model.liveCheck.enabled) {
         const r = await live(group, ctx, sentences);
         evidence.push(r.evidence);
@@ -260,17 +259,17 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       }
     }
 
-    let decision = decideByPolicy({ hits, alert: subject(alert, group), cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, reminderDue: !sent, firstAskedAt: first?.at ?? t } });
+    let decision = decideByPolicy({ hits, alert: judged, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, reminderDue: !sent, firstAskedAt: first?.at ?? t } });
     // Not cached (the resolver skips degraded): the model may be back on the next ask.
     if (modelDown && decision.reason === "none") decision = { ...decision, reason: "degraded" };
     // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
-    // Nor are suppressed duplicates: a held-back firing is asked about again at every evaluation, so a few would fill the window.
+    // Nor are duplicates: a held-back one is asked about again at every evaluation, and annotated ones would dilute the ratio.
     // A suppressed recovered group is asked about again too: once per window, so a faulty check still trips.
     // A group that can never be held would dilute the ratio.
     const held = isHold(decision);
     const repeat = decision.verdict === "suppress" && decision.reason === "recovered" && !tripped && !tripwire.once(fp, t);
-    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && !(decision.verdict === "suppress" && decision.reason === "duplicate") && (held ? first?.created === true : decision.reason !== "deferred");
+    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && decision.reason !== "duplicate" && (held ? first?.created === true : decision.reason !== "deferred");
     if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();
@@ -278,7 +277,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     }
     admissionEvidenceEvent({ group_key: groupHash(group.group_key), source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
     const final = holdout(decision, fp, t, cfg.policy.holdout.ratio);
-    markSent(subject(alert, group), final, fp, t);
+    markSent(alert, final, fp, t);
     return final;
   };
 
