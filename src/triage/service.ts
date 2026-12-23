@@ -884,8 +884,8 @@ export class TriageService {
       ];
       const context = contextFor(groups);
       end.input = JSON.stringify(context);
-      // No person asked for an alert's own triage: name the alert, so traces don't read "Unknown user".
-      const userLabel = run.requestedBy ? await this.nameOf(run.requestedBy) : `alert:${e.alertName}`;
+      // One short name for triages nobody asked for: the trace UI truncates user names over 12 characters.
+      const userLabel = run.requestedBy ? await this.nameOf(run.requestedBy) : "alert-triage";
       const packs = this.packsOf(e.channel);
       const base = { source: "triage" as const, sessionId, userLabel, mcp: { only: [server] }, packs, ...(traceparent && { traceparent }) };
       const orgOf = (s: string) => (s === server ? e.org : undefined);

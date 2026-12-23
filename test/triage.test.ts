@@ -1297,7 +1297,7 @@ describe("triage command", () => {
     expect(blockText(calls.at(-1)!.m!)).toContain(`${recordKey(alert)}|up`);
   });
 
-  it("shows the asker's display name on the runs, and the alert's name when nobody asked", async () => {
+  it("shows the asker's display name on the runs, and `alert-triage` when nobody asked", async () => {
     const runs = twoRuns();
     const { slack } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload()) });
     const named = { ...slack, userName: async (id: string) => (id === "U7" ? "Ada Lovelace" : id) };
@@ -1312,7 +1312,7 @@ describe("triage command", () => {
     const t2 = new TriageService({ cfg, runs: auto, slack: fakeSlack().slack, state: new MemoryTriageState(), log, now: () => at });
     await t2.onAlert(alert);
     await settle(t2);
-    expect(auto.inputs.map((i) => i.userLabel)).toEqual([`alert:${alert.alertName}`, `alert:${alert.alertName}`]);
+    expect(auto.inputs.map((i) => i.userLabel)).toEqual(["alert-triage", "alert-triage"]);
   });
 
   it("points to the triage already in the thread, and runs a new one on `again`", async () => {
