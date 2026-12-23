@@ -10,6 +10,10 @@ export interface AdmissionState {
   off(alertName: string): Promise<boolean>;
   tripwire(): Promise<boolean>;
   openTripwire(ttlMs: number): Promise<void>;
+  /** Whether the fingerprint was sent within the ttl of `markSent`; false when that cannot be read, which sends. */
+  sent(fp: string, now: number): Promise<boolean>;
+  /** Never throws. */
+  markSent(fp: string, ttlMs: number, now: number): Promise<void>;
   /**
    * When `key` (a fingerprint, with the firing's start) was first asked about (epoch ms), and whether this call made the
    * marker; `now` for the first caller. Undefined: no marker could be kept, so the ask is not held.
@@ -25,12 +29,15 @@ export interface AdmissionMarkers {
 }
 
 const LOCAL_FIRST_KEYS = 10_000;
+const LOCAL_SENT_KEYS = 10_000;
 
 export class RedisAdmissionState implements AdmissionState, AdmissionMarkers {
   // Markers of this Pod, used only without Redis.
   private marks = new Map<string, number>();
   private local = new Map<string, { at: number; until: number }>();
   private tripUntil = 0;
+  // In expiry order: the ttl is fixed and a refreshed key is re-inserted.
+  private sentUntil = new Map<string, number>();
 
   constructor(
     private redis: AdmissionRedis | undefined,
@@ -81,6 +88,29 @@ export class RedisAdmissionState implements AdmissionState, AdmissionMarkers {
     } catch (err) {
       this.failed(err);
     }
+  }
+
+  async sent(fp: string, now: number): Promise<boolean> {
+    if (!this.redis) return (this.sentUntil.get(fp) ?? 0) > now;
+    return this.read(`admission:sent:${fp}`, false);
+  }
+
+  async markSent(fp: string, ttlMs: number, now: number): Promise<void> {
+    if (this.redis) {
+      try {
+        await this.redis.set(`admission:sent:${fp}`, "1", "PX", ttlMs);
+      } catch (err) {
+        this.failed(err);
+      }
+      return;
+    }
+    this.sentUntil.delete(fp);
+    for (const [k, until] of this.sentUntil) {
+      if (until > now) break;
+      this.sentUntil.delete(k);
+    }
+    // Past the cap no marker is kept, so the next repeat is sent.
+    if (this.sentUntil.size < LOCAL_SENT_KEYS) this.sentUntil.set(fp, now + ttlMs);
   }
 
   async firstAsked(fp: string, ttlMs: number, now: number): Promise<{ at: number; created: boolean } | undefined> {

@@ -558,8 +558,8 @@ const fileSchema = z.object({
           collectionDown: z
             .object({ enabled: z.boolean().default(true), alerts: z.array(z.string().min(1)).default(["*ScrapeTargetDown*", "*MetricsPipelineStale*"]) })
             .prefault({}),
-          // The same firing was already reported by triage.
-          duplicate: z.object({ enabled: z.boolean().default(true) }).prefault({}),
+          // The same firing was already reported by triage; one repeat is still sent every `remindSec`.
+          duplicate: z.object({ enabled: z.boolean().default(true), remindSec: z.number().int().positive().default(14400) }).prefault({}),
           // The rule run again at the evaluation time: the group's value is back within the threshold.
           recovered: z.object({ enabled: z.boolean().default(false) }).prefault({}),
           // The trigger-history queries are reused per (org, alert_id) for this long.

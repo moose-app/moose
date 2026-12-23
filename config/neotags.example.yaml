@@ -148,7 +148,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   checks:                      # evidence read before a decision; trigger history goes through o2Gateway.orgs[org]'s SearchSQL
 #     flapping: { enabled: true, windowHours: 6, minFlips: 6 }
 #     collectionDown: { enabled: true, alerts: ["*ScrapeTargetDown*", "*MetricsPipelineStale*"] }   # globs on the rule name
-#     duplicate: { enabled: true }   # triage already reported this firing (needs triage.enabled)
+#     duplicate: { enabled: true, remindSec: 14400 }   # triage already reported this firing (needs triage.enabled); one repeat is sent every remindSec
 #     recovered: { enabled: false }  # run alert.promql again (the org's PrometheusRangeQuery): value back within the threshold
 #     historyCacheSec: 60
 #     queryTimeoutMs: 800         # a query that fails or times out is no evidence

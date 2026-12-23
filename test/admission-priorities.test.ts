@@ -7,6 +7,7 @@ import type { LiveQueries } from "../src/admission/live.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
 import { decideByPolicy, type Hit } from "../src/admission/policy.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
+import type { AdmissionRedis } from "../src/admission/cache.js";
 import { RedisAdmissionState } from "../src/admission/state.js";
 import { loadConfig } from "../src/config/index.js";
 
@@ -115,5 +116,116 @@ describe("through the endpoint", () => {
     }
     for (let i = 0; i < 3; i++) await handle(async () => request(1, `p1-${i}`));
     expect(onTripwire).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** Redis with PX expiry on the test's clock; `broken` fails reads of the sent markers. */
+function fakeRedis(clock: () => number) {
+  const data = new Map<string, { v: string; until: number }>();
+  const redis = {
+    broken: false,
+    get: async (k: string) => {
+      if (redis.broken && k.startsWith("admission:sent:")) throw new Error("down");
+      const e = data.get(k);
+      return e && e.until > clock() ? e.v : null;
+    },
+    set: async (k: string, v: string, mode: string, n: number, nx?: string) => {
+      if (nx === "NX" && (await redis.get(k)) !== null) return null;
+      data.set(k, { v, until: clock() + n * (mode === "EX" ? 1000 : 1) });
+      return "OK";
+    },
+    del: async (k: string) => (data.delete(k) ? 1 : 0),
+  };
+  return redis;
+}
+
+describe("repeat reminders (checks.duplicate.remindSec)", () => {
+  const HOUR = 3_600_000;
+  const rest = "checks: { duplicate: { remindSec: 3600 } }";
+  const policy = `p1: { alerts: ["*"], suppressReasons: [duplicate] }`;
+  const triage = { reported: async () => true };
+
+  /** `pods` deciders over one marker store, asking about one P1 group. */
+  function setup(o: { redis?: boolean; policy?: string; rest?: string } = {}) {
+    let at = Date.parse("2026-12-01T00:00:00Z");
+    const clock = () => at;
+    const cfg = cfgOf(o.policy ?? policy, o.rest ?? rest);
+    const redis = fakeRedis(clock);
+    const pod = () => {
+      const st = new RedisAdmissionState(o.redis ? (redis as unknown as AdmissionRedis) : undefined, log);
+      const decide = createDecide({ cfg, history, state: st, triage, log, now: clock });
+      return async (escalated = false) => {
+        const req = request(1);
+        req.groups[0]!.escalated = escalated;
+        return decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) });
+      };
+    };
+    return { pod, redis, advance: (ms: number) => void (at += ms) };
+  }
+
+  it("defaults to 4 h and takes a positive integer", () => {
+    expect(cfgOf().checks.duplicate.remindSec).toBe(14400);
+    expect(() => cfgOf("", "checks: { duplicate: { remindSec: 0 } }")).toThrow();
+  });
+
+  it.each([false, true])("holds repeats for remindSec after a send, then lets one through (redis: %s)", async (withRedis) => {
+    const t = setup({ redis: withRedis });
+    const ask = t.pod();
+    // No marker: this one is sent.
+    expect(await ask()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+    for (let i = 0; i < 2; i++) {
+      t.advance(HOUR / 2 - 1);
+      expect(await ask()).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+    }
+    t.advance(10);
+    expect(await ask()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+    // The clock starts over at that send.
+    t.advance(HOUR - 1);
+    expect(await ask()).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+  });
+
+  it("counts any send, an escalated one included, which is never held itself", async () => {
+    const t = setup();
+    const ask = t.pod();
+    expect(await ask(true)).toMatchObject({ verdict: "admit" });
+    t.advance(HOUR - 1);
+    expect(await ask(true)).toMatchObject({ verdict: "admit" });
+    t.advance(HOUR - 1);
+    expect(await ask()).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+  });
+
+  it("shares the marker between Pods through Redis, and sends when the read fails", async () => {
+    const t = setup({ redis: true });
+    const [a, b] = [t.pod(), t.pod()];
+    await a();
+    expect(await b()).toMatchObject({ verdict: "suppress" });
+    t.redis.broken = true;
+    expect(await b()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+  });
+
+  it("refreshes the marker when a holdout sample sends the repeat", async () => {
+    const t = setup();
+    // ratio 1 is outside the schema: set on the parsed config.
+    const cfg = cfgOf(policy, rest);
+    let at = Date.parse("2026-12-01T00:00:00Z");
+    const st = new RedisAdmissionState(undefined, log);
+    const mk = (ratio: number) => createDecide({ cfg: { ...cfg, policy: { ...cfg.policy, holdout: { ratio } } }, history, state: st, triage, log, now: () => at });
+    const req = request(1);
+    const ask = (d: ReturnType<typeof mk>) => d(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) });
+    await ask(mk(0));
+    at += HOUR - 1;
+    expect(await ask(mk(1))).toMatchObject({ verdict: "annotate", source: "holdout" });
+    at += HOUR - 1;
+    expect(await ask(mk(0))).toMatchObject({ verdict: "suppress", reason: "duplicate" });
+  });
+
+  it.each([
+    ["the duplicate check is off", "checks: { duplicate: { enabled: false } }", policy],
+    ["the policy could not hold the group", rest, `suppressPriorities: [2], ${policy}`],
+  ])("writes no marker when %s", async (_name, checks, p) => {
+    const t = setup({ redis: true, rest: checks, policy: p });
+    const set = vi.spyOn(t.redis, "set");
+    await t.pod()();
+    expect(set.mock.calls.filter(([k]) => k.startsWith("admission:sent:"))).toEqual([]);
   });
 });
