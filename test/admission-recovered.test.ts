@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
 import type { LiveQueries, LiveQuery, Series } from "../src/admission/live.js";
@@ -21,6 +21,8 @@ const history = { flappingGroups: async () => undefined, firingOnCluster: async 
 
 const on = "checks: { recovered: { enabled: true } }, policy: { holdout: { ratio: 0 } }";
 const PROMQL = "queue_depth";
+/** A series still there gives its current value, one gone within 10 min its worst. */
+const statement = (b: string) => `max(${b} or max_over_time(${b}[10m:1m]))`;
 
 const points = (...values: string[]): Series[] => [{ metric: {}, values: values.map((v, i) => [i, v]) }];
 
@@ -31,7 +33,7 @@ const request = (edit: (r: AdmissionRequest) => void = () => {}): AdmissionReque
   return out;
 };
 
-function build(answer: (promql: string) => Series[] | undefined = () => points("0", "0"), admission = on) {
+function build(answer: (promql: string) => Series[] | undefined = () => points("0", "0"), admission = on, now?: () => number) {
   const cfg = cfgOf(admission);
   const queries: LiveQuery[] = [];
   const options: { budgetMs: number; limit?: number }[] = [];
@@ -42,9 +44,11 @@ function build(answer: (promql: string) => Series[] | undefined = () => points("
       return new Map(qs.map((q) => [q.id, answer(q.promql)]));
     },
   };
-  const decide = createDecide({ cfg, history, state: new RedisAdmissionState(undefined, log), live, log });
+  const onTripwire = vi.fn();
+  const decide = createDecide({ cfg, history, state: new RedisAdmissionState(undefined, log), live, log, onTripwire, ...(now && { now }) });
   const handle = createAdmission({ cfg, metrics: new AdmissionMetrics(), log, decide });
   return {
+    onTripwire,
     queries,
     options,
     ask: async (req: AdmissionRequest) => {
@@ -73,7 +77,7 @@ describe("recovered check", () => {
     });
     const back = build();
     const out = await back.ask(req);
-    expect(back.queries.map((q) => q.promql)).toEqual([`max(((queue_depth\n) >= -Inf) ${promop} bool 10)`]);
+    expect(back.queries.map((q) => q.promql)).toEqual([statement(`(((queue_depth\n) >= -Inf) ${promop} bool 10)`)]);
     expect(out.results[0]).toMatchObject({ verdict: "suppress", reason: "recovered", source: "check", note: "The value is back within the threshold." });
     expect(out.evidence).toContain("recovered=true");
 
@@ -127,7 +131,7 @@ describe("recovered check", () => {
     const t = build();
     await t.ask(request((r) => void (r.groups[0]!.labels = { job: "node", path: 'a"b\\c$1' })));
     expect(t.queries[0]!.promql).toBe(
-      `max((((queue_depth\n) and on (job, path) label_replace(label_replace(vector(1), "job", "node", "", ""), "path", "a\\"b\\\\c$$1", "", "")) >= -Inf) > bool 10)`,
+      statement(`((((queue_depth\n) and on (job, path) label_replace(label_replace(vector(1), "job", "node", "", ""), "path", "a\\"b\\\\c$$1", "", "")) >= -Inf) > bool 10)`),
     );
   });
 
@@ -164,5 +168,33 @@ describe("recovered check", () => {
   it("only annotates when suppressReasons leaves it out", async () => {
     const out = await build(undefined, `${on.replace("policy: {", "policy: { suppressReasons: [flapping],")}`).ask(request());
     expect(out.results[0]).toMatchObject({ verdict: "annotate", reason: "recovered" });
+  });
+
+  describe("tripwire", () => {
+    const tripping = `checks: { recovered: { enabled: true } }, policy: { holdout: { ratio: 0 }, tripwire: { windowSec: 600, minSamples: 3 } }`;
+    const group = (job: string) => request((r) => void (r.groups[0]!.labels = { job }));
+
+    it("counts a group once however often it is asked about", async () => {
+      const t = build(undefined, tripping);
+      for (let i = 0; i < 6; i++) expect((await t.ask(group("a"))).results[0]).toMatchObject({ verdict: "suppress", reason: "recovered" });
+      expect(t.onTripwire).not.toHaveBeenCalled();
+    });
+
+    it("still opens when many groups are held back", async () => {
+      const t = build(undefined, tripping);
+      for (const job of ["a", "b", "c"]) await t.ask(group(job));
+      expect(t.onTripwire).toHaveBeenCalledTimes(1);
+    });
+
+    it("counts the group again after the window", async () => {
+      let at = Date.now();
+      const t = build(undefined, tripping.replace("minSamples: 3", "minSamples: 2"), () => at);
+      await t.ask(group("a"));
+      at += 601_000;
+      await t.ask(group("a"));
+      expect(t.onTripwire).not.toHaveBeenCalled();
+      await t.ask(group("b"));
+      expect(t.onTripwire).toHaveBeenCalledTimes(1);
+    });
   });
 });
