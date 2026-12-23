@@ -929,14 +929,14 @@ describe("agent routines", () => {
   it("runs one run with the routine's instructions and budget, the previous summary and state as memory", async () => {
     const store = new MemoryArtifactStore();
     store.objects.set("jobs/weekly/2026-11-19T09:00:00Z/run.json", { body: JSON.stringify({ state: "delivered" }), etag: '"r"' });
-    store.objects.set("jobs/weekly/2026-11-19T09:00:00Z/output.json", { body: JSON.stringify({ notify: false, summary: "quiet", report: "r", state: "s".repeat(9000) }), etag: '"o"' });
+    store.objects.set("jobs/weekly/2026-11-19T09:00:00Z/output.json", { body: JSON.stringify({ notify: false, summary: "q".repeat(5000), report: "r", state: "s".repeat(9000) }), etag: '"o"' });
     const h = harness({ store });
     await fire(h, {}, "weekly");
     await h.routines.idle();
     const input = h.model.inputs[0]!;
     expect(input).toMatchObject({ question: "Review the alerts.", outputSchema: AGENT_OUTPUT_SCHEMA, budget: { wallClockSec: 600 }, packs: ["assistant"] });
     const job = JSON.parse(input.jobInput!);
-    expect(job.previous_period.summary).toBe("quiet");
+    expect(job.previous_period.summary).toHaveLength(4000);
     expect(job.previous_period.state).toHaveLength(8000);
     expect(h.json(`${AGENT_DIR}output.json`)).toMatchObject({ notify: true, summary: "one finding" });
     expect(h.json(`${AGENT_DIR}run.json`)).toMatchObject({ kind: "agent", state: "delivered" });
