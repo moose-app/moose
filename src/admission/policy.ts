@@ -28,7 +28,8 @@ export interface PolicyState {
 
 export interface PolicyInput {
   hits: Hit[];
-  alert: { name: string; priority: number | null; frequency_sec: number; folder_id?: string };
+  /** `ungrouped`: one firing covers every object, so a later fault would pass as its duplicate. */
+  alert: { name: string; priority: number | null; frequency_sec: number; folder_id?: string; ungrouped?: boolean };
   cfg: Config["admission"]["policy"];
   state: PolicyState;
 }
@@ -59,7 +60,7 @@ export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decisi
   const rule = cfg.rules[alert.name];
   const p1 = alert.priority === 1;
   const blocked = state.off || state.storm;
-  const may = (r: Reason) => !blocked && allowed(r, alert, cfg);
+  const may = (r: Reason) => !blocked && !(r === "duplicate" && alert.ungrouped) && allowed(r, alert, cfg);
 
   // A due reminder goes out whatever else would hold it.
   const due = state.reminderDue && allowed("duplicate", alert, cfg) ? hits.find((h) => h.reason === "duplicate") : undefined;
