@@ -61,7 +61,8 @@ export async function loadBundle(ctx: Pick<DeliveryContext, "kind" | "dir" | "st
     const out = parseJson<{ summary?: unknown; report?: unknown }>(await read("output.json"));
     if (!out || typeof out.summary !== "string" || !["string", "undefined"].includes(typeof out.report)) throw new DeliveryError("bundle", "output.json has no summary, or its report is not text");
     // No report: the instructions did not ask for one.
-    const { summary, report } = out as { summary: string; report?: string };
+    const { summary } = out as { summary: string };
+    const report = (out.report as string | undefined)?.trim() ? (out.report as string) : undefined;
     const attachments: Record<string, string> = report === undefined ? {} : { [AGENT_REPORT_FILE]: report };
     return {
       part: async (section) => (section === "all" ? { slack: withoutMentions(summary), attachments } : undefined),

@@ -7,6 +7,7 @@ import { createPortServer } from "../src/entries/http.js";
 import { classifyInput } from "../src/routines/engine.js";
 import { acquireLease, LEASE_TIMING, type LeaseTiming } from "../src/routines/lease.js";
 import type { Outbox } from "../src/routines/delivery.js";
+import { outputValidator, submitOutputTool } from "../src/runs/output.js";
 import { AGENT_OUTPUT_SCHEMA, createRoutines, FireError } from "../src/routines/period.js";
 import type { RunRecord } from "../src/routines/records.js";
 import { routineTypes } from "../src/routines/types.js";
@@ -956,9 +957,19 @@ describe("agent routines", () => {
     expect(h.model.inputs[0]!.outputSchema).toBe(AGENT_OUTPUT_SCHEMA);
     expect(AGENT_OUTPUT_SCHEMA).toMatchObject({
       required: ["notify", "summary"],
-      properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn/) }, report: { description: expect.stringMatching(/Only when the instructions ask/) } },
+      properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn, at most 4000 characters/) }, report: { description: expect.stringMatching(/Only when the instructions ask/) } },
     });
     expect(h.json(`jobs/tip/${P}/run.json`).state).toBe("delivered");
+  });
+
+  it.each(["</parameter>\n", "</summary>\n", ""])("moves a report leaked into the summary back (closed by %j)", (closing) => {
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
+    const args = { notify: true, summary: `two problems${closing}<parameter name="report">*details*` };
+    expect(tool.prepareArguments!(args)).toEqual({ notify: true, summary: "two problems", report: "*details*" });
+  });
+
+  it("accepts an empty report", () => {
+    expect(outputValidator(AGENT_OUTPUT_SCHEMA)({ notify: true, summary: "a tip", report: "" })).toBe(true);
   });
 
   it("counts a when_findings period with nothing to report as delivered, with no targets", async () => {

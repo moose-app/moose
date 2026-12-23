@@ -49,8 +49,16 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
     notify: { type: "boolean", description: "Whether there is anything worth posting (delivery.notify when_findings posts only then)" },
-    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "The message to post, in Slack mrkdwn; the next period also reads it as its memory" },
-    report: { type: "string", minLength: 1, description: "A full report, in Slack mrkdwn, attached in the message's thread. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
+    summary: {
+      type: "string",
+      minLength: 1,
+      maxLength: MAX_SUMMARY_CHARS,
+      // A report leaked into the summary makes it invalid, so submit_output moves it back whatever tag closed the summary.
+      not: { pattern: '<parameter name="' },
+      description: `The whole message to post, in Slack mrkdwn, at most ${MAX_SUMMARY_CHARS} characters; the next period also reads it as its memory`,
+    },
+    // No minLength: some models send "" for a field they leave out; the bundle ignores it.
+    report: { type: "string", description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
     state: { type: "string", maxLength: MAX_STATE_CHARS, description: "Optional notes for the next period (ids to keep, open items)" },
   },
   required: ["notify", "summary"],
