@@ -44,28 +44,17 @@ const MAX_STATE_CHARS = 8000;
 const MAX_PREVIOUS_SCAN = 60;
 const PREVIOUS_BATCH = 6;
 
-/** The output of an agent routine's run (S-D17): fixed, but for `report: false`. */
+/** The output of an agent routine's run (S-D17): fixed; the instructions decide whether there is a report. */
 export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
     notify: { type: "boolean", description: "Whether there is anything worth posting (delivery.notify when_findings posts only then)" },
-    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "A short summary; the next period reads it as its memory" },
-    report: { type: "string", minLength: 1, description: "The full report, in Slack mrkdwn" },
+    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "The message to post, in Slack mrkdwn; the next period also reads it as its memory" },
+    report: { type: "string", minLength: 1, description: "A full report, in Slack mrkdwn, attached in the message's thread. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
     state: { type: "string", maxLength: MAX_STATE_CHARS, description: "Optional notes for the next period (ids to keep, open items)" },
   },
-  required: ["notify", "summary", "report"],
-  additionalProperties: false,
-};
-
-const { report: _report, ...withoutReport } = AGENT_OUTPUT_SCHEMA.properties as Record<string, unknown>;
-/** The same for a routine with `report: false`, whose summary is the whole message. */
-export const AGENT_SUMMARY_SCHEMA: Record<string, unknown> = {
-  ...AGENT_OUTPUT_SCHEMA,
-  properties: {
-    ...withoutReport,
-    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "The message to post, in Slack mrkdwn; the next period also reads it as its memory" },
-  },
   required: ["notify", "summary"],
+  additionalProperties: false,
 };
 
 export class FireError extends Error {
@@ -448,7 +437,7 @@ export function createRoutines(o: RoutinesOptions) {
     try {
       r = await p.refreshing(
         o.jobs.runJob(
-          { routine: p.i.name, period: p.i.period, dryRun: p.i.dryRun, input, outputSchema: routine.report ? AGENT_OUTPUT_SCHEMA : AGENT_SUMMARY_SCHEMA, instructions: routine.instructions, ...(routine.budget && { budget: routine.budget }) },
+          { routine: p.i.name, period: p.i.period, dryRun: p.i.dryRun, input, outputSchema: AGENT_OUTPUT_SCHEMA, instructions: routine.instructions, ...(routine.budget && { budget: routine.budget }) },
           { caller: p.i.caller, signal: p.signal, ...(p.traceparent && { traceparent: p.traceparent }) },
         ),
       );
