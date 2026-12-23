@@ -420,6 +420,17 @@ describe("outbox: agent routines", () => {
     expect(h.slack.posts).toEqual([expect.objectContaining({ channel: "C0TEAM", text: `two new problems\n\n_period ${P} · run run-7_` })]);
     expect(h.slack.uploads.map((u) => [u.filename, u.file.toString()])).toEqual([["report.md", "*full report*"]]);
   });
+
+  it("posts only the summary when the run wrote no report", async () => {
+    const store = new MemoryArtifactStore();
+    put(store, `${AGENT_DIR}output.json`, { notify: true, summary: "a tip" });
+    failedRun(store, AGENT_DIR, "agent");
+    const h = harness({ store });
+    await h.fire("weekly");
+    expect(h.json<RunRecord>(`${AGENT_DIR}run.json`)!.state).toBe("delivered");
+    expect(h.slack.posts).toHaveLength(1);
+    expect(h.slack.uploads).toEqual([]);
+  });
 });
 
 describe("outbox: failure notices", () => {
