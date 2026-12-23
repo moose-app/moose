@@ -114,7 +114,7 @@ describe.each([
     expect(await t.ask({ firing: 1 })).toMatchObject(sent);
     expect(evidence()).toContain("recent=none");
     t.advance(30 * MIN);
-    expect(await t.ask({ firing: 2 })).toEqual({ ...hit, note: "First sent 30 min ago; the level is not higher now." });
+    expect(await t.ask({ firing: 2 })).toEqual({ ...hit, note: "Already sent 30 min ago; the level is not higher now." });
     expect(evidence()).toContain("recent=retrigger");
   });
 

@@ -24,12 +24,12 @@ export const recentlySent: Check = async (group, { alert, cfg, lastSend }) => {
   const age = lastSend.now - last.at;
   if (age >= (same ? cfg.duplicate.remindSec : cfg.recentlySent.retriggerSec) * 1000) return miss("expired");
   if (higher(group.threshold, last)) return miss("escalated");
-  // Still escalated on the recorded firing: the caller never delivered it.
+  // Usually never delivered; a level that fell and rose again within the firing looks the same, which also sends.
   if (same && group.escalated) return miss("undelivered");
   return {
     hit: true,
     reason: "recently_sent",
-    note: `First sent ${Math.round(age / 60_000)} min ago; the level is not higher now.`,
+    note: `Already sent ${Math.round(age / 60_000)} min ago; the level is not higher now.`,
     evidence: `recent=${same ? "continuing" : "retrigger"}`,
   };
 };
