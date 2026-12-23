@@ -1,10 +1,11 @@
 import { isObj } from "../guardrails/tools.js";
+import { defuseMentions } from "../router/slack-blocks.js";
 import { DeliveryError, type DeliveryContext } from "../routines/delivery.js";
 import { parseJson } from "../routines/records.js";
 
 // The delivery bundle of a period, read from the store (contracts: bundle.md). A pipeline's render step wrote it to
 // bundle/ (manifest.json lists the files, relative to bundle/); an agent routine's output.json becomes the same shape:
-// one section, `all`, with the summary as the Slack text and the report as an attachment, in whatever language the
+// one section, `all`, with the summary as the Slack text and the report, if any, as an attachment, in whatever language the
 // target asks for (the run answers in one).
 
 export interface BundlePart {
@@ -43,18 +44,31 @@ const escapeXml = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+/** The model's mrkdwn with no live mention (channel, group or user); links and formatting stay. */
+const withoutMentions = (s: string) => defuseMentions(s.replace(/<(?=[!@])/g, "&lt;"));
+
+/** Plain text as paragraphs that keep their line breaks. */
+const paragraphs = (s: string) =>
+  s
+    .trim()
+    .split(/(?:\r?\n[ \t]*){2,}/)
+    .map((p) => `<p>${escapeXml(p).replace(/\r?\n/g, "<br/>")}</p>`)
+    .join("");
+
 export async function loadBundle(ctx: Pick<DeliveryContext, "kind" | "dir" | "store" | "routine" | "period">): Promise<Bundle> {
   const read = async (file: string) => (await ctx.store.get(ctx.dir + file))?.body;
   if (ctx.kind === "agent") {
     const out = parseJson<{ summary?: unknown; report?: unknown }>(await read("output.json"));
-    if (!out || typeof out.summary !== "string" || typeof out.report !== "string") throw new DeliveryError("bundle", "output.json has no summary and report");
-    const { summary, report } = out as { summary: string; report: string };
+    if (!out || typeof out.summary !== "string" || !["string", "undefined"].includes(typeof out.report)) throw new DeliveryError("bundle", "output.json has no summary, or its report is not text");
+    // No report: a routine with `report: false`.
+    const { summary, report } = out as { summary: string; report?: string };
+    const attachments: Record<string, string> = report === undefined ? {} : { [AGENT_REPORT_FILE]: report };
     return {
-      part: async (section) => (section === "all" ? { slack: summary, attachments: { [AGENT_REPORT_FILE]: report } } : undefined),
+      part: async (section) => (section === "all" ? { slack: withoutMentions(summary), attachments } : undefined),
       page: async () => ({
         title: `${ctx.routine} ${ctx.period}`,
-        body: `<p>${escapeXml(summary)}</p><pre>${escapeXml(report)}</pre>`,
-        attachments: { [AGENT_REPORT_FILE]: report },
+        body: `${paragraphs(summary)}${report === undefined ? "" : `<pre>${escapeXml(report)}</pre>`}`,
+        attachments,
       }),
     };
   }

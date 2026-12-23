@@ -266,6 +266,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #                                 # packs (its classify run) may not declare sandbox
 #     mcp: []                     # MCP servers its runs get (in mcp.servers); default none
 #     instructions: Summarize yesterday's alerts and what changed.
+#     report: true                # kind agent; false: the run writes only the summary, no report.md in the thread
 #     budget: { wallClockSec: 600, maxSteps: 20 }   # optional; only below agent.wallClockSec.job, agent.maxSteps
 #     delivery:                   # at least one target
 #       notify: when_findings     # always (default) | when_findings
