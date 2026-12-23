@@ -178,8 +178,11 @@ const wrap = (expr: string) => `(${expr}\n)`;
 /** The threshold that fired the group; `alert.threshold` is the critical one on a multi-group alert. */
 export const thresholdOf = (group: Group, alert: Pick<AdmissionRequest["alert"], "threshold">) => group.threshold ?? alert.threshold;
 
-/** 1 while a series of the group is past the threshold, or was in the last 60 min and is gone, else 0; undefined when a label name cannot be written in a query. */
-export function recoveredQuery(promql: string, labels: Record<string, string>, op: string, threshold: number): string | undefined {
+/**
+ * `value`: 1 while a series of the group is past the threshold, or was in the last 60 min and is gone, else 0.
+ * `cycles`: the most times a series went back within it in 60 min. Undefined when a label name cannot be written in a query.
+ */
+export function recoveredQuery(promql: string, labels: Record<string, string>, op: string, threshold: number): { value: string; cycles: string } | undefined {
   const names = Object.keys(labels);
   if (!names.every((l) => LABEL.test(l))) return undefined;
   let expr = wrap(promql);
@@ -191,7 +194,7 @@ export function recoveredQuery(promql: string, labels: Record<string, string>, o
   // `>= -Inf` drops NaN series.
   const past = `((${expr} >= -Inf) ${op} bool ${threshold})`;
   // `> 0`: a gone series that never breached must not turn no data into 0.
-  return `max(${past} or (max_over_time(${past}[60m:1m]) > 0))`;
+  return { value: `max(${past} or (max_over_time(${past}[60m:1m]) > 0))`, cycles: `max(resets(${past}[60m:1m]))` };
 }
 
 const one = (s: string, n: number) => {

@@ -210,7 +210,9 @@ describe("duplicate check", () => {
     const g = req.groups[3]!;
     await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
     const { hub } = fakeHub(() => '{"hits":[]}');
-    const out = await ask(req, decider(history(hub), cfgFor(), { triage }));
+    const decide = decider(history(hub), cfgFor(), { triage });
+    await ask(req, decide); // the send a repeat is measured from
+    const out = await ask(req, decide);
     expect(out.results.filter((r) => r.verdict === "suppress").map((r) => [r.group_key, r.reason])).toEqual([[g.group_key, "duplicate"]]);
   });
 });
@@ -228,7 +230,10 @@ describe("duplicate check and escalated", () => {
     const body = escalated === undefined ? g : { ...g, escalated };
     const sent = { ...req, groups: req.groups.map((x) => (x === g ? body : x)) };
     const { hub } = fakeHub(() => '{"hits":[]}');
-    const out = await ask(AdmissionRequest.parse(JSON.parse(JSON.stringify(sent))), decider(history(hub), cfgFor(), { triage }));
+    const parsed = AdmissionRequest.parse(JSON.parse(JSON.stringify(sent)));
+    const decide = decider(history(hub), cfgFor(), { triage });
+    await ask(parsed, decide); // the send a repeat is measured from
+    const out = await ask(parsed, decide);
     return { out: out.results.find((r) => r.group_key === g.group_key)!, readKey: () => keys.includes(key) };
   };
 
@@ -257,8 +262,10 @@ describe("duplicate check with an empty group_key", () => {
     const triage = new MemoryTriageState();
     await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: "", firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
     const { hub } = fakeHub(() => '{"hits":[]}');
-    const out = await ask(req, decider(history(hub), cfgFor(), { triage }));
-    expect(out.results.map((x) => [x.group_key, x.reason])).toEqual([["", "duplicate"]]);
+    const decide = decider(history(hub), cfgFor(), { triage });
+    await ask(req, decide);
+    const out = await ask(req, decide);
+    expect(out.results.map((x) => [x.group_key, x.verdict, x.reason])).toEqual([["", "suppress", "duplicate"]]);
   });
 });
 
@@ -315,6 +322,7 @@ describe("tripwire", () => {
     for (const g of req.groups) await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
     const cfg = cfgFor("policy: { tripwire: { minSamples: 10 } }");
     const decide = decider(history(fakeHub(() => '{"hits":[]}').hub), cfg, { triage, state: new RedisAdmissionState(redis.client, log) });
+    await ask(req, decide, cfg, redis.client); // the send a repeat is measured from
     for (let i = 0; i < 2; i++) {
       const out = await ask(req, decide, cfg, redis.client);
       expect(out.results.every((r) => r.verdict === "suppress" && r.reason === "duplicate")).toBe(true);
@@ -452,6 +460,7 @@ describe("review findings", () => {
     const decide = decider(history(plain().hub), cfgFor(), { triage });
     const handle = createAdmission({ cfg: cfgFor(), metrics: new AdmissionMetrics(), log, decide, override: (decide as any).override });
     const one = (r: AdmissionRequest) => handle(async () => r).then((x) => x.results.find((y) => y.group_key === g.group_key)!);
+    await one(req); // the send a repeat is measured from
     expect(await one(req)).toMatchObject({ verdict: "suppress", reason: "duplicate" });
     const next = { ...req, groups: req.groups.map((x) => (x === g ? { ...x, firing_started_at: g.firing_started_at! + 3_600_000_000 } : x)) };
     expect(await one(next)).toMatchObject({ verdict: "admit" });
