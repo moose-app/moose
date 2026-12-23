@@ -15,7 +15,7 @@ import { type Assessment, assess, type ModelResult, Slots } from "./model.js";
 import { ROUND1_SYSTEM, ROUND2_SYSTEM } from "./prompts.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
 import type { History } from "./history.js";
-import { decideByPolicy, type Hit, holdout } from "./policy.js";
+import { barred, decideByPolicy, type Hit, holdout } from "./policy.js";
 import type { AdmissionRequest, Reason, Source, Verdict } from "./schema.js";
 import { type AdmissionState, Storm, Tripwire } from "./state.js";
 
@@ -256,9 +256,10 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
     // Nor are suppressed duplicates: a held-back firing is asked about again at every evaluation, so a few would fill the window.
     // A suppressed recovered group is asked about again too: once per window, so a faulty check still trips.
+    // A group that can never be held would dilute the ratio.
     const held = isHold(decision);
     const repeat = decision.verdict === "suppress" && decision.reason === "recovered" && !tripped && !tripwire.once(fp, t);
-    const counted = !tripped && !repeat && !(decision.verdict === "suppress" && decision.reason === "duplicate") && (held ? first?.created === true : decision.reason !== "deferred");
+    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && !(decision.verdict === "suppress" && decision.reason === "duplicate") && (held ? first?.created === true : decision.reason !== "deferred");
     if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();

@@ -17,7 +17,7 @@ export interface CheckResult {
 
 export interface CheckContext {
   org: string;
-  alert: Pick<AdmissionRequest["alert"], "id" | "name" | "frequency_sec" | "silence_sec" | "priority" | "promql" | "threshold">;
+  alert: Pick<AdmissionRequest["alert"], "id" | "name" | "frequency_sec" | "silence_sec" | "promql" | "threshold">;
   /** How many groups the request has. */
   groups: number;
   cfg: Config["admission"]["checks"];
