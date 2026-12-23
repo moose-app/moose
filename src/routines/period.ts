@@ -41,6 +41,8 @@ const DELIVERY_BUDGET_SEC = 600;
 /** An agent routine's memory: the previous period's summary and state, at most this long. */
 const MAX_SUMMARY_CHARS = 4000;
 const MAX_STATE_CHARS = 8000;
+/** An agent routine's message: the Outbox cuts a Slack text at 38,000 characters. */
+const MAX_MESSAGE_CHARS = 38_000;
 /** Periods looked at, newest first, for the previous completed one. */
 const MAX_PREVIOUS_SCAN = 60;
 const PREVIOUS_BATCH = 6;
@@ -53,8 +55,8 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
     summary: {
       type: "string",
       minLength: 1,
-      maxLength: MAX_SUMMARY_CHARS,
-      description: `The whole message to post, in Slack mrkdwn, at most ${MAX_SUMMARY_CHARS} characters; the next period also reads it as its memory`,
+      maxLength: MAX_MESSAGE_CHARS,
+      description: `The whole message to post, in Slack mrkdwn, at most ${MAX_MESSAGE_CHARS} characters; the next period also reads its first ${MAX_SUMMARY_CHARS} as its memory`,
     },
     // No minLength: some models send "" for a field they leave out; the bundle ignores it.
     report: { type: "string", description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },

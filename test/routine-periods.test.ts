@@ -957,12 +957,12 @@ describe("agent routines", () => {
     expect(h.model.inputs[0]!.outputSchema).toBe(AGENT_OUTPUT_SCHEMA);
     expect(AGENT_OUTPUT_SCHEMA).toMatchObject({
       required: ["notify", "summary"],
-      properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn, at most 4000 characters/) }, report: { description: expect.stringMatching(/Only when the instructions ask/) } },
+      properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn, at most 38000 characters/) }, report: { description: expect.stringMatching(/Only when the instructions ask/) } },
     });
     expect(h.json(`jobs/tip/${P}/run.json`).state).toBe("delivered");
   });
 
-  it.each(["</parameter>\n", "</summary>\n", ""])("moves a report leaked into the summary back (closed by %j)", (closing) => {
+  it.each(["</parameter>\n", "</summary>", "\n"])("moves a report leaked into the summary back (closed by %j)", (closing) => {
     const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
     const args = { notify: true, summary: `two problems${closing}<parameter name="report">*details*` };
     expect(tool.prepareArguments!(args)).toEqual({ notify: true, summary: "two problems", report: "*details*" });
@@ -974,7 +974,28 @@ describe("agent routines", () => {
     const quoted = { notify: true, summary: '3 runs leaked <parameter name="command"> into their text' };
     expect(tool.prepareArguments!(quoted)).toBe(quoted);
     expect(outputValidator(AGENT_OUTPUT_SCHEMA)(quoted)).toBe(true);
+    for (const name of ["report", "state"]) {
+      const own = { notify: true, summary: `3 runs leaked <parameter name="${name}"> into the summary; fix the prompt` };
+      expect(tool.prepareArguments!(own)).toBe(own);
+    }
     expect(JSON.stringify(tool.parameters)).not.toMatch(/"not"|repairValid/);
+  });
+
+  it("moves a leaked report over an empty one", () => {
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
+    expect(tool.prepareArguments!({ notify: true, summary: 'two problems</summary>\n<parameter name="report">*details*', report: "" })).toEqual({ notify: true, summary: "two problems", report: "*details*" });
+  });
+
+  it("refuses a leak it cannot move, and accepts quoted markup and a long message", async () => {
+    const got: unknown[] = [];
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, (v) => got.push(v));
+    const submit = (args: object) => tool.execute("id", tool.prepareArguments!(args));
+    const bad = await submit({ notify: true, summary: 'two problems</summary>\n<parameter name="notify">true</notify>\n<parameter name="report">*details*' });
+    expect(bad).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/markup for "notify"/) }] });
+    expect(got).toEqual([]);
+    const fine = [{ notify: true, summary: 'leaked <parameter name="report"> into it' }, { notify: true, summary: "x".repeat(6000) }];
+    for (const args of fine) await submit(args);
+    expect(got).toEqual(fine);
   });
 
   it("accepts an empty report", () => {
