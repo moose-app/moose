@@ -3,7 +3,7 @@ import { inSpan } from "../telemetry/spans.js";
 import type { AdmissionCache } from "./cache.js";
 import type { AdmissionMarkers } from "./state.js";
 
-// Slack commands: release and off markers (docs/design/013 §8) and reviews of decisions (§10). Operators only; replies are ephemeral.
+// Slack commands: release and off markers (docs/design/013 §8) and reviews of decisions (§10). Operators only; only the sender sees a reply.
 
 export type Review = "correct" | "wrong" | "unsure";
 export type AdmissionCommand =

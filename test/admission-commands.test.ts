@@ -293,7 +293,7 @@ describe("the route", () => {
     const task = (text: string, user = "UOP") => ({
       id: "e1", source: "slack" as const, actor: { id: user }, text, triggerTs: "2", reply: { kind: "slack" as const, channel: "C1", threadTs: "1" }, thread: { ts: "1" },
     });
-    return { t, router, task, ephemeral, publicReplies, chat };
+    return { t, router, notifier, task, ephemeral, publicReplies, chat };
   }
 
   it("runs the commands without the LLM and answers only the sender", async () => {
@@ -315,6 +315,29 @@ describe("the route", () => {
     expect(s.ephemeral).toEqual([{ user: "UNOPE", text: expect.stringMatching(/permission/) }]);
     expect(s.publicReplies).toEqual([]);
     expect(await s.t.ask()).toMatchObject({ verdict: "suppress" });
+  });
+
+  const ts = "2";
+  const places = [
+    { place: "a DM", extra: { dm: true, reply: { kind: "slack" as const, channel: "D1", threadTs: ts } }, via: "reply", target: { kind: "slack", channel: "D1", threadTs: ts } },
+    { place: "a thread in a DM", extra: { dm: true, thread: { ts: "1" }, reply: { kind: "slack" as const, channel: "D1", threadTs: "1" } }, via: "reply", target: { kind: "slack", channel: "D1", threadTs: "1" } },
+    { place: "a channel thread", extra: { thread: { ts: "1" }, reply: { kind: "slack" as const, channel: "C1", threadTs: "1" } }, via: "ephemeral", target: { kind: "slack", channel: "C1", threadTs: "1" } },
+    { place: "a top-level channel message", extra: { reply: { kind: "slack" as const, channel: "C1", threadTs: ts } }, via: "ephemeral", target: { kind: "slack", channel: "C1" } },
+  ];
+
+  it.each(places)("answers in $place where Slack shows it, permitted or not", async ({ extra, via, target }) => {
+    for (const [user, text] of [["UOP", /back on/], ["UNOPE", /permission/]] as const) {
+      const s = setup(["UOP"]);
+      await s.router.handle({ id: "e1", source: "slack", actor: { id: user }, text: "admission on Rule", triggerTs: ts, ...extra });
+      const { reply, ephemeral } = s.notifier;
+      if (via === "reply") {
+        expect(vi.mocked(reply).mock.calls).toEqual([[target, expect.stringMatching(text)]]);
+        expect(ephemeral).not.toHaveBeenCalled();
+      } else {
+        expect(vi.mocked(ephemeral!).mock.calls).toStrictEqual([[target, user, expect.stringMatching(text)]]);
+        expect(reply).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it("the model cannot pick it", async () => {

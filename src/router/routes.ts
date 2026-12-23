@@ -155,7 +155,10 @@ export function admissionRoute(hooks: () => { run(c: AdmissionCommand | { error:
       if (!h) return;
       // A request that only matched a configured trigger is answered with the usage, after the permission check.
       const text = await h.run(parseAdmissionCommand(task.text) ?? { error: ADMISSION_USAGE }, task.actor.id);
-      await notifier.ephemeral?.(task.reply, task.actor.id, text);
+      if (task.dm) return notifier.reply(task.reply, text);
+      // Slack drops an ephemeral posted to a thread that has no replies, and still returns ok.
+      const { threadTs, ...channel } = task.reply;
+      await notifier.ephemeral?.(task.thread ? task.reply : channel, task.actor.id, text);
     },
   };
 }
