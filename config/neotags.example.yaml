@@ -149,6 +149,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     flapping: { enabled: true, windowHours: 6, minFlips: 6 }
 #     collectionDown: { enabled: true, alerts: ["*ScrapeTargetDown*", "*MetricsPipelineStale*"] }   # globs on the rule name
 #     duplicate: { enabled: true }   # triage already reported this firing (needs triage.enabled)
+#     recovered: { enabled: false }  # run alert.promql again (the org's PrometheusRangeQuery): value back within the threshold
 #     historyCacheSec: 60
 #     queryTimeoutMs: 800         # a query that fails or times out is no evidence
 #   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none
@@ -161,7 +162,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #                                 # otherwise): set maxDeadlineMs (and the caller's deadline_ms) to about 15000
 #   policy:
 #     modelOnlySuppress: false    # true: a model "likely false" may suppress (not a suppressReasons entry); false: it only annotates
-#     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred]
+#     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred, recovered]
 #     defer: { enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }
 #     p1: { suppressReasons: [known_case, collection_down], alerts: [] }   # priority 1: only these reasons, only these rules
 #     rules: {}                   # <rule name>: { suppress: false, defer: { sec: 600 } }

@@ -30,7 +30,7 @@ const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const effortSchema = z.enum(EFFORTS);
 
-const admissionReason = z.enum(["flapping", "collection_down", "duplicate", "known_case", "deferred", "model"]);
+const admissionReason = z.enum(["flapping", "collection_down", "duplicate", "recovered", "known_case", "deferred", "model"]);
 const deferSchema = z.object({ enabled: z.boolean().default(false), sec: z.number().int().positive().default(300), p1Sec: z.number().int().positive().default(120), maxSec: z.number().int().positive().default(900) });
 const deferSec = z.number().int().positive();
 
@@ -560,6 +560,8 @@ const fileSchema = z.object({
             .prefault({}),
           // The same firing was already reported by triage.
           duplicate: z.object({ enabled: z.boolean().default(true) }).prefault({}),
+          // The rule run again at the evaluation time: the group's value is back within the threshold.
+          recovered: z.object({ enabled: z.boolean().default(false) }).prefault({}),
           // The trigger-history queries are reused per (org, alert_id) for this long.
           historyCacheSec: z.number().int().positive().default(60),
           queryTimeoutMs: z.number().int().positive().default(800),
@@ -588,7 +590,7 @@ const fileSchema = z.object({
         .prefault({}),
       policy: z
         .object({
-          suppressReasons: z.array(admissionReason).default(["flapping", "collection_down", "known_case", "duplicate", "deferred"]),
+          suppressReasons: z.array(admissionReason).default(["flapping", "collection_down", "known_case", "duplicate", "deferred", "recovered"]),
           // Whether a "likely false" from the model alone may suppress; off: it only annotates.
           modelOnlySuppress: z.boolean().default(false),
           // Hold a firing back for `sec` (`p1Sec` for priority 1), then let it through with a note; `maxSec` caps overrides.

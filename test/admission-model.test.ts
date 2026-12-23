@@ -213,6 +213,11 @@ describe("admission model step", () => {
       expect(text).not.toMatch(/description|condition|firing for/);
     });
 
+    it("writes the group's threshold in the condition when it has one", async () => {
+      const text = await input((r) => ((r.alert.threshold = { operator: ">", value: 9 }), withGroup(r, { value: 1, threshold: { operator: ">=", value: 0.5 } })));
+      expect(text).toContain("condition: value >= 0.5, current value 1");
+    });
+
     it("writes the condition with the value alone, or the threshold alone", async () => {
       expect(await input((r) => (delete r.alert.threshold, withGroup(r, { value: 2.5 })))).toContain("condition: current value 2.5");
       expect(await input((r) => (r.alert.threshold = { operator: ">", value: 0 }, withGroup(r, { value: null })))).toContain("condition: value > 0\n");

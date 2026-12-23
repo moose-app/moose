@@ -2,6 +2,7 @@ import { z } from "zod";
 import { type LlmClient, ModelUnavailableError } from "../llm/client.js";
 import { parseWith } from "../llm/json.js";
 import type { Group } from "./decide.js";
+import { thresholdOf } from "./live.js";
 import type { AdmissionRequest } from "./schema.js";
 
 export type Assessment = "likely_real" | "likely_false" | "unknown";
@@ -97,7 +98,8 @@ function facts(alert: AdmissionRequest["alert"], group: Group, endTime: number, 
     .slice(0, MAX_LABELS)
     .map(([k, v]) => `${cut(k, MAX_VALUE)}=${cut(v, MAX_VALUE)}`);
   const description = alert.description?.replace(/\s+/g, " ").trim();
-  const condition = [alert.threshold && `value ${alert.threshold.operator} ${alert.threshold.value}`, group.value !== null && `current value ${group.value}`].filter(Boolean).join(", ");
+  const threshold = thresholdOf(group, alert);
+  const condition = [threshold && `value ${threshold.operator} ${threshold.value}`, group.value !== null && `current value ${group.value}`].filter(Boolean).join(", ");
   return [
     `alert: ${cut(alert.name, 200)}`,
     ...(description ? [`description: ${cut(description, MAX_DESCRIPTION)}`] : []),
