@@ -104,11 +104,27 @@ export class RedisAdmissionState implements AdmissionState, AdmissionMarkers {
   }
 }
 
+const LOCAL_ONCE_KEYS = 10_000;
+
 /** Suppress share of the decisions in a sliding window (per Pod). */
 export class Tripwire {
   private samples: { at: number; suppressed: boolean }[] = [];
+  // In expiry order: the window is fixed and an expired key is re-inserted.
+  private seen = new Map<string, number>();
 
   constructor(private o: { windowSec: number; maxSuppressRatio: number; minSamples: number }) {}
+
+  /** Whether `key` has no sample from this window yet, and notes it. */
+  once(key: string, now: number): boolean {
+    for (const [k, until] of this.seen) {
+      if (until > now) break;
+      this.seen.delete(k);
+    }
+    if (this.seen.has(key)) return false;
+    // Past the cap a repeat counts again, which leans toward sending.
+    if (this.seen.size < LOCAL_ONCE_KEYS) this.seen.set(key, now + this.o.windowSec * 1000);
+    return true;
+  }
 
   /** Records a decision; true when the window now holds too many suppressed ones (and starts it over). */
   record(suppressed: boolean, now: number): boolean {

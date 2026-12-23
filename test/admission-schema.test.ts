@@ -43,6 +43,12 @@ describe("admission contract fixtures", () => {
 });
 
 describe("admission request limits", () => {
+  it("reads a group's own threshold", () => {
+    const req = AdmissionRequest.parse(load("multi-38-groups.request.json"));
+    expect(req.groups[0]!.threshold).toEqual({ operator: ">", value: 0.5 });
+    expect(req.groups[1]!.threshold).toBeUndefined();
+  });
+
   it("accepts 100 labels and rejects 101", () => {
     const labels = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));
     const withLabels = (n: number) => {

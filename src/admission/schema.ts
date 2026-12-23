@@ -15,6 +15,7 @@ export const Reason = z.enum([
   "flapping",
   "collection_down",
   "duplicate",
+  "recovered",
   "known_case",
   "deferred",
   "model",
@@ -31,6 +32,8 @@ export type Source = z.infer<typeof Source>;
 
 const unique = (xs: { group_key: string }[]) => new Set(xs.map((x) => x.group_key)).size === xs.length;
 
+const threshold = z.object({ operator: z.string(), value: z.number() });
+
 const group = z.object({
   group_key: z.string(),
   labels: z
@@ -39,6 +42,8 @@ const group = z.object({
   value: z.number().nullable(),
   firing_started_at: micros.nullable(),
   escalated: z.boolean().default(false),
+  // Multi-group alerts only: the level this group fired on.
+  threshold: threshold.optional(),
 });
 
 export const AdmissionRequest = z.object({
@@ -57,7 +62,7 @@ export const AdmissionRequest = z.object({
     frequency_sec: z.number().int(),
     silence_sec: z.number().int().nonnegative().default(0),
     query_type: z.string(),
-    threshold: z.object({ operator: z.string(), value: z.number() }).optional(),
+    threshold: threshold.optional(),
   }),
   evaluation: z.object({ end_time: micros, scheduler_trace_id: z.string() }),
   groups: z.array(group).min(1).max(500).refine(unique, "group_key must be unique"),

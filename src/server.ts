@@ -344,7 +344,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           ...(triageState && { triage: triageState }),
           ...(cfg.admission.model.enabled && llm && { llm }),
           outputTokens: cfg.llm.outputTokens.admission,
-          ...(cfg.admission.model.liveCheck.enabled && { live: createLiveQueries({ hub: mcp, serverFor: (org) => cfg.o2Gateway.orgs[org], captureContent: cfg.telemetry.captureContent, log }) }),
+          ...((cfg.admission.model.liveCheck.enabled || cfg.admission.checks.recovered.enabled) && { live: createLiveQueries({ hub: mcp, serverFor: (org) => cfg.o2Gateway.orgs[org], captureContent: cfg.telemetry.captureContent, log }) }),
           onTripwire: () => m.tripwireOpened(),
           log,
         });
