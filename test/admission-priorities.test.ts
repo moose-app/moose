@@ -102,6 +102,13 @@ describe("a due reminder", () => {
     expect(due([dup], "duplicate, deferred", ", defer: { enabled: true }")).toMatchObject({ verdict: "annotate", reason: "duplicate" });
   });
 
+  it("holds an ungrouped alert for another hit, not as a duplicate", () => {
+    const ungrouped = (hits: Hit[]) =>
+      decideByPolicy({ hits, alert: { name: "Rule", priority: 2, frequency_sec: 60, ungrouped: true }, cfg: cfgOf().policy, state: { ...state, reminderDue: true } });
+    expect(ungrouped([dup, down])).toMatchObject({ verdict: "suppress", reason: "collection_down" });
+    expect(ungrouped([dup])).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+  });
+
   it("does not let a known case through", () => {
     expect(due([known], "duplicate, known_case")).toMatchObject({ verdict: "suppress", reason: "known_case" });
   });
@@ -180,8 +187,9 @@ describe("repeat reminders (checks.duplicate.remindSec)", () => {
     const pod = () => {
       const st = new RedisAdmissionState(o.redis ? (redis as unknown as AdmissionRedis) : undefined, log);
       const decide = createDecide({ cfg, history, state: st, ...(o.triaged !== false && { triage }), log, now: clock });
-      return async (escalated = false) => {
+      return async (escalated = false, labels?: Record<string, string>) => {
         const req = request(1);
+        if (labels) req.groups[0]!.labels = labels;
         req.groups[0]!.escalated = escalated;
         return decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) });
       };
@@ -227,6 +235,25 @@ describe("repeat reminders (checks.duplicate.remindSec)", () => {
     expect(await b()).toMatchObject({ verdict: "suppress" });
     t.redis.broken = true;
     expect(await b()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+  });
+
+  it("never holds an ungrouped alert as a duplicate, marker or not, and touches no marker", async () => {
+    const t = setup({ redis: true });
+    const { redis } = t;
+    const req = request(1);
+    await redis.set(`admission:sent:${fingerprint(req.org, req.alert.id, req.alert.updated_at, {})}`, "1", "PX", HOUR);
+    const [get, set] = [vi.spyOn(redis, "get"), vi.spyOn(redis, "set")];
+    const ask = t.pod();
+    for (let i = 0; i < 2; i++) expect(await ask(false, {})).toMatchObject({ verdict: "annotate", reason: "duplicate" });
+    expect([...get.mock.calls, ...set.mock.calls].filter(([k]) => k.startsWith("admission:sent:"))).toEqual([]);
+  });
+
+  it("still holds an ungrouped alert for another reason", async () => {
+    const cfg = cfgOf(`p1: { alerts: ["*"], suppressReasons: [duplicate, known_case] }`);
+    const decide = createDecide({ cfg, history, state: new RedisAdmissionState(undefined, log), triage, cases, log });
+    const req = request(1);
+    req.groups[0]!.labels = {};
+    expect(await decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) })).toMatchObject({ verdict: "suppress", reason: "known_case" });
   });
 
   it("refreshes the marker when a holdout sample sends the repeat", async () => {

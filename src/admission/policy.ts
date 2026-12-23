@@ -28,7 +28,8 @@ export interface PolicyState {
 
 export interface PolicyInput {
   hits: Hit[];
-  alert: { name: string; priority: number | null; frequency_sec: number; folder_id?: string };
+  /** `ungrouped`: one firing covers every object, so a later fault would pass as its duplicate. */
+  alert: { name: string; priority: number | null; frequency_sec: number; folder_id?: string; ungrouped?: boolean };
   cfg: Config["admission"]["policy"];
   state: PolicyState;
 }
@@ -48,7 +49,7 @@ export function barred({ priority, folder_id }: Pick<PolicyInput["alert"], "prio
 
 /** Whether the configuration lets `reason` hold the alert back, markers and windows aside. */
 export function allowed(reason: Reason, alert: PolicyInput["alert"], cfg: PolicyInput["cfg"]): boolean {
-  if (barred(alert, cfg) || cfg.rules[alert.name]?.suppress === false) return false;
+  if (barred(alert, cfg) || cfg.rules[alert.name]?.suppress === false || (reason === "duplicate" && alert.ungrouped)) return false;
   if (!(reason === "model" ? cfg.modelOnlySuppress : (cfg.suppressReasons as string[]).includes(reason))) return false;
   return alert.priority !== 1 || ((cfg.p1.suppressReasons as string[]).includes(reason) && cfg.p1.alerts.some((g) => globToRegExp(g).test(alert.name)));
 }
