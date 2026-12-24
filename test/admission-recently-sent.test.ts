@@ -462,7 +462,7 @@ describe("through createAdmission", () => {
   });
 
   it("writes no marker when a cached suppress is overturned", async () => {
-    const t = run("", [{ id: "k", status: "active", match: { alert: "Rule", labels: {} }, note: "Known." }]);
+    const t = run("", [{ id: "k", status: "active", match: { alert: "Rule", labels: {} }, note: "Known.", expires_at: "2099-01-01T00:00:00Z" }]);
     const dated = { updatedAt: fixture.alert.updated_at };
     expect(await t.post(t.req(dated))).toMatchObject({ verdict: "suppress", reason: "known_case" });
     await t.state.setOff("Rule", 60);

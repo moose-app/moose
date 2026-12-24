@@ -163,7 +163,7 @@ On `GET /metrics`; label values are fixed sets.
 
 | Metric | Type | Labels |
 |---|---|---|
-| `neotags_admission_decisions_total` | counter | `verdict`, `source`, `mode` |
+| `neotags_admission_decisions_total` | counter | `verdict`, `reason` (the codes of §2, as returned for the group), `source`, `mode` |
 | `neotags_admission_duration_seconds` | histogram | `source` |
 | `neotags_admission_inflight` | gauge | |
 | `neotags_admission_shed_total` | counter | `reason` (`busy`, `degraded`, `deadline`); `degraded` counts once per request, and not for a rejection caused by the deadline |
@@ -219,7 +219,7 @@ id: noisy-exporter
 status: active          # candidate | active | retired; only active matches
 match: { alert: "Rule name", labels: { cluster: c1 } }
 note: Known noisy exporter.   # shown for annotate, at most 300 characters
-expires_at: 2027-01-01T00:00:00Z   # optional
+expires_at: 2027-01-01T00:00:00Z   # required: the case stops matching then
 ```
 
 ## 8. Policy

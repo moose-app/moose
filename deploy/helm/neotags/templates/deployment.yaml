@@ -92,6 +92,16 @@ dry-runs; there skillPacks.revision is the only trigger. */}}
 {{- $_ := set $annotations "checksum/skill-packs" (toJson (default dict $cm.data) | sha256sum) -}}
 {{- end -}}
 {{- end -}}
+{{- with .Values.admissionCases.revision -}}
+{{- $_ := set $annotations "neotags/admission-cases-revision" (toString .) -}}
+{{- end -}}
+{{- with .Values.admissionCases.configMap -}}
+{{- /* Cases are read at startup too: same rule as the packs. */}}
+{{- $cm := lookup "v1" "ConfigMap" $.Release.Namespace . -}}
+{{- if $cm -}}
+{{- $_ := set $annotations "checksum/admission-cases" (toJson (default dict $cm.data) | sha256sum) -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -203,6 +213,9 @@ spec:
             {{- if .Values.skillPacks.configMap }}
             - { name: skills, mountPath: /etc/neotags/skills, readOnly: true }
             {{- end }}
+            {{- if .Values.admissionCases.configMap }}
+            - { name: admission-cases, mountPath: /etc/neotags/admission-cases, readOnly: true }
+            {{- end }}
             {{- if $exec.enabled }}
             - { name: executor-run, mountPath: {{ $exec.socketDir }} }
             - { name: sa-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
@@ -287,6 +300,11 @@ spec:
             {{- with $.Values.skillPacks.items }}
             items: {{- toYaml . | nindent 14 }}
             {{- end }}
+        {{- end }}
+        {{- with .Values.admissionCases.configMap }}
+        - name: admission-cases
+          configMap:
+            name: {{ . }}
         {{- end }}
         {{- if $exec.enabled }}
         - name: executor-run

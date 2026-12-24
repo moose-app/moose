@@ -123,7 +123,7 @@ describe("admission model step", () => {
   it("is not asked when a known case already decides", async () => {
     const cfg = cfgOf(model);
     const chat = vi.fn(async () => ({ text: "", usage: { promptTokens: 0, completionTokens: 0 } }));
-    const cases = [{ id: "k", status: "active" as const, match: { alert: "Rule", labels: { cluster: "c1" } }, note: "Known." }];
+    const cases = [{ id: "k", status: "active" as const, match: { alert: "Rule", labels: { cluster: "c1" } }, note: "Known.", expires_at: "2099-01-01T00:00:00Z" }];
     const decide = createDecide({ cfg: cfg.admission, history, state: new RedisAdmissionState(undefined, log), llm: { chat }, cases, log });
     await createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide })(async () => request());
     expect(chat).not.toHaveBeenCalled();

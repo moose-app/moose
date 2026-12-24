@@ -25,7 +25,7 @@ const request = (folder?: string): AdmissionRequest => {
   const r = single();
   return { ...r, alert: { ...r.alert, name: "Rule", ...(folder && { folder_id: folder }) }, groups: [{ ...r.groups[0]!, labels: { cluster: "c1" } }] };
 };
-const known: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labels: { cluster: "c1" } }, note: "Known noisy." }];
+const known: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labels: { cluster: "c1" } }, note: "Known noisy.", expires_at: "2099-01-01T00:00:00Z" }];
 const history = { flaps: async () => undefined, firing: async () => undefined } as never;
 
 function build(admission: string, ratio?: number) {
@@ -76,7 +76,7 @@ describe("holdout sampling", () => {
     const { ask, metrics } = build("", 1);
     const out = await ask(request());
     expect(out.results[0]).toMatchObject({ verdict: "annotate", reason: "known_case", source: "holdout", note: "Would have been suppressed (holdout sample): Known noisy." });
-    expect(metrics.render().join("\n")).toContain('neotags_admission_decisions_total{verdict="annotate",source="holdout",mode="shadow"} 1');
+    expect(metrics.render().join("\n")).toContain('neotags_admission_decisions_total{verdict="annotate",reason="known_case",source="holdout",mode="shadow"} 1');
     await telemetry.flush();
     const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.result");
     expect(events[0]?.attributes).toMatchObject({ holdout: true, source: "holdout", id: out.results[0]!.id, firing_started_at: request().groups[0]!.firing_started_at });
