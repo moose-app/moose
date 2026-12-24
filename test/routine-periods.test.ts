@@ -937,7 +937,8 @@ describe("agent routines", () => {
     expect(input).toMatchObject({ question: "Review the alerts.", outputSchema: AGENT_OUTPUT_SCHEMA, budget: { wallClockSec: 600 }, packs: ["assistant"] });
     const job = JSON.parse(input.jobInput!);
     expect(job.previous_period.summary).toHaveLength(4000);
-    expect(job.previous_period.state).toHaveLength(8000);
+    expect(job.previous_period.state).toBe(`${"s".repeat(8000)}\n[cut: the notes were over the limit]`);
+    expect(h.logs).toContainEqual(expect.objectContaining({ level: "warn", obj: expect.objectContaining({ routine: "weekly", chars: 9000 }), msg: "previous period's notes cut" }));
     expect(h.json(`${AGENT_DIR}output.json`)).toMatchObject({ notify: true, summary: "one finding" });
     expect(h.json(`${AGENT_DIR}run.json`)).toMatchObject({ kind: "agent", state: "delivered" });
     expect(h.json(`${AGENT_DIR}delivery-pending.json`).targets).toEqual(["slack:C0TEAM:all:en"]);
@@ -1000,6 +1001,15 @@ describe("agent routines", () => {
 
   it("accepts an empty report", () => {
     expect(outputValidator(AGENT_OUTPUT_SCHEMA)({ notify: true, summary: "a tip", report: "" })).toBe(true);
+  });
+
+  it("accepts notes over the length the next period reads, and tells the model that length", async () => {
+    const got: unknown[] = [];
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, (v) => got.push(v));
+    const args = { notify: true, summary: "two problems", state: "s".repeat(9000) };
+    await tool.execute("id", tool.prepareArguments!(args));
+    expect(got).toEqual([args]);
+    expect(AGENT_OUTPUT_SCHEMA).toMatchObject({ properties: { state: { description: expect.stringMatching(/only their first 8000 characters/) } } });
   });
 
   it("counts a when_findings period with nothing to report as delivered, with no targets", async () => {

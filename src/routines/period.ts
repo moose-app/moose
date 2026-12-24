@@ -41,6 +41,7 @@ const DELIVERY_BUDGET_SEC = 600;
 /** An agent routine's memory: the previous period's summary and state, at most this long. */
 const MAX_SUMMARY_CHARS = 4000;
 const MAX_STATE_CHARS = 8000;
+const STATE_CUT = "\n[cut: the notes were over the limit]";
 /** An agent routine's message: the Outbox cuts a Slack text at 38,000 characters. */
 const MAX_MESSAGE_CHARS = 38_000;
 /** Periods looked at, newest first, for the previous completed one. */
@@ -60,7 +61,8 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
     },
     // No minLength: some models send "" for a field they leave out; the bundle ignores it.
     report: { type: "string", description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
-    state: { type: "string", maxLength: MAX_STATE_CHARS, description: "Optional notes for the next period (ids to keep, open items)" },
+    // No maxLength: notes that are too long must not cost the period its message; the next period cuts them.
+    state: { type: "string", description: `Optional notes for the next period (ids to keep, open items), which reads only their first ${MAX_STATE_CHARS} characters: most important first, without closed items` },
   },
   required: ["notify", "summary"],
   additionalProperties: false,
@@ -431,13 +433,16 @@ export function createRoutines(o: RoutinesOptions) {
     }
     const prev = prevDir ? parseJson<{ summary?: unknown; state?: unknown }>((await store.get(`${prevDir}output.json`))?.body) : undefined;
     const cut = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : null);
+    const stateChars = typeof prev?.state === "string" ? prev.state.length : 0;
+    const stateCut = stateChars > MAX_STATE_CHARS;
+    if (stateCut) log.warn({ routine: p.i.name, period: p.i.period, chars: stateChars, maxChars: MAX_STATE_CHARS }, "previous period's notes cut");
     const input = {
       routine: p.i.name,
       period: p.i.period,
       window,
       context: routine.context ?? {},
       // Untrusted like the rest of <job_input>: the model wrote it last time.
-      previous_period: prev ? { summary: cut(prev.summary, MAX_SUMMARY_CHARS), state: cut(prev.state, MAX_STATE_CHARS) } : null,
+      previous_period: prev ? { summary: cut(prev.summary, MAX_SUMMARY_CHARS), state: stateCut ? cut(prev.state, MAX_STATE_CHARS) + STATE_CUT : cut(prev.state, MAX_STATE_CHARS) } : null,
     };
     const budgetSec = routine.budget?.wallClockSec ?? o.cfg.agent.wallClockSec.job;
     await p.stepStarted("run", budgetSec);
