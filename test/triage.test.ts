@@ -339,6 +339,24 @@ describe("triage output schema", () => {
     expect(full({ ...long, evidence: [{ id: "first", label: "f" }] })).toBe(false);
     expect(full({ ...long, cause: "" })).toBe(false);
   });
+
+  // The first look has a few queries and a short budget: its field descriptions must keep the original text,
+  // while the full run asks for the scope check and names the deciding check's place.
+  it("keeps the original field descriptions for the first look and differs in the full run", () => {
+    const cite = "Cite the results it rests on inline as [E<n>], e.g. [E3] or [E3][E5].";
+    const desc = (schema: Record<string, unknown>, field: string) =>
+      (schema.properties as Record<string, { description?: string }>)[field]!.description;
+    for (const field of ["verdict", "cause", "impact"]) {
+      expect(desc(FIRST_LOOK_SCHEMA, field)).toBe(
+        {
+          verdict: "The skill's verdict rules.",
+          cause: `One or two sentences: the cause, confirmed or inferred. If undetermined, say so, what was ruled out, and the one check that decides it. ${cite}`,
+          impact: `One sentence: who or what is affected, or that none was found. ${cite}`,
+        }[field],
+      );
+      expect(desc(FULL_SCHEMA, field)).not.toBe(desc(FIRST_LOOK_SCHEMA, field));
+    }
+  });
 });
 
 describe("messageText", () => {
