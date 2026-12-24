@@ -94,7 +94,7 @@ config:
   # Alert triage in O2 alert threads (docs/design/006-alert-triage.md): needs the Slack app's metadata events
   # (deploy/slack-app-manifest.yaml), agent.entries.triage and o2Gateway or jobsApi enabled; records go to artifacts.s3.
   # triage: { enabled: true, channels: [C0123456789], platforms: [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }] }
-  # skillPacks.dir and sandbox.* are set by the chart from skillPacks and executor below.
+  # skillPacks.dir, admission.cases.dir and sandbox.* are set by the chart from skillPacks, admissionCases and executor below.
   skillPacks:
     packs: []                     # whole packs mounted from skillPacks.configMap (each needs <pack>/SKILL.md)
     refs: {}                      # single reference files of other packs
@@ -159,6 +159,14 @@ skillPacks:
   # Packs are read once at startup. helm upgrade rolls the Pod when the ConfigMap's data changed (it is read with
   # lookup); with helm template or a GitOps tool lookup sees nothing, so change this (e.g. to the packs' git ref)
   # whenever the ConfigMap changes.
+  revision: ""
+
+# Known cases of alert admission (docs/design/013 §7), mounted read-only at /etc/neotags/admission-cases; the chart
+# sets config.admission.cases.dir. The ConfigMap is made outside the chart, one <id>.yaml key per case (none is fine).
+# A case that does not match the schema stops startup.
+admissionCases:
+  configMap: ""      # empty: nothing mounted
+  # Cases are read once at startup: the Pod rolls as for skillPacks.revision above (lookup, else this value).
   revision: ""
 
 # Command execution for skill packs (executor/README.md "Deploy as a sidecar"). When enabled it runs as a native

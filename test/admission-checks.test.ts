@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -271,8 +271,8 @@ describe("duplicate check with an empty group_key", () => {
 
 describe("known cases", () => {
   const dir = mkdtempSync(join(tmpdir(), "cases-"));
-  writeFileSync(join(dir, "a.yaml"), "id: c1\nstatus: active\nmatch: { alert: Rule, labels: { cluster: c1 } }\nnote: Known noisy exporter.\n");
-  writeFileSync(join(dir, "b.yml"), "id: c2\nstatus: retired\nmatch: { alert: Rule }\nnote: Fixed.\n");
+  writeFileSync(join(dir, "a.yaml"), "id: c1\nstatus: active\nexpires_at: 2030-01-01T00:00:00Z\nmatch: { alert: Rule, labels: { cluster: c1 } }\nnote: Known noisy exporter.\n");
+  writeFileSync(join(dir, "b.yml"), "id: c2\nstatus: retired\nexpires_at: 2030-01-01T00:00:00Z\nmatch: { alert: Rule }\nnote: Fixed.\n");
   writeFileSync(join(dir, "c.yaml"), "id: c3\nstatus: active\nexpires_at: 2020-01-01T00:00:00Z\nmatch: { alert: Rule }\nnote: Old.\n");
   const cases = loadCases(dir);
 
@@ -287,6 +287,24 @@ describe("known cases", () => {
     const bad = mkdtempSync(join(tmpdir(), "cases-"));
     writeFileSync(join(bad, "x.yaml"), "id: x\nstatus: maybe\n");
     expect(() => loadCases(bad)).toThrow(/x\.yaml/);
+  });
+
+  it("requires expires_at", () => {
+    const bad = mkdtempSync(join(tmpdir(), "cases-"));
+    writeFileSync(join(bad, "x.yaml"), "id: x\nstatus: active\nmatch: { alert: Rule }\nnote: No end.\n");
+    expect(() => loadCases(bad)).toThrow(/x\.yaml[\s\S]*expires_at/);
+  });
+
+  // A mounted ConfigMap: each key is a link through ..data into a timestamped directory, and none is fine.
+  it("loads a mounted ConfigMap, empty or with cases", () => {
+    const mount = mkdtempSync(join(tmpdir(), "cases-"));
+    const data = "..2026_01_01_00_00_00.1";
+    mkdirSync(join(mount, data));
+    symlinkSync(data, join(mount, "..data"));
+    expect(loadCases(mount)).toEqual([]);
+    writeFileSync(join(mount, data, "c1.yaml"), "id: c1\nstatus: active\nexpires_at: 2030-01-01T00:00:00Z\nmatch: { alert: Rule }\nnote: Known.\n");
+    symlinkSync(join("..data", "c1.yaml"), join(mount, "c1.yaml"));
+    expect(loadCases(mount).map((c) => c.id)).toEqual(["c1"]);
   });
 
   it("suppresses by case, source case", async () => {

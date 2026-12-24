@@ -83,7 +83,7 @@ const request = (priority: number, job = "a", promql?: string): AdmissionRequest
   alert: { ...fixture.alert, name: "Rule", priority, ...(promql && { promql, threshold: { operator: ">", value: 10 } }) },
   groups: [{ ...fixture.groups[0]!, group_key: job, labels: { job }, value: 20 }],
 });
-const cases: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labels: {} }, note: "Known noisy." }];
+const cases: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labels: {} }, note: "Known noisy.", expires_at: "2099-01-01T00:00:00Z" }];
 
 describe("a due reminder", () => {
   const dup: Hit = { reason: "duplicate", note: "d", source: "check" };

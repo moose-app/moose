@@ -124,7 +124,7 @@ export function createAdmission(o: AdmissionOptions) {
           const at = startedAt.get(r.group_key);
           // The firing's start lets repeated evaluations be counted once (docs/design/013 §5).
           admissionResultEvent(span, { group_key: groupHash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id, ...(r.source === "holdout" && { holdout: true }), ...(at != null && { firing_started_at: at }) });
-          metrics.decided(r.verdict, r.source, req.mode);
+          metrics.decided(r.verdict, r.reason, r.source, req.mode);
         }
         const sources = new Set(results.map((r) => r.source));
         source = sources.size === 1 ? results[0]!.source : ([...sources].find((s) => s !== "cache") ?? "cache");

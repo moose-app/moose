@@ -33,7 +33,7 @@ const request = (): AdmissionRequest => {
   const r = single();
   return { ...r, alert: { ...r.alert, name: "Rule" }, groups: [{ ...r.groups[0]!, labels: { cluster: "c1" } }] };
 };
-const known: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labels: { cluster: "c1" } }, note: "Known noisy." }];
+const known: Case[] = [{ id: "k", status: "active", match: { alert: "Rule", labels: { cluster: "c1" } }, note: "Known noisy.", expires_at: "2099-01-01T00:00:00Z" }];
 const history = { flaps: async () => undefined, firing: async () => undefined } as never;
 
 function build(operators = ["UOP"]) {
