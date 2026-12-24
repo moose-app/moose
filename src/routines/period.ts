@@ -60,7 +60,8 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
     },
     // No minLength: some models send "" for a field they leave out; the bundle ignores it.
     report: { type: "string", description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
-    state: { type: "string", maxLength: MAX_STATE_CHARS, description: "Optional notes for the next period (ids to keep, open items)" },
+    // No maxLength: notes that are too long must not cost the period its message; the next period cuts them.
+    state: { type: "string", description: `Optional notes for the next period (ids to keep, open items), which reads only their first ${MAX_STATE_CHARS} characters: most important first, without closed items` },
   },
   required: ["notify", "summary"],
   additionalProperties: false,

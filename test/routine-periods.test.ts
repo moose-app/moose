@@ -1002,6 +1002,15 @@ describe("agent routines", () => {
     expect(outputValidator(AGENT_OUTPUT_SCHEMA)({ notify: true, summary: "a tip", report: "" })).toBe(true);
   });
 
+  it("accepts notes over the length the next period reads, and tells the model that length", async () => {
+    const got: unknown[] = [];
+    const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, (v) => got.push(v));
+    const args = { notify: true, summary: "two problems", state: "s".repeat(9000) };
+    await tool.execute("id", tool.prepareArguments!(args));
+    expect(got).toEqual([args]);
+    expect(AGENT_OUTPUT_SCHEMA).toMatchObject({ properties: { state: { description: expect.stringMatching(/only their first 8000 characters/) } } });
+  });
+
   it("counts a when_findings period with nothing to report as delivered, with no targets", async () => {
     const h = harness({ run: { answer: () => ({ output: { notify: false, summary: "nothing", report: "none" } }) } });
     await fire(h, {}, "weekly");
