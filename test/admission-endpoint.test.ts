@@ -194,7 +194,7 @@ describe("admission endpoint", () => {
     const { url, page } = await serve();
     await post(url, single());
     const text = page();
-    expect(text).toContain('neotags_admission_decisions_total{verdict="admit",source="default",mode="shadow"} 1');
+    expect(text).toContain('neotags_admission_decisions_total{verdict="admit",reason="none",source="default",mode="shadow"} 1');
     expect(text).toContain('neotags_admission_duration_seconds_count{source="default"} 1');
     expect(text).toContain("neotags_admission_inflight 0");
   });

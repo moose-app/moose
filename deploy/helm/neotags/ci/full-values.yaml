@@ -46,6 +46,7 @@ skillPacks:
   items:
     - { key: o2-query-assistant.SKILL.md, path: o2-query-assistant/SKILL.md }
     - { key: example-classify.SKILL.md, path: example-classify/SKILL.md }
+admissionCases: { configMap: neotags-admission-cases, revision: abc1234 }
 executor: { enabled: true, image: { tag: v0.0.0-abc1234 }, credentialsSecret: executor-creds }
 networkPolicy:
   enabled: true

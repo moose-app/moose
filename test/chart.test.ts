@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { parseAllDocuments } from "yaml";
+import { parse, parseAllDocuments } from "yaml";
 
 // Renders the Helm chart with ci/full-values.yaml. Needs helm on PATH (CI installs it); skipped without.
 const helm = spawnSync("helm", ["version", "--short"]).status === 0;
@@ -152,6 +152,34 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
 
   it("refuses enabled without secretIds", () => {
     expect(renderError("awsSecretsManager.enabled=true")).toMatch(/awsSecretsManager\.secretIds/);
+  });
+});
+
+describe.skipIf(!helm)("chart: admission known cases", () => {
+  const parts = (...set: string[]) => {
+    const docs = render(...set);
+    const pod = docs.find((d) => d.kind === "Deployment")!.spec.template;
+    const config = parse(docs.find((d) => d.kind === "ConfigMap")!.data["neotags.yaml"]);
+    const mount = pod.spec.containers[0].volumeMounts.find((m: any) => m.name === "admission-cases");
+    const volume = pod.spec.volumes.find((v: any) => v.name === "admission-cases");
+    return { annotations: pod.metadata.annotations, config, mount, volume };
+  };
+
+  it("mounts nothing and sets no cases.dir without a ConfigMap", () => {
+    const p = parts("admissionCases.configMap=", "admissionCases.revision=");
+    expect(p.mount).toBeUndefined();
+    expect(p.volume).toBeUndefined();
+    expect(p.config.admission.cases).toBeUndefined();
+    expect(p.annotations).not.toHaveProperty("neotags/admission-cases-revision");
+  });
+
+  // Every key of the ConfigMap is mounted, so an empty one renders the same as one with cases.
+  it("mounts the whole ConfigMap and points admission.cases.dir at it", () => {
+    const p = parts();
+    expect(p.volume).toEqual({ name: "admission-cases", configMap: { name: "neotags-admission-cases" } });
+    expect(p.mount).toEqual({ name: "admission-cases", mountPath: "/etc/neotags/admission-cases", readOnly: true });
+    expect(p.config.admission).toMatchObject({ enabled: true, cases: { dir: "/etc/neotags/admission-cases" } });
+    expect(p.annotations["neotags/admission-cases-revision"]).toBe("abc1234");
   });
 });
 

@@ -153,7 +153,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     recovered: { enabled: false }  # run alert.promql again (the org's PrometheusRangeQuery): value back within the threshold
 #     historyCacheSec: 60
 #     queryTimeoutMs: 800         # a query that fails or times out is no evidence
-#   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none
+#   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none; the chart sets it from admissionCases.configMap
 #   model: { enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8, liveCheck: { enabled: false, queryBudgetMs: 5000, followUpBudgetMs: 3000, followUpMinRemainingMs: 5000 } }
 #                                 # one `gate` chain call when no case or check decided; skipped with less time left, for a request
 #                                 # with more groups, or when no slot (concurrency per Pod) frees up in time
