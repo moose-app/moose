@@ -22,6 +22,8 @@ export const recentlySent: Check = async (group, { cfg, lastSend }) => {
   const age = lastSend.now - last.at;
   if (age >= (same ? cfg.duplicate.remindSec : cfg.recentlySent.retriggerSec) * 1000) return miss("expired");
   if (higher(group.threshold, last)) return miss("escalated");
+  // The caller has announced the recovery, so a new firing is held only briefly.
+  if (!same && lastSend.now - group.firing_started_at / 1000 >= cfg.recentlySent.holdSec * 1000) return miss("lasting");
   // Usually never delivered; a level that fell and rose again within the firing looks the same, which also sends.
   if (same && group.escalated) return miss("undelivered");
   return {
