@@ -39,12 +39,13 @@ interface Ask {
   /** The alert's own threshold: the critical line on a grouped alert. */
   critical?: number;
   destinations?: string[];
+  every?: number;
 }
 
-function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = null, promql = "queue_depth", critical = 20, destinations = ["a", "b"] }: Ask = {}): AdmissionRequest {
+function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = null, promql = "queue_depth", critical = 20, destinations = ["a", "b"], every = fixture.alert.frequency_sec }: Ask = {}): AdmissionRequest {
   return {
     ...fixture,
-    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt, promql: promql ?? undefined, threshold: { operator: ">", value: critical } },
+    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt, promql: promql ?? undefined, frequency_sec: every, threshold: { operator: ">", value: critical } },
     destinations,
     groups: [{ group_key: key, labels, value: 20, firing_started_at: firing, escalated, ...(level !== null && { threshold: { operator, value: level } }) }],
   };
@@ -85,11 +86,15 @@ function setup(o: { policy?: string; rest?: string; redis?: boolean; extra?: Ext
   const cfg = cfgOf(o.policy, o.rest);
   const state = new RedisAdmissionState(o.redis === false ? undefined : (fake.redis as unknown as AdmissionRedis), log);
   const decide = createDecide({ cfg, history, state, log, now: clock, ...o.extra });
+  const starts = new Map<number, number>();
+  /** Microseconds: firing `n` starts when first asked about; `- n` keeps two starts apart. */
+  const started = (n: number) => starts.get(n) ?? starts.set(n, clock() * 1000 - n).get(n)!;
+  const req = (a: Ask = {}) => request({ ...a, firing: a.firing === null ? null : started(a.firing ?? 1) });
   const ask = (a: Ask = {}) => {
-    const req = request(a);
-    return decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000), deadlineAt: at + 10_000 });
+    const r = req(a);
+    return decide(r.groups[0]!, { req: r, signal: AbortSignal.timeout(1000), deadlineAt: at + 10_000 });
   };
-  return { ...fake, cfg, state, decide, ask, clock, advance: (ms: number) => void (at += ms) };
+  return { ...fake, cfg, state, decide, ask, req, started, clock, advance: (ms: number) => void (at += ms) };
 }
 
 const evidence = () => vi.mocked(admissionEvidenceEvent).mock.calls.at(-1)![0].evidence;
@@ -102,11 +107,11 @@ const sent = { verdict: "admit", reason: "none" };
 describe("config", () => {
   it("is off by default, 2 h, and not a suppress reason", () => {
     const cfg = cfgOf("", "");
-    expect(cfg.checks.recentlySent).toEqual({ enabled: false, retriggerSec: 7200 });
+    expect(cfg.checks.recentlySent).toEqual({ enabled: false, retriggerSec: 7200, holdSec: 600 });
     expect(cfg.policy.suppressReasons).not.toContain("recently_sent");
     expect(cfg.policy.p1.suppressReasons).not.toContain("recently_sent");
     expect(cfgOf(`${SUPPRESS}, p1: { suppressReasons: [recently_sent] }`).policy.p1.suppressReasons).toEqual(["recently_sent"]);
-    expect(() => cfgOf("", "checks: { recentlySent: { retriggerSec: 0 } }")).toThrow();
+    for (const bad of ["retriggerSec: 0", "holdSec: 0", "holdSec: 1.5"]) expect(() => cfgOf("", `checks: { recentlySent: { ${bad} } }`)).toThrow();
   });
 });
 
@@ -129,7 +134,7 @@ describe.each([
     t.advance(MIN);
     expect(await t.ask({ firing: 2, level: 20 })).toMatchObject(sent);
     expect(evidence()).toContain("recent=escalated");
-    expect(t.recent()).toEqual([{ at: START + MIN, firing: 2, operator: ">", value: 20, ttl: 4 * HOUR }]);
+    expect(t.recent()).toEqual([{ at: START + MIN, firing: t.started(2), operator: ">", value: 20, ttl: 4 * HOUR }]);
     t.advance(MIN);
     expect(await t.ask({ firing: 3, level: 10 })).toMatchObject(hit);
   });
@@ -169,17 +174,90 @@ describe.each([
     expect(evidence()).toContain("recent=expired");
   });
 
+  it("holds a re-fire until it has lasted holdSec, then holds its repeats as continuing", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1 });
+    t.advance(30 * MIN);
+    expect(await t.ask({ firing: 2 })).toMatchObject(hit);
+    t.advance(10 * MIN - 1);
+    expect(await t.ask({ firing: 2 })).toMatchObject(hit);
+    t.advance(1);
+    expect(await t.ask({ firing: 2 })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=lasting");
+    expect(t.recent()[0]).toMatchObject({ at: START + 40 * MIN, firing: t.started(2) });
+    t.advance(MIN);
+    expect(await t.ask({ firing: 2 })).toMatchObject(hit);
+    expect(evidence()).toContain("recent=continuing");
+    expect(await t.ask({ firing: 3 })).toMatchObject(hit);
+    expect(evidence()).toContain("recent=retrigger");
+  });
+
+  it("starts a new hold for a third firing while the second was still held", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1 });
+    t.advance(MIN);
+    await t.ask({ firing: 2 });
+    t.advance(15 * MIN);
+    expect(await t.ask({ firing: 3 })).toMatchObject(hit);
+  });
+
+  it("sends a level rise inside the hold", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1 });
+    await t.ask({ firing: 2 });
+    t.advance(MIN);
+    expect(await t.ask({ firing: 2, level: 20 })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=escalated");
+  });
+
+  it("takes holdSec from the configuration", async () => {
+    const t = setup({ policy, rest: "checks: { recentlySent: { enabled: true, holdSec: 60 } }" });
+    await t.ask({ firing: 1 });
+    await t.ask({ firing: 2 });
+    t.advance(MIN - 1);
+    expect(await t.ask({ firing: 2 })).toMatchObject(hit);
+    t.advance(1);
+    expect(await t.ask({ firing: 2 })).toMatchObject(sent);
+  });
+
+  it("sends a re-fire of a rule evaluated less often than holdSec, and still holds its repeats", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1, every: 900 });
+    t.advance(15 * MIN);
+    expect(await t.ask({ firing: 2, every: 900 })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=skipped:interval");
+    t.advance(15 * MIN);
+    expect(await t.ask({ firing: 2, every: 900 })).toMatchObject(hit);
+    expect(evidence()).toContain("recent=continuing");
+  });
+
+  it("holds a re-fire of a rule evaluated every holdSec", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1, every: 600 });
+    expect(await t.ask({ firing: 2, every: 600 })).toMatchObject(hit);
+  });
+
+  it("sends at the first evaluation past holdSec", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1, every: 420 });
+    for (let i = 0; i < 2; i++) {
+      expect(await t.ask({ firing: 2, every: 420 })).toMatchObject(hit);
+      t.advance(7 * MIN);
+    }
+    expect(await t.ask({ firing: 2, every: 420 })).toMatchObject(sent);
+  });
+
   it("does not move the clock on a hit: the limit runs from the last send", async () => {
     const t = setup({ policy });
     await t.ask({ firing: 1 });
     for (let i = 2; i < 6; i++) {
       t.advance(25 * MIN);
       expect(await t.ask({ firing: i })).toMatchObject(hit);
-      expect(t.recent()[0]).toMatchObject({ at: START, firing: 1 });
+      expect(t.recent()[0]).toMatchObject({ at: START, firing: t.started(1) });
     }
     t.advance(20 * MIN);
     expect(await t.ask({ firing: 9 })).toMatchObject(sent);
-    expect(t.recent()[0]).toMatchObject({ at: START + 2 * HOUR, firing: 9 });
+    expect(t.recent()[0]).toMatchObject({ at: START + 2 * HOUR, firing: t.started(9) });
   });
 
   it.each([
@@ -243,7 +321,7 @@ describe.each([
   it("holds the same destinations in another order, without reordering the request", async () => {
     const t = setup({ policy });
     await t.ask({ destinations: ["b", "a"] });
-    const req = request({ destinations: ["b", "a"] });
+    const req = t.req({ destinations: ["b", "a"] });
     await t.decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) });
     expect(req.destinations).toEqual(["b", "a"]);
     expect(await t.ask({ destinations: ["a", "b"] })).toMatchObject(hit);
@@ -323,7 +401,7 @@ describe("suppression limits", () => {
 
   it("comes after duplicate where both hit", async () => {
     const t = setup({ policy: "suppressReasons: [recently_sent, duplicate]", extra: { triage: { reported: async () => true } } });
-    const req = request();
+    const req = t.req();
     const ask = () => t.decide(req.groups[0]!, { req, signal: AbortSignal.timeout(1000) });
     // No sent marker yet: the duplicate goes out as a reminder.
     expect(await ask()).toMatchObject({ verdict: "annotate", reason: "duplicate" });
@@ -339,7 +417,7 @@ describe("suppression limits", () => {
     t.cfg.policy.holdout.ratio = 1;
     t.advance(MIN);
     expect(await t.ask({ firing: 2 })).toMatchObject({ verdict: "annotate", source: "holdout" });
-    expect(t.recent()[0]).toMatchObject({ at: START, firing: 1 });
+    expect(t.recent()[0]).toMatchObject({ at: START, firing: t.started(1) });
   });
 
   it("is not a tripwire sample", async () => {
@@ -380,15 +458,15 @@ describe("through createAdmission", () => {
     // Only a rule with an update time is cached at all.
     const dated = { updatedAt: fixture.alert.updated_at };
     await t.ask(dated);
-    for (let i = 0; i < 2; i++) expect(await t.post(request(dated))).toMatchObject({ reason: "recently_sent", source: "check" });
+    for (let i = 0; i < 2; i++) expect(await t.post(t.req(dated))).toMatchObject({ reason: "recently_sent", source: "check" });
   });
 
   it("writes no marker when a cached suppress is overturned", async () => {
     const t = run("", [{ id: "k", status: "active", match: { alert: "Rule", labels: {} }, note: "Known." }]);
     const dated = { updatedAt: fixture.alert.updated_at };
-    expect(await t.post(request(dated))).toMatchObject({ verdict: "suppress", reason: "known_case" });
+    expect(await t.post(t.req(dated))).toMatchObject({ verdict: "suppress", reason: "known_case" });
     await t.state.setOff("Rule", 60);
-    expect(await t.post(request(dated))).toMatchObject({ verdict: "annotate" });
+    expect(await t.post(t.req(dated))).toMatchObject({ verdict: "annotate" });
     expect(t.recent()).toEqual([]);
   });
 });

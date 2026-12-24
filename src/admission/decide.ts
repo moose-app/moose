@@ -180,7 +180,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const rule = [promql ?? null, threshold ? [threshold.operator, threshold.value] : null, priority, [...destinations].sort()];
     return `${fp}:${groupHash(group.group_key)}:${groupHash(JSON.stringify(rule))}`;
   };
-  // A send the check held is not recorded, so annotate-only counts what suppressing would, and the limit never slides.
+  // A send the check hit is not recorded, so the limit never slides, annotate-only or not.
   const markRecent = (req: AdmissionRequest, group: Group, d: Decision, hits: Hit[], fp: string, t: number) => {
     const { enabled, retriggerSec } = cfg.checks.recentlySent;
     if (!enabled || d.verdict === "suppress" || hits.some((h) => h.reason === "recently_sent")) return;
