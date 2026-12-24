@@ -173,6 +173,13 @@ describe.skipIf(!helm)("chart: admission known cases", () => {
     expect(p.annotations).not.toHaveProperty("neotags/admission-cases-revision");
   });
 
+  // `helm upgrade --reuse-values` from a chart without the key.
+  it("renders with admissionCases null", () => {
+    const p = parts("admissionCases=null");
+    expect(p.volume).toBeUndefined();
+    expect(p.config.admission.cases).toBeUndefined();
+  });
+
   // Every key of the ConfigMap is mounted, so an empty one renders the same as one with cases.
   it("mounts the whole ConfigMap and points admission.cases.dir at it", () => {
     const p = parts();

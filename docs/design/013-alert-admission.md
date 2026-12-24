@@ -222,6 +222,8 @@ note: Known noisy exporter.   # shown for annotate, at most 300 characters
 expires_at: 2027-01-01T00:00:00Z   # required: the case stops matching then
 ```
 
+A cached `suppress` is returned without matching the cases again, so when the caller sends `updated_at` it can outlast `expires_at`, or the case's removal, by up to `cache.suppressTtlSec`.
+
 ## 8. Policy
 
 `decideByPolicy` (pure) turns the hits, the configuration and the state into a decision, first match wins:
