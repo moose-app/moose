@@ -34,7 +34,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $_ := set $sp "dir" "/etc/neotags/skills" -}}
 {{- $_ := set $cfg "skillPacks" $sp -}}
 {{- end -}}
-{{- if .Values.admissionCases.configMap -}}
+{{- if (.Values.admissionCases).configMap -}}
 {{- $adm := default dict $cfg.admission -}}
 {{- $_ := set $adm "cases" (dict "dir" "/etc/neotags/admission-cases") -}}
 {{- $_ := set $cfg "admission" $adm -}}
