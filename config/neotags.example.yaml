@@ -149,7 +149,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     flapping: { enabled: true, windowHours: 6, minFlips: 6 }
 #     collectionDown: { enabled: true, alerts: ["*ScrapeTargetDown*", "*MetricsPipelineStale*"] }   # globs on the rule name
 #     duplicate: { enabled: true, remindSec: 14400 }   # triage already reported this firing (needs triage.enabled); one repeat is sent every remindSec if duplicate may suppress; a group without labels is never held as a duplicate
-#     recentlySent: { enabled: false, retriggerSec: 7200, holdSec: 600 }   # sent recently at a level not lower: a new firing within retriggerSec (held only in its first holdSec), the same one within duplicate.remindSec; annotates unless policy.suppressReasons lists recently_sent
+#     recentlySent: { enabled: false, retriggerSec: 7200, holdSec: 600 }   # sent recently at a level not lower: a new firing within retriggerSec (held until holdSec old, plus at most one evaluation; not held for a rule evaluated less often), the same one within duplicate.remindSec; annotates unless policy.suppressReasons lists recently_sent
 #     recovered: { enabled: false }  # run alert.promql again (the org's PrometheusRangeQuery): value back within the threshold
 #     historyCacheSec: 60
 #     queryTimeoutMs: 800         # a query that fails or times out is no evidence

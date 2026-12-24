@@ -39,12 +39,13 @@ interface Ask {
   /** The alert's own threshold: the critical line on a grouped alert. */
   critical?: number;
   destinations?: string[];
+  every?: number;
 }
 
-function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = null, promql = "queue_depth", critical = 20, destinations = ["a", "b"] }: Ask = {}): AdmissionRequest {
+function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = null, promql = "queue_depth", critical = 20, destinations = ["a", "b"], every = fixture.alert.frequency_sec }: Ask = {}): AdmissionRequest {
   return {
     ...fixture,
-    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt, promql: promql ?? undefined, threshold: { operator: ">", value: critical } },
+    alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt, promql: promql ?? undefined, frequency_sec: every, threshold: { operator: ">", value: critical } },
     destinations,
     groups: [{ group_key: key, labels, value: 20, firing_started_at: firing, escalated, ...(level !== null && { threshold: { operator, value: level } }) }],
   };
@@ -219,13 +220,31 @@ describe.each([
     expect(await t.ask({ firing: 2 })).toMatchObject(sent);
   });
 
-  it("sends at the next evaluation of a rule evaluated less often than holdSec", async () => {
+  it("sends a re-fire of a rule evaluated less often than holdSec, and still holds its repeats", async () => {
     const t = setup({ policy });
-    await t.ask({ firing: 1 });
+    await t.ask({ firing: 1, every: 900 });
     t.advance(15 * MIN);
-    expect(await t.ask({ firing: 2 })).toMatchObject(hit);
+    expect(await t.ask({ firing: 2, every: 900 })).toMatchObject(sent);
+    expect(evidence()).toContain("recent=skipped:interval");
     t.advance(15 * MIN);
-    expect(await t.ask({ firing: 2 })).toMatchObject(sent);
+    expect(await t.ask({ firing: 2, every: 900 })).toMatchObject(hit);
+    expect(evidence()).toContain("recent=continuing");
+  });
+
+  it("holds a re-fire of a rule evaluated every holdSec", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1, every: 600 });
+    expect(await t.ask({ firing: 2, every: 600 })).toMatchObject(hit);
+  });
+
+  it("sends at the first evaluation past holdSec", async () => {
+    const t = setup({ policy });
+    await t.ask({ firing: 1, every: 420 });
+    for (let i = 0; i < 2; i++) {
+      expect(await t.ask({ firing: 2, every: 420 })).toMatchObject(hit);
+      t.advance(7 * MIN);
+    }
+    expect(await t.ask({ firing: 2, every: 420 })).toMatchObject(sent);
   });
 
   it("does not move the clock on a hit: the limit runs from the last send", async () => {

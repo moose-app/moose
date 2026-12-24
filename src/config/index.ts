@@ -562,7 +562,7 @@ const fileSchema = z.object({
           duplicate: z.object({ enabled: z.boolean().default(true), remindSec: z.number().int().positive().default(14400) }).prefault({}),
           // The rule run again at the evaluation time: the group's value is back within the threshold.
           recovered: z.object({ enabled: z.boolean().default(false) }).prefault({}),
-          // The group was sent recently and its level is not higher; a new firing is held only in its first `holdSec`, the same one for `duplicate.remindSec`.
+          // The group was sent recently and its level is not higher; a new firing is held until `holdSec` old (plus at most one evaluation; not by a slower rule), the same one for `duplicate.remindSec`.
           recentlySent: z.object({ enabled: z.boolean().default(false), retriggerSec: z.number().int().positive().default(7200), holdSec: z.number().int().positive().default(600) }).prefault({}),
           // The trigger-history queries are reused per (org, alert_id) for this long.
           historyCacheSec: z.number().int().positive().default(60),
