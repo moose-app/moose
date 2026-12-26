@@ -67,6 +67,8 @@ flowchart TB
 
 ## 4. Work object
 
+> **Amended by [019](019-state-store-and-coding-runners.md):** the storage bullet below is replaced. The work object is 019's session; its keys and binding rules stay.
+
 ```ts
 interface WorkObject {
   id: string;                          // wo_<ulid>
@@ -91,11 +93,13 @@ One function derives a key from an entry; the key is the only coupling between a
 | Later entries | one more line here |
 
 - **Binding:** the first key creates the work object; a later key joins it (an alert's second channel, a panel opened on it). A reply Moose posts binds its thread (the receipt), so a mention in that thread goes straight back to the work object. A routine report that mentions it only adds a link.
-- **Storage** follows 004: hot state (key to id, bindings, lock) in Redis with the Pod's own state as fallback; the record (ledger entries, findings versions, run records) in S3 with the conditional writes `ArtifactStore` already has. No new datastore.
+- **Storage** follows 004: hot state (key to id, bindings, lock) in Redis with the Pod's own state as fallback; the record (ledger entries, findings versions, run records) in S3 with the conditional writes `ArtifactStore` already has. No new datastore. *(Replaced by 019: PostgreSQL holds the work object.)*
 - **Triage moves onto it:** `join` becomes bind, `threads` the bindings, `snapshot` the latest findings, `remember` / `memory` the ledger and findings, `claim` / `reported` the run state. Burst grouping and exact marks stay triage's own.
 - **Peer sessions** live on the work object (`peers[name]`): the A2A `contextId` is the peer's key, kept separate from Moose's own ids and trace id.
 
 ## 5. Evidence ledger
+
+> **019:** kept; the entries are also indexed in PostgreSQL.
 
 One list per work object; entries are written by code, never by the model.
 

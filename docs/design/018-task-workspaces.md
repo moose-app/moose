@@ -1,6 +1,6 @@
 # neotags — Design 018: Tasks and workspaces
 
-Status: **Draft**, nothing built · Date: 2026-12-22 · Builds on: 003 (S3 records and leases), 017 (requester identity) · Changes: 014's read-only rule, for coding tasks only (§8)
+Status: **Draft**, nothing built, partly replaced by [019](019-state-store-and-coding-runners.md) (§5 there lists what stays) · Date: 2026-12-22 · Builds on: 003 (S3 records and leases), 017 (requester identity) · Changes: 014's read-only rule, for coding tasks only (§8)
 
 Moose should work like a teammate: take a task, do it, show the result, and handle the feedback. Today it can answer and investigate, but it has nowhere to work and forgets a run when its Pod restarts.
 
@@ -62,6 +62,8 @@ Step 4 is the least familiar one. This is the log around it, simplified:
 
 ## 3. The main idea: three parts that can fail separately
 
+> **019:** the principle is kept; the loop that edits code is replaced by a harness on the runner's host.
+
 | Part | Think of it as | What it is | If it is lost |
 |---|---|---|---|
 | **Agent run** | the brain | The loop in Moose that calls the model and chooses tools | Another Pod starts a new run from the log |
@@ -73,6 +75,8 @@ Anthropic describes the same split for its [Managed Agents](https://www.anthropi
 The alternative is to run a complete coding agent inside the Pod. It is quicker to build, but puts the model credentials and the task's history beside untrusted code, and the task dies with the Pod.
 
 ## 4. How it fits together
+
+> **019:** replaced by a job queue, an external runner and a harness. The control plane does the git broker's checks.
 
 ```mermaid
 flowchart TB
@@ -109,6 +113,8 @@ The executor sidecar stays for skill packs. Its commands are short, declared in 
 
 ## 5. Why these building blocks
 
+> **019:** replaced for the first backend, which runs on EC2 without agent-sandbox or gVisor.
+
 agent-sandbox and gVisor solve different problems. agent-sandbox **manages** the computer; gVisor **isolates** it.
 
 **agent-sandbox** is a Kubernetes SIG Apps project (v1.0.15, API `v1beta1`). It has most of what we would otherwise write: a Pod with a stable identity and a disk, pause and resume, expiry, warm pools, and `sandboxd`, which runs commands and transfers files. Two things to plan for:
@@ -139,6 +145,8 @@ The rest of Moose sees only the `Workspace` interface (§6), so either choice ca
 **The log is our own code**, not a workflow engine such as [Temporal](https://docs.temporal.io/). An engine would give us replay and timers, but also a service and a database to run, and we would still have to decide what to do about an interrupted shell command (§9). A task is one loop with a few states, and 003 already has the leases and conditional writes it needs. Q5 says when to look again.
 
 ## 6. The workspace
+
+> **019:** replaced by a fresh checkout per job: no `Workspace` interface, pause or checkpoints.
 
 One per **task**, not per conversation: the Slack thread, the issue and the PR comments all lead to the same files. A task works on one repo; a change across two repos is two tasks.
 
@@ -181,6 +189,8 @@ stateDiagram-v2
 
 ## 7. Security
 
+> **019:** kept: no write credential with the code, the egress allowlist, no internal data beyond the brief, own branches only, no pipeline changes, the secret check, no CI secrets, approval before a public publish. Replaced: nothing secret inside the workspace (the host holds a model key and a read-only git token, apart from the harness's user), gVisor and NetworkPolicy.
+
 A workspace runs code nobody has reviewed, chosen by a model that has read text from strangers. We assume both can turn hostile. This table is the whole security story; the notes below explain the less obvious rows.
 
 | Threat | Control | Enforced by |
@@ -204,6 +214,8 @@ A workspace runs code nobody has reviewed, chosen by a model that has read text 
 
 ## 8. Who decides what
 
+> **019:** kept.
+
 014 allows only reads until there is an approval step. This design adds one narrow case, where the PR is that step:
 
 | Action | Rule |
@@ -226,6 +238,8 @@ A workspace runs code nobody has reviewed, chosen by a model that has read text 
 - A PR may have more readers than the thread it came from, so its text is redacted like any other post and does not quote the thread.
 
 ## 9. Tasks and the event log
+
+> **019:** replaced: the record is in PostgreSQL, claims are leases, and a lost job re-runs from its commit. Kept: log a call before it runs; two automatic CI fixes.
 
 A task has its own record. Threads, issues and PRs attach to it by key, in the format 014 §4 defines. 014's work object is not built yet, and this design does not wait for it: when it is, a task becomes one of its kinds.
 
@@ -279,6 +293,8 @@ The log records messages, tool calls, results, publishes and state changes, in o
 
 ## 10. When something breaks
 
+> **019:** replaced where it names S3 or a workspace; time and attempt limits stay.
+
 | What happens | What Moose does |
 |---|---|
 | Moose restarts or crashes | Another Pod claims the task and continues from the log |
@@ -289,6 +305,8 @@ The log records messages, tool calls, results, publishes and state changes, in o
 | The same failure repeats, or a limit is reached | Stops, and posts what it tried and what it needs |
 
 ## 11. Getting there
+
+> **019:** replaced.
 
 Each phase is useful alone and brings Moose one step closer to a teammate.
 
@@ -307,6 +325,8 @@ Phases 0 and 1 do not depend on each other and can run side by side.
 **Measure from phase 3:** share of PRs merged, how much people changed them, time from request to PR, cost per merged PR, and how often Moose asked for help. The number of PRs opened is not a goal.
 
 ## 12. Risks and open questions
+
+> **019:** Q1 and Q5 are answered (EC2; PostgreSQL), and Q3 is GitLab. Q2, Q4, Q6 and Q7 stay open.
 
 | Risk | Handling |
 |---|---|
