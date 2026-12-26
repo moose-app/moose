@@ -217,6 +217,13 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   nextSigningKeyFromEnv: PEER_RELAY_SIGNING_KEY_NEXT   # optional, for rotation
 #   pullWaitSec: 20               # <= 25, under the proxy read timeout
 #   maxQueued: 20                 # queued tasks per peer and kind; beyond it submit answers busy
+# clusterReaders:                 # read-only access to Kubernetes clusters (docs/design/020-cluster-reader.md): each cluster's
+#                                 # reader (deploy/helm/cluster-reader) dials out to peerRelay.port; no signing key needed for these
+#   entries: [triage]             # run sources that get the k8s_read tool: o2 | slack | job | triage
+#   clusters: {}                  # off while empty; one entry per cluster, for example
+#                                 # cluster-a:
+#                                 #   description: production, payments and checkout   # what the model reads to pick a cluster
+#                                 #   keyFromEnv: CLUSTER_A_KEY   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:
 #     allowedChannels: [C0123456789]   # channel ids delivery.slack and owner.slack may name

@@ -1,11 +1,12 @@
 import { panelTool, sqlCallArgs, type SqlCallArgs } from "../entries/o2-events.js";
+import { clusterReadData, K8S_TOOL } from "../cluster-reader/tool.js";
 import { splitToolName } from "../guardrails/tools.js";
 import type { PeerLedger } from "../peers/ask-peer.js";
 
 /** One result a triage run got, numbered in call order: what the answer cites as [E<n>]. */
 export interface Evidence {
   id: string;
-  /** The MCP server and the O2 tool (tools_call unwrapped), or `peer:<name>` for a peer's answer. */
+  /** The MCP server and the O2 tool (tools_call unwrapped), `peer:<name>` for a peer's answer, or `cluster:<name>` for k8s_read. */
   server: string;
   tool: string;
   /** The O2 org the server queries, when it is the run's org's server (triage.platforms). */
@@ -41,6 +42,9 @@ export class Ledger implements PeerLedger {
   /** The next entry's number, after `prior`'s. */
   private next: number;
   private added = 0;
+  /** k8s_read calls that brought no data, by call: the cluster. */
+  private unread = new Map<string, string>();
+  private read = new Set<string>();
 
   /**
    * @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed).
@@ -58,8 +62,9 @@ export class Ledger implements PeerLedger {
 
   /** RunInput.annotateTool: numbers a successful MCP call and tells the model how to cite it. */
   annotate = (call: { id: string; name: string; args: unknown; isError: boolean }): string | undefined => {
-    if (call.isError || !splitToolName(call.name) || this.added >= MAX_ENTRIES) return undefined;
-    const t = panelTool(call.name, call.args);
+    const cluster = call.name === K8S_TOOL ? (call.args as { cluster?: unknown } | null)?.cluster : undefined;
+    if (call.isError || !(splitToolName(call.name) || cluster) || this.added >= MAX_ENTRIES) return undefined;
+    const t = cluster ? { server: `cluster:${String(cluster)}`, tool: K8S_TOOL, args: call.args as Record<string, unknown> } : panelTool(call.name, call.args);
     if (!t.server) return undefined;
     const id = `E${this.next++}`;
     this.added++;
@@ -99,7 +104,10 @@ export class Ledger implements PeerLedger {
   }
 
   /** RunObserver.toolEnd: keeps what the call returned with its entry, and the folders ListAlerts named. */
-  record(end: { id: string; output: string }): void {
+  record(end: { id: string; name?: string; output: string; data?: unknown }): void {
+    const read = end.name === K8S_TOOL ? clusterReadData(end.data) : undefined;
+    if (read?.noData) this.unread.set(end.id, read.cluster);
+    else if (read) this.read.add(read.cluster);
     const e = this.byCall.get(end.id);
     if (!e) return;
     e.output = end.output;
@@ -108,6 +116,16 @@ export class Ledger implements PeerLedger {
       for (const a of items) this.folders.set(a.alert_id, a.folder_id);
       if (items.length === 1) e.alertId = items[0]!.alert_id;
     }
+  }
+
+  /** Clusters a k8s_read call got no data from, whatever the answer says about it: the reply names them. */
+  unreadClusters(): string[] {
+    return [...new Set(this.unread.values())].sort();
+  }
+
+  /** Clusters a k8s_read call got an answer from. */
+  readClusters(): string[] {
+    return [...this.read].sort();
   }
 
   folderOf(alertId: string): string | undefined {

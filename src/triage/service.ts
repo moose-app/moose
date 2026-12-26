@@ -19,6 +19,7 @@ import {
   type FollowUp,
   type TriageMemory,
 } from "./followup.js";
+import type { ClusterReader } from "../cluster-reader/tool.js";
 import { onlyAgentEvidence, Ledger, type Evidence } from "./ledger.js";
 import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
@@ -115,6 +116,8 @@ export interface TriageOptions {
   cfg: Pick<Config, "triage" | "agent">;
   /** Peer agents the full run may consult (`ask_peer`); absent when no peer is configured. */
   peers?: TriageConsult;
+  /** Which of the alert's clusters have no reader up (`cluster` label); absent when none is configured. */
+  clusters?: Pick<ClusterReader, "offline">;
   runs: Pick<RunManager, "submit">;
   slack: TriageSlack;
   /** A firing's threads and who analyses it, across Pods: one triage per firing, its replies in every thread. */
@@ -188,6 +191,8 @@ export interface PhaseRecord {
   evidence: Evidence[];
   /** Alert id → folder id, from the run's ListAlerts results: a later run's links to these alerts' pages need them. */
   folders?: Record<string, string>;
+  /** Clusters k8s_read got no data from. */
+  unreadClusters?: string[];
 }
 
 /** An alert id as it appears in a record key: anything but `[A-Za-z0-9_-]` becomes `_`. */
@@ -658,6 +663,7 @@ export class TriageService {
           refs: await this.refs(citedIn(answered.answer), answered.ledger, e.baseUrl),
           labels: new Map((memory.answer?.evidence ?? []).map((x) => [x.id, x.label])),
           lang,
+          unreadClusters: answered.ledger.unreadClusters(),
           footer: { queries: answered.record.toolCalls, seconds: Math.round(answered.record.durationMs / 1000) },
         })
       : renderFollowUpFailed(run?.record.reason ?? (run ? "the model gave no answer" : (refused ?? "the run didn't start")), lang);
@@ -900,7 +906,7 @@ export class TriageService {
         end.phases.first_look = first.record.state;
       }
       const firstOut = first?.record.output;
-      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
+      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: await this.unreadClusters(groups, first!.ledger), phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
       await this.show(firing, own, 2, firstShown || renderNoFirstLook(lang));
       triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
 
@@ -948,11 +954,11 @@ export class TriageService {
       let final: Rendered;
       if (fullOut) {
         const footer = { ...onset, queries: full!.record.toolCalls, seconds: Math.round(full!.record.durationMs / 1000) };
-        final = renderTriage({ out: fullOut, refs: await this.refs(citedIds(fullOut), full!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
+        final = renderTriage({ out: fullOut, refs: await this.refs(citedIds(fullOut), full!.ledger, e.baseUrl), lang, unreadClusters: await this.unreadClusters(groups, first?.ledger, full!.ledger), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else if (firstOut) {
         // The first look stays up, said to be all there is; it can still be rated.
         const footer = { ...onset, queries: first!.record.toolCalls, seconds: Math.round(first!.record.durationMs / 1000), unfinished: full?.record.reason ?? "not started" };
-        final = renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
+        final = renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: await this.unreadClusters(groups, first!.ledger, full?.ledger), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else {
         end.reason = full?.record.reason ?? first?.record.reason ?? "the runs didn't start";
         final = renderFailed(end.reason, lang);
@@ -1008,6 +1014,24 @@ export class TriageService {
    * The cited evidence's links in O2 (shortened when a Shortener is set, else the long ones) and fallback labels.
    * Shortening runs in parallel and each call is bounded, so a slow O2 delays the reply by seconds at most.
    */
+  /**
+   * The clusters a triage reply lacks data from: failed reads of the runs so far (in order; a later run that read a
+   * cluster without failing covers an earlier gap), and clusters the alert names whose reader is down, asked or not.
+   */
+  private async unreadClusters(groups: readonly { labels: Record<string, string> }[], ...ledgers: (Ledger | undefined)[]): Promise<string[]> {
+    const unread = new Set<string>();
+    const read = new Set<string>();
+    for (const l of ledgers) {
+      if (!l) continue;
+      for (const c of l.readClusters()) unread.delete(c);
+      for (const c of l.readClusters()) read.add(c);
+      for (const c of l.unreadClusters()) unread.add(c);
+    }
+    const offline = (await this.o.clusters?.offline(groups.map((g) => g.labels.cluster))) ?? [];
+    for (const c of offline) if (!read.has(c)) unread.add(c);
+    return [...unread].sort();
+  }
+
   private async refs(ids: string[], ledger: Ledger, baseUrl: string): Promise<Map<string, EvidenceRef>> {
     const refs = new Map<string, EvidenceRef>();
     await Promise.all(
@@ -1057,6 +1081,8 @@ export class TriageService {
     };
     const folders = ledger.folderMap();
     if (Object.keys(folders).length > 0) record.folders = folders;
+    const unread = ledger.unreadClusters();
+    if (unread.length > 0) record.unreadClusters = unread;
     const { output: _output, evidence: _evidence, folders: _folders, ...summary } = record;
     this.o.log.info({ ...ctx, phase: input.phase, ...summary, answered: input.outputSchema ? record.output !== undefined : !!r.answer.trim() }, "triage: run finished");
     return { record, ledger, answer: r.answer };
