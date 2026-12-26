@@ -61,10 +61,14 @@ If the best rules of a lookup belong to **different services**, that is a confli
 ## 4. Lookups
 
 `CatalogStore` (`src/catalog/store.ts`) has `byService(name)`, `byAlert(labels)`, `byRepo(project, path?)` and
-`byRuntime(cluster, namespace)`. Each returns `{ matched: true, service, owner }`, or `{ matched: false, reason, owner }`
+`byRuntime(cluster?, namespace)`. Each returns `{ matched: true, service, owner }`, or `{ matched: false, reason, owner }`
 with the default owner and `reason` `not_found` or `conflict`. The lookup itself (`Catalog`) is pure; the store counts
 it and logs each gap with what was asked (of an alert only `alertname`, `service`, `cluster`, `namespace`; cut and
 redacted).
+
+Without a cluster, `byRuntime` takes the most specific matching rules of each cluster pattern; unless they all belong to
+one service, the answer is a `conflict`. A question to `service-owner` that names no listed service counts and logs a
+`service` gap, without the question's text.
 
 Each lookup uses only its own rules: `byAlert` does not fall back to the namespace on its own. A caller that wants that
 asks both and sees both answers.

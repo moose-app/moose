@@ -92,8 +92,13 @@ export class CatalogStore {
     return this.count("repo", this.catalog.byRepo(project, path), () => ({ project: logged(project), ...(path && { path: logged(path) }) }));
   }
 
-  byRuntime(cluster: string, namespace: string): Lookup {
-    return this.count("runtime", this.catalog.byRuntime(cluster, namespace), () => ({ cluster: logged(cluster), namespace: logged(namespace) }));
+  byRuntime(cluster: string | undefined, namespace: string): Lookup {
+    return this.count("runtime", this.catalog.byRuntime(cluster, namespace), () => ({ ...(cluster !== undefined && { cluster: logged(cluster) }), namespace: logged(namespace) }));
+  }
+
+  /** A question that names no listed service: a gap too. The question itself stays out of the log. */
+  unnamed(): Ownership {
+    return this.count("service", { matched: false, reason: "not_found", owner: this.fallback }, () => ({})).owner;
   }
 
   private read(): CatalogFile[] {

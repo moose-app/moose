@@ -72,7 +72,7 @@ export function createServiceOwner(): CodeSkill {
       const names = subject
         ? [subject]
         : [...new Set((task.text.toLowerCase().match(/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/g) ?? []).filter((w) => catalog.has(w)))].slice(0, MAX_SERVICES);
-      if (!names.length) return ctx.notifier.reply(task.reply, [TEXT[lang].which, ...ownerLines(catalog.fallback, lang)].join("\n"));
+      if (!names.length) return ctx.notifier.reply(task.reply, [TEXT[lang].which, ...ownerLines(catalog.unnamed(), lang)].join("\n"));
       const parts = names.map((name) => {
         const r = catalog.byService(name);
         return (r.matched ? serviceLines(r.service, lang) : [TEXT[lang].unknown(name), ...ownerLines(r.owner, lang)]).join("\n");

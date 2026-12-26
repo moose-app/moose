@@ -15,7 +15,7 @@ export interface SkillContext {
   /** Undefined when Jira is not configured (jira.baseUrl); ticket-create must say so. */
   tickets?: TicketDeps;
   /** Undefined when there is no service catalog (catalog.path); service-owner must say so. */
-  catalog?: Pick<CatalogStore, "has" | "byService" | "fallback">;
+  catalog?: Pick<CatalogStore, "has" | "byService" | "unnamed">;
   log: Logger;
   botName: string;
   /** Record threads from private channels (config slack.allowPrivateChannels). DMs are never recorded. */

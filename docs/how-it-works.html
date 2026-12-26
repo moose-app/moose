@@ -727,7 +727,7 @@ const NODES = {
 
   // work
   skills: { col: "work", kind: "core", name: "Code skills", sub: "code drives · one-shot LLM calls", src: "src/skills/ (LLM: LlmClient, src/llm/client.ts)",
-            what: "Fixed procedures: save a thread to the knowledge base (kb-collect), save attached files (kb-files), or answer from it (kb-ask). Code decides every step; the LLM is called once (or a few times) to write text and gets no tools. Writes to Onyx are done by code." },
+            what: "Fixed procedures: save a thread to the knowledge base (kb-collect), save attached files (kb-files), or answer from it (kb-ask), draft a Jira ticket (ticket-create), or say who owns a service (service-owner, no LLM). Code decides every step; the LLM is called once (or a few times) to write text and gets no tools. Writes to Onyx are done by code." },
   agent:  { col: "work", kind: "core", name: "Agent runs", sub: "model drives · picks tools in a loop", src: "src/runs/ (RunManager, PiAgentRunner)",
             what: "The model decides the steps: it calls tools, reads the results and repeats until it can answer. Used by the O2 panel, alert triage, routines and Slack agent routes. Around that loop, the run manager queues runs, allows one at a time per conversation (session), rate-limits each user, streams progress and enforces step, time and token budgets." },
   tguard: { col: "work", kind: "guard", name: "Tool guard", sub: "allowlist · limits · redact", src: "src/guardrails/tools.ts",

@@ -4,6 +4,7 @@ import {
   compareRank,
   labelsOverlap,
   labelsRank,
+  matchesGlob,
   matchesLabels,
   matchesPath,
   pathRank,
@@ -151,8 +152,20 @@ export class Catalog {
     return this.best(segments ? rules.filter((r) => matchesPath(r.on, segments)) : []);
   }
 
-  byRuntime(cluster: string, namespace: string): Lookup {
-    return this.best(this.runtimes.filter((r) => matchesLabels(r.on, { cluster, namespace })));
+  /**
+   * The service a namespace belongs to. Without a cluster, the best rules of each cluster pattern must all name the same
+   * service: ranking rules of different clusters against each other would be a guess.
+   */
+  byRuntime(cluster: string | undefined, namespace: string): Lookup {
+    if (cluster !== undefined) return this.best(this.runtimes.filter((r) => matchesLabels(r.on, { cluster, namespace })));
+    const byCluster = new Map<string, Rule<Matchers>[]>();
+    for (const r of this.runtimes) {
+      if (!matchesGlob(r.on.namespace!, namespace)) continue;
+      const rules = byCluster.get(r.on.cluster!) ?? [];
+      rules.push(r);
+      byCluster.set(r.on.cluster!, rules);
+    }
+    return this.answer([...byCluster.values()].flatMap(mostSpecific));
   }
 
   private missing(): Lookup {
@@ -160,16 +173,25 @@ export class Catalog {
   }
 
   private best(rules: readonly Rule<unknown>[]): Lookup {
-    let top: Rule<unknown>[] = [];
-    for (const r of rules) {
-      const d = top.length ? compareRank(r.rank, top[0]!.rank) : 1;
-      if (d > 0) top = [r];
-      else if (d === 0) top.push(r);
-    }
+    return this.answer(mostSpecific(rules));
+  }
+
+  private answer(top: readonly Rule<unknown>[]): Lookup {
     const names = [...new Set(top.map((r) => r.service.name))].sort();
     if (names.length > 1) return { matched: false, reason: "conflict", candidates: names, owner: this.fallback };
     return top.length ? found(top[0]!.service) : this.missing();
   }
+}
+
+/** The rules of the highest rank. */
+function mostSpecific<T>(rules: readonly Rule<T>[]): Rule<T>[] {
+  let top: Rule<T>[] = [];
+  for (const r of rules) {
+    const d = top.length ? compareRank(r.rank, top[0]!.rank) : 1;
+    if (d > 0) top = [r];
+    else if (d === 0) top.push(r);
+  }
+  return top;
 }
 
 const found = (service: Service): Lookup => ({ matched: true, service, owner: service });

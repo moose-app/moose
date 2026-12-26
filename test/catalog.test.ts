@@ -176,6 +176,17 @@ describe("catalog lookups", () => {
     expect(name(c.byRepo("platform/mono"))).toBe("api");
   });
 
+  it("answers a namespace without a cluster only when every cluster's best rule names one service", () => {
+    expect(name(c.byRuntime(undefined, "api-web"))).toBe("api");
+    // db in cluster-a, api in every other cluster.
+    expect(c.byRuntime(undefined, "api-db")).toMatchObject({ reason: "conflict", candidates: ["api", "db"] });
+    expect(name(c.byRuntime(undefined, "kube-system"))).toBe("not_found");
+    const two = build({ a: 'runtime: [{ cluster: c1, namespaces: ["pay*"] }]', b: "runtime: [{ cluster: c2, namespaces: [payments] }]" });
+    expect(two.byRuntime(undefined, "payments")).toMatchObject({ reason: "conflict", candidates: ["a", "b"] });
+    const one = build({ a: 'runtime: [{ cluster: c1, namespaces: ["pay*"] }]', b: 'runtime: [{ cluster: c1, namespaces: [payments] }]' });
+    expect(name(one.byRuntime(undefined, "payments"))).toBe("b");
+  });
+
   it("answers a miss with the default owner", () => {
     const miss = { matched: false, reason: "not_found", owner: { team: "sre" } };
     expect(c.byService("nope")).toMatchObject(miss);
@@ -299,6 +310,12 @@ describe("catalog store", () => {
     expect(page.match(/^neotags_catalog_lookups_total\{/gm)).toHaveLength(12);
     expect(page).not.toContain("Down");
   });
+
+  it("logs a namespace gap asked without a cluster", () => {
+    const f = store(yaml({ api: "" }));
+    f.store().byRuntime(undefined, "nowhere");
+    expect(f.log.warn.mock.calls[0]![0]).toEqual({ by: "runtime", reason: "not_found", asked: { namespace: "nowhere" } });
+  });
 });
 
 describe("catalog-check", () => {
@@ -388,6 +405,13 @@ describe("service-owner", () => {
     expect(both).toContain("*billing*");
     expect((await ask("whom do I ask about the ledger thing", { route: "service-owner" })).answer).toMatch(/I don't see a service.*\n• Team: sre/);
     expect((await ask("who owns billing", { without: true })).answer).toMatch(/not configured/);
+  });
+
+  it("records a gap for a question that names no listed service", async () => {
+    const gaps = () => Number(/by="service",outcome="not_found"\} (\d+)/.exec(catalog.metrics.render().join("\n"))![1]);
+    const before = gaps();
+    await ask("whom do I ask about the ledger thing", { route: "service-owner" });
+    expect(gaps()).toBe(before + 1);
   });
 
   it("claims only questions that name a service", () => {
