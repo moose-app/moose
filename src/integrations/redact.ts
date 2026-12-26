@@ -7,7 +7,8 @@ export interface RedactResult {
 const MARK = "[REDACTED]";
 
 // Ordered: specific token shapes first, then generic assignments, then entropy.
-const PATTERNS: { name: string; re: RegExp; replace?: string }[] = [
+// `needs`: a match without this group is left as it is.
+const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[] = [
   // O2's per-turn user token (o2ut.<claims>.<mac>), whole: the claims part alone names the user and org. Also a
   // token cut short (no MAC yet), as a capped log line would leave it.
   { name: "o2-user-token", re: /\bo2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g },
@@ -15,15 +16,16 @@ const PATTERNS: { name: string; re: RegExp; replace?: string }[] = [
   { name: "aws-access-key", re: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b/g },
   { name: "slack-token", re: /\bxox[abprso]-[A-Za-z0-9-]{10,}\b/g },
   { name: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/g },
-  { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
+  // The dotted rest is optional, so a failed match consumes its run: `eyJ-eyJ-…` would else be scanned from every start.
+  { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)?/g, needs: 1 },
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
-    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,}/gi,
+    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]{0,64}["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,}/gi,
     replace: `$1${MARK}`,
   },
-  { name: "url-credentials", re: /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
+  { name: "url-credentials", re: /(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/]+:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {
@@ -86,6 +88,7 @@ export function redact(input: string): RedactResult {
   let text = input;
   for (const p of PATTERNS) {
     text = text.replace(p.re, (...args) => {
+      if (p.needs !== undefined && args[p.needs] === undefined) return String(args[0]);
       count++;
       if (!p.replace) return MARK;
       // expand $1/$2 manually so the replacement can keep captured prefixes
@@ -100,7 +103,7 @@ export function redact(input: string): RedactResult {
   // `/` belongs to base64 keys, but in a URL's path it joins the port and path into one long mixed token
   // (`5080/api/<org>/_search`) that reads as random: there, each path segment is judged alone. Only the path: a URL
   // ends at `,` or `;` (a CSV row goes on with other fields), and its query is judged like any other text.
-  text = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>,;]+|[A-Za-z0-9+/_=-]{32,}/gi, (m) => {
+  text = text.replace(/\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'`<>,;]+|[A-Za-z0-9+/_=-]{32,}/gi, (m) => {
     if (!m.includes("://")) return random(m);
     const q = m.search(/[?#]/);
     const [path, rest] = q < 0 ? [m, ""] : [m.slice(0, q), m.slice(q)];
