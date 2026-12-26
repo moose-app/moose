@@ -1,0 +1,104 @@
+# neotags — Design 022: Service catalog
+
+Status: **built** · Date: 2026-12-26 · Amends: none · Related: 006 (alert triage), 013 (alert admission)
+
+A reviewed YAML file that says who owns which service: team, repositories, alerts, clusters and namespaces, Slack
+channels, on-call and owners. Code looks owners up in it; the model never guesses one. Alert routing, approvals and
+handovers are meant to use the same lookups. Today one thing does: the `service-owner` skill (`@bot who owns
+payment-api`).
+
+```yaml
+catalog:
+  path: /etc/neotags/catalog   # a YAML file, or a directory of them; unset (default): no catalog
+  reloadSec: 30                # how often the files are checked for a change
+```
+
+## 1. Where the data lives
+
+This repository has the format, the code and a made-up example (`config/catalog.example.yaml`). The real catalog is
+internal data: it belongs in a private repository, where a service's owners change their entry through a merge request
+and CI runs the check (§5).
+
+## 2. Format
+
+`src/catalog/schema.ts` is the reference. Objects are strict: an unknown key is an error.
+
+| Field | Means |
+|---|---|
+| `default` | Who answers for everything not covered: `team`, `channels`, `oncall`, `owners`. In exactly one file. |
+| `services[].name` | Unique in the whole catalog; lowercase. |
+| `team`, `channels` | The team, and its Slack channel ids, the main one first (at least one). |
+| `oncall` | `name`, and `slack` (a user or user group id) and/or `url` (the schedule). A reference: the catalog holds no shifts. |
+| `owners[]` | `name` and `slack`: people or groups who may approve actions later. Nothing reads them for that yet. |
+| `repos[]` | `project` (full path, case-insensitive) and `paths` (globs, default the whole repository). |
+| `alerts[].match` | Label name to value. All labels of an entry must match; one entry is enough. |
+| `runtime[]` | `cluster` and its `namespaces`. |
+
+In label values, clusters and namespaces `*` is any run of characters. In `paths`, `*` stays within one path segment
+and `**`, always a whole segment, is any number of them, also none: `api/**` matches `api` itself. Nothing else is
+special. Label values are case-sensitive, and a label an alert does not have never matches, not even `*`.
+
+## 3. The most specific rule wins
+
+Rules of one kind are ranked by these numbers, compared left to right, larger first:
+
+| Kind | Rank |
+|---|---|
+| Alert selector; cluster + namespace | number of labels, then labels matched without `*`, then literal characters in the values with `*` |
+| Repository path | no `*` at all, then segments other than `**`, then literal characters, then no `**` |
+
+A rule that matches strictly less than another never ranks below it. The order of files and entries has no part in it.
+
+If the best rules of a lookup belong to **different services**, that is a conflict; within one service it is not.
+
+- **At load (an error; fails CI and startup):** two equally specific rules of different services that can match the
+  same thing: repository paths, cluster + namespace, and alert selectors that name the **same labels**.
+- **At lookup:** equally specific selectors that name **different** labels (`{service="a"}` and `{alertname="B"}`)
+  collide only if an alert carries both, which the files cannot tell. The check prints a warning. If such an alert
+  comes, the answer is the default owner with `reason: conflict` and the candidates. Add a label to one of them to
+  settle it.
+
+## 4. Lookups
+
+`CatalogStore` (`src/catalog/store.ts`) has `byService(name)`, `byAlert(labels)`, `byRepo(project, path?)` and
+`byRuntime(cluster, namespace)`. Each returns `{ matched: true, service, owner }`, or `{ matched: false, reason, owner }`
+with the default owner and `reason` `not_found` or `conflict`. The lookup itself (`Catalog`) is pure; the store counts
+it and logs each gap with what was asked (of an alert only `alertname`, `service`, `cluster`, `namespace`; cut and
+redacted).
+
+Each lookup uses only its own rules: `byAlert` does not fall back to the namespace on its own. A caller that wants that
+asks both and sees both answers.
+
+Metrics, on `GET /metrics` (served with the agent port, so only with agent runs; the log lines are always there):
+
+| Metric | Labels |
+|---|---|
+| `neotags_catalog_lookups_total` | `by` (service, alert, repo, runtime), `outcome` (matched, not_found, conflict) |
+| `neotags_catalog_reloads_total` | `result` (ok, failed) |
+| `neotags_catalog_services`, `neotags_catalog_stale` | none; stale is 1 while a changed version is refused |
+
+## 5. Loading, reloading, checking
+
+- **Startup** fails on a catalog that is unreadable or not valid, with every problem in the message.
+- **Reload:** the files are read every `reloadSec`. A changed, valid version replaces the one in use at once; a bad or
+  unreadable one is logged and counted once, and the last good version keeps answering. A Pod restarted while the
+  files are bad does not start, which is why the check belongs in CI. In a ConfigMap mount all files are read from one
+  version of it.
+- **CI:** `node dist/index.js catalog-check <file or directory>` runs the same code, reads only those files (no bot
+  configuration, secrets or network) and exits 0 or 1. With the published image, mount the files and run that command.
+- **Chart:** `catalog.configMap` mounts a ConfigMap made outside the chart at `/etc/neotags/catalog` and sets
+  `config.catalog.path`. It is mounted as a directory, since a `subPath` mount never updates.
+
+## 6. The `service-owner` skill
+
+Registered only with `catalog.path`; `skills.disabled` leaves it out. Fixed questions (`who owns X`, `who is on call for
+X`, `X 归谁`, `谁负责 X`) skip the router's LLM; others reach it through the router. Code writes the answer from the
+catalog, without an LLM call. People and groups are shown by name, never as a mention, so asking does not page anyone.
+An unknown service gets the default owner and is a gap. Anyone who can ask the bot can read the answer: the catalog
+must hold nothing that they may not see.
+
+## 7. Not built
+
+- The person on shift right now: the answer has the on-call's name and link, not a scheduler query.
+- Use by triage, admission, approvals and handovers.
+- Filling the catalog from Kubernetes labels, or editing it in a UI.

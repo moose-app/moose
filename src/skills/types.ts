@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { CatalogStore } from "../catalog/store.js";
 import type { LlmClient } from "../llm/client.js";
 import type { OnyxClient } from "../integrations/onyx.js";
 import type { SlackReader } from "../integrations/slack.js";
@@ -13,6 +14,8 @@ export interface SkillContext {
   onyx?: OnyxClient;
   /** Undefined when Jira is not configured (jira.baseUrl); ticket-create must say so. */
   tickets?: TicketDeps;
+  /** Undefined when there is no service catalog (catalog.path); service-owner must say so. */
+  catalog?: Pick<CatalogStore, "has" | "byService" | "fallback">;
   log: Logger;
   botName: string;
   /** Record threads from private channels (config slack.allowPrivateChannels). DMs are never recorded. */

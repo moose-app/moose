@@ -43,6 +43,9 @@
 {{- fail "skillPacks.items is empty: map each ConfigMap key to its <pack>/... path, or no pack can be loaded" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (default dict .Values.config.catalog).path (not .Values.catalog.configMap) -}}
+{{- fail "config.catalog.path is set but catalog.configMap is not: the catalog would not be mounted, and the bot would not start" -}}
+{{- end -}}
 {{- if $exec.enabled -}}
 {{- range $exec.env -}}
 {{- if has .name (list "EXECUTOR_SOCKET" "EXECUTOR_REQUIRE_PROCFS" "EXECUTOR_CREDENTIALS_DIR" "EXECUTOR_MAX_CONCURRENCY" "EXECUTOR_MAX_MEM_MIB" "EXECUTOR_DEFAULT_MEM_MIB" "EXECUTOR_SKILLS_DIR") -}}
@@ -203,6 +206,10 @@ spec:
             {{- if .Values.skillPacks.configMap }}
             - { name: skills, mountPath: /etc/neotags/skills, readOnly: true }
             {{- end }}
+            {{- if .Values.catalog.configMap }}
+            # The directory, not a subPath: only that is updated when the ConfigMap changes.
+            - { name: catalog, mountPath: /etc/neotags/catalog, readOnly: true }
+            {{- end }}
             {{- if $exec.enabled }}
             - { name: executor-run, mountPath: {{ $exec.socketDir }} }
             - { name: sa-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
@@ -287,6 +294,11 @@ spec:
             {{- with $.Values.skillPacks.items }}
             items: {{- toYaml . | nindent 14 }}
             {{- end }}
+        {{- end }}
+        {{- with .Values.catalog.configMap }}
+        - name: catalog
+          configMap:
+            name: {{ . }}
         {{- end }}
         {{- if $exec.enabled }}
         - name: executor-run

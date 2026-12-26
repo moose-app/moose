@@ -1,0 +1,44 @@
+# A service catalog (docs/design/022-service-catalog.md): who owns which service. Keep the real one in a private
+# repository and check it in its CI: node dist/index.js catalog-check <file or directory>. Every name here is made up.
+# It can be split over several *.yaml files in one directory (e.g. one per team); one of them holds `default`.
+
+# Who answers for everything not listed below. Lookups that end here are counted and logged as gaps.
+default:
+  team: sre
+  channels: [C0123456789]          # Slack channel ids, the main one first
+  oncall:                          # slack (a user or user group id), url (the schedule), or both
+    name: SRE on-call
+    slack: S0123456789
+    url: https://oncall.example.com/schedules/sre
+  owners:                          # who may approve actions later; people see the names, never a mention
+    - { name: SRE leads, slack: S0123456788 }
+
+services:
+  - name: payment-api
+    team: payments
+    channels: [C0123456780, C0123456781]
+    oncall: { name: Payments on-call, slack: S0123456780 }
+    owners:
+      - { name: Ann Example, slack: U0123456780 }
+    repos:
+      - project: payments/payment-api          # no paths: the whole repository
+      - project: platform/deployments
+        paths: ["clusters/*/payments/**"]      # * within one directory, ** any number of them
+    alerts:                                    # any entry is enough; all labels of an entry must match
+      - match: { service: payment-api }
+      - match: { alertname: "Payment*", cluster: cluster-a }
+    runtime:
+      - { cluster: cluster-a, namespaces: [payments, "payments-*"] }
+
+  # More specific than payment-api's rules, so it wins where both match.
+  - name: payment-batch
+    team: payments
+    channels: [C0123456780]
+    oncall: { name: Payments on-call, slack: S0123456780 }
+    repos:
+      - project: payments/payment-api
+        paths: ["batch/**"]
+    alerts:
+      - match: { service: payment-api, component: batch }
+    runtime:
+      - { cluster: cluster-a, namespaces: [payments-batch] }

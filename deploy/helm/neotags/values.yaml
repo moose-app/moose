@@ -23,7 +23,7 @@ config:
     allowedUsers: []
     allowPrivateChannels: false   # true also records private-channel threads (see config example)
   skills:
-    disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask, ticket-create
+    disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask, ticket-create, service-owner
   routes: {}                      # agent routes and extra triggers; see README "Routing", e.g.
   #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod],
   #                allowedChannels: [C0123456789], allowedDmUsers: [U0123456789] }   # optional: where it may start
@@ -94,6 +94,7 @@ config:
   # Alert triage in O2 alert threads (docs/design/006-alert-triage.md): needs the Slack app's metadata events
   # (deploy/slack-app-manifest.yaml), agent.entries.triage and o2Gateway or jobsApi enabled; records go to artifacts.s3.
   # triage: { enabled: true, channels: [C0123456789], platforms: [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }] }
+  # catalog: { reloadSec: 30 }   # catalog.path is set by the chart from catalog.configMap below
   # skillPacks.dir and sandbox.* are set by the chart from skillPacks and executor below.
   skillPacks:
     packs: []                     # whole packs mounted from skillPacks.configMap (each needs <pack>/SKILL.md)
@@ -160,6 +161,12 @@ skillPacks:
   # lookup); with helm template or a GitOps tool lookup sees nothing, so change this (e.g. to the packs' git ref)
   # whenever the ConfigMap changes.
   revision: ""
+
+# The service catalog (docs/design/022-service-catalog.md), mounted read-only at /etc/neotags/catalog. The ConfigMap is made
+# outside the chart: one key per file, named *.yaml (config/catalog.example.yaml has the format). A change is picked up
+# without a restart; a missing ConfigMap keeps the Pod from starting.
+catalog:
+  configMap: ""      # empty: no catalog
 
 # Command execution for skill packs (executor/README.md "Deploy as a sidecar"). When enabled it runs as a native
 # sidecar (an init container with restartPolicy: Always: up before neotags, stopped after it), the Pod runs in its own
