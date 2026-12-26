@@ -8,17 +8,23 @@ const NAME = "service-owner";
 /** Services answered for in one message, and repositories or clusters listed for each. */
 const MAX_SERVICES = 5;
 const MAX_ITEMS = 10;
+/** Slack advises at most 4000 characters a message. */
+const MAX_REPLY = 3500;
 
 const TEXT = {
   en: {
     team: "Team", oncall: "On-call", channels: "Channels", repos: "Repositories", runtime: "Runs in", owners: "Owners",
     unknown: (name: string) => `\`${name}\` is not in the service catalog. Until it is, the default owner answers for it:`,
+    matched: (names: string) => `I matched ${names} in your question; any other name in it is not in the service catalog. To check one, ask \`who owns <name>\`.`,
+    shortened: "(shortened: ask about one service by name)",
     which: "I don't see a service from the catalog in your question. Ask with its name, e.g. `who owns payment-api`. For anything the catalog doesn't cover, the default owner is:",
     more: (n: number) => `and ${n} more`,
   },
   zh: {
     team: "团队", oncall: "On-call", channels: "频道", repos: "仓库", runtime: "运行位置", owners: "负责人",
     unknown: (name: string) => `服务目录里没有 \`${name}\`。登记之前由默认负责人处理：`,
+    matched: (names: string) => `我从问题中匹配到 ${names}；其中的其他名称不在服务目录里。要查某一个，请问 \`<服务名> 归谁\`。`,
+    shortened: "（内容已缩短：请按服务名单独查询）",
     which: "你的问题里没有服务目录中的服务。请带上服务名再问，例如 `payment-api 归谁`。目录没有覆盖的，由默认负责人处理：",
     more: (n: number) => `还有 ${n} 项`,
   },
@@ -31,6 +37,15 @@ const linkText = (s: string) => esc(s).replace(/\|/g, "¦");
 function list(items: string[], lang: AnswerLang): string {
   const more = items.length - MAX_ITEMS;
   return items.slice(0, MAX_ITEMS).join(", ") + (more > 0 ? ` (${TEXT[lang].more(more)})` : "");
+}
+
+/** Whole lines only, so no link or code span is cut open. */
+function capped(text: string, lang: AnswerLang): string {
+  if (text.length <= MAX_REPLY) return text;
+  const note = TEXT[lang].shortened;
+  let out = "";
+  for (const line of text.split("\n")) if (out.length + line.length + 1 + note.length <= MAX_REPLY) out += `${line}\n`;
+  return out + note;
 }
 
 /** People and groups by name, never as a mention: a question about a service must not page its on-call. */
@@ -77,7 +92,12 @@ export function createServiceOwner(): CodeSkill {
         const r = catalog.byService(name);
         return (r.matched ? serviceLines(r.service, lang) : [TEXT[lang].unknown(name), ...ownerLines(r.owner, lang)]).join("\n");
       });
-      await ctx.notifier.reply(task.reply, parts.join("\n\n"));
+      // Words picked out of free text: say which, since a name the catalog lacks is dropped silently otherwise.
+      if (!subject) {
+        catalog.unnamed();
+        parts.unshift(TEXT[lang].matched(names.map((n) => `\`${n}\``).join(", ")));
+      }
+      await ctx.notifier.reply(task.reply, capped(parts.join("\n\n"), lang));
     },
   };
 }

@@ -46,6 +46,9 @@ interface Rule<T> {
   on: T;
 }
 
+/** Conflicts are judged pair by pair. */
+const UNSETTLED = "change one of the two patterns; a more specific third rule does not settle it";
+
 /** A validated catalog. Lookups are pure: the same question gets the same answer, whatever the order of the files. */
 export class Catalog {
   private constructor(
@@ -112,15 +115,15 @@ export class Catalog {
     const warnings: string[] = [];
     for (const [a, b] of ties(alerts)) {
       const overlap = labelsOverlap(a.on, b.on);
-      if (overlap === "always") issues.push(`${pair(a, b)}: alert selectors ${labels(a.on)} and ${labels(b.on)} are equally specific and can match the same alert`);
+      if (overlap === "always") issues.push(`${pair(a, b)}: alert selectors ${labels(a.on)} and ${labels(b.on)} are equally specific and can match the same alert; ${UNSETTLED}`);
       if (overlap === "maybe") warnings.push(`${pair(a, b)}: alert selectors ${labels(a.on)} and ${labels(b.on)} are equally specific; an alert with all these labels goes to the default owner`);
     }
     for (const [a, b] of ties(runtimes)) {
-      if (labelsOverlap(a.on, b.on) === "always") issues.push(`${pair(a, b)}: ${labels(a.on)} and ${labels(b.on)} are equally specific and can match the same namespace`);
+      if (labelsOverlap(a.on, b.on) === "always") issues.push(`${pair(a, b)}: ${labels(a.on)} and ${labels(b.on)} are equally specific and can match the same namespace; ${UNSETTLED}`);
     }
     for (const [project, rules] of repos) {
       for (const [a, b] of ties(rules)) {
-        if (pathsIntersect(a.on, b.on)) issues.push(`${pair(a, b)}: paths "${a.on}" and "${b.on}" of ${project} are equally specific and can match the same file`);
+        if (pathsIntersect(a.on, b.on)) issues.push(`${pair(a, b)}: paths "${a.on}" and "${b.on}" of ${project} are equally specific and can match the same file; ${UNSETTLED}`);
       }
     }
     if (issues.length) throw new CatalogError(issues);

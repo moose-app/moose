@@ -11,7 +11,8 @@ import { CatalogMetrics, type LookupBy } from "./metrics.js";
 const LOGGED_LABELS = ["alertname", "service", "cluster", "namespace"];
 const MAX_LOGGED = 200;
 
-const logged = (v: string): string => redact(v.slice(0, MAX_LOGGED)).text;
+// Redacted first: a secret cut in half no longer matches its pattern.
+const logged = (v: string): string => redact(v).text.slice(0, MAX_LOGGED);
 
 const digest = (files: readonly CatalogFile[]): string => createHash("sha256").update(JSON.stringify(files)).digest("hex");
 

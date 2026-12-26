@@ -69,11 +69,11 @@ export type Matchers = Readonly<Record<string, string>>;
 export const matchesLabels = (m: Matchers, labels: Readonly<Record<string, string>>): boolean =>
   Object.entries(m).every(([k, pattern]) => Object.hasOwn(labels, k) && matchesGlob(pattern, labels[k]!));
 
-/** More labels, then more of them exact, then more literal characters in the patterns that are not. */
+/** More exact labels, so a wildcard never outranks a value; then more labels; then more literal characters in the globs. */
 export function labelsRank(m: Matchers): Rank {
   const patterns = Object.values(m);
   const globs = patterns.filter((p) => p.includes("*"));
-  return [patterns.length, patterns.length - globs.length, globs.reduce((n, p) => n + literals(p), 0)];
+  return [patterns.length - globs.length, patterns.length, globs.reduce((n, p) => n + literals(p), 0)];
 }
 
 /**

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Catalog, CatalogError, type CatalogFile } from "../src/catalog/catalog.js";
 import { catalogCheckMain } from "../src/catalog/check.js";
 import { readCatalogFiles } from "../src/catalog/files.js";
-import { compareRank, globsIntersect, labelsRank, matchesGlob, matchesPath, pathGlobError, pathRank, pathsIntersect } from "../src/catalog/match.js";
+import { compareRank, globsIntersect, labelsRank, matchesGlob, matchesLabels, matchesPath, pathGlobError, pathRank, pathsIntersect } from "../src/catalog/match.js";
 import { CatalogStore } from "../src/catalog/store.js";
 import { loadConfig } from "../src/config/index.js";
 import { createMetrics } from "../src/entries/metrics.js";
@@ -176,6 +176,42 @@ describe("catalog lookups", () => {
     expect(name(c.byRepo("platform/mono"))).toBe("api");
   });
 
+  it("never lets a rule of only wildcards beat an exact selector", () => {
+    const two = build({ a: alerts("{ service: x }"), b: alerts('{ alertname: "*", cluster: "*" }'), c: alerts("{ service: x, tier: db }") });
+    const to = (labels: Record<string, string>) => two.byAlert({ service: "x", alertname: "Down", cluster: "c1", ...labels });
+    expect(to({})).toMatchObject({ service: { name: "a" } });
+    expect(to({ tier: "db" })).toMatchObject({ service: { name: "c" } });
+    // Equal exact labels: more labels win.
+    expect(compareRank(labelsRank({ service: "x", cluster: "*" }), labelsRank({ service: "x" }))).toBeGreaterThan(0);
+  });
+
+  // Over every selector of two labels: a selector whose label sets are a strict subset never ranks higher.
+  it("never ranks a narrower selector below a wider one", () => {
+    const options = [undefined, "a", "a*", "*a", "*"];
+    const selectors = options.flatMap((x) => options.map((y) => ({ ...(x && { x }), ...(y && { y }) }))).filter((m) => Object.keys(m).length);
+    const values = [undefined, "", "a", "aa", "ab", "ba", "bab", "b"];
+    const sets = values.flatMap((x) => values.map((y) => ({ ...(x !== undefined && { x }), ...(y !== undefined && { y }) }) as Record<string, string>));
+    const hits = selectors.map((m) => sets.filter((l) => matchesLabels(m, l)));
+    selectors.forEach((a, i) =>
+      selectors.forEach((b, j) => {
+        if (hits[i]!.length < hits[j]!.length && hits[i]!.every((l) => hits[j]!.includes(l))) {
+          expect(compareRank(labelsRank(a), labelsRank(b)), `${JSON.stringify(a)} under ${JSON.stringify(b)}`).toBeGreaterThanOrEqual(0);
+        }
+      }),
+    );
+  });
+
+  it("says that a third rule does not settle a tie, only changing the patterns does", () => {
+    const issues = issuesOf(
+      yaml({
+        a: 'runtime: [{ cluster: c1, namespaces: ["*"] }]',
+        b: 'runtime: [{ cluster: "*", namespaces: [kube-system] }]',
+        c: "runtime: [{ cluster: c1, namespaces: [kube-system] }]",
+      }),
+    );
+    expect(issues).toEqual([expect.stringMatching(/"a".*"b".*change one of the two patterns; a more specific third rule does not settle it/)]);
+  });
+
   it("answers a namespace without a cluster only when every cluster's best rule names one service", () => {
     expect(name(c.byRuntime(undefined, "api-web"))).toBe("api");
     // db in cluster-a, api in every other cluster.
@@ -311,6 +347,13 @@ describe("catalog store", () => {
     expect(page).not.toContain("Down");
   });
 
+  it("redacts a logged value before cutting it", () => {
+    const f = store(yaml({ api: "" }));
+    // Built here, so the secret scan does not take the fake key for a real one.
+    f.store().byService(`${"x ".repeat(95)}${"AKIA" + "ABCDEFGHIJKLMNOP"}`);
+    expect(JSON.stringify(f.log.warn.mock.calls)).not.toContain("AKIA");
+  });
+
   it("logs a namespace gap asked without a cluster", () => {
     const f = store(yaml({ api: "" }));
     f.store().byRuntime(undefined, "nowhere");
@@ -355,7 +398,7 @@ describe("service-owner", () => {
   });
   const catalog = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text }] });
 
-  async function ask(question: string, o: { route?: string; without?: boolean } = {}) {
+  async function ask(question: string, o: { route?: string; without?: boolean; catalog?: CatalogStore } = {}) {
     const sent: string[] = [];
     const notifier: Notifier = { reply: vi.fn(async (_t, t) => void sent.push(t)), react: vi.fn() };
     const chat = vi.fn(async () => ({ text: JSON.stringify({ route: o.route ?? "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
@@ -365,7 +408,7 @@ describe("service-owner", () => {
       log,
       llm: { chat },
       skills: [createServiceOwner()],
-      context: () => ({ notifier, log, ...(!o.without && { catalog }) }) as unknown as SkillContext,
+      context: () => ({ notifier, log, ...(!o.without && { catalog: o.catalog ?? catalog }) }) as unknown as SkillContext,
     });
     const task: Task = { id: "e", source: "slack", actor: { id: "U1" }, text: question, reply: { kind: "slack", channel: "C1" } };
     await router.handle(task);
@@ -414,12 +457,34 @@ describe("service-owner", () => {
     expect(gaps()).toBe(before + 1);
   });
 
+  it("says which names it matched in a question the fixed ones don't cover, and records the gap", async () => {
+    const gaps = () => Number(/by="service",outcome="not_found"\} (\d+)/.exec(catalog.metrics.render().join("\n"))![1]);
+    const before = gaps();
+    const { answer } = await ask("who should I ping about the ledger api and billing", { route: "service-owner" });
+    expect(answer).toMatch(/^I matched `billing` in your question; any other name in it is not in the service catalog/);
+    expect(gaps()).toBe(before + 1);
+    expect((await ask("who owns billing")).answer).toMatch(/^\*billing\*/);
+    expect(gaps()).toBe(before + 1);
+  });
+
+  it("keeps a reply short, cutting whole lines", async () => {
+    const long = "n".repeat(190);
+    const owners = Array.from({ length: 10 }, (_, i) => `{ name: "${long}${i}", slack: U0ANN }`).join(", ");
+    const names = ["s1", "s2", "s3", "s4", "s5"];
+    const big = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml(Object.fromEntries(names.map((n) => [n, `owners: [${owners}]`]))) }] });
+    const { answer } = await ask(`contacts for ${names.join(" ")}`, { route: "service-owner", catalog: big });
+    expect(answer.length).toBeLessThanOrEqual(3500);
+    expect(answer).toContain("*s5*");
+    expect(answer).toMatch(/\(shortened: ask about one service by name\)$/);
+    for (const line of answer.split("\n").filter((l) => l.startsWith("• Owners"))) expect(line.endsWith(`${long}9`)).toBe(true);
+  });
+
   it("claims only questions that name a service", () => {
     const claims = (t: string) => DEFAULT_TRIGGERS["service-owner"]!.some((s) => trigger(s).test(t));
-    for (const t of ["who owns payment-api", "Who owns the payment-api service?", "who's on call for `billing`?", "who is responsible for this-api", "payment-api归谁", "payment-api 服务归谁管", "payment-api 是谁负责的？", "payment-api 的负责人是谁", "谁负责 payment-api", "谁负责payment-api服务？"]) {
+    for (const t of ["who owns payment-api", "Who owns the payment-api service?", "who's on call for `billing`?", "who is responsible for this-api", "payment-api归谁", "payment-api 服务归谁管", "payment-api 是谁负责的？", "payment-api 的负责人是谁", "谁负责 payment-api", "谁负责payment-api服务？", "bug-tracker 归谁", "pr-agent 归谁", "who owns s3-gateway?", "who owns `billing`"]) {
       expect(claims(t), t).toBe(true);
     }
-    for (const t of ["who owns this", "who owns it?", "who owns the root cause analysis here", "record this", "payment-api is down", "这个归谁"]) expect(claims(t), t).toBe(false);
+    for (const t of ["who owns this", "who owns it?", "who owns the root cause analysis here", "bug 归谁", "PR 归谁", "SRE-194 归谁？", "who owns SRE-194.", "who owns the `ticket`?", "谁负责 MR", "这个 bug 归谁", "record this", "payment-api is down", "这个归谁"]) expect(claims(t), t).toBe(false);
   });
 
   it("is registered only with catalog.path", () => {
@@ -428,5 +493,12 @@ describe("service-owner", () => {
     expect(names("catalog: { path: /c }\n")).toContain("service-owner");
     expect(names("catalog: { path: /c }\nskills: { disabled: [service-owner] }\n")).not.toContain("service-owner");
     expect(() => names("catalog: { file: /c }\n")).toThrow(/file/);
+  });
+});
+
+describe("server wiring", () => {
+  // server.ts has no boot test; without the catalog in the skill context, service-owner answers "not configured".
+  it("passes the catalog to the skills", () => {
+    expect(readFileSync("src/server.ts", "utf8")).toMatch(/context: \(\) =>\s*llm && \{[^}]*?\n\s*catalog,\n/);
   });
 });

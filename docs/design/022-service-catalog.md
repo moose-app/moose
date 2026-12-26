@@ -44,15 +44,18 @@ Rules of one kind are ranked by these numbers, compared left to right, larger fi
 
 | Kind | Rank |
 |---|---|
-| Alert selector; cluster + namespace | number of labels, then labels matched without `*`, then literal characters in the values with `*` |
+| Alert selector; cluster + namespace | labels matched without `*`, then number of labels, then literal characters in the values with `*` |
 | Repository path | no `*` at all, then segments other than `**`, then literal characters, then no `**` |
 
-A rule that matches strictly less than another never ranks below it. The order of files and entries has no part in it.
+A rule that matches strictly less than another never ranks below it. Exact values come first, so a selector of only
+wildcards does not beat `{service="x"}`. The order of files and entries has no part in it.
 
 If the best rules of a lookup belong to **different services**, that is a conflict; within one service it is not.
 
 - **At load (an error; fails CI and startup):** two equally specific rules of different services that can match the
   same thing: repository paths, cluster + namespace, and alert selectors that name the **same labels**.
+  Conflicts are judged pair by pair, so a third, more specific rule does not settle one: `{c1, *}` and
+  `{*, kube-system}` tie even with a `{c1, kube-system}` rule beside them. Change one of the two patterns.
 - **At lookup:** equally specific selectors that name **different** labels (`{service="a"}` and `{alertname="B"}`)
   collide only if an alert carries both, which the files cannot tell. The check prints a warning. If such an alert
   comes, the answer is the default owner with `reason: conflict` and the candidates. Add a label to one of them to
@@ -98,7 +101,9 @@ Metrics, on `GET /metrics` (served with the agent port, so only with agent runs;
 Registered only with `catalog.path`; `skills.disabled` leaves it out. Fixed questions (`who owns X`, `who is on call for
 X`, `X 归谁`, `谁负责 X`) skip the router's LLM; others reach it through the router. Code writes the answer from the
 catalog, without an LLM call. People and groups are shown by name, never as a mention, so asking does not page anyone.
-An unknown service gets the default owner and is a gap. Anyone who can ask the bot can read the answer: the catalog
+An unknown service gets the default owner and is a gap. In a question the fixed ones don't cover, the answer
+names the services it matched and counts a gap, since other names in it are dropped. Words such as `bug` or `PR` and
+ticket ids are not service names to the fixed questions. A reply over 3500 characters loses whole lines and says so. Anyone who can ask the bot can read the answer: the catalog
 must hold nothing that they may not see.
 
 ## 7. Not built

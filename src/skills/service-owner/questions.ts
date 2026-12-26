@@ -1,7 +1,8 @@
 // The fixed questions of service-owner: its built-in triggers, which also say which service was asked about.
 
-// "who owns this" is about the thread, not a service named "this".
-const SERVICE = "(?!(?:this|that|it|these|those)(?![\\w-]))`?([a-z0-9][a-z0-9._-]{0,99})`?";
+// Words and ticket ids about the thread or its work, not service names: "who owns this", "PR 归谁", "ABC-12 归谁".
+const NOT_SERVICE = "(?:this|that|it|these|those|bug|pr|mr|issue|ticket|task|alert|incident|[a-z]{2,10}-\\d+|\\d+)";
+const SERVICE = `\`?(?!${NOT_SERVICE}(?![\\w-]|\\.\\w))([a-z0-9][a-z0-9._-]{0,99})\`?`;
 
 /** Regex sources over the whole request (see `trigger` in src/router/routes.ts); the one group is the service. */
 export const OWNER_QUESTIONS: string[] = [
