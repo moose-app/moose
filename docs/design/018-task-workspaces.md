@@ -10,6 +10,8 @@ This design gives each task **its own computer** (a workspace) and **a durable r
 - [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) creates and manages workspaces as Pods, and [gVisor](https://gvisor.dev/) keeps the code in them away from the node's kernel.
 - Credentials never enter a workspace. A pull or merge request (PR below) is how work leaves it, and a person merges it.
 
+> **019:** this summary, the decisions below and §1–§2 are partly replaced: coding runs in a harness on a runner's host, with a fresh checkout per job.
+
 **What this document asks for:**
 
 | | Decision | Proposal |
@@ -25,6 +27,8 @@ This design gives each task **its own computer** (a workspace) and **a durable r
 
 ## 1. What changes
 
+> **019:** replaced where it says a workspace per task, and that a task continues from its log.
+
 | A teammate can... | Moose today | With this design |
 |---|---|---|
 | Have a desk to work at | Runs one declared command, then its files are deleted | A workspace per task: repo, shell, tools, disk |
@@ -35,6 +39,8 @@ This design gives each task **its own computer** (a workspace) and **a durable r
 | Hand work over for review | Posts text | Opens a PR and responds to CI failures and review comments |
 
 ## 2. One task, start to finish
+
+> **019:** replaced: no workspace to create, pause or resume, and no claim numbers. A lost job re-runs from its commit.
 
 > **Mei, in Slack:** `@moose` the export job drops the last row when the file ends without a newline. Can you fix it?
 
@@ -239,7 +245,7 @@ A workspace runs code nobody has reviewed, chosen by a model that has read text 
 
 ## 9. Tasks and the event log
 
-> **019:** replaced: the record is in PostgreSQL, claims are leases, and a lost job re-runs from its commit. Kept: log a call before it runs; two automatic CI fixes.
+> **019:** replaced: the record is in PostgreSQL, claims are leases, and a lost job re-runs from its commit. A task belongs to a session rather than becoming a kind of work object, and code derives its state. Kept: Moose logs its own calls before they run; two automatic CI fixes.
 
 A task has its own record. Threads, issues and PRs attach to it by key, in the format 014 §4 defines. 014's work object is not built yet, and this design does not wait for it: when it is, a task becomes one of its kinds.
 
@@ -293,7 +299,7 @@ The log records messages, tool calls, results, publishes and state changes, in o
 
 ## 10. When something breaks
 
-> **019:** replaced where it names S3 or a workspace; time and attempt limits stay.
+> **019:** replaced where it names S3, a workspace or continuing from the log; time and attempt limits stay.
 
 | What happens | What Moose does |
 |---|---|

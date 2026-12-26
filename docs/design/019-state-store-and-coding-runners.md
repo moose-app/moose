@@ -1,16 +1,16 @@
 # neotags — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26, nothing built · Builds on: 003, 004, 014, 015 · Replaces parts of: 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26, nothing built · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
 ## 1. PostgreSQL
 
-PostgreSQL is the source of truth for process state: the event inbox, sessions and their keys, runs, the evidence index, action proposals and approvals, the outbox and its receipts, timers, identities, workspace jobs, and tasks. These need transactions across records: a finished job and the event that wakes its session are written together, or neither is. Each feature's change defines its own tables.
+PostgreSQL is the source of truth for process state: the event inbox, sessions and their keys, runs, the evidence index, action proposals and approvals, the reply outbox and its receipts, timers, identities, workspace jobs, tasks, write controls (stops and freezes) and the audit log of actions. Routines' Outbox, leases and period records stay in S3 as 003 describes them. These need transactions across records: a finished job and the event that wakes its session are written together, or neither is. Each feature's change defines its own tables.
 
 | Store | Holds | When it fails |
 |---|---|---|
-| **PostgreSQL** | Process state (above) | Asynchronous entries answer with an error, and the sender retries or a reconciliation picks the event up; no job is created, claimed or completed; every action that writes to a system stops |
+| **PostgreSQL** | Process state (above) | Asynchronous entries answer with an error, and the sender retries or a reconciliation picks the event up; no job is created, claimed or completed; every production action that needs approval stops |
 | **Redis** | Caches and hot state: admission verdicts, triage's hot state, peer tasks, dedupe and locks of paths that do not go through the inbox | 004's rules |
 | **S3** | Large or append-only content: full evidence output, run records, patches, report attachments, routine leases and period records (003) | No new finding that cannot be backed by evidence; admission still lets alerts through |
 | **Onyx** | Searchable knowledge | The answer says the knowledge base is unavailable |
@@ -45,7 +45,8 @@ A **job** is one coding or review execution, queued in PostgreSQL and claimed by
 | §4, Storage: hot state in Redis with the Pod's own state as fallback, the record in S3, **"No new datastore"** | **Replaced.** The work object, its keys, runs, findings versions and locks are in PostgreSQL. Redis keeps caches and triage's hot state; S3 keeps full output and run records |
 | §5: a ledger entry's `ref` is the S3 key of the full output | **Kept.** The entries themselves are indexed in PostgreSQL |
 | §4: the work object, its keys and binding rules | **Kept**; this is the session |
-| §6: a `write` provider needs an approval step first | **Kept.** §4 below publishes by code, not through a tool the model holds |
+| §6 and §10: a `write` provider needs an approval step first | **Kept**, with one exception, adopted from 018 §8: for coding jobs, code pushes the job's own branch and opens a merge request without that step, and the person who merges is the approval |
+| §15: code review is another team's peer agent with its own entry, a read-only context server serves it, and changes are keyed `change:{host}:{repo}:{number}` | **Replaced.** Code review is Moose's own capability: review jobs in the queue of §4, a GitLab entry, the merge request key of §2. No peer registration or context server is needed for it |
 | 015's peer task store in Redis | **Kept** |
 
 ## 4. Coding jobs
@@ -54,7 +55,7 @@ The main agent stays in Moose. It reads, collects evidence, and delegates a job 
 
 1. A **runner** on the host claims a job and holds a lease. It dials out; Moose opens no connection to the host.
 2. The runner checks out the job's base commit into a fresh directory and runs the harness there as a second OS user, with limits on time, turns and cost.
-3. The runner takes the patch with `git diff` and re-runs the checks itself. It does not take the agent's word for either.
+3. The runner takes the patch with `git diff` and re-runs the checks itself. It does not take the agent's word for either. The checks run the repository's code, so they run as the second user, and the runner's own git never reads configuration from the job's directory.
 4. The control plane checks the patch (paths, size, secrets), pushes it to a `<bot name>/*` branch and opens the merge request. A person merges it.
 5. The runner kills the job's processes and deletes its directory. Review feedback starts a new job from the merge request's branch.
 
@@ -72,6 +73,7 @@ Rules:
 
 | 018 | Now |
 |---|---|
+| Opening summary and decision table, §1, §2 (one workspace per task, pause and resume, claim numbers, continuing from the log) | **Replaced** as the rows below say |
 | §3: brain, log and desk fail separately | **Kept** as a principle: the record lives outside the host that runs code |
 | §3–§4: the loop that edits code runs in Moose, the workspace is its tool | **Replaced** by a harness on the host (§4 above) |
 | §4–§6: task service, workspace manager, agent-sandbox, gVisor, git broker, `Workspace` interface, one paused workspace per task, checkpoints | **Replaced** for this first backend by the job queue, the runner and a fresh checkout per job |
@@ -79,7 +81,8 @@ Rules:
 | §7: nothing secret inside the workspace; gVisor; NetworkPolicy | **Replaced** by the rules and the accepted risk above |
 | §8: who decides what, and whom Moose listens to | **Kept** |
 | §9: task record and event log in S3, claim numbers, resuming a run mid-way | **Replaced**: PostgreSQL, leases, and re-running a lost job from its commit |
-| §9: a call is logged before it runs; CI failures get two automatic fixes | **Kept** |
+| §9: Moose logs its own tool calls and publishes before they run (a harness runs its tools on the host, where Moose cannot); CI failures get two automatic fixes | **Kept** |
+| §9: a task becomes a kind of work object; its state machine | **Replaced**: a task belongs to a session (§2 above), and code derives its state |
 | §10: what breaks | **Replaced** where it names S3 or a workspace; the time and attempt limits stay |
 | §11 phases; §12 Q1 (which cluster) and Q5 (is S3 enough) | **Replaced**: EC2, and PostgreSQL now |
 | §12 Q2, Q4, Q6, Q7 | **Open** |
