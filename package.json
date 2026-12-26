@@ -11,7 +11,9 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "npm run build:bot && npm run build:runner",
+    "build:bot": "tsc -p tsconfig.build.json",
+    "build:runner": "tsc -p tsconfig.runner.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

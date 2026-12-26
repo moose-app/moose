@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
 import { catalogSchema } from "./catalog.js";
+import { codingSchema } from "./harness.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
 
 export { ROUTINE_NAME, type Routine } from "./routines.js";
@@ -619,6 +620,8 @@ const fileSchema = z.object({
   // Routines by name (src/config/routines.ts): tasks run on a schedule, each from its own CronJob, and delivered by
   // the Outbox. Every routine is checked in full at startup, enabled or not.
   routines: routinesSchema,
+  // Coding tasks (src/config/harness.ts): read by the coding runner, not by the bot.
+  coding: codingSchema.optional(),
   // Where routines may deliver (Slack channels, Confluence spaces), and where dry runs go instead.
   outbox: outboxSchema,
   // Where routines keep their period records (lease, run.json, data, bundle, delivery results), under jobs/.
