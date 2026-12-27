@@ -33,6 +33,7 @@ export const INCIDENT_USAGE =
   "`writeup edit <impact|timeline|cause|handling|followups> <n> <text>`, `writeup edit title <text>`, `writeup add <section> <text> [M2]`, `writeup remove <section> <n>`, " +
   "`writeup cause confirmed`, `writeup publish <revision>` or `writeup discard`.";
 
+const NO_LINK = "I couldn't get the link to that evidence from Slack; try again shortly.";
 /** Threads of one session a draft reads. */
 const MAX_THREADS = 3;
 const TRANSCRIPT_CHARS = 30_000;
@@ -110,18 +111,27 @@ export class IncidentRecordCommands {
     const verb = words[1]!.toLowerCase().replace(/[.!?]+$/, "");
     const record = await this.o.db.transaction((tx) => this.records.get(tx, sessionId));
     if (!record || record.state === "discarded") return NONE;
+    if (verb !== "discard") {
+      const [gone] = await this.notPublic(record.doc, slack);
+      if (gone) return `The draft holds content of <#${gone}>, which is not a public channel now. \`write this up\` again to drop it.`;
+    }
     if (verb === "show") return this.shown(record);
     if (verb === "evidence") return this.evidence(record.doc);
     if (record.requester !== here.user) return `Only <@${record.requester}>, who asked for this draft, may change it. \`write this up\` makes a new revision that is yours.`;
     const section = SECTIONS.find((s) => s === words[2]?.toLowerCase());
     const n = Number(words[3]);
-    const rest = (skip: number) => slackText(task.text.trim().replace(new RegExp(`^(?:\\S+\\s+){${skip}}`), ""));
+    // Mentions go out as names, not Slack ids.
+    const rest = async (skip: number) => {
+      let text = task.text.trim().replace(new RegExp(`^(?:\\S+\\s+){${skip}}`), "");
+      for (const [mention, id] of [...text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)]) text = text.replace(mention, `@${await slack.userName(id!)}`);
+      return slackText(text);
+    };
     switch (verb) {
       case "edit":
-        if (words[2]?.toLowerCase() === "title" && words.length > 3) return this.retitle(record, rest(3));
-        return section && words.length > 4 && record.doc.sections[section][n - 1] ? this.write(here, record, section, rest(4), n - 1) : INCIDENT_USAGE;
+        if (words[2]?.toLowerCase() === "title" && words.length > 3) return this.retitle(record, await rest(3));
+        return section && words.length > 4 && record.doc.sections[section][n - 1] ? this.write(here, record, section, await rest(4), n - 1) : INCIDENT_USAGE;
       case "add":
-        return section && words.length > 3 ? this.write(here, record, section, rest(3)) : INCIDENT_USAGE;
+        return section && words.length > 3 ? this.write(here, record, section, await rest(3)) : INCIDENT_USAGE;
       case "remove":
         return section && record.doc.sections[section][n - 1] ? this.remove(record, section, n - 1) : INCIDENT_USAGE;
       case "cause":
@@ -138,11 +148,24 @@ export class IncidentRecordCommands {
   }
 
   private shown(r: IncidentRecord): string[] {
-    const foot =
-      r.state === "published"
-        ? `Published, revision ${r.revision}${r.page?.url ? `: <${r.page.url}|page>` : ""}. \`write this up\` or an edit starts a new revision.`
-        : `Draft, revision ${r.revision}. Nothing is written outside Slack until <@${r.requester}> sends \`writeup publish ${r.revision}\`; \`writeup discard\` drops it.`;
-    return [...slackLines(r.doc), foot];
+    return [...slackLines(r.doc), this.status(r)];
+  }
+
+  private status(r: IncidentRecord): string {
+    const publish = `\`writeup publish ${r.revision}\``;
+    if (r.state === "published") return `Published, revision ${r.revision}${r.page?.url ? `: <${r.page.url}|page>` : ""}. \`write this up\` or an edit starts a new revision.`;
+    if (ahead(r)) return `Draft, revision ${r.revision}. ${shows(r)} ${publish} finishes it.`;
+    if (r.page && !r.publishedAt) return `Draft, revision ${r.revision}. A failed publication may have left a page: ${publish} finishes it, \`writeup discard\` removes it.`;
+    return `Draft, revision ${r.revision}. Nothing of it is written outside Slack until <@${r.requester}> sends ${publish}; \`writeup discard\` drops it.`;
+  }
+
+  /** The channels of the record's evidence that are not public any more. */
+  private async notPublic(doc: Doc, slack: SlackReader): Promise<string[]> {
+    const out: string[] = [];
+    for (const c of new Set(doc.evidence.flatMap((e) => e.channel ?? []))) {
+      if ((await slack.channel(c)).kind !== "public") out.push(c);
+    }
+    return out;
   }
 
   private evidence(doc: Doc): string[] {
@@ -176,19 +199,18 @@ export class IncidentRecordCommands {
     if (unknown.length) return `There is no evidence ${unknown.join(", ")}; see \`writeup evidence\`.`;
     const body = clean(text.replace(CITE, ""), MAX_TEXT);
     if (!body) return INCIDENT_USAGE;
-    if (!cites.length && at !== undefined) cites.push(...record.doc.sections[section][at]!.cites);
     if (!cites.length) {
       if (section === "timeline") return "A timeline event needs its evidence: add an id in brackets, e.g. `[M2]`; see `writeup evidence`.";
       const ts = here.task.triggerTs!;
-      const own = { id: nextId(evidence, "M"), label: `a statement of its author: ${body.slice(0, 80)}`, channel: here.channel, ts };
+      const own = { id: nextId(evidence, "M"), label: `a statement of its author: ${clean(body, 80)}`, channel: here.channel, ts };
       evidence.push(own);
       cites.push(own.id);
     }
     try {
       for (const e of evidence) if (cites.includes(e.id) && !e.url && e.channel && e.ts) e.url = await here.slack.permalink(e.channel, e.ts);
     } catch (err) {
-      this.o.log.warn({ err }, "incident record: no link to the evidence");
-      return "I couldn't get the link to that evidence from Slack; try again shortly.";
+      this.o.log.warn({ err: errorText(err) }, "incident record: no link to the evidence");
+      return NO_LINK;
     }
     const list = [...record.doc.sections[section]];
     list[at ?? list.length] = { text: body, cites, by: here.user };
@@ -198,14 +220,15 @@ export class IncidentRecordCommands {
   private async draft(here: Here): Promise<string[] | string> {
     const old = await this.o.db.transaction((tx) => this.records.get(tx, here.sessionId));
     if (old?.publishing) return CHANGED;
-    const found = await this.gather(here, old && old.state !== "discarded" ? old.doc : undefined);
+    const earlier = old && old.state !== "discarded" ? old.doc : undefined;
+    const found = await this.gather(here, earlier && without(earlier, new Set(await this.notPublic(earlier, here.slack))));
     if (!found) return "There is nothing in this thread to write up yet.";
     let drafted;
     try {
       // Only what this run was shown may be cited.
       drafted = await draftSections(this.o.llm, found.sources, new Set(found.sources.lines.map((l) => l.slice(0, l.indexOf(" ")))));
     } catch (err) {
-      this.o.log.warn({ err }, "incident record: not drafted");
+      this.o.log.warn({ err: errorText(err) }, "incident record: not drafted");
       return old && old.state !== "discarded" ? "I couldn't draft it just now. The earlier draft is unchanged." : "I couldn't draft it just now; try again shortly.";
     }
     const doc: Doc = { ...found.doc, dropped: drafted.dropped };
@@ -213,7 +236,13 @@ export class IncidentRecordCommands {
     // Links for what is cited only: each is a Slack call.
     const cited = new Set(SECTIONS.flatMap((s) => doc.sections[s].flatMap((i) => i.cites)));
     for (const e of doc.evidence) {
-      if (cited.has(e.id) && !e.url && e.channel && e.ts) e.url = await here.slack.permalink(e.channel, e.ts).catch(() => undefined);
+      if (!cited.has(e.id) || e.url || !e.channel || !e.ts) continue;
+      try {
+        e.url = await here.slack.permalink(e.channel, e.ts);
+      } catch (err) {
+        this.o.log.warn({ err: errorText(err) }, "incident record: no link to the evidence");
+        return NO_LINK;
+      }
     }
     // Without its link a citation can't be followed: the statement goes.
     const linked = new Set(doc.evidence.filter((e) => e.url).map((e) => e.id));
@@ -245,13 +274,17 @@ export class IncidentRecordCommands {
       .filter(([platform, team, channel, ts]) => platform === "slack" && team === here.team && channel && ts && !(channel === here.channel && ts === here.threadTs))
       .map(([, , channel, ts]) => ({ channel: channel!, ts: ts! }))
       .sort((a, b) => Number(b.ts) - Number(a.ts));
-    const commands = INCIDENT_TRIGGERS.map((t) => new RegExp(`^@[^\\s]+\\s+(?:${t})[\\s.!?]*$`, "i"));
+    // Commands and questions to me are not events; the message that opens a thread may be both.
+    const botUserId = here.task.botUserId;
+    const mention = botUserId && `@${await here.slack.userName(botUserId)}`;
     const lines: string[] = [];
-    let memory: TriageMemory | undefined;
+    let memory: { of: TriageMemory; channel: string } | undefined;
     let root: string | undefined;
     let hidden = 0;
     let unread = 0;
-    let read = 0;
+    let leftOut = 0;
+    let longThreads = 0;
+    const threads: { channel: string; messages: Awaited<ReturnType<SlackReader["thread"]>> }[] = [];
     for (const t of [{ channel: here.channel, ts: here.threadTs }, ...others]) {
       const kind = await here.slack.channel(t.channel).then((c) => c.kind, () => undefined);
       if (kind !== "public") {
@@ -259,7 +292,7 @@ export class IncidentRecordCommands {
         else unread++;
         continue;
       }
-      if (read >= MAX_THREADS) {
+      if (threads.length >= MAX_THREADS) {
         unread++;
         continue;
       }
@@ -267,15 +300,21 @@ export class IncidentRecordCommands {
       try {
         all = await here.slack.thread(t.channel, t.ts);
       } catch (err) {
-        if (read === 0) throw err;
+        if (!threads.length) throw err;
         unread++;
         continue;
       }
-      read++;
-      memory ??= await this.o.memory(all, here.task.botUserId ?? "");
-      // My own messages are conclusions, not evidence; commands to me are not events.
-      const messages = all.filter((m) => m.userId !== here.task.botUserId && m.ts !== here.task.triggerTs && !commands.some((c) => c.test(m.text)));
-      for (const m of fitToBudget(prepare(messages), TRANSCRIPT_CHARS / MAX_THREADS).msgs) {
+      if (all.truncated) longThreads++;
+      const found = memory ? undefined : await this.o.memory(all, botUserId ?? "");
+      if (found) memory = { of: found, channel: t.channel };
+      // My own messages are conclusions, not evidence.
+      const messages = all.filter((m) => (!botUserId || m.userId !== botUserId) && m.ts !== here.task.triggerTs && (m.ts === t.ts || !mention || !m.text.includes(mention)));
+      threads.push({ channel: t.channel, messages });
+    }
+    for (const t of threads) {
+      const fitted = fitToBudget(prepare(t.messages), TRANSCRIPT_CHARS / threads.length);
+      leftOut += fitted.budgetDropped;
+      for (const m of fitted.msgs) {
         root ??= m.text;
         let e = evidence.find((x) => x.channel === t.channel && x.ts === m.ts);
         if (!e) {
@@ -286,7 +325,7 @@ export class IncidentRecordCommands {
       }
     }
     if (!lines.length) return undefined;
-    const triage = memory && triageEvidence(memory, evidence, lines);
+    const triage = memory && triageEvidence(memory.of, memory.channel, evidence, lines);
     const doc: Doc = {
       title: old?.kept.includes("title") ? old.title : clean(root ?? "", MAX_TITLE) || "Incident",
       sections: emptySections(),
@@ -295,30 +334,27 @@ export class IncidentRecordCommands {
       hidden,
       unread,
       dropped: 0,
+      leftOut,
+      longThreads,
     };
     for (const s of SECTIONS) if (old?.kept.includes(s)) doc.sections[s] = old.sections[s];
     if (old?.causeConfirmedBy) doc.causeConfirmedBy = old.causeConfirmedBy;
     return { doc, sources: { lines, ...(triage && { triage }) } };
   }
 
-  private async publish(here: Here, r: IncidentRecord, revision: number): Promise<string[] | string> {
-    if (revision !== r.revision) return `Name the revision you checked: \`writeup show\`, then \`writeup publish ${r.revision}\`.`;
-    if (r.state === "published") return `Revision ${r.revision} is published already.`;
+  private async publish(here: Here, seen: IncidentRecord, revision: number): Promise<string[] | string> {
+    if (revision !== seen.revision) return `Name the revision you checked: \`writeup show\`, then \`writeup publish ${seen.revision}\`.`;
+    if (seen.state === "published") return `Revision ${seen.revision} is published already.`;
     const { onyx, confluence } = this.o;
     if (!onyx || !confluence) return "I can't publish: Confluence or the knowledge base is not configured. The draft stays.";
-    if (!SECTIONS.some((s) => r.doc.sections[s].length)) return "The draft says nothing yet: there is nothing to publish.";
-    // A channel may have turned private since the draft.
-    const cited = new Set(SECTIONS.flatMap((s) => r.doc.sections[s].flatMap((i) => i.cites)));
-    const channels = new Set(r.doc.evidence.filter((e) => cited.has(e.id) && e.channel).map((e) => e.channel!));
-    for (const c of channels) {
-      if ((await here.slack.channel(c)).kind !== "public") return `The draft cites <#${c}>, which is not a public channel now. \`write this up\` again, or remove what cites it.`;
-    }
-    const users = new Set([here.user, ...(r.doc.causeConfirmedBy ? [r.doc.causeConfirmedBy] : []), ...SECTIONS.flatMap((s) => r.doc.sections[s].flatMap((i) => i.by ?? []))]);
+    if (!SECTIONS.some((s) => seen.doc.sections[s].length)) return "The draft says nothing yet: there is nothing to publish.";
+    const users = new Set([here.user, ...(seen.doc.causeConfirmedBy ? [seen.doc.causeConfirmedBy] : []), ...SECTIONS.flatMap((s) => seen.doc.sections[s].flatMap((i) => i.by ?? []))]);
     const names = new Map(await Promise.all([...users].map(async (u) => [u, await here.slack.userName(u)] as const)));
     const name = (u: string) => names.get(u) ?? u;
-    if (!(await this.o.db.transaction((tx) => this.records.claim(tx, r)))) return CHANGED;
+    const r = await this.o.db.transaction((tx) => this.records.claim(tx, seen));
+    if (!r) return CHANGED;
 
-    let page: Page | undefined = r.page ?? undefined;
+    let page: Page | undefined;
     try {
       page = await this.writePage(confluence, r, storageBody(r.doc, name, here.user));
       await onyx.upsert({
@@ -331,27 +367,38 @@ export class IncidentRecordCommands {
       await this.o.db.transaction((tx) => this.records.published(tx, r));
     } catch (err) {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
-      const written = (await this.o.db.transaction((tx) => this.records.get(tx, r.sessionId)))?.page?.url;
-      this.o.log.warn({ err, recordId: r.id, revision }, "incident record not published");
+      const now = await this.o.db.transaction((tx) => this.records.get(tx, r.sessionId));
+      this.o.log.warn({ err: errorText(err), recordId: r.id, revision }, "incident record not published");
       const why = err instanceof WriteRefused ? err.message : err instanceof ConfluenceError ? `Confluence answered ${err.status}.` : "The write failed; it has been logged.";
-      return `${why} The record is not fully published${written ? `: <${written}|the page> is written, the knowledge base is not` : ""}. \`writeup publish ${r.revision}\` tries again.`;
+      const left = page
+        ? `: <${page.url}|the page> shows revision ${revision}, the knowledge base does not`
+        : now?.page?.id && now.page.revision === revision
+          ? ": the page may already show it"
+          : "";
+      return `${why} The record is not fully published${left}. \`writeup publish ${revision}\` tries again.`;
     }
     // Adoption and time to a record are read from these and the rows.
     this.o.log.info({ recordId: r.id, revision, by: here.user, sinceThreadSec: Math.round(Date.now() / 1000 - Number(r.threadTs)), sinceDraftSec: Math.round((Date.now() - r.createdAt.getTime()) / 1000) }, "incident record published");
-    return `Published revision ${r.revision}: <${page.url}|Confluence page>, and saved to the knowledge base.`;
+    return `Published revision ${revision}: <${page.url}|Confluence page>, and saved to the knowledge base.`;
   }
 
-  /** Creates the record's page, or rewrites it. */
+  /** Creates the record's page, or rewrites it; creates it again when it is gone. */
   private async writePage(api: ConfluenceApi, r: IncidentRecord, body: string): Promise<Page> {
     const { space, parent } = this.o.target;
-    const save = (page: Page) => this.o.db.transaction((tx) => this.records.setPage(tx, r.id, page));
+    const save = (page: Page | null) => this.o.db.transaction((tx) => this.records.setPage(tx, r.id, page));
     // Titles are unique per space; the record's id keeps this one its own.
-    const title = `Incident: ${r.doc.title.slice(0, 120)} (${r.id.slice(0, 8)})`;
+    const title = `Incident: ${clean(r.doc.title, 120)} (${r.id.slice(0, 8)})`;
     if (r.page?.id) {
-      await api.updatePage(r.page.id, { title, body });
-      const page = { ...r.page, title };
-      await save(page);
-      return page;
+      const next = { ...r.page, title, revision: r.revision };
+      // Recorded first: the write can land and its answer be lost.
+      await save(next);
+      try {
+        await api.updatePage(r.page.id, { title, body });
+        return next;
+      } catch (err) {
+        if (notWritten(err)) await save(r.page);
+        if (!(err instanceof ConfluenceError && err.status === 404)) throw err;
+      }
     }
     // The parent is only a number: it must really be in the allowed space.
     const spaceId = (await api.spaceIds([space])).get(space);
@@ -361,22 +408,35 @@ export class IncidentRecordCommands {
     const pending = r.page?.title;
     const found = pending ? (await api.pagesTitled(spaceId, pending)).find((p) => String(p.parentId) === parent) : undefined;
     if (!found) await save({ title });
-    const made = found ?? (await api.createPage({ spaceId, parentId: parent, title, body }));
-    const page = { title, id: String(made.id), url: api.pageUrl(made) };
+    let made = found;
+    try {
+      made ??= await api.createPage({ spaceId, parentId: parent, title, body });
+    } catch (err) {
+      // Nothing was created, so there is nothing to look for or remove.
+      if (notWritten(err)) await save(null);
+      throw err;
+    }
+    const page = { title, id: String(made.id), url: api.pageUrl(made), revision: r.revision };
     await save(page);
     if (found) await api.updatePage(page.id, { title, body });
     return page;
   }
 
   /** Drops a draft. What was never published leaves nothing outside, a page from a failed publication included. */
-  private async discard(r: IncidentRecord): Promise<string> {
-    if (r.state === "published") return "It is published: there is no draft to discard.";
-    if (!(await this.o.db.transaction((tx) => this.records.claim(tx, r)))) return CHANGED;
+  private async discard(seen: IncidentRecord): Promise<string> {
+    if (seen.state === "published") return "It is published: there is no draft to discard.";
+    const r = await this.o.db.transaction((tx) => this.records.claim(tx, seen));
+    if (!r) return CHANGED;
+    // The page holds what the knowledge base does not: dropping the draft would leave it published.
+    if (ahead(r)) {
+      await this.o.db.transaction((tx) => this.records.release(tx, r.id));
+      return `I can't discard it. ${shows(r)} \`writeup publish ${r.revision}\` finishes it.`;
+    }
     const partial = !r.publishedAt && r.page;
     try {
       if (partial) await this.unpublish(r);
     } catch (err) {
-      this.o.log.warn({ err, recordId: r.id }, "incident record: page of a failed publication not removed");
+      this.o.log.warn({ err: errorText(err), recordId: r.id }, "incident record: page of a failed publication not removed");
       return err instanceof WriteRefused ? `${err.message} The draft stays.` : "I couldn't remove what the failed publication wrote; the draft stays. Try `writeup discard` again.";
     } finally {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
@@ -397,6 +457,8 @@ export class IncidentRecordCommands {
       if (spaceId) ids = (await confluence.pagesTitled(spaceId, title)).filter((p) => String(p.parentId) === this.o.target.parent).map((p) => String(p.id));
     }
     for (const page of ids) await confluence.deletePage(page);
+    // The page is gone: a later publish must not rewrite it, whatever happens below.
+    await this.o.db.transaction((tx) => this.records.setPage(tx, r.id, { title }));
     // Its upsert may have landed with the answer lost.
     await onyx.delete(kbId(r.id)).catch((err: unknown) => {
       if ((err as { status?: number }).status !== 404) throw err;
@@ -405,6 +467,26 @@ export class IncidentRecordCommands {
 }
 
 const kbId = (recordId: string) => `neotags-incident-${recordId}`;
+
+const errorText = (err: unknown) => redact(err instanceof Error ? err.message : String(err)).text;
+
+/** A write that Confluence certainly did not take. */
+const notWritten = (err: unknown) => err instanceof WriteRefused || (err instanceof ConfluenceError && err.status < 500);
+
+/** Whether a published record's page may show a revision that was not published. */
+const ahead = (r: IncidentRecord) => r.publishedRevision !== null && r.page?.revision !== undefined && r.page.revision !== r.publishedRevision;
+const shows = (r: IncidentRecord) => `The page${r.page?.url ? ` (<${r.page.url}|link>)` : ""} may already show revision ${r.page!.revision}, which is not published in full.`;
+
+/** `doc` without what was read in `channels`, and the statements that cite it. */
+function without(doc: Doc, channels: ReadonlySet<string>): Doc {
+  if (!channels.size) return doc;
+  const evidence = doc.evidence.filter((e) => !e.channel || !channels.has(e.channel));
+  const ids = new Set(evidence.map((e) => e.id));
+  const sections = emptySections();
+  for (const s of SECTIONS) sections[s] = doc.sections[s].filter((i) => i.cites.every((c) => ids.has(c)));
+  const { causeConfirmedBy, ...rest } = doc;
+  return { ...rest, evidence, sections, ...(causeConfirmedBy && sections.cause.length === doc.sections.cause.length && { causeConfirmedBy }) };
+}
 
 const keep = (doc: Doc, what: Section | "title"): Doc["kept"] => [...new Set([...doc.kept, what])];
 
@@ -423,7 +505,7 @@ function nextId(evidence: readonly Evidence[], kind: "M" | "E"): string {
  * The queries the triage's answer cites that have a link, added to `evidence`, and the answer as the model is shown it,
  * citing our ids. Follow-ups' queries stay out: a question asked elsewhere may shape them.
  */
-function triageEvidence(memory: TriageMemory, evidence: Evidence[], lines: string[]): string | undefined {
+function triageEvidence(memory: TriageMemory, channel: string, evidence: Evidence[], lines: string[]): string | undefined {
   const answer = memory.answer;
   if (!answer) return undefined;
   const ledger = new Ledger(() => undefined, { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) });
@@ -435,7 +517,7 @@ function triageEvidence(memory: TriageMemory, evidence: Evidence[], lines: strin
     let e = evidence.find((x) => x.url === url);
     if (!e) {
       const range = q.sql?.request_body.query;
-      e = { id: nextId(evidence, "E"), label: clean(cited.label, 120), url, ...(range && { window: [range.start_time, range.end_time] as [number, number] }) };
+      e = { id: nextId(evidence, "E"), label: clean(cited.label, 120), url, channel, ...(range && { window: [range.start_time, range.end_time] as [number, number] }) };
       evidence.push(e);
     }
     ids.set(cited.id, e.id);

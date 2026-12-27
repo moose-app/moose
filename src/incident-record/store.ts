@@ -11,6 +11,8 @@ export interface Page {
   title: string;
   id?: string;
   url?: string;
+  /** The revision last sent to the page, which may show it. */
+  revision?: number;
 }
 
 export interface IncidentRecord {
@@ -27,10 +29,12 @@ export interface IncidentRecord {
   publishing: boolean;
   createdAt: Date;
   publishedAt: Date | null;
+  publishedRevision: number | null;
 }
 
 const COLUMNS = `id, session_id AS "sessionId", team, channel, thread_ts AS "threadTs", revision, state, requester, doc, page,
-  coalesce(publishing_until > now(), false) AS publishing, created_at AS "createdAt", published_at AS "publishedAt"`;
+  coalesce(publishing_until > now(), false) AS publishing, created_at AS "createdAt", published_at AS "publishedAt",
+  published_revision AS "publishedRevision"`;
 
 export class PgIncidentRecords {
   async get(tx: Tx, sessionId: string): Promise<IncidentRecord | undefined> {
@@ -40,8 +44,6 @@ export class PgIncidentRecords {
 
   /** Undefined when the session got a record meanwhile. */
   async create(tx: Tx, r: Pick<IncidentRecord, "sessionId" | "team" | "channel" | "threadTs" | "requester" | "doc">): Promise<IncidentRecord | undefined> {
-    // Kept as long as session content.
-    await pgTx(tx).query("DELETE FROM incident_records WHERE updated_at < now() - make_interval(days => $1)", [RETENTION_DAYS]);
     const { rows } = await pgTx(tx).query<IncidentRecord>(
       `INSERT INTO incident_records (session_id, team, channel, thread_ts, requester, doc) VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (session_id) DO NOTHING RETURNING ${COLUMNS}`,
@@ -61,22 +63,25 @@ export class PgIncidentRecords {
     return rows[0];
   }
 
-  /** Holds revision `r` for publishing or removal; false when someone else has it or it changed. */
-  async claim(tx: Tx, r: IncidentRecord): Promise<boolean> {
-    const { rowCount } = await pgTx(tx).query(
+  /**
+   * Holds `r` for publishing or removal and returns it as it is now, its page included; undefined when someone else has
+   * it or its revision or state changed.
+   */
+  async claim(tx: Tx, r: IncidentRecord): Promise<IncidentRecord | undefined> {
+    const { rows } = await pgTx(tx).query<IncidentRecord>(
       `UPDATE incident_records SET publishing_until = now() + make_interval(secs => $3)
-       WHERE id = $1 AND revision = $2 AND (publishing_until IS NULL OR publishing_until <= now())`,
-      [r.id, r.revision, PUBLISH_MS / 1000],
+       WHERE id = $1 AND revision = $2 AND state = $4 AND (publishing_until IS NULL OR publishing_until <= now()) RETURNING ${COLUMNS}`,
+      [r.id, r.revision, PUBLISH_MS / 1000, r.state],
     );
-    return !!rowCount;
+    return rows[0];
   }
 
   async release(tx: Tx, id: string): Promise<void> {
     await pgTx(tx).query("UPDATE incident_records SET publishing_until = NULL WHERE id = $1", [id]);
   }
 
-  async setPage(tx: Tx, id: string, page: Page): Promise<void> {
-    await pgTx(tx).query("UPDATE incident_records SET page = $2, updated_at = now() WHERE id = $1", [id, JSON.stringify(page)]);
+  async setPage(tx: Tx, id: string, page: Page | null): Promise<void> {
+    await pgTx(tx).query("UPDATE incident_records SET page = $2, updated_at = now() WHERE id = $1", [id, page && JSON.stringify(page)]);
   }
 
   async published(tx: Tx, r: IncidentRecord): Promise<void> {
@@ -84,5 +89,11 @@ export class PgIncidentRecords {
       "UPDATE incident_records SET state = 'published', published_at = now(), published_revision = revision, publishing_until = NULL, updated_at = now() WHERE id = $1",
       [r.id],
     );
+  }
+
+  /** Drops records unchanged for as long as session content is kept. */
+  async purge(tx: Tx): Promise<number> {
+    const { rowCount } = await pgTx(tx).query("DELETE FROM incident_records WHERE updated_at < now() - make_interval(days => $1)", [RETENTION_DAYS]);
+    return rowCount ?? 0;
   }
 }

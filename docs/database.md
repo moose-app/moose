@@ -228,11 +228,16 @@ by code and answered to the sender alone:
 
 - Every statement cites evidence with a link: `M<n>`, a message of the session's public threads, or `E<n>`, a query the
   thread's triage cited. Code drops a model's statement without one and takes each event's time from its evidence.
-  A person's statement cites the ids in brackets, else (not in the timeline) the message that made it.
-- At most 3 threads are read. Threads that are not public are neither read nor kept; the draft says how many.
+  A person's statement, added or edited, cites the ids in brackets, else (not in the timeline) the message that made it.
+- Messages that mention the bot are not evidence, unless they open a thread.
+- At most 3 threads are read, sharing one budget; the draft says when messages were left out.
+- A record holding content of a channel that is no longer public is not shown, edited or published until
+  `write this up` drops that content.
+- Threads that are not public are neither read nor kept; the draft says how many.
 - Only who last asked for the draft may change, publish or discard it, and publishing names the revision shown.
   Nothing is written outside Slack before that. A stop holds the writes; `publish` again finishes a failed one, and
-  `discard` removes what a failed first publication wrote.
+  `discard` removes what a failed first publication wrote. After a later publication failed with the page written,
+  `discard` is refused: publish again.
 - One record per session, kept 180 days after its last change.
 - `incident-record` is a built-in route name.
 ## When the database fails

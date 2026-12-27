@@ -21,7 +21,7 @@ export interface Evidence {
   id: string;
   label: string;
   url?: string;
-  /** A message's place, so that its link can be asked for once cited, and its channel checked again. */
+  /** Where it was read, so that its channel can be checked again; a message's, to ask for its link once cited. */
   channel?: string;
   ts?: string;
   /** A query's window, in microseconds. */
@@ -48,6 +48,10 @@ export interface Doc {
   unread: number;
   /** Model statements left out for citing no evidence. */
   dropped: number;
+  /** Messages the model was not shown, to fit its budget. */
+  leftOut: number;
+  /** Threads longer than one read of Slack gives. */
+  longThreads: number;
 }
 
 export const emptySections = (): Record<Section, Item[]> => ({ impact: [], timeline: [], cause: [], handling: [], followups: [] });
@@ -101,6 +105,8 @@ export async function draftSections(llm: LlmClient, s: Sources, known: ReadonlyS
       else if (sections[name].length < MAX_ITEMS[name]) sections[name].push({ text, cites });
     }
   }
+  // An answer in another shape reads as empty: don't let it replace a draft.
+  if (!dropped && SECTIONS.every((s) => !sections[s].length)) throw new Error("the model's answer holds no statement");
   return { sections, dropped };
 }
 
@@ -162,6 +168,8 @@ export function slackLines(doc: Doc): string[] {
     ]),
     ...(doc.hidden ? [`:lock: ${doc.hidden} thread(s) of this session are not in a public channel. Nothing from them is in this draft.`] : []),
     ...(doc.unread ? [`:warning: ${doc.unread} thread(s) of this session were not read (over the limit, or Slack refused).`] : []),
+    ...(doc.leftOut ? [`:warning: ${doc.leftOut} message(s) were too many to read: the draft may miss what they say.`] : []),
+    ...(doc.longThreads ? [`:warning: ${doc.longThreads} thread(s) are too long: their latest messages were not read.`] : []),
     ...(doc.dropped ? [`_${doc.dropped} statement(s) of the model cited no evidence and were left out._`] : []),
   ];
 }

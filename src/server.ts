@@ -78,6 +78,7 @@ import { TaskCommands } from "./tasks/commands.js";
 import { PgTasks } from "./tasks/store.js";
 import { HandoverCommands } from "./handover/commands.js";
 import { createIncidentRecords } from "./incident-record/index.js";
+import { PgIncidentRecords } from "./incident-record/store.js";
 import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
@@ -143,7 +144,7 @@ const writeControls = createWriteControls({ cfg, db: database, post: (channel, t
 if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-const retention = database && startRetention(database, log);
+const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords())];
 // Config validation has made sure GitLab comes with the database.
 const gitlabApi = cfg.gitlab && new GitlabApi({ baseUrl: cfg.gitlab.baseUrl, token: cfg.secrets.gitlab!.token });
 const replies =
@@ -331,7 +332,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   peerSweeper?.stop();
   actions?.stop();
   jobQueue?.stop();
-  retention?.stop();
+  retention?.forEach((r) => r.stop());
   port?.drain();
   tasksApi?.stop();
   relayPort?.drain();
