@@ -2,6 +2,7 @@ import { z } from "zod";
 import { redact } from "../integrations/redact.js";
 import type { LlmClient } from "../llm/client.js";
 import { parseWith } from "../llm/json.js";
+import { CITATION } from "../triage/render.js";
 import type { TriageMemory } from "../triage/followup.js";
 
 // The handover note. Only what everyone in the company may read goes in: the caller passes such sources alone.
@@ -15,6 +16,8 @@ export type Note = Record<Field, string> & {
   evidence: { id: string; label: string }[];
   /** Threads of the task left out: narrower than the company. */
   hidden: number;
+  /** Threads that could have been read and were not: over the limit, or Slack refused. */
+  unread: number;
   /** Permalinks of the task's threads; a link shows nothing to someone outside its channel. */
   threads: string[];
 };
@@ -75,7 +78,15 @@ export async function draftNote(llm: LlmClient | undefined, s: Sources, onError:
       onError(err);
     }
   }
-  const cited = (text: string) => text.replace(/\[(E\d+)\]/g, (m, id: string) => (have.has(id) ? m : ""));
+  // Only ids the note lists: the receiver can resolve no other.
+  const listed = new Set(evidence.map((e) => e.id));
+  const cited = (text: string) =>
+    text.replace(CITATION, (_m, ids: string) =>
+      (ids.match(/E\d+/g) ?? [])
+        .filter((id) => listed.has(id))
+        .map((id) => `[${id}]`)
+        .join(""),
+    );
   const fields = Object.fromEntries(FIELDS.map((f) => [f, clean(cited(drafted?.[f] || known[f]))])) as Record<Field, string>;
   if (s.personNextStep) fields.nextStep = clean(s.personNextStep);
   return { ...fields, evidence };

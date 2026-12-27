@@ -100,12 +100,15 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   #   fileSummary: 1200                  #   description / contents / key facts of a file
   #   answer: 1200                       #   kb-ask answer
   #   ticket: 1500                       #   ticket-create draft
+  #   handover: 1500                     #   task handover note
   # summarizeMaxInputTokens: 60000       # prompt budget; default = contextWindow / 2 - outputTokens.summary
   # charsPerToken: 4                     # lower (e.g. 2-3) for CJK-heavy text so budgets are not overrun
 # database:                       # PostgreSQL for process state (docs/database.md); unset: what needs it stays off
 #   urlFromEnv: DATABASE_URL      # the runtime account; `migrate` uses DATABASE_MIGRATION_URL
 #   poolSize: 10                  # connections per Pod
 #   queryTimeoutMs: 2000
+# handover:                       # Slack `handover` of tasks (docs/database.md "Handover"); needs database and
+#   enabled: true                 # the im:write Slack scope
 # gitlab:                         # merge request comments that mention the bot (README "GitLab"); needs database.
 #   baseUrl: https://gitlab.example.com   # https only. Env: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET
 #   projects: [group/project]     # no other project is answered

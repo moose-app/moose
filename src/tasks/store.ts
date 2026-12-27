@@ -439,11 +439,6 @@ export class PgTasks {
     return this.ofSession(tx, await this.sessions.current(tx, sessionId));
   }
 
-  /** The session that now stands for the task's. */
-  async sessionOf(tx: Tx, id: string): Promise<string> {
-    return this.sessions.current(tx, (await this.row(tx, id))!.session_id);
-  }
-
   /** The task, held against other writes until the transaction ends; undefined for an unknown one. */
   async locked(tx: Tx, id: string): Promise<Task | undefined> {
     if (!(await this.row(tx, id, "FOR UPDATE"))) return undefined;

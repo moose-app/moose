@@ -11,6 +11,9 @@ CREATE TABLE task_handovers (
   to_user text NOT NULL,
   to_owner text NOT NULL,
   to_team text,
+  -- The two people's DMs with the bot: Slack's history and permalinks take no user id.
+  from_channel text NOT NULL,
+  to_channel text NOT NULL,
   -- What the receiver is sent: nothing from a source narrower than the company.
   note jsonb NOT NULL,
   state text NOT NULL DEFAULT 'draft' CHECK (state IN ('draft', 'offered', 'accepted', 'rejected', 'withdrawn')),

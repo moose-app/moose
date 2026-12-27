@@ -15,6 +15,7 @@ import { buildRoutes } from "../src/router/registry.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 import { sessionKey } from "../src/store/sessions.js";
+import { Router } from "../src/router/index.js";
 import { PgTasks } from "../src/tasks/store.js";
 import { PgTimers } from "../src/timers/store.js";
 import type { Task } from "../src/task.js";
@@ -27,7 +28,7 @@ const memory = {
     actions: [{ action: "rotate logs", who: "owner" }],
     evidence: [{ id: "E1", label: "disk at 100%" }, { id: "E9", label: "made up" }],
   },
-  evidence: [{ id: "E1" }],
+  evidence: [{ id: "E1" }, { id: "E2" }],
 } as unknown as TriageMemory;
 
 const llm = (reply: string, seen: { purpose?: string; text: string }[] = []): LlmClient => ({
@@ -49,8 +50,23 @@ it("drafts with the model, keeping only the triage's evidence ids, and from reco
   expect(plain.nextStep).toBe("rotate logs (owner)");
 });
 
+it("drops every id the note does not list, grouped ones too", async () => {
+  const reply = JSON.stringify({ ruledOut: "a [E7, E9] b (E1, E2) c \uff08E2\u3001E1\uff09" });
+  const note = await draftNote(llm(reply), { title: "T", transcripts: ["x"], memory }, () => {});
+  expect(note.ruledOut).toBe("a  b [E1] c [E1]");
+});
+
+it("answers `handover` to the sender alone", async () => {
+  const sent: unknown[] = [];
+  const notifier = { reply: async () => void sent.push("reply"), react: async () => {}, ephemeral: async (_t: unknown, user: string, text: string) => void sent.push([user, text]) };
+  const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never;
+  const routes = buildRoutes({ cfg: { routes: {} }, skills: [], context: () => undefined, notifier, log, handover: () => ({ run: async (t) => `ran ${t.text}` }) });
+  await new Router({ botName: "bot", notifier, routes, log }).handle({ id: "e", source: "slack", actor: { id: "U1" }, text: "handover list", reply: { kind: "slack", channel: "C1" } });
+  expect(sent).toEqual([["U1", "ran handover list"]]);
+});
+
 it("escapes what people and models wrote", () => {
-  const note = { goal: "<!channel>", conclusion: "", done: "", ruledOut: "", openQuestions: "", nextStep: "", deadline: "", evidence: [], hidden: 0, threads: [] };
+  const note = { goal: "<!channel>", conclusion: "", done: "", ruledOut: "", openQuestions: "", nextStep: "", deadline: "", evidence: [], hidden: 0, unread: 0, threads: [] };
   expect(renderNote("<@U1>", note)).not.toMatch(/<[!@]/);
 });
 
@@ -117,10 +133,17 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
 
   const slack = {
     botWorkspace: async () => ({ teamId: "T1" }),
-    userIdentity: async (id: string) => ({ bot: false, deleted: false, guest: id === "UGUEST", stranger: false, email: `${id.toLowerCase()}@example.com` }),
-    channel: async (id: string) => ({ id, name: id, kind: id === "CPUB" ? "public" : "private" }),
+    openDm: async (id: string) => {
+      if (id === "UNODM") throw new Error("missing_scope");
+      return `D${id}`;
+    },
+    userIdentity: async (id: string) => {
+      if (id === "UFLAKY") throw new Error("ratelimited");
+      return { bot: false, deleted: false, guest: id === "UGUEST", stranger: false, email: `${id.toLowerCase()}@example.com` };
+    },
+    channel: async (id: string) => ({ id, name: id, kind: id.startsWith("CPUB") ? "public" : "private" }),
     permalink: async (c: string, ts: string) => `https://example.com/${c}/${ts}`,
-    thread: async (c: string) => [{ ts: "1.0", userName: "a", text: c === "CPUB" ? "public words" : "secret words", files: [], bot: false }],
+    thread: async (c: string) => c === "CPUBNOREAD" ? Promise.reject(new Error("not_in_channel")) : [{ ts: "1.0", userName: "a", text: c === "CPUB" ? "public words" : "secret words", files: [], bot: false }],
   } as unknown as SlackReader;
 
   const say = (user: string, text: string, o: { channel?: string; thread?: string } = {}) =>
@@ -161,11 +184,12 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     expect(await say("UANN", `handover send ${h}`)).toContain("You stay responsible");
     expect((await get(id)).owner).toBe("slack:UANN");
     const [offer] = await dms();
-    expect(offer).toMatchObject({ to: "UBOB" });
+    expect(offer).toMatchObject({ to: "DUBOB" });
     expect(offer!.text).toContain("Friday &lt;EOD&gt;");
     expect(await say("UANN", `handover accept ${h}`)).toContain("no such handover");
     expect(await say("UBOB", `handover accept ${h}`)).toContain("It is yours now");
-    expect(await get(id)).toMatchObject({ owner: "slack:UBOB", team: "dev" });
+    // The receiver's verified email, as `tasks add` records an owner.
+    expect(await get(id)).toMatchObject({ owner: "ubob@example.com", team: "dev" });
     expect(await say("UBOB", `handover accept ${h}`)).toContain("is accepted");
     expect(await say("UANN", "handover <@UBOB>", { channel: "CPUB", thread: "1.0" })).toContain("Only its owner");
     expect(await steps(id)).toEqual(["drafted", "offered", "accepted"]);
@@ -179,7 +203,7 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     expect(await say("UANN", `handover ${id} <@UEVE>`)).toContain("already offered");
     expect(await say("UBOB", `handover reject ${h} on leave`)).toContain("stays with its owner");
     expect((await get(id)).owner).toBe("slack:UANN");
-    expect((await dms()).at(-1)).toMatchObject({ to: "UANN", text: expect.stringContaining("on leave") });
+    expect((await dms()).at(-1)).toMatchObject({ to: "DUANN", text: expect.stringContaining("on leave") });
     await say("UANN", `handover ${id} <@UBOB>`);
     await say("UANN", "handover send all");
     const again = await handoverId();
@@ -213,7 +237,88 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     await task("CPUB", "slack:UEVE", "3.0");
     await say("UANN", "handover all <@UBOB>");
     expect(await say("UANN", "handover send all")).toMatch(/Sent to[\s\S]*Sent to/);
-    expect((await dms()).map((d) => d.to)).toEqual(["UBOB", "UBOB"]);
+    expect((await dms()).map((d) => d.to)).toEqual(["DUBOB", "DUBOB"]);
+  });
+
+  it("reaches every task over repeated `handover all`, keeping what was drafted", async () => {
+    for (let i = 1; i <= 12; i++) await task("CPUB", i % 2 ? "slack:UANN" : "uann@example.com", `${i}.0`);
+    expect(await say("UANN", "handover all <@UBOB>")).toContain("2 more open tasks");
+    await say("UANN", `handover edit ${await handoverId()} done kept`);
+    prompts.length = 0;
+    expect(await say("UANN", "handover all <@UBOB>")).toContain("10 of your open tasks already have");
+    expect(prompts).toHaveLength(2);
+    expect(await sql("SELECT 1 FROM task_handovers WHERE state = 'draft'")).toHaveLength(12);
+    expect(await sql("SELECT 1 FROM task_handovers WHERE note->>'done' = 'kept'")).toHaveLength(1);
+    expect(await say("UANN", "handover all <@UBOB>")).toContain("12 of your open tasks already have");
+  });
+
+  it("takes one person's two forms of owner for the same", async () => {
+    const before = await task("CPUB", "slack:UANN", "1.0");
+    const after = await task("CPUB", "uann@example.com", "2.0");
+    for (const id of [before, after]) {
+      await say("UANN", `handover ${id} <@UBOB>`);
+      expect(await say("UANN", "handover send all")).toContain("Sent to");
+      await say("UBOB", `handover accept ${await handoverId()}`);
+      expect((await get(id)).owner).toBe("ubob@example.com");
+      // And back: the new owner is recognized by the email the task records.
+      await say("UBOB", `handover ${id} <@UANN>`);
+      expect(await say("UBOB", "handover send all")).toContain("Sent to");
+      await say("UANN", `handover reject ${await handoverId()}`);
+    }
+  });
+
+  it("reads a command with the sentence's punctuation", async () => {
+    const id = await task();
+    await say("UANN", `handover ${id} <@UBOB> team=dev.`);
+    const h = await handoverId();
+    expect(await say("UANN", "handover list!")).toContain(h);
+    expect(await say("UANN", "handover send all.")).toContain("Sent to");
+    expect(await say("UBOB", `handover accept ${h}.`)).toContain("It is yours now");
+    expect((await get(id)).team).toBe("dev");
+  });
+
+  it("counts what it did not read, and reads the latest threads first", async () => {
+    const id = await task("CPRIV", "slack:UANN", "9.0");
+    const { sessionId } = (await sql("SELECT session_id AS \"sessionId\" FROM tasks WHERE id = $1", [id]))[0];
+    const bind = (channel: string, ts: string) => tx((t) => sessions.bind(t, sessionId, sessionKey.slack("T1", channel, ts)));
+    for (const ts of ["8.0", "7.0", "6.0"]) await bind("CPRIV", ts);
+    await bind("CPUBNOREAD", "5.0");
+    for (const ts of ["4.0", "3.0", "2.0", "1.0"]) await bind("CPUB", ts);
+    const draft = await say("UANN", `handover ${id} <@UBOB>`);
+    expect(draft).toContain("Hidden: 4 private thread");
+    // One Slack refused, one over the limit of three.
+    expect(draft).toContain("Not read: 2 thread");
+    expect(draft).toContain("why now?");
+  });
+
+  it("says when Slack could not be asked about the receiver, or opened no DM", async () => {
+    const id = await task();
+    expect(await say("UANN", `handover ${id} <@UFLAKY>`)).toContain("try again shortly");
+    expect(await say("UANN", `handover ${id} <@UNODM>`)).toContain("couldn't open the direct messages");
+    expect(await sql("SELECT 1 FROM task_handovers")).toEqual([]);
+  });
+
+  it("reminds without deadlocking an answer that holds the task", async () => {
+    const id = await task();
+    await say("UANN", `handover ${id} <@UBOB>`);
+    await say("UANN", "handover send all");
+    const h = await handoverId();
+    await sql("UPDATE task_handovers SET offered_at = now() - interval '31 minutes'");
+    let held!: () => void;
+    const holding = new Promise<void>((r) => (held = r));
+    const answering = tx(async (t) => {
+      await tasks.locked(t, id);
+      held();
+      await new Promise((r) => setTimeout(r, 300));
+      // As `change` goes on: the handover after the task.
+      await pgTx(t).query("SELECT 1 FROM task_handovers WHERE id = $1 FOR UPDATE", [h]);
+    });
+    await holding;
+    // Outside the transaction's async context, as the poller is.
+    const reminding = commands.remind();
+    await answering;
+    await reminding;
+    expect((await dms()).map((d) => d.to)).toEqual(["DUBOB", "DUANN"]);
   });
 
   it("reminds the owner once of an unanswered offer", async () => {
@@ -225,7 +330,7 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     await sql("UPDATE task_handovers SET offered_at = now() - interval '31 minutes'");
     await commands.remind();
     await commands.remind();
-    expect((await dms()).map((d) => d.to)).toEqual(["UBOB", "UANN"]);
+    expect((await dms()).map((d) => d.to)).toEqual(["DUBOB", "DUANN"]);
     expect(await steps(id)).toEqual(["drafted", "offered", "reminded"]);
   });
 });
