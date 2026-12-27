@@ -536,6 +536,7 @@
         64
       ]
     },
+    {"id": "actionexecutor", "type": "external", "label": "Action executor", "sublabel": "one per cluster · restarts", "pos": [20, 790], "size": [180, 64]},
     {
       "id": "clusterreader",
       "type": "external",
@@ -903,6 +904,7 @@
       "fromSide": "right",
       "toSide": "left"
     },
+    {"id": "ax1", "from": "actionexecutor", "to": "peerrelay", "label": "claim · result", "variant": "security"},
     {
       "id": "cr1",
       "from": "clusterreader",

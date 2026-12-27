@@ -55,7 +55,8 @@ export function proposeTool(service: ActionService, run: ProposalRun): AgentTool
       made++;
       const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs });
       if (!p.ok) return reply(p.message, true);
-      return reply(`${p.existing ? "Already proposed" : "Proposed"}: action ${p.action.id} on cluster ${p.action.cluster}, awaiting approval. Nothing has run.`);
+      const at = p.action.state === "executing" ? "running now." : `${p.action.state === "approved" ? "approved" : "awaiting approval"}. Nothing has run.`;
+      return reply(`${p.existing ? "Already proposed" : "Proposed"}: action ${p.action.id} on cluster ${p.action.cluster}, ${at}`);
     },
   };
 }
