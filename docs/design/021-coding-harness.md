@@ -57,7 +57,7 @@ the check results from the runner.
    secret-looking name, the harness, skills and `PATH` are outside the checkout, and the checkout is clean at
    `baseCommit`.
 2. Check the harness's version against the adapter's range.
-3. Refuse a base with a submodule under a name the adapter hides: removing and restoring it would lose its files.
+3. Refuse a base with a checked-out submodule under a name the adapter hides: removing and restoring it would lose its files.
    Write the adapter's files (mode 600) into a new home outside the checkout, and remove the hidden names.
 4. Start the harness in the checkout with `PATH`, `HOME`, `TMPDIR`, `LANG`, `job.env` and the adapter's variables:
    nothing of the runner's own environment.

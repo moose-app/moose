@@ -35,7 +35,6 @@ const SECRET_ENV_NAME = new RegExp(SECRET_NAME.source, "i");
 /** Set by the runner. */
 const RESERVED_ENV = new Set(["PATH", "HOME", "TMPDIR", "LANG"]);
 
-/** Every job sets these; `maxCostUsd` is optional. */
 /** Give back the owner's rights on every directory under `dir`, so it can be removed. */
 async function writable(dir: string): Promise<void> {
   await chmod(dir, 0o700).catch(() => {});
@@ -44,6 +43,7 @@ async function writable(dir: string): Promise<void> {
   }
 }
 
+/** Every job sets these; `maxCostUsd` is optional. */
 const LIMITS = ["wallClockMs", "maxTurns", "maxTokens", "commandTimeoutMs", "maxPatchBytes", "killGraceMs"] as const;
 
 const STATUS: Partial<Record<HarnessReason, HarnessStatus>> = {
