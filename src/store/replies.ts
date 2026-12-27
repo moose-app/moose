@@ -48,11 +48,12 @@ export interface ReplyOutbox {
   add(tx: Tx, reply: NewReply): Promise<{ id: string; duplicate: boolean }>;
   /**
    * Leases up to `limit` replies, oldest first: pending ones that are due, and sending ones whose lease ran out.
-   * Concurrent callers get different replies. No order is promised across claims. With `onePerChannel`, at most one
-   * per channel (`target.kind` and `target.channel`), the least claimed and then the oldest, so that one that keeps
-   * failing does not hold up the rest; and none of a channel that has a live lease.
+   * Concurrent callers get different replies. No order is promised across claims. With `perChannel`, at most one per
+   * thread (`target.kind`, `channel` and `threadTs`; without `threadTs`, the channel's own), the least claimed and then
+   * the oldest, so that one that keeps failing does not hold up the rest; none of a thread that has a live lease; and no
+   * more than would give the channel `perChannel` live leases.
    */
-  claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }): Promise<ClaimedReply[]>;
+  claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; perChannel?: number }): Promise<ClaimedReply[]>;
   /**
    * Extends the lease; LeaseLost if another has taken the reply. A claim of several shares one ttl: call this just
    * before posting each.

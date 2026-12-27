@@ -167,7 +167,7 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
   return {
     async tick(stopped = () => false) {
       const limit = CONCURRENCY - running.size;
-      const claimed = limit > 0 ? await o.db.transaction((tx) => o.outbox.claim(tx, { holder: o.holder, ttlMs: leaseMs, limit, onePerChannel: true })) : [];
+      const claimed = limit > 0 ? await o.db.transaction((tx) => o.outbox.claim(tx, { holder: o.holder, ttlMs: leaseMs, limit, perChannel: 1 })) : [];
       // Not awaited: a slow channel holds up no other.
       const started = claimed.map((c) => {
         const p = one(c, stopped).finally(() => running.delete(p));

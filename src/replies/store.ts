@@ -54,26 +54,32 @@ export class PgReplyOutbox implements ReplyOutbox {
     return { id: found.rows[0]!.id, duplicate: true };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }) {
-    // A claim racing another picks the same row per channel, and then skips it: locked, or no longer due.
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; perChannel?: number }) {
+    // A claim racing another picks the same row per thread, and then skips it: locked, or no longer due.
     const { rows } = await pgTx(tx).query<Row>(
       `WITH live AS (
-         SELECT target->>'kind' AS kind, target->>'channel' AS channel FROM reply_outbox
+         SELECT target->>'kind' AS kind, target->>'channel' AS channel, target->>'threadTs' AS thread FROM reply_outbox
          WHERE state = 'sending' AND expires_at > clock_timestamp()
-       ), first AS (
-         SELECT DISTINCT ON (target->>'kind', target->>'channel') id FROM reply_outbox r
-         WHERE $5 AND ${DUE}
-           AND NOT EXISTS (SELECT FROM live WHERE live.kind = r.target->>'kind' AND live.channel IS NOT DISTINCT FROM r.target->>'channel')
-         ORDER BY target->>'kind', target->>'channel', attempts, seq
+       ), head AS (
+         SELECT DISTINCT ON (target->>'kind', target->>'channel', target->>'threadTs')
+           id, seq, attempts, target->>'kind' AS kind, target->>'channel' AS channel
+         FROM reply_outbox r
+         WHERE $5::int IS NOT NULL AND ${DUE}
+           AND NOT EXISTS (SELECT FROM live WHERE live.kind = r.target->>'kind' AND live.channel IS NOT DISTINCT FROM r.target->>'channel'
+             AND live.thread IS NOT DISTINCT FROM r.target->>'threadTs')
+         ORDER BY target->>'kind', target->>'channel', target->>'threadTs', attempts, seq
+       ), room AS (
+         SELECT id FROM (SELECT id, kind, channel, row_number() OVER (PARTITION BY kind, channel ORDER BY attempts, seq) AS n FROM head) h
+         WHERE n <= $5::int - (SELECT count(*) FROM live WHERE live.kind = h.kind AND live.channel IS NOT DISTINCT FROM h.channel)
        ), due AS (
          SELECT id FROM reply_outbox
-         WHERE ${DUE} AND (NOT $5 OR id IN (SELECT id FROM first))
+         WHERE ${DUE} AND ($5::int IS NULL OR id IN (SELECT id FROM room))
          ORDER BY seq LIMIT $3 FOR UPDATE SKIP LOCKED
        )
        UPDATE reply_outbox r SET maybe_sent = r.maybe_sent OR r.state = 'sending', state = 'sending', epoch = r.epoch + 1,
          attempts = r.attempts + 1, holder = $1, expires_at = ${LEASE_END("$2")}
        FROM due WHERE r.id = due.id RETURNING r.*`,
-      [o.holder, o.ttlMs, o.limit, new Date(), o.onePerChannel ?? false],
+      [o.holder, o.ttlMs, o.limit, new Date(), o.perChannel ?? null],
     );
     return rows
       .sort((a, b) => Number(a.seq) - Number(b.seq))
