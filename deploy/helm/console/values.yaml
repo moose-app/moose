@@ -1,0 +1,41 @@
+replicaCount: 1
+image:
+  repository: ""     # required: the image build-console-image.yml pushes (neotags-console)
+  tag: ""            # required
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+publicUrl: ""        # required: the origin users open, e.g. https://console.example.com
+apiUrl: ""           # required: the bot's in-cluster port, e.g. http://neotags:3001
+oidc:
+  issuer: ""         # required
+  clientId: ""       # required; redirect URI <publicUrl>/auth/callback
+  scopes: ""         # default "openid email"
+  groupsClaim: ""    # default groups
+# Who may sign in: set at least one.
+allowedEmailDomains: []
+allowedGroups: []
+sessionHours: 8      # 1 to 24: how long a sign-in lasts, and so how long a removed account keeps access
+notes: false         # true: signed-in users may add notes
+traceUrl: ""         # optional; see console/README.md
+
+# Required: a Secret with MOOSE_API_KEY, CONSOLE_OIDC_CLIENT_SECRET and CONSOLE_SESSION_SECRET.
+existingSecret: ""
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  tls: []
+
+# Who may reach the Pod, e.g. the ingress controller's namespace. Empty: not restricted by this chart.
+networkPolicy:
+  from: []
+
+resources:
+  requests: { cpu: 20m, memory: 64Mi }
+  limits: { memory: 256Mi }
+nodeSelector: {}
+affinity: {}
+tolerations: []

@@ -1,0 +1,12 @@
+image: { repository: ghcr.io/neotags/neotags-console, tag: ci }
+publicUrl: https://console.example.com
+apiUrl: http://neotags:3001
+oidc: { issuer: https://sso.example.com, clientId: console, scopes: openid email groups, groupsClaim: groups }
+allowedEmailDomains: [example.com]
+allowedGroups: [sre]
+sessionHours: 1
+notes: true
+traceUrl: https://o2.example.com/trace?conversation={conversation}
+existingSecret: console-secrets
+ingress: { enabled: true, className: internal, host: console.example.com, tls: [{ hosts: [console.example.com], secretName: console-tls }] }
+networkPolicy: { from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress } } }] }
