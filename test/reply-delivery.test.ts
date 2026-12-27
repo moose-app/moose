@@ -312,8 +312,8 @@ describe("reply delivery", () => {
     await vi.waitFor(() => expect(s.at).toHaveLength(6), { timeout: 3000, interval: 10 });
     await running.stop(1000);
     const after = s.at.slice(2);
-    expect(after[0]! - limitedAt).toBeGreaterThanOrEqual(495);
-    for (let i = 1; i < 4; i++) expect(after[i]! - after[i - 1]!).toBeGreaterThanOrEqual(90);
+    // One when the hold ends, then one per gap from there.
+    for (let i = 0; i < 4; i++) expect(after[i]! - limitedAt).toBeGreaterThanOrEqual(495 + i * 100);
   });
 
   it("claims only what the channel can post now", async () => {
@@ -359,6 +359,116 @@ describe("reply delivery", () => {
     // A time left standing would pass, and fire again and again.
     await delivery.tick();
     expect(delivery.nextToken()).toBeUndefined();
+  });
+
+  /** A database whose next transaction, once `hold` is called, commits and returns only after `open`. */
+  function gated(db: MemoryDatabase) {
+    let gate: Promise<void> | undefined;
+    let open!: () => void;
+    let committed!: () => void;
+    let held: Promise<void> = Promise.resolve();
+    return {
+      db: {
+        transaction: async <T>(fn: Parameters<MemoryDatabase["transaction"]>[0]) => {
+          const wait = gate;
+          gate = undefined;
+          const result = (await db.transaction(fn)) as T;
+          if (wait) {
+            committed();
+            await wait;
+          }
+          return result;
+        },
+      } as DeliveryOptions["db"],
+      hold() {
+        gate = new Promise((r) => (open = r));
+        held = new Promise((r) => (committed = r));
+        return held;
+      },
+      open: () => open(),
+    };
+  }
+  /** `postMessage` that answers when told to, then as `post` does. */
+  function slowPost(s: Awaited<ReturnType<typeof setup>>) {
+    const post = s.slack.api.chat.postMessage;
+    let refuse!: (err: Error) => void;
+    const answer = new Promise<never>((_, reject) => (refuse = reject));
+    s.slack.api.chat.postMessage = async () => {
+      s.slack.api.chat.postMessage = post;
+      return answer;
+    };
+    return (retryAfter: number) => refuse(slackError("slack_webapi_rate_limited_error", { retryAfter }));
+  }
+
+  it("holds a channel whose 429 comes after its bucket has refilled", async () => {
+    const s = await setup({ leaseMs: 5000, laneGapMs: 20 });
+    const to = (threadTs: string) => s.add({ target: { kind: "slack", team: "T1", channel: "C1", threadTs } });
+    await to("1.0");
+    const limit = slowPost(s);
+    const delivery = replyDelivery(s.options());
+    const first = await delivery.tick();
+    await new Promise((r) => setTimeout(r, 50));
+    await (await delivery.tick()).done;
+    limit(30);
+    await first.done;
+    await to("2.0");
+    await (await delivery.tick()).done;
+    expect(s.slack.posted).toEqual([]);
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["pending", 0], ["pending", 0]]);
+  });
+
+  it("posts once when a hold ends, whatever a claim was taking as it began", async () => {
+    const s = await setup({ leaseMs: 5000, laneGapMs: 10_000, laneBurst: 3 });
+    const to = (threadTs: string) => s.add({ target: { kind: "slack", team: "T1", channel: "C1", threadTs } });
+    await to("1.0");
+    const limit = slowPost(s);
+    const g = gated(s.db);
+    const delivery = replyDelivery(s.options({ db: g.db }));
+    const first = await delivery.tick();
+    await to("2.0");
+    await to("3.0");
+    const held = g.hold();
+    const second = delivery.tick();
+    await held;
+    limit(0.2);
+    await first.done;
+    g.open();
+    await (await second).done;
+    await new Promise((r) => setTimeout(r, 250));
+    await (await delivery.tick()).done;
+    expect(s.slack.posted).toHaveLength(1);
+  });
+
+  it("does not post a reply another worker took between its claim and its post", async () => {
+    const s = await setup();
+    await s.add();
+    const g = gated(s.db);
+    const held = g.hold();
+    const stalled = replyDelivery(s.options({ db: g.db })).tick();
+    await held;
+    await lapse();
+    await s.worker()();
+    g.open();
+    await (await stalled).done;
+    expect(s.slack.posted).toHaveLength(1);
+  });
+
+  it("is not stopped while a claim is still coming back", async () => {
+    const s = await setup({ leaseMs: 5000 });
+    await s.add();
+    const g = gated(s.db);
+    const held = g.hold();
+    const running = startDelivery(s.options({ db: g.db }));
+    // The first poll is still to come.
+    running.wake();
+    await held;
+    let stopped = false;
+    const stop = running.stop(1000).then((clean) => ((stopped = true), clean));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stopped).toBe(false);
+    g.open();
+    expect(await stop).toBe(true);
+    expect((await s.replies())[0]).toMatchObject({ state: "pending", attempts: 0 });
   });
 
   it("posts a thread's replies one at a time, in order", async () => {

@@ -47,7 +47,7 @@ class Stopping extends Error {}
 export interface Delivery {
   /** Claims and starts delivering; `done` resolves when what this call started has ended. */
   tick(stopped?: () => boolean): Promise<{ done: Promise<unknown> }>;
-  /** Resolves when nothing is being delivered. */
+  /** Resolves when nothing is being claimed or delivered. */
   idle(): Promise<unknown>;
   /** When the first channel the last claim found or left with no token gets one. */
   nextToken(): number | undefined;
@@ -91,7 +91,8 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
     const claimed = await o.db.transaction((tx) => o.outbox.claim(tx, { holder: o.holder, ttlMs: leaseMs, limit, perChannel: burst, room }));
     for (const c of claimed) {
       const lane = laneOf(c.reply);
-      lane.full = Math.max(lane.full, Date.now()) + gap;
+      // Held since `room` was counted: this reply is released unposted, and takes no token.
+      if (lane.held <= Date.now()) lane.full = Math.max(lane.full, Date.now()) + gap;
     }
     // From `start`: a token that came while the claim ran was not offered to it.
     const waits = [...lanes.values()].map((l) => Math.max(l.held, l.full - (burst - 1) * gap)).filter((at) => at > start);
@@ -134,14 +135,16 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
 
   async function deliver(c: ClaimedReply, sender: ReplySender, name: string, stopped: () => boolean): Promise<void> {
     const { reply, lease } = c;
-    const lane = laneOf(reply);
+    // Looked up at each use: a claim drops a full lane, also one whose reply is still being delivered.
+    const lane = () => laneOf(reply);
     /** Nothing posted, and no fault of the reply's: the claim does not count. */
     const release = (at: number, error?: string) => write((tx) => o.outbox.release(tx, lease, { retryAt: new Date(at), ...(error !== undefined && { error }) }));
     const rateLimited = (e: SendError, giveUp: typeof failed) => {
-      const until = Math.max(lane.held, Date.now() + e.retryAfterMs);
-      lane.held = until;
+      const limited = lane();
+      const until = Math.max(limited.held, Date.now() + e.retryAfterMs);
+      limited.held = until;
       // One post when the hold ends, then the sustained rate: no burst.
-      lane.full = until + (burst - 1) * gap;
+      limited.full = until + (burst - 1) * gap;
       o.log.warn({ reply: reply.id, lane: name, retryAfterMs: e.retryAfterMs, error: e.message }, "reply rate limited");
       if (Date.now() - reply.createdAt.getTime() > MAX_RATE_LIMITED_AGE_MS) return giveUp(c, `still rate limited a day after it was written: ${e.message}`);
       return release(until, e.message);
@@ -150,7 +153,7 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
     const renew = () => write((tx) => o.outbox.renew(tx, lease, leaseMs));
     if (stopped()) return release(Date.now());
     // Another reply of this claim may have been rate limited already.
-    if (lane.held > Date.now()) return release(lane.held, "channel rate limited");
+    if (lane().held > Date.now()) return release(lane().held, "channel rate limited");
 
     if (c.maybeSent) {
       let found: Receipt | "unsure" | undefined;
@@ -173,7 +176,7 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
 
     if (stopped()) return release(Date.now());
     // Another post of this claim, or the marker search, may have been rate limited meanwhile.
-    if (lane.held > Date.now()) return release(lane.held, "channel rate limited");
+    if (lane().held > Date.now()) return release(lane().held, "channel rate limited");
     await renew();
     let receipt: Receipt;
     try {
@@ -234,7 +237,7 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
       const started = await next;
       return { done: Promise.all(started) };
     },
-    idle: () => Promise.all(running),
+    idle: () => claiming.then(() => Promise.all(running)),
     nextToken: () => due,
   };
 }
