@@ -36,6 +36,9 @@ import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
 import { createClusterReader } from "./cluster-reader/tool.js";
+import { PgWorkspaceJobs } from "./job-queue/pg-store.js";
+import { createJobQueue } from "./job-queue/queue.js";
+import type { Inbox } from "./store/inbox.js";
 import { createSlack } from "./entries/slack.js";
 import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
@@ -190,6 +193,7 @@ let routines: Routines | undefined;
 // transport works without triage. Only triage's full run is offered consult, through triageConsult below.
 let relayPort: PortServer | undefined;
 let peerSweeper: { stop(): void } | undefined;
+let jobQueue: ReturnType<typeof createJobQueue> | undefined;
 let peerMetrics: PeerMetrics | undefined;
 let triageConsult: TriageConsult | undefined;
 
@@ -200,6 +204,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
   peerSweeper?.stop();
+  jobQueue?.stop();
   port?.drain();
   relayPort?.drain();
   try {
@@ -258,6 +263,17 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shu
 const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
 const clusterRoutes: Record<string, Route> = clusterReader ? { "/clusters/v1/": clusterReader.route } : {};
 
+// The job queue's runners (docs/design/019 §2) dial out to that port too. A job's result wakes its session through the
+// event inbox, which has no PostgreSQL implementation yet: assign it here.
+let inbox: Inbox | undefined;
+const runnerNames = Object.keys(cfg.jobQueue.runners);
+if (runnerNames.length > 0) {
+  if (!inbox) throw new Error("jobQueue.runners needs the event inbox, which this version does not have");
+  jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox, isDraining: () => shuttingDown, log });
+}
+const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
+const dialInRoutes = { ...clusterRoutes, ...jobRoutes };
+
 const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
 if (relayPeers.length > 0) {
   const store: PeerTaskStore = redis ? new RedisPeerTaskStore(redis, log) : new MemoryPeerTaskStore();
@@ -280,15 +296,19 @@ if (relayPeers.length > 0) {
     log,
   });
   // Shutdown 503s only pulls (the relay's own isDraining check); events, heartbeats and files go on until close.
-  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route, ...clusterRoutes }, log, name: "peer relay", drainAnswers503: false });
+  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route, ...dialInRoutes }, log, name: "peer relay", drainAnswers503: false });
   await relayPort.listen(cfg.peerRelay.port);
   peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
   const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
   triageConsult = createTriageConsult({ delegator, botName: cfg.bot.name });
   log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
-} else if (clusterReader) {
-  relayPort = createPortServer({ routes: clusterRoutes, log, name: "cluster relay", drainAnswers503: false });
+} else if (Object.keys(dialInRoutes).length > 0) {
+  relayPort = createPortServer({ routes: dialInRoutes, log, name: "relay", drainAnswers503: false });
   await relayPort.listen(cfg.peerRelay.port);
+}
+if (jobQueue) {
+  jobQueue.start();
+  log.info({ port: cfg.peerRelay.port, runners: runnerNames }, "job runners may connect");
 }
 if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 

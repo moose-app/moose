@@ -3,6 +3,7 @@ import { PiAdapter } from "./pi.js";
 import type { HarnessAdapter, HarnessLimits } from "./types.js";
 
 export { PiAdapter } from "./pi.js";
+export { runQueueRunner, type JobOutcome, type QueueRunnerOptions } from "./queue-client.js";
 export { runHarness, type RunOptions } from "./run.js";
 export * from "./types.js";
 

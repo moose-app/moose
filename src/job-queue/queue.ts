@@ -1,0 +1,191 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Logger } from "pino";
+import type { z } from "zod";
+import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "../entries/http.js";
+import { DatabaseUnavailable } from "../db/tx.js";
+import type { Inbox } from "../store/inbox.js";
+import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
+import type { Job, JobKind } from "../store/jobs.js";
+import type { JobStore } from "./pg-store.js";
+import { claimRequestSchema, completeRequestSchema, GRACE_MS, HEARTBEAT_SEC, heartbeatRequestSchema, LEASE_MS, MAX_RESULT_BYTES, POLL_WAIT_MS, RUNNER_PATH } from "./protocol.js";
+
+// Moose's side of the job queue: the runners' routes and the sweep that fails lost jobs. A finished job and the event
+// that wakes its session are written in one transaction.
+
+const SWEEP_MS = 30_000;
+const TICK_MS = 1_000;
+const REAP_LIMIT = 20;
+const MAX_REQUEST_BYTES = 1024;
+const JOB_PATH = new RegExp(`^${RUNNER_PATH}/jobs/([0-9a-f-]{36})/(heartbeat|complete)$`);
+
+export interface RunnerAccess {
+  /** The current key and, during a rotation, the next. */
+  keys: readonly string[];
+  kinds: readonly JobKind[];
+}
+
+export interface JobQueueOptions {
+  /** By runner name, which is the job's runnerId. */
+  runners: Readonly<Record<string, RunnerAccess>>;
+  db: Transactor;
+  jobs: JobStore;
+  inbox: Inbox;
+  isDraining: () => boolean;
+  log: Pick<Logger, "info" | "warn" | "error">;
+  /** Tests only, as are the other times. */
+  leaseMs?: number;
+  graceMs?: number;
+  heartbeatSec?: number;
+  pollWaitMs?: number;
+  sweepMs?: number;
+}
+
+/** PostgreSQL takes no NUL and no lone surrogate in jsonb: refused, the runner would send the same result for ever. */
+function storable(v: Json): Json {
+  // With the u flag a surrogate pair is one code point, so only lone ones match.
+  if (typeof v === "string") return v.replace(/[\0\uD800-\uDFFF]/gu, "\uFFFD");
+  if (Array.isArray(v)) return v.map(storable);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [storable(k) as string, storable(x)]));
+  return v;
+}
+
+export function createJobQueue(o: JobQueueOptions) {
+  const { jobs, log, leaseMs = LEASE_MS, graceMs = GRACE_MS } = o;
+  /** Cleared by an outage: leases that ran out while no runner could heartbeat get the grace period first. */
+  let graced = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  async function transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+    try {
+      return await o.db.transaction(fn);
+    } catch (err) {
+      if (err instanceof DatabaseUnavailable) graced = false;
+      throw err;
+    }
+  }
+
+  /** For what takes a job from its runner: claim and reap. */
+  async function takeover<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+    const result = await transaction(async (tx) => {
+      if (!graced) await jobs.deferExpired(tx, graceMs);
+      return fn(tx);
+    });
+    graced = true;
+    return result;
+  }
+
+  const wake = (tx: Tx, job: Job) => o.inbox.add(tx, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } });
+
+  async function sweep(): Promise<void> {
+    const lost = await takeover(async (tx) => {
+      const failed = await jobs.reap(tx, REAP_LIMIT);
+      for (const job of failed) await wake(tx, job);
+      return failed;
+    });
+    for (const j of lost) log.warn({ jobId: j.id, kind: j.kind, runner: j.runnerId, attempts: j.attempts }, "job failed: its runner was lost");
+  }
+
+  function authenticate(authorization: string | undefined): string | undefined {
+    const given = /^bearer\s+(\S+)\s*$/i.exec(authorization ?? "")?.[1];
+    let found: string | undefined;
+    // Every key is compared, whichever matches.
+    for (const [name, r] of Object.entries(o.runners)) for (const key of r.keys) if (keyMatches(given, key)) found ??= name;
+    return found;
+  }
+
+  function parse<T>(schema: z.ZodType<T>, body: unknown): T {
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) throw new HttpError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300));
+    return parsed.data;
+  }
+
+  async function claim(runner: string, kind: JobKind, closed: () => boolean): Promise<unknown> {
+    if (!o.runners[runner]!.kinds.includes(kind)) throw new HttpError(403, "kind_not_allowed", `this key may not claim ${kind} jobs`);
+    const until = Date.now() + (o.pollWaitMs ?? POLL_WAIT_MS);
+    for (;;) {
+      // Checked before each claim: a job handed to a closed connection would sit out its lease.
+      if (closed()) return undefined;
+      if (o.isDraining()) throw new HttpError(503, "shutting_down", "shutting down; ask again", 1);
+      const got = await takeover((tx) => jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs }));
+      if (got) {
+        const { job, lease } = got;
+        log.info({ jobId: job.id, kind, runner, attempt: job.attempts }, "job claimed");
+        return { job: { id: job.id, kind: job.kind, spec: job.spec, attempt: job.attempts }, lease: { epoch: lease.epoch }, heartbeatSec: o.heartbeatSec ?? HEARTBEAT_SEC };
+      }
+      if (Date.now() >= until) return { job: null };
+      await sleep(Math.min(TICK_MS, Math.max(0, until - Date.now())));
+    }
+  }
+
+  /** The job, if it is this runner's: another's, and an unknown one, answer like a lost lease. */
+  async function own(tx: Tx, runner: string, id: string): Promise<Job> {
+    const job = await jobs.get(tx, id);
+    if (job?.runnerId !== runner || !o.runners[runner]!.kinds.includes(job.kind)) throw new LeaseLost(`job ${id}`);
+    return job;
+  }
+
+  const route: Route = async (req, res) => {
+    let runner: string | undefined;
+    try {
+      runner = authenticate(header(req, "authorization"));
+      if (!runner) {
+        // The body stays unread, so the connection cannot be used again.
+        res.setHeader("connection", "close");
+        throw new HttpError(401, "unauthorized", "missing or wrong Authorization: Bearer key");
+      }
+      const name = runner;
+      const path = (req.url ?? "/").split("?")[0]!;
+      const [, id, action] = JOB_PATH.exec(path) ?? [];
+      if (path !== `${RUNNER_PATH}/claim` && !id) throw new HttpError(404, "not_found", "not found");
+      if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
+      if (!id) {
+        const { kind } = parse(claimRequestSchema, await readBody(req, MAX_REQUEST_BYTES, 413));
+        const reply = await claim(name, kind, () => res.destroyed);
+        if (reply !== undefined) sendJson(res, reply);
+        return;
+      }
+      if (action === "heartbeat") {
+        const { epoch } = parse(heartbeatRequestSchema, await readBody(req, MAX_REQUEST_BYTES, 413));
+        const reply = await transaction(async (tx) => {
+          await own(tx, name, id);
+          return jobs.heartbeat(tx, { jobId: id, epoch }, leaseMs);
+        });
+        return sendJson(res, reply);
+      }
+      const { epoch, state, result } = parse(completeRequestSchema, await readBody(req, MAX_RESULT_BYTES, 413));
+      const done = await transaction(async (tx) => {
+        await own(tx, name, id);
+        const job = await jobs.complete(tx, { jobId: id, epoch }, { state, result: storable(result) });
+        await wake(tx, job);
+        return job;
+      });
+      log.info({ jobId: id, runner, state: done.state }, "job completed");
+      sendJson(res, { state: done.state, result: done.result });
+    } catch (err) {
+      if (res.destroyed) return;
+      const e =
+        err instanceof HttpError ? err
+        : err instanceof LeaseLost ? new HttpError(409, "lease_lost", "the job is not this runner's any more")
+        : err instanceof DatabaseUnavailable ? new HttpError(503, "unavailable", "the database is unavailable; send again", 5)
+        : new HttpError(500, "internal_error", "internal error");
+      if (e.status === 500) log.error({ err, runner }, "job queue request failed");
+      else if (runner && e.status < 500) log.warn({ runner, code: e.code, error: e.message }, "job queue request refused");
+      if (e.retryAfterSec !== undefined) res.setHeader("retry-after", String(e.retryAfterSec));
+      sendJson(res, { detail: { code: e.code, message: e.message } }, e.status);
+    }
+  };
+
+  const tick = () => void sweep().catch((err: unknown) => log.warn({ err: (err as Error).message }, "job sweep failed"));
+
+  return {
+    route,
+    sweep,
+    /** Sweeps now, which starts the grace period, then every 30 s. */
+    start: () => {
+      tick();
+      timer = setInterval(tick, o.sweepMs ?? SWEEP_MS);
+      timer.unref();
+    },
+    stop: () => clearInterval(timer),
+  };
+}

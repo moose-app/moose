@@ -231,6 +231,10 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #                                 # cluster-a:
 #                                 #   description: production, payments and checkout   # what the model reads to pick a cluster
 #                                 #   keyFromEnv: CLUSTER_A_KEY   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
+# jobQueue:                       # coding and review job runners (docs/design/019 §2), dialing out to peerRelay.port; needs database.
+#   runners: {}                   # Not usable yet: startup refuses runners until the event inbox is built. One entry per runner:
+#                                 # review-pod: { keyFromEnv: REVIEW_RUNNER_KEY, kinds: [review] }   # >= 32 chars, its own
+#                                 #   nextKeyFromEnv: optional, for rotation; kinds: code | review
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:
 #     allowedChannels: [C0123456789]   # channel ids delivery.slack and owner.slack may name
@@ -300,6 +304,6 @@ telemetry:               # LLM traces over OTLP/HTTP (OpenObserve, Langfuse, an 
 logLevel: info
 # Secrets come from env: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN instead with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with jira.baseUrl), LLM_API_KEY (optional if the gateway needs none),
 # O2_AGENT_API_KEY (with o2Gateway.enabled), each jobsApi caller's keyFromEnv (with jobsApi.enabled), admission.keyFromEnv (with admission.enabled),
-# redis.urlFromEnv (with redis), database.urlFromEnv (with database), each peer's keyFromEnv/nextKeyFromEnv (with a peer not off), peerRelay.signingKeyFromEnv/nextSigningKeyFromEnv
+# redis.urlFromEnv (with redis), database.urlFromEnv (with database), each jobQueue runner's keyFromEnv/nextKeyFromEnv, each peer's keyFromEnv/nextKeyFromEnv (with a peer not off), peerRelay.signingKeyFromEnv/nextSigningKeyFromEnv
 # (with a peer not off; Ed25519 PKCS#8 PEM), MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
 # entry auth: requester; Ed25519 PKCS#8 PEM, a different key from the peer relay's).

@@ -54,7 +54,8 @@ src/mcp/                MCP clients (Streamable HTTP): allowlisted tools as pi A
 src/task.ts             Task / Notifier: origin-agnostic interfaces; skills never see the transport
 src/lang.ts             answer language rule (D13), shared by every entry: answerLang() for code-written text, LANGUAGE_RULE for prompts
 src/version.ts          neotags' version (package.json): the agent version of an entry without skill packs
-runner/                 coding harness runs (docs/design/021), the only TypeScript that may spawn a process and not part of the bot: run.ts (runHarness: limits, events, spans, checks), pi.ts (the Pi adapter), process.ts, patch.ts (git, never the checkout's config); no caller yet; `npm run build` emits it to dist-runner/
+src/job-queue/          coding and review job queue (docs/design/019 §2): protocol.ts (the /runners/v1/ shapes, shared with runner/), pg-store.ts (WorkspaceJobs on PostgreSQL), queue.ts (the routes on the relay port, lost-job sweep, grace after an outage); off until the event inbox is built
+runner/                 coding harness runs (docs/design/021), the only TypeScript that may spawn a process and not part of the bot: run.ts (runHarness: limits, events, spans, checks), pi.ts (the Pi adapter), process.ts, patch.ts (git, never the checkout's config), queue-client.ts (claims jobs from Moose; no spawning, no bot config); no caller yet; `npm run build` emits it to dist-runner/
 test/                   vitest; database.test.ts needs NEOTAGS_TEST_DATABASE_URL (a PostgreSQL superuser; skipped without)
 deploy/postgres/        roles.sql: the migration and runtime accounts
 deploy/helm/neotags/    Helm chart; deploy/helm/cluster-reader/: chart of a cluster's reader (its RBAC is pinned by test/cluster-reader-chart.test.ts); deploy/slack-app-manifest.yaml
@@ -62,7 +63,7 @@ executor/               executor sidecar image (Python stdlib + bubblewrap): san
 .github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR neotags-executor)
 ```
 
-Planned (don't pre-build): triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); sessions, tasks and jobs in PostgreSQL (the pool, migrations and the contracts in `src/store/` are built), and coding jobs on EC2 and review jobs, each claimed by its runner (docs/design/019).
+Planned (don't pre-build): triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); sessions and tasks in PostgreSQL (the pool, migrations, the contracts in `src/store/` and the job queue are built), and the coding runner on EC2 and the review runner (docs/design/019).
 
 ## Vocabulary
 
