@@ -59,6 +59,7 @@ export interface PodOptions {
   /** Stands in for the reply outbox, to make it fail. */
   outbox?: ReplyOutbox;
   concurrency?: number;
+  burst?: { windowSec: number; quietSec: number };
   store?: ArtifactStore;
   /** Edits of a triage's final answer never end. */
   stuckAtFinal?: boolean;
@@ -114,7 +115,7 @@ mcp: { servers: [{ name: o2, url: "http://o2.example.com/mcp", allowTools: [Sear
 skillPacks: { packs: [p] }
 o2Gateway: { enabled: true }
 agent: { entries: { triage: [p] } }
-triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }, channels: [C1], platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }], burst: { enabled: false } }
+triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }, channels: [C1], platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }], burst: ${o.burst ? JSON.stringify(o.burst) : "{ enabled: false }"} }
 `);
 
   let runCount = 0;

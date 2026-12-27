@@ -229,7 +229,9 @@ export function createDurableEntries(o: DurableOptions) {
             await detached(work, reply);
           },
           (tx, e) => {
-            const { reply, team } = e.payload as unknown as DetachedPayload;
+            const { work, reply, team } = e.payload as unknown as DetachedPayload;
+            // A dead triage keeps its claim: only `triage again` runs, and the notice says so.
+            if ("command" in work) return unavailableReply(tx, e, reply.channel, work.command.threadTs);
             return addReply(tx, `dead:${e.dedupeKey}`, team, reply.channel, reply.threadTs, { text: FAILED });
           },
         ),

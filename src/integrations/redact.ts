@@ -91,9 +91,8 @@ function isAlertKey(tok: string): boolean {
  * scans for a `://` from every word. Here the URLs are found from their `://` and their scheme walked backwards.
  * Every scan only moves forward, whatever tokens overlap.
  */
-function replaceUrlsAndTokens(text: string, replace: (match: string, isUrl: boolean) => string): string {
+function replaceUrlsAndTokens(text: string, urlRest: RegExp, replace: (match: string, isUrl: boolean) => string): string {
   const separator = /:\/\/(?=[^\s"'`<>,;])/g;
-  const urlRest = /:\/\/[^\s"'`<>,;]+/y;
   const token = /[A-Za-z0-9+/_=-]{32,}/g;
   const tokenFrom = (i: number) => ((token.lastIndex = i), token.exec(text));
   /** The first place in [from, to) where a scheme can begin: a letter at a word boundary; -1 when none. */
@@ -140,6 +139,11 @@ function replaceUrlsAndTokens(text: string, replace: (match: string, isUrl: bool
   }
 }
 
+/** A URL from its `://` on. */
+const URL_REST = /:\/\/[^\s"'`<>,;]+/y;
+/** In Slack's escaped text too, where `&` is written `&amp;`. */
+const ESCAPED_URL_REST = /:\/\/(?:&amp;|[^\s"'`<>,;])+/y;
+
 /**
  * `keepUrls` leaves http(s) URLs out of the random-token scan, for text whose links must still open (encoded queries,
  * document ids). The patterns of known secrets apply to them all the same.
@@ -164,7 +168,7 @@ export function redact(input: string, o: { keepUrls?: boolean } = {}): RedactRes
   // `/` belongs to base64 keys, but in a URL's path it joins the port and path into one long mixed token
   // (`5080/api/<org>/_search`) that reads as random: there, each path segment is judged alone. Only the path: a URL
   // ends at `,` or `;` (a CSV row goes on with other fields), and its query is judged like any other text.
-  text = replaceUrlsAndTokens(text, (m, isUrl) => {
+  text = replaceUrlsAndTokens(text, o.keepUrls ? ESCAPED_URL_REST : URL_REST, (m, isUrl) => {
     if (!isUrl) return random(m);
     if (o.keepUrls && /^https?:/i.test(m)) {
       // Slack's `<url|label>`: the label is ordinary text.

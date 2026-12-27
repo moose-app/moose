@@ -3,12 +3,15 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { migrate } from "../src/db/migrate.js";
 import { Dedupe } from "../src/entries/dedupe.js";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
+import { pino } from "pino";
+import { PgInbox } from "../src/inbox/pg.js";
+import { InboxWorker } from "../src/inbox/worker.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import { FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
 
@@ -331,6 +334,64 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     await p.mention("Ev1", "1796549901.000001", "stop");
     await expect.poll(async () => (await posts()).map((m) => m.text)).toEqual(["stopped"]);
     expect(await events()).toEqual([]);
+  });
+
+  it("tells a triage asked by mention and given up to use `triage again`", async () => {
+    const p = start({ outbox: failing((_, key) => key.startsWith("triage:")) });
+    await p.mention("Ev1", "1796549900.000001", "triage", "1796549700.000004");
+    await expect.poll(async () => (await posts()).map((m) => m.text), { timeout: 15_000 }).toEqual([expect.stringContaining("`triage again`")]);
+  });
+
+  const second = { group_key: "g2", firing_started_at: 1796549784980630 };
+
+  it("triages a burst once, and gives the other thread a short reply", async () => {
+    const p = start({ burst: { windowSec: 5, quietSec: 1 } });
+    await p.alert("Ev1", ALERT_TS);
+    await p.alert("Ev2", "1796549785.000001", second);
+    await expect.poll(async () => (await posts()).map((m) => m.thread_ts).sort(), { timeout: 15_000 }).toEqual([ALERT_TS, "1796549785.000001"]);
+    await expect.poll(async () => (await posts()).filter((m) => m.text.includes("summary from full")).map((m) => m.thread_ts), { timeout: 15_000 }).toEqual([ALERT_TS]);
+  });
+
+  /** A burst led by a firing that never gathers it. */
+  const otherLeads = (state: MemoryTriageState, alertKey: string) => state.joinBurst(alertKey, { firing: "other", channel: "C1", groupKey: "x", labels: {} }, 60_000);
+  const BURST_KEY = "https://o2.example.com|default/a1";
+
+  it("triages a burst member alone when its leader never gathers, after its event is done", async () => {
+    const real = globalThis.setTimeout;
+    // The member's fallback wait: the window and a minute.
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((f: () => void, ms?: number) => real(f, ms === 67_000 ? 500 : ms)) as never);
+    try {
+      const state = new MemoryTriageState();
+      await otherLeads(state, BURST_KEY);
+      const p = start({ state, burst: { windowSec: 7, quietSec: 1 } });
+      await p.alert("Ev1", ALERT_TS);
+      await expect.poll(async () => (await posts()).map((m) => m.text), { timeout: 15_000 }).toEqual([expect.stringContaining("summary from full")]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps a resumed leader on its own burst", async () => {
+    const state = new MemoryTriageState();
+    const burst = { windowSec: 1, quietSec: 0.2 };
+    const a = start({ state, burst, mode: "hang" });
+    await a.alert("Ev1", ALERT_TS);
+    await expect.poll(async () => (await posts()).length).toBe(1);
+    // The window passes, and another firing opens the alert's next burst.
+    await sleep(1500);
+    await otherLeads(state, BURST_KEY);
+    await pods.pop()!.stop();
+    start({ state, burst });
+    await expect.poll(async () => (await posts()).map((m) => m.text), { timeout: 15_000 }).toEqual([expect.stringContaining("summary from full")]);
+  });
+
+  it("adds its counters into another worker's metrics, one series each", async () => {
+    const p = start();
+    await p.mention("Ev1", "1796549901.000001", "hello");
+    await idle();
+    const other = new InboxWorker({ db: p.db, inbox: new PgInbox(), holder: "other", log: pino({ level: "silent" }), concurrency: 1, settleMs: 0 });
+    const count = () => other.render([p.durable.worker]).filter((l) => l.startsWith("neotags_inbox_wait_seconds_count"));
+    await expect.poll(count).toEqual(["neotags_inbox_wait_seconds_count 1"]);
   });
 
   it("says triage is unavailable, once, when the database is down, and leaves a mention for Slack to resend", async () => {
