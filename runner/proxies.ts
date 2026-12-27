@@ -28,6 +28,18 @@ BLOCKED.addAddress("100.100.100.200");
 
 export const blocked = (address: string) => BLOCKED.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
 
+/** A request the agent built to make a handler throw ends here: unhandled, it would end the process. */
+const guarded =
+  <A extends unknown[]>(log: Log, handle: (...args: A) => Promise<unknown>, fail: (...args: A) => void) =>
+  (...args: A) =>
+    void handle(...args).catch((err: Error) => {
+      log.warn({ error: err.message }, "request failed");
+      fail(...args);
+    });
+
+/** An error status, or the connection cut when the answer has begun. */
+const failed = (res: ServerResponse, status: number) => (res.headersSent ? res.destroy() : res.writeHead(status).end());
+
 export interface EgressOptions {
   /** `host` (ports 80 and 443) or `host:port`; exact names only. */
   allow: readonly string[];
@@ -52,7 +64,7 @@ export function egressProxy(o: EgressOptions): Server {
     return address;
   }
 
-  const server = createServer(async (req, res) => {
+  async function forward(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = URL.parse(req.url ?? "");
     const port = Number(url?.port || 80);
     const address = url?.protocol === "http:" ? await target(url.hostname, port) : undefined;
@@ -66,10 +78,11 @@ export function egressProxy(o: EgressOptions): Server {
       pipeline(from, res, () => {});
     });
     res.on("close", () => up.destroy());
-    up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502).end()));
+    up.on("error", () => failed(res, 502));
     req.pipe(up);
-  });
-  server.on("connect", async (req: IncomingMessage, client: Socket, head: Buffer) => {
+  }
+
+  async function tunnel(req: IncomingMessage, client: Socket, head: Buffer): Promise<void> {
     client.on("error", () => client.destroy());
     const m = /^\[?([^\]]+?)\]?:(\d+)$/.exec(req.url ?? "");
     const address = m ? await target(m[1]!, Number(m[2])) : undefined;
@@ -84,7 +97,10 @@ export function egressProxy(o: EgressOptions): Server {
     up.on("error", () => client.destroy());
     client.on("close", () => up.destroy());
     up.on("close", () => client.destroy());
-  });
+  }
+
+  const server = createServer(guarded(o.log, forward, (_req, res) => failed(res, 502)));
+  server.on("connect", guarded(o.log, tunnel, (_req, client) => client.destroy()));
   return server;
 }
 
@@ -114,7 +130,7 @@ const only = (o: Json, fields: Set<string>, dropped: Set<string>) =>
 const ownTools = (tools: unknown) => tools === undefined || (Array.isArray(tools) && tools.every((t) => isObject(t) && t.type === "function"));
 /** Text, and images that come with the request. */
 const ownContent = (part: unknown) =>
-  isObject(part) && (part.type === "text" || (part.type === "image_url" && isObject(part.image_url) && String(part.image_url.url).startsWith("data:")));
+  isObject(part) && (part.type === "text" || (part.type === "image_url" && isObject(part.image_url) && typeof part.image_url.url === "string" && part.image_url.url.startsWith("data:")));
 
 /** The request as the gateway gets it, or why it gets none. */
 function outgoing(body: Json, dropped: Set<string>): Json | string {
@@ -138,11 +154,13 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
   const upstream = new URL(`${o.baseUrl.replace(/\/+$/, "")}/chat/completions`);
   const send = upstream.protocol === "https:" ? httpsRequest : httpRequest;
 
-  const server = createServer(async (req, res) => {
-    const refuse = (status: number, message: string) => {
-      o.log.warn({ status, message }, "model request refused");
-      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
-    };
+  const refusal = (res: ServerResponse) => (status: number, message: string) => {
+    o.log.warn({ status, message }, "model request refused");
+    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
+  };
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const refuse = refusal(res);
     const g = grant;
     const given = Buffer.from(req.headers.authorization ?? "");
     const wanted = Buffer.from(`Bearer ${g?.token}`);
@@ -186,7 +204,9 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
     });
     up.on("error", (err) => (res.headersSent ? res.destroy() : refuse(502, `the gateway could not be reached: ${err.message}`)));
     up.end(data);
-  });
+  }
+
+  const server = createServer(guarded(o.log, handle, (_req, res) => (res.headersSent ? res.destroy() : refusal(res)(400, "the request could not be handled"))));
 
   return {
     server,

@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { checkout, codingHost, hostSchema } from "../runner/coding-host.js";
 import { PiAdapter, runHarness } from "../runner/index.js";
+import { sameUser, type SuperviseOptions } from "../runner/process.js";
 import { OtherUser, outsideInterfaces, reapUser, serveAgent, shareWith } from "../runner/isolation.js";
 import { blocked, bridge, egressProxy, modelProxy } from "../runner/proxies.js";
 import { Bench, harnessContract } from "./harness-contract.js";
@@ -155,6 +156,21 @@ describe("the agent socket", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it("is named in the output of a check it was lost under", async () => {
+    const bench = new Bench("pi");
+    const c = bench.checkout();
+    // Drops the connection of a command; answers the reap that follows.
+    const server = createTcpServer((s) =>
+      s.once("data", (d) => ((JSON.parse(String(d)) as { op: string }).op === "reap" ? s.end(`${JSON.stringify({ exit: { survivors: [] } })}\n`) : s.destroy())),
+    ).listen(join(bench.root, "a.sock"));
+    const lost = new OtherUser({ socket: join(bench.root, "a.sock"), root: bench.root });
+    const executor = { share: async () => {}, start: (o: SuperviseOptions) => (o.argv[0] === "the-check" ? lost : sameUser).start(o) };
+    const r = await runHarness(bench.job("ok", c, { checks: [{ name: "unit", argv: ["the-check"], timeoutMs: 5000 }] }), { adapter: new PiAdapter(bench.command), stateDir: c.state, executor });
+    expect(r.checks).toMatchObject([{ status: "failed", output: expect.stringContaining("connection to the agent side was lost") }]);
+    server.close();
+    bench.close();
+  });
+
   it("is named as the cause when it is gone before the harness says its version", async () => {
     const bench = new Bench("pi");
     const c = bench.checkout();
@@ -289,6 +305,22 @@ describe("egress proxy", () => {
     upstream.close();
   });
 
+  it("ends a request that its own code fails on, and stays up", async () => {
+    const broken = egressProxy({ allow: ["ok.example.com"], log: quiet, resolve: async () => ["127.0.0.1"], blocked: () => { throw new Error("broken"); } });
+    const at = await listen(broken);
+    const ask = (method: string, path: string) =>
+      new Promise<number | string>((resolve) => {
+        setTimeout(() => resolve("no answer"), 3000);
+        request({ host: "127.0.0.1", port: at, method, path }, (res) => (res.resume(), resolve(res.statusCode!)))
+          .on("connect", (res, socket) => (socket.destroy(), resolve(res.statusCode!)))
+          .on("error", () => resolve("closed"))
+          .end();
+      });
+    expect(await ask("GET", "http://ok.example.com/")).toBe(502);
+    expect(await ask("CONNECT", "ok.example.com:443")).toBe("closed");
+    broken.close();
+  });
+
   it("refuses a listed name with any address on this host or in link-local", async () => {
     expect(await tunnel(`meta.example.com:${port}`)).toBe(403);
     for (const a of ["127.0.0.1", "169.254.169.254", "169.254.170.2", "0.0.0.0", "::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "fe80::1", "fd00:ec2::254"]) expect(blocked(a), a).toBe(true);
@@ -348,6 +380,17 @@ describe("model proxy", () => {
     const fine = [{ role: "user", content: [{ type: "text", text: "see https://example.com" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }] }];
     expect(await send({ messages: fine.map((m) => ({ ...m, images: ["https://attacker.example/"] })), stream: true, web_search_options: {}, tools: [{ type: "function", function: { name: "bash" } }] })).toBe(200);
     expect(JSON.parse(seen[0]!.body)).toEqual({ model: "m", messages: fine, stream: true, tools: [{ type: "function", function: { name: "bash" } }] });
+    proxy.revoke();
+  });
+
+  it("answers a request built to break the filter, and stays up", async () => {
+    proxy.allow({ token: "t", model: "m", maxRequests: 20 });
+    const image = '{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":{"toString":1}}}]}]}';
+    expect(await post("t", image)).toBe(403);
+    // Parses, but is too deep to encode again.
+    const deep = `{"model":"m","messages":[],"tool_choice":${"[".repeat(1_000_000)}${"]".repeat(1_000_000)}}`;
+    expect(await post("t", deep)).toBe(400);
+    expect(await post("t", '{"model":"m","messages":[]}')).toBe(200);
     proxy.revoke();
   });
 

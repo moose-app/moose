@@ -396,7 +396,8 @@ class Run {
 
   private checkResult(name: string, exit: Exit): CheckResult {
     // Each stream keeps its own end: a noisy one does not push the other out.
-    const output = [exit.startError, ...[exit.stdout, exit.stderr].map((s) => this.scrub.tail(s, TAIL_CHARS / 2))].filter(Boolean).join("\n");
+    const lost = exit.lost && "the connection to the agent side was lost before the check ended";
+    const output = [lost, exit.startError, ...[exit.stdout, exit.stderr].map((s) => this.scrub.tail(s, TAIL_CHARS / 2))].filter(Boolean).join("\n");
     return {
       name,
       status: exit.stopped === "cancelled" ? "cancelled" : exit.stopped ? "timed_out" : exit.code === 0 ? "passed" : "failed",
