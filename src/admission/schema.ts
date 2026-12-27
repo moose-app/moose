@@ -71,6 +71,10 @@ export const AdmissionRequest = z.object({
 });
 export type AdmissionRequest = z.infer<typeof AdmissionRequest>;
 
+// Who the service catalog says owns the group's alert (§11). `basis` may gain values: alert, runtime, not_found, conflict.
+const route = z.object({ team: z.string(), channel: z.string(), basis: z.string() });
+export type Route = z.infer<typeof route>;
+
 const result = z.object({
   group_key: z.string(),
   id: z.string().regex(/^adm_[0-9a-f]{32}$/),
@@ -78,6 +82,7 @@ const result = z.object({
   reason: Reason,
   note: z.string().max(300).optional(),
   source: Source,
+  route: route.optional(),
 });
 
 export const AdmissionResponse = z.object({

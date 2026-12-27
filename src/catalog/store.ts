@@ -14,6 +14,10 @@ const MAX_LOGGED = 200;
 // Redacted first: a secret cut in half no longer matches its pattern.
 const logged = (v: string): string => redact(v).text.slice(0, MAX_LOGGED);
 
+/** An alert's labels as far as a log may show them. */
+export const loggedLabels = (labels: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(LOGGED_LABELS.filter((l) => Object.hasOwn(labels, l)).map((l) => [l, logged(labels[l]!)]));
+
 const digest = (files: readonly CatalogFile[]): string => createHash("sha256").update(JSON.stringify(files)).digest("hex");
 
 /**
@@ -84,9 +88,23 @@ export class CatalogStore {
   }
 
   byAlert(labels: Readonly<Record<string, string>>): Lookup {
-    return this.count("alert", this.catalog.byAlert(labels), () =>
-      Object.fromEntries(LOGGED_LABELS.filter((l) => Object.hasOwn(labels, l)).map((l) => [l, logged(labels[l]!)])),
-    );
+    return this.count("alert", this.catalog.byAlert(labels), () => loggedLabels(labels));
+  }
+
+  /**
+   * The owner of an alert: by its selectors, else by its `cluster` and `namespace`. Admission asks at every evaluation,
+   * so this only counts; the caller logs.
+   */
+  route(labels: Readonly<Record<string, string>>): { lookup: Lookup; by: "alert" | "runtime" } {
+    let lookup = this.catalog.byAlert(labels);
+    let by: "alert" | "runtime" = "alert";
+    // Not after a conflict: the runtime would settle by guess what the selectors leave open.
+    if (!lookup.matched && lookup.reason === "not_found" && labels.namespace) {
+      lookup = this.catalog.byRuntime(labels.cluster || undefined, labels.namespace);
+      by = "runtime";
+    }
+    this.metrics.lookup("route", lookup.matched ? "matched" : lookup.reason);
+    return { lookup, by };
   }
 
   byRepo(project: string, path?: string): Lookup {
@@ -123,7 +141,17 @@ export class CatalogStore {
   }
 }
 
-/** The configured catalog, watched for changes; undefined without `catalog.path`. Throws when it is not valid. */
-export function createCatalog(cfg: Config["catalog"], log: Logger): CatalogStore | undefined {
-  return cfg.path ? new CatalogStore({ path: cfg.path, log }).watch(cfg.reloadSec) : undefined;
+/**
+ * The configured catalog, watched for changes; undefined without `catalog.path`. Throws when it is not valid, unless
+ * `optional`: then it is logged and the process runs without a catalog until restarted.
+ */
+export function createCatalog(cfg: Config["catalog"], log: Logger, optional = false): CatalogStore | undefined {
+  if (!cfg.path) return undefined;
+  try {
+    return new CatalogStore({ path: cfg.path, log }).watch(cfg.reloadSec);
+  } catch (err) {
+    if (!optional) throw err;
+    log.error({ err }, "service catalog not loaded; running without it until restarted");
+    return undefined;
+  }
 }

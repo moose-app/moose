@@ -9,6 +9,7 @@ import { type Decide, decideAdmit, newId, type Override } from "./decide.js";
 import { groupHash } from "./fingerprint.js";
 import type { AdmissionMetrics, ShedReason } from "./metrics.js";
 import { createResolver } from "./resolve.js";
+import type { Router } from "./route.js";
 import { AdmissionRequest, type AdmissionResponse, type Reason, type Source } from "./schema.js";
 
 // POST /internal/v1/admissions (docs/design/013): the cache, single-flight and deadline around `decide` (cases, checks and policy per group).
@@ -26,7 +27,12 @@ export interface AdmissionOptions {
   pod?: string;
   /** The verdict cache, shared with the Slack commands; default: built from `redis`. */
   cache?: AdmissionCache;
+  /** Adds each group's owner to the answer (§11); absent without a service catalog. */
+  route?: Router;
 }
+
+/** The most one request spends on routes, which hold the event loop. */
+const ROUTE_MS = 50;
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
   !s.excludeFolderIds.includes(r.alert.folder_id) && (!s.orgs.length || s.orgs.includes(r.org)) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
@@ -118,6 +124,11 @@ export function createAdmission(o: AdmissionOptions) {
           } finally {
             held--;
           }
+        }
+        // Past the verdicts and never cached with them: each request's own labels and the catalog in use. Takes a little
+        // of the margin at most, so a request cut off by its deadline has routes too. A full pool sheds the work.
+        if (o.route && budgetMs > 0 && shed !== "busy") {
+          o.route(req, results, Math.min(performance.now() + ROUTE_MS, started + budgetMs + Math.min(ROUTE_MS, cfg.marginMs / 2)));
         }
         const startedAt = new Map(req.groups.map((g) => [g.group_key, g.firing_started_at]));
         for (const r of results) {
