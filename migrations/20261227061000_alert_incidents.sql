@@ -4,11 +4,11 @@ CREATE TABLE alert_incidents (
   id uuid PRIMARY KEY,
   -- O2 platform and org: alerts group only within one.
   scope text NOT NULL,
-  -- The member firings the shown conclusion covers.
-  concluded jsonb NOT NULL DEFAULT '[]',
+  -- The member firings the shown conclusion covers; NULL until the primary's triage ends.
+  concluded jsonb,
   updates integer NOT NULL DEFAULT 0,
   closed boolean NOT NULL DEFAULT false,
-  -- One caller at a time edits the finished reply.
+  -- The primary's triage while it runs, then one caller at a time that edits the finished reply. Renewed while held.
   claimed_by text,
   claimed_until timestamptz,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()

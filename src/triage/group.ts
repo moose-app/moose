@@ -13,10 +13,6 @@ const differ = (a: string | undefined, b: string | undefined) => a !== undefined
 const cluster = (x: AlertEvent) => label(x, "cluster", "k8s_cluster_name");
 const namespace = (x: AlertEvent) => label(x, "namespace", "k8s_namespace_name");
 
-/** Whether the alert names anything it could be grouped by. */
-export const groupable = (e: AlertEvent, g: Grouping) =>
-  !!(label(e, "host", "node") || cluster(e) || label(e, "dc") || g.parents.some((r) => e.groupLabels[r.on]));
-
 /**
  * Whether `e` belongs to the incident `primary` leads: same channel, O2 platform and org, onset within the window of
  * the primary's, and either a configured parent rule, or the first identity both have (host, then cluster, then dc with

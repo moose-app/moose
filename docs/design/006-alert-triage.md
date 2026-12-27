@@ -392,13 +392,16 @@ What step 1 implements, and where it differs from §2 to §7:
   incident) and joins the run record. Members the shown conclusion never saw are marked so: after a first look only,
   a failed update or the last allowed one. A member of O2 priority `urgentPriority` or more urgent is also announced in
   the primary's thread. A burst of several firings never joins another's incident, only leads one; a firing alone in
-  its burst ends the burst when it can be grouped. `@bot split` and `@bot merge <thread link>` do by hand what code
+  its burst ends the burst as it joins one. `@bot split` and `@bot merge <thread link>` do by hand what code
   didn't; a rule split from an incident never joins it again, nor the one that takes it over. When the primary gets no
-  answer, its members are triaged alone; when its Pod dies, its triage goes with it, as a burst's does (a split button
-  or `triage again` recovers one; with `inbox.triage` the event runs again). One caller at a time edits a finished
-  reply, under a claim in the incident's row. Incidents are in PostgreSQL (`src/triage/incidents.ts`), one session
+  answer, its members are triaged alone. While its triage runs the primary renews a claim on the incident's row; an
+  incident with no conclusion and no live claim takes no more alerts, and each Pod looks every minute for one with
+  members and triages them alone (the dead primary's own triage is lost, as a burst's is, unless `inbox.triage` runs
+  its event again). The same claim lets one caller at a time edit a finished reply, and one that ran out tells the
+  others to finish the edit. Incidents are in PostgreSQL (`src/triage/incidents.ts`), one session
   each, holding the members' alert keys, and kept 30 days; the threads stay in the triage state, so a split or merge
-  works for 24 hours. Differs from §3: PostgreSQL, not Redis (019); resolved events aren't read, so a group closes by
+  works for 24 hours (without Redis a restart loses that state: a split still triages the member, the primary's reply
+  stays as it was). Differs from §3: PostgreSQL, not Redis (019); resolved events aren't read, so a group closes by
   its window alone; a later alert with an earlier onset doesn't take over.
 - **First look**: a short agent run (`triage.firstLook`, default 10 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a

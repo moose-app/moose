@@ -25,14 +25,14 @@ import {
   type TriageMemory,
 } from "./followup.js";
 import type { ClusterReader, ClusterReadData } from "../cluster-reader/tool.js";
-import { groupable, related, type ServiceOf } from "./group.js";
-import type { Incident, Incidents, Member } from "./incidents.js";
+import { related, type ServiceOf } from "./group.js";
+import { CLAIM_MS, primaryClaim, type Incident, type Incidents, type Member } from "./incidents.js";
 import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";
 import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
 import { inboxRun } from "../inbox/context.js";
-import { isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
+import { FIRING_TTL_MS, isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
 import {
   citedIds,
   citedIn,
@@ -181,8 +181,6 @@ const MAX_LINKED = 12;
  * paced first post and its link.
  */
 const MEMBER_GRACE_MS = 60_000;
-/** How long a claim on an incident's reply outlives its holder; the holder renews it while it works. */
-const CLAIM_MS = 60_000;
 
 const NOTES = [
   "This answer goes to the alert's Slack thread through submit_output: code writes the message from it, so the skill's Slack form and its link rules don't apply.",
@@ -368,8 +366,11 @@ export class TriageService {
   private inflight = new Set<Promise<void>>();
   /** Set by drain(): a burst member's late check no longer starts a triage on a Pod that is going away. */
   private stopping = false;
+  private sweeper?: NodeJS.Timeout;
 
-  constructor(private o: TriageOptions) {}
+  constructor(private o: TriageOptions) {
+    if (this.grouping) this.sweeper = setInterval(() => this.background(this.sweep(), {}), CLAIM_MS).unref();
+  }
 
   private now(): Date {
     return this.o.now?.() ?? new Date();
@@ -790,7 +791,10 @@ export class TriageService {
       if (resumed) {
         const s = await this.o.state.snapshot(firing);
         // Finished before its Pod was lost: only what a thread still lacks is posted.
-        if (s && s.seq >= FINAL_SEQ) return this.background(this.fanOut(firing, s), ctx);
+        if (s && s.seq >= FINAL_SEQ) {
+          this.background(this.resume(firing), ctx);
+          return this.background(this.fanOut(firing, s), ctx);
+        }
       }
       const b = this.o.cfg.triage.burst;
       const member = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels };
@@ -972,6 +976,7 @@ export class TriageService {
     const lang = this.langOf(e.channel);
     const end: Omit<TriageSpanOutcome, "threads"> = { outcome: "failed", phases: {}, input: "", captureContent: this.o.captureContent ?? false };
     let threads = 0;
+    let letGo: (() => Promise<void>) | undefined;
     try {
       await this.show(firing, own, 1, renderPending(lang));
       triageEvent(span, "reply.pending");
@@ -981,18 +986,24 @@ export class TriageService {
       // Only O2's own posts are grouped: never a request, a follow-up or an alert split out.
       let leads = run.incidentId;
       if (run.burst && this.grouping) {
-        // Only a firing that is all of its burst joins another's incident: its burst ends here, so none joins it after.
-        // A burst of several is triaged as a burst, and only leads.
-        const g = this.o.cfg.triage.grouping;
-        if (burst && (await this.o.state.burst(firing)).members.length <= 1 && groupable(e, g)) await this.o.state.closeBurst(burstKey(e), firing);
-        const alone = !burst || (await this.o.state.burst(firing)).members.length <= 1;
-        const place = await this.joinIncident(e, firing, alone);
+        // Only a firing that is all of its burst joins another's incident, and its burst ends as it does, so none joins
+        // it after. A primary keeps its burst open until the full run.
+        const mayJoin = async () => {
+          if (!burst) return true;
+          const alone = async () => (await this.o.state.burst(firing)).members.length <= 1;
+          if (!(await alone())) return false;
+          await this.o.state.closeBurst(burstKey(e), firing);
+          return alone();
+        };
+        const place = await this.joinIncident(e, firing, mayJoin);
         if (place.grouped) {
           end.outcome = "grouped";
           return;
         }
         leads = place.leads;
       }
+      // Held while this triage runs: a claim that runs out tells others it died (sweep).
+      if (leads) letGo = await this.hold(leads, primaryClaim(firing));
       if (burst) await this.gather(e, firing, waitedMs);
       // Read at each run's start: the full run also covers firings that joined after the first look began.
       const groupsNow = async () => (burst ? await this.groupsOf(e, firing) : [{ groupKey: e.groupKey, labels: e.groupLabels }]);
@@ -1147,10 +1158,14 @@ export class TriageService {
       if (inboxRun.getStore()) await record();
       // Before the final reply: a join that sees it finds what it covers.
       // Only the full run is given the incident: without its answer, the conclusion covers none of the others.
-      if (leads) await this.concluded(leads, fullOut ? grouped.map((m) => m.firing) : [], !!shown);
+      // No answer on a Pod that is going away: left unconcluded, for another to triage the members (sweep).
+      const settled = !!shown || !this.stopping;
+      if (leads && settled) await this.concluded(leads, fullOut ? grouped.map((m) => m.firing) : [], !!shown);
       await this.show(firing, own, FINAL_SEQ, await listed(final, true));
       // Alerts that joined or left while the runs went on, or, after no answer at all, their own triages.
-      if (leads) this.background(shown ? this.refresh(leads) : this.disband(leads, firing), { firing });
+      await letGo?.();
+      letGo = undefined;
+      if (leads && settled) this.background(shown ? this.refresh(leads) : this.disband(leads, firing), { firing });
       triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
       await record();
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
@@ -1158,6 +1173,7 @@ export class TriageService {
       end.error = err instanceof Error ? err.message : String(err);
       throw err;
     } finally {
+      await letGo?.();
       endTriageSpan(span, { ...end, threads });
     }
   }
@@ -1183,15 +1199,15 @@ export class TriageService {
 
   /**
    * Places the firing in an incident. `grouped` when another alert leads it: this thread then only points there, and
-   * that triage is brought up to date. Else the firing is triaged here, `leads` naming the incident it leads; only
-   * that when it isn't `alone` in its burst, and nothing when the database fails.
+   * that triage is brought up to date. Else the firing is triaged here, `leads` naming the incident it leads, none
+   * when the database fails.
    */
-  private async joinIncident(e: AlertEvent, firing: string, alone: boolean): Promise<{ grouped: boolean; leads?: string }> {
+  private async joinIncident(e: AlertEvent, firing: string, mayJoin: () => Promise<boolean>): Promise<{ grouped: boolean; leads?: string }> {
     const g = this.o.cfg.triage.grouping;
     let at: { member: Member; primary: Member; alerts: number };
     try {
       const link = await this.permalink(e.channel, e.ts, firing);
-      at = await this.o.incidents!.join({ firing, alert: e, ...(link && { link }) }, (p) => alone && related(p, e, g, this.o.serviceOf), g.windowSec * 1_000_000);
+      at = await this.o.incidents!.join({ firing, alert: e, ...(link && { link }) }, (p) => related(p, e, g, this.o.serviceOf), g.windowSec * 1_000_000, mayJoin);
     } catch (err) {
       this.o.log.warn({ err, firing }, "triage: incident not joined; triaging the alert alone");
       return { grouped: false };
@@ -1221,6 +1237,42 @@ export class TriageService {
         .reply(t.channel, t.ts, renderUrgentJoin(a, this.langOf(t.channel)), metadata)
         .catch((err: unknown) => this.o.log.warn({ err, firing: primary.firing, channel: t.channel }, "triage: urgent alert not announced"));
     }
+  }
+
+  /** Claims the incident for `owner` and renews the claim until the returned call, which releases it. */
+  private async hold(id: string, owner: string): Promise<() => Promise<void>> {
+    const incidents = this.o.incidents!;
+    const warn = (err: unknown) => this.o.log.warn({ err, incident: id }, "triage: incident claim not kept");
+    let last: Promise<unknown> = incidents.claim(id, owner, CLAIM_MS).catch(warn);
+    await last;
+    const beat = setInterval(() => (last = last.then(() => incidents.claim(id, owner, CLAIM_MS)).catch(warn)), CLAIM_MS / 3).unref();
+    return async () => {
+      clearInterval(beat);
+      // A renewal still in flight would take the claim again after the release.
+      await last;
+      await incidents.release(id, owner).catch(warn);
+    };
+  }
+
+  /** Takes up what a Pod that died left of its incidents. Every Pod runs it each CLAIM_MS. */
+  async sweep(): Promise<void> {
+    if (this.stopping) return;
+    const { disband, refresh } = await this.o.incidents!.stranded();
+    for (const id of disband) {
+      const primary = (await this.o.incidents!.get(id))?.primary.firing;
+      this.o.log.warn({ incident: id, primary }, "triage: incident left without a conclusion; triaging its members alone");
+      if (primary) await this.disband(id, primary);
+    }
+    for (const id of refresh) await this.refresh(id);
+  }
+
+  /** An inbox event run again after its final reply: what was to follow that reply may not have. */
+  private async resume(firing: string): Promise<void> {
+    const i = this.grouping ? await this.o.incidents!.find(firing) : undefined;
+    if (!i) return;
+    // The primary's own claim, if it died holding it.
+    if (i.primary.firing === firing) await this.o.incidents!.release(i.id, primaryClaim(firing));
+    await (i.closed ? this.disband(i.id, i.primary.firing) : this.refresh(i.id));
   }
 
   /** The triage of an alert that left its incident, in the replies its threads have. */
@@ -1253,7 +1305,7 @@ export class TriageService {
     const owner = randomUUID();
     if (!(await incidents.claim(id, owner, CLAIM_MS))) return;
     // A run may wait in the queue far longer than a claim lasts.
-    const beat = setInterval(() => void incidents.claim(id, owner, CLAIM_MS).catch(() => {}), CLAIM_MS / 3).unref();
+    const letGo = await this.hold(id, owner);
     let listed: string[] | undefined;
     try {
       for (;;) {
@@ -1273,8 +1325,7 @@ export class TriageService {
         if (!(await this.reconclude(id))) break;
       }
     } finally {
-      clearInterval(beat);
-      await incidents.release(id, owner);
+      await letGo();
     }
     // A change, or the primary's final reply, may have found the claim taken.
     const after = await incidents.get(id);
@@ -1326,11 +1377,13 @@ export class TriageService {
       {},
       { ledger },
     );
-    const out = run?.record.output;
-    if (!run || !out) {
+    // Never submitted (shutting down, rate limited): no attempt to count.
+    if (!run) return false;
+    const out = run.record.output;
+    if (!out) {
       // The attempt counts against maxUpdates.
       await incidents.conclude(id, incident.concluded, true);
-      this.o.log.warn({ firing, incident: id, reason: run?.record.reason }, "triage: incident conclusion not updated");
+      this.o.log.warn({ firing, incident: id, reason: run.record.reason }, "triage: incident conclusion not updated");
       return false;
     }
     if (onlyAgentEvidence(ledger, citedIds(out))) out.confidence = "low";
@@ -1385,14 +1438,17 @@ export class TriageService {
   private async split(memberId: string, user: string): Promise<string> {
     // Past the triage state's day, there are no replies left to set right.
     const at = await this.o.incidents!.of(memberId);
-    if (at && !(await this.o.state.snapshot(at.primary.firing))) return "That incident is too old to split. `triage again` in the alert's thread triages it anew.";
+    if (at && this.now().getTime() - at.createdAt.getTime() > FIRING_TTL_MS) return "That incident is too old to split. `triage again` in the alert's thread triages it anew.";
+    // Without Redis a restart loses the replies' state: the split still works, the first alert's reply stays as it is.
+    const lost = at && !(await this.o.state.snapshot(at.primary.firing));
     const out = await this.o.incidents!.split(memberId);
     if (!out) return "That alert isn't grouped with another anymore.";
     const { member, from } = out;
     this.o.log.info({ firing: member.firing, incident: from, user }, "triage: alert split from its incident");
     this.background(this.triageAlone(member), { firing: member.firing });
     this.background(this.refresh(from), { firing: member.firing });
-    return `Split out ${member.alert.alertName}: it gets a triage of its own, in its thread.`;
+    const stale = lost ? " The first alert's reply can't be updated: its state was lost in a restart." : "";
+    return `Split out ${member.alert.alertName}: it gets a triage of its own, in its thread.${stale}`;
   }
 
   /** `@bot split` and `@bot merge <link>`. */
@@ -1418,6 +1474,7 @@ export class TriageService {
     const theirs = this.o.cfg.triage.channels.includes(op.channel) ? await at(op.channel, op.threadTs) : undefined;
     if (!theirs) return say("I don't know the alert of that link: link a message of a triaged alert's thread.");
     if (theirs.incident.id === mine.incident.id) return say("These two are one incident already.");
+    if (theirs.incident.closed) return say("That alert's triage gave no answer: there is no conclusion to join.");
     const primary = theirs.incident.primary;
     if (primary.alert.baseUrl !== mine.member.alert.baseUrl || primary.alert.org !== mine.member.alert.org) return say("Alerts of different O2 platforms or orgs can't be one incident.");
     const moved = [mine.incident.primary, ...mine.incident.members];
@@ -1581,6 +1638,7 @@ export class TriageService {
   /** Waits for the triages under way (each ends when its runs do: the RunManager drains them). Called at shutdown. */
   async drain(timeoutMs: number): Promise<boolean> {
     this.stopping = true;
+    clearInterval(this.sweeper);
     // A text alert's background wait starts its triage as another background task: wait until none is left.
     const deadline = Date.now() + timeoutMs;
     while (this.inflight.size) {

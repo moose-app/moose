@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { pino } from "pino";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { inboxRun } from "../src/inbox/context.js";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database } from "../src/db/index.js";
@@ -13,7 +14,7 @@ import { attach } from "../src/sessions/attach.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { AlertEvent } from "../src/triage/event.js";
 import { related } from "../src/triage/group.js";
-import { PgIncidents, type Incidents } from "../src/triage/incidents.js";
+import { primaryClaim, PgIncidents, type Incidents } from "../src/triage/incidents.js";
 import type { TriageOutput } from "../src/triage/output.js";
 import type { Rendered } from "../src/triage/render.js";
 import { MERGE_COMMAND, recordKey, SPLIT_COMMAND, TriageService, type TriageSlack } from "../src/triage/service.js";
@@ -341,8 +342,8 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     await s.t.onAlert(b);
     await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
     release();
+    await expect.poll(() => s.thread(b)[0]).toContain("triage.rate.up");
     expect(await s.t.drain(5000)).toBe(true);
-    expect(s.thread(b)[0]).toContain("triage.rate.up");
   });
 
   it("never groups a burst of several: each of its groups is in its runs", async () => {
@@ -406,6 +407,7 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     const e = event("Claim", { host: "h15" });
     const { member } = await store.join({ firing: "claim/1", alert: e }, () => false, 1);
     const id = member.incidentId;
+    await store.release(id, primaryClaim("claim/1"));
     expect(await store.claim(id, "one", 60_000)).toBe(true);
     expect(await store.claim(id, "two", 60_000)).toBe(false);
     expect(await store.claim(id, "one", 60_000)).toBe(true);
@@ -415,32 +417,24 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     expect(await store.claim(id, "two", 60_000)).toBe(true);
   });
 
-  it("looks again when the primary finished while it held the claim", async () => {
-    const runs = fakeRuns();
-    const release = hold(runs, 2);
-    const state = new MemoryTriageState();
-    const s = service(runs, config(), { state });
-    const [a, b] = [event("A10", { host: "h16" }), event("B10", { host: "h16" }, 30)];
-    await s.t.onAlert(a);
-    await expect.poll(() => runs.inputs.length).toBe(2);
-    // B's refresh reads A's reply just before A publishes its final one, and A's own refresh finds the claim taken.
-    const snapshot = state.snapshot.bind(state);
-    let armed = false;
-    state.snapshot = async (firing) => {
-      const got = await snapshot(firing);
-      if (!armed || !firing.includes("id-A10") || got!.seq >= 3) return got;
-      armed = false;
-      release();
-      await new Promise((r) => setTimeout(r, 200));
-      return got;
+  it("looks again for an alert that joined while it was letting go of the claim", async () => {
+    const s = service(fakeRuns(), config("{ enabled: true, maxUpdates: 0 }"));
+    const [a, b, c] = [event("A10", { host: "h16" }), event("B10", { host: "h16" }, 30), event("C10", { host: "h16" }, 60)];
+    await s.fire(a);
+    const release = s.incidents.release.bind(s.incidents);
+    let late = true;
+    s.incidents.release = async (id, owner) => {
+      if (late && !owner.startsWith("primary:")) {
+        late = false;
+        await s.t.onAlert(c);
+        await expect.poll(() => s.thread(c)[0]).toContain("Grouped with");
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return release(id, owner);
     };
-    const claim = s.incidents.claim.bind(s.incidents);
-    s.incidents.claim = (...args) => ((armed = !runsDone), claim(...args));
-    let runsDone = false;
     await s.t.onAlert(b);
+    await expect.poll(() => s.thread(a)[0]).toContain("C10");
     expect(await s.t.drain(5000)).toBe(true);
-    expect(s.thread(a)[0]).not.toContain("not covered");
-    expect(runs.inputs.filter((i) => ctx(i).previous_conclusion)).toHaveLength(1);
   });
 
   it("adds an update to the triage's record instead of replacing it", async () => {
@@ -497,15 +491,141 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     expect(s.thread(again)[0]).not.toContain("Grouped with C13");
   });
 
-  it("refuses a split once the incident's replies are no longer known", async () => {
+  it("splits after a restart lost the replies' state, and refuses only an incident past a day", async () => {
     const s = service();
-    const [a, b] = [event("A14", { host: "h21" }), event("B14", { host: "h21" }, 30)];
-    await s.fire(a);
-    await s.fire(b);
-    const [id] = buttons(s.thread(b)[0]!);
+    const [a, b, c] = [event("A14", { host: "h21" }), event("B14", { host: "h21" }, 30), event("C14", { host: "h21" }, 40)];
+    for (const e of [a, b, c]) await s.fire(e);
     const later = service(fakeRuns(), config(), { incidents: s.incidents });
-    expect(await later.t.onSplit(id!, "U1", { channel: "C1" })).toContain("too old to split");
-    expect(later.runs.inputs).toEqual([]);
+    expect(await later.t.onSplit(buttons(s.thread(b)[0]!)[0]!, "U1", { channel: "C1" })).toContain("state was lost");
+    expect(await later.t.drain(5000)).toBe(true);
+    expect(later.thread(b)[0]).toContain("triage.rate.up");
+    await sql(url(), "UPDATE alert_incidents SET created_at = now() - interval '25 hours'");
+    expect(await later.t.onSplit(buttons(s.thread(c)[0]!)[0]!, "U1", { channel: "C1" })).toContain("too old to split");
+  });
+
+  it("stops giving alerts to a dead primary's incident and triages its members alone", async () => {
+    const runs = fakeRuns();
+    const release = hold(runs, 1);
+    const s = service(runs);
+    const [a, b, c] = [event("A16", { host: "h23" }), event("B16", { host: "h23" }, 30), event("C16", { host: "h23" }, 60)];
+    await s.t.onAlert(a);
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(b);
+    await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+    // A live primary keeps its members.
+    await s.t.sweep();
+    expect(await incidents()).toBe(1);
+    // As if its Pod had died.
+    await sql(url(), "UPDATE alert_incidents SET claimed_until = now() - interval '1 second'");
+    await s.t.onAlert(c);
+    await expect.poll(() => s.thread(c)[0]).toContain("triage.rate.up");
+    expect(s.thread(c)[0]).not.toContain("Grouped with");
+    await s.t.sweep();
+    await expect.poll(() => s.thread(b)[0]).toContain("triage.rate.up");
+    release();
+    expect(await s.t.drain(5000)).toBe(true);
+  });
+
+  it("finishes the edit of an editor that died", async () => {
+    let failing = true;
+    const s = service(fakeRuns((i) => failing && !!ctx(i).previous_conclusion));
+    const a = event("A20", { host: "h29" });
+    await s.fire(a);
+    await s.fire(event("B20", { host: "h29" }, 30));
+    failing = false;
+    // drain() stopped this service's own sweeper: another Pod's, sharing its state.
+    const other = service(s.runs, config(), { state: s.state as MemoryTriageState, incidents: s.incidents });
+    await other.t.sweep();
+    expect(s.thread(a)[0]).toContain("not covered");
+    await sql(url(), "UPDATE alert_incidents SET claimed_by = 'gone', claimed_until = now() - interval '1 second'");
+    await other.t.sweep();
+    expect(s.runs.inputs).toHaveLength(4);
+  });
+
+  it("leaves a triage cut short by shutdown to another Pod, which triages the members", async () => {
+    const runs = fakeRuns((i) => ctx(i).alert.name === "A21");
+    const release = hold(runs, 1);
+    const s = service(runs);
+    const [a, b] = [event("A21", { host: "h30" }), event("B21", { host: "h30" }, 30)];
+    await s.t.onAlert(a);
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(b);
+    await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+    const drained = s.t.drain(5000);
+    release();
+    expect(await drained).toBe(true);
+    expect(s.thread(b)[0]).toContain("Grouped with");
+    const other = service(fakeRuns(), config(), { incidents: s.incidents });
+    await other.t.sweep();
+    await expect.poll(() => other.thread(b)[0]).toContain("triage.rate.up");
+    expect(await other.t.drain(5000)).toBe(true);
+  });
+
+  it("keeps a primary's burst open until the full run", async () => {
+    const runs = fakeRuns();
+    const release = hold(runs, 1);
+    const s = service(runs, config("{ enabled: true }", "{ quietSec: 0.1 }"));
+    const [x, y] = [event("Storm", { host: "h24" }), event("Storm", { host: "h25" }, 30)];
+    await s.t.onAlert(x);
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(y);
+    release();
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full"]);
+    expect(ctx(runs.inputs[1]!).groups).toHaveLength(2);
+  });
+
+  it("does not count an update that was never submitted", async () => {
+    const runs = fakeRuns();
+    let refusing = true;
+    const submit = runs.submit.bind(runs);
+    runs.submit = (input, observer) => (refusing && ctx(input).previous_conclusion ? { ok: false, code: "shutting_down", message: "no" } : submit(input, observer));
+    const s = service(runs, config("{ enabled: true, maxUpdates: 1 }"));
+    const a = event("A17", { host: "h26" });
+    await s.fire(a);
+    await s.fire(event("B17", { host: "h26" }, 30));
+    refusing = false;
+    await s.fire(event("C17", { host: "h26" }, 60));
+    expect(s.thread(a)[0]).not.toContain("not covered");
+  });
+
+  it("redoes the incident's update when a finished alert's inbox event runs again", async () => {
+    let failing = true;
+    const s = service(fakeRuns((i) => failing && !!ctx(i).previous_conclusion));
+    const [a, b] = [event("A18", { host: "h27" }), event("B18", { host: "h27" }, 30)];
+    await s.fire(a);
+    const run = () => inboxRun.run({ owner: "event-b", team: "T", signal: new AbortController().signal, write: async () => undefined as never, replies: 0, pending: new Set() }, () => s.fire(b));
+    await run();
+    expect(s.thread(a)[0]).toContain("not covered");
+    failing = false;
+    await run();
+    expect(s.thread(a)[0]).not.toContain("not covered");
+  });
+
+  it("leaves no claim behind when a renewal is in flight as the edit ends", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const runs = fakeRuns();
+      const release = hold(runs, 3);
+      const store = new PgIncidents(db, new PgSessions());
+      const s = service(runs, config(), { incidents: store });
+      await s.fire(event("A19", { host: "h28" }));
+      await s.t.onAlert(event("B19", { host: "h28" }, 30));
+      await expect.poll(() => runs.inputs.length).toBe(3);
+      let open = () => {};
+      const gate = new Promise<void>((r) => (open = r));
+      const claim = store.claim.bind(store);
+      store.claim = async (...args) => (await gate, claim(...args));
+      await vi.advanceTimersByTimeAsync(20_000);
+      release();
+      await new Promise((r) => setTimeout(r, 200));
+      open();
+      expect(await s.t.drain(5000)).toBe(true);
+      await new Promise((r) => setTimeout(r, 200));
+      expect((await sql(url(), "SELECT claimed_by FROM alert_incidents")).rows).toEqual([{ claimed_by: null }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("triages each alert alone with grouping off", async () => {

@@ -9,6 +9,10 @@ import type { AlertEvent } from "./event.js";
 
 /** How long an incident is kept: past any split or merge a person still asks for. */
 const KEEP_DAYS = 30;
+/** How long a claim outlives its holder; the holder renews it while it works. */
+export const CLAIM_MS = 60_000;
+/** The claim of the primary's own triage: the same on any Pod that runs the firing again. */
+export const primaryClaim = (firing: string) => `primary:${firing}`;
 
 export interface Member {
   id: string;
@@ -29,6 +33,9 @@ export interface Incident {
   concluded: string[];
   /** Runs spent bringing the conclusion up to date. */
   updates: number;
+  /** The primary got no answer. */
+  closed: boolean;
+  createdAt: Date;
 }
 
 export interface NewMember {
@@ -41,9 +48,20 @@ export interface Incidents {
   /**
    * The firing's place: where it is already, else a member of the open incident whose primary `matches` (the earliest
    * onset of those within `windowUs` of its own; never one an alert of the same rule was split from), else the primary
-   * of its own. `alerts` counts the incident's. Concurrent joins of one platform and org are serialized.
+   * of its own. An incident whose primary stopped before it concluded isn't open. `mayJoin` is asked once a matching
+   * one is found. `alerts` counts the incident's. Concurrent joins of one platform and org are serialized.
    */
-  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number): Promise<{ member: Member; primary: Member; alerts: number }>;
+  join(
+    m: NewMember,
+    matches: (primary: AlertEvent) => boolean,
+    windowUs: number,
+    mayJoin?: () => Promise<boolean>,
+  ): Promise<{ member: Member; primary: Member; alerts: number }>;
+  /**
+   * What a Pod that died left behind: `disband`, incidents with members and no conclusion to come; `refresh`, finished
+   * ones whose editor let its claim run out.
+   */
+  stranded(): Promise<{ disband: string[]; refresh: string[] }>;
   get(incidentId: string): Promise<Incident | undefined>;
   find(firing: string): Promise<Incident | undefined>;
   /** The incident a member id is in. */
@@ -81,7 +99,7 @@ export class PgIncidents implements Incidents {
     private sessions: Sessions,
   ) {}
 
-  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number) {
+  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number, mayJoin: () => Promise<boolean> = async () => true) {
     return this.db.transaction(async (tx) => {
       const scope = scopeOf(m.alert);
       await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`incident:${scope}`]);
@@ -94,16 +112,18 @@ export class PgIncidents implements Incidents {
       const { rows } = await pgTx(tx).query<Row>(
         `SELECT ${COLUMNS} FROM alert_incident_members m JOIN alert_incidents i ON i.id = m.incident_id
          WHERE i.scope = $1 AND NOT i.closed AND m.is_primary
+           AND (i.concluded IS NOT NULL OR i.claimed_until > now())
            AND abs((m.alert->>'firingStartedAt')::bigint - $3::bigint) <= $4::bigint
            AND NOT EXISTS (SELECT 1 FROM alert_incident_members s WHERE s.split_from = i.id AND s.alert->>'alertId' = $2)
          ORDER BY (m.alert->>'firingStartedAt')::bigint, m.alert->>'alertId'`,
         [scope, m.alert.alertId, m.alert.firingStartedAt, Math.round(windowUs)],
       );
-      const primary = rows.map(member).find((p) => matches(p.alert));
+      let primary = rows.map(member).find((p) => matches(p.alert));
+      if (primary && !(await mayJoin())) primary = undefined;
       const key = sessionKey.alert(m.alert.org, m.firing);
       const incidentId = primary?.incidentId ?? (await attach(tx, this.sessions, [key])).sessionId;
       if (primary) await this.move(tx, key, incidentId);
-      else await this.create(tx, incidentId, scope);
+      else await this.create(tx, incidentId, scope, m.firing);
       const added = await pgTx(tx).query<Row>(
         `INSERT INTO alert_incident_members AS m (incident_id, firing, alert, link, is_primary) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
         [incidentId, m.firing, JSON.stringify(m.alert), m.link ?? null, !primary],
@@ -142,7 +162,7 @@ export class PgIncidents implements Incidents {
       const key = sessionKey.alert(m.alert.org, m.firing);
       await this.sessions.unbind(tx, m.incidentId, key);
       const { sessionId } = await this.sessions.resolve(tx, key);
-      await this.create(tx, sessionId, scopeOf(m.alert));
+      await this.create(tx, sessionId, scopeOf(m.alert), m.firing);
       await pgTx(tx).query("UPDATE alert_incident_members SET incident_id = $2, is_primary = true, split_from = $3 WHERE id = $1", [m.id, sessionId, m.incidentId]);
       return { member: { ...m, incidentId: sessionId, primary: true }, from: m.incidentId };
     });
@@ -172,6 +192,20 @@ export class PgIncidents implements Incidents {
     await this.db.transaction((tx) => pgTx(tx).query("UPDATE alert_incidents SET closed = true WHERE id = $1", [incidentId]));
   }
 
+  stranded() {
+    return this.db.transaction(async (tx) => {
+      const { rows } = await pgTx(tx).query<{ id: string; disband: boolean }>(
+        `SELECT id, disband FROM (
+           SELECT i.id, i.closed, i.concluded, i.claimed_until,
+             (i.closed OR (i.concluded IS NULL AND (i.claimed_until IS NULL OR i.claimed_until < now())))
+               AND EXISTS (SELECT 1 FROM alert_incident_members m WHERE m.incident_id = i.id AND NOT m.is_primary) AS disband
+           FROM alert_incidents i
+         ) s WHERE disband OR (NOT closed AND concluded IS NOT NULL AND claimed_until < now())`,
+      );
+      return { disband: rows.filter((r) => r.disband).map((r) => r.id), refresh: rows.filter((r) => !r.disband).map((r) => r.id) };
+    });
+  }
+
   claim(incidentId: string, owner: string, ms: number) {
     return this.db.transaction(async (tx) => {
       const r = await pgTx(tx).query(
@@ -198,8 +232,14 @@ export class PgIncidents implements Incidents {
     await this.sessions.bind(tx, to, key);
   }
 
-  private async create(tx: Tx, id: string, scope: string) {
-    await pgTx(tx).query("INSERT INTO alert_incidents (id, scope) VALUES ($1, $2)", [id, scope]);
+  /** Claimed for its primary's triage from the start. */
+  private async create(tx: Tx, id: string, scope: string, firing: string) {
+    await pgTx(tx).query("INSERT INTO alert_incidents (id, scope, claimed_by, claimed_until) VALUES ($1, $2, $3, now() + make_interval(secs => $4))", [
+      id,
+      scope,
+      primaryClaim(firing),
+      CLAIM_MS / 1000,
+    ]);
   }
 
   private async memberOf(tx: Tx, firing: string): Promise<Member | undefined> {
@@ -208,11 +248,15 @@ export class PgIncidents implements Incidents {
   }
 
   private async read(tx: Tx, id: string): Promise<Incident | undefined> {
-    const head = (await pgTx(tx).query<{ concluded: string[]; updates: number }>("SELECT concluded, updates FROM alert_incidents WHERE id = $1", [id])).rows[0];
+    const head = (
+      await pgTx(tx).query<{ concluded: string[] | null; updates: number; closed: boolean; created_at: Date }>("SELECT concluded, updates, closed, created_at FROM alert_incidents WHERE id = $1", [id])
+    ).rows[0];
     if (!head) return undefined;
     const { rows } = await pgTx(tx).query<Row>(`SELECT ${COLUMNS} FROM alert_incident_members m WHERE m.incident_id = $1 ORDER BY m.joined_at, m.id`, [id]);
     const all = rows.map(member);
     const primary = all.find((m) => m.primary);
-    return primary && { id, primary, members: all.filter((m) => !m.primary), concluded: head.concluded, updates: head.updates };
+    return (
+      primary && { id, primary, members: all.filter((m) => !m.primary), concluded: head.concluded ?? [], updates: head.updates, closed: head.closed, createdAt: head.created_at }
+    );
   }
 }
