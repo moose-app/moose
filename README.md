@@ -1,7 +1,7 @@
 # neotags
 
 Self-hosted agent teammate for Slack (GitHub/GitLab later). Mention it (`@moose ...`) in a channel, or DM it, to delegate work.
-Design: [docs/design/001-knowledge-collection.md](docs/design/001-knowledge-collection.md). Architecture diagram: [docs/architecture.html](docs/architecture.html) (open in a browser; source in `docs/architecture.json`). How it works, part by part, and how to add a capability with a skill pack: [docs/how-it-works.html](docs/how-it-works.html).
+Design: [docs/design/001-knowledge-collection.md](docs/design/001-knowledge-collection.md). A read-only web console of the tasks: [console/README.md](console/README.md). Architecture diagram: [docs/architecture.html](docs/architecture.html) (open in a browser; source in `docs/architecture.json`). How it works, part by part, and how to add a capability with a skill pack: [docs/how-it-works.html](docs/how-it-works.html).
 
 ## Dev
 
