@@ -52,7 +52,7 @@ export async function evalsetMain(argv: string[]): Promise<number> {
       const at = new Date();
       await store.put(`${outcomeDir(record)}/${at.getTime()}-${kind}.json`, JSON.stringify({ kind, at: at.toISOString(), ...(v.ref && { ref: v.ref }) }));
     } else if (command === "replay") {
-      await replay(need("cases"), need("out"), v.name);
+      return await replay(need("cases"), need("out"), v.name);
     } else if (command === "compare" && positionals.length === 2) {
       const [a, b] = positionals.map((p) => JSON.parse(readFileSync(p, "utf8")) as Results);
       console.log(compare(a!, b!));
@@ -67,7 +67,8 @@ export async function evalsetMain(argv: string[]): Promise<number> {
   }
 }
 
-async function replay(dir: string, out: string, name?: string): Promise<void> {
+/** The exit code: 1 when a case failed to run. */
+async function replay(dir: string, out: string, name?: string): Promise<number> {
   // Loaded here: only a replay needs the bot's configuration, models and MCP servers.
   const { loadConfig } = await import("../config/index.js");
   const { createLlmModels } = await import("../llm/models.js");
@@ -92,7 +93,8 @@ async function replay(dir: string, out: string, name?: string): Promise<void> {
       // Written as cases end: an abort keeps what ran.
       writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
     });
-    console.log(compare(r, r).split("\n")[0]);
+    console.log(compare(r, r));
+    return r.cases.some((c) => c.error) ? 1 : 0;
   } finally {
     await mcp.close();
   }

@@ -504,6 +504,7 @@ The `evalset` command (`src/evalset/`) reads and replays:
 - `replay --cases DIR --out FILE`: each case through this build's triage with `NEOTAGS_CONFIG` (the bot's env), with
   no Slack, record store, peers, proposals or cluster readers. Tools query O2 as it is at replay time. A case whose
   full run failed or never ran is an error, not an answer; an unavailable O2 server stops the replay.
+  It prints the summary and the failed cases, and exits 1 when there is one.
 - `compare A B`: acceptance, cost and time of two replays over the cases both ran. Accepted: the verdict is `real` or
   `duplicate` for a real issue, `false_positive` for expected behaviour, and for a wrong conclusion another verdict
   than the old one that isn't `unconfirmed` (`real` and `duplicate` counting as one). Failed cases are listed apart.

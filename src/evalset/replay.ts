@@ -47,19 +47,25 @@ const CASE_TIMEOUT_MS = 30 * 60_000;
 
 type Deps = { cfg: Pick<Config, "triage" | "agent">; runs: Pick<RunManager, "submit">; log: TriageOptions["log"] };
 
-/** A case that throws is a result with its error; a needed MCP server that is down ends the replay. */
+/**
+ * A case that throws is a result with its error; a needed MCP server that is down, before a case or after it, ends the
+ * replay, the case it dropped in left out.
+ */
 export async function replayAll(cases: readonly EvalCase[], deps: Deps & { mcp: Pick<McpHub, "unavailable"> }, done: (r: CaseResult) => void): Promise<void> {
   for (const c of cases) {
     const { baseUrl, org } = c.input.alert;
     const server = deps.cfg.triage.platforms.find((p) => p.baseUrl === baseUrl)?.orgs[org];
-    if (server && deps.mcp.unavailable({ only: [server] }).length) throw new Error(`MCP server ${server} is unavailable: replay stopped at case ${c.id}`);
+    const check = () => {
+      if (server && deps.mcp.unavailable({ only: [server] }).length) throw new Error(`MCP server ${server} is unavailable: replay stopped at case ${c.id}`);
+    };
+    check();
     const cost = llmCostTotal();
-    done(
-      await replayCase(c, deps).catch((err: unknown) => {
-        const spent = llmCostTotal() - cost;
-        return { id: c.id, accepted: false, error: err instanceof Error ? err.message : String(err), costUsd: spent > 0 ? spent : null, durationMs: 0 };
-      }),
-    );
+    const result = await replayCase(c, deps).catch((err: unknown) => {
+      const spent = llmCostTotal() - cost;
+      return { id: c.id, accepted: false, error: err instanceof Error ? err.message : String(err), costUsd: spent > 0 ? spent : null, durationMs: 0 };
+    });
+    check();
+    done(result);
   }
 }
 
@@ -135,14 +141,15 @@ export async function replayCase(c: EvalCase, deps: Deps): Promise<CaseResult> {
   };
 }
 
-/** The two versions over the cases both ran, then each case they disagree on. */
+/** The two versions over the cases both ran, then each case they disagree on. `compare(r, r)` sums up one replay. */
 export function compare(a: Results, b: Results): string {
   const other = new Map(b.cases.map((c) => [c.id, c]));
   const both = a.cases.flatMap((x) => (other.has(x.id) ? [[x, other.get(x.id)!] as const] : []));
   const pairs = both.filter(([x, y]) => !x.error && !y.error);
   const errors = (r: Results) => r.cases.filter((c) => c.error).map((c) => `  ${r.name} ${c.id}: ${c.error}`);
   const failed = [...errors(a), ...(a === b ? [] : errors(b))];
-  const notes = failed.length ? [`${both.length - pairs.length} cases failed to run, left out:`, ...failed] : [];
+  const count = new Set([...a.cases, ...b.cases].flatMap((c) => (c.error ? [c.id] : []))).size;
+  const notes = failed.length ? [`${count} cases failed to run, left out:`, ...failed] : [];
   if (!pairs.length) return [both.length ? "No case ran through in both results." : "No case is in both results.", ...notes].join("\n");
   const line = (name: string, cases: CaseResult[]) => {
     const ok = cases.filter((c) => c.accepted).length;
@@ -153,7 +160,7 @@ export function compare(a: Results, b: Results): string {
   const skipped = a.cases.length + b.cases.length - 2 * both.length;
   return [
     line(a.name, pairs.map((p) => p[0])),
-    line(b.name, pairs.map((p) => p[1])),
+    ...(a === b ? [] : [line(b.name, pairs.map((p) => p[1]))]),
     ...(skipped ? [`${skipped} results are of cases only one version ran, left out.`] : []),
     ...pairs
       .filter(([x, y]) => x.accepted !== y.accepted || x.verdict !== y.verdict)

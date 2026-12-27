@@ -163,9 +163,14 @@ const within = (a: string, b: string) => !relative(a, b).startsWith("..");
 export async function exportCases(store: ArtifactStore, o: { dev: string; holdout: string; holdoutFrom: Date }): Promise<ExportSummary> {
   const dev = outside(o.dev);
   const holdout = outside(o.holdout);
-  if (within(dev, holdout) || within(holdout, dev)) throw new Error("the dev and holdout directories must be apart");
+  const apart = (a: string, b: string) => {
+    if (within(a, b) || within(b, a)) throw new Error("the dev and holdout directories must be apart");
+  };
+  apart(dev, holdout);
   const { cases, triaged, skipped } = await buildCases(store);
   for (const dir of [dev, holdout]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Again: a link whose target didn't exist resolves only now.
+  apart(outside(dev), outside(holdout));
   const summary = { triaged, labelled: cases.length + skipped.length, skipped: skipped.length, dev: 0, holdout: 0 };
   // An earlier export may have written a firing that is left out now.
   for (const id of skipped) for (const dir of [dev, holdout]) rmSync(join(dir, `${id}.json`), { force: true });

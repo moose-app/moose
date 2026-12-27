@@ -1777,6 +1777,10 @@ describe("reason labels and eval cases", () => {
       await expect(exportCases(store, { ...to, dev: join(dir, "link", "dev") })).rejects.toThrow("git checkout");
       symlinkSync(to.holdout, join(dir, "same"));
       await expect(exportCases(store, { ...to, dev: join(dir, "same") })).rejects.toThrow("apart");
+      // A link made before its target: nothing is written.
+      symlinkSync(join(dir, "later"), join(dir, "early"));
+      await expect(exportCases(store, { ...to, dev: join(dir, "later"), holdout: join(dir, "early") })).rejects.toThrow("apart");
+      expect(readdirSync(join(dir, "later"))).toEqual([]);
       // The verdict is the one clicked on, whatever the record says by now.
       await t.onRate(`${key}|wrong:false_positive`, "U3", { channel: "C1" });
       await exportCases(store, to);
@@ -1835,12 +1839,22 @@ describe("reason labels and eval cases", () => {
     await replayAll([lost, made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => [] } }, (r) => got.push(r));
     expect(got.map((r) => [r.id, r.error?.includes("not triaged") ?? false, r.accepted])).toEqual([["lost", true, false], ["made-up", false, true]]);
     await expect(replayAll([made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => ["o2"] } }, () => {})).rejects.toThrow("o2 is unavailable");
+    // Dropped while the case ran: its answer had no data, so it is not kept.
+    let checks = 0;
+    const kept: CaseResult[] = [];
+    await expect(replayAll([made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => (checks++ ? ["o2"] : []) } }, (r) => kept.push(r))).rejects.toThrow("o2 is unavailable");
+    expect(kept).toEqual([]);
 
     const results = (name: string, cases: CaseResult[]): Results => ({ v: 1, name, at: "", cases });
     const text = compare(results("old", got), results("new", [{ ...got[1]!, error: "failed: down", accepted: false }]));
     expect(text).toContain("No case ran through in both results.");
     expect(text).toContain("new made-up: failed: down");
     expect(compare(results("v", got), results("w", got))).toContain("v: accepted 1/1 (100%)");
+    // One replay's summary: a single version line, then the failures.
+    const one = results("v", got);
+    expect(compare(one, one).split("\n")).toEqual([expect.stringContaining("v: accepted 1/1"), "1 cases failed to run, left out:", expect.stringContaining("v lost: ")]);
+    // Failed in one result only, and not run by the other: still counted.
+    expect(compare(results("v", got), results("w", [got[1]!]))).toContain("1 cases failed to run");
   });
 
   it("asks for a bucket to keep labels in", () => {
