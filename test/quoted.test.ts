@@ -106,7 +106,7 @@ describe("removeQuoted", () => {
     const second = quotedSource;
     const text = `First: ${second}\nBetween the quotes.\nThen: ${second}`;
     const out = removeQuoted(text, [second]);
-    expect(out.match(new RegExp(QUOTE_MARK.replace(/[[\]]/g, "\\$&"), "g"))).toHaveLength(2);
+    expect(out.split(QUOTE_MARK)).toHaveLength(3);
     expect(out).toContain("First: [text removed]");
     expect(out).toContain("Between the quotes.");
     expect(out).not.toContain("Ask a librarian");
