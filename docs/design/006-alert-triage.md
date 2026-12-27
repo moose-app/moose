@@ -482,3 +482,25 @@ What step 1 implements, and where it differs from §2 to §7:
   and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too, and the bot's role
   needs `s3:GetObject` on `triage/*` next to `s3:PutObject`: a follow-up after a restart reads `run.json` back. A
   burst's record also lists its `groups` (group key and labels).
+
+## 12. Reason labels and eval cases
+
+With `triage.feedback.enabled` (off by default) the final reply has three buttons in place of 👍/👎: real issue,
+expected behaviour, wrong conclusion. One click records `feedback/<epoch ms>-<user>.json` and opens a modal for one
+optional sentence (`notes/`). The last label of a firing counts; earlier ones stay as its history. An O2 event of the
+firing with status `resolved` records `outcome/alert_resolved.json`. Nothing links a triage to a ticket or merge
+request, so a person records those with `evalset outcome`. The run record also keeps the alert post the runs read.
+
+The `evalset` command (`src/evalset/`) reads and replays:
+
+- `export --bucket B --dev DIR --holdout DIR --holdout-from DATE`: a case per labelled firing (no label, no case),
+  split by the firing's start. A case's `input` holds the alert, its burst's groups and its post: never an answer,
+  thread reply, note or outcome. Its audience is the channels it was triaged in, taken as private. It refuses to write
+  inside a git checkout: real cases stay in internal storage. Prints the labelled share and both counts.
+- `replay --cases DIR --out FILE`: each case through this build's triage with `NEOTAGS_CONFIG` (the bot's env), with
+  no Slack, record store, peers, proposals or cluster readers. Tools query O2 as it is at replay time.
+- `compare A B`: acceptance, cost and time of two replays over the cases both ran. Accepted: the verdict is `real` or
+  `duplicate` for a real issue, `false_positive` for expected behaviour, and for a wrong conclusion another verdict
+  than the old one that isn't `unconfirmed`.
+
+The holdout set is a directory of its own: whoever proposes changes gets the dev directory alone.
