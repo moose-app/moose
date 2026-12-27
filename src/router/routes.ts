@@ -3,6 +3,7 @@ import type { CodeSkill, SkillAction, SkillContext } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
 import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
+import { CHANGE_TRIGGERS, type CodeChanges } from "../code-changes/index.js";
 import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
 import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type SlackIdentityReader } from "../identity/commands.js";
 import { TASKS_TRIGGERS, TASKS_USAGE, type TaskCommands } from "../tasks/commands.js";
@@ -67,6 +68,7 @@ export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   admission: ADMISSION_TRIGGERS,
   identity: IDENTITY_TRIGGERS,
   tasks: TASKS_TRIGGERS,
+  "code-change": CHANGE_TRIGGERS,
   handover: HANDOVER_TRIGGERS,
   "incident-record": INCIDENT_TRIGGERS,
   "ticket-create": ["(?:create|file|open|draft)(?: a| the)?(?: jira)?(?: ticket| task| issue)(?: for this| from this| from this thread)?", "建单", "提单", "建(?:个|一个)?(?:jira|工单|任务)(?:单)?"],
@@ -259,6 +261,23 @@ export function tasksRoute(hooks: () => Pick<TaskCommands, "run"> | undefined, s
     async run(task) {
       const h = hooks();
       if (h) await replyToSender(notifier, task, await h.run(task, slack));
+    },
+  };
+}
+
+/** Change code and open a draft merge request (src/code-changes/), answered in the thread, never chosen by the model. */
+export function codeChangeRoute(hooks: () => Pick<CodeChanges, "request" | "mayAsk"> | undefined, slack: Parameters<CodeChanges["request"]>[2], notifier: Notifier): Route {
+  return {
+    name: "code-change",
+    kind: "code",
+    description: "Change code in an allowed repository and open a draft merge request (SREs only): `fix <what>`.",
+    triggers: [],
+    // Others' "fix …" goes to the routes that had it before.
+    available: (c) => !!hooks()?.mayAsk(c.user),
+    offered: () => false,
+    async run(task, c) {
+      const h = hooks();
+      if (h) await notifier.reply(task.reply, await h.request(task, c.messages, slack));
     },
   };
 }

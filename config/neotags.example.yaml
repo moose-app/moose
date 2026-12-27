@@ -122,6 +122,10 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   minAccessLevel: developer     # reporter | developer | maintainer
 #   port: 3003                    # webhooks: POST /gitlab/webhook
 #   reconcileSec: 300             # look for missed webhooks this often
+# codeChanges:                    # `fix …` -> coding job -> draft merge request (docs/code-changes.md).
+#   repos:                        # by the coding runner's repository name
+#     app: { project: group/project }   # targetBranch, denyPaths
+#   gitlabUsers: [1234]           # who may comment `@bot fix`; Slack: writeControls.sre. Env: GITLAB_PUBLISH_TOKEN
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
 #   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);
@@ -248,8 +252,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #                                 #   description: production, payments and checkout   # what the model reads to pick a cluster
 #                                 #   keyFromEnv: CLUSTER_A_KEY   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
 # jobQueue:                       # coding and review job runners (docs/design/019 §2), dialing out to peerRelay.port; needs database.
-#   runners: {}                   # Off while empty (nothing enqueues jobs yet). One entry per runner, for example:
-#                                 # review-pod: { keyFromEnv: REVIEW_RUNNER_KEY, kinds: [review] }   # >= 32 chars, its own
+#   runners: {}                   # Off while empty; codeChanges enqueues `code` jobs. One entry per runner, for example:
+#                                 # coder-1: { keyFromEnv: CODE_RUNNER_KEY, kinds: [code] }   # >= 32 chars, its own
 #                                 #   nextKeyFromEnv: optional, for rotation; kinds: code | review
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:
@@ -282,6 +286,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     graceSec: 5                 # wait for a post's metadata event before reading it as text
 #   firstLook: { maxSteps: 6, wallClockSec: 150 }   # the short run posted first; the full run then replaces it
 #                                 # run records and 👍/👎 ratings: artifacts.s3 under triage/ (else only logged)
+#   feedback: { enabled: false }  # reason buttons and a note in place of 👍/👎, and records `evalset export` reads
+#                                 # (needs artifacts.s3; docs/design/006 §12)
 #   burst:                        # an alert storm: one alert's firings (one per group) posted together, one triage
 #     enabled: true
 #     windowSec: 120              # the alert's firings within this of its first join that firing's triage, until its

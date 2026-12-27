@@ -18,6 +18,7 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
   { name: "aws-access-key", re: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b/g },
   { name: "slack-token", re: /\bxox[abprso]-[A-Za-z0-9-]{10,}\b/g },
   { name: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/g },
+  { name: "gitlab-token", re: /\bgl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g },
   { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)?/g, needs: 1 },
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
   {
@@ -28,7 +29,7 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
     needs: 2,
   },
   // The scheme is checked backwards from each `://`, not scanned for from every word.
-  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {
@@ -148,13 +149,14 @@ const ESCAPED_URL_REST = /:\/\/(?:&amp;|[^\s"'`<>,;])+/y;
  * `keepUrls` leaves http(s) URLs out of the random-token scan, for text whose links must still open (encoded queries,
  * document ids). The patterns of known secrets apply to them all the same.
  */
-export function redact(input: string, o: { keepUrls?: boolean } = {}): RedactResult {
+export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
   for (const p of PATTERNS) {
     text = text.replace(p.re, (...args) => {
       if (p.needs !== undefined && args[p.needs] === undefined) return String(args[0]);
       count++;
+      o.onMatch?.(p.name);
       if (!p.replace) return MARK;
       // expand $1/$2 manually so the replacement can keep captured prefixes
       return p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? ""));
@@ -163,6 +165,7 @@ export function redact(input: string, o: { keepUrls?: boolean } = {}): RedactRes
   const random = (tok: string) => {
     if (tok === MARK || isAlertKey(tok) || !looksRandom(tok)) return tok;
     count++;
+    o.onMatch?.("random-token");
     return MARK;
   };
   // `/` belongs to base64 keys, but in a URL's path it joins the port and path into one long mixed token

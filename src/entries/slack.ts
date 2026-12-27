@@ -6,6 +6,7 @@ import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../integrations/slack.js";
 import { ALERT_EVENT_TYPE, alertEventIssue, parseAlertEvent, type AlertEvent } from "../triage/event.js";
 import type { FollowUp } from "../triage/followup.js";
+import { NOTE_VIEW } from "../triage/render.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
@@ -40,6 +41,8 @@ export interface TriageHooks {
   /** True when the thread has a triage and the follow-up was taken. */
   onFollowUp(f: FollowUp): Promise<boolean>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
+  noteView(value: string, channel: string): object | undefined;
+  onNote(metadata: string, user: string, note: string): Promise<void>;
   onSplit(value: string, user: string, where: { channel: string }): Promise<string | undefined>;
 }
 
@@ -400,7 +403,7 @@ export function createSlack(
   }
 
   // Triage rating buttons. Not `<skill>:<action>`: no skill behind them. Only in triage channels.
-  app.action(/^triage\.rate\.(up|down)$/, async ({ ack, action, body, respond }) => {
+  app.action(/^triage\.rate\.(up|down|real|normal|wrong)$/, async ({ ack, action, body, respond }) => {
     await ack();
     const hooks = triage();
     const channel = (body as { channel?: { id?: string } }).channel?.id;
@@ -408,10 +411,25 @@ export function createSlack(
     const messageTs = (body as { message?: { ts?: string } }).message?.ts;
     const value = (action as { value?: string }).value ?? "";
     try {
+      // Slack's trigger_id lasts 3 s. Not awaited before onRate: the client's retries would delay the label.
+      const view = hooks.noteView(value, channel);
+      const trigger = (body as { trigger_id?: string }).trigger_id;
+      const opened = view && trigger ? safely("note", () => app.client.views.open({ trigger_id: trigger, view: view as never }).then(() => {}), { action: "triage.rate" }) : undefined;
       const text = await hooks.onRate(value, body.user.id, { channel, ...(messageTs && { messageTs }) });
       if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.rate" });
+      await opened;
     } catch (err) {
       log.error({ err }, "triage rating failed");
+    }
+  });
+
+  app.view(NOTE_VIEW, async ({ ack, view, body }) => {
+    await ack();
+    const note = view.state.values.note?.text?.value ?? "";
+    try {
+      await triage()?.onNote(view.private_metadata, body.user.id, note);
+    } catch (err) {
+      log.error({ err }, "triage note failed");
     }
   });
 

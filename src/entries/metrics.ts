@@ -46,6 +46,9 @@ export function recordLlmUsage(o: {
   if (o.costUsd !== undefined) llmCostUsd.set(labels, (llmCostUsd.get(labels) ?? 0) + o.costUsd);
 }
 
+/** What this process's LLM calls have cost, priced models only (evalset replay). */
+export const llmCostTotal = (): number => [...llmCostUsd.values()].reduce((a, b) => a + b, 0);
+
 const renderLlmMetrics = (): string[] => [
   "# HELP neotags_llm_tokens_total LLM tokens used, by model, gateway and kind.",
   "# TYPE neotags_llm_tokens_total counter",

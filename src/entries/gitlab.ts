@@ -45,6 +45,8 @@ export interface GitlabEntryOptions {
   sessions: Pick<Sessions, "resolve">;
   outbox: Pick<ReplyOutbox, "add">;
   log: Pick<Logger, "info" | "warn" | "error">;
+  /** `@bot fix` (src/code-changes/); without it such a comment is a question. Returns the reply. */
+  fix?: (c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }) => Promise<string>;
 }
 
 export function createGitlabEntry(o: GitlabEntryOptions) {
@@ -136,7 +138,9 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     const zh = answerLang(note.body) === "zh";
     // Nothing runs reviews or reads code yet: say so where it was asked.
     const text =
-      command === "review"
+      command === "fix" && o.fix
+        ? await o.fix({ project: projects.get(ref.project.toLowerCase())!, iid: ref.iid, note, discussion })
+        : command === "review"
         ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
         : zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.";
     const target: GitlabTarget = { kind: "gitlab", project: ref.project, iid: ref.iid, discussionId: discussion.id, channel: `${ref.project}!${ref.iid}` };

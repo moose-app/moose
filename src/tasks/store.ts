@@ -87,14 +87,16 @@ const MEMBERS = `up(task_id, sid, parent) AS (
   UNION ALL SELECT m.task_id, s.id FROM member m JOIN sessions s ON s.merged_into = m.sid
 )`;
 
-// A `job_done` event has no handler yet and stays queued for good: it is not work waiting.
+// A `job_done` event is work waiting only for a code change's job, whose handler publishes its result and retries for
+// hours. Other jobs' events have no handler and stay queued for good.
 const STATES = (where: string) => `WITH RECURSIVE picked AS (SELECT * FROM tasks ${where}), ${MEMBERS},
 per_session AS (
   SELECT m.task_id,
     EXISTS (SELECT 1 FROM session_leases l WHERE l.session_id = m.sid::text AND l.held AND l.expires_at > clock_timestamp())
       OR EXISTS (SELECT 1 FROM workspace_jobs w WHERE w.session_id = m.sid AND w.state = 'running' AND w.lease_expires_at > now()) AS running,
     EXISTS (SELECT 1 FROM workspace_jobs w WHERE w.session_id = m.sid AND w.state IN ('queued', 'running'))
-      OR EXISTS (SELECT 1 FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('queued', 'claimed') AND e.kind <> 'job_done')
+      OR EXISTS (SELECT 1 FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('queued', 'claimed')
+        AND (e.kind <> 'job_done' OR EXISTS (SELECT 1 FROM code_changes c WHERE c.job_id::text = e.payload->>'jobId')))
       OR EXISTS (SELECT 1 FROM reply_outbox r WHERE r.session_id = m.sid::text AND r.state IN ('pending', 'sending')) AS queued,
     (SELECT min(due_at) FROM timers t WHERE t.session_id = m.sid::text AND t.state = 'pending') AS check_at,
     j.seq AS job_seq, j.state AS job_state, j.changed_at AS job_at,
@@ -376,6 +378,11 @@ export class PgTasks {
       [members],
     );
     const last = rows[0];
+    // A code change's result belongs to its change (src/code-changes/): run or revived here, it would reach nobody.
+    const change = last && (await pgTx(tx).query("SELECT 1 FROM code_changes WHERE job_id = $1", [last.id])).rowCount;
+    if (change && (last!.state !== "succeeded" || task!.state === "failed")) {
+      throw new TaskRefused("conflict", "a code change cannot be retried here; ask again in its thread or on its merge request");
+    }
     // A dead event is the failure to run again only if it is newer than the last job's outcome.
     const event = await this.d.inbox.revive(tx, members, last?.changed_at);
     let again: { job?: string; event?: string } = event ? { event } : {};

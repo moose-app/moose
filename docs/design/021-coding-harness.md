@@ -1,6 +1,6 @@
 # neotags — Design 021: Coding harness interface and the Pi adapter
 
-Status: **called by the coding host's runner; nothing enqueues a `code` job yet** · Date: 2026-12-26 · Amends: none
+Status: **called by the coding host's runner; `code` jobs come from [code changes](../code-changes.md)** · Date: 2026-12-26 · Amends: none
 
 A coding task runs a coding agent (a **harness**) on a checkout and returns a patch. neotags is not tied to one: an
 adapter builds the harness's launch command and config, and reads its output as unified events. Everything else is
