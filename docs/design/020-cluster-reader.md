@@ -88,5 +88,6 @@ What remains: Pod logs, event messages and labels hold whatever applications wri
 ## 8. Open
 
 - An end-to-end test on a real cluster (kind): the tests use a fake API server that enforces the chart's own rules.
+- Large namespaces (not measured): a page of 250 Pods with `managedFields` may pass the 8 MB response limit, so every query there ends `too_large`; retrying with smaller pages would fix it. Several large `workloads` queries at once may reach the reader's memory limit.
 - A separate ServiceAccount from any future executor of production actions; they must not share one.
 - Which cluster to query is left to the model, from the alert's labels and the descriptions in the configuration. Only the offline check above matches the `cluster` label to a configured name by code; an alert that names its cluster otherwise gets the line only when a run asks.
