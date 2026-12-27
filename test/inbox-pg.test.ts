@@ -166,6 +166,15 @@ describe.skipIf(!admin)("inbox on PostgreSQL", () => {
     expect(waits[Math.ceil(waits.length * 0.95) - 1]).toBeLessThan(2000);
   }, 20_000);
 
+  it("counts a claim whose lease ran out as waiting", async () => {
+    await add(event("s1"));
+    await db.transaction((tx) => inbox.claim(tx, { holder: "dies", ttlMs: 200 }));
+    const oldest = async () => (await db.transaction((tx) => inbox.stats(tx))).oldestQueuedSeconds;
+    expect(await oldest()).toBe(0);
+    await sleep(300);
+    expect(await oldest()).toBeGreaterThan(0.2);
+  });
+
   it("reports backlog and dead letters", async () => {
     await add(event("s1"));
     await add(event("s2"));

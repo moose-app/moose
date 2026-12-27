@@ -10,6 +10,10 @@ import type { InboxStats } from "./pg.js";
 
 export const MAX_RETRIES = 3;
 const MAX_ATTEMPTS = 1 + MAX_RETRIES;
+/** Past this, events go dead without a notice that still fails: it must not hold their session for good. */
+const NOTICE_ATTEMPTS = MAX_ATTEMPTS + 2;
+/** SQLSTATEs another try mends, besides an outage: serialization failure and deadlock. */
+const PASSING_SQLSTATES = new Set(["40001", "40P01"]);
 const BACKOFF_MS = [2_000, 10_000, 60_000];
 const ERROR_CHARS = 2000;
 const WAIT_BUCKETS = [0.5, 1, 2, 5, 10, 30, 60];
@@ -132,7 +136,7 @@ export class InboxWorker {
             "# HELP neotags_inbox_events Inbox events not done, by state (all Pods).",
             "# TYPE neotags_inbox_events gauge",
             ...(["queued", "claimed", "dead"] as const).map((state) => `neotags_inbox_events{state="${state}"} ${s[state]}`),
-            "# HELP neotags_inbox_oldest_queued_seconds Age of the oldest queued event.",
+            "# HELP neotags_inbox_oldest_queued_seconds Age of the oldest event waiting: queued, or claimed under a lease that ran out.",
             "# TYPE neotags_inbox_oldest_queued_seconds gauge",
             `neotags_inbox_oldest_queued_seconds ${s.oldestQueuedSeconds}`,
           ]
@@ -294,8 +298,9 @@ export class InboxWorker {
       });
     try {
       await record(true).catch(async (e: unknown) => {
-        // An outage passes: the notice is tried again with the events, not dropped.
-        if (e instanceof LeaseLost || e instanceof DatabaseUnavailable || !dead.length || !handler?.dead) throw e;
+        // An outage or a deadlock passes: the notice is tried again with the events, not dropped.
+        const passing = e instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((e as { code?: string }).code ?? "");
+        if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing && dead.every((d) => d.attempts <= NOTICE_ATTEMPTS))) throw e;
         // A broken notice must not keep the events alive for good.
         log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events");
         await record(false);

@@ -143,8 +143,9 @@ export class PgInbox implements Inbox {
       `SELECT count(*) FILTER (WHERE state = 'queued')::int AS queued,
               count(*) FILTER (WHERE state = 'claimed')::int AS claimed,
               (SELECT count(*) FROM inbox_events WHERE state = 'dead')::int AS dead,
-              coalesce(extract(epoch FROM clock_timestamp() - min(created_at) FILTER (WHERE state = 'queued')), 0)::float8 AS oldest
-       FROM inbox_events WHERE ${OPEN}`,
+              -- A claim whose lease ran out waits too: no Pod may know its kind.
+              coalesce(extract(epoch FROM clock_timestamp() - min(created_at) FILTER (WHERE state = 'queued' OR ${FREE})), 0)::float8 AS oldest
+       FROM inbox_events JOIN session_leases USING (session_id) WHERE ${OPEN}`,
     );
     const { queued, claimed, dead, oldest } = r.rows[0]!;
     return { queued, claimed, dead, oldestQueuedSeconds: oldest };

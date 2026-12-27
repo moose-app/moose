@@ -199,6 +199,44 @@ describe("inbox worker", () => {
     await expect.poll(() => worker.render()).toContain("neotags_inbox_dead_total 1");
   });
 
+  it("tries the notice again after a deadlock", async () => {
+    const { add, start } = setup({ leaseMs: 60 });
+    let calls = 0;
+    let told = 0;
+    start({
+      run: async () => {
+        throw new PermanentError("no");
+      },
+      dead: async () => {
+        if (++calls === 1) throw Object.assign(new Error("deadlock detected"), { code: "40P01" });
+        told++;
+      },
+    });
+    await add("s");
+    await expect.poll(() => told).toBe(1);
+  });
+
+  it("gives up on a notice that never gets through, and works the session again", async () => {
+    const { add, start, worker } = setup({ leaseMs: 30 });
+    const ran: string[] = [];
+    let calls = 0;
+    start({
+      run: async (b) => {
+        ran.push(b.events[0]!.dedupeKey);
+        if (b.events[0]!.dedupeKey === "bad") throw new PermanentError("no");
+      },
+      dead: async () => {
+        calls++;
+        throw new DatabaseUnavailable("statement timeout");
+      },
+    });
+    await add("s", { dedupeKey: "bad" });
+    await expect.poll(() => worker.render(), { timeout: 3000 }).toContain("neotags_inbox_dead_total 1");
+    expect(calls).toBe(7);
+    await add("s", { dedupeKey: "next" });
+    await expect.poll(() => ran.at(-1)).toBe("next");
+  });
+
   it("does not complete events of an aborted run that returned", async () => {
     const { inbox, add, start } = setup({ leaseMs: 60 });
     const renew = vi.spyOn(inbox, "renew").mockRejectedValue(new DatabaseUnavailable("down"));

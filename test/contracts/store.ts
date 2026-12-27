@@ -85,6 +85,16 @@ export function inboxContract(make: Make<Inbox>) {
       expect((await of(["message", "new"]))!.events.map((e) => [e.kind, e.attempts])).toEqual([["new", 1]]);
     });
 
+    it("reports how long a claimed event waited, in ms", async () => {
+      const { run } = await open(make);
+      await run((s, tx) => s.add(tx, event(randomUUID())));
+      await lapse();
+      const { waitedMs } = (await run((s, tx) => claim(s, tx)))!.events[0]!;
+      // Some slack below: a timer may fire a shade early.
+      expect(waitedMs).toBeGreaterThan(SHORT);
+      expect(waitedMs).toBeLessThan(5000);
+    });
+
     it("waits for a session's events to settle", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.add(tx, event(randomUUID())));
