@@ -58,6 +58,8 @@ jobs:
       - run: helm template neotags deploy/helm/neotags -f deploy/helm/neotags/ci/full-values.yaml > /dev/null
       - run: helm lint deploy/helm/cluster-reader -f deploy/helm/cluster-reader/ci/full-values.yaml
       - run: helm template reader deploy/helm/cluster-reader -f deploy/helm/cluster-reader/ci/full-values.yaml > /dev/null
+      - run: helm lint deploy/helm/action-executor -f deploy/helm/action-executor/ci/full-values.yaml
+      - run: helm template executor deploy/helm/action-executor -f deploy/helm/action-executor/ci/full-values.yaml > /dev/null
       - run: helm lint deploy/helm/console -f deploy/helm/console/ci/full-values.yaml
       - run: helm template console deploy/helm/console -f deploy/helm/console/ci/full-values.yaml > /dev/null
       - name: agent routes raise the grace period to the agent drain

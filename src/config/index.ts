@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
-import { actionsIssues, actionsSchema } from "./actions.js";
+import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
 import { gitlabSchema } from "./gitlab.js";
 import { identitySchema } from "./identity.js";
 import { catalogSchema } from "./catalog.js";
@@ -928,7 +928,7 @@ const fileSchema = z.object({
   }
   if (cfg.gitlab) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
-    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0;
+    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0;
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.gitlab.port)) ctx.addIssue({ code: "custom", path: ["gitlab", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
@@ -942,8 +942,8 @@ const fileSchema = z.object({
     // It is served on the in-cluster port.
     if (cfg.o2Gateway.port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["o2Gateway", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
   }
-  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or a runner uses it.
-  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners) {
+  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or executor, or a runner uses it.
+  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
@@ -973,6 +973,8 @@ export interface Secrets {
   peerKeys?: Record<string, string[]>;
   /** Bearer keys of each cluster's reader (clusterReaders): current key, then the next one when configured. */
   clusterKeys?: Record<string, string[]>;
+  /** Bearer keys of each cluster's action executor (actions.clusters.<name>.executor). */
+  executorKeys?: Record<string, string[]>;
   /** Keys and job kinds of each job queue runner (jobQueue.runners). */
   runners?: ReturnType<typeof runnerAccess>;
   /** Keys of the task API's callers (tasksApi.callers). */
@@ -1183,6 +1185,12 @@ export function loadConfig(
   const peerKeyMap = activePeers.length ? peerKeys(env, activePeers, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue]) : undefined;
   const peerSigningKeys = activePeers.length ? peerSigning(env, file.peerRelay) : undefined;
   const clusterKeyMap = clusterKeys(env, file.clusterReaders.clusters, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat()]);
+  const executorKeyMap = clusterKeys(
+    env,
+    executorClusters(file.actions),
+    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat()],
+    "actions.clusters",
+  );
   const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
@@ -1205,13 +1213,15 @@ export function loadConfig(
       peerKeys: peerKeyMap,
       peerSigning: peerSigningKeys,
       clusterKeys: clusterKeyMap,
-      runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat()]),
+      executorKeys: executorKeyMap,
+      runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat()]),
       tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
         o2AgentKey,
         ...Object.values(jobKeyMap ?? {}),
         admissionKeyValue,
         ...Object.values(peerKeyMap ?? {}).flat(),
         ...Object.values(clusterKeyMap).flat(),
+        ...Object.values(executorKeyMap).flat(),
         ...Object.values(file.jobQueue.runners).flatMap((r) => [env[r.keyFromEnv], r.nextKeyFromEnv ? env[r.nextKeyFromEnv] : undefined]),
       ]),
       requesterSigning: requesterSigningKeys,

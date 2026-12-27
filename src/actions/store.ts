@@ -129,6 +129,7 @@ export class PgActions {
   async set(tx: Tx, id: string, state: ActionState, more: { approver?: string; executor?: string } = {}): Promise<void> {
     await pgTx(tx).query(
       `UPDATE actions SET state = $2, approver = COALESCE($3, approver), executor = COALESCE($4, executor),
+         claimed_at = CASE WHEN $2 = 'executing' THEN clock_timestamp() ELSE claimed_at END,
          decided_at = CASE WHEN $2 IN ('approved', 'rejected') THEN clock_timestamp() ELSE decided_at END WHERE id = $1`,
       [id, state, more.approver ?? null, more.executor ?? null],
     );
@@ -148,6 +149,13 @@ export class PgActions {
   async lapsed(tx: Tx): Promise<Action[]> {
     return (
       await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE state IN ('pending', 'approved') AND expires_at <= clock_timestamp() LIMIT 50 FOR UPDATE SKIP LOCKED`)
+    ).rows;
+  }
+
+  /** Actions taken `leaseMs` ago with no result since, locked; another replica's are skipped. */
+  async lost(tx: Tx, leaseMs: number): Promise<Action[]> {
+    return (
+      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE state = 'executing' AND claimed_at <= clock_timestamp() - make_interval(secs => $1) LIMIT 50 FOR UPDATE SKIP LOCKED`, [leaseMs / 1000])
     ).rows;
   }
 

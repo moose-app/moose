@@ -572,6 +572,35 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     expect(card(await fresh(a.id))).toContain(`action \`${b.id}\` on the same Deployment is approved`);
   });
 
+  it("holds what an executor never reported on as unknown, and hands it out to nobody again", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    await service.claim("prod-1", "x");
+    await service.sweep();
+    expect(await state(a.id)).toBe("executing");
+    await sql(`UPDATE actions SET claimed_at = now() - interval '11 minutes' WHERE id = '${a.id}'`);
+    await service.sweep();
+    expect(await state(a.id)).toBe("unknown");
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(await service.finish(a.id, "x", "succeeded")).toBe(false);
+    expect(card(await fresh(a.id))).toContain("Result unknown");
+    expect(await events(a.id)).toEqual(["proposed", "approved", "claimed", "unknown"]);
+  });
+
+  it("claims nothing when the stop switch cannot be read", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    await sql("ALTER TABLE write_controls RENAME TO write_controls_away");
+    try {
+      await expect(service.claim("prod-1", "x")).rejects.toThrow();
+    } finally {
+      await sql("ALTER TABLE write_controls_away RENAME TO write_controls");
+    }
+    expect(await state(a.id)).toBe("approved");
+  });
+
   it("lets the app account add audit rows and never change them", async () => {
     const role = `t_app_${randomBytes(6).toString("hex")}`;
     const revoke = readFileSync("migrations/20261227060000_action_proposals.sql", "utf8").match(/DO \$\$\nBEGIN\n  IF EXISTS[\s\S]*\$\$;/)![0].replaceAll("moose_app", role);

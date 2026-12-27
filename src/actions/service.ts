@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { LEASE_MS } from "../action-executor/protocol.js";
 import type { ActionsConfig } from "../config/actions.js";
 import { redact } from "../integrations/redact.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
@@ -13,6 +14,7 @@ import { DEPLOYMENT, NAMESPACE, paramsHash, resolveTarget, RESTART, type Catalog
 
 const MAX_REASON = 1000;
 const SWEEP_MS = 60_000;
+const SHOW_WAIT_MS = 3_000;
 
 export interface Cards {
   /** Returns the message's ts. */
@@ -88,12 +90,17 @@ export class ActionService {
     clearInterval(this.timer);
   }
 
-  /** Records what expired unclicked or unclaimed, and rewrites its cards. */
+  /**
+   * Records what expired unclicked or unclaimed, and what an executor took and never reported on (unknown, not run
+   * again), and rewrites their cards.
+   */
   async sweep(): Promise<void> {
     const lapsed = await this.o.db.transaction(async (tx) => {
       const rows = await this.store.lapsed(tx);
       for (const a of rows) await this.end(tx, a, "expired", "expired", "system");
-      return rows;
+      const lost = await this.store.lost(tx, LEASE_MS);
+      for (const a of lost) await this.end(tx, a, "unknown", "unknown", "system", "no result from the executor");
+      return [...rows, ...lost];
     });
     for (const a of lapsed) await this.showAround(a.id);
   }
@@ -238,7 +245,7 @@ export class ActionService {
   }
 
   /**
-   * For the cluster's executor (S18): takes the first approved action of `cluster` that may run now and marks it
+   * For the cluster's executor: takes the first approved action of `cluster` that may run now and marks it
    * running. The caller has authenticated the executor and bound it to `cluster`. Claimed once: never handed out again.
    */
   async claim(cluster: string, executor: string): Promise<Claimed | undefined> {
@@ -270,7 +277,7 @@ export class ActionService {
       }
       return undefined;
     });
-    for (const id of changed) await this.showAround(id);
+    await this.showSoon(changed);
     return claimed;
   }
 
@@ -285,7 +292,7 @@ export class ActionService {
       await this.end(tx, a, outcome, outcome, executor, detail && redact(detail).text.slice(0, MAX_REASON));
       return true;
     });
-    if (done) await this.showAround(id);
+    if (done) await this.showSoon([id]);
     return done;
   }
 
@@ -318,6 +325,14 @@ export class ActionService {
       }
     }
     return false;
+  }
+
+  /** Rewrites cards, but an executor's answer does not wait long for Slack: it gives up after 10 s. */
+  private async showSoon(ids: string[]): Promise<void> {
+    const shown = (async () => {
+      for (const id of ids) await this.showAround(id);
+    })();
+    await Promise.race([shown, new Promise((r) => setTimeout(r, SHOW_WAIT_MS).unref())]);
   }
 
   /** The card, and those of the other actions on the same target. */

@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
 import { createActions, type ActionSlack } from "./actions/index.js";
+import { createActionQueue } from "./entries/action-queue.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
@@ -388,7 +389,11 @@ if (runnerNames.length > 0) {
   jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, log });
 }
 const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
-const dialInRoutes = { ...clusterRoutes, ...jobRoutes };
+// The clusters' action executors (docs/actions.md) too.
+const executorKeys = cfg.secrets.executorKeys ?? {};
+const actionQueue = actions && Object.keys(executorKeys).length > 0 ? createActionQueue({ keys: executorKeys, actions, isDraining: () => shuttingDown, log }) : undefined;
+const executorRoutes: Record<string, Route> = actionQueue ? { "/executors/v1/": actionQueue.route } : {};
+const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes };
 
 const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
 if (relayPeers.length > 0) {
@@ -426,6 +431,7 @@ if (jobQueue) {
   jobQueue.start();
   log.info({ port: cfg.peerRelay.port, runners: runnerNames }, "job runners may connect");
 }
+if (actionQueue) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(executorKeys) }, "action executors may connect");
 if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
