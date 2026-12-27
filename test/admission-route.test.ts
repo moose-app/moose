@@ -41,7 +41,9 @@ function setup(o: Partial<AdmissionOptions> = {}, now?: () => number) {
   let text = CATALOG;
   const log = fakeLog();
   const catalog = new CatalogStore({ path: "p", log, read: () => [{ name: "c.yaml", text }] });
-  const handle = createAdmission({ cfg, metrics: new AdmissionMetrics(), log, route: createRouter({ catalog, log, ...(now && { now }) }), ...o });
+  const router = createRouter({ catalog, log, ...(now && { now }) });
+  // No time limit here: a loaded machine can spend the slice before the last group. The limit has its own tests.
+  const handle = createAdmission({ cfg, metrics: new AdmissionMetrics(), log, route: (req, results) => router(req, results, Infinity), ...o });
   const ask = async (req: unknown) => AdmissionResponse.parse(await handle(async () => req)).results;
   const lines = () => log.info.mock.calls.filter((c) => c[1] === "admission route").map((c) => c[0]);
   return { ask, log, lines, catalog, set: (t: string) => (text = t) };
