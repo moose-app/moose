@@ -138,7 +138,7 @@ const FALLBACK = /(?:\|\||\?\?|\bor\b|\bdefault\b|:-)\s*\(?\s*[frbu]?["'`]?([^"'
 const LOOKUP_DEFAULT = /(?:getenv|environ\.get|Getenv\w*|getOrDefault|getProperty|env\.get)\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*["'`]([^"'`]{6,})["'`]/g;
 const URL_PASSWORD = /:\/\/[^\s:@/"'`]*:([^\s@/"'`]+)@/g;
 /** A variable or a placeholder, not the value itself. */
-const REFERENCE = /^(?:\$[A-Za-z_]\w*|\$\{[\w.]+(?::?-)?\}|\{[\w.]*\}|\{\{.*|<[\w .-]*>|%[sdv])$/;
+const REFERENCE = /^(?:\$\{\{.*|\$[A-Za-z_]\w*|\$\{[\w.]+(?::?-)?\}|\{[\w.]*\}|\{\{.*|<[\w .-]*>|%[sdv])$/;
 
 /** Whether the value a secret-named key is given is the secret itself. */
 function literal(key: string, value: string, bare: boolean, next: string, code: boolean): boolean {

@@ -135,6 +135,7 @@ describe("a patch", () => {
     ["a URL setting", "conf.yaml", "tokenUrl: https://auth.example.com/oauth/token\n"],
     ["an interpolated header", "a.ts", "const authToken = `Bearer ${token}`;\n"],
     ["a URL with a variable password", "compose.yaml", "u: postgres://app:${DB_PASSWORD}@db/x\n"],
+    ["a CI-style reference", "action.yaml", "password: ${{ secrets.DB_PASSWORD }}\n"],
     ["a long path in the content", "conf.yaml", 'path: deploy/k8s/overlays/Production/quickwit-jobs\nr: "deploy/k8s/overlays/Production/quickwit-jobs"\n'],
   ])("may add %s", (_, path, content) => {
     expect(() => check({}, { [path]: content })).not.toThrow();
