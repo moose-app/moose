@@ -73,6 +73,9 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 | **LLM gateway** | The remote OpenAI-compatible endpoint only. `LlmModels` in `src/llm/models.ts` is the local model set, chains and breakers, not the gateway | |
 | **peer agent** | Another team's AI agent reached over the relay (`src/peers/`, docs/design/015): a team's `qa`, `path`, `topology`, `versions` skills, consulted from triage through `ask_peer`. Not a route in phase 1 (delegation in Slack is phase 2) | "agent route", "MCP server" |
 | **requester** | The Slack user an agent run acts for: identified from the Slack event's user via `users.info` (never from model text) and named per call in a signed JWT to MCP servers with `auth: requester` (`src/mcp/requester.ts`, docs/design/017) | "user" (the run's Slack actor can be a service caller), "peer" |
+| **approval** | A question only certain people may answer, asked and checked by one shared module (docs/design/023; not built) | a merge request's approval; `Decision` in `src/guardrails/` |
+| **action** | A change that runs once after its approval: a frozen payload, in the bot or in an executor (023; not built) | a Slack button's `action_id`, `SkillAction` |
+| **executor** | A process beside the system it changes that holds the write credential and claims approved actions (023; not built) | the sandbox sidecar in `executor/` |
 | **ephemeral reply** | A route reply visible only to the asker in a channel thread (`postEphemeral`); a DM replies normally (`ephemeral: true` on a route, docs/design/017) | |
 
 Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`, `llm.chains.gate`, `agent.entries`) even where the vocabulary differs.
@@ -84,6 +87,7 @@ Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`,
 - Slack mentions and DMs flow through `Task` -> router -> route (code skill, triage, or agent run) -> delivery. The other entries don't route yet: the O2 panel and routines start agent runs directly, and alert posts go to triage, which starts its own agent runs. A new Slack capability is a route: a config agent route with skill packs, or a code skill in the registry. Only the Notifier posts to Slack/GitHub, with two exceptions that need the message's `ts`: routines' Outbox (`src/outbox/`) posts their reports and owner notices itself, to record each step and upload to the thread; alert triage (`src/triage/`) posts one reply per thread of a firing and edits it as the runs finish. New capabilities are new code skills, skill packs or tools, not entry changes.
 - Guardrails (allowlists, authz, redaction) are enforced in code before tools run. Slack content is untrusted input: the summarizer LLM gets no tools; writes to Onyx are performed by code, not chosen by the model.
 - Every LLM call is traced: one-shot calls go through `LlmClient` (`createLlm`), tool-using agents through `createAgent` or the RunManager's `PiAgentRunner`; each emits a `chat <model>` span per gateway request and an `execute_tool` span per tool call (`src/telemetry/spans.ts`). Don't call `llmModels.models.complete` / `streamSimple` directly; a new call path must use `startChatSpan` / `endChatSpan` with a `purpose`, and a test that checks its span. Prompts, replies and tool input/output go on spans only behind `telemetry.captureContent`, and only through `recorded()` (redaction).
+- Anything that waits for a person's yes, choice or confirmation uses the shared approval module (docs/design/023; not built), whatever route or entry it comes from. Don't build another approval flow, and don't copy `ticket-create`'s draft and buttons. Not covered: merge request approvals, rating and Undo buttons, and questions asked in ordinary conversation.
 - The bot name is configuration only. Detect mentions by bot user ID, never by name.
 - Add tests alongside changes (`test/*.test.ts`).
 - zod is v4: use `.prefault({})` for object defaults, not `.default({})`.
@@ -91,5 +95,6 @@ Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`,
 ## Security: this is a public repo
 
 - Never commit secrets, tokens, internal hostnames, AWS account IDs, company names, or local paths. Use placeholders (`example.com`, `OWNER`). The gitleaks hook and CI scan enforce the secret part; the rest is on you.
+- Keep features general. Which channels, people, APIs and rules a deployment uses is configuration; how a team wants requests handled (triage steps, prompts, guidance) is a skill pack. Both live in the deployment's own private repositories, and design docs here use made-up examples.
 - Secrets come from env / a Kubernetes Secret (`neotags-secrets`) and, optionally, AWS Secrets Manager (`AWS_SECRETS_MANAGER_SECRET_IDS`; env wins). Don't read other projects' `.env` files into this repo.
 - Workflows: pin third-party actions by commit SHA with a version comment; keep permissions minimal; don't add `pull_request` triggers that touch secrets or registries.
