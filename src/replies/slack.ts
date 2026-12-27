@@ -9,8 +9,8 @@ import { SendError, type ReplySender } from "./sender.js";
 
 export type SlackTarget = { kind: "slack"; team: string; channel: string; threadTs?: string };
 /** `metadata` replaces the marker event's type; the marker's key joins its payload. */
-/** `keepLinks`: redaction leaves URLs openable (redact's keepUrls). */
-export type SlackBody = { text: string; keepLinks?: boolean; blocks?: Json[]; metadata?: { event_type: string; event_payload: { [key: string]: Json } } };
+/** `keepLinks`: redaction leaves URLs openable (redact's keepUrls). `checked`: not redacted (Notifier.reply). */
+export type SlackBody = { text: string; keepLinks?: boolean; checked?: boolean; blocks?: Json[]; metadata?: { event_type: string; event_payload: { [key: string]: Json } } };
 
 export const MARKER_EVENT = "moose_reply";
 
@@ -136,7 +136,7 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
     async send(reply) {
       const { target, body } = parse(reply);
       const keepUrls = body.keepLinks === true;
-      const redacted = redact(body.text, { keepUrls }).text;
+      const redacted = body.checked ? body.text : redact(body.text, { keepUrls }).text;
       const message = {
         channel: target.channel,
         ...(target.threadTs && { thread_ts: target.threadTs }),
@@ -152,7 +152,7 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
       };
       let ts: string;
       try {
-        ts = await post(body.blocks && (redactStrings(body.blocks, keepUrls) as Json[])).catch((err: unknown) => {
+        ts = await post(body.blocks && (body.checked ? body.blocks : (redactStrings(body.blocks, keepUrls) as Json[]))).catch((err: unknown) => {
           if (!body.blocks || !BAD_BLOCKS.has(platformError(err) ?? "")) throw err;
           log.warn({ err, channel: target.channel }, "slack rejected blocks; retrying as text");
           return post();

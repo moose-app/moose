@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
 import { createActions, type ActionSlack } from "./actions/index.js";
+import { ApiStore } from "./apis/store.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
@@ -202,6 +203,10 @@ const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
 // Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
 const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
 const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, poster: () => cardPoster, log });
+// APIs that agent routes read (docs/design/024-api-operations.md). Not awaited: one that is slow or down is off until
+// it answers, and must not hold up the rest.
+const apis = Object.keys(cfg.apis).length > 0 ? new ApiStore({ apis: cfg.apis, log }) : undefined;
+void apis?.start();
 const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -225,7 +230,7 @@ let tickets: SkillContext["tickets"] =
       }
     : undefined;
 if (writeControls && tickets) tickets = { ...tickets, jira: gateJira(tickets.jira, writeControls.gate) };
-const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
+const slackEntry = createSlack(cfg, log, ({ notifier, slack, listener }) =>
   new Router({
     botName: cfg.bot.name,
     notifier,
@@ -244,6 +249,10 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
       actions: () => actions,
       runs: () => runs,
+      apis,
+      maxToolChars: cfg.agent.toolOutputChars,
+      groupMembers: async (usergroup) => (await slackEntry.app.client.usergroups.users.list({ usergroup })).users ?? [],
+      ...(listener && { quiet: listener.quiet }),
       slack,
       log,
       context: () =>
@@ -305,6 +314,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
   peerSweeper?.stop();
+  apis?.stop();
   actions?.stop();
   jobQueue?.stop();
   retention?.stop();

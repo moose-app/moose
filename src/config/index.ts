@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
 import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
+import { apiIssues, apiRouteKeys, apisSchema, usesApiKeys } from "./apis.js";
 import { gitlabSchema } from "./gitlab.js";
 import { handoverSchema } from "./handover.js";
 import { identitySchema } from "./identity.js";
@@ -185,9 +186,12 @@ const fileSchema = z.object({
         // Hosts whose http(s) links may stay in an answer of a route that lists a server with auth "requester". Any
         // other http(s) URL, and any Slack <url|text> link, is replaced with "[link removed]" before posting.
         linkHosts: z.array(z.string().min(1)).default([]),
+        ...apiRouteKeys,
       }),
     )
     .default({}),
+  // APIs with an OpenAPI document that agent routes may read and propose changes to (docs/design/024-api-operations.md).
+  apis: apisSchema,
   // ticket-create: a ticket drafted from a Slack thread, created in Jira only when someone clicks Create. Off without
   // baseUrl. Secrets from env: JIRA_API_TOKEN (and JIRA_EMAIL with flavor cloud); use a service account with only
   // browse + create rights in the listed projects.
@@ -421,6 +425,9 @@ const fileSchema = z.object({
             auth: z.enum(["service", "requester"]).default("service"),
             // The JWT aud a requester server expects; default the server's name.
             audience: z.string().min(1).optional(),
+            // The deployment's word that every tool in allowTools and innerAllow only reads. A route that may propose
+            // changes takes no other server (docs/design/024-api-operations.md A6).
+            readOnly: z.boolean().default(false),
           }),
         )
         .default([])
@@ -787,7 +794,8 @@ const fileSchema = z.object({
         r.allowedChannels.length ||
         r.allowedDmUsers.length ||
         r.ephemeral ||
-        r.linkHosts.length
+        r.linkHosts.length ||
+        usesApiKeys(r)
       ) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
       }
@@ -862,7 +870,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...actionsIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...actionsIssues(cfg), ...apiIssues(cfg, BUILTIN_ROUTES)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();

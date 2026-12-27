@@ -94,11 +94,11 @@ export function createDurableEntries(o: DurableOptions) {
   function notifier(direct: Notifier): Notifier {
     return {
       ...direct,
-      async reply(t, text, blocks) {
+      async reply(t, text, blocks, opts) {
         const run = inboxRun.getStore();
-        if (!run) return direct.reply(t, text, blocks);
+        if (!run) return direct.reply(t, text, blocks, opts);
         const key = `slack:${run.owner}:${run.replies++}`;
-        await written(run, () => run.write((tx) => addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }) })));
+        await written(run, () => run.write((tx) => addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }), ...(opts?.checked && { checked: true }) })));
         o.wake();
       },
     };
@@ -214,9 +214,10 @@ export function createDurableEntries(o: DurableOptions) {
         TASK,
         handler(
           (e) => task((e.payload as unknown as TaskPayload).task),
-          (tx, e) => {
+          async (tx, e) => {
             const { task: t, team } = e.payload as unknown as TaskPayload;
-            return addReply(tx, `dead:${e.dedupeKey}`, team, t.reply.channel, t.reply.threadTs, { text: FAILED });
+            // Nobody waits for an answer to a message the bot only overheard.
+            if (!t.listen) await addReply(tx, `dead:${e.dedupeKey}`, team, t.reply.channel, t.reply.threadTs, { text: FAILED });
           },
           true,
         ),

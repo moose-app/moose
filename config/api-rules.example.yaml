@@ -1,0 +1,34 @@
+# A service API's rules file (docs/design/024-api-operations.md §6), deployed from Git with the bot (and, in phase 2, the
+# executor). Every name here is made up. Without a rules file an API is off.
+# CI writes what the file does to each operation it refuses or flags, reads included, into the lock file beside it
+# (<rules>.lock.json):
+#   node dist/index.js api-rules <this file> <openapi.json|yaml|url> --write
+# Without --write it only checks the lock file against the document, so a renamed or retagged operation fails CI instead
+# of lifting a refusal.
+
+scope: { branch: [east, west] }        # optional: a parameter every operation must have, and its allowed values
+
+refuse:                                # changes refused even with an approval (reason: shown to the model)
+  - { tags: [Catalog], reason: edited elsewhere }                                  # tags: every operation with them, including ones added later
+  - { tags: [Branches], except: [RenameBranch], reason: too wide }                 # except: operations those tags do not refuse
+  - { operations: [UpdateShelf], fields: [permissions], reason: set by a person }  # fields: refuses a step that sets one of them
+  - { operations: [UpdateReaders], fields: [remove], allow_empty: true, reason: removals go through a ticket }  # allow_empty: an empty list passes, for an API that wants the field in every request
+  - { operations: [LendShelf], unless: { shelf: [archive] }, reason: only the archive is lent }  # unless: only when each named parameter has one of the values
+  - { paths: ["*/batch"], reason: too wide for one approval }                      # paths: glob patterns over the operation's path
+
+refuse_reads:                          # reads refused, even with the read-only credential
+  - { operations: [GetResetLink], reason: returns a credential }
+
+allow_reads: [ListCards]               # reads whose response has a field named like a credential; its value is removed
+
+protected: ["library-bot*", "acc_01EXAMPLE"]     # accounts by name and id; proposals may not widen or remove them
+
+flag:                                  # warnings added to the proposal card: as: deletes | grants_access | returns_key
+  - { tags: [Shelves], as: grants_access }
+  - { operations: [ShortenHistory], as: deletes }      # not a DELETE, but it deletes
+  - { operations: [GetResetLink], as: returns_key }
+
+show:                                  # fields of the current state shown on the card
+  - { operations: [UpdateShelf], fields: [permissions] }
+
+volatile: [updated_at, last_seen]      # fields left out of a delete's current state

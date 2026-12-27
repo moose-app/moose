@@ -198,6 +198,12 @@ export interface RunObserver {
   started?(info: { runId: string }): void;
   toolStart?(call: { id: string; name: string; args: unknown }): void;
   /**
+   * The whole text of a finished tool call's result as the model saw it, before `toolEnd`'s cut (4,000 characters).
+   * Called for every call that ran, errors included. A listener that filters what the model writes (quoteToolText)
+   * needs the complete text, not the cut one.
+   */
+  toolText?(call: { name: string; text: string }): void;
+  /**
    * `args`: what actually ran, when a tool changed the model's arguments (MCP query defaults); for evidence links.
    * `data`: what code parsed out of the whole result (the dashboards a list returned), when the tool reports it.
    */

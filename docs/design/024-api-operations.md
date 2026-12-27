@@ -1,6 +1,6 @@
 # Moose — Design 024: API operations
 
-Status: **proposed**, nothing built · Date: 2026-12-27 · Builds on: 023 (human approvals, an extension of the built [actions](../actions.md)), 017 (requester identity) · Amends: none
+Status: **phase 1 built** (§9), the rest proposed · Date: 2026-12-27 · Builds on: 023 (human approvals, an extension of the built [actions](../actions.md)), 017 (requester identity) · Amends: none
 
 Teams ask in Slack for things a service's API can do: look something up, grant access, create a key. With this design Moose can use the API of any service that publishes an **OpenAPI 3 document** and takes JSON. It reads at once. For a change, it works out the exact calls, asks an approver, and has them run.
 
@@ -62,6 +62,8 @@ routes:
     quoteToolText: false                 # new, see below
 ```
 
+Until phase 2 is built, startup refuses the keys that only mean something with it: `executor`, `ttlMinutes`, `remindAfterMinutes` and `selfApproval`.
+
 **Approvers belong to the route, not to the API.** Two routes in different channels may use one API with different approvers, and each approves only what its own route proposed (023 §4). Adding a route with `apis` and `actions` therefore gives its approvers a say over that API; the API's rules file limits all of them alike.
 
 **The bot's account for an API is fixed.** The deployment creates it once, and every read of every request uses it. The same holds for the executor's account. A request never creates an account for Moose itself; it may ask for one that the requester needs.
@@ -75,12 +77,14 @@ routes:
 - Bots, edits and channel notices are ignored, and so is a message that mentions Moose, because Slack also delivers it as a mention.
 - `quietFor` names the people who also handle requests there: `approvers` for the route's own, or a list. Their posts are ignored unless they mention Moose. Once one of them replies in a thread, Moose posts nothing more there until it is mentioned, reminders included, except the results of an approved change.
 - It requires `allowedChannels`, and a channel has at most one listening route.
+- Nobody asked Moose, so it posts nothing when a run fails or is over a limit, and nothing when the model answers only `NO_REPLY` because a message needs no answer.
 
-**`quoteToolText`** must be set on a route with `apis`. `false` is for channels with a wider audience than the data: in every text the model writes there, including a card's note, any stretch of 40 or more characters copied from an API or MCP result is replaced with "[text removed]". Links and skill pack text stay. Shorter pieces and paraphrases can still pass, so the skill pack must also say what may be posted. Text that code takes from the API is limited too:
+**`quoteToolText`** must be set on a route with `apis`. `false` is for channels with a wider audience than the data: in every text the model writes there, including a card's note, any stretch of 40 or more characters copied from an API or MCP result is replaced with "[text removed]". Links, a single name such as a Pod's, skill pack text and what is written in the thread already stay. Shorter pieces and paraphrases can still pass, so the skill pack must also say what may be posted. Text that code takes from the API is limited too:
 
 - The current state on a card has only the fields the rules file names in `show`. For any other field the request sets, the card says that its present value is not shown here.
 - A delete whose operation has no `show` is refused, because the approver could not see what is lost.
 - An error gives its status, not the API's message. The model still gets the message.
+- A proposal with a value that copies such text is refused. The card has to show every value as it is.
 
 **Requester.** The author of the message that started the run (023 §4). If an approver starts it in someone else's thread, the card says "Requested by A for B", and a key goes to B, the thread's first author, who must pass the same identity checks. If B does not, a change that returns a key is refused. Nobody else's request can send a key to another person.
 
@@ -173,12 +177,12 @@ volatile: [updated_at, last_seen]      # left out of a delete's current state
 ```
 
 - **Refuse by tag, with named exceptions.** A list of paths is easy to leave incomplete. A tag also covers operations added later.
-- `fields` refuses a step that sets one of them. `unless` refuses a step unless every parameter it names has one of the listed values, so one operation can be allowed for a single object. A parameter that is missing does not match.
+- `fields` refuses a step that sets one of them, also to an empty list, which may clear it. `allow_empty: true` lets an empty list pass, for an API that wants fields such as `add` and `remove` in every request. `unless` refuses a step unless every parameter it names has one of the listed values, so one operation can be allowed for a single object. A parameter that is missing does not match.
 - New operations need no change here: they are allowed with an approval, or refused with their tag.
-- **A rename in the API must not lift a refusal.** CI writes the operations that the file refuses or flags, reads included, into a lock file beside it. If one of them is missing from the document or no longer covered, or a name in the rules no longer exists, the executor runs no change and the bot runs no read on that API until someone reviews the file.
-- An unknown key or an unknown value of `as` stops startup. `deletes` blocks reactions and asks for confirmation (023 §5).
+- **A rename in the API must not lift a refusal.** CI writes what the file does to each operation it refuses or flags, reads and single `fields` included, into a lock file beside it. If something in it is missing from the document or no longer covered, or a name in the rules no longer exists, the executor runs no change and the bot runs no read on that API until someone reviews the file.
+- An unknown key or an unknown value of `as` turns the API off, like every other mistake in the file. `deletes` blocks reactions and asks for confirmation (023 §5).
 - If a field named in `show` cannot be read, the change is refused.
-- `protected` lists at least the accounts the bot and the executor use for this API, by name and by id, to stop a change that would widen or remove them. It is matched against every value in a step and, for a delete, against the current state.
+- `protected` lists at least the accounts the bot and the executor use for this API, by name and by id, to stop a change that would widen or remove them. It is matched against every value in a step, also inside a list with commas, and, for a delete, against the current state.
 - A refused change is not a dead end: the model gets the reason and can explain it.
 
 ## 7. Running it

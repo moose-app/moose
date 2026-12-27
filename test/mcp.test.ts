@@ -128,7 +128,7 @@ function hubFor(
   servers: ({ name: string; url: string } & Partial<McpServerConfig>)[],
   o: { env?: NodeJS.ProcessEnv; outputChars?: number; reconnectMinMs?: number; connectTimeoutMs?: number; signer?: McpRequesterSigner } = {},
 ) {
-  const cfgs = servers.map((s) => ({ ...o2Policy, headersFromEnv: {}, argPatternAllow: {}, auth: "service" as const, ...s }));
+  const cfgs = servers.map((s) => ({ ...o2Policy, headersFromEnv: {}, argPatternAllow: {}, auth: "service" as const, readOnly: false, ...s }));
   const hub = new McpHub({
     servers: cfgs,
     guard: guardFor(cfgs, o.outputChars),

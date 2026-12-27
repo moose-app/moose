@@ -13,7 +13,7 @@ import { pino } from "pino";
 import { PgInbox } from "../src/inbox/pg.js";
 import { InboxWorker } from "../src/inbox/worker.js";
 import { MemoryTriageState } from "../src/triage/state.js";
-import { FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
+import { CARD, FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
 
 // Slack mentions and alerts through the inbox, sessions and reply outbox. Against a real PostgreSQL, as
 // test/database.test.ts.
@@ -245,6 +245,30 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     await p.mention("Ev2", "1796549776.000002", "two", "1796549775.000030");
     await expect.poll(async () => (await posts()).map((m) => m.text).sort(), { timeout: 15_000 }).toEqual(["Something went wrong handling that. It has been logged.", "re: two"]);
     expect((await attempts()).map((e) => [e.state, e.attempts])).toEqual([["dead", 4], ["done", 1]]);
+  });
+
+  it("answers a post nobody addressed to it once, and says nothing when it has to give up", async () => {
+    const p = start({ outbox: failing((body) => body.includes("re: one")) });
+    expect(await p.post("Ev1", "1796549776.000001", "one")).toBe(true);
+    await p.post("Ev2", "1796549776.000002", "two");
+    await p.post("Ev2", "1796549776.000002", "two");
+    await idle2();
+    await expect.poll(async () => (await posts()).map((m) => m.text)).toEqual(["re: two"]);
+    expect((await attempts()).map((e) => e.state).sort()).toEqual(["dead", "done"]);
+    expect(p.routed.every((t) => t.listen === "library-help")).toBe(true);
+  });
+
+  it("delivers a card as code wrote it, and redacts every other reply", async () => {
+    const p = start();
+    await p.mention("Ev1", "1796549776.000001", "card");
+    await p.mention("Ev2", "1796549776.000002", CARD);
+    await idle();
+    await expect.poll(async () => (await posts()).length).toBe(2);
+    const all = await posts();
+    const card = all.find((m) => m.thread_ts === "1796549776.000001")!;
+    expect(card.text).toBe(CARD);
+    expect(card.blocks).not.toContain("REDACTED");
+    expect(all.find((m) => m !== card)!.text).toContain("[REDACTED]");
   });
 
   for (const kind of ["alert", "text"] as const) {

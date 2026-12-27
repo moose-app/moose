@@ -251,6 +251,8 @@ export class PiAgentRunner implements AgentRunner {
           const output = toolOutput(ev.result);
           const args = executedArgs(ev.result);
           const data = resultData(ev.result);
+          // Before toolEnd's cut: a listener keeping the model's text out of a channel needs the whole result.
+          ctx.observer.toolText?.({ name: ev.toolName, text: output });
           ctx.observer.toolEnd?.({
             ...(args !== undefined && { args }),
             ...(data !== undefined && { data }),

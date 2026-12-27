@@ -662,6 +662,8 @@ config:
         headersFromEnv: { Authorization: O2_MCP_AUTH }
         allowTools: [SearchSQL, PrometheusRangeQuery]</pre>
             <p>Calls run as this service account and pass the tool guard: time ranges, <code>LIMIT</code>s and step sizes are capped, and output is redacted.</p>
+            <p><b>A service without an MCP server</b> can be read through its OpenAPI document instead: list it under <code>apis</code> with a rules file, and name it in the route's <code>apis</code>. The run gets <code>api_search</code> and <code>api_read</code>, and code checks each call against the document and the rules. With <code>actions</code>, the run may also propose changes: a reply with the exact calls that names the route's approvers. Moose runs none of them; a person does. With <code>listen</code>, the route answers in its channels without being mentioned. See <code>docs/design/024-api-operations.md</code>.</p>
+            <p class="src">API tools: <code>src/apis/</code>; listening: <code>src/entries/listen.ts</code>.</p>
           </li>
 
           <li id="pack-route">
@@ -707,6 +709,7 @@ config:
           <ul>
             <li>Slack entry (Events API or Socket Mode) with signature checks, duplicate-event filtering and allowlists</li>
             <li>One route registry for Slack (SRE-114): fixed triggers, then an LLM pick; the three knowledge skills (save a thread, save files, ask the KB, with Undo); agent routes defined in config</li>
+            <li>Service APIs on agent routes: reads and proposed changes through an OpenAPI document, and routes that answer without a mention; people run the changes by hand</li>
             <li>OpenObserve assistant: answers in the panel using OpenObserve tools, with evidence links</li>
             <li>Tool guard for MCP tools; sandboxed executor for skill-pack commands</li>
             <li>Routines: scheduled runs with S3 leases, pipeline steps, and reports to Slack and Confluence</li>

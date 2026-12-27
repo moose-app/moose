@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
+import { RunManager } from "../src/runs/manager.js";
 import { RunAbort, RunError, type RunContext, type RunInput, type RunObserver } from "../src/runs/types.js";
 import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
@@ -166,6 +167,64 @@ describe("PiAgentRunner", () => {
     const { ctx, events } = ctxFor();
     await runner.run(input, ctx);
     expect(events).toEqual(["start:o2__SearchSQL", "end:o2__SearchSQL:error", "start:shell", "end:shell:error"]);
+  });
+
+  it("reports the whole tool result text before the 4,000-character cut, errors included", async () => {
+    const long = "x".repeat(6000);
+    const echo: AgentTool<any> = {
+      name: "o2__SearchSQL",
+      label: "search",
+      description: "search",
+      parameters: obj({ sql: str() }),
+      execute: async () => ({ content: [{ type: "text", text: long }], details: undefined }),
+    };
+    const { runner } = setup([callTool("o2__SearchSQL", { sql: "SELECT 1" }), callTool("o2__SearchSQL", { sql: "DROP" }), say("draft"), say("final")], {
+      opts: { tools: [echo], guard: ({ args }) => ((args as { sql: string }).sql === "DROP" ? { ok: false, reason: "write" } : { ok: true }) },
+    });
+    const texts: { name: string; text: string }[] = [];
+    const ends: { output: string; isError: boolean }[] = [];
+    const { ctx } = ctxFor();
+    ctx.observer.toolText = (c) => texts.push(c);
+    ctx.observer.toolEnd = (c) => ends.push({ output: c.output, isError: c.isError });
+    const out = await runner.run(input, ctx);
+    expect(out.state).toBe("done");
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toEqual({ name: "o2__SearchSQL", text: long });
+    expect(texts[1]!.name).toBe("o2__SearchSQL");
+    expect(texts[1]!.text).toMatch(/Not allowed/); // a denied call's error text reaches the model too
+    expect(ends[0]!.output).toHaveLength(4001);
+  });
+
+  it("does not fail the run when a toolText listener throws", async () => {
+    const echo: AgentTool<any> = {
+      name: "o2__SearchSQL",
+      label: "search",
+      description: "search",
+      parameters: obj({ sql: str() }),
+      execute: async () => ({ content: [{ type: "text", text: "rows" }], details: undefined }),
+    };
+    const { runner } = setup([callTool("o2__SearchSQL", { sql: "SELECT 1" }), say("draft"), say("final")], { opts: { tools: [echo] } });
+    const runs = new RunManager({
+      runner,
+      concurrency: 4,
+      perUserPerHour: 100,
+      maxSteps: 30,
+      maxInputTokens: 100_000,
+      wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600 },
+      finalReserveSec: 90,
+    });
+    const seen: string[] = [];
+    const submitted = runs.submit(input, {
+      toolText: (c) => {
+        seen.push(c.text);
+        throw new Error("listener broke");
+      },
+    });
+    expect(submitted.ok).toBe(true);
+    if (!submitted.ok) return;
+    const res = await submitted.run.result;
+    expect(res.state).toBe("done");
+    expect(seen).toEqual(["rows"]);
   });
 
   it("puts the entry's annotation before a tool result the model reads, with the arguments that ran", async () => {

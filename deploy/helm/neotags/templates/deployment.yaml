@@ -46,6 +46,9 @@
 {{- if and (default dict .Values.config.catalog).path (not .Values.catalog.configMap) -}}
 {{- fail "config.catalog.path is set but catalog.configMap is not: the catalog would not be mounted, and the bot would not start (or, with admission, would run without it)" -}}
 {{- end -}}
+{{- if and (not (empty (default dict .Values.config.apis))) (not .Values.apiRules.configMap) -}}
+{{- fail "config.apis is set but apiRules.configMap is not: the rules files would not be mounted, and every API would stay off" -}}
+{{- end -}}
 {{- if $exec.enabled -}}
 {{- range $exec.env -}}
 {{- if has .name (list "EXECUTOR_SOCKET" "EXECUTOR_REQUIRE_PROCFS" "EXECUTOR_CREDENTIALS_DIR" "EXECUTOR_MAX_CONCURRENCY" "EXECUTOR_MAX_MEM_MIB" "EXECUTOR_DEFAULT_MEM_MIB" "EXECUTOR_SKILLS_DIR") -}}
@@ -215,6 +218,10 @@ spec:
             # The directory, not a subPath: only that is updated when the ConfigMap changes.
             - { name: catalog, mountPath: /etc/neotags/catalog, readOnly: true }
             {{- end }}
+            {{- if .Values.apiRules.configMap }}
+            # The directory, not a subPath: only that is updated when the ConfigMap changes.
+            - { name: api-rules, mountPath: /etc/moose/api-rules, readOnly: true }
+            {{- end }}
             {{- if (default dict .Values.databaseCA).configMap }}
             - { name: database-ca, mountPath: /etc/neotags/database-ca, readOnly: true }
             {{- end }}
@@ -310,6 +317,11 @@ spec:
         {{- end }}
         {{- with .Values.catalog.configMap }}
         - name: catalog
+          configMap:
+            name: {{ . }}
+        {{- end }}
+        {{- with .Values.apiRules.configMap }}
+        - name: api-rules
           configMap:
             name: {{ . }}
         {{- end }}

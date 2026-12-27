@@ -25,6 +25,8 @@ import { MemoryTriageState, type TriageState } from "../../src/triage/state.js";
 
 export const BOT = "UBOT1";
 export const BASE = "https://o2.example.com";
+/** A card's line that the redactor takes for a random key. */
+export const CARD = 'DELETE /v1/branches/east/cards/01hzx3k5t9qwerty7-mnb42 token_type: "read-only"';
 const silent = pino({ level: "silent" });
 
 // Nothing leaves this process: Bolt verifies its token as the app is made.
@@ -113,6 +115,7 @@ inbox: { slack: ${on}, triage: ${on} }
 slack: { port: 0 }
 mcp: { servers: [{ name: o2, url: "http://o2.example.com/mcp", allowTools: [SearchSQL] }] }
 skillPacks: { packs: [p] }
+routes: { library-help: { description: d, packs: [p], allowedChannels: [C7], listen: { quietFor: [U0QUIET] } } }
 o2Gateway: { enabled: true }
 agent: { entries: { triage: [p] } }
 triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }, channels: [C1], platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }], burst: ${o.burst ? JSON.stringify(o.burst) : "{ enabled: false }"} }
@@ -155,6 +158,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
             return;
           }
           if (task.text === "slow") await new Promise(() => {});
+          if (task.text === "card") return notifier.reply(task.reply, CARD, [{ type: "section", text: { type: "mrkdwn", text: CARD } }], { checked: true });
           await notifier.reply(task.reply, `re: ${task.text}`);
           if (mode === "hang") {
             said("running");
@@ -193,6 +197,8 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
     routed,
     send,
     mention: (eventId: string, ts: string, text: string, threadTs?: string) => send(eventId, { type: "app_mention", user: "U7", channel: "C1", ts, ...(threadTs && { thread_ts: threadTs }), text: `<@${BOT}> ${text}` }),
+    /** A person's post in the listening route's channel, without a mention. */
+    post: (eventId: string, ts: string, text: string) => send(eventId, { type: "message", user: "U7", channel: "C7", channel_type: "channel", ts, text }),
     alert: (eventId: string, ts: string, over: Record<string, unknown> = {}) =>
       send(eventId, {
         type: "message_metadata_posted",

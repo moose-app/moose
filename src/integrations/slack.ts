@@ -19,6 +19,8 @@ export interface SlackMessage {
   /** The same files with what is needed to fetch them. */
   attachments?: SlackFile[];
   bot: boolean;
+  /** User ids mentioned in the raw text (`<@U…>`), kept because `text` replaces mentions with names. */
+  mentions?: string[];
   /** Message metadata (event type and payload): the router reads a thread's alert and triage replies from it. */
   metadata?: { event_type?: string; event_payload?: unknown };
 }
@@ -331,6 +333,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
       const out: SlackMessage[] = [];
       for (const m of raw.slice(0, MAX_MESSAGES)) {
         if (!m.ts || m.subtype === "channel_join" || m.subtype === "channel_leave") continue;
+        const mentions = [...new Set([...(m.text ?? "").matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)].map((x) => x[1]!))];
         out.push({
           ts: m.ts,
           userId: m.user,
@@ -339,6 +342,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
           files: (m.files ?? []).map((f) => f.name || f.title || "file"),
           attachments: (m.files ?? []).map(toFile).filter((f): f is SlackFile => Boolean(f)),
           bot: Boolean(m.bot_id),
+          ...(mentions.length > 0 && { mentions }),
           ...(m.metadata && { metadata: m.metadata }),
         });
       }

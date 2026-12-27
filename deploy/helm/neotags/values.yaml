@@ -204,6 +204,12 @@ skillPacks:
 catalog:
   configMap: ""      # empty: no catalog
 
+# A service's API rules files (docs/design/024-api-operations.md), mounted read-only at /etc/moose/api-rules. The
+# ConfigMap is made outside the chart: one key per rules file (config/api-rules.example.yaml has the format), named by
+# each API's config.apis.<name>.rules path. Without its rules and lock files an API stays off.
+apiRules:
+  configMap: ""      # empty: no rules files
+
 # Command execution for skill packs (executor/README.md "Deploy as a sidecar"). When enabled it runs as a native
 # sidecar (an init container with restartPolicy: Always: up before neotags, stopped after it), the Pod runs in its own
 # user namespace (hostUsers: false, Kubernetes >= 1.33 with user namespaces on the nodes), the service account token

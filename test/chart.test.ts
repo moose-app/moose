@@ -211,6 +211,21 @@ describe.skipIf(!helm)("chart: service catalog", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: API rules", () => {
+  it("mounts the rules ConfigMap as a directory at /etc/moose/api-rules", () => {
+    const docs = render("apiRules.configMap=moose-api-rules", "config.apis.library-test.environment=test");
+    const pod = docs.find((d) => d.kind === "Deployment")!.spec.template.spec;
+    expect(pod.volumes).toContainEqual({ name: "api-rules", configMap: { name: "moose-api-rules" } });
+    expect(pod.containers[0].volumeMounts).toContainEqual({ name: "api-rules", mountPath: "/etc/moose/api-rules", readOnly: true });
+  });
+
+  it("mounts nothing without one, and refuses APIs that would have no rules", () => {
+    const pod = render().find((d) => d.kind === "Deployment")!.spec.template.spec;
+    expect(pod.volumes.map((v: { name: string }) => v.name)).not.toContain("api-rules");
+    expect(renderError("config.apis.library-test.environment=test")).toMatch(/apiRules\.configMap is not/);
+  });
+});
+
 describe.skipIf(!helm)("chart: replicas", () => {
   const two = ["replicaCount=2", "config.redis.urlFromEnv=REDIS_URL"];
   const metricsPeer = "networkPolicy.metrics[0].namespaceSelector.matchLabels.team=metrics";

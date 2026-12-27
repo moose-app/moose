@@ -26,11 +26,19 @@ export interface Task {
   dm?: boolean;
   /** The bot's own Slack user id: only its messages bind a thread to a triage. */
   botUserId?: string;
+  /**
+   * The route that listens in this channel (`routes.<name>.listen`), for a message that did not mention the bot: it
+   * goes straight there, and nobody waits for an answer. Set by the entry's code.
+   */
+  listen?: string;
 }
 
 export interface Notifier {
-  /** `text` is the plain fallback; `blocks` (Slack Block Kit) carry the rich layout and buttons. */
-  reply(target: ReplyTarget, text: string, blocks?: unknown[]): Promise<void>;
+  /**
+   * `text` is the plain fallback; `blocks` (Slack Block Kit) carry the rich layout and buttons. `checked`: code wrote it
+   * and judged every value in it, so it is delivered as it is: redacted again, it could hide what people must read.
+   */
+  reply(target: ReplyTarget, text: string, blocks?: unknown[], o?: { checked?: boolean }): Promise<void>;
   /** Visible only to `user`. `blocks` carry the rich layout like `reply`. */
   ephemeral?(target: ReplyTarget, user: string, text: string, blocks?: unknown[]): Promise<void>;
   react(target: ReplyTarget, ts: string, emoji: string): Promise<void>;

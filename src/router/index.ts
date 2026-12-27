@@ -174,9 +174,39 @@ export class Router {
     );
   }
 
+  /** Records the chosen route and how it was chosen (a trigger, the model, or a listening channel) on the intent span. */
+  private note(span: Span, name: string, route: Route | undefined, via: "trigger" | "llm" | "listen") {
+    // The model's raw choice: a name outside the registry shows up here and as matched=false.
+    span.setAttributes({
+      "neotags.intent.route": name,
+      "neotags.intent.skill": name,
+      "neotags.intent.via": via,
+      "neotags.intent.matched": Boolean(route),
+      ...(route && { "neotags.intent.kind": route.kind }),
+    });
+  }
+
   private async route(task: Task, routed: (route: string) => void): Promise<void> {
     const say = (text: string) => this.d.notifier.reply(task.reply, text);
     const empty: RouteContext = { channel: task.reply.channel, dm: !!task.dm, user: task.actor.id, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
+    // A message a listening route overheard goes straight there: no trigger, help or LLM; no reply when the route
+    // is unavailable here (its allowlist changed meanwhile).
+    if (task.listen) {
+      const c = await this.contextOf(task);
+      const route = this.d.routes.find((r) => r.name === task.listen);
+      const picked = await inSpan("intent", { "neotags.intent.files": c.files, "neotags.intent.bound": c.boundTriage }, async (span) => {
+        this.note(span, task.listen!, route?.available(c) ? route : undefined, "listen");
+        return route?.available(c) ? route : undefined;
+      });
+      if (!picked) {
+        this.d.log.warn({ taskId: task.id, routed: "none", listen: task.listen, channel: task.reply.channel }, "routed");
+        return routed("none");
+      }
+      this.d.log.info({ taskId: task.id, routed: picked.name, files: c.files, bound: c.boundTriage, listen: true }, "routed");
+      routed(picked.name);
+      await inSpan(`route ${picked.name}`, { "neotags.route": picked.name, "neotags.route.kind": picked.kind }, () => picked.run(task, c));
+      return;
+    }
     if (!task.text.trim()) return say(`Hi <@${task.actor.id}>! ${this.help(empty)}`);
 
     const c = await this.contextOf(task);
@@ -185,16 +215,7 @@ export class Router {
     const fallback = offered.find((r) => r.defaultFor?.(c));
     // Its own span so routing accuracy and latency (JSON retry included) can be judged apart from the route.
     const picked = await inSpan("intent", { "neotags.intent.files": c.files, "neotags.intent.bound": c.boundTriage }, async (span) => {
-      const note = (name: string, route: Route | undefined, via: "trigger" | "llm") => {
-        // The model's raw choice: a name outside the registry shows up here and as matched=false.
-        span.setAttributes({
-          "neotags.intent.route": name,
-          "neotags.intent.skill": name,
-          "neotags.intent.via": via,
-          "neotags.intent.matched": Boolean(route),
-          ...(route && { "neotags.intent.kind": route.kind }),
-        });
-      };
+      const note = (name: string, route: Route | undefined, via: "trigger" | "llm") => this.note(span, name, route, via);
       for (const r of routes) {
         const match = r.triggers.map((t) => t.exec(task.text)).find((m) => m && (r.claims?.(m) ?? true));
         if (match) {

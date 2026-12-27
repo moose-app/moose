@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import { actionRoute } from "../actions/route.js";
 import type { ActionService } from "../actions/service.js";
 import type { AdmissionCommands } from "../admission/commands.js";
+import type { ApiStore } from "../apis/store.js";
 import type { IdentityCommands } from "../identity/commands.js";
 import { BUILTIN_ROUTES, type Config } from "../config/index.js";
 import type { SlackReader } from "../integrations/slack.js";
@@ -35,6 +36,14 @@ export interface RegistryDeps {
   actions?: () => ActionService | undefined;
   /** The run manager, once agent runs are started; agent routes need it. */
   runs?: () => RunManager | undefined;
+  /** The configured APIs (docs/design/024-api-operations.md). */
+  apis?: Pick<ApiStore, "get"> | undefined;
+  /** One tool output of an agent run (agent.toolOutputChars). */
+  maxToolChars?: number;
+  /** A Slack user group's members. */
+  groupMembers?: (id: string) => Promise<string[]>;
+  /** Whether a listening route has to stay quiet in the task's thread. */
+  quiet?: (task: Task) => Promise<boolean>;
   log: Logger;
 }
 
@@ -72,6 +81,9 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           ephemeral: r.ephemeral,
           linkHosts: r.linkHosts,
           requester: r.mcp.some((m) => requesterServers.has(m)),
+          apis: r.apis,
+          ...(r.actions.api_change && { approvers: r.actions.api_change.approvers }),
+          quoteToolText: r.quoteToolText ?? true,
         },
         {
           runs: d.runs ?? (() => undefined),
@@ -80,6 +92,10 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           userName: (id) => d.context()?.slack.userName(id),
           emailDomains,
           ...(d.slack && { slack: d.slack }),
+          apis: d.apis,
+          ...(d.maxToolChars !== undefined && { maxToolChars: d.maxToolChars }),
+          ...(d.groupMembers && { groupMembers: d.groupMembers }),
+          ...(d.quiet && { quiet: d.quiet }),
         },
       ),
     );

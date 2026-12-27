@@ -25,6 +25,14 @@ skills:
 #                                 # Required when mcp lists an auth: requester server, unless the route is DM-only
 #     linkHosts: []               # hosts whose http(s) links may stay in an answer of a route that lists an
 #                                 # auth: requester server; any other link becomes "[link removed]" (default: all)
+#     apis: [library-test]        # optional: the only APIs its runs may use (in apis; docs/design/024-api-operations.md)
+#     actions:                    # optional: what its runs may propose, and who approves it (the route's own approvers)
+#       api_change: { approvers: [U0123456789, S0123456789] }   # Slack users or groups; needs apis, allowedChannels,
+#                                                               # non-ephemeral, readOnly MCP servers, quoteToolText and
+#                                                               # mcp.requester.emailDomains
+#     listen: { quietFor: approvers }   # optional: serve allowedChannels without a mention; quietFor is `approvers` or a
+#                                 # list of Slack user/group ids; needs allowedChannels; one listener per channel
+#     quoteToolText: false        # required with apis: false removes text copied from tool results in wider channels
 #   kb-collect: { triggers: ['file (?:this|it)'] }   # a built-in route takes only more triggers
 onyx:
   baseUrl: https://onyx.example.com
@@ -46,6 +54,15 @@ jira:                    # ticket-create: draft a Jira ticket from a thread, cre
 # catalog:                        # who owns which service, for "who owns payment-api" (docs/design/022-service-catalog.md)
 #   path: /etc/neotags/catalog    # a YAML file or a directory of them, see catalog.example.yaml; unset: off
 #   reloadSec: 30                 # checked for changes this often; a bad change keeps the last good version
+# apis:                           # APIs agent routes may read and propose changes to (docs/design/024-api-operations.md)
+#   library-test:                 # lowercase letters, digits and dashes
+#     environment: test           # shown on a proposal with the host of baseUrl
+#     production: false           # default true
+#     baseUrl: https://library.test.example.com
+#     spec: https://library.test.example.com/openapi.json   # OpenAPI 3, JSON or YAML
+#     headersFromEnv: { Authorization: LIBRARY_TEST_READ_AUTH }   # header -> env var name; a read-only credential
+#     readHint: /x-library/readOnly    # optional: JSON pointer marking operations in the document as reads
+#     rules: /etc/moose/api-rules/library.yaml   # its rules file, lock file beside it; without either the API is off
 attachments:             # Slack files (PDF, DOCX, XLSX, PPTX, text, HTML) read into the KB
   enabled: true          # false: files are never downloaded (kb-files is disabled; kb-collect ignores them)
   maxFileMb: 25
@@ -217,6 +234,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #       audience: o2              # requester only: the JWT aud the server expects; default its name
 #       headersFromEnv: { Authorization: O2_MCP_AUTH }   # header -> env var name; never a value; service only
 #       allowTools: [SearchSQL]   # only these tools are offered to the model
+#       readOnly: false           # true: the deployment's word that every tool in allowTools and innerAllow only reads;
+#                                 # required for MCP servers listed on a route with actions (startup refuses others)
 #       argAllow: {}              # per tool, parameter -> exact values [{ manage_rules: { operation: [list, get] } }]
 #       argPatternAllow: {}       # per tool, parameter -> allowed path patterns [{ gateway_get: { path: ["/api/v1/items/", "/api/{kind}/{id}"] } }]
 #   requester:                    # signing for servers with auth: requester

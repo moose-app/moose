@@ -494,7 +494,7 @@ function safeObserver(o: RunObserver, log?: Pick<Logger, "warn">): RunObserver {
       : undefined;
   };
   const out: RunObserver = {};
-  for (const k of ["queued", "started", "toolStart", "toolEnd", "delta", "done"] as const) {
+  for (const k of ["queued", "started", "toolStart", "toolText", "toolEnd", "delta", "done"] as const) {
     const w = wrap(k);
     if (w) (out as Record<string, unknown>)[k] = w;
   }

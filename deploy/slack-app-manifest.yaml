@@ -24,7 +24,7 @@ oauth_config:
       - chat:write
       - reactions:write
       - users:read         # resolve display names in the transcript
-      - usergroups:read     # action approvals: owners and on-call that are user groups (docs/actions.md)
+      - usergroups:read     # action approvals and listening routes' quietFor: owners and on-call that are user groups (docs/actions.md)
       - users:read.email   # requester-authenticated MCP servers: the asker's profile email
       - metadata.message:read   # alert triage: O2's alert posts carry o2_alert message metadata
 settings:
@@ -33,8 +33,8 @@ settings:
     bot_events:
       - app_mention
       - message.im           # direct messages to the bot
-      - message.channels     # alert triage, triage.textAlerts: other tools' alert posts (public channels)
-      - message.groups       # and in private channels (groups:history)
+      - message.channels     # alert triage, triage.textAlerts: other tools' alert posts, and listening routes (public channels)
+      - message.groups       # and in private channels (groups:history), including listening routes there
       - message_metadata_posted    # alert triage: a new O2 alert post (docs/design/006-alert-triage.md)
       - message_metadata_updated   # and its edits (resolved, deleted)
     # Only O2's alert metadata. "*" because the posting app is the one O2 is configured with (often this one);
