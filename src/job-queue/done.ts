@@ -29,7 +29,7 @@ export function jobDoneHandler(o: { db: Transactor; jobs: Pick<WorkspaceJobs, "g
           await batch.complete([e]);
         }
       }
-      // Its feature is off: a dead letter keeps the result, to be revived once it is on again.
+      // Its feature is off: a dead letter keeps the result; an operator revives it (docs/database.md).
       if (unhandled.length) throw new PermanentError(`nothing handles ${unhandled.map((u) => `${u.kind} job ${u.jobId}`).join(", ")}`);
     },
     async dead(tx, events, error) {

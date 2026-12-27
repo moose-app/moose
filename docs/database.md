@@ -79,6 +79,13 @@ lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` h
 `neotags_inbox_dead_total`. Alert on `increase(neotags_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
 dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
 
+A finished job whose feature is off dies too, and nothing revives it by itself. Once the feature is on again:
+
+```sql
+UPDATE inbox_events SET state = 'queued', attempts = 0, not_before = NULL, epoch = NULL
+WHERE kind = 'job_done' AND state = 'dead' AND payload->>'jobId' = '<job id>';
+```
+
 ## Slack through the inbox
 
 Two switches, both off by default, each needing `database`:

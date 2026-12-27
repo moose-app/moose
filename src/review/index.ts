@@ -28,6 +28,8 @@ const ACTIVE_LOOKBACK_MS = 3_600_000;
 const BACKOFF_MS = [10_000, 60_000, 300_000, 900_000, 1_800_000, 3_600_000];
 /** How long an automatic review waits for the CI plan. */
 export const PLAN_WAIT_MS = 900_000;
+/** And for a pipeline that GitLab has yet to make for the head. */
+export const PIPELINE_WAIT_MS = 120_000;
 
 export type Verdict = NonNullable<StoredFinding["verdict"]>;
 
@@ -66,10 +68,15 @@ const CODE_SPAN = /(?<![\\`])(`{1,2})(?!`)(?:(?!\1(?!`))[^\n|])+?(?<!`)\1(?!`)/g
 
 /**
  * A model's text for a comment: no secret, and outside code spans no raw HTML or image that would load from elsewhere;
- * no code fence. A backtick without its pair could shift what a renderer takes for code, so then none is kept.
+ * no code fence, and no HTML comment anywhere, which Moose's own markers are. A backtick without its pair could shift
+ * what a renderer takes for code, so then none is kept.
  */
 export function safe(text: string, max = MAX_CONTENT): string {
-  const cut = wellFormed(redact(text.replaceAll("\0", "")).text.slice(0, max)).replace(/`{3,}|~{3,}/g, "''");
+  const cut = wellFormed(redact(text.replaceAll("\0", "")).text.slice(0, max))
+    // A lone CR ends a line too.
+    .replace(/\r\n?/g, "\n")
+    .replace(/`{3,}|~{3,}/g, "''")
+    .replaceAll("<!--", "<!\u200B--");
   const escape = (t: string) => t.replace(/<(?=[A-Za-z!/?])/g, "&lt;").replace(/!\[/g, "!\u200B[");
   if (cut.replace(CODE_SPAN, "").includes("`")) return escape(cut.replaceAll("`", "'")).trim();
   let out = "";
@@ -87,7 +94,8 @@ const norm = (header: string) => header.trim().toLowerCase();
 
 /**
  * How an earlier comment covers a finding. `repeat`: the same opinion again. `covered`: about nearly the same lines under
- * another header, so it gets no comment but stays listed. `edited`: the earlier lines are gone.
+ * another header, or like lines far from the earlier ones, so it gets no comment but stays listed. `edited`: the earlier
+ * lines are gone.
  */
 export function sameOpinion(c: { path: string; header: string; line: number; code: string }, old: StoredFinding, edited = false): "repeat" | "covered" | undefined {
   if (c.path !== old.path) return undefined;
@@ -96,7 +104,7 @@ export function sameOpinion(c: { path: string; header: string; line: number; cod
   const [a, b] = [significant(c.code), significant(old.code)];
   if (a.length && b.length) {
     const shared = a.filter((l) => b.includes(l)).length / Math.max(a.length, b.length);
-    if (header && shared >= 0.5) return "repeat";
+    if (header && shared >= 0.5) return near || edited ? "repeat" : "covered";
     if (shared >= 0.8) return "covered";
   } else if (header && c.code.trim() === old.code.trim() && (c.code.trim() ? near : c.line === old.line)) {
     return "repeat";
@@ -285,7 +293,7 @@ export function createReview(o: ReviewOptions) {
       partial ? (zh ? "本次评审不完整：部分文件或部分意见缺失。" : "This review is incomplete: some files or findings are missing.") : "",
       list(
         zh ? "其他问题（未单独评论）：" : "Also found, not commented on the line:",
-        n.listed.slice(0, MAX_LISTED).map((l) => `\`${l.path.replace(/`/g, "")}:${l.finding.start_line}\` ${oneLine(l.finding.issue_header)}: ${oneLine(l.finding.issue_content, 300)}`),
+        n.listed.slice(0, MAX_LISTED).map((l) => `\`${l.path.replace(/`/g, "").replace(/\s+/g, " ").replaceAll("<!--", "<!\u200B--")}:${l.finding.start_line}\` ${oneLine(l.finding.issue_header)}: ${oneLine(l.finding.issue_content, 300)}`),
       ),
       list(zh ? "影响范围：" : "Services touched:", r.refs.services.map((s) => `${oneLine(s.name)} (${oneLine(s.team)})`)),
       list(zh ? "相关历史事故：" : "Past incidents:", r.refs.incidents.map((i) => `${oneLine(i.title, 200)}: ${i.url}`)),
@@ -303,9 +311,7 @@ export function createReview(o: ReviewOptions) {
     const now = await getReview(tx, r.project, r.mrIid);
     // A later run has taken them over otherwise.
     if (now?.jobId !== job.id || !now.askers.length) return;
-    if (posting) {
-      for (const a of now.askers) await say(tx, `review-end:${job.id}:${a.discussionId}`, now, { text: a.lang === "zh" ? zh : en }, { discussionId: a.discussionId });
-    }
+    for (const a of now.askers) await say(tx, `review-end:${job.id}:${a.discussionId}`, now, { text: a.lang === "zh" ? zh : en }, { discussionId: a.discussionId });
     await putReview(tx, { ...now, askers: [] });
   };
 
@@ -336,20 +342,25 @@ export function createReview(o: ReviewOptions) {
     }
     const post = r.post && posting && projects.has(r.project.toLowerCase());
     if (!post) {
+      // Someone asked, and the configuration has changed since.
+      const told = r.askers.length
+        ? tell(r, job, "The configuration changed and reviews are no longer posted here, so I posted none.", "配置已变更，这里不再发布评审，结果没有发布。")
+        : undefined;
       const files = parseDiffs(await api.diffs(r.project, r.mrIid));
       // Lines of a later head would be recorded under this one.
       if ((await api.mergeRequest(r.project, r.mrIid))?.sha !== spec.headSha) {
         counts.discarded++;
         log.info(mine, "shadow review discarded: the merge request moved on");
-        return undefined;
+        return told;
       }
       const recorded = (await db.transaction((tx) => findings(tx, r.project, r.mrIid))).filter((f) => f.state === "shadow");
       const all = fresh(candidates(output, files), recorded);
-      const found = [...all.inline, ...all.listed];
+      const found = [...all.inline, ...all.listed, ...all.also];
       counts.shadow += found.length;
       log.info({ ...mine, findings: found.length }, "shadow review recorded");
       return async (tx) => {
         for (const c of found) await addFinding(tx, r, stored(c, "shadow"));
+        await told?.(tx);
       };
     }
     if (!(await db.transaction((tx) => o.mayWrite(tx)))) {
@@ -430,8 +441,10 @@ export function createReview(o: ReviewOptions) {
       const content = e.code.trim() ? await read(e.path) : undefined;
       const left = content !== undefined && gone(content, e.code);
       if (left) edited.add(e.id);
-      const again = all.find((c) => sameOpinion(opinion(c), e, left));
-      if (again?.at) updates.push({ id: e.id, path: e.path, line: again.at.line, code: opinion(again).code });
+      const same = all.find((c) => sameOpinion(opinion(c), e, left) === "repeat");
+      // Only the same one moves the record.
+      if (same?.at) updates.push({ id: e.id, path: e.path, line: same.at.line, code: opinion(same).code });
+      const again = same ?? all.find((c) => sameOpinion(opinion(c), e, left));
       // Still on its way, or deleted by a person.
       if (!d) continue;
       if (again || !left || !covered(e.path)) {
@@ -506,11 +519,12 @@ export function createReview(o: ReviewOptions) {
   async function waitsForPlan(project: string, mr: { iid: number; sha: string }, now: number): Promise<boolean> {
     const key = `${project}!${mr.iid}`;
     // A pipeline that cannot be read holds nothing back.
-    if (await planPending(o, { project, ...mr }).catch(() => false)) {
+    const pending = await planPending(o, { project, ...mr }).catch(() => undefined);
+    if (pending) {
       const found = waiting.get(key);
       const since = found?.sha === mr.sha ? found.since : now;
       waiting.set(key, { sha: mr.sha, since });
-      if (now - since < PLAN_WAIT_MS) return true;
+      if (now - since < (pending === "plan" ? PLAN_WAIT_MS : PIPELINE_WAIT_MS)) return true;
     }
     waiting.delete(key);
     return false;
@@ -524,7 +538,21 @@ export function createReview(o: ReviewOptions) {
     });
     if (review?.headSha === mr.sha) return;
     if ((cfg.mode === "auto" || cfg.mode === "shadow") && !mr.draft) {
-      if (await waitsForPlan(project, mr, now)) return;
+      if (await waitsForPlan(project, mr, now)) {
+        // The stale run stops now; who asked for it stays to be answered by the next.
+        if (going) {
+          await db.transaction(async (tx) => {
+            const current = await getReview(tx, project, mr.iid);
+            if (current?.jobId !== going.id) return;
+            await jobs.cancel(tx, going.id);
+            for (const a of current.askers) {
+              const text = a.lang === "zh" ? "有新的提交，原评审已取消；CI plan 就绪后评审新的提交。" : "New commits arrived, so I cancelled that review; the new ones are reviewed once the CI plan is ready.";
+              await say(tx, `review-wait:${going.id}:${a.discussionId}`, current, { text }, { discussionId: a.discussionId });
+            }
+          });
+        }
+        return;
+      }
       await enqueue({ project, iid: mr.iid, sha: mr.sha, title: mr.title });
     } else if (going) {
       await db.transaction(async (tx) => {

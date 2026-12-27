@@ -27,9 +27,12 @@ good enough. **Before `manual`, turn off any other review bot on these projects*
 - A one-click suggestion only when the code the engine quoted is exactly the lines it would replace, and the
   replacement holds no code fence and no line starting with `/` and a letter (a quick action, to GitLab).
 - A later review does not comment again under the same header on mostly the same lines. Nearly the same lines under
-  another header get no comment either, and are listed in the summary. A comment GitLab refused is listed too.
+  another header, or like lines more than 10 lines from the earlier ones, get no comment either, and are listed in the
+  summary. A comment GitLab refused is listed too.
 - Where most of the commented lines are gone and the finding is not raised again, Moose resolves its discussion; raised
-  again later, it is commented anew. A discussion a person resolved stays as it is. A file that is missing (renamed, or
+  again later, it is commented anew. A discussion a person resolved stays as it is. **Turn off GitLab's
+  automatic resolving of outdated diff threads** on these projects: it counts as the pusher's own resolving, which
+  silences the finding. A file that is missing (renamed, or
   deleted) resolves nothing.
 - Nothing, when the head has moved since the review started (the job is cancelled), when writes are
   [stopped or frozen](write-controls.md), or when Moose's account could merge the merge request.
@@ -45,7 +48,8 @@ the false-positive rate is `verdict = 'false_positive'` over the rated ones, and
 ## What the engine is told
 
 The diff, and: the logs of the head pipeline's `planJobs` that have ended (redacted; an automatic review waits up to
-15 minutes for those still to end), the services of the changed paths
+15 minutes for those still to end, and 2 for a pipeline not made yet, so a project without CI is reviewed 2 minutes
+after a push), the services of the changed paths
 from the [service catalog](design/022-service-catalog.md), and, when turned on, published incident records naming them
 (`context.incidents`) and open Jira tickets (`context.jiraProjects`). A comment may quote any of it, so turn these on
 only where whoever reads the repository may read them. A public project gets none of the internal sources.

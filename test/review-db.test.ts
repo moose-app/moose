@@ -8,7 +8,7 @@ import type { GitlabNote } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { gitlabReplySender } from "../src/replies/gitlab.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
-import { createReview, PLAN_WAIT_MS } from "../src/review/index.js";
+import { createReview, PIPELINE_WAIT_MS, PLAN_WAIT_MS } from "../src/review/index.js";
 import { incidentsNaming } from "../src/review/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
@@ -64,6 +64,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       writes: true,
       rejectDiffNotes: false,
       planStatus: undefined as string | undefined,
+      pipeline: true,
       discussions: new Map<number, { id: string; notes: GitlabNote[] }[]>(),
     };
     let noteId = 0;
@@ -86,7 +87,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
         sha: gl.head,
         diff_refs: { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: gl.head },
         user: { can_merge: gl.canMerge },
-        head_pipeline: gl.planStatus ? { id: 1, sha: gl.head, status: "running" } : null,
+        head_pipeline: gl.pipeline ? { id: 1, sha: gl.head, status: "running" } : null,
       }),
       openMergeRequests: async () => [{ iid: 1, sha: gl.head, title: "Add a handler", state: "opened", web_url: "" }],
       diffs: async () => [{ old_path: "app.py", new_path: "app.py", diff: `@@ -0,0 +1,${gl.content.split("\n").length} @@\n${gl.content.split("\n").map((l) => `+${l}`).join("\n")}\n` }],
@@ -95,7 +96,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
         yield of(iid);
       },
       resolveDiscussion: async (_p: string, iid: number, id: string) => void Object.assign(of(iid).find((d) => d.id === id)!.notes[0]!, { resolved: true, resolved_by: { id: 1 } }),
-      pipelineJobs: async () => [{ id: 7, name: "plan", status: gl.planStatus! }],
+      pipelineJobs: async () => (gl.planStatus ? [{ id: 7, name: "plan", status: gl.planStatus }] : []),
       jobTrace: async () => "Plan: 1 to destroy",
       commitParents: async () => [] as string[],
       addNote: async (_p: string, iid: number, d: string | undefined, body: string) => note(iid, body, d),
@@ -287,6 +288,49 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     s.gl.head = "d".repeat(40);
     await s.review.watch(2_000);
     expect((await rows<{ context: string }>("SELECT spec->>'context' AS context FROM workspace_jobs ORDER BY seq DESC LIMIT 1"))[0]!.context).toContain("1 to destroy");
+  });
+
+  it("cancels a stale run while the plan of the new head is awaited, and still answers who asked", async () => {
+    const s = setup();
+    await s.ask();
+    s.gl.planStatus = "running";
+    await s.push();
+    expect((await rows<{ state: string }>("SELECT state FROM workspace_jobs"))[0]!.state).toBe("cancelled");
+    await s.deliver();
+    expect(s.replies("ask")).toEqual([expect.stringContaining("cancelled")]);
+    s.gl.planStatus = "success";
+    await s.review.watch();
+    await s.run([]);
+    expect(s.replies("ask")).toEqual([expect.stringContaining("cancelled"), expect.stringContaining("Done")]);
+  });
+
+  it("waits a little for a pipeline not made yet", async () => {
+    const s = setup();
+    s.gl.pipeline = false;
+    const count = async () => (await rows("SELECT 1 FROM workspace_jobs")).length;
+    await s.review.watch(1_000);
+    expect(await count()).toBe(0);
+    await s.review.watch(1_000 + PIPELINE_WAIT_MS);
+    expect(await count()).toBe(1);
+  });
+
+  it("lists a like finding far from a resolved one", async () => {
+    const s = setup();
+    const line = "acl_setting = public_read";
+    const at = (...lines: number[]) => Array.from({ length: 80 }, (_, i) => (lines.includes(i + 1) ? line : `value_${i} = ${i}`)).join("\n");
+    await s.push(at(10));
+    await s.run([finding("Public bucket", 10)]);
+    Object.assign(s.inline()[0]!.notes[0]!, { resolved: true, resolved_by: { id: 5 } });
+    await s.push(at(10, 60));
+    await s.run([finding("Public bucket", 60)]);
+    expect(s.summary()).toContain("`app.py:60` Public bucket");
+  });
+
+  it("answers who asked when reviews stop being posted before the run ends", async () => {
+    await setup({ mode: "manual" }).ask();
+    const s = setup({ mode: "shadow" });
+    await s.run([]);
+    expect(s.replies("ask")).toEqual([expect.stringContaining("configuration changed")]);
   });
 
   it("records a shadow finding once, and none of a head that moved on", async () => {

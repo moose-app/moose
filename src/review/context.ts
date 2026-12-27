@@ -81,24 +81,27 @@ export async function gather(o: ContextSources, mr: { project: string; iid: numb
 const ENDED = ["success", "failed", "manual"];
 const COMING = ["created", "waiting_for_resource", "preparing", "pending", "running"];
 
-/** The plan jobs of the head's pipeline. */
+/** The plan jobs of the head's pipeline; undefined while it has none. */
 async function headPlanJobs(o: Pick<ContextSources, "cfg" | "api">, mr: { project: string; iid: number; sha: string }) {
   if (!o.cfg.planJobs.length) return [];
   const p = (await o.api.mergeRequest(mr.project, mr.iid))?.head_pipeline;
-  if (!p) return [];
+  if (!p) return undefined;
   // A merged-results pipeline runs on a temporary commit that merges the head.
-  if (p.sha !== mr.sha && !(await o.api.commitParents(mr.project, p.sha)).includes(mr.sha)) return [];
+  if (p.sha !== mr.sha && !(await o.api.commitParents(mr.project, p.sha)).includes(mr.sha)) return undefined;
   return (await o.api.pipelineJobs(mr.project, p.id)).filter((j) => o.cfg.planJobs.some((g) => pathMatches(g, j.name.replace(/\//g, " "))));
 }
 
-/** Whether a plan is still to come. */
-export const planPending = async (o: Pick<ContextSources, "cfg" | "api">, mr: { project: string; iid: number; sha: string }): Promise<boolean> =>
-  (await headPlanJobs(o, mr)).some((j) => COMING.includes(j.status));
+/** What is still to come: the head's `plan`, or its `pipeline` itself. */
+export async function planPending(o: Pick<ContextSources, "cfg" | "api">, mr: { project: string; iid: number; sha: string }): Promise<"plan" | "pipeline" | undefined> {
+  const jobs = await headPlanJobs(o, mr);
+  if (!jobs) return "pipeline";
+  return jobs.some((j) => COMING.includes(j.status)) ? "plan" : undefined;
+}
 
 /** The logs of the head pipeline's plan jobs that have ended. */
 async function planLogs(o: ContextSources, mr: { project: string; iid: number; sha: string }): Promise<{ name: string; trace: string }[]> {
   const out = [];
-  for (const j of (await headPlanJobs(o, mr)).filter((j) => ENDED.includes(j.status)).slice(0, MAX_PLAN_JOBS)) {
+  for (const j of ((await headPlanJobs(o, mr)) ?? []).filter((j) => ENDED.includes(j.status)).slice(0, MAX_PLAN_JOBS)) {
     // eslint-disable-next-line no-control-regex
     const trace = redact((await o.api.jobTrace(mr.project, j.id)).replace(/\x1b\[[0-9;]*[A-Za-z]|\0/g, "")).text;
     if (trace.trim()) out.push({ name: j.name, trace });

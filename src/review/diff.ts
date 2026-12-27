@@ -77,7 +77,8 @@ export function suggestion(file: FileDiff, o: { line: number; start: number; end
   const improved = trimmed(o.improved);
   if (!improved.trim() || improved === trimmed(o.existing) || /[\r\u2028\u2029\0]/.test(improved)) return undefined;
   // The block is posted as it is: nothing in it may end it early, or start a line as a quick action does.
-  if (/```|~~~/.test(improved) || /^\s*\/[a-z_]/im.test(improved)) return undefined;
+  // An HTML comment could pass for one of Moose's markers.
+  if (/```|~~~|<!--/.test(improved) || /^\s*\/[a-z_]/im.test(improved)) return undefined;
   return "```" + `suggestion:-${line - start}+${end - line}\n${improved}\n` + "```";
 }
 

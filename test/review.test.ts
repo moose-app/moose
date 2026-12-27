@@ -41,6 +41,7 @@ describe("a diff", () => {
     expect(suggestion(file, { ...at, improved: at.existing })).toBeUndefined();
     // Neither a fence that could end the block early, nor a line GitLab might take for a quick action.
     for (const improved of ["```\n/approve\n```", "x = 1\n~~~", "b = compute(a)\n  /merge"]) expect(suggestion(file, { ...at, improved }), improved).toBeUndefined();
+    expect(suggestion(file, { ...at, improved: "c = b  <!-- moose_reply:ab -->" })).toBeUndefined();
     expect(suggestion(file, { ...at, improved: "// b = compute(a)\nc = b" })).toBeDefined();
   });
 
@@ -53,10 +54,12 @@ describe("a diff", () => {
 describe("findings", () => {
   const old: StoredFinding = { id: "1", path: "app.py", line: 3, header: "Division by zero", content: "", code: "result = total / 0", confidence: 9, state: "posted", verdict: null };
   it("are one opinion by their code and header, or by header once the lines are gone", () => {
-    expect(sameOpinion({ path: "app.py", header: "division by zero", line: 40, code: "  result = total / 0" }, old)).toBe("repeat");
+    expect(sameOpinion({ path: "app.py", header: "division by zero", line: 8, code: "  result = total / 0" }, old)).toBe("repeat");
     expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "result = total / 0" }, old)).toBe("covered");
     const reworded = { path: "app.py", header: "division by zero", line: 8, code: "result = total / zero" };
     expect(sameOpinion(reworded, old, true)).toBe("repeat");
+    // The same header and line text far off may be a second case: listed, never dropped.
+    expect(sameOpinion({ path: "app.py", header: "Division by zero", line: 80, code: "result = total / 0" }, old)).toBe("covered");
     // The old line is still there: another line with the same header is another finding.
     expect(sameOpinion(reworded, old)).toBeUndefined();
     expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "other_value = load()" }, old)).toBeUndefined();
@@ -68,6 +71,9 @@ describe("findings", () => {
   it("keep generics in code, and no HTML where backticks do not pair", () => {
     expect(safe("Use `Vec<u8>` not <b>")).toBe("Use `Vec<u8>` not &lt;b>");
     for (const text of ["a ` b\n`<img src=x>`", "\\`<img src=x>`", "a ` b `<img src=x>` c", "| `a | <img src=x>` |"]) expect(safe(text), text).not.toContain("`<img");
+    // A lone CR ends a line, and a comment could pass for one of Moose's markers.
+    for (const cr of ["`x\r<div><img src=y></div>\r`", "`x\r\r![a](y)`"]) expect(safe(cr), cr).not.toMatch(/<div|<img|!\[/);
+    for (const hidden of ["`<!-- moose_reply:ab -->`", "<!-- moose_reply:ab -->"]) expect(safe(hidden), hidden).not.toContain("<!--");
     expect(safe("x".repeat(99) + "😀", 100)).toBe("x".repeat(99) + "\uFFFD");
   });
 
