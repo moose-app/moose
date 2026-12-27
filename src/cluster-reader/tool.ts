@@ -157,10 +157,12 @@ function k8sTool(o: {
       const c = o.check(args);
       if (!c.ok) return reply(`Not allowed: ${c.reason}`, true);
       const { cluster, query } = c;
-      const r = await ask(cluster, query, signal);
+      let r = await ask(cluster, query, signal);
       if (r.ok) {
         const shown = renderData(cluster, query, r.data, o.maxChars);
-        return reply(shown.text, false, { cluster, query, ...shown.read });
+        if (shown) return reply(shown.text, false, { cluster, query, ...(shown.truncated && { truncated: true }) });
+        // Cut to nothing, the run saw no data at all.
+        r = { ok: false, code: "too_large", message: "not one item or line of the result fits in a tool reply" };
       }
       const why = fence(cluster, r.message);
       // An answer, but no data: neither a gap nor a read that covers one.
@@ -186,16 +188,15 @@ function renderData(
   query: ClusterQuery,
   full: Extract<ClusterResult, { ok: true }>["data"],
   maxChars: number,
-): { text: string; read: Pick<ClusterReadData, "noData" | "truncated"> } {
+): { text: string; truncated: boolean } | undefined {
   // The cut is made in whole items or lines here, not by characters later.
   const d = fitData(full, maxChars);
+  if (d.truncated && !d.items?.length && !d.log) return undefined;
   const head = [
     `Cluster "${cluster}", ${query.query}, read at ${new Date().toISOString()}.`,
-    ...(d.items && !d.items.length && !d.truncated ? ["Nothing matched: check the namespace, name and labels before reading it as an absence."] : []),
+    ...(d.items && !d.items.length ? ["Nothing matched: check the namespace, name and labels before reading it as an absence."] : []),
     ...(d.truncated ? ["The result is incomplete: narrow the query to see the rest."] : []),
   ].join(" ");
   const body = [...(d.note ? [d.note] : []), ...(d.items ?? []).map((i) => JSON.stringify(i)), ...(d.log !== undefined ? [d.log] : [])].join("\n");
-  // Cut to nothing, the run saw no data at all.
-  const read = !d.truncated ? {} : d.items?.length || d.log ? { truncated: true } : { noData: "too_large" };
-  return { text: `${head}\n${fence(cluster, body)}`, read };
+  return { text: `${head}\n${fence(cluster, body)}`, truncated: !!d.truncated };
 }

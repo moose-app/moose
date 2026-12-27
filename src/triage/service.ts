@@ -658,7 +658,7 @@ export class TriageService {
       // Merged into the memory as it is now: a follow-up that finished meanwhile may have added to it.
       const latest = (await this.o.state.memory(o.firing)) ?? memory;
       // Only its own entries: the ones before them are the memory it started from.
-      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap(), answered.ledger.clusterReads().reads));
+      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap(), answered.ledger.clusterReads()));
     }
     const shown = answered
       ? renderFollowUp({

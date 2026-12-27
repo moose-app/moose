@@ -33,6 +33,15 @@ export function stillUnread(u: Unread, reads: readonly ClusterReadData[]): Unrea
   return { gaps: uncovered(u.gaps, reads), offline: u.offline.filter((c) => !reads.some((r) => r.cluster === c)) };
 }
 
+/** Unread gaps a memory keeps and a follow-up is told at most, the latest ones. */
+const MEMORY_GAPS = 20;
+
+/** `gaps` with `more` added, each missed query once. */
+function addGaps(gaps: readonly ClusterReadData[], more: readonly ClusterReadData[]): ClusterReadData[] {
+  const byQuery = new Map([...gaps, ...more].map((g) => [JSON.stringify([g.cluster, g.query]), g]));
+  return [...byQuery.values()].slice(-MEMORY_GAPS);
+}
+
 /**
  * What a follow-up run is told of the triage it follows: the alert, the answer the reply shows (`detail` included)
  * and the evidence that answer rests on, each entry with the query that ran and the start of its output. Kept in the
@@ -100,7 +109,12 @@ export function memoryOf(record: string, run: RunRecord): TriageMemory {
  * their entries after the memory they started from, so an id already taken gets the next free one. Ids only matter
  * to later citations; the answers already posted show numbered links, not ids.
  */
-export function withFollowUp(latest: TriageMemory, evidence: readonly Evidence[], folders: Record<string, string>, reads: readonly ClusterReadData[] = []): TriageMemory {
+export function withFollowUp(
+  latest: TriageMemory,
+  evidence: readonly Evidence[],
+  folders: Record<string, string>,
+  cluster: { gaps: readonly ClusterReadData[]; reads: readonly ClusterReadData[] } = { gaps: [], reads: [] },
+): TriageMemory {
   const have = new Set(latest.evidence.map((e) => e.id));
   let next = 1 + Math.max(0, ...latest.evidence.map((e) => Number(e.id.slice(1)) || 0));
   const added = evidence.map((e) => {
@@ -110,9 +124,12 @@ export function withFollowUp(latest: TriageMemory, evidence: readonly Evidence[]
     return capped({ ...e, id });
   });
   const allFolders = { ...folders, ...latest.folders };
+  // What it read is no longer missing; what it failed to read is from now on.
+  const left = stillUnread(latest.unread ?? { gaps: [], offline: [] }, cluster.reads);
+  const unread = { gaps: addGaps(left.gaps, cluster.gaps), offline: left.offline };
   return {
     ...latest,
-    ...(latest.unread && { unread: stillUnread(latest.unread, reads) }),
+    ...((latest.unread || cluster.gaps.length > 0) && { unread }),
     evidence: [...latest.evidence, ...added].slice(0, MEMORY_EVIDENCE),
     ...(Object.keys(allFolders).length > 0 && { folders: allFolders }),
   };
@@ -157,7 +174,9 @@ export function memoryContext(m: TriageMemory): Record<string, unknown> {
     ...(e.peer && { peer: e.peer }),
   }));
   const unread = unreadNames(m.unread);
-  return { ...(m.shown && { shown: m.shown, answer: m.answer }), ...(m.groups && { groups: m.groups }), ...(unread.length > 0 && { unread_clusters: unread }), evidence };
+  // The queries to retry: only a read that includes one covers it.
+  const missed = (m.unread?.gaps ?? []).slice(-MEMORY_GAPS).map((g) => ({ cluster: g.cluster, ...g.query, failed: g.noData }));
+  return { ...(m.shown && { shown: m.shown, answer: m.answer }), ...(m.groups && { groups: m.groups }), ...(unread.length > 0 && { unread_clusters: unread }), ...(missed.length > 0 && { unread_reads: missed }), evidence };
 }
 
 /** Slack markup in a message's text as people read it: mentions as `@U…`, links as their label. */
@@ -194,7 +213,7 @@ export function threadHistory(messages: SlackMessageLike[], f: Pick<FollowUp, "t
 export const FOLLOW_UP_NOTES = [
   "Someone asked the question in the alert's Slack thread, after the triage in <page_context>: `triage.answer` is what the triage reply shows, with `detail` its full reasoning, and `triage.evidence` the results it rests on (and what earlier follow-ups in the thread queried), each with the query that ran, its window and the start of its output. Answer the question: explain the triage, check it, dig further or correct it, as asked. Query again when the question needs data the evidence doesn't hold, or a window it didn't cover; say so plainly when the triage was wrong.",
   "When `triage.groups` is set the triage covered a burst of this alert's groups; `thread_alert`, when set, is the group whose thread the question was asked in: answer for that group, using the triage's evidence where it covers it.",
-  "When `triage.unread_clusters` is set, the triage got no data, or only part of it, from those clusters, whatever `triage.answer` says: call nothing there healthy unless you read it now, and say what was not checked.",
+  "When `triage.unread_clusters` is set, the triage or an earlier follow-up got no data, or only part of it, from those clusters, whatever `triage.answer` says: call nothing there healthy unless you read it now, and say what was not checked. `triage.unread_reads` lists the k8s_read calls that failed: make those again when the question depends on them. A cluster with none listed may have had no reader up.",
   "Cite results inline as [E<n>]: the triage's ids from `triage.evidence`, or the ids printed before your own tool results. Code turns them into numbered links to the query in O2; never write URLs or queries in the text. Write times in UTC.",
   "Your answer is posted as it is in the thread and read on a phone: the answer first, in a few short sentences or bullets; Slack formatting only (*bold*, bullets), no headings or tables.",
 ];

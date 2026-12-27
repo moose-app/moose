@@ -553,9 +553,12 @@ describe("what a read tells the ledger", () => {
       let taken;
       while (!(taken = await store.take("cluster-a"))) await new Promise((r) => setTimeout(r, 5));
       await store.complete("cluster-a", taken.id, { ok: true, data });
-      return (await call).details;
+      return await call;
     };
-    expect(await answer({ items: [{ name: "n1" }], truncated: true })).toMatchObject({ neotagsResultData: { query: { query: "nodes" }, truncated: true } });
-    expect(await answer({ items: [{ message: "x ".repeat(20_000) }] })).toMatchObject({ neotagsResultData: { noData: "too_large" } });
+    expect((await answer({ items: [{ name: "n1" }], truncated: true })).details).toMatchObject({ neotagsResultData: { query: { query: "nodes" }, truncated: true } });
+    // The model is told it has no data, as for any other failed read, so it gets no evidence id to cite.
+    const none = await answer({ items: [{ message: "x ".repeat(20_000) }] });
+    expect(none).toMatchObject({ isError: true, details: { neotagsResultData: { noData: "too_large" } } });
+    expect(toolOutput(none)).toMatch(/^unavailable: no data from cluster "cluster-a" \(too_large.*not a healthy result/);
   });
 });

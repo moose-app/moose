@@ -278,3 +278,42 @@ it("tells a follow-up what the triage could not read, and says so under its answ
   const key = (await store.list("triage/")).keys.find((k) => k.endsWith("run.json"))!;
   expect(memoryOf("triage/x", parseRunRecord((await store.get(key))!.body.toString())!).unread?.gaps[0]).toMatchObject({ cluster: "cluster-a", noData: "timeout" });
 });
+
+it("remembers what a follow-up could not read, and tells the next one which queries those were", async () => {
+  const shown: Rendered[] = [];
+  const inputs: RunInput[] = [];
+  let posted: unknown;
+  const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const query = { query: "logs", namespace: "payments", name: "api-0", previous: false, lines: 200 };
+  let fail = false;
+  const runs = {
+    submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
+      inputs.push(input);
+      if (fail) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: true, output: "…", data: { cluster: "cluster-a", query, noData: "timeout" } });
+      const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: input.phase === "followup" ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+      return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
+    },
+  };
+  const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: new MemoryArtifactStore(), log });
+  await t.onAlert(alert);
+  expect(await t.drain(1000)).toBe(true);
+  let n = 0;
+  const ask = async () => {
+    expect(await t.onFollowUp({ channel: "C1", ts: `1796549900.00010${n++}`, threadTs: alert.ts, user: "U1", text: "so they are fine?", botUserId: "UBOT" })).toBe(true);
+    expect(await t.drain(1000)).toBe(true);
+    return JSON.stringify(shown.at(-1)!.blocks);
+  };
+  const told = () => (inputs.at(-1)!.context as { triage: { unread_clusters?: string[]; unread_reads?: unknown[] } }).triage;
+
+  fail = true;
+  expect(await ask()).toContain("Missing cluster data");
+  expect(told().unread_reads).toBeUndefined();
+  fail = false;
+  expect(await ask()).toContain("Missing cluster data");
+  expect(told()).toMatchObject({ unread_clusters: ["cluster-a"], unread_reads: [{ cluster: "cluster-a", ...query, failed: "timeout" }] });
+  // Failing the same read again adds nothing to what is remembered.
+  fail = true;
+  await ask();
+  await ask();
+  expect(told().unread_reads).toHaveLength(1);
+});
