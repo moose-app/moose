@@ -11,6 +11,7 @@ import type { RoutineType } from "../src/routines/types.js";
 import type { ExecResult } from "../src/sandbox/types.js";
 import { Slots } from "../src/sandbox/slots.js";
 import { startTelemetry } from "../src/telemetry/index.js";
+import { gateFetch, WriteRefused } from "../src/write-controls/gate.js";
 
 const exporter = new InMemorySpanExporter();
 const telemetry = startTelemetry({ exporter })!;
@@ -608,5 +609,25 @@ describe("outbox: Confluence", () => {
   it("takes the month in the routine's time zone", () => {
     expect(periodMonth("2026-11-30T16:00:00Z", "Asia/Shanghai")).toBe("2026-12");
     expect(periodMonth("2026-11-30T16:00:00Z", "UTC")).toBe("2026-11");
+  });
+});
+
+describe("outbox: Confluence under a stop", () => {
+  it("forgets the title of a page it was refused, so a retry never takes another's", async () => {
+    const store = new MemoryArtifactStore();
+    rendered(store, PAGES_DIR);
+    const confluence = fakeConfluence();
+    let stopped = false;
+    // Stopped between the month folder and the page.
+    const gate = async () => {
+      if (stopped) throw new WriteRefused("stopped");
+      stopped = true;
+    };
+    const a = harness({ store, confluence: { ...confluence, fetch: gateFetch(gate, "page", confluence.fetch) } });
+    await a.fire("pages");
+    const detail = () => a.json<DeliveredRecord>(`${PAGES_DIR}delivered.json`)!.targets[PAGE]!;
+    expect(detail()).toMatchObject({ ok: false, step: "page", error: expect.stringContaining("I did not write that") });
+    expect(detail().detail).not.toHaveProperty("pendingTitle");
+    expect(confluence.pages).toHaveLength(0);
   });
 });

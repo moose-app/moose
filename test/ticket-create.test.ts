@@ -10,6 +10,7 @@ import { MemoryDraftStore, RedisDraftStore, type TicketDraft } from "../src/skil
 import { capDescription, createTicketCreate, type TicketDeps } from "../src/skills/ticket-create/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
+import { WriteRefused } from "../src/write-controls/gate.js";
 
 const log = pino({ level: "silent" });
 // Built at run time so the source holds no secret-shaped literal (the gitleaks hook).
@@ -389,5 +390,22 @@ describe("capDescription", () => {
     const adf = markdownToAdf(`${out}\n\nCreated from a [Slack thread](https://slack.test/p/1).`);
     const last = (adf.content as { type: string }[]).at(-1)!;
     expect(last.type).toBe("paragraph");
+  });
+});
+
+describe("ticket-create under a stop", () => {
+  it("keeps the draft for after the resume", async () => {
+    let stopped = true;
+    const create = vi.fn(async (i: NewIssue) => {
+      if (stopped) throw new WriteRefused("stopped: writes, everything");
+      return { key: "SRE-7", summary: i.summary, status: "", url: "https://jira.test/browse/SRE-7" };
+    });
+    const f = fakes({ jira: { create } });
+    await createTicketCreate().run(task(), f.ctx);
+    const click = () => createTicketCreate().onAction!({ id: "create", value: draftId(f), actor: { id: "U1" }, channel: "C1" }, f.ctx);
+    expect(await click()).toBeUndefined();
+    expect(f.hidden[0]).toMatch(/I did not write that: stopped.*still there/);
+    stopped = false;
+    expect(await click()).toContain("SRE-7");
   });
 });

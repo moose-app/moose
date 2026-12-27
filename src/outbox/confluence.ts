@@ -2,6 +2,7 @@ import type { Config } from "../config/index.js";
 import { DeliveryError, type DeliveryContext, type DeliveryResult } from "../routines/delivery.js";
 import { redact } from "../integrations/redact.js";
 import type { Bundle } from "./bundle.js";
+import { gateFetch, WriteRefused, type WriteGate } from "../write-controls/gate.js";
 
 // Confluence delivery (S-D10), Confluence Cloud REST v2 (v1 for attachments, which v2 cannot upload). Steps, each
 // recorded as it is done: check that the parent is in the configured space, find or create the month's folder
@@ -31,6 +32,11 @@ interface Content {
 }
 
 /** A small Confluence client: Basic auth with the account's email and API token. */
+/** The bot's client: every write asks `gate`, which only a bot without a database does not have. */
+export function createConfluence(o: { baseUrl: string; email: string; token: string; fetch?: typeof fetch }, gate: WriteGate | undefined): ConfluenceApi {
+  return new ConfluenceApi({ ...o, ...(gate && { fetch: gateFetch(gate, "page", o.fetch) }) });
+}
+
 export class ConfluenceApi {
   readonly base: string;
   private auth: string;
@@ -254,7 +260,16 @@ export async function deliverConfluence(
       detail.pendingTitle = title;
       await ctx.progress(detail);
       await ctx.confirm();
-      made = { page: await step("page", () => api.createPage({ spaceId: where.spaceId, parentId: under, title, body: page.body }, signal)), title };
+      const create = () =>
+        api.createPage({ spaceId: where.spaceId, parentId: under, title, body: page.body }, signal).catch(async (err: unknown) => {
+          // Never sent, so there is no page to look for: a later one of this title is another period's.
+          if (err instanceof WriteRefused) {
+            delete detail.pendingTitle;
+            await ctx.progress(detail);
+          }
+          throw err;
+        });
+      made = { page: await step("page", create), title };
       did("page");
     }
     delete detail.pendingTitle;

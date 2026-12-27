@@ -14,7 +14,7 @@ describe("in-memory doubles", () => {
   replyOutboxContract(on((db) => new MemoryReplyOutbox(db)));
   timersContract(on((db) => new MemoryTimers(db)));
   workspaceJobsContract(on((db) => new MemoryWorkspaceJobs(db)));
-  writeControlsContract(on((db) => new MemoryWriteControls(db)));
+  writeControlsContract(async (freezes) => on((db) => new MemoryWriteControls(db, freezes))());
   compositionContract(async () => {
     const db = new MemoryDatabase();
     return { db, jobs: new MemoryWorkspaceJobs(db), inbox: new MemoryInbox(db) };

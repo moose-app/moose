@@ -11,6 +11,7 @@ import { codingSchema } from "./harness.js";
 import { jobQueueSchema, runnerAccess } from "./job-queue.js";
 import { tasksApiKeys, tasksApiSchema } from "./tasks.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
+import { writeControlsIssues, writeControlsSchema } from "./write-controls.js";
 
 export { ROUTINE_NAME, type Routine } from "./routines.js";
 
@@ -644,6 +645,7 @@ const fileSchema = z.object({
       queryTimeoutMs: z.number().int().min(100).max(60_000).default(2000),
     })
     .optional(),
+  writeControls: writeControlsSchema,
   inbox: inboxSchema,
   identity: identitySchema,
   // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
@@ -853,7 +855,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of routineIssues(cfg)) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();
