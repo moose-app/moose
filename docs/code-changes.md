@@ -71,7 +71,8 @@ by hand:
   `const token = header(req, "x")`;
 - a URL under a secret-named key (`tokenUrl: https://…`), or a variable password in a URL (`app:${DB_PASSWORD}@db`);
 - a long mixed-case path in the file's content;
-- a quoted word after such a name: `credentials: "include"`.
+- a quoted word after such a name: `credentials: "include"`;
+- the same under camelCase keys (`authToken: string;`), and keys like `existingSecret: my-app-secret`.
 
 It matches patterns and is not a secret scanner: review the diff before merging.
 

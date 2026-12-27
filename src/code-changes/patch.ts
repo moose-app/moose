@@ -144,11 +144,31 @@ function harmless(key: string, separator: string, value: string, from: string): 
 // adds refusals.
 const QUOTED_AFTER_NAME = /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[^\n]{0,80}?(["'`])[^"'`\s]{6,}\1/i;
 
+const WORD = /[\w-]+/g;
+const SECRET_WORD = /pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential/i;
+/** What gives a word a value, as in ASSIGNMENT. */
+const GIVEN = /(["']?\s*[:=]\s*["']?)([^\s"'`,;]{6,200})/y;
+
+/**
+ * The assignment pattern without its lookbehind, for camelCase keys: adminPassword: x. It only adds refusals. Word by
+ * word, so that a long run is read once.
+ */
+function camelAssigned(text: string): boolean {
+  for (const { 0: key, index } of text.matchAll(WORD)) {
+    if (!SECRET_WORD.test(key)) continue;
+    GIVEN.lastIndex = index + key.length;
+    const [, separator, value] = GIVEN.exec(text) ?? [];
+    if (value && !harmless(key, separator!, value, text.slice(GIVEN.lastIndex - value.length, GIVEN.lastIndex - value.length + 200))) return true;
+  }
+  return false;
+}
+
 /** The redact() patterns that match in a file's added lines; its name is checked for token shapes only. */
 export function secretsIn(path: string, added: string): string[] {
   // Lockfile integrity hashes.
   let text = added.replace(/\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{27,}={0,2}/g, "hash");
   if (/(?:^|\/)go\.sum$/.test(path)) text = text.replace(/\bh1:[A-Za-z0-9+/]{43}=/g, "hash");
+  const camel = camelAssigned(text);
   // Renaming the key stops the assignment pattern alone; the value stays.
   text = text.replace(ASSIGNMENT, (key: string, _: string, separator: string, value: string, at: number, all: string) =>
     harmless(key, separator, value, all.slice(at + key.length + separator.length, at + key.length + separator.length + 200)) ? "x" : key,
@@ -157,7 +177,7 @@ export function secretsIn(path: string, added: string): string[] {
   // A deep path reads as random.
   redact(path, { onMatch: (name) => name !== "random-token" && name !== "assignment" && found.add(name) });
   redact(text, { onMatch: (name) => found.add(name) });
-  if (QUOTED_AFTER_NAME.test(text)) found.add("assignment");
+  if (camel || QUOTED_AFTER_NAME.test(text)) found.add("assignment");
   return [...found];
 }
 

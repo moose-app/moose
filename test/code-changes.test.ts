@@ -102,6 +102,7 @@ describe("a patch", () => {
   });
 
   it.each([
+    ["a camelCase token limit", "conf.yaml", "maxTokens: 100000\n"],
     ["a secret's name", "conf.yaml", "tls:\n  - secretName: my-app-tls\n  - secretName: grafana\n  - secretName: app-tls-v2\n"],
     ["a token limit", "conf.yaml", "max_tokens: 100000\ntoken_ttl_seconds: 3600\n"],
     ["a nested YAML key", "conf.yaml", "secret:\n  secretName: app-tls\n"],
@@ -131,6 +132,8 @@ describe("a patch", () => {
     ["a random list item", "conf.yaml", `keys:\n  - ${"q7Rk2mZp9LwX4tVb8NcJ"}6yHd3sFg5aQe1uOi0PzY\n`],
     ["a random token in an argument", "conf.yaml", `args: ["X-Key: ${"q7Rk2mZp9LwX4tVb8NcJ"}6yHd3sFg5aQe1uOi0PzY"]\n`],
     ["a fallback on the next line", "app.js", `password = process.env.DB_PASSWORD\n  || "${"Super"}Secret123";\n`],
+    ["a camelCase key in a config file", "values.yaml", `adminPassword: ${"Super"}Secret123\n`],
+    ["a camelCase key in an env file", ".env", `dbApiKey=${"abc123"}def456\n`],
   ])("may not add %s", (_, path, content) => {
     expect(() => check({}, { [path]: content })).toThrow("secret");
   });
@@ -148,6 +151,7 @@ describe("a patch", () => {
     secretsIn("a.yaml", `${"=".repeat(200_000)}!\n`);
     secretsIn("a.yaml", "token:".repeat(30_000));
     secretsIn("a.yaml", `token${"\n".repeat(100_000)}`);
+    secretsIn("a.yaml", "Token".repeat(40_000));
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
@@ -159,6 +163,9 @@ describe("a patch", () => {
     ["a URL setting", "conf.yaml", "tokenUrl: https://auth.example.com/oauth/token\n"],
     ["a URL with a variable password", "compose.yaml", "u: postgres://app:${DB_PASSWORD}@db/x\n"],
     ["a long path in the content", "conf.yaml", 'path: deploy/k8s/overlays/Production/quickwit-jobs\nr: "deploy/k8s/overlays/Production/quickwit-jobs"\n'],
+    ["a type under a camelCase key", "a.ts", "interface O { authToken: string; }\n"],
+    ["a property read under a camelCase key", "a.ts", "this.apiToken = options.apiToken;\n"],
+    ["a camelCase Helm reference", "values.yaml", "existingSecret: my-app-secret\n"],
     ["a fetch credential mode", "a.ts", 'fetch(url, { credentials: "include" });\n'],
   ])("known false refusal: %s", (_, path, content) => {
     expect(() => check({}, { [path]: content })).toThrow("secret");
