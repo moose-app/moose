@@ -32,6 +32,11 @@ export class GitlabError extends Error {
     super(message);
     this.name = "GitlabError";
   }
+
+  /** Read by the inbox worker. */
+  get retryAfterMs(): number {
+    return (this.retryAfterSec ?? 0) * 1000;
+  }
 }
 
 export class GitlabApi {

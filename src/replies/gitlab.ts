@@ -18,7 +18,12 @@ export const marker = (key: string) => `<!-- moose_reply:${createHash("sha256").
  * A comment GitLab cannot act on: a line starting with `/` runs as a quick action (`/merge`, `/approve`) with the
  * bot's permissions, and `@name` notifies people.
  */
-export const inert = (text: string) => text.replace(/^([^\S\r\n]*)\//gm, "$1\\/").replace(/(^|[^\w`])@(?=\w)/g, "$1@\u200B");
+export const inert = (text: string) =>
+  text
+    // No line end in the indent, or a run of U+2028 is read once from each of them.
+    .replace(/(^|[\n\r\u2028\u2029])([^\S\n\r\u2028\u2029]*)\//g, "$1$2\\/")
+    // After a backtick too: an unpaired one makes no code span.
+    .replace(/(?<!\w)@(?=\w)/g, "@\u200B");
 
 function parse(reply: Reply): { target: GitlabTarget; text: string } {
   const t = reply.target as Partial<GitlabTarget>;

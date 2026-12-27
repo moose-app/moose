@@ -10,6 +10,7 @@ import type { Transactor, Tx } from "../store/index.js";
 import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
+import { parseMention } from "./gitlab-mention.js";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "./http.js";
 
 // The GitLab entry: merge request comments that mention the bot. A webhook (or the reconciliation that finds a missed
@@ -26,32 +27,8 @@ const OVERLAP_MS = 10 * 60_000;
 const MAX_LOOKBACK_MS = 24 * 3_600_000;
 /** Younger notes are left to their webhook, so that only missed ones count as reconciled. */
 const WEBHOOK_HEAD_START_MS = 60_000;
-
-export type GitlabCommand = "review" | "question";
-
-/**
- * What a comment asks of the bot: undefined unless it mentions `@username` in its own words, not in quoted text or
- * code.
- */
-export function parseMention(text: string, username: string): GitlabCommand | undefined {
-  // Any commenter's text: every pattern stays linear, so an unclosed one runs to the end.
-  const own = text
-    .replace(/<!--[\s\S]*?(-->|(?![\s\S]))/g, " ")
-    .replace(/^(```|~~~)[\s\S]*?(^\1|(?![\s\S]))/gm, " ")
-    .replace(/^>>>[\s\S]*?(^>>>|(?![\s\S]))/gm, " ")
-    .replace(/^[^\S\n]*>.*$/gm, " ")
-    .replace(/`[^`\n]*`/g, " ");
-  const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const mention = new RegExp(`(?<![\\w.@/-])@${name}(?![\\w-]|\\.\\w)`, "gi");
-  const review = /[^\S\n]*(?:[,:][^\S\n]*)?review\b/iy;
-  let found = false;
-  for (const m of own.matchAll(mention)) {
-    found = true;
-    review.lastIndex = m.index + m[0].length;
-    if (review.test(own)) return "review";
-  }
-  return found ? "question" : undefined;
-}
+/** About two hours of retries, to outlast an upgrade: a dead note is never queued again. */
+const BACKOFF_MS = [10_000, 60_000, 300_000, 900_000, 1_800_000, 3_600_000];
 
 export interface NoteRef {
   project: string;
@@ -66,7 +43,7 @@ export interface GitlabEntryOptions {
   db: Transactor;
   inbox: Inbox;
   sessions: Pick<Sessions, "resolve">;
-  outbox: Pick<ReplyOutbox, "add">;
+  outbox: Pick<ReplyOutbox, "add" | "list">;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
@@ -74,7 +51,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
   const { cfg, api, db, log } = o;
   const host = new URL(cfg.baseUrl).host;
   const projects = new Map(cfg.projects.map((p) => [p.toLowerCase(), p]));
-  const counts = { webhook: 0, reconcile: 0, denied: 0, failures: 0 };
+  const counts = { webhook: 0, reconcile: 0, denied: 0, dead: 0, failures: 0 };
 
   /** Stores the note once, however often and by whichever way it arrives. */
   async function store(ref: NoteRef, via: "webhook" | "reconcile"): Promise<void> {
@@ -164,20 +141,37 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
         : zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.";
     const target: GitlabTarget = { kind: "gitlab", project: ref.project, iid: ref.iid, discussionId: discussion.id, channel: `${ref.project}!${ref.iid}` };
     const body: GitlabBody = { text };
-    return { idempotencyKey: `gitlab:${host}:note:${ref.noteId}`, sessionId, target, body };
+    return { idempotencyKey: replyKey(ref), sessionId, target, body };
   }
 
+  const replyKey = (ref: NoteRef) => `gitlab:${host}:note:${ref.noteId}`;
+
   const handler: Handler = {
-    async run({ events, sessionId }) {
-      const replies: NewReply[] = [];
+    backoffMs: BACKOFF_MS,
+
+    // Each reply is written as it is ready, so that one failing note holds back no other's; writing it again on the
+    // retry changes nothing.
+    async run({ events, sessionId, write }) {
+      let failure: unknown;
       for (const e of events) {
-        const reply = await answer(e.payload as unknown as NoteRef, sessionId);
-        if (reply) replies.push(reply);
+        try {
+          const reply = await answer(e.payload as unknown as NoteRef, sessionId);
+          if (reply) await write((tx) => o.outbox.add(tx, reply));
+        } catch (err) {
+          failure ??= err;
+        }
       }
-      if (!replies.length) return;
-      return async (tx) => {
-        for (const r of replies) await o.outbox.add(tx, r);
-      };
+      if (failure) throw failure;
+    },
+    // No reply: who asked may be someone without permission, which could not be checked.
+    async dead(tx, events, error) {
+      const answered = new Set((await o.outbox.list(tx, events[0]!.sessionId)).map((r) => r.idempotencyKey));
+      for (const e of events) {
+        const ref = e.payload as unknown as NoteRef;
+        if (answered.has(replyKey(ref))) continue;
+        counts.dead++;
+        log.error({ ...ref, err: error }, "gitlab comment given up: it gets no reply");
+      }
     },
   };
 
@@ -186,16 +180,25 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     const last = await db.transaction((tx) => watermark(tx, key));
     const since = new Date(last ? Math.max(last.getTime() - OVERLAP_MS, now - MAX_LOOKBACK_MS) : now - OVERLAP_MS);
     const bot = await api.me();
+    let failed = false;
     for (const iid of await api.updatedMergeRequests(project, since)) {
-      for await (const page of api.discussions(project, iid)) {
-        for (const note of page.flatMap((d) => d.notes)) {
-          const at = Date.parse(note.created_at);
-          if (note.system || note.author.id === bot.id || at < since.getTime() || at > now - WEBHOOK_HEAD_START_MS) continue;
-          if (parseMention(note.body, bot.username)) await store({ project, iid, noteId: note.id }, "reconcile");
+      // One merge request that cannot be read must not hide those after it.
+      try {
+        for await (const page of api.discussions(project, iid)) {
+          for (const note of page.flatMap((d) => d.notes)) {
+            const at = Date.parse(note.created_at);
+            if (note.system || note.author.id === bot.id || at < since.getTime() || at > now - WEBHOOK_HEAD_START_MS) continue;
+            if (parseMention(note.body, bot.username)) await store({ project, iid, noteId: note.id }, "reconcile");
+          }
         }
+      } catch (err) {
+        failed = true;
+        log.warn({ project, iid, err: (err as Error).message }, "gitlab reconciliation failed for a merge request; the next pass covers it");
       }
     }
-    await db.transaction((tx) => setWatermark(tx, key, new Date(now)));
+    // Held back, so that the next pass reads what this one could not.
+    if (failed) counts.failures++;
+    else await db.transaction((tx) => setWatermark(tx, key, new Date(now)));
   }
 
   /** Finds the comments whose webhook never arrived. Every replica may run it: a note is stored once. */
@@ -222,6 +225,9 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
       "# HELP neotags_gitlab_denied_total Commands refused for lack of project permission.",
       "# TYPE neotags_gitlab_denied_total counter",
       `neotags_gitlab_denied_total ${counts.denied}`,
+      "# HELP neotags_gitlab_dead_total Comments given up on after retries: they get no reply.",
+      "# TYPE neotags_gitlab_dead_total counter",
+      `neotags_gitlab_dead_total ${counts.dead}`,
       "# HELP neotags_gitlab_reconcile_failures_total Project reconciliation passes that failed.",
       "# TYPE neotags_gitlab_reconcile_failures_total counter",
       `neotags_gitlab_reconcile_failures_total ${counts.failures}`,
