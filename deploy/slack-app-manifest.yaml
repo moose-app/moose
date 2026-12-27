@@ -14,6 +14,7 @@ oauth_config:
       - app_mentions:read
       - im:read               # recognize the DM channel
       - im:history            # receive message.im and read the DM thread
+      - im:write              # task handover (handover.enabled): open the DMs its messages go to
       - channels:history   # read the thread to record (public channels)
       - channels:read      # check the channel type
       - groups:history     # only needed when slack.allowPrivateChannels is on

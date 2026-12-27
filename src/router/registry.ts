@@ -8,9 +8,9 @@ import type { SlackReader } from "../integrations/slack.js";
 import type { RunManager } from "../runs/index.js";
 import type { CodeSkill, SkillContext } from "../skills/types.js";
 import type { TaskCommands } from "../tasks/commands.js";
-import type { Notifier } from "../task.js";
+import type { Notifier, Task } from "../task.js";
 import { agentRoute } from "./agent.js";
-import { DEFAULT_TRIGGERS, admissionRoute, codeRoute, identityRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
+import { DEFAULT_TRIGGERS, admissionRoute, codeRoute, handoverRoute, identityRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
   cfg: Pick<Config, "routes"> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester"> };
@@ -29,6 +29,8 @@ export interface RegistryDeps {
   identity?: () => Pick<IdentityCommands, "run"> | undefined;
   /** The `tasks` commands; configured only with a database. */
   tasks?: () => Pick<TaskCommands, "run"> | undefined;
+  /** The `handover` commands; configured by `handover.enabled`. */
+  handover?: () => { run(task: Task): Promise<string> } | undefined;
   /** Production actions; configured only with `actions.clusters`. */
   actions?: () => ActionService | undefined;
   /** The run manager, once agent runs are started; agent routes need it. */
@@ -51,6 +53,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
   routes.push({ ...admissionRoute(d.admission ?? (() => undefined), d.notifier), triggers: triggersOf("admission") });
   routes.push({ ...identityRoute(d.identity ?? (() => undefined), d.slack, d.notifier), triggers: triggersOf("identity") });
   routes.push({ ...tasksRoute(d.tasks ?? (() => undefined), d.slack, d.notifier), triggers: triggersOf("tasks") });
+  routes.push({ ...handoverRoute(d.handover ?? (() => undefined), d.notifier), triggers: triggersOf("handover") });
   const actions = actionRoute(d.actions ?? (() => undefined), d.notifier, Object.keys(d.cfg.actions?.clusters ?? {}).length > 0);
   routes.push({ ...actions, triggers: [...actions.triggers, ...triggersOf("action")] });
   for (const [name, r] of Object.entries(d.cfg.routes)) {
