@@ -36,6 +36,9 @@ const replyOf = (r: Row): Reply => ({
   ...(r.error !== null && { error: r.error }),
 });
 
+/** $4 is the Pod's time. */
+const DUE = "((state = 'pending' AND (retry_at IS NULL OR retry_at <= $4)) OR (state = 'sending' AND expires_at <= clock_timestamp()))";
+
 const LEASE_END = (ms: string) => `clock_timestamp() + ${ms} * interval '1 millisecond'`;
 
 export class PgReplyOutbox implements ReplyOutbox {
@@ -51,17 +54,26 @@ export class PgReplyOutbox implements ReplyOutbox {
     return { id: found.rows[0]!.id, duplicate: true };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }) {
+    // A claim racing another picks the same row per channel, and then skips it: locked, or no longer due.
     const { rows } = await pgTx(tx).query<Row>(
-      `WITH due AS (
+      `WITH live AS (
+         SELECT target->>'kind' AS kind, target->>'channel' AS channel FROM reply_outbox
+         WHERE state = 'sending' AND expires_at > clock_timestamp()
+       ), first AS (
+         SELECT DISTINCT ON (target->>'kind', target->>'channel') id FROM reply_outbox r
+         WHERE $5 AND ${DUE}
+           AND NOT EXISTS (SELECT FROM live WHERE live.kind = r.target->>'kind' AND live.channel IS NOT DISTINCT FROM r.target->>'channel')
+         ORDER BY target->>'kind', target->>'channel', seq
+       ), due AS (
          SELECT id FROM reply_outbox
-         WHERE (state = 'pending' AND (retry_at IS NULL OR retry_at <= $4)) OR (state = 'sending' AND expires_at <= clock_timestamp())
+         WHERE ${DUE} AND (NOT $5 OR id IN (SELECT id FROM first))
          ORDER BY seq LIMIT $3 FOR UPDATE SKIP LOCKED
        )
        UPDATE reply_outbox r SET maybe_sent = r.maybe_sent OR r.state = 'sending', state = 'sending', epoch = r.epoch + 1,
          attempts = r.attempts + 1, holder = $1, expires_at = ${LEASE_END("$2")}
        FROM due WHERE r.id = due.id RETURNING r.*`,
-      [o.holder, o.ttlMs, o.limit, new Date()],
+      [o.holder, o.ttlMs, o.limit, new Date(), o.onePerChannel ?? false],
     );
     return rows
       .sort((a, b) => Number(a.seq) - Number(b.seq))
@@ -70,6 +82,10 @@ export class PgReplyOutbox implements ReplyOutbox {
 
   async renew(tx: Tx, lease: ReplyLease, ttlMs: number) {
     await this.held(tx, lease, `expires_at = ${LEASE_END("$3")}`, [ttlMs]);
+  }
+
+  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string }) {
+    await this.held(tx, lease, "state = 'pending', attempts = attempts - 1, retry_at = $3, error = coalesce($4, error)", [o.retryAt, o.error ?? null]);
   }
 
   async sent(tx: Tx, lease: ReplyLease, receipt: Receipt) {

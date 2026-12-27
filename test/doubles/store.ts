@@ -221,10 +221,14 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     return { id, duplicate: false };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }) {
     this.db.use(tx);
     const now = Date.now();
-    const due = [...this.rows.values()].filter((r) => (r.state === "pending" && r.retryAt <= now) || (r.state === "sending" && r.expiresAt <= now));
+    const channel = (r: ReplyRow) => `${r.target.kind}:${String(r.target.channel)}`;
+    const taken = new Set(o.onePerChannel ? [...this.rows.values()].filter((r) => r.state === "sending" && r.expiresAt > now).map(channel) : []);
+    const due = [...this.rows.values()]
+      .filter((r) => (r.state === "pending" && r.retryAt <= now) || (r.state === "sending" && r.expiresAt <= now))
+      .filter((r) => !o.onePerChannel || (!taken.has(channel(r)) && !!taken.add(channel(r))));
     return due.slice(0, o.limit).map((r) => {
       r.maybeSent ||= r.state === "sending";
       Object.assign(r, { state: "sending", epoch: r.epoch + 1, expiresAt: now + o.ttlMs, attempts: r.attempts + 1 });
@@ -234,6 +238,11 @@ export class MemoryReplyOutbox implements ReplyOutbox {
 
   async renew(tx: Tx, lease: ReplyLease, ttlMs: number) {
     this.held(tx, lease).expiresAt = Date.now() + ttlMs;
+  }
+
+  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string }) {
+    const row = this.held(tx, lease);
+    Object.assign(row, { state: "pending", attempts: row.attempts - 1, retryAt: o.retryAt.getTime(), ...(o.error !== undefined && { error: o.error }) });
   }
 
   async sent(tx: Tx, lease: ReplyLease, receipt: Receipt) {

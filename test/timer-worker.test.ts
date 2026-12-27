@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireDueTimers, MAX_TIMER_MS, MIN_TIMER_MS, scheduleTimer, TimerOutOfRange } from "../src/timers/index.js";
 import { TIMER_EXPIRY_MS } from "../src/store/timers.js";
 import { MemoryDatabase, MemoryInbox, MemoryTimers } from "./doubles/store.js";
@@ -51,6 +51,18 @@ describe("timers", () => {
     await expect(fireDueTimers({ ...s.o, inbox })).rejects.toThrow("no");
     await fireDueTimers(s.o);
     expect(await s.events()).toHaveLength(1);
+  });
+
+  it("answers a retry of a scheduled timer with less than 5 minutes left as a duplicate", async () => {
+    const s = setup();
+    const timer = { sessionId: "s", key: "k", dueAt: new Date(Date.now() + MIN_TIMER_MS), purpose: "recheck", data: {} };
+    const first = await s.db.transaction((tx) => scheduleTimer(s.timers, tx, timer));
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+    try {
+      expect(await s.db.transaction((tx) => scheduleTimer(s.timers, tx, timer))).toEqual({ id: first.id, duplicate: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes delays from 5 minutes to 14 days", async () => {

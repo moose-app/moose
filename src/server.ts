@@ -214,11 +214,13 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
-  const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
+  const [tasksDone, runsDone, periodsDone, triagesDone, repliesDone] = await Promise.all([
     slackEntry.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,
+    // Stops claiming at once: what the runs still write, another Pod delivers.
+    replies?.stop(DRAIN_TIMEOUT_MS) ?? true,
   ]);
   if (!tasksDone) {
     log.warn("timed out waiting for in-flight tasks");
@@ -236,11 +238,14 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.warn("alert triages still going after agent.drainSec");
     code = 1;
   }
+  if (!repliesDone) {
+    log.warn("replies still being delivered after the drain timeout");
+    code = 1;
+  }
   await port?.close();
   await relayPort?.close();
   await sessionLock?.releaseAll();
   redis?.disconnect();
-  await replies?.stop();
   await database?.close().catch((err: unknown) => log.warn({ err }, "failed to close the database pool"));
   await mcp?.close().catch((err: unknown) => log.warn({ err }, "failed to close MCP clients"));
   if (telemetry) {

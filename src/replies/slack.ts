@@ -62,7 +62,26 @@ function parse(reply: Reply): { target: SlackTarget; body: SlackBody } {
 
 /** Errors Slack answers with that do not say the call had no effect. */
 const UNSURE = new Set(["internal_error", "fatal_error", "request_timeout", "service_unavailable"]);
-const BAD_BLOCKS = new Set(["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long"]);
+const BAD_BLOCKS = new Set(["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "msg_too_long"]);
+const RATE_LIMITED = new Set(["ratelimited", "rate_limited", "message_limit_exceeded"]);
+/** Errors that trying again cannot mend. Any other (a token being rotated, a workspace moving) is retried. */
+const PERMANENT = new Set([
+  ...BAD_BLOCKS,
+  "channel_not_found",
+  "is_archived",
+  "not_in_channel",
+  "thread_not_found",
+  "cannot_reply_to_message",
+  "no_text",
+  "invalid_arguments",
+  "invalid_metadata_format",
+  "invalid_metadata_schema",
+  "metadata_too_large",
+  "restricted_action",
+  "restricted_action_read_only_channel",
+  "restricted_action_thread_only_channel",
+  "restricted_action_non_threadable_channel",
+]);
 
 const platformError = (err: unknown): string | undefined => {
   const e = err as { code?: unknown; data?: { error?: unknown } };
@@ -72,8 +91,9 @@ const platformError = (err: unknown): string | undefined => {
 function sendError(method: string, err: unknown): SendError {
   const e = err as { code?: unknown; retryAfter?: number; message?: string };
   const code = platformError(err);
-  if (e.code === "slack_webapi_rate_limited_error" || code === "ratelimited") return new SendError(`${method}: rate limited`, "rate_limited", (e.retryAfter ?? 30) * 1000);
-  return new SendError(`${method}: ${code ?? e.message ?? String(err)}`, code !== undefined && !UNSURE.has(code) ? "rejected" : "unsure");
+  if (e.code === "slack_webapi_rate_limited_error" || RATE_LIMITED.has(code ?? "")) return new SendError(`${method}: rate limited`, "rate_limited", (e.retryAfter ?? 30) * 1000);
+  const outcome = code === undefined || UNSURE.has(code) ? "unsure" : PERMANENT.has(code) ? "rejected" : "retry";
+  return new SendError(`${method}: ${code ?? e.message ?? String(err)}`, outcome);
 }
 
 export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">): ReplySender {
@@ -89,12 +109,13 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
   return {
     lane: (reply) => `slack:${parse(reply).target.channel}`,
 
-    async find(reply) {
+    async find(reply, onPage) {
       const { target } = parse(reply);
       const oldest = ((reply.createdAt.getTime() - CLOCK_SLACK_MS) / 1000).toFixed(6);
       let cursor: string | undefined;
       for (let page = 0; page < MAX_PAGES; page++) {
         const q = { channel: target.channel, oldest, limit: PAGE, include_all_metadata: true as const, ...(cursor && { cursor }) };
+        if (page) await onPage?.();
         let r: Page;
         try {
           r = target.threadTs ? await api.conversations.replies({ ...q, ts: target.threadTs }) : await api.conversations.history(q);

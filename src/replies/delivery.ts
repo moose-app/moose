@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
+import { poll } from "../db/poll.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { ClaimedReply, Receipt, ReplyOutbox } from "../store/replies.js";
 import type { Sessions } from "../store/sessions.js";
@@ -10,7 +11,10 @@ import { SendError, type ReplySender } from "./sender.js";
 
 /** Longer than any one Slack call, so a lapsed lease means its post has ended. */
 const LEASE_MS = 60_000;
-const BATCH = 20;
+/** Replies being delivered at once, each of another channel. */
+const CONCURRENCY = 20;
+/** One claim takes one reply of a channel, so this also bounds a channel's rate on a Pod. */
+const POLL_MS = 1000;
 /** Slack takes about one message per second per channel. Per Pod; a 429 holds the channel as long as Slack says. */
 const LANE_GAP_MS = 1000;
 const MAX_ATTEMPTS = 20;
@@ -30,12 +34,22 @@ export interface DeliveryOptions {
   laneGapMs?: number;
 }
 
-export function replyDelivery(o: DeliveryOptions): (stopped?: () => boolean) => Promise<void> {
+class Stopping extends Error {}
+
+export interface Delivery {
+  /** Claims and starts delivering; `done` resolves when what this call started has ended. */
+  tick(stopped?: () => boolean): Promise<{ done: Promise<unknown> }>;
+  /** Resolves when nothing is being delivered. */
+  idle(): Promise<unknown>;
+}
+
+export function replyDelivery(o: DeliveryOptions): Delivery {
   const leaseMs = o.leaseMs ?? LEASE_MS;
   const gap = o.laneGapMs ?? LANE_GAP_MS;
   /** Each lane's next free slot, and the end of a rate limit's hold. */
   const next = new Map<string, number>();
   const held = new Map<string, number>();
+  const running = new Set<Promise<void>>();
 
   const write = (fn: (tx: Tx) => Promise<void>) => o.db.transaction(fn);
 
@@ -52,31 +66,40 @@ export function replyDelivery(o: DeliveryOptions): (stopped?: () => boolean) => 
   }
 
   async function sent({ reply, lease }: ClaimedReply, sender: ReplySender, receipt: Receipt): Promise<void> {
-    await write(async (tx) => {
-      await o.outbox.sent(tx, lease, receipt);
-      for (const key of o.sessions ? sender.sessionKeys(reply, receipt) : []) {
-        // A refusal (the thread is another session's) keeps the receipt.
-        await o.sessions!.bind(tx, reply.sessionId, key).catch((err: unknown) => o.log.warn({ err, reply: reply.id, key }, "thread not bound to the reply's session"));
-      }
-    });
+    await write((tx) => o.outbox.sent(tx, lease, receipt));
+    // Each in its own transaction: a failed bind must not undo the receipt.
+    for (const key of o.sessions ? sender.sessionKeys(reply, receipt) : []) {
+      await write((tx) => o.sessions!.bind(tx, reply.sessionId, key)).catch((err: unknown) => o.log.warn({ err, reply: reply.id, key }, "thread not bound to the reply's session"));
+    }
   }
 
   async function deliver(c: ClaimedReply, sender: ReplySender, lane: string, stopped: () => boolean): Promise<void> {
     const { reply, lease } = c;
-    // Not attempted: certainly not posted.
-    const putBack = (at: number, error: string) => write((tx) => o.outbox.fail(tx, lease, { error, retryAt: new Date(at) }));
-    if (stopped()) return putBack(Date.now(), "shutting down");
+    /** Nothing posted, and no fault of the reply's: the claim does not count. */
+    const release = (at: number, error?: string) => write((tx) => o.outbox.release(tx, lease, { retryAt: new Date(at), ...(error !== undefined && { error }) }));
+    const rateLimited = (e: SendError) => {
+      held.set(lane, Date.now() + e.retryAfterMs);
+      return release(Date.now() + e.retryAfterMs, e.message);
+    };
+    const again = (error: string) => write((tx) => o.outbox.fail(tx, lease, { error, retryAt: retryAt(reply.attempts) }));
+    const renew = () => write((tx) => o.outbox.renew(tx, lease, leaseMs));
+    if (stopped()) return release(Date.now());
     const until = held.get(lane) ?? 0;
-    if (until > Date.now()) return putBack(until, "channel rate limited");
+    if (until > Date.now()) return release(until, "channel rate limited");
 
     if (c.maybeSent) {
       let found: Receipt | "unsure" | undefined;
       try {
-        found = await sender.find(reply);
+        found = await sender.find(reply, async () => {
+          if (stopped()) throw new Stopping();
+          await renew();
+        });
       } catch (err) {
-        const { message, outcome, retryAfterMs } = err as SendError;
-        if (outcome === "rejected" || reply.attempts >= MAX_ATTEMPTS) return unknown(c, message);
-        return putBack(Math.max(retryAt(reply.attempts).getTime(), Date.now() + retryAfterMs), message);
+        if (err instanceof Stopping) return release(Date.now());
+        if (!(err instanceof SendError)) throw err;
+        if (err.outcome === "rate_limited") return rateLimited(err);
+        if (err.outcome === "rejected" || reply.attempts >= MAX_ATTEMPTS) return unknown(c, err.message);
+        return again(err.message);
       }
       if (found === "unsure") return unknown(c, "too many messages to search for the marker");
       if (found) return sent(c, sender, found);
@@ -86,18 +109,16 @@ export function replyDelivery(o: DeliveryOptions): (stopped?: () => boolean) => 
     const slot = Math.max(Date.now(), next.get(lane) ?? 0);
     next.set(lane, slot + gap);
     if (slot > Date.now()) await delay(slot - Date.now());
-    if (stopped()) return putBack(Date.now(), "shutting down");
-    await write((tx) => o.outbox.renew(tx, lease, leaseMs));
+    if (stopped()) return release(Date.now());
+    await renew();
     let receipt: Receipt;
     try {
       receipt = await sender.send(reply);
     } catch (err) {
       const e = err instanceof SendError ? err : new SendError((err as Error).message, "unsure");
       if (e.outcome === "rejected") return failed(c, e.message);
-      if (e.outcome === "rate_limited") {
-        held.set(lane, Date.now() + e.retryAfterMs);
-        return putBack(Date.now() + e.retryAfterMs, e.message);
-      }
+      if (e.outcome === "rate_limited") return rateLimited(e);
+      if (e.outcome === "retry") return reply.attempts < MAX_ATTEMPTS ? again(e.message) : failed(c, e.message);
       // The lease is left to lapse: the next claim searches for the marker first.
       o.log.warn({ reply: reply.id, error: e.message }, "reply may or may not have been posted");
       return;
@@ -128,18 +149,31 @@ export function replyDelivery(o: DeliveryOptions): (stopped?: () => boolean) => 
     }
   }
 
-  /** One claim: replies of different channels go in parallel, of one channel in order. */
-  return async (stopped = () => false) => {
-    const claimed = await o.db.transaction((tx) => o.outbox.claim(tx, { holder: o.holder, ttlMs: leaseMs, limit: BATCH }));
-    const channels = new Map<string, ClaimedReply[]>();
-    for (const c of claimed) {
-      const channel = `${c.reply.target.kind}:${String(c.reply.target.channel)}`;
-      channels.set(channel, [...(channels.get(channel) ?? []), c]);
-    }
-    await Promise.all(
-      [...channels.values()].map(async (replies) => {
-        for (const c of replies) await one(c, stopped);
-      }),
-    );
+  return {
+    async tick(stopped = () => false) {
+      const limit = CONCURRENCY - running.size;
+      const claimed = limit > 0 ? await o.db.transaction((tx) => o.outbox.claim(tx, { holder: o.holder, ttlMs: leaseMs, limit, onePerChannel: true })) : [];
+      // Not awaited: a slow channel holds up no other.
+      const started = claimed.map((c) => {
+        const p = one(c, stopped).finally(() => running.delete(p));
+        running.add(p);
+        return p;
+      });
+      return { done: Promise.all(started) };
+    },
+    idle: () => Promise.all(running),
+  };
+}
+
+/** Delivers until stopped. */
+export function startDelivery(o: DeliveryOptions): { stop(timeoutMs: number): Promise<boolean> } {
+  const delivery = replyDelivery(o);
+  const poller = poll("reply delivery", POLL_MS, async (stopped) => void (await delivery.tick(stopped)), o.log);
+  return {
+    /** False when something is still being delivered after `timeoutMs`: its lease lapses. */
+    stop(timeoutMs) {
+      const ended = poller.stop().then(() => delivery.idle()).then(() => true);
+      return Promise.race([ended, delay(timeoutMs, false, { ref: false })]);
+    },
   };
 }

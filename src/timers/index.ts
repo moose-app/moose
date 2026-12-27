@@ -24,8 +24,11 @@ export class TimerOutOfRange extends Error {
 /** `Timers.schedule` within the allowed delay: what a request for a timer goes through. */
 export async function scheduleTimer(timers: Timers, tx: Tx, timer: NewTimer): Promise<{ id: string; duplicate: boolean }> {
   const ms = timer.dueAt.getTime() - Date.now();
-  if (!(ms >= MIN_TIMER_MS - TOLERANCE_MS && ms <= MAX_TIMER_MS + TOLERANCE_MS)) throw new TimerOutOfRange();
-  return timers.schedule(tx, timer);
+  if (ms >= MIN_TIMER_MS - TOLERANCE_MS && ms <= MAX_TIMER_MS + TOLERANCE_MS) return timers.schedule(tx, timer);
+  // A retry of a call whose commit was lost arrives with less than the minimum left.
+  const same = (await timers.pending(tx, timer.sessionId)).find((t) => t.key === timer.key);
+  if (same) return { id: same.id, duplicate: true };
+  throw new TimerOutOfRange();
 }
 
 export interface FireOptions {

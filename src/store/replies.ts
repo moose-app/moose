@@ -48,14 +48,20 @@ export interface ReplyOutbox {
   add(tx: Tx, reply: NewReply): Promise<{ id: string; duplicate: boolean }>;
   /**
    * Leases up to `limit` replies, oldest first: pending ones that are due, and sending ones whose lease ran out.
-   * Concurrent callers get different replies. No order is promised across claims.
+   * Concurrent callers get different replies. No order is promised across claims. With `onePerChannel`, at most one
+   * per channel (`target.kind` and `target.channel`), the oldest, and none of a channel that has a live lease.
    */
-  claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number }): Promise<ClaimedReply[]>;
+  claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }): Promise<ClaimedReply[]>;
   /**
    * Extends the lease; LeaseLost if another has taken the reply. A claim of several shares one ttl: call this just
    * before posting each.
    */
   renew(tx: Tx, lease: ReplyLease, ttlMs: number): Promise<void>;
+  /**
+   * Gives back a claim that posted nothing and is no fault of the reply's (rate limit, shutdown): pending again from
+   * `retryAt`, and the claim does not count. LeaseLost as for every lease.
+   */
+  release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string }): Promise<void>;
   /** LeaseLost as for every lease; so are `fail` and `unknown`. */
   sent(tx: Tx, lease: ReplyLease, receipt: Receipt): Promise<void>;
   /** Certainly not posted: pending again from `retryAt`, or `failed` without it. */

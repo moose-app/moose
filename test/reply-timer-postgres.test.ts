@@ -87,6 +87,17 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
     expect(await events()).toBe(1);
   });
 
+  it("keeps the receipt when binding fails a statement", async () => {
+    await empty();
+    const outbox = new PgReplyOutbox();
+    const session = randomUUID();
+    await db.transaction((tx) => outbox.add(tx, { idempotencyKey: "b", sessionId: session, target: { kind: "x" }, body: null }));
+    const sender: ReplySender = { lane: () => "c", find: async () => undefined, send: async () => ({ ts: "1" }), sessionKeys: () => ["k"] };
+    const sessions = { bind: async (tx: Tx) => void (await pgTx(tx).query("SELECT nope")) };
+    await (await replyDelivery({ db, outbox, sessions, senders: { x: sender }, holder: "w", log }).tick()).done;
+    expect(await db.transaction((tx) => outbox.list(tx, session))).toMatchObject([{ state: "sent" }]);
+  });
+
   it("does not post again after a crash between the post and the receipt", async () => {
     await empty();
     const outbox = new PgReplyOutbox();
@@ -104,13 +115,14 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
     const session = randomUUID();
     await db.transaction((tx) => outbox.add(tx, { idempotencyKey: "k", sessionId: session, target: { kind: "x" }, body: null }));
     const worker = (d: Database, o: PgReplyOutbox) => replyDelivery({ db: d, outbox: o, senders: { x: sender }, holder: "w", log, leaseMs: 200 });
+    const run = async (d: Database, o: PgReplyOutbox) => (await worker(d, o).tick()).done;
     const dies = new PgReplyOutbox();
     dies.sent = async () => {
       throw new Error("crash");
     };
-    await worker(db, dies)();
+    await run(db, dies);
     await new Promise((r) => setTimeout(r, 400));
-    await worker(other, outbox)();
+    await run(other, outbox);
     expect(posts).toBe(1);
     expect(await db.transaction((tx) => outbox.list(tx, session))).toMatchObject([{ state: "sent", receipt: { ts: "1" } }]);
   });

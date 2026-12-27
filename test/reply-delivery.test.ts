@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { replyDelivery, type DeliveryOptions } from "../src/replies/delivery.js";
+import { describe, expect, it, vi } from "vitest";
+import { replyDelivery, startDelivery, type DeliveryOptions } from "../src/replies/delivery.js";
 import { MARKER_EVENT, slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
 import { KeyTaken, sessionKey } from "../src/store/sessions.js";
 import type { NewReply } from "../src/store/replies.js";
@@ -22,20 +22,43 @@ interface Posted {
   metadata: { event_type: string; event_payload: { key: string } };
   ts: string;
 }
+interface Query {
+  channel: string;
+  ts?: string;
+  oldest: string;
+  limit: number;
+  cursor?: string;
+  include_all_metadata?: boolean;
+}
 
-/** A Slack that keeps what it is sent. `fail` throws before the post is kept, `lose` after. */
+/** A Slack that keeps what it is sent, and searches as Slack does. `fail` throws before the post is kept, `lose` after. */
 function fakeSlack() {
   const posted: Posted[] = [];
+  const page = (q: Query, inPlace: (m: Posted) => boolean) => {
+    if (slack.searchFail) throw slack.searchFail;
+    slack.searches++;
+    const all = posted.filter((m) => m.channel === q.channel && inPlace(m) && Number(m.ts) >= Number(q.oldest));
+    const from = Number(q.cursor ?? 0);
+    const size = Math.min(q.limit, slack.pageSize);
+    return {
+      messages: all.slice(from, from + size).map(({ metadata, ...m }) => (q.include_all_metadata ? { ...m, metadata } : m)),
+      response_metadata: { next_cursor: from + size < all.length ? String(from + size) : "" },
+    };
+  };
   const slack = {
     posted,
+    pageSize: 200,
+    searches: 0,
     fail: undefined as Error | undefined,
     lose: undefined as Error | undefined,
     searchFail: undefined as Error | undefined,
+    /** Another's message, in the thread the tests reply in. */
+    chatter: () => posted.push({ channel: "C1", thread_ts: "1.0", text: "hm", metadata: { event_type: "other", event_payload: { key: "" } }, ts: `${Date.now() / 1000}` }),
     api: {
       chat: {
         postMessage: async (a: Omit<Posted, "ts">) => {
           if (slack.fail) throw slack.fail;
-          const ts = `${1000 + posted.length}.000100`;
+          const ts = (Date.now() / 1000 + posted.length / 1e6).toFixed(6);
           posted.push({ ...a, ts });
           if (slack.lose) throw slack.lose;
           return { ts };
@@ -43,14 +66,8 @@ function fakeSlack() {
         getPermalink: async (a: { message_ts: string }) => ({ permalink: `https://example.slack.com/p${a.message_ts}` }),
       },
       conversations: {
-        replies: async (a: { channel: string; ts: string }) => {
-          if (slack.searchFail) throw slack.searchFail;
-          return { messages: posted.filter((m) => m.channel === a.channel && m.thread_ts === a.ts) };
-        },
-        history: async (a: { channel: string }) => {
-          if (slack.searchFail) throw slack.searchFail;
-          return { messages: posted.filter((m) => m.channel === a.channel && !m.thread_ts) };
-        },
+        replies: async (q: Query) => page(q, (m) => m.thread_ts === q.ts),
+        history: async (q: Query) => page(q, (m) => !m.thread_ts),
       },
     } as unknown as ReplySlackApi,
   };
@@ -63,14 +80,18 @@ async function setup(o: Partial<DeliveryOptions> = {}) {
   const sessions = new MemorySessions(db);
   const slack = fakeSlack();
   const { sessionId } = await db.transaction((tx) => sessions.resolve(tx, "alert:o:1"));
-  const worker = (over: Partial<DeliveryOptions> = {}) =>
-    replyDelivery({ db, outbox, sessions, senders: { slack: slackReplySender(slack.api, log) }, holder: "w", log, leaseMs: LEASE, laneGapMs: 0, ...o, ...over });
+  const options = (over: Partial<DeliveryOptions> = {}): DeliveryOptions => ({ db, outbox, sessions, senders: { slack: slackReplySender(slack.api, log) }, holder: "w", log, leaseMs: LEASE, laneGapMs: 0, ...o, ...over });
+  /** A worker's `run` is one claim, delivered. */
+  const worker = (over: Partial<DeliveryOptions> = {}) => {
+    const delivery = replyDelivery(options(over));
+    return async (stopped?: () => boolean) => void (await (await delivery.tick(stopped)).done);
+  };
   const add = (r: Partial<NewReply> = {}) =>
     db.transaction((tx) =>
       outbox.add(tx, { idempotencyKey: randomUUID(), sessionId, target: { kind: "slack", team: "T1", channel: "C1", threadTs: "1.0" }, body: { text: "done" }, ...r }),
     );
   const replies = () => db.transaction((tx) => outbox.list(tx, sessionId));
-  return { db, outbox, sessions, sessionId, slack, worker, add, replies };
+  return { db, outbox, sessions, sessionId, slack, options, worker, add, replies };
 }
 
 /** An outbox whose receipt write fails, as when the Pod dies right after posting. */
@@ -153,13 +174,13 @@ describe("reply delivery", () => {
     await s.add();
     await s.worker({ outbox: dies(s.outbox) })();
     await lapse();
-    s.slack.searchFail = platform("missing_scope");
+    s.slack.searchFail = platform("channel_not_found");
     await s.worker()();
     s.slack.searchFail = undefined;
     await lapse();
     await s.worker()();
     expect(s.slack.posted).toHaveLength(1);
-    expect((await s.replies())[0]).toMatchObject({ state: "unknown", error: expect.stringContaining("missing_scope") });
+    expect((await s.replies())[0]).toMatchObject({ state: "unknown", error: expect.stringContaining("channel_not_found") });
   });
 
   it("searches again later after a passing failure", async () => {
@@ -217,7 +238,9 @@ describe("reply delivery", () => {
     await s.add();
     await s.add({ target: { kind: "slack" } });
     s.slack.fail = platform("channel_not_found");
-    await s.worker()();
+    const run = s.worker();
+    await run();
+    await run();
     expect((await s.replies()).map((r) => r.state)).toEqual(["failed", "failed"]);
   });
 
@@ -237,7 +260,7 @@ describe("reply delivery", () => {
     await run();
     await run();
     expect(limited).toBe(1);
-    expect((await s.replies()).map((r) => r.state)).toEqual(["pending", "pending", "sent"]);
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["pending", 0], ["pending", 0], ["sent", 1]]);
   });
 
   it("spaces a channel's posts", async () => {
@@ -247,7 +270,9 @@ describe("reply delivery", () => {
     const at: number[] = [];
     const post = s.slack.api.chat.postMessage;
     s.slack.api.chat.postMessage = async (a) => (at.push(Date.now()), post(a));
-    await s.worker({ laneGapMs: 50, leaseMs: 5000 })();
+    const run = s.worker({ laneGapMs: 50, leaseMs: 5000 });
+    await run();
+    await run();
     expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(45);
   });
 
@@ -265,5 +290,168 @@ describe("reply delivery", () => {
     expect(s.slack.posted).toEqual([]);
     await s.worker()();
     expect(s.slack.posted).toHaveLength(1);
+  });
+
+  it("never gives up on a reply for claims that posted nothing", async () => {
+    const s = await setup();
+    await s.add();
+    await s.add();
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = async () => {
+      throw slackError("slack_webapi_rate_limited_error", { retryAfter: 0.001 });
+    };
+    const run = s.worker();
+    for (let i = 0; i < 60; i++) {
+      await run();
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    for (let i = 0; i < 30; i++) await run(() => true);
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["pending", 0], ["pending", 0]]);
+    s.slack.api.chat.postMessage = post;
+    await new Promise((r) => setTimeout(r, 5));
+    await run();
+    await run();
+    expect(s.slack.posted).toHaveLength(2);
+  });
+
+  for (const error of ["team_added_to_org", "invalid_auth", "token_revoked"]) {
+    it(`tries again after ${error}`, async () => {
+      const s = await setup();
+      await s.add();
+      s.slack.fail = platform(error);
+      await s.worker()();
+      expect((await s.replies())[0]).toMatchObject({ state: "pending", error: expect.stringContaining(error) });
+    });
+  }
+
+  for (const error of ["rate_limited", "message_limit_exceeded"]) {
+    it(`takes ${error} for a rate limit`, async () => {
+      const s = await setup();
+      await s.add();
+      s.slack.fail = platform(error);
+      await s.worker()();
+      expect((await s.replies())[0]).toMatchObject({ state: "pending", attempts: 0 });
+    });
+  }
+
+  it("fails after the last attempt at a passing error", async () => {
+    const s = await setup();
+    await s.add();
+    s.slack.fail = platform("invalid_auth");
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    try {
+      const run = s.worker();
+      for (let i = 1; i <= 21; i++) {
+        vi.setSystemTime(now + i * 3_600_000);
+        await run();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await s.replies())[0]).toMatchObject({ state: "failed", attempts: 20 });
+  });
+
+  it("delivers to other channels while one is slow or backed up", async () => {
+    const s = await setup();
+    for (let i = 0; i < 30; i++) await s.add();
+    await s.add({ target: { kind: "slack", team: "T1", channel: "C2" } });
+    const post = s.slack.api.chat.postMessage;
+    let release!: () => void;
+    const stuck = new Promise<void>((r) => (release = r));
+    s.slack.api.chat.postMessage = async (a) => (a.channel === "C1" && (await stuck), post(a));
+    const delivery = replyDelivery(s.options({ leaseMs: 5000 }));
+    const first = await delivery.tick();
+    await vi.waitFor(() => expect(s.slack.posted.map((m) => m.channel)).toEqual(["C2"]));
+    await s.add({ target: { kind: "slack", team: "T1", channel: "C3" } });
+    await (await delivery.tick()).done;
+    expect(s.slack.posted.map((m) => m.channel)).toEqual(["C2", "C3"]);
+    release();
+    await first.done;
+  });
+
+  it("leaves a reply never claimed unmarked when a Pod dies", async () => {
+    const s = await setup();
+    await s.add();
+    await s.add();
+    await s.worker({ outbox: dies(s.outbox) })();
+    await lapse();
+    s.slack.searchFail = platform("channel_not_found");
+    const run = s.worker();
+    await run();
+    await run();
+    expect((await s.replies()).map((r) => r.state)).toEqual(["unknown", "sent"]);
+  });
+
+  it("sends a card Slack finds too long as text", async () => {
+    const s = await setup();
+    await s.add({ body: { text: "done", blocks: [{ type: "section" }] } });
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = async (a) => {
+      if (a.blocks) throw platform("msg_too_long");
+      return post(a);
+    };
+    await s.worker()();
+    expect((await s.replies())[0]!.state).toBe("sent");
+  });
+
+  it("finds the marker on a later page", async () => {
+    const s = await setup();
+    s.slack.pageSize = 2;
+    for (let i = 0; i < 3; i++) s.slack.chatter();
+    await s.add();
+    await s.worker({ outbox: dies(s.outbox) })();
+    await lapse();
+    await s.worker()();
+    expect(s.slack.searches).toBe(2);
+    expect(s.slack.posted).toHaveLength(4);
+    expect((await s.replies())[0]!.state).toBe("sent");
+  });
+
+  it("does not post when there is too much to search", async () => {
+    const s = await setup();
+    s.slack.pageSize = 1;
+    for (let i = 0; i < 25; i++) s.slack.chatter();
+    await s.add();
+    await s.worker({ outbox: dies(s.outbox) })();
+    await lapse();
+    await s.worker()();
+    expect(s.slack.posted).toHaveLength(26);
+    expect((await s.replies())[0]!.state).toBe("unknown");
+  });
+
+  it("ends a search between pages when stopping", async () => {
+    const s = await setup();
+    s.slack.pageSize = 1;
+    for (let i = 0; i < 3; i++) s.slack.chatter();
+    await s.add();
+    await s.worker({ outbox: dies(s.outbox) })();
+    await lapse();
+    await s.worker()(() => s.slack.searches > 0);
+    expect(s.slack.searches).toBe(1);
+    expect((await s.replies())[0]).toMatchObject({ state: "pending", attempts: 1 });
+  });
+
+  it("does not post a reply another worker took while it waited for its turn", async () => {
+    const s = await setup();
+    await s.add();
+    await s.add();
+    const slow = s.worker({ laneGapMs: 400 });
+    await slow();
+    const waiting = slow();
+    await lapse();
+    await s.worker()();
+    await waiting;
+    expect(s.slack.posted).toHaveLength(2);
+  });
+
+  it("stops within its timeout while a post hangs", async () => {
+    const s = await setup();
+    await s.add();
+    let posting = false;
+    s.slack.api.chat.postMessage = () => ((posting = true), new Promise(() => {}));
+    const running = startDelivery(s.options());
+    await vi.waitFor(() => expect(posting).toBe(true));
+    expect(await running.stop(50)).toBe(false);
   });
 });
