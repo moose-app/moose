@@ -623,6 +623,17 @@ export class TriageService {
     return true;
   }
 
+  /** What a follow-up in this thread would be told of its latest triage; undefined without one. */
+  async threadMemory(messages: readonly { userId?: string; metadata?: SlackMessageLike["metadata"] }[], botUserId: string): Promise<TriageMemory | undefined> {
+    const replied = messages
+      .map((m) => replyOf({ ...(m.userId && { user: m.userId }), ...(m.metadata && { metadata: m.metadata }) }, botUserId))
+      .filter((r) => r && !r.followUp)
+      .at(-1);
+    if (!replied) return undefined;
+    const shows = (await this.o.state.snapshot(replied.firing))?.shows ?? { firing: replied.triage, record: replied.record };
+    return (await this.o.state.memory(shows.firing)) ?? (shows.record ? this.recalled(shows.record) : undefined);
+  }
+
   /** A triage's memory from its run record, when the triage state no longer has it (a restart, past its TTL). */
   private async recalled(record: string): Promise<TriageMemory | undefined> {
     if (!this.o.store) return undefined;
