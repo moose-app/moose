@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InboxWorker, PermanentError, type Batch, type Handler } from "../src/inbox/index.js";
+import { DatabaseUnavailable } from "../src/db/tx.js";
 import { LeaseLost } from "../src/store/index.js";
 import type { InboxEvent, NewEvent } from "../src/store/inbox.js";
 import { MemoryDatabase, MemoryInbox } from "./doubles/store.js";
@@ -160,6 +161,106 @@ describe("inbox worker", () => {
     const next = await claim();
     expect(next!.events.map((e) => e.attempts)).toEqual([1]);
     end();
+  });
+
+  it("does not dead-letter events behind a run that takes its worker down", async () => {
+    const { db, inbox, add, worker } = setup();
+    await add("s", { dedupeKey: "crasher" });
+    await add("s", { dedupeKey: "behind", kind: "timer" });
+    // 4 workers that claim, die, and let the lease run out.
+    for (let i = 0; i < 4; i++) {
+      await db.transaction((tx) => inbox.claim(tx, { holder: "dies", ttlMs: 1 }));
+      await sleep(5);
+    }
+    const ran: [string, number][] = [];
+    const run = async (b: Batch) => void ran.push(...b.events.map((e): [string, number] => [e.dedupeKey, e.attempts]));
+    worker.handle("message", { run });
+    worker.handle("timer", { run });
+    worker.start();
+    await expect.poll(() => ran).toEqual([["behind", 1]]);
+    expect(worker.render()).toContain("neotags_inbox_dead_total 1");
+  });
+
+  it("tells the owner once the database is back, when the notice met an outage", async () => {
+    const { add, start, worker } = setup({ leaseMs: 60 });
+    let calls = 0;
+    let told = 0;
+    start({
+      run: async () => {
+        throw new PermanentError("no");
+      },
+      dead: async () => {
+        if (++calls === 1) throw new DatabaseUnavailable("statement timeout");
+        told++;
+      },
+    });
+    await add("s");
+    await expect.poll(() => told).toBe(1);
+    await expect.poll(() => worker.render()).toContain("neotags_inbox_dead_total 1");
+  });
+
+  it("does not complete events of an aborted run that returned", async () => {
+    const { inbox, add, start } = setup({ leaseMs: 60 });
+    const renew = vi.spyOn(inbox, "renew").mockRejectedValue(new DatabaseUnavailable("down"));
+    const committed: number[] = [];
+    let runs = 0;
+    start({
+      run: async (b) => {
+        runs++;
+        if (runs === 1) {
+          await new Promise((r) => b.signal.addEventListener("abort", r));
+          renew.mockRestore();
+        }
+        const attempts = b.events[0]!.attempts;
+        return async () => void committed.push(attempts);
+      },
+    });
+    await add("s");
+    await expect.poll(() => committed).toEqual([2]);
+  });
+
+  it("counts the attempt and waits out the lease when a failure cannot be recorded", async () => {
+    const { inbox, add, start } = setup({ leaseMs: 300 });
+    vi.spyOn(inbox, "fail").mockRejectedValueOnce(new DatabaseUnavailable("down"));
+    const attempts: number[] = [];
+    start({
+      run: async (b) => {
+        attempts.push(b.events[0]!.attempts);
+        if (attempts.length === 1) throw new Error("boom");
+      },
+    });
+    await add("s");
+    await expect.poll(() => attempts).toEqual([1]);
+    await sleep(100);
+    expect(attempts).toEqual([1]);
+    await expect.poll(() => attempts).toEqual([1, 2]);
+  });
+
+  it("leaves a kind it has no handler for queued", async () => {
+    const { add, start, worker, claim } = setup();
+    await add("s", { kind: "newer" });
+    start({ run: async () => {} });
+    await sleep(150);
+    expect(worker.render()).toContain("neotags_inbox_retries_total 0");
+    expect((await claim())!.events.map((e) => e.attempts)).toEqual([1]);
+  });
+
+  it("measures each event's wait once", async () => {
+    const { add, worker } = setup();
+    let failed = false;
+    const run = async () => {
+      if (failed) return;
+      failed = true;
+      throw new Error("once");
+    };
+    worker.handle("message", { run });
+    worker.handle("timer", { run });
+    await add("s");
+    await add("s", { kind: "timer" });
+    worker.start();
+    await expect.poll(() => worker.render()).toContain("neotags_inbox_wait_seconds_count 2");
+    await sleep(100);
+    expect(worker.render()).toContain("neotags_inbox_wait_seconds_count 2");
   });
 
   it("aborts a run whose session another took", async () => {

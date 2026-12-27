@@ -54,8 +54,8 @@ database is unreachable) its database features refuse, and it checks again every
 ## Event inbox
 
 Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
-lease with a rising number (`session_leases`). No entry stores to it yet, and the worker claims nothing until a handler
-is registered.
+lease with a rising number (`session_leases`). No entry stores to it yet. The worker claims only kinds it has a handler
+for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
 
 ```yaml
 config:
@@ -65,8 +65,8 @@ config:
 A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`. A run that was cut off by a
 lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
 `neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
-`neotags_inbox_dead_total`; alert on `neotags_inbox_events{state="dead"}`. Done and dead events are kept: their keys
-are what stops a redelivery.
+`neotags_inbox_dead_total`. Alert on `increase(neotags_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
+dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
 
 ## When the database fails
 

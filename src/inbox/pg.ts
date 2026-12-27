@@ -23,6 +23,7 @@ interface EventRow {
   payload: Json;
   attempts: number;
   created_at: Date;
+  waited_ms: number;
   last_error: string | null;
 }
 
@@ -35,14 +36,16 @@ const eventOf = (r: EventRow): InboxEvent => ({
   payload: r.payload,
   attempts: r.attempts,
   createdAt: r.created_at,
+  waitedMs: r.waited_ms,
   ...(r.last_error !== null && { lastError: r.last_error }),
 });
 
 const IN_MS = (param: string) => `${param}::float8 * interval '1 millisecond'`;
 const OPEN = "state IN ('queued', 'claimed')";
 const FREE = "(NOT held OR expires_at <= clock_timestamp())";
-/** Over a session's open events: the oldest has settled ($1 ms) and none waits for a retry. */
-const DUE = `min(created_at) <= clock_timestamp() - ${IN_MS("$1")} AND bool_and(not_before IS NULL OR not_before <= clock_timestamp())`;
+/** Over a session's open events: the oldest has settled ($1 ms) and is of a kind in $2, and none waits for a retry. */
+const DUE = `min(created_at) <= clock_timestamp() - ${IN_MS("$1")} AND bool_and(not_before IS NULL OR not_before <= clock_timestamp())
+  AND ($2::text[] IS NULL OR (array_agg(kind ORDER BY seq))[1] = ANY($2::text[]))`;
 
 export class PgInbox implements Inbox {
   async add(tx: Tx, e: NewEvent) {
@@ -59,31 +62,35 @@ export class PgInbox implements Inbox {
     return { id: found.rows[0]!.id, duplicate: true };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[] }) {
     const q = pgTx(tx);
-    const settle = o.settleMs ?? 0;
+    const due = [o.settleMs ?? 0, o.kinds ?? null];
     const skipped: string[] = [];
     for (;;) {
       const found = await q.query<{ session_id: string }>(
         `SELECT l.session_id FROM session_leases l
          JOIN (SELECT session_id, min(seq) AS first FROM inbox_events WHERE ${OPEN} GROUP BY session_id HAVING ${DUE}) e
            ON e.session_id = l.session_id
-         WHERE ${FREE} AND l.session_id <> ALL($2::text[])
+         WHERE ${FREE} AND l.session_id <> ALL($3::text[])
          ORDER BY e.first LIMIT 1 FOR UPDATE OF l SKIP LOCKED`,
-        [settle, skipped],
+        [...due, skipped],
       );
       const sessionId = found.rows[0]?.session_id;
       if (sessionId === undefined) return undefined;
       // Again, now that the session is locked: another may have worked it between that query's snapshot and the lock.
-      const due = await q.query<{ due: boolean }>(`SELECT ${DUE} AS due FROM inbox_events WHERE session_id = $2 AND ${OPEN}`, [settle, sessionId]);
-      if (!due.rows[0]?.due) {
+      const still = await q.query<{ due: boolean }>(`SELECT ${DUE} AS due FROM inbox_events WHERE session_id = $3 AND ${OPEN}`, [...due, sessionId]);
+      if (!still.rows[0]?.due) {
         skipped.push(sessionId);
         continue;
       }
       const lease = await this.take(tx, sessionId, o.holder, o.ttlMs);
       const claimed = await q.query<EventRow>(
-        `UPDATE inbox_events SET state = 'claimed', epoch = $2, attempts = attempts + 1, not_before = NULL
-         WHERE session_id = $1 AND ${OPEN} RETURNING *`,
+        `WITH waiting AS (SELECT id, seq, kind FROM inbox_events WHERE session_id = $1 AND state = 'queued'),
+              head AS (SELECT kind FROM waiting ORDER BY seq LIMIT 1)
+         UPDATE inbox_events SET state = 'claimed', epoch = $2, attempts = attempts + 1, not_before = NULL
+         WHERE id IN (SELECT id FROM waiting
+                      WHERE seq < coalesce((SELECT min(seq) FROM waiting WHERE kind <> (SELECT kind FROM head)), 9223372036854775807))
+         RETURNING *, (extract(epoch FROM clock_timestamp() - created_at) * 1000)::float8 AS waited_ms`,
         [sessionId, lease.epoch],
       );
       return { lease, events: claimed.rows.sort((a, b) => Number(a.seq) - Number(b.seq)).map(eventOf) };
@@ -95,9 +102,7 @@ export class PgInbox implements Inbox {
     await q.query("INSERT INTO session_leases (session_id) VALUES ($1) ON CONFLICT DO NOTHING", [sessionId]);
     const free = await q.query(`SELECT 1 FROM session_leases WHERE session_id = $1 AND ${FREE} FOR UPDATE SKIP LOCKED`, [sessionId]);
     if (!free.rowCount) return undefined;
-    const lease = await this.take(tx, sessionId, holder, ttlMs);
-    await q.query("UPDATE inbox_events SET state = 'queued', epoch = NULL WHERE session_id = $1 AND state = 'claimed'", [sessionId]);
-    return lease;
+    return this.take(tx, sessionId, holder, ttlMs);
   }
 
   async check(tx: Tx, lease: SessionLease) {
@@ -145,13 +150,14 @@ export class PgInbox implements Inbox {
     return { queued, claimed, dead, oldestQueuedSeconds: oldest };
   }
 
-  /** The caller holds the row's lock. */
+  /** Takes the session and requeues what an earlier holder left claimed. The caller holds the row's lock. */
   private async take(tx: Tx, sessionId: string, holder: string, ttlMs: number): Promise<SessionLease> {
     const r = await pgTx(tx).query<{ epoch: string }>(
       `UPDATE session_leases SET epoch = epoch + 1, held = true, holder = $2, expires_at = clock_timestamp() + ${IN_MS("$3")}
        WHERE session_id = $1 RETURNING epoch`,
       [sessionId, holder, ttlMs],
     );
+    await pgTx(tx).query("UPDATE inbox_events SET state = 'queued', epoch = NULL WHERE session_id = $1 AND state = 'claimed'", [sessionId]);
     return { sessionId, epoch: Number(r.rows[0]!.epoch) };
   }
 

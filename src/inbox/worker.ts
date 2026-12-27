@@ -1,10 +1,11 @@
 import type { Logger } from "pino";
 import { redact } from "../integrations/redact.js";
+import { DatabaseUnavailable } from "../db/tx.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent, SessionLease } from "../store/inbox.js";
 import type { InboxStats } from "./pg.js";
 
-// Works the inbox (docs/design/019 §1): one session at a time per lease, its waiting events as one run. A run happens
+// Works the inbox (docs/design/019 §1): a lease per session, its oldest waiting events of one kind as one run. A run happens
 // at least once: what must happen once is written with `Batch.write` or returned as the commit.
 
 export const MAX_RETRIES = 3;
@@ -25,7 +26,7 @@ export interface Batch {
   sessionId: string;
   /** Consecutive events of one kind, oldest first. */
   events: InboxEvent[];
-  /** Aborted when the lease is lost or this Pod stops: end the run. */
+  /** Aborted when the lease is lost or this Pod stops: end the run. Its result is then discarded. */
   signal: AbortSignal;
   /** A transaction that commits only while this run holds the session; LeaseLost otherwise. */
   write<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
@@ -89,7 +90,7 @@ export class InboxWorker {
     this.handlers.set(kind, handler);
   }
 
-  /** Claims nothing while no handler is registered: events stay queued for a version that has one. */
+  /** Claims only registered kinds: others stay queued, for a version that has their handler. */
   start(): void {
     if (this.o.inbox.stats) {
       void this.refreshStats();
@@ -176,7 +177,8 @@ export class InboxWorker {
     try {
       while (!this.stopped && this.running.size < this.o.concurrency) {
         const since = Date.now();
-        const claim = await this.o.db.transaction((tx) => this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs }));
+        const kinds = [...this.handlers.keys()];
+        const claim = await this.o.db.transaction((tx) => this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs, kinds }));
         this.claimFailing = false;
         if (!claim) return;
         if (this.stopped) return await this.release(claim.lease);
@@ -190,7 +192,6 @@ export class InboxWorker {
   }
 
   private startRun(lease: SessionLease, events: InboxEvent[], claimedAt: number): void {
-    for (const e of events) if (e.attempts === 1) this.observeWait((Date.now() - e.createdAt.getTime()) / 1000);
     const abort = new AbortController();
     const running: Running = { lease, abort, done: Promise.resolve() };
     this.running.add(running);
@@ -230,39 +231,51 @@ export class InboxWorker {
         await inbox.check(tx, lease);
         return fn(tx);
       });
+    let handBack = true;
     try {
-      for (const group of byKind(events)) {
-        if (abort.signal.aborted) return;
-        const handler = this.handlers.get(group[0]!.kind);
-        // Claimed too often: its runs ended without an outcome, as when it takes the process down.
-        const poison = group.filter((e) => e.attempts > MAX_ATTEMPTS);
-        if (poison.length) {
-          await this.fail(lease, handler, poison, new PermanentError(poison[0]!.lastError ?? `claimed ${MAX_ATTEMPTS} times without an outcome`));
-        }
-        const batch = group.filter((e) => e.attempts <= MAX_ATTEMPTS);
-        if (!batch.length) continue;
-        try {
-          // An older Pod may meet a newer version's kind: retry, so a rollout does not lose it at once.
-          if (!handler) throw new Error(`no handler for event kind "${batch[0]!.kind}"`);
-          const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal: abort.signal, write });
-          await write(async (tx) => {
-            await commit?.(tx);
-            await inbox.complete(tx, lease, batch.map((e) => e.id));
-          });
-        } catch (err) {
-          // Stopped, not failed: the release below hands the events back.
-          if (!abort.signal.aborted) await this.fail(lease, handler, batch, err);
-          // Later events wait behind the failed ones, to keep the session's order.
-          return;
-        }
-      }
+      handBack = await this.runEvents(lease, events, abort.signal, write);
     } finally {
       clearInterval(renewal);
-      await this.release(lease);
+      // A hand-back uncounts the claim, right only when this Pod stops. Otherwise the lease runs out: the claim counts
+      // and the next run waits.
+      if (handBack && (this.stopped || !abort.signal.aborted)) await this.release(lease);
     }
   }
 
-  private async fail(lease: SessionLease, handler: Handler | undefined, events: InboxEvent[], err: unknown): Promise<void> {
+  /** False when a failure could not be recorded. */
+  private async runEvents(lease: SessionLease, events: InboxEvent[], signal: AbortSignal, write: Batch["write"]): Promise<boolean> {
+    const handler = this.handlers.get(events[0]!.kind);
+    // Claimed too often: its runs ended without an outcome, as when it takes the process down.
+    const poison = events.filter((e) => e.attempts > MAX_ATTEMPTS);
+    if (poison.length) {
+      const error = new PermanentError(poison[0]!.lastError ?? `claimed ${MAX_ATTEMPTS} times without an outcome`);
+      if (!(await this.fail(lease, handler, poison, error))) return false;
+    }
+    const batch = events.filter((e) => e.attempts <= MAX_ATTEMPTS);
+    if (!batch.length || signal.aborted) return true;
+    // At the outcome, so that a run handed back is not counted twice.
+    const observe = () => batch.forEach((e) => e.attempts === 1 && this.observeWait(e.waitedMs / 1000));
+    try {
+      if (!handler) throw new Error(`no handler for event kind "${batch[0]!.kind}"`);
+      const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal, write });
+      // A handler may return early on abort: what it did not finish must not be completed.
+      if (signal.aborted) return true;
+      await write(async (tx) => {
+        await commit?.(tx);
+        await this.o.inbox.complete(tx, lease, batch.map((e) => e.id));
+      });
+    } catch (err) {
+      // Stopped, not failed.
+      if (signal.aborted) return true;
+      observe();
+      return this.fail(lease, handler, batch, err);
+    }
+    observe();
+    return true;
+  }
+
+  /** False when nothing was recorded. */
+  private async fail(lease: SessionLease, handler: Handler | undefined, events: InboxEvent[], err: unknown): Promise<boolean> {
     const { db, inbox, log, backoffMs } = this.o;
     const error = redact(err instanceof Error ? err.message : String(err)).text.slice(0, ERROR_CHARS);
     const dead = events.filter((e) => err instanceof PermanentError || e.attempts >= MAX_ATTEMPTS);
@@ -281,19 +294,21 @@ export class InboxWorker {
       });
     try {
       await record(true).catch(async (e: unknown) => {
-        if (e instanceof LeaseLost || !dead.length || !handler?.dead) throw e;
+        // An outage passes: the notice is tried again with the events, not dropped.
+        if (e instanceof LeaseLost || e instanceof DatabaseUnavailable || !dead.length || !handler?.dead) throw e;
         // A broken notice must not keep the events alive for good.
         log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events");
         await record(false);
       });
     } catch (e) {
       log.warn({ ...about, cause: (e as Error).message }, "inbox: a failure was not recorded; the events will run again");
-      return;
+      return false;
     }
     this.retries += retry.length;
     this.deadLettered += dead.length;
     if (retry.length) log.warn({ ...about, events: retry.map((e) => e.id) }, "inbox: events will be retried");
     if (dead.length) log.error({ ...about, events: dead.map((e) => e.id) }, "inbox: events are dead");
+    return true;
   }
 
   /** Hands a session back; a no-op once another has it. If the database fails, the lease expires instead. */
@@ -304,14 +319,4 @@ export class InboxWorker {
       this.o.log.warn({ err: (err as Error).message, session: lease.sessionId }, "inbox: could not release a session; its lease will expire");
     }
   }
-}
-
-function byKind(events: InboxEvent[]): InboxEvent[][] {
-  const groups: InboxEvent[][] = [];
-  for (const e of events) {
-    const last = groups.at(-1);
-    if (last?.[0]!.kind === e.kind) last.push(e);
-    else groups.push([e]);
-  }
-  return groups;
 }
