@@ -106,10 +106,11 @@ export class PgActions {
     await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.actions.propose:' || $1 || ':' || $2, 0))", [a.paramsHash, a.channel]);
   }
 
-  /** A pending proposal of the same parameters in the same thread. */
-  async pending(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel" | "threadTs">): Promise<Action | undefined> {
+  /** An action of the same parameters in the same thread that has yet to end: pending, approved or running. */
+  async open(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel" | "threadTs">): Promise<Action | undefined> {
     const { rows } = await pgTx(tx).query<Action>(
-      `SELECT ${COLUMNS} FROM actions WHERE state = 'pending' AND expires_at > clock_timestamp() AND params_hash = $1 AND channel = $2 AND thread_ts IS NOT DISTINCT FROM $3 LIMIT 1`,
+      `SELECT ${COLUMNS} FROM actions WHERE (state = 'executing' OR (state IN ('pending', 'approved') AND expires_at > clock_timestamp()))
+         AND params_hash = $1 AND channel = $2 AND thread_ts IS NOT DISTINCT FROM $3 ORDER BY created_at DESC LIMIT 1`,
       [a.paramsHash, a.channel, a.threadTs],
     );
     return rows[0];

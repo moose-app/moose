@@ -181,7 +181,9 @@ const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!,
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
-const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, log });
+// Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
+const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
+const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, poster: () => cardPoster, log });
 const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 

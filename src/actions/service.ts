@@ -51,7 +51,7 @@ export interface Proposal {
   threadTs?: string | undefined;
 }
 
-export type Proposed = { ok: true; action: Action; existing: boolean } | { ok: false; message: string };
+export type Proposed = { ok: true; action: Action; existing: boolean; posting?: boolean } | { ok: false; message: string };
 /** A step's answer; `message` is for the person who asked. */
 export type Answer = { ok: boolean; message: string };
 
@@ -132,14 +132,14 @@ export class ActionService {
       // A freeze holds execution, not the proposal: an exemption needs one to exist.
       if (!decision.allowed && decision.by !== "freeze") return { refused: decision.reason };
       await this.store.lockProposal(tx, fields);
-      const pending = await this.store.pending(tx, fields);
+      const open = await this.store.open(tx, fields);
       let voided: string | undefined;
-      if (pending) {
-        // A stop since then has voided it, though no click has recorded that yet.
-        const since = await this.o.controls.check(tx, target(pending), pending.createdAt);
-        if (since.allowed || since.by !== "stop") return { action: pending, existing: true };
-        await this.end(tx, pending, "void", "voided", p.requester, since.reason);
-        voided = pending.id;
+      if (open) {
+        // A stop since then has voided it, though no click or claim has recorded that yet. What runs is past that.
+        const since = await this.o.controls.check(tx, target(open), open.createdAt);
+        if (open.state === "executing" || since.allowed || since.by !== "stop") return { action: open, existing: true };
+        await this.end(tx, open, "void", "voided", p.requester, since.reason);
+        voided = open.id;
       }
       const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes);
       await this.store.audit(tx, action, "proposed", p.requester, fields.reason);
@@ -148,10 +148,9 @@ export class ActionService {
     if ("refused" in made) return { ok: false, message: `No proposal: ${made.refused}.` };
     this.o.log.info({ actionId: made.action.id, requester: p.requester, cluster: t.cluster, namespace: p.namespace, name: p.name }, "action proposed");
     if (made.voided) await this.show(made.voided);
-    if (!(await this.post(made.action.id))) {
-      return { ok: false, message: `I could not post the card of action \`${made.action.id}\`, so it is void. Ask again.` };
-    }
-    return { ok: true, action: made.action, existing: made.existing };
+    const posted = await this.post(made.action.id);
+    if (posted === "failed") return { ok: false, message: `I could not post the card of action \`${made.action.id}\`, so it is void. Ask again.` };
+    return { ok: true, action: made.action, existing: made.existing, ...(posted === "posting" && { posting: true }) };
   }
 
   /** An Approve click. `user` is the platform's, from the signed event; `hash` is what the card carried. */
@@ -334,15 +333,19 @@ export class ActionService {
       const notes: string[] = [];
       if (!a.expired && (a.state === "pending" || a.state === "approved")) {
         const others = await this.store.sameTarget(tx, a);
-        // What runs first: the running or unknown one, else one approved earlier, as `claim` orders them.
-        const ahead =
-          others.find((b) => b.state === "executing" || b.state === "unknown") ??
-          others.filter((b) => b.state === "approved" && (!a.decidedAt || b.decidedAt! < a.decidedAt)).sort((x, y) => +x.decidedAt! - +y.decidedAt!)[0];
+        const decision = await this.o.controls.check(tx, target(a));
+        // What runs first: the running or unknown one, else an approved one that `claim` takes before this: it skips a
+        // held one, then goes by approval.
+        let ahead = others.find((b) => b.state === "executing" || b.state === "unknown");
+        for (const b of others.filter((b) => b.state === "approved").sort((x, y) => +x.decidedAt! - +y.decidedAt!)) {
+          if (ahead) break;
+          const free = (await this.o.controls.check(tx, target(b))).allowed;
+          if (free === decision.allowed ? !a.decidedAt || b.decidedAt! < a.decidedAt : free) ahead = b;
+        }
         if (ahead) {
           const why = { approved: "is approved and has not run", executing: "is running", unknown: "has an unknown result, so the target is locked until a person checks it" }[ahead.state as "approved" | "executing" | "unknown"];
           notes.push(`:lock: ${a.state === "pending" ? "Will wait" : "Waiting"}: action \`${ahead.id}\` on the same Deployment ${why}.`);
         }
-        const decision = await this.o.controls.check(tx, target(a));
         if (!decision.allowed && decision.by === "freeze") {
           notes.push(`:snowflake: Held by a ${decision.reason}. Someone on call other than ${who(a.requester)} can exempt it: \`action exempt ${a.id} reason=<why it cannot wait>\`.`);
         }
@@ -370,25 +373,50 @@ export class ActionService {
   }
 
   /**
-   * Posts the card unless it is posted or another request is posting it. One that cannot be posted voids the action,
-   * so asking again starts over instead of leaving a proposal nobody can see.
+   * Posts the card unless it is posted or another request is posting it. One that cannot be posted or recorded voids the
+   * action, so asking again starts over instead of leaving a proposal nobody can see.
    */
-  private async post(id: string): Promise<boolean> {
-    if (!(await this.o.db.transaction((tx) => this.store.claimCard(tx, id)))) return true;
+  private async post(id: string): Promise<"posted" | "posting" | "failed"> {
+    const claim = await this.o.db.transaction(async (tx) => ({ mine: await this.store.claimCard(tx, id), a: (await this.store.get(tx, id))! }));
+    if (!claim.mine) return claim.a.cardTs ? "posted" : "posting";
+    let card: Card;
+    let ts: string;
     try {
-      const { a, card } = await this.render(id);
-      const ts = await this.o.cards.post(a.channel, a.threadTs ?? undefined, card);
-      await this.o.db.transaction((tx) => this.store.setCard(tx, id, ts));
-      // What changed while it was posting found no card to rewrite.
-      if (JSON.stringify((await this.render(id)).card) !== JSON.stringify(card)) await this.show(id);
-      return true;
+      ({ card } = await this.render(id));
+      ts = await this.o.cards.post(claim.a.channel, claim.a.threadTs ?? undefined, card);
     } catch (err) {
       this.o.log.error({ err, actionId: id }, "action card not posted");
-      await this.o.db.transaction(async (tx) => {
-        const a = (await this.store.get(tx, id, true))!;
-        if (a.state === "pending") await this.end(tx, a, "void", "voided", "system", "its card could not be posted");
-      });
-      return false;
+      await this.voidPending(id);
+      return "failed";
     }
+    try {
+      await this.o.db.transaction((tx) => this.store.setCard(tx, id, ts));
+    } catch (err) {
+      // No later step can find this card: it is rewritten here, once.
+      this.o.log.error({ err, actionId: id }, "action card not recorded");
+      const voided = await this.voidPending(id);
+      try {
+        await this.o.cards.update(claim.a.channel, ts, (await this.render(id)).card);
+      } catch (err) {
+        this.o.log.error({ err, actionId: id }, "action card not shown");
+      }
+      return voided ? "failed" : "posted";
+    }
+    try {
+      // What changed while it was posting found no card to rewrite.
+      if (JSON.stringify((await this.render(id)).card) !== JSON.stringify(card)) await this.show(id);
+    } catch (err) {
+      this.o.log.error({ err, actionId: id }, "action card not shown");
+    }
+    return "posted";
+  }
+
+  private async voidPending(id: string): Promise<boolean> {
+    return this.o.db.transaction(async (tx) => {
+      const a = (await this.store.get(tx, id, true))!;
+      if (a.state !== "pending") return false;
+      await this.end(tx, a, "void", "voided", "system", "its card could not be posted or recorded");
+      return true;
+    });
   }
 }

@@ -18,9 +18,9 @@ export interface ActionSlack {
   usergroups: { users: { list(a: { usergroup: string }): Promise<{ users?: string[] }> } };
 }
 
-const cardsOf = (slack: () => ActionSlack): Cards => ({
+const cardsOf = (slack: () => ActionSlack, poster: () => ActionSlack): Cards => ({
   async post(channel, threadTs, card) {
-    const r = await slack().chat.postMessage({ channel, ...(threadTs && { thread_ts: threadTs }), text: card.text, blocks: card.blocks as never });
+    const r = await poster().chat.postMessage({ channel, ...(threadTs && { thread_ts: threadTs }), text: card.text, blocks: card.blocks as never });
     return r.ts!;
   },
   async update(channel, ts, card) {
@@ -39,6 +39,8 @@ export function createActions(o: {
   catalog: CatalogStore | undefined;
   /** Read on each call: the Slack app is created after this. */
   slack: () => ActionSlack;
+  /** Posts the cards: give up well within a minute, no retry, or a second card can follow (claimCard). */
+  poster?: () => ActionSlack;
   log: Logger;
 }): ActionService | undefined {
   if (!Object.keys(o.cfg.actions.clusters).length) return undefined;
@@ -52,7 +54,7 @@ export function createActions(o: {
     controls: o.writeControls.controls,
     exemptions: o.writeControls.service,
     catalog: o.catalog,
-    cards: cardsOf(o.slack),
+    cards: cardsOf(o.slack, o.poster ?? o.slack),
     groupMembers: async (usergroup) => (await o.slack().usergroups.users.list({ usergroup })).users ?? [],
     auditors: o.cfg.writeControls.sre,
     log: o.log,
