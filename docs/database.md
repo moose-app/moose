@@ -156,6 +156,8 @@ the session's jobs, inbox events, lease, unsent replies and pending timers. `tas
 one; `tasks` lists the open ones, to the sender alone. The console and other callers read
 [the task API](api/tasks.openapi.yaml):
 
+`tasks add` records the requester's Slack email as a `platform` identity link (an admin's link stands) and makes it the task's owner.
+
 ```yaml
 config:
   tasksApi: { callers: { console: { keyFromEnv: MOOSE_TASKS_CONSOLE_KEY } } }   # served on o2Gateway.port

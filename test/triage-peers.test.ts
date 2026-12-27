@@ -1,3 +1,4 @@
+import type { ActionService } from "../src/actions/service.js";
 import { pino } from "pino";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -225,6 +226,20 @@ describe("triage peers", () => {
     expect(full!.runTools).toBeDefined();
     expect(full!.runTools!({ softDeadline: 1000 }).map((x) => x.name)).toEqual(["ask_peer"]);
     expect(full!.notes!.join("\n")).toContain(CONSULT_NOTE);
+  });
+
+  it("keeps ask_peer beside propose_restart when actions are configured", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const { peers } = fakeConsult();
+    const { slack } = fakeSlack();
+    const t = new TriageService({ cfg, peers, proposals: {} as ActionService, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+
+    const [first, full] = runs.inputs;
+    expect(first!.runTools).toBeUndefined();
+    expect(full!.runTools!({ softDeadline: 1000 }).map((x) => x.name)).toEqual(["ask_peer", "propose_restart"]);
+    expect(full!.notes!.join("\n")).toContain("propose_restart");
   });
 
   it("tells the full run which peer was unreachable when the store is down, with no ask_peer tool", async () => {

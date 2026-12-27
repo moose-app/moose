@@ -87,7 +87,7 @@ A freeze holds production actions and job claims only. A local time that a clock
 
 ## For production actions
 
-Call `WriteControls.check` (`src/store/write-controls.ts`) in the transaction that proposes, approves or claims:
+[Actions](actions.md) do, at proposal, approval and claim. Call `WriteControls.check` (`src/store/write-controls.ts`) in the transaction that proposes, approves or claims:
 
 - Give `kind: "action"` with `cluster`, `actionType`, `service` and `actionId`.
 - At claim time, pass `since`: when the action was approved, by the database's clock (`now()`). A stop set after it
