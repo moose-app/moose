@@ -23,6 +23,8 @@ import { createCatalog } from "./catalog/store.js";
 import { Database } from "./db/index.js";
 import { createInbox } from "./inbox/index.js";
 import { createMetrics } from "./entries/metrics.js";
+import { IdentityCommands } from "./identity/commands.js";
+import { startRetention } from "./sessions/retention.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
 import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
@@ -112,6 +114,8 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
 void database?.start();
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
+const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
+const retention = database && startRetention(database, log);
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -152,6 +156,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       notifier,
       triage: () => triage,
       admission: () => admissionCommands,
+      identity: () => identity,
       runs: () => runs,
       slack,
       log,
@@ -202,6 +207,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
   peerSweeper?.stop();
+  retention?.stop();
   port?.drain();
   relayPort?.drain();
   try {
