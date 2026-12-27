@@ -1,0 +1,296 @@
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import pg from "pg";
+import { pino } from "pino";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config/index.js";
+import { Database } from "../src/db/index.js";
+import { migrate } from "../src/db/migrate.js";
+import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
+import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
+import { PgSessions } from "../src/sessions/pg.js";
+import type { AlertEvent } from "../src/triage/event.js";
+import { related } from "../src/triage/group.js";
+import { PgIncidents } from "../src/triage/incidents.js";
+import type { TriageOutput } from "../src/triage/output.js";
+import type { Rendered } from "../src/triage/render.js";
+import { MERGE_COMMAND, SPLIT_COMMAND, TriageService, type TriageSlack } from "../src/triage/service.js";
+import type { SlackMessageLike } from "../src/triage/slack.js";
+import { MemoryTriageState } from "../src/triage/state.js";
+
+const T0 = 1_796_549_000_000_000;
+let n = 0;
+const event = (name: string, labels: Record<string, string>, at = 0, over: Partial<AlertEvent> = {}): AlertEvent => ({
+  identity: "o2",
+  channel: "C1",
+  ts: `1796549000.${String(++n).padStart(6, "0")}`,
+  org: "default",
+  alertId: `id-${name}`,
+  alertName: name,
+  groupKey: Object.values(labels).join(",") || name,
+  groupLabels: labels,
+  firingStartedAt: T0 + at * 1_000_000,
+  status: "firing",
+  priority: 3,
+  refireCount: 0,
+  baseUrl: "https://o2.example.com",
+  edited: false,
+  ...over,
+});
+
+describe("related", () => {
+  const g = { windowSec: 900, parents: [] };
+  const a = event("A", { cluster: "c1", namespace: "x" });
+
+  it("needs one platform, one org, onsets within the window and a shared identity", () => {
+    expect(related(a, event("B", { cluster: "c1" }), g)).toBe(true);
+    expect(related(a, event("B", { cluster: "c1" }, 901), g)).toBe(false);
+    expect(related(a, event("B", { cluster: "c1" }, 0, { org: "other" }), g)).toBe(false);
+    expect(related(a, event("B", { cluster: "c2" }), g)).toBe(false);
+    expect(related(a, event("B", { pod: "p" }), g)).toBe(false);
+    expect(related(event("A", {}), event("B", {}), g)).toBe(false);
+    expect(related(a, event("B", { cluster: "c1" }, 0, { identity: "text" }), g)).toBe(false);
+  });
+
+  it("does not merge a shared cluster whose services or namespaces differ, and asks the catalog for the service", () => {
+    expect(related(a, event("B", { cluster: "c1", namespace: "y" }), g)).toBe(false);
+    const service = (e: AlertEvent) => ({ A: "one", B: "two" })[e.alertName];
+    expect(related(a, event("B", { cluster: "c1" }), g, service)).toBe(false);
+  });
+
+  // The acceptance replay: code's incidents against a person's labels. NEOTAGS_INCIDENT_REPLAY replays another file.
+  it("groups a replay as it is labelled", () => {
+    const replay = JSON.parse(readFileSync(process.env.NEOTAGS_INCIDENT_REPLAY ?? new URL("fixtures/incident-replay.json", import.meta.url), "utf8")) as {
+      parents: { parent: string; children: string[]; on: string }[];
+      alerts: { at: number; name: string; incident: string; labels: Record<string, string> }[];
+    };
+    const primaries: { event: AlertEvent; incident: string }[] = [];
+    const placed = replay.alerts.map((x) => {
+      const e = event(x.name, x.labels, x.at);
+      let p = primaries.find((q) => related(q.event, e, { windowSec: 900, parents: replay.parents }));
+      if (!p) primaries.push((p = { event: e, incident: x.incident }));
+      return { labelled: x.incident, got: primaries.indexOf(p) };
+    });
+    const pairs = placed.flatMap((a, i) => placed.slice(i + 1).map((b) => ({ should: a.labelled === b.labelled, did: a.got === b.got })));
+    const falseMerges = pairs.filter((p) => p.did && !p.should).length;
+    const missed = pairs.filter((p) => p.should && !p.did).length;
+    expect({ falseMerges, missed, incidents: primaries.length }).toEqual({ falseMerges: 0, missed: 0, incidents: new Set(placed.map((p) => p.labelled)).size });
+  });
+});
+
+it("reads split and merge commands, and nothing longer", () => {
+  expect(SPLIT_COMMAND.test(" split ")).toBe(true);
+  expect(SPLIT_COMMAND.test("split the difference for me")).toBe(false);
+  expect(MERGE_COMMAND.exec("merge <https://x.slack.com/archives/C123/p1796549000000100>")?.slice(1, 4)).toEqual(["C123", "1796549000", "000100"]);
+  expect(MERGE_COMMAND.test("merge the PR")).toBe(false);
+});
+
+// Against a real PostgreSQL, as test/database.test.ts.
+const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+
+const cfgYaml = (grouping: string) => `
+mcp: { servers: [ { name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] } ] }
+skillPacks: { packs: [p] }
+o2Gateway: { enabled: true }
+agent: { entries: { triage: [p] } }
+database: { urlFromEnv: DATABASE_URL }
+triage:
+  enabled: true
+  channels: [C1]
+  platforms: [ { baseUrl: https://o2.example.com, orgs: { default: o2 } } ]
+  burst: { quietSec: 0 }
+  grouping: ${grouping}
+`;
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f", DATABASE_URL: "postgres://x" };
+const config = (grouping = "{ enabled: true }") => loadConfig(env, () => cfgYaml(grouping));
+
+const out: TriageOutput = { verdict: "real", confidence: "high", urgency: "watch", state: "s", summary: "[E1]", problem: "p", cause: "c", impact: "i", actions: [], evidence: [], revision: "kept" };
+
+function fakeRuns(fail: (input: RunInput) => boolean = () => false) {
+  const inputs: RunInput[] = [];
+  return {
+    inputs,
+    submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
+      inputs.push(input);
+      input.annotateTool?.({ id: "q", name: "o2__SearchSQL", args: {}, isError: false });
+      observer.toolEnd?.({ id: "q", name: "o2__SearchSQL", isError: false, output: "1 row" });
+      const failed = fail(input);
+      const result: RunResult = { id: `r${inputs.length}`, sessionId: input.sessionId, state: failed ? "failed" : "done", answer: "", ...(!failed && { output: out }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
+      return { ok: true, run: { id: result.id, sessionId: input.sessionId, state: "done", result: Promise.resolve(result) } as unknown as RunHandle };
+    },
+  };
+}
+
+const BOT = "UBOT1";
+function fakeSlack() {
+  const posts: (Omit<SlackMessageLike, "blocks"> & { channel: string; blocks: unknown[] })[] = [];
+  const notices: string[] = [];
+  const slack: TriageSlack = {
+    async reply(channel, threadTs, m: Rendered, metadata) {
+      const ts = `1796550000.${String(posts.length).padStart(6, "0")}`;
+      posts.push({ channel, ts, thread_ts: threadTs, user: BOT, text: m.text, blocks: m.blocks, metadata });
+      return ts;
+    },
+    async update(channel, ts, m, metadata) {
+      Object.assign(posts.find((p) => p.channel === channel && p.ts === ts)!, { text: m.text, blocks: m.blocks, ...(metadata && { metadata }) });
+    },
+    async message() {
+      return { text: "alert" };
+    },
+    async thread(channel, ts) {
+      return [{ ts }, ...posts.filter((p) => p.channel === channel && p.thread_ts === ts)] as SlackMessageLike[];
+    },
+    async replies() {
+      return [];
+    },
+    async permalink(channel, ts) {
+      return `https://x.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
+    },
+    async notice(_c, _t, _u, text) {
+      notices.push(text);
+    },
+  };
+  /** The bot's replies in an alert's thread. */
+  const thread = (e: AlertEvent) => posts.filter((p) => p.thread_ts === e.ts).map((p) => `${p.text}\n${JSON.stringify(p.blocks)}`);
+  return { slack, posts, notices, thread };
+}
+const buttons = (s: string) => [...s.matchAll(/"value":"([0-9a-f-]{36})"/g)].map((m) => m[1]!);
+
+describe.skipIf(!admin)("incidents on PostgreSQL", () => {
+  const name = `inc_${randomBytes(6).toString("hex")}`;
+  const url = () => Object.assign(new URL(admin!), { pathname: `/${name}` }).href;
+  let db: Database;
+
+  async function sql(at: string, text: string) {
+    const c = new pg.Client({ connectionString: at });
+    await c.connect();
+    try {
+      return await c.query(text);
+    } finally {
+      await c.end();
+    }
+  }
+  beforeAll(async () => {
+    await sql(admin!, `CREATE DATABASE ${name}`);
+    await migrate({ url: url(), log: quiet });
+    db = new Database({ url: url(), poolSize: 8, queryTimeoutMs: 5000, log: quiet });
+  });
+  afterAll(async () => {
+    await db?.close();
+    await sql(admin!, `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+  });
+  beforeEach(() => sql(url(), "DELETE FROM alert_incidents"));
+
+  function service(runs = fakeRuns(), cfg = config()) {
+    const slack = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack: slack.slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), log: pino({ level: "silent" }) });
+    const fire = async (e: AlertEvent) => {
+      await t.onAlert(e);
+      expect(await t.drain(5000)).toBe(true);
+    };
+    const command = async (e: AlertEvent, group: { op: "split" } | { op: "merge"; channel: string; threadTs: string }) => {
+      await t.onCommand({ channel: "C1", threadTs: e.ts, ts: "1796560000.000000", user: "U1", again: false, botUserId: BOT, group });
+      expect(await t.drain(5000)).toBe(true);
+    };
+    return { t, runs, ...slack, fire, command };
+  }
+  const incidents = async () => (await sql(url(), "SELECT count(*)::int AS n FROM alert_incidents")).rows[0].n as number;
+
+  it("answers a later alert of an incident in the first one's reply, and announces an urgent one there", async () => {
+    const s = service();
+    const [a, b] = [event("NodeDown", { host: "h1" }), event("DiskFull", { host: "h1" }, 30, { priority: 1 })];
+    await s.fire(a);
+    await s.fire(b);
+    // The primary's one triage reply, updated, and one new message for the P1.
+    expect(s.thread(a)).toHaveLength(2);
+    expect(s.thread(a)[0]).toContain("Incident: 2 alerts in one triage");
+    expect(s.thread(a)[0]).toContain("DiskFull");
+    expect(s.thread(a)[1]).toContain("P1 alert joined this incident");
+    expect(s.thread(b)).toHaveLength(1);
+    expect(s.thread(b)[0]).toContain("Grouped with");
+    // Two runs for the first alert, one to bring its conclusion up to date, none of the second's own.
+    expect(s.runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full", "full"]);
+    expect(s.runs.inputs[2]!.context).toMatchObject({ incident: [{ name: "DiskFull" }], previous_conclusion: { verdict: "real" } });
+    const { rows } = await sql(url(), "SELECT count(DISTINCT session_id)::int AS sessions, count(*)::int AS keys FROM session_keys WHERE key LIKE 'alert:default:default/id-%'");
+    expect(rows[0]).toEqual({ sessions: 1, keys: 2 });
+  });
+
+  it("splits a member into a triage of its own, restores the primary's, and does not group that rule there again", async () => {
+    const s = service();
+    const [a, b] = [event("A2", { host: "h2" }), event("B2", { host: "h2" }, 30)];
+    await s.fire(a);
+    await s.fire(b);
+    const [id] = buttons(s.thread(b)[0]!);
+    expect(await s.t.onSplit(id!, "U1", { channel: "C1" })).toContain("Split out B2");
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(s.thread(b)).toHaveLength(1);
+    expect(s.thread(b)[0]).toContain("triage.rate.up");
+    expect(s.thread(a)[0]).not.toContain("in one triage");
+    expect(s.runs.inputs.filter((i) => i.phase === "full")).toHaveLength(4);
+    expect(await incidents()).toBe(2);
+    // A later firing of B's rule joins B's own incident, never A's again.
+    const again = event("B2", { host: "h2" }, 120, { groupKey: "again" });
+    await s.fire(again);
+    expect(s.thread(again)[0]).toContain("B2>");
+    expect(await s.t.onSplit(id!, "U1", { channel: "C1" })).toContain("isn't grouped");
+  });
+
+  it("merges two incidents and splits them by command", async () => {
+    const s = service();
+    const [a, b] = [event("A3", { host: "h3" }), event("B3", { host: "h4" }, 30)];
+    await s.fire(a);
+    await s.fire(b);
+    await s.command(b, { op: "merge", channel: "C1", threadTs: a.ts });
+    expect(s.notices.at(-1)).toContain("Merged into the incident of A3");
+    expect(s.thread(b)[0]).toContain("Grouped with");
+    expect(s.thread(a)[0]).toContain("in one triage");
+    expect(await incidents()).toBe(1);
+    await s.command(a, { op: "split" });
+    expect(s.notices.at(-1)).toContain("This thread has the incident's triage");
+    await s.command(b, { op: "split" });
+    expect(s.thread(b)[0]).toContain("triage.rate.up");
+    expect(await incidents()).toBe(2);
+  });
+
+  it("stops running again past maxUpdates, and still lists who joined", async () => {
+    const s = service(fakeRuns(), config("{ enabled: true, maxUpdates: 0 }"));
+    const a = event("A4", { host: "h5" });
+    await s.fire(a);
+    await s.fire(event("B4", { host: "h5" }, 30));
+    expect(s.runs.inputs).toHaveLength(2);
+    expect(s.thread(a)[0]).toContain("B4");
+  });
+
+  it("triages a member alone when the incident's triage got no answer", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const runs = fakeRuns((i) => i.context !== undefined && (i.context as { alert: { name: string } }).alert.name === "A5");
+    const submit = runs.submit.bind(runs);
+    runs.submit = (input, observer) => {
+      const r = submit(input, observer);
+      if (r.ok && runs.inputs.length === 1) {
+        const result = r.run.result;
+        (r.run as { result: Promise<RunResult> }).result = held.then(() => result);
+      }
+      return r;
+    };
+    const s = service(runs);
+    const [a, b] = [event("A5", { host: "h6" }), event("B5", { host: "h6" }, 30)];
+    await s.t.onAlert(a);
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(b);
+    await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+    release();
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(s.thread(b)[0]).toContain("triage.rate.up");
+  });
+
+  it("triages each alert alone with grouping off", async () => {
+    const s = service(fakeRuns(), config("{}"));
+    await s.fire(event("A6", { host: "h7" }));
+    await s.fire(event("B6", { host: "h7" }, 30));
+    expect(s.runs.inputs).toHaveLength(4);
+    expect(await incidents()).toBe(0);
+  });
+});

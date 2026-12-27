@@ -732,6 +732,22 @@ const fileSchema = z.object({
           quietSec: z.number().nonnegative().default(10),
         })
         .prefault({}),
+      // Different alerts of one incident answered by one triage (docs/design/006 §3): the first alert's thread gets
+      // the conclusion, the others a line pointing to it, with a button that splits them out again. Needs database.
+      grouping: z
+        .strictObject({
+          enabled: z.boolean().default(false),
+          // How far an alert's onset may be from the incident's first.
+          windowSec: z.number().positive().default(900),
+          // Alerts of this O2 priority or more urgent (a lower number) are also announced in the incident's thread.
+          urgentPriority: z.number().int().nonnegative().default(2),
+          // Runs that bring a finished conclusion up to date as alerts join or leave; past it, only the list changes.
+          maxUpdates: z.number().int().nonnegative().default(3),
+          // Alerts that group across hosts and namespaces: a `parent` alert and its `children` (name globs) with the
+          // same value of the label `on`.
+          parents: z.array(z.strictObject({ parent: z.string().min(1), children: z.array(z.string().min(1)).min(1), on: z.string().min(1) })).default([]),
+        })
+        .prefault({}),
     })
     .prefault({}),
   // Who owns which service, for the service-owner skill (docs/design/022-service-catalog.md).
@@ -934,6 +950,7 @@ const fileSchema = z.object({
   for (const entry of ["slack", "triage"] as const) {
     if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
   }
+  if (cfg.triage.grouping.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["triage", "grouping"], message: "needs database: incidents are stored in PostgreSQL" });
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
   if (Object.keys(cfg.tasksApi.callers).length > 0) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["tasksApi", "callers"], message: "needs database: tasks are in PostgreSQL" });

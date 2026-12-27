@@ -40,6 +40,7 @@ export interface TriageHooks {
   /** True when the thread has a triage and the follow-up was taken. */
   onFollowUp(f: FollowUp): Promise<boolean>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
+  onSplit(value: string, user: string, where: { channel: string }): Promise<string | undefined>;
 }
 
 export function createSlack(
@@ -410,6 +411,21 @@ export function createSlack(
       if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.rate" });
     } catch (err) {
       log.error({ err }, "triage rating failed");
+    }
+  });
+
+  // Splitting an alert out of its incident (src/triage/): the same allowlists as a mention.
+  app.action(/^triage\.split(\.\d+)?$/, async ({ ack, action, body, respond }) => {
+    await ack();
+    const hooks = triage();
+    const channel = (body as { channel?: { id?: string } }).channel?.id;
+    if (!hooks || !channel) return;
+    const decision = authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, body.user.id);
+    try {
+      const text = decision.ok ? await hooks.onSplit((action as { value?: string }).value ?? "", body.user.id, { channel }) : `Sorry, ${decision.reason}.`;
+      if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.split" });
+    } catch (err) {
+      log.error({ err }, "triage split failed");
     }
   });
 
