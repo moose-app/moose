@@ -101,6 +101,11 @@ export class PgActions {
     return rows;
   }
 
+  /** One proposal of these parameters in a channel at a time, so two cannot both find none pending. */
+  async lockProposal(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel">): Promise<void> {
+    await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.actions.propose:' || $1 || ':' || $2, 0))", [a.paramsHash, a.channel]);
+  }
+
   /** A pending proposal of the same parameters in the same thread. */
   async pending(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel" | "threadTs">): Promise<Action | undefined> {
     const { rows } = await pgTx(tx).query<Action>(
@@ -126,6 +131,23 @@ export class PgActions {
          decided_at = CASE WHEN $2 IN ('approved', 'rejected') THEN clock_timestamp() ELSE decided_at END WHERE id = $1`,
       [id, state, more.approver ?? null, more.executor ?? null],
     );
+  }
+
+  /** True when this caller may post the card: none is posted, nor being posted (a minute covers one that died). */
+  async claimCard(tx: Tx, id: string): Promise<boolean> {
+    const { rowCount } = await pgTx(tx).query(
+      `UPDATE actions SET card_claimed_at = clock_timestamp() WHERE id = $1 AND card_ts IS NULL
+         AND (card_claimed_at IS NULL OR card_claimed_at < clock_timestamp() - interval '1 minute')`,
+      [id],
+    );
+    return rowCount === 1;
+  }
+
+  /** Pending and approved actions past their expiry, locked; another replica's are skipped. */
+  async lapsed(tx: Tx): Promise<Action[]> {
+    return (
+      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE state IN ('pending', 'approved') AND expires_at <= clock_timestamp() LIMIT 50 FOR UPDATE SKIP LOCKED`)
+    ).rows;
   }
 
   async setCard(tx: Tx, id: string, ts: string): Promise<void> {

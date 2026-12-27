@@ -22,12 +22,13 @@ export const paramsHash = (p: Params): string => createHash("sha256").update(JSO
 export const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 export const DEPLOYMENT = /^(?=.{1,253}$)[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
 
-export type Catalogued = Pick<CatalogStore, "byService" | "byRuntime" | "runtimeClusters">;
+export type Catalogued = Pick<CatalogStore, "has" | "byService" | "byRuntime" | "runtimeClusters">;
 
 /** The service in charge of a Deployment there: the one of its name that runs there, else the namespace's. */
 export function serviceOf(catalog: Catalogued, cluster: string, namespace: string, name: string): string | undefined {
-  const named = catalog.byService(name);
-  if (named.matched && named.service.runtime.some((r) => matchesGlob(r.cluster, cluster) && r.namespaces.some((n) => matchesGlob(n, namespace)))) return named.service.name;
+  // `has` first: a miss in `byService` counts as a catalog gap.
+  const named = catalog.has(name) ? catalog.byService(name) : undefined;
+  if (named?.matched && named.service.runtime.some((r) => matchesGlob(r.cluster, cluster) && r.namespaces.some((n) => matchesGlob(n, namespace)))) return named.service.name;
   const owner = catalog.byRuntime(cluster, namespace);
   return owner.matched ? owner.service.name : undefined;
 }

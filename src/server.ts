@@ -284,6 +284,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
   peerSweeper?.stop();
+  actions?.stop();
   jobQueue?.stop();
   retention?.stop();
   port?.drain();
@@ -569,6 +570,7 @@ if (gitlab) {
 // After the handlers are registered.
 inbox?.worker.start();
 durable?.worker.start();
+actions?.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");

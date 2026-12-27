@@ -41,7 +41,11 @@ export function createActions(o: {
   slack: () => ActionSlack;
   log: Logger;
 }): ActionService | undefined {
-  if (!Object.keys(o.cfg.actions.clusters).length || !o.db || !o.writeControls || !o.catalog) return undefined;
+  if (!Object.keys(o.cfg.actions.clusters).length) return undefined;
+  if (!o.db || !o.writeControls || !o.catalog) {
+    o.log.error({ database: !!o.db, writeControls: !!o.writeControls, catalog: !!o.catalog }, "actions.clusters is set, but production actions are off: a dependency did not start");
+    return undefined;
+  }
   return new ActionService({
     cfg: o.cfg.actions,
     db: o.db,

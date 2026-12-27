@@ -20,6 +20,7 @@ CREATE TABLE actions (
   state text NOT NULL DEFAULT 'pending'
     CHECK (state IN ('pending', 'approved', 'rejected', 'expired', 'void', 'executing', 'succeeded', 'failed', 'unknown')),
   card_ts text,
+  card_claimed_at timestamptz,
   approver text,
   decided_at timestamptz,
   executor text

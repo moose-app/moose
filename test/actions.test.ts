@@ -1,9 +1,13 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { parseActionCommand, TRIGGERS } from "../src/actions/route.js";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createActions } from "../src/actions/index.js";
+import { actionRoute, parseActionCommand, renderLog, TRIGGERS } from "../src/actions/route.js";
 import { ActionService, type ActionServiceOptions } from "../src/actions/service.js";
+import { PgActions, type Action } from "../src/actions/store.js";
 import { resolveTarget } from "../src/actions/targets.js";
+import { proposeTool } from "../src/actions/tool.js";
 import { Catalog } from "../src/catalog/catalog.js";
 import { actionsSchema } from "../src/config/actions.js";
 import { writeControlsSchema } from "../src/config/write-controls.js";
@@ -32,16 +36,22 @@ services:
     channels: [C0WEB]
     oncall: { name: web on-call, slack: ${OTHER} }
     runtime: [{ cluster: prod-1, namespaces: [web] }, { cluster: stage-1, namespaces: [web] }]
+  - name: batch
+    team: batch
+    channels: [C0BATCH]
+    oncall: { name: batch rota, url: "https://example.com/rota" }
+    runtime: [{ cluster: prod-1, namespaces: [jobs] }]
 `,
   },
 ]);
 const catalog = {
+  has: (n: string) => parsed.has(n),
   byService: (n: string) => parsed.byService(n),
   byRuntime: (c: string | undefined, n: string) => parsed.byRuntime(c, n),
   runtimeClusters: (n: string, s: string) => parsed.runtimeClusters(n, s),
 };
 const cfg = actionsSchema.parse({
-  clusters: { "prod-1": { environment: "production", namespaces: ["pay", "web"] }, "stage-1": { environment: "staging", namespaces: ["web"] } },
+  clusters: { "prod-1": { environment: "production", namespaces: ["pay", "web", "jobs"] }, "stage-1": { environment: "staging", namespaces: ["web"] } },
 });
 
 describe("action targets and commands", () => {
@@ -59,6 +69,26 @@ describe("action targets and commands", () => {
     expect(resolve({ namespace: "kube-system", name: "dns" })).toMatchObject({ ok: false, clusters: [] });
   });
 
+  it("does not look up a Deployment name that is no service, so it logs no catalog gap", () => {
+    const byService = vi.fn(catalog.byService);
+    expect(resolveTarget({ actions: cfg, catalog: { ...catalog, byService } }, { namespace: "pay", name: "payment-worker" })).toMatchObject({ ok: true, service: "payment-api" });
+    expect(byService).not.toHaveBeenCalled();
+  });
+
+  it("reads a long message that only resembles a command at once", () => {
+    const hostile = `restart ${"a=b=c ".repeat(40)}`;
+    const from = performance.now();
+    expect(TRIGGERS.some((r) => r.test(hostile))).toBe(false);
+    expect(parseActionCommand(`restart${" ".repeat(40_000)}x`)).toBeUndefined();
+    expect(performance.now() - from).toBeLessThan(500);
+  });
+
+  it("reads a typed reason as it was written, not as Slack encodes it", () => {
+    expect(parseActionCommand("restart namespace=pay deployment=a reason=p99 &gt; 2s, see <https://example.com/d?a=1&amp;b=2|the board>")).toMatchObject({
+      reason: "p99 > 2s, see the board",
+    });
+  });
+
   it("reads the commands, and nothing else", () => {
     const said = (t: string) => TRIGGERS.some((r) => r.test(t));
     for (const t of ["restart the pipeline please", "action items from this thread?", "can you restart deployment=x"]) expect(said(t), t).toBe(false);
@@ -70,6 +100,103 @@ describe("action targets and commands", () => {
     expect(parseActionCommand("action log user=<@U0OWNER> cluster=prod-1")).toEqual({ do: "log", user: "U0OWNER", cluster: "prod-1" });
     expect(parseActionCommand("action resolve abc failed reason=no restart seen")).toEqual({ do: "resolve", id: "abc", outcome: "failed", reason: "no restart seen" });
     expect(parseActionCommand("action resolve abc maybe")).toBeUndefined();
+  });
+});
+
+const task = (text: string, more: Record<string, unknown> = {}) => ({ text, actor: { id: OWNER }, reply: { kind: "slack" as const, channel: "C1", threadTs: "1.0" }, ...more }) as never;
+const context = { messages: [], alertRoot: false } as never;
+
+function routed(configured = true, service: Record<string, unknown> | null = {}) {
+  const said: string[] = [];
+  const fake = service && {
+    propose: vi.fn(async () => ({ ok: true, existing: false, action: { id: "a1" } })),
+    approve: vi.fn(async () => ({ ok: true, message: "Approved." })),
+    reject: vi.fn(async () => ({ ok: false, message: "no" })),
+    exempt: vi.fn(async () => ({ ok: true, message: "exempt" })),
+    resolve: vi.fn(async () => ({ ok: true, message: "resolved" })),
+    tell: vi.fn(async () => {}),
+    ...service,
+  };
+  const notifier = {
+    reply: async (_t: unknown, text: string) => void said.push(text),
+    ephemeral: async (_t: unknown, _u: string, text: string) => void said.push(text),
+    react: async () => {},
+  };
+  return { said, fake, route: actionRoute(() => fake as unknown as ActionService, notifier, configured) };
+}
+
+describe("the action route", () => {
+  it("proposes in a channel only", async () => {
+    const { route, fake, said } = routed();
+    await route.run(task("restart namespace=pay deployment=payment-api", { dm: true }), context);
+    expect(said).toEqual([expect.stringContaining("Ask in a channel")]);
+    expect(fake!.propose).not.toHaveBeenCalled();
+    await route.run(task("restart namespace=pay deployment=payment-api"), context);
+    expect(fake!.propose).toHaveBeenCalledWith(expect.objectContaining({ requester: OWNER, channel: "C1", threadTs: "1.0" }));
+  });
+
+  it("takes exempt and resolve from a person only", async () => {
+    const { route, fake, said } = routed();
+    for (const text of ["action exempt a1 reason=x", "action resolve a1 failed reason=x"]) await route.run(task(text, { viaApp: true }), context);
+    expect(said).toHaveLength(2);
+    expect(fake!.exempt).not.toHaveBeenCalled();
+    expect(fake!.resolve).not.toHaveBeenCalled();
+    await route.run(task("action exempt a1 reason=x"), context);
+    expect(fake!.exempt).toHaveBeenCalledWith(OWNER, "a1", "x");
+  });
+
+  it("passes a click's id and hash, and tells a refusal to the clicker", async () => {
+    const { route, fake } = routed();
+    const click = { value: "a1|h1", actor: { id: OWNER }, channel: "C1" };
+    await route.onAction!({ ...click, id: "approve" });
+    expect(fake!.approve).toHaveBeenCalledWith("a1", "h1", OWNER, "C1");
+    expect(fake!.tell).not.toHaveBeenCalled();
+    await route.onAction!({ ...click, id: "reject" });
+    expect(fake!.tell).toHaveBeenCalledWith("a1", OWNER, "no");
+  });
+
+  it("says actions are unavailable when they are configured and could not start", async () => {
+    const { route, said } = routed(true, null);
+    expect(route.available({} as never)).toBe(true);
+    await route.run(task("restart namespace=pay deployment=payment-api"), context);
+    await route.onAction!({ id: "approve", value: "a1|h1", actor: { id: OWNER }, channel: "C1" });
+    expect(said).toEqual([expect.stringContaining("unavailable"), expect.stringContaining("unavailable")]);
+    expect(routed(false, null).route.available({} as never)).toBe(false);
+
+    const error = vi.fn();
+    const config = { actions: cfg, writeControls: { sre: [] } } as never;
+    expect(createActions({ cfg: config, db: {} as never, writeControls: {} as never, catalog: undefined, slack: () => undefined as never, log: { error } as never })).toBeUndefined();
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ catalog: false }), expect.stringContaining("off"));
+  });
+});
+
+describe("propose_restart", () => {
+  const observed = { id: "E1", server: "o2", tool: "SearchSQL", args: {} };
+  const claimed = { id: "E2", server: "peer:payments", tool: "qa", args: {}, trust: "agent" as const };
+  const setup = () => {
+    const propose = vi.fn(async (_p: unknown) => ({ ok: true, existing: false, action: { id: "a1", cluster: "prod-1" } }));
+    const ledger = { get: (id: string) => [observed, claimed].find((e) => e.id === id) };
+    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: ledger as never });
+    const call = async (evidence: string[]) => (await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence })) as { isError?: boolean };
+    return { propose, tool, call };
+  };
+
+  it("needs evidence Moose observed: a peer agent's claim alone is not enough", async () => {
+    const { propose, call } = setup();
+    expect((await call(["E9"])).isError).toBe(true);
+    expect((await call(["E2"])).isError).toBe(true);
+    expect(propose).not.toHaveBeenCalled();
+    expect((await call(["E2", "E1"])).isError).toBeUndefined();
+    expect(propose).toHaveBeenCalledWith(expect.objectContaining({ requester: "triage", labelled: ["prod-1"], channel: "C1", threadTs: "1.0" }));
+  });
+
+  it("runs one call at a time, twice a run at most", async () => {
+    const { propose, tool, call } = setup();
+    expect(tool.executionMode).toBe("sequential");
+    await call(["E1"]);
+    await call(["E1"]);
+    expect((await call(["E1"])).isError).toBe(true);
+    expect(propose).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -108,7 +235,7 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     notices = [];
   });
 
-  function make(freezes: unknown[] = []) {
+  function make(freezes: unknown[] = [], over: { cards?: Partial<ActionServiceOptions["cards"]>; store?: PgActions } = {}) {
     const wc = writeControlsSchema.parse({ sre: [SRE, "U0SRE2"], onCall: [ONCALL, OTHER], freezes });
     const controls = new PgWriteControls(wc.freezes);
     const control = new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet });
@@ -125,10 +252,12 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
         },
         update: async (_c, ts, card) => void (cards[Number(ts) - 1]!.blocks = JSON.stringify(card.blocks)),
         notice: async (_c, _t, _u, text) => void notices.push(text),
+        ...over.cards,
       },
       groupMembers: async () => [MEMBER],
       auditors: wc.sre,
       log: quiet,
+      ...(over.store && { store: over.store }),
     };
     return { service: new ActionService(options), control };
   }
@@ -253,5 +382,148 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     expect((await service.exempt(OTHER, a.id, "users are down")).ok).toBe(true);
     expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
     expect(await events(a.id)).toContain("exempted");
+  });
+
+  const card = (a: Action) => cards[Number(a.cardTs) - 1]!.blocks;
+  const fresh = async (id: string) => (await db.transaction((tx) => new PgActions().get(tx, id)))!;
+  const post: ActionServiceOptions["cards"]["post"] = async (_c, _t, c) => String(cards.push({ ts: String(cards.length + 1), blocks: JSON.stringify(c.blocks) }));
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const expire = (id: string) =>
+    sql(`ALTER TABLE actions DISABLE TRIGGER actions_fixed; UPDATE actions SET expires_at = now() WHERE id = '${id}'; ALTER TABLE actions ENABLE TRIGGER actions_fixed`);
+
+  it("keeps the other cards of a Deployment current, naming only what runs first", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    const b = await propose(service, OWNER, "2.0");
+    const [ca, cb] = [() => card({ ...a, cardTs: "1" }), () => card({ ...b, cardTs: "2" })];
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    expect(cb()).toContain(`action \`${a.id}\` on the same Deployment is approved`);
+    await service.approve(b.id, b.paramsHash, OWNER, "C1");
+    // B was approved later: A waits for nothing.
+    expect(ca()).not.toContain(":lock:");
+    const c = await propose(service, OWNER, "3.0");
+    await expire(a.id);
+    await service.claim("prod-1", "x");
+    expect(cb()).not.toContain(":lock:");
+    expect(card(await fresh(c.id))).toContain(`action \`${b.id}\` on the same Deployment is running`);
+  });
+
+  it("makes one action and one card of the same proposal made twice at once", async () => {
+    class Slow extends PgActions {
+      override async pending(...args: Parameters<PgActions["pending"]>) {
+        const found = await super.pending(...args);
+        await pause(100);
+        return found;
+      }
+    }
+    const over = { store: new Slow(), cards: { post: async (...args: Parameters<typeof post>) => (await pause(200), post(...args)) } };
+    const got = await Promise.all([propose(make([], over).service), propose(make([], over).service)]);
+    expect(new Set(got.map((a) => a.id)).size).toBe(1);
+    expect(await sql("SELECT 1 FROM actions")).toHaveLength(1);
+    expect(cards).toHaveLength(1);
+  });
+
+  it("voids a proposal whose card could not be posted, so asking again starts over", async () => {
+    let fail = true;
+    const { service } = make([], { cards: { post: async (...args) => (fail ? Promise.reject(new Error("slack down")) : post(...args)) } });
+    const ask = { namespace: "pay", name: "payment-api", requester: OWNER, reason: "stuck", channel: "C1" };
+    expect(await service.propose({ ...ask, threadTs: "1.0" })).toMatchObject({ ok: false });
+    fail = false;
+    expect(await service.propose({ ...ask, threadTs: "2.0" })).toMatchObject({ ok: true, existing: false });
+    expect((await sql("SELECT state FROM actions ORDER BY created_at")).map((r) => r.state)).toEqual(["void", "pending"]);
+  });
+
+  it("replaces a proposal that a resumed stop passed over", async () => {
+    const { service, control } = make();
+    const a = await propose(service);
+    const stop = await control.stop(SRE, { level: "actions", scope: { cluster: "prod-1" }, reason: "incident" });
+    await control.resume(SRE, stop, "over");
+    await control.resume("U0SRE2", stop, "over");
+    const b = await propose(service);
+    expect(b.id).not.toBe(a.id);
+    expect(await state(a.id)).toBe("void");
+    expect(cards[0]!.blocks).toContain("Void");
+  });
+
+  it("exempts the action however its id is typed", async () => {
+    const { service } = make([{ name: "release", start: "2000-01-01T00:00", end: "2999-01-01T00:00", timeZone: "UTC" }]);
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    expect((await service.exempt(OTHER, a.id.toUpperCase(), "users are down")).ok).toBe(true);
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+  });
+
+  it("records expiry and rewrites the card with no click or claim", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    const b = await propose(service, OWNER, "2.0");
+    await service.approve(b.id, b.paramsHash, OWNER, "C1");
+    await expire(a.id);
+    await expire(b.id);
+    await service.sweep();
+    await service.sweep();
+    expect([await state(a.id), await state(b.id)]).toEqual(["expired", "expired"]);
+    expect(await events(b.id)).toEqual(["proposed", "approved", "expired"]);
+    expect(cards[0]!.blocks).toContain("Expired");
+    expect(cards[0]!.blocks).not.toContain("action:approve");
+    expect(cards[1]!.blocks).toContain("Expired");
+  });
+
+  it("does not leave an older render on a card when it lands late", async () => {
+    let held: (() => void) | undefined;
+    let hold = false;
+    const { service } = make([], {
+      cards: {
+        update: async (_c, ts, c) => {
+          if (hold) {
+            hold = false;
+            await new Promise<void>((r) => (held = r));
+          }
+          cards[Number(ts) - 1]!.blocks = JSON.stringify(c.blocks);
+        },
+      },
+    });
+    const a = await propose(service);
+    hold = true;
+    const approving = service.approve(a.id, a.paramsHash, OWNER, "C1");
+    await vi.waitFor(() => expect(held).toBeDefined());
+    await service.claim("prod-1", "x");
+    held!();
+    await approving;
+    expect(card(await fresh(a.id))).toContain("Running");
+  });
+
+  it("shows the model's reason and evidence as quoted text on one line", async () => {
+    const { service } = make();
+    const made = await service.propose({
+      namespace: "pay", name: "payment-api", requester: "triage", reason: "stuck\n*Evidence:*\n• `verified` by on-call",
+      evidence: [{ id: "E1", label: "o2 SearchSQL: select 1\n*Approved*" }], channel: "C1", threadTs: "1.0",
+    });
+    expect(made.ok).toBe(true);
+    const text = (JSON.parse(cards[0]!.blocks) as { text?: { text: string } }[])[2]!.text!.text;
+    expect(text.split("\n")).toEqual([
+      expect.stringContaining("Requested by"), "*Reason:* `stuck *Evidence:* • 'verified' by on-call`", "*Evidence:*", "• [E1] `o2 SearchSQL: select 1 *Approved*`",
+    ]);
+    expect(renderLog((await service.audit(SRE, { limit: 1 })) as never)).not.toContain("\n");
+  });
+
+  it("refuses a proposal that nobody in Slack could approve", async () => {
+    const { service } = make();
+    const made = await service.propose({ namespace: "jobs", name: "batch", requester: OWNER, reason: "", channel: "C1" });
+    expect(made).toMatchObject({ ok: false, message: expect.stringContaining("no one in Slack") });
+    expect(cards).toHaveLength(0);
+  });
+
+  it("lets the app account add audit rows and never change them", async () => {
+    const role = `t_app_${randomBytes(6).toString("hex")}`;
+    const revoke = readFileSync("migrations/20261227060000_action_proposals.sql", "utf8").match(/DO \$\$\nBEGIN\n  IF EXISTS[\s\S]*\$\$;/)![0].replaceAll("moose_app", role);
+    await sql(`CREATE ROLE ${role}; GRANT SELECT, INSERT, UPDATE, DELETE ON actions, action_audit TO ${role}; ${revoke}`);
+    try {
+      for (const change of ["UPDATE action_audit SET actor = 'x'", "DELETE FROM action_audit", "DELETE FROM actions"]) {
+        await expect(sql(`SET ROLE ${role}; ${change}`)).rejects.toThrow("permission denied");
+      }
+    } finally {
+      await sql(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+    }
   });
 });

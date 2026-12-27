@@ -1,8 +1,9 @@
+import { slackText } from "../integrations/slack.js";
 import type { Route } from "../router/routes.js";
 import type { SkillAction } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
 import { esc } from "../triage/render.js";
-import { who } from "./card.js";
+import { quoted, who } from "./card.js";
 import type { ActionService, Answer } from "./service.js";
 import type { AuditEntry } from "./store.js";
 
@@ -12,7 +13,7 @@ import type { AuditEntry } from "./store.js";
 export const USAGE =
   "Usage: `restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`, `action exempt <id> reason=<text>`, `action resolve <id> succeeded|failed reason=<text>`, `action log [<id>] [user=<mention>] [cluster=<name>] [service=<name>]`.";
 
-export const TRIGGERS = [/^\s*restart\s+(?:\S+=\S+\s+)*(?:cluster|namespace|deployment)=[\s\S]*$/i, /^\s*action\s+(?:exempt|resolve|log)(?![\w-])[\s\S]*$/i];
+export const TRIGGERS = [/^\s*restart\s+(?:[^\s=]+=\S+\s+)*(?:cluster|namespace|deployment)=[\s\S]*$/i, /^\s*action\s+(?:exempt|resolve|log)(?![\w-])[\s\S]*$/i];
 
 const LOG_LIMIT = 30;
 
@@ -25,8 +26,8 @@ export type ActionCommand =
 export function parseActionCommand(text: string): ActionCommand | undefined {
   // The reason is the rest of the message; before it, words and `key=value`.
   const at = /(^|\s)reason=/i.exec(text);
-  const head = (at ? text.slice(0, at.index) : text).replace(/[\s.!?]+$/, "").replace(/`/g, " ");
-  const reason = at ? text.slice(at.index + at[0].length).trim() : "";
+  const head = (at ? text.slice(0, at.index) : text).replace(/(?<![\s.!?])[\s.!?]+$/, "").replace(/`/g, " ");
+  const reason = at ? slackText(text.slice(at.index + at[0].length)).trim() : "";
   const [verb, ...words] = head.trim().split(/\s+/);
   const pairs: Record<string, string> = {};
   const rest: string[] = [];
@@ -58,7 +59,7 @@ export function renderLog(entries: readonly AuditEntry[]): string {
     .map((e) => {
       const self = e.event === "approved" && e.selfApproved ? " (self-approved)" : "";
       const evidence = (e.evidence as { id: string }[]).map((x) => x.id).join(",");
-      return `• ${e.at.toISOString()} \`${e.actionId}\` *${e.event}*${self} by ${who(e.actor)} · requester ${who(e.requester)}${e.approver ? ` · approver ${who(e.approver)}` : ""} · ${e.type} ${esc(e.cluster)}/${esc(e.namespace)}/${esc(e.name)} (${esc(e.service)}) · params \`${e.paramsHash.slice(0, 12)}\`${evidence ? ` · evidence ${esc(evidence)}` : ""}${e.detail ? ` · ${esc(e.detail.slice(0, 300))}` : ""}`;
+      return `• ${e.at.toISOString()} \`${e.actionId}\` *${e.event}*${self} by ${who(e.actor)} · requester ${who(e.requester)}${e.approver ? ` · approver ${who(e.approver)}` : ""} · ${e.type} ${esc(e.cluster)}/${esc(e.namespace)}/${esc(e.name)} (${esc(e.service)}) · params \`${e.paramsHash.slice(0, 12)}\`${evidence ? ` · evidence ${esc(evidence)}` : ""}${e.detail ? ` · ${quoted(e.detail, 300)}` : ""}`;
     })
     .join("\n");
 }
@@ -69,7 +70,10 @@ function threadClusters(payload: unknown): string[] {
   return typeof cluster === "string" ? [cluster] : [];
 }
 
-export function actionRoute(service: () => ActionService | undefined, notifier: Notifier): Route {
+const UNAVAILABLE = "Production actions are unavailable: Moose could not start them. Ask an operator to check its logs.";
+
+/** `configured`: `actions.clusters` is set, so the route answers even when the service could not start. */
+export function actionRoute(service: () => ActionService | undefined, notifier: Notifier, configured: boolean): Route {
   const tell = async (task: Task, text: string) => {
     if (task.dm) return notifier.reply(task.reply, text);
     // Slack drops an ephemeral posted to a thread that has no replies.
@@ -81,10 +85,11 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
     kind: "code",
     description: `Propose restarting a Deployment, for an owner or on-call to approve: ${USAGE}`,
     triggers: TRIGGERS,
-    available: () => !!service(),
+    available: () => configured,
     offered: () => false,
     async run(task, c) {
-      const s = service()!;
+      const s = service();
+      if (!s) return tell(task, UNAVAILABLE);
       const cmd = parseActionCommand(task.text);
       if (!cmd) return tell(task, USAGE);
       if (cmd.do === "restart") {
@@ -116,7 +121,11 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
     async onAction({ id, value, actor, channel }: SkillAction) {
       const s = service();
       const [actionId = "", hash = ""] = value.split("|");
-      if (!s || (id !== "approve" && id !== "reject")) return undefined;
+      if (id !== "approve" && id !== "reject") return undefined;
+      if (!s) {
+        await notifier.ephemeral?.({ kind: "slack", channel }, actor.id, UNAVAILABLE);
+        return undefined;
+      }
       const answer = await s[id](actionId, hash, actor.id, channel);
       // The card is rewritten from the record; a refusal is for the clicker alone.
       if (!answer.ok) await s.tell(actionId, actor.id, answer.message);

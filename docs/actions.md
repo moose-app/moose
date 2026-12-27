@@ -17,8 +17,10 @@ config:
 ```
 
 - A cluster and namespace not listed here takes no proposal.
+- If the catalog does not load, `restart` and the buttons answer that actions are unavailable, and an error is logged.
 - Approvers are the `owners` and `oncall.slack` of the service in the [catalog](design/022-service-catalog.md): the
-  service named like the Deployment if it runs there, else the namespace's. A schedule URL alone names nobody.
+  service named like the Deployment if it runs there, else the namespace's. A schedule URL alone names nobody, and a
+  service with no one in Slack takes no proposal.
 - A Slack user group there needs the `usergroups:read` scope. If it cannot be read, its members cannot approve.
 - Approvers click in Slack, so `slack.allowedUsers` and `slack.allowedChannels` apply to them, triage channels included.
 - `writeControls.sre` reads the audit log; `writeControls.onCall` exempts from a freeze.
@@ -26,7 +28,9 @@ config:
 ## Propose
 
 - In a channel: `@bot restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`.
-- A triage's full run may propose one (`propose_restart`), with the evidence it rests on. It cannot choose the cluster.
+- A triage's full run may propose one (`propose_restart`), with the evidence it rests on, at least one item of it
+  observed by Moose itself (a peer agent's answer is not enough). It cannot choose the cluster.
+- The same proposal asked twice in a thread is one action. A card Slack does not take voids its action: ask again.
 
 The cluster is the one typed, else the alert's `cluster` label, else the only one the catalog lists for it. When these
 are missing or disagree, the reply names the choices and no proposal is made.
@@ -39,7 +43,9 @@ click carries their hash.
 
 - **Approve**: an owner or on-call, the requester included when they are one. Identity is the signed click event's.
 - **Reject**: an owner or on-call, or the requester.
-- Another action on the same Deployment that is approved or running is named on the card: this one waits for it.
+- An action on the same Deployment that runs first (running, unknown, or approved earlier) is named on the card.
+- The reason and evidence are quoted on one line: text a model or a person wrote cannot pose as the card's own.
+- An expired proposal or approval is recorded and its card rewritten within a minute.
 - A `stop` voids every proposal and approval made before it, resumed or not.
 - During a change freeze an approved action is held until the freeze ends, or someone on call other than the requester
   types `action exempt <id> reason=<text>`.

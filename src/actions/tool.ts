@@ -27,6 +27,7 @@ export function proposeTool(service: ActionService, run: ProposalRun): AgentTool
   return {
     name: PROPOSE_TOOL,
     label: "Propose a Deployment restart",
+    executionMode: "sequential",
     description: "Proposes restarting one Kubernetes Deployment, for a person to approve. It does not restart anything. You do not choose the cluster: code takes it from the alert and the service catalog.",
     parameters: {
       type: "object",
@@ -49,6 +50,8 @@ export function proposeTool(service: ActionService, run: ProposalRun): AgentTool
         return e ? [{ id: e.id, label: `${e.server} ${e.tool}${query ? `: ${query}` : ""}`, ...(query && { query }) }] : [];
       });
       if (!evidence.length) return reply("Cite the id of a result you got in this run.", true);
+      // A peer agent's answer is a claim: it cannot carry a proposal alone.
+      if (evidence.every((e) => run.ledger.get(e.id)!.trust === "agent")) return reply("Cite at least one result you observed yourself, not only a peer agent's answer.", true);
       made++;
       const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs });
       if (!p.ok) return reply(p.message, true);

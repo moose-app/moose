@@ -10,6 +10,8 @@ export interface Card {
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 export const who = (actor: string): string => (/^[UW][A-Z0-9]+$/.test(actor) ? `<@${actor}>` : esc(actor));
+/** Untrusted text as one code span, so it cannot draw lines or links of its own. */
+export const quoted = (s: string, n: number): string => `\`${esc(cut(s.replace(/\s+/g, " ").trim().replace(/`/g, "'"), n))}\``;
 const at = (d: Date) => `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", text: cut(text, 3000) } });
 const context = (text: string) => ({ type: "context", elements: [{ type: "mrkdwn", text: cut(text, 2000) }] });
@@ -43,11 +45,11 @@ function status(a: Action): string {
 /** `notes`: what holds it up, written by code. */
 export function renderCard(a: Action, notes: readonly string[] = []): Card {
   const where = `${a.environment.toUpperCase()} · cluster ${a.cluster}`;
-  const evidence = (a.evidence as { id: string; label: string }[]).map((e) => `• [${esc(e.id)}] ${esc(cut(e.label, 200))}`);
+  const evidence = (a.evidence as { id: string; label: string }[]).map((e) => `• [${esc(e.id)}] ${quoted(e.label, 200)}`);
   const blocks: unknown[] = [
     { type: "header", text: { type: "plain_text", text: cut(`${a.environment === "production" ? "🔴" : "🟡"} ${where}`, 150) } },
     section(`*Restart Deployment* \`${esc(a.name)}\`\n*Cluster:* \`${esc(a.cluster)}\`   *Environment:* *${esc(a.environment)}*\n*Namespace:* \`${esc(a.namespace)}\`   *Service:* ${esc(a.service)}`),
-    section(`*Requested by* ${who(a.requester)}\n*Reason:* ${esc(cut(a.reason, 800))}${evidence.length ? `\n*Evidence:*\n${evidence.join("\n")}` : ""}`),
+    section(`*Requested by* ${who(a.requester)}\n*Reason:* ${quoted(a.reason, 800)}${evidence.length ? `\n*Evidence:*\n${evidence.join("\n")}` : ""}`),
     section([status(a), ...notes].join("\n")),
     context(`Action \`${a.id}\` · parameters \`${a.paramsHash.slice(0, 12)}\``),
   ];
