@@ -16,13 +16,20 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
-    # test/shared-state.test.ts runs against it.
+    # test/shared-state.test.ts runs against Valkey, test/database.test.ts against PostgreSQL.
     services:
+      postgres:
+        image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
       valkey:
         image: valkey/valkey:8.1-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
         ports: ["6379:6379"]
     env:
       NEOTAGS_TEST_REDIS_URL: redis://127.0.0.1:6379
+      NEOTAGS_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

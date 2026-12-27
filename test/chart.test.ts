@@ -217,3 +217,36 @@ describe.skipIf(!helm)("chart: replicas", () => {
     expect(rules[2].from).toEqual([{ namespaceSelector: { matchLabels: { team: "metrics" } } }]);
   });
 });
+
+describe.skipIf(!helm)("chart: database", () => {
+  it("migrates in a hook Job with its own Secret, which the bot never gets", () => {
+    const docs = render();
+    const job = docs.find((d) => d.kind === "Job")!;
+    expect(job.metadata.annotations["helm.sh/hook"]).toBe("pre-install,pre-upgrade");
+    const container = job.spec.template.spec.containers[0];
+    expect(container.args).toEqual(["node", "dist/index.js", "migrate"]);
+    expect(container.env).toEqual([{ name: "DATABASE_MIGRATION_URL", valueFrom: { secretKeyRef: { name: "neotags-db-migration", key: "DATABASE_MIGRATION_URL" } } }]);
+    expect(container).not.toHaveProperty("envFrom");
+    expect(job.spec.template.metadata.labels).not.toHaveProperty("app.kubernetes.io/name");
+    expect(JSON.stringify(docs.find((d) => d.kind === "Deployment"))).not.toContain("neotags-db-migration");
+  });
+
+  it("mounts a database CA into the bot and the Job", () => {
+    const docs = render("databaseCA.configMap=db-ca");
+    for (const kind of ["Deployment", "Job"]) {
+      const pod = docs.find((d) => d.kind === kind)!.spec.template.spec;
+      expect(pod.volumes).toContainEqual({ name: "database-ca", configMap: { name: "db-ca" } });
+      expect(pod.containers[0].volumeMounts).toContainEqual({ name: "database-ca", mountPath: "/etc/neotags/database-ca", readOnly: true });
+    }
+    expect(JSON.stringify(render())).not.toContain("database-ca");
+  });
+
+  it("renders with values from a release that had no database keys", () => {
+    expect(render("databaseMigration=null", "databaseCA=null").filter((d) => d.kind === "Job")).toEqual([]);
+  });
+
+  it("renders no Job by default, and needs the Secret when enabled", () => {
+    expect(render("databaseMigration.enabled=false").filter((d) => d.kind === "Job")).toEqual([]);
+    expect(renderError("databaseMigration.existingSecret=")).toContain("DATABASE_MIGRATION_URL");
+  });
+});

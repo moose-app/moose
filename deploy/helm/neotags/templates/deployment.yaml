@@ -210,6 +210,9 @@ spec:
             # The directory, not a subPath: only that is updated when the ConfigMap changes.
             - { name: catalog, mountPath: /etc/neotags/catalog, readOnly: true }
             {{- end }}
+            {{- if (default dict .Values.databaseCA).configMap }}
+            - { name: database-ca, mountPath: /etc/neotags/database-ca, readOnly: true }
+            {{- end }}
             {{- if $exec.enabled }}
             - { name: executor-run, mountPath: {{ $exec.socketDir }} }
             - { name: sa-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
@@ -294,6 +297,11 @@ spec:
             {{- with $.Values.skillPacks.items }}
             items: {{- toYaml . | nindent 14 }}
             {{- end }}
+        {{- end }}
+        {{- with (default dict .Values.databaseCA).configMap }}
+        - name: database-ca
+          configMap:
+            name: {{ . }}
         {{- end }}
         {{- with .Values.catalog.configMap }}
         - name: catalog

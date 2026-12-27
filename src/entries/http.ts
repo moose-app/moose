@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Logger } from "pino";
+import { DatabaseUnavailable } from "../db/tx.js";
 
 // The in-cluster HTTP port (o2Gateway.port): one server, routed by path prefix to the O2 entry (/o2_agent/) and the
 // internal API (/internal/v1/). Each route checks its own key and answers its own errors. /healthz and /metrics need
@@ -100,10 +101,16 @@ export function createPortServer(o: {
       return void res.end(JSON.stringify({ detail: { code: "shutting_down", message: "shutting down; ask again" } }));
     }
     route(req, res).catch((err: unknown) => {
-      // Routes answer their own errors; this is the last resort for a bug in one.
-      if (res.destroyed || req.destroyed) return;
+      // Routes answer their own errors, except one: without the database an asynchronous entry stores nothing and
+      // lets the sender retry. Anything else here is a bug in a route.
+      // The socket, not the request: reading the body to its end destroys that.
+      if (res.destroyed || req.socket.destroyed) return;
       log.error({ err }, `${o.name} request failed`);
       if (res.headersSent) return void res.end();
+      if (err instanceof DatabaseUnavailable) {
+        res.setHeader("retry-after", "5");
+        return sendJson(res, { detail: { code: "unavailable", message: "the database is unavailable; send again" } }, 503);
+      }
       sendJson(res, { detail: { code: "internal_error", message: "internal error" } }, 500);
     });
   });

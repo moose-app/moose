@@ -28,6 +28,35 @@
   },
   "components": [
     {
+      "id": "postgres",
+      "type": "external",
+      "label": "PostgreSQL",
+      "sublabel": "process state · design 019",
+      "tag": "no feature yet",
+      "pos": [
+        780,
+        720
+      ],
+      "size": [
+        200,
+        64
+      ]
+    },
+    {
+      "id": "migratejob",
+      "type": "backend",
+      "label": "Migration job",
+      "sublabel": "migrate · own account",
+      "pos": [
+        480,
+        720
+      ],
+      "size": [
+        200,
+        64
+      ]
+    },
+    {
       "id": "users",
       "type": "external",
       "label": "Team",
@@ -532,6 +561,14 @@
   ],
   "connections": [
     {
+      "id": "db1",
+      "from": "migratejob",
+      "to": "postgres",
+      "label": "schema",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
       "id": "c1",
       "from": "users",
       "to": "slack",
@@ -911,6 +948,7 @@
         "Alert triage: O2's o2_alert message metadata (exact), or an O2 alert another bot posted, read from its text and its O2 link, starts one triage per firing (or @bot triage in its thread, on request), answers follow-up questions in its thread with the triage's memory and new O2 queries, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), a short reply (verdict and summary, problem, cause, impact, next steps) in the channel's language (en, zh) with evidence as numbered O2 short links built from what ran (logs, metrics, alert pages), 👍/👎 ratings and run records under triage/ in S3, and one trace per triage (both runs and the ratings under a root with the alert and verdict) for evals",
         "Peer relay (:3002, teams dial out): pull with leases, an EdDSA signed requester with JWKS, file uploads; the peer task store in Redis with no memory fallback; ask_peer in triage full runs adds the peer's answer to the ledger as agent-trust evidence (verdict confidence capped at low) with channel packs (triage.channelPacks)",
         "Coding runner (runner/, its own build, outside the bot; nothing calls it yet): runs a coding harness (Pi) on a checkout under limits, takes the patch with git and re-runs the checks on a clean checkout; the harness is untrusted (docs/design/021)",
+        "PostgreSQL layer: pool, transactions, migrations run by their own job and account, a schema check, and the contracts of the inbox, reply outbox, timers, sessions, jobs and write controls; nothing is stored in it yet (docs/database.md)",
         "Read-only cluster access: a reader per cluster dials out to the relay port; k8s_read asks it a fixed set of queries, and a triage reply names a cluster it got no data from (docs/design/020)"
       ]
     },

@@ -1,0 +1,106 @@
+# PostgreSQL: set up, migrate, back up, restore
+
+Moose keeps its process state in PostgreSQL ([design 019](design/019-state-store-and-coding-runners.md) §1). Without
+`config.database` it runs as before, and the features that need the database are off. Tested with PostgreSQL 17.
+
+## Accounts
+
+| Account | Used by | May |
+|---|---|---|
+| `moose_owner` | `node dist/index.js migrate` (`DATABASE_MIGRATION_URL`) | create and change tables |
+| `moose_app` | the bot (`DATABASE_URL`) | read and write rows |
+
+Create the database, then run [`deploy/postgres/roles.sql`](../deploy/postgres/roles.sql) in it as an administrator and
+set both passwords:
+
+The administrator needs no superuser: the database's owner with `CREATEROLE` will do, as managed servers give.
+
+```sh
+psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -f deploy/postgres/roles.sql
+psql "$ADMIN_URL" -c '\password moose_owner' -c '\password moose_app'
+```
+
+A change that makes a table append-only revokes `UPDATE` and `DELETE` on it from `moose_app` in its own migration.
+
+## Configuration
+
+```yaml
+config:
+  database: { urlFromEnv: DATABASE_URL, poolSize: 10 }   # queryTimeoutMs: 2000
+databaseMigration: { enabled: true, existingSecret: neotags-db-migration }
+```
+
+- `DATABASE_URL` (`moose_app`) goes in the bot's Secret (or its AWS Secrets Manager secret). Require TLS with
+  `?sslmode=verify-full` in both URLs. If the server's CA is not a public one (Amazon RDS, Cloud SQL), put it in a
+  ConfigMap, set `databaseCA.configMap`, and add `&sslrootcert=/etc/neotags/database-ca/<key>` to both URLs.
+- With `networkPolicy.egress` set, add the database server and port to it, or the bot cannot reach it (the migration
+  Job is not restricted and still succeeds).
+- `DATABASE_MIGRATION_URL` (`moose_owner`) goes in its own Secret, which only the migration Job reads.
+- The pool is per Pod: allow `replicaCount` (plus the rollout's surge) x `poolSize` connections on the server.
+- Connect directly. A pooler must be in session mode (migrations hold a session advisory lock), and the bot sends
+  `statement_timeout` and `idle_in_transaction_session_timeout` at connect: PgBouncer refuses those unless listed in
+  `ignore_startup_parameters`, which drops them, so then set both on the role (`ALTER ROLE moose_app SET ...`).
+
+## Migrations
+
+With `databaseMigration.enabled`, a Helm `pre-install,pre-upgrade` hook Job runs `migrate`; a failed migration fails the
+release and the running Pods stay. Without Helm, run `node dist/index.js migrate` with `DATABASE_MIGRATION_URL` before
+the new version. A run that starts while another migrates fails at once: run it again. Each file is applied once. Writing a
+migration: [migrations/README.md](../migrations/README.md).
+
+The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
+database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
+
+## When the database fails
+
+| | |
+|---|---|
+| Alert admission, the O2 panel | answer as usual |
+| Asynchronous entries on the database | answer 503; the sender retries, or reconciliation finds the event |
+| Jobs | none is created, claimed or completed |
+| Production actions and other writes behind the write controls | refused |
+
+Each query is cut off after `queryTimeoutMs` (2 s), and waiting for a pool connection counts. `/metrics` has
+`neotags_db_pool_connections`, `neotags_db_pool_max`, `neotags_db_errors_total` and `neotags_db_schema_ready`.
+
+## Back up
+
+Use the server's continuous backups with point-in-time recovery where it has them (managed PostgreSQL: turn them on and
+keep at least 7 days). Also, or otherwise, a daily logical dump, stored encrypted outside the database host:
+
+```sh
+pg_dump "$ADMIN_URL" --format=custom --file=moose-$(date -u +%Y%m%dT%H%M%SZ).dump
+```
+
+## Restore
+
+Restore into a new, empty database, never over the live one.
+
+1. Stop the writers: scale the bot to 0 and stop the job runners. Alerts are still sent: the admission caller fails
+   open.
+2. Create the database. With point-in-time recovery, restore the server to the chosen time instead and go to step 4.
+3. Create the accounts, then load the dump:
+
+   ```sh
+   psql "$NEW_ADMIN_URL" -v ON_ERROR_STOP=1 -f deploy/postgres/roles.sql
+   pg_restore --dbname="$NEW_ADMIN_URL" --exit-on-error --single-transaction moose-<time>.dump
+   ```
+
+   On a new server, set the two passwords as above.
+4. Check: `migrate` against the new database reports the schema current (or applies what the dump predates); as
+   `moose_app`, `SELECT name FROM schema_migrations` lists the migrations and `CREATE TABLE x (id int)` is refused.
+   Compare row counts of the main tables with what you expect.
+5. Point both Secrets at the new database, scale the bot up, check `neotags_db_schema_ready` is 1, start the runners.
+
+State after the backup is lost, and older state acts again: replies may be sent again (their workers look for the
+marker first), timers may fire again, jobs may run again. Review pending actions and set the stops again before
+allowing production actions.
+
+### Rehearsals
+
+| Date | Where | What |
+|---|---|---|
+| 2026-12-26 | PostgreSQL 17 in local Docker, not staging | dump and `pg_restore` steps 2–4 into a second, new server, with a sample migration and rows |
+| 2026-12-26 | PostgreSQL 17 in local Docker, not staging | roles, dump and restore into a second database as a non-superuser administrator; `migrate` over TLS with a private CA |
+
+Rehearse on staging before production depends on the database. Point-in-time recovery has not been rehearsed.
