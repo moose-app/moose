@@ -169,7 +169,8 @@ export class Database implements Transactor {
       await tx.query("BEGIN");
       // Ended as soon as `fn` settles: a branch of it still running must not queue a statement behind the ROLLBACK,
       // where it would commit on its own.
-      const result = await fn(tx).finally(() => (tx.done = true));
+      // The async wrapper: a callback may throw before it returns a promise.
+      const result = await (async () => fn(tx))().finally(() => (tx.done = true));
       // After a failed statement that `fn` swallowed, COMMIT "succeeds" by rolling back.
       const { command } = await tx.send("COMMIT");
       if (command !== "COMMIT") throw new Error("transaction rolled back: a statement in it failed");

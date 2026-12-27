@@ -119,6 +119,13 @@ describe.skipIf(!admin)("PostgreSQL", () => {
 
   const pid = (db: Database) => db.transaction(async (tx) => (await q(tx, "SELECT pg_backend_pid() AS pid")).rows[0]!.pid as number);
 
+  it("ends the transaction of a callback that throws before returning a promise", async () => {
+    const db = open(url);
+    let kept: Tx | undefined;
+    await expect(db.transaction((tx: Tx) => { kept = tx; throw new Error("no"); })).rejects.toThrow("no");
+    expect(kept!.done).toBe(true);
+  });
+
   it("takes a read-only server as unavailable and drops the connection", async () => {
     const db = open(url, { poolSize: 1 });
     const before = await pid(db);

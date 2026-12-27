@@ -299,7 +299,8 @@ export function createO2Entry(o: O2EntryOptions) {
     handle(req, res).catch((err: unknown) => {
       if (err instanceof HttpError) return sendError(res, err);
       // The client went away mid-request (an aborted upload): nobody to answer.
-      if (res.destroyed || req.destroyed) return;
+      // Not `req.destroyed`: reading the body to its end sets that.
+      if (res.destroyed || req.socket.destroyed) return;
       log.error({ err }, "o2 gateway request failed");
       sendError(res, new HttpError(500, "internal_error", "internal error"));
     });

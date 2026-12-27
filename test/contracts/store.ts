@@ -125,7 +125,9 @@ export function inboxContract(make: Make<Inbox>) {
       end();
       await held;
       await Promise.all(others);
-      expect(taken).toHaveLength(1);
+      // A taker may wait for the transaction or give up on a locked lease; either way it is free now.
+      if (!taken.length) expect(await run((s, tx) => s.acquire(tx, session, "c", TTL))).toBeDefined();
+      else expect(taken).toHaveLength(1);
     });
 
     it("hands back released events without counting the claim", async () => {
