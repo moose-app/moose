@@ -3,6 +3,7 @@
 import { MemoryArtifactStore } from "../artifacts/index.js";
 import type { Config } from "../config/index.js";
 import { llmCostTotal } from "../entries/metrics.js";
+import type { McpHub } from "../mcp/index.js";
 import type { RunManager } from "../runs/index.js";
 import type { TriageOutput } from "../triage/output.js";
 import { TriageService, type TriageOptions } from "../triage/service.js";
@@ -13,6 +14,9 @@ export interface CaseResult {
   id: string;
   accepted: boolean;
   verdict?: TriageOutput["verdict"];
+  /** The case didn't run through: no grade, and left out of the comparison. */
+  error?: string;
+  phases?: Record<string, { state: string; reason?: string }>;
   /** Null when no model is priced (llm.models.<key>.cost). */
   costUsd: number | null;
   durationMs: number;
@@ -31,19 +35,36 @@ export interface Results {
  */
 export function accepted(expected: EvalCase["expected"], verdict: TriageOutput["verdict"] | undefined): boolean {
   if (!verdict) return false;
-  if (expected.label === "real") return verdict === "real" || verdict === "duplicate";
+  // Both call it a real problem.
+  const kind = (v: TriageOutput["verdict"]) => (v === "duplicate" ? "real" : v);
+  if (expected.label === "real") return kind(verdict) === "real";
   if (expected.label === "normal") return verdict === "false_positive";
-  return verdict !== expected.verdict && verdict !== "unconfirmed";
+  return kind(verdict) !== kind(expected.verdict) && verdict !== "unconfirmed";
 }
 
 /** Longest a case may take past its runs' own budgets. */
 const CASE_TIMEOUT_MS = 30 * 60_000;
 
+type Deps = { cfg: Pick<Config, "triage" | "agent">; runs: Pick<RunManager, "submit">; log: TriageOptions["log"] };
+
+/** A case that throws is a result with its error; a needed MCP server that is down ends the replay. */
+export async function replayAll(cases: readonly EvalCase[], deps: Deps & { mcp: Pick<McpHub, "unavailable"> }, done: (r: CaseResult) => void): Promise<void> {
+  for (const c of cases) {
+    const { baseUrl, org } = c.input.alert;
+    const server = deps.cfg.triage.platforms.find((p) => p.baseUrl === baseUrl)?.orgs[org];
+    if (server && deps.mcp.unavailable({ only: [server] }).length) throw new Error(`MCP server ${server} is unavailable: replay stopped at case ${c.id}`);
+    const cost = llmCostTotal();
+    done(
+      await replayCase(c, deps).catch((err: unknown) => {
+        const spent = llmCostTotal() - cost;
+        return { id: c.id, accepted: false, error: err instanceof Error ? err.message : String(err), costUsd: spent > 0 ? spent : null, durationMs: 0 };
+      }),
+    );
+  }
+}
+
 /** One case at a time, so that each one's cost is its own. */
-export async function replayCase(
-  c: EvalCase,
-  deps: { cfg: Pick<Config, "triage" | "agent">; runs: Pick<RunManager, "submit">; log: TriageOptions["log"] },
-): Promise<CaseResult> {
+export async function replayCase(c: EvalCase, deps: Deps): Promise<CaseResult> {
   const { alert, groups, message } = c.input;
   const t = deps.cfg.triage;
   const cfg = {
@@ -64,12 +85,23 @@ export async function replayCase(
     state.burst = async (firing) => ({ ...(await burst(firing)), members: groups.map((g) => ({ ...g, firing, channel: alert.channel })) });
   }
   const store = new MemoryArtifactStore();
+  // A triage that throws only logs it.
+  let failed: unknown;
+  const log: TriageOptions["log"] = {
+    ...deps.log,
+    info: deps.log.info.bind(deps.log),
+    warn: deps.log.warn.bind(deps.log),
+    error: ((o: { err?: unknown }, msg: string) => {
+      failed = o.err;
+      deps.log.error(o, msg);
+    }) as TriageOptions["log"]["error"],
+  };
   const triage = new TriageService({
     cfg,
     runs: deps.runs,
     state,
     store,
-    log: deps.log,
+    log,
     slack: {
       reply: async () => "1.000001",
       update: async () => {},
@@ -86,13 +118,18 @@ export async function replayCase(
   const spent = llmCostTotal() - cost;
   const key = (await store.list("triage/")).keys.find((k) => k.endsWith("/run.json"));
   // No record: the configuration has no server for the alert's platform and org.
-  if (!key) throw new Error(`case ${c.id}: not triaged (its O2 platform or org is not in triage.platforms?)`);
-  const run = JSON.parse((await store.get(key))!.body) as { phases: Record<string, { output?: TriageOutput; durationMs: number }> };
+  if (!key) throw new Error(failed ? `case ${c.id}: ${failed instanceof Error ? failed.message : String(failed)}` : `case ${c.id}: not triaged (is its O2 platform and org in triage.platforms?)`);
+  const run = JSON.parse((await store.get(key))!.body) as { phases: Record<string, { output?: TriageOutput; durationMs: number; state: string; reason?: string }> };
+  // A full run that never ran or broke says nothing of this version's answers; one out of budget does.
+  const full = run.phases.full;
+  const error = !full ? "the full run didn't start" : full.state === "failed" || full.state === "cancelled" ? `${full.state}: ${full.reason ?? "no reason"}` : undefined;
   const verdict = (run.phases.full?.output ?? run.phases.firstLook?.output)?.verdict;
   return {
     id: c.id,
-    accepted: accepted(c.expected, verdict),
+    accepted: !error && accepted(c.expected, verdict),
     ...(verdict && { verdict }),
+    ...(error && { error }),
+    phases: Object.fromEntries(Object.entries(run.phases).map(([n, p]) => [n, { state: p.state, ...(p.reason && { reason: p.reason }) }])),
     costUsd: spent > 0 ? spent : null,
     durationMs: Object.values(run.phases).reduce((a, p) => a + p.durationMs, 0),
   };
@@ -101,15 +138,19 @@ export async function replayCase(
 /** The two versions over the cases both ran, then each case they disagree on. */
 export function compare(a: Results, b: Results): string {
   const other = new Map(b.cases.map((c) => [c.id, c]));
-  const pairs = a.cases.flatMap((x) => (other.has(x.id) ? [[x, other.get(x.id)!] as const] : []));
-  if (!pairs.length) return "No case is in both results.";
+  const both = a.cases.flatMap((x) => (other.has(x.id) ? [[x, other.get(x.id)!] as const] : []));
+  const pairs = both.filter(([x, y]) => !x.error && !y.error);
+  const errors = (r: Results) => r.cases.filter((c) => c.error).map((c) => `  ${r.name} ${c.id}: ${c.error}`);
+  const failed = [...errors(a), ...(a === b ? [] : errors(b))];
+  const notes = failed.length ? [`${both.length - pairs.length} cases failed to run, left out:`, ...failed] : [];
+  if (!pairs.length) return [both.length ? "No case ran through in both results." : "No case is in both results.", ...notes].join("\n");
   const line = (name: string, cases: CaseResult[]) => {
     const ok = cases.filter((c) => c.accepted).length;
     const cost = cases.every((c) => c.costUsd !== null) ? `$${cases.reduce((s, c) => s + c.costUsd!, 0).toFixed(4)}` : "n/a";
     const mean = cases.reduce((s, c) => s + c.durationMs, 0) / cases.length / 1000;
     return `${name}: accepted ${ok}/${cases.length} (${Math.round((100 * ok) / cases.length)}%), cost ${cost}, mean time ${mean.toFixed(1)} s`;
   };
-  const skipped = a.cases.length + b.cases.length - 2 * pairs.length;
+  const skipped = a.cases.length + b.cases.length - 2 * both.length;
   return [
     line(a.name, pairs.map((p) => p[0])),
     line(b.name, pairs.map((p) => p[1])),
@@ -117,5 +158,6 @@ export function compare(a: Results, b: Results): string {
     ...pairs
       .filter(([x, y]) => x.accepted !== y.accepted || x.verdict !== y.verdict)
       .map(([x, y]) => `  ${x.id}: ${x.verdict ?? "no answer"} (${x.accepted ? "accepted" : "not"}) -> ${y.verdict ?? "no answer"} (${y.accepted ? "accepted" : "not"})`),
+    ...notes,
   ].join("\n");
 }

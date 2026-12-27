@@ -7,7 +7,10 @@ export type Rating = "up" | "down" | FeedbackLabel;
 /** callback_id of the note's modal. */
 export const NOTE_VIEW = "triage.note";
 
-/** Button action of a rating; its value is `<record key>|<rating>`. Not `<skill>:<action>`. */
+/**
+ * Button action of a rating; its value is `<record key>|<rating>`, a reason label with `:<verdict>`, the one it was
+ * clicked on (an incident update may change the record's). Not `<skill>:<action>`.
+ */
 export const RATE_ACTION = "triage.rate";
 /** Button action that splits an alert out of its incident; its value is the incident member's id. */
 export const SPLIT_ACTION = "triage.split";
@@ -327,7 +330,7 @@ export function renderTriage(o: {
 
   if (o.footer) blocks.push(context(footerText(L, o.footer)));
   if (o.ratingKey && full) {
-    const value = (r: Rating) => `${o.ratingKey}|${r}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
+    const value = (r: Rating) => `${o.ratingKey}|${r}${o.labels ? `:${out.verdict}` : ""}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
     const button = (r: Rating, text: string) => ({ type: "button", action_id: `${RATE_ACTION}.${r}`, text: { type: "plain_text", text }, value: value(r) });
     blocks.push({
       type: "actions",

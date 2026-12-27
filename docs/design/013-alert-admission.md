@@ -289,6 +289,10 @@ Triage handles a sampled alert like any other, and its 👍/👎 is the label fo
 2. Find the sampled notification's Slack thread (the caller stores `id` with the notification). The event's `firing_started_at`, when present, is an extra check that it is the same firing. Triage's reply in it carries message metadata whose `record` is the run record key (`replyMetadata`, 006).
 3. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` equals the record key.
 
+With `triage.feedback.enabled` there are no thumbs: the objects carry `label`, and the last one of all users counts
+(006 §12). `normal` says the alert needed no one, so suppressing it was right; `real` says it was wrong; `wrong` rates
+triage's conclusion, not the alert: leave that sample out.
+
 When the reply's metadata has `triage` (a burst member shown under its leader's triage), the record and its ratings belong to the leader's triage, not to the sampled group: count them separately or leave them out.
 
 ## 10. Slack commands

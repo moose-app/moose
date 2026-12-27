@@ -411,12 +411,13 @@ export function createSlack(
     const messageTs = (body as { message?: { ts?: string } }).message?.ts;
     const value = (action as { value?: string }).value ?? "";
     try {
-      // First: Slack's trigger_id lasts 3 s. The label is recorded whether or not the modal opens.
+      // Slack's trigger_id lasts 3 s. Not awaited before onRate: the client's retries would delay the label.
       const view = hooks.noteView(value, channel);
       const trigger = (body as { trigger_id?: string }).trigger_id;
-      if (view && trigger) await safely("note", () => app.client.views.open({ trigger_id: trigger, view: view as never }).then(() => {}), { action: "triage.rate" });
+      const opened = view && trigger ? safely("note", () => app.client.views.open({ trigger_id: trigger, view: view as never }).then(() => {}), { action: "triage.rate" }) : undefined;
       const text = await hooks.onRate(value, body.user.id, { channel, ...(messageTs && { messageTs }) });
       if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.rate" });
+      await opened;
     } catch (err) {
       log.error({ err }, "triage rating failed");
     }

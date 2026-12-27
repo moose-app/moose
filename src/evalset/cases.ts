@@ -1,12 +1,12 @@
 // Eval cases from triage's run records and reason labels (docs/design/006-alert-triage.md §12). Real cases stay in
 // internal storage: they are written outside any git checkout, and the holdout set apart from the dev set.
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ArtifactStore } from "../artifacts/index.js";
 import type { AlertEvent } from "../triage/event.js";
 import type { TriageOutput } from "../triage/output.js";
 import { FEEDBACK_LABELS, type FeedbackLabel } from "../triage/render.js";
-import { recordKey } from "../triage/service.js";
+import { outcomeDir, recordKey } from "../triage/service.js";
 
 export const OUTCOME_KINDS = ["alert_resolved", "ticket_closed", "mr_merged", "mr_reverted"] as const;
 export type OutcomeKind = (typeof OUTCOME_KINDS)[number];
@@ -22,6 +22,8 @@ export interface Label {
   user: string;
   at: string;
   record: string;
+  /** The verdict the label was clicked on. */
+  verdict?: TriageOutput["verdict"];
   note?: string;
 }
 
@@ -45,6 +47,10 @@ interface StoredRun {
   groups?: { groupKey: string; labels: Record<string, string> }[];
   message?: string;
   requested?: boolean;
+  /** Context a case doesn't hold: the incident's other alerts, a request's thread, an earlier incident update. */
+  incident?: string[];
+  thread?: boolean;
+  superseded?: unknown[];
   phases?: { full?: { output?: TriageOutput }; firstLook?: { output?: TriageOutput } };
 }
 
@@ -52,6 +58,8 @@ export interface ExportSummary {
   /** Triaged firings with an answer. */
   triaged: number;
   labelled: number;
+  /** Labelled firings left out: their runs read more than a case holds. */
+  skipped: number;
   dev: number;
   holdout: number;
 }
@@ -69,7 +77,7 @@ const json = async <T>(store: ArtifactStore, key: string): Promise<T | undefined
 const shown = (r: StoredRun) => r.phases?.full?.output ?? r.phases?.firstLook?.output;
 
 /** Every labelled firing of the store as a case. A firing without a label is no case: silence is not success. */
-export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCase[]; triaged: number }> {
+export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCase[]; triaged: number; skipped: string[] }> {
   const { keys } = await store.list("triage/");
   const under = (dir: string) => keys.filter((k) => k.startsWith(`${dir}/`) && k.endsWith(".json")).sort();
   // A `triage again` has a record of its own: one firing, one case.
@@ -81,6 +89,7 @@ export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCas
     firings.set(base, [...(firings.get(base) ?? []), { record: key.slice(0, -"/run.json".length), run }]);
   }
   const cases: EvalCase[] = [];
+  const skipped: string[] = [];
   for (const [base, records] of firings) {
     const history: Label[] = [];
     for (const { record } of records) {
@@ -89,7 +98,7 @@ export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCas
       for (const k of under(`${record}/feedback`)) {
         const f = await json<Label>(store, k);
         if (!f || !FEEDBACK_LABELS.includes(f.label)) continue;
-        history.push({ label: f.label, user: f.user, at: f.at, record });
+        history.push({ label: f.label, user: f.user, at: f.at, record, ...(f.verdict && { verdict: f.verdict }) });
       }
       // Each note goes to its author's latest click of that label before it.
       for (const n of notes) {
@@ -101,9 +110,14 @@ export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCas
     const last = history.at(-1);
     if (!last) continue;
     const { run } = records.find((r) => r.record === last.record)!;
+    const id = base.slice("triage/".length).replace("/", "_");
+    if (run.incident?.length || run.thread || run.superseded?.length) {
+      skipped.push(id);
+      continue;
+    }
     const outcomes: Outcome[] = [];
     for (const dir of new Set([base, ...records.map((r) => r.record)])) {
-      for (const k of under(`${dir}/outcome`)) {
+      for (const k of under(outcomeDir(dir))) {
         const o = await json<Outcome>(store, k);
         if (o) outcomes.push(o);
       }
@@ -112,7 +126,7 @@ export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCas
     const message = run.requested && run.alert.identity === "o2" ? undefined : run.message;
     cases.push({
       v: 1,
-      id: base.slice("triage/".length).replace("/", "_"),
+      id,
       record: base,
       audience: [...new Set([run.alert.channel, ...(run.threads ?? []).map((t) => t.channel)])].map((c) => ({ kind: "place", place: `slack:${c}` })),
       input: {
@@ -120,17 +134,20 @@ export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCas
         ...(run.groups && { groups: run.groups }),
         ...(message && { message }),
       },
-      expected: { label: last.label, verdict: shown(run)!.verdict, ...(last.note && { note: last.note }) },
+      expected: { label: last.label, verdict: last.verdict ?? shown(run)!.verdict, ...(last.note && { note: last.note }) },
       history,
       outcomes: outcomes.sort((a, b) => a.at.localeCompare(b.at)),
     });
   }
-  return { cases, triaged: firings.size };
+  return { cases, triaged: firings.size, skipped };
 }
+
+/** `path` with its symlinks followed, as far as it exists. */
+const real = (path: string): string => (existsSync(path) ? realpathSync(path) : join(real(dirname(path)), basename(path)));
 
 /** A real case must not end up in a repository. */
 function outside(dir: string): string {
-  const full = resolve(dir);
+  const full = real(resolve(dir));
   for (let d = full; ; d = dirname(d)) {
     if (existsSync(join(d, ".git"))) throw new Error(`${dir} is inside a git checkout: cases stay in internal storage`);
     if (d === dirname(d)) return full;
@@ -147,9 +164,11 @@ export async function exportCases(store: ArtifactStore, o: { dev: string; holdou
   const dev = outside(o.dev);
   const holdout = outside(o.holdout);
   if (within(dev, holdout) || within(holdout, dev)) throw new Error("the dev and holdout directories must be apart");
-  const { cases, triaged } = await buildCases(store);
+  const { cases, triaged, skipped } = await buildCases(store);
   for (const dir of [dev, holdout]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const summary = { triaged, labelled: cases.length, dev: 0, holdout: 0 };
+  const summary = { triaged, labelled: cases.length + skipped.length, skipped: skipped.length, dev: 0, holdout: 0 };
+  // An earlier export may have written a firing that is left out now.
+  for (const id of skipped) for (const dir of [dev, holdout]) rmSync(join(dir, `${id}.json`), { force: true });
   for (const c of cases) {
     const held = c.input.alert.firingStartedAt / 1000 >= o.holdoutFrom.getTime();
     summary[held ? "holdout" : "dev"]++;

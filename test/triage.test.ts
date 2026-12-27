@@ -1,13 +1,13 @@
 import { pino } from "pino";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { exportCases, type EvalCase } from "../src/evalset/cases.js";
-import { accepted, compare, replayCase, type Results } from "../src/evalset/replay.js";
+import { accepted, compare, replayAll, replayCase, type CaseResult, type Results } from "../src/evalset/replay.js";
 import { loadConfig } from "../src/config/index.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
@@ -1719,7 +1719,7 @@ describe("the memory of a thread's triage, as handover reads it", () => {
 });
 
 describe("reason labels and eval cases", () => {
-  const fbCfg = loadConfig(env, () => `${cfgYaml}  feedback: { enabled: true }\n`);
+  const fbCfg = loadConfig(env, () => `${cfgYaml}  feedback: { enabled: true }\nartifacts: { s3: { bucket: made-up } }\n`);
   const key = recordKey(alert);
   const verdicts = () => fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
   const tick = () => {
@@ -1739,7 +1739,7 @@ describe("reason labels and eval cases", () => {
   it("offers three reasons in place of thumbs, and a note that never changes which label is last", async () => {
     const { t, store, calls } = await labelled();
     const reply = blockText(calls.at(-1)!.m!);
-    for (const label of ["real", "normal", "wrong"]) expect(reply).toContain(`${key}|${label}`);
+    for (const label of ["real", "normal", "wrong"]) expect(reply).toContain(`${key}|${label}:real|`);
     expect(reply).not.toContain("triage.rate.up");
     const view = t.noteView(`${key}|wrong`, "C1")!;
     expect(view.callback_id).toBe("triage.note");
@@ -1755,7 +1755,7 @@ describe("reason labels and eval cases", () => {
     const dir = mkdtempSync(join(tmpdir(), "evalset-"));
     try {
       const to = { dev: join(dir, "dev"), holdout: join(dir, "holdout"), holdoutFrom: new Date("2027-01-01") };
-      expect(await exportCases(store, to)).toEqual({ triaged: 1, labelled: 1, dev: 1, holdout: 0 });
+      expect(await exportCases(store, to)).toEqual({ triaged: 1, labelled: 1, skipped: 0, dev: 1, holdout: 0 });
       const file = readdirSync(to.dev)[0]!;
       const c = JSON.parse(readFileSync(join(to.dev, file), "utf8")) as EvalCase;
       expect(c.expected).toEqual({ label: "normal", verdict: "real" });
@@ -1772,6 +1772,22 @@ describe("reason labels and eval cases", () => {
       await expect(exportCases(store, { ...to, holdout: join(to.dev, "held") })).rejects.toThrow("apart");
       mkdirSync(join(dir, "repo", ".git"), { recursive: true });
       await expect(exportCases(store, { ...to, dev: join(dir, "repo", "dev") })).rejects.toThrow("git checkout");
+      // Symlinks are followed: into a checkout, or onto the other set.
+      symlinkSync(join(dir, "repo"), join(dir, "link"));
+      await expect(exportCases(store, { ...to, dev: join(dir, "link", "dev") })).rejects.toThrow("git checkout");
+      symlinkSync(to.holdout, join(dir, "same"));
+      await expect(exportCases(store, { ...to, dev: join(dir, "same") })).rejects.toThrow("apart");
+      // The verdict is the one clicked on, whatever the record says by now.
+      await t.onRate(`${key}|wrong:false_positive`, "U3", { channel: "C1" });
+      await exportCases(store, to);
+      expect(JSON.parse(readFileSync(join(to.dev, file), "utf8")).expected).toEqual({ label: "wrong", verdict: "false_positive" });
+      // A run that read more than a case holds leaves the firing out, and an earlier case of it goes.
+      const rec = JSON.parse((await store.get(`${key}/run.json`))!.body);
+      for (const more of [{ incident: ["other"] }, { thread: true }, { superseded: [{}] }]) {
+        await store.put(`${key}/run.json`, JSON.stringify({ ...rec, ...more }));
+        expect(await exportCases(store, to)).toEqual({ triaged: 1, labelled: 1, skipped: 1, dev: 0, holdout: 0 });
+        expect(readdirSync(to.dev)).toEqual([]);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1782,7 +1798,7 @@ describe("reason labels and eval cases", () => {
     await t.onRate(`${key}|up`, "U1", { channel: "C1" });
     const dir = mkdtempSync(join(tmpdir(), "evalset-"));
     try {
-      expect(await exportCases(store, { dev: join(dir, "a"), holdout: join(dir, "b"), holdoutFrom: new Date("2027-01-01") })).toEqual({ triaged: 1, labelled: 0, dev: 0, holdout: 0 });
+      expect(await exportCases(store, { dev: join(dir, "a"), holdout: join(dir, "b"), holdoutFrom: new Date("2027-01-01") })).toEqual({ triaged: 1, labelled: 0, skipped: 0, dev: 0, holdout: 0 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1809,11 +1825,34 @@ describe("reason labels and eval cases", () => {
     await expect(replayCase({ ...made, input: { alert: { ...alert, org: "other" } } }, { cfg, runs, log })).rejects.toThrow("not triaged");
   });
 
+  it("keeps failed cases apart, goes on past a case that throws, and stops when O2 is down", async () => {
+    const broken = await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, { state: "failed", reason: "gateway 429" }]), log });
+    expect(broken).toMatchObject({ accepted: false, error: "failed: gateway 429", phases: { full: { state: "failed" } } });
+    expect(await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, "refuse"]), log })).toMatchObject({ error: "the full run didn't start" });
+
+    const lost = { ...made, id: "lost", input: { alert: { ...alert, org: "gone" } } };
+    const got: CaseResult[] = [];
+    await replayAll([lost, made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => [] } }, (r) => got.push(r));
+    expect(got.map((r) => [r.id, r.error?.includes("not triaged") ?? false, r.accepted])).toEqual([["lost", true, false], ["made-up", false, true]]);
+    await expect(replayAll([made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => ["o2"] } }, () => {})).rejects.toThrow("o2 is unavailable");
+
+    const results = (name: string, cases: CaseResult[]): Results => ({ v: 1, name, at: "", cases });
+    const text = compare(results("old", got), results("new", [{ ...got[1]!, error: "failed: down", accepted: false }]));
+    expect(text).toContain("No case ran through in both results.");
+    expect(text).toContain("new made-up: failed: down");
+    expect(compare(results("v", got), results("w", got))).toContain("v: accepted 1/1 (100%)");
+  });
+
+  it("asks for a bucket to keep labels in", () => {
+    expect(() => loadConfig(env, () => `${cfgYaml}  feedback: { enabled: true }\n`)).toThrow("artifacts.s3.bucket");
+  });
+
   it("grades against the label, and compares two versions on the cases both ran", () => {
     expect(accepted({ label: "normal", verdict: "real" }, "false_positive")).toBe(true);
     expect(accepted({ label: "real", verdict: "real" }, "unconfirmed")).toBe(false);
     expect(accepted({ label: "wrong", verdict: "real" }, "false_positive")).toBe(true);
     expect(accepted({ label: "wrong", verdict: "real" }, "real")).toBe(false);
+    expect(accepted({ label: "wrong", verdict: "real" }, "duplicate")).toBe(false);
     expect(accepted({ label: "wrong", verdict: "real" }, "unconfirmed")).toBe(false);
     expect(accepted({ label: "real", verdict: "real" }, undefined)).toBe(false);
     const results = (name: string, ok: boolean, costUsd: number): Results => ({ v: 1, name, at: "", cases: [{ id: "a", accepted: ok, verdict: ok ? "real" : "unconfirmed", costUsd, durationMs: 2000 }] });

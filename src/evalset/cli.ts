@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { pino } from "pino";
 import { S3ArtifactStore } from "../artifacts/index.js";
+import { outcomeDir } from "../triage/service.js";
 import { exportCases, OUTCOME_KINDS, type EvalCase, type OutcomeKind } from "./cases.js";
-import { compare, replayCase, type CaseResult, type Results } from "./replay.js";
+import { compare, replayAll, type Results } from "./replay.js";
 
 const USAGE = `usage:
   evalset export --bucket B --dev DIR --holdout DIR --holdout-from YYYY-MM-DD
@@ -16,11 +17,20 @@ const USAGE = `usage:
 export async function evalsetMain(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const option = { type: "string" } as const;
-  const { values: v, positionals } = parseArgs({
-    args: rest,
-    allowPositionals: true,
-    options: { bucket: option, dev: option, holdout: option, "holdout-from": option, record: option, kind: option, ref: option, cases: option, out: option, name: option },
-  });
+  const parse = () =>
+    parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: { bucket: option, dev: option, holdout: option, "holdout-from": option, record: option, kind: option, ref: option, cases: option, out: option, name: option },
+    });
+  let args: ReturnType<typeof parse>;
+  try {
+    args = parse();
+  } catch (err) {
+    console.error(`${(err as Error).message}\n${USAGE}`);
+    return 2;
+  }
+  const { values: v, positionals } = args;
   const need = (name: keyof typeof v): string => {
     const x = v[name];
     if (!x) throw new Error(`--${name} is required\n${USAGE}`);
@@ -32,7 +42,7 @@ export async function evalsetMain(argv: string[]): Promise<number> {
       if (Number.isNaN(holdoutFrom.getTime())) throw new Error("--holdout-from is not a date");
       const s = await exportCases(new S3ArtifactStore({ bucket: need("bucket") }), { dev: need("dev"), holdout: need("holdout"), holdoutFrom });
       const ratio = s.triaged ? Math.round((100 * s.labelled) / s.triaged) : 0;
-      console.log(`triaged ${s.triaged}, labelled ${s.labelled} (${ratio}%); dev ${s.dev}, holdout ${s.holdout}`);
+      console.log(`triaged ${s.triaged}, labelled ${s.labelled} (${ratio}%), ${s.skipped} left out (incident or thread context); dev ${s.dev}, holdout ${s.holdout}`);
     } else if (command === "outcome") {
       const record = need("record");
       const kind = need("kind") as OutcomeKind;
@@ -40,7 +50,7 @@ export async function evalsetMain(argv: string[]): Promise<number> {
       const store = new S3ArtifactStore({ bucket: need("bucket") });
       if (!(await store.get(`${record}/run.json`))) throw new Error(`no run record ${record}`);
       const at = new Date();
-      await store.put(`${record}/outcome/${at.getTime()}-${kind}.json`, JSON.stringify({ kind, at: at.toISOString(), ...(v.ref && { ref: v.ref }) }));
+      await store.put(`${outcomeDir(record)}/${at.getTime()}-${kind}.json`, JSON.stringify({ kind, at: at.toISOString(), ...(v.ref && { ref: v.ref }) }));
     } else if (command === "replay") {
       await replay(need("cases"), need("out"), v.name);
     } else if (command === "compare" && positionals.length === 2) {
@@ -76,10 +86,12 @@ async function replay(dir: string, out: string, name?: string): Promise<void> {
   const mcp = await startMcp(cfg, log);
   try {
     const runs = createRunManager(cfg, { llmModels: createLlmModels(cfg), index, log, mcp, executor: createSkillExecutor(cfg, index, log) });
-    const results: CaseResult[] = [];
-    for (const c of cases) results.push(await replayCase(c, { cfg, runs, log }));
-    const r: Results = { v: 1, name: name ?? entryVersions(cfg, index).triage ?? "unnamed", at: new Date().toISOString(), cases: results };
-    writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
+    const r: Results = { v: 1, name: name ?? entryVersions(cfg, index).triage ?? "unnamed", at: new Date().toISOString(), cases: [] };
+    await replayAll(cases, { cfg, runs, mcp, log }, (result) => {
+      r.cases.push(result);
+      // Written as cases end: an abort keeps what ran.
+      writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
+    });
     console.log(compare(r, r).split("\n")[0]);
   } finally {
     await mcp.close();

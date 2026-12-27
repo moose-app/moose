@@ -275,9 +275,15 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref()
 
 /** A run record's key, as recordKey() writes it. */
 const RECORD_KEY = String.raw`triage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-]+-[0-9a-f]{16}`;
-// `<record key>|<rating>`, then the triage's traceparent on buttons that carry it.
-const RATING = new RegExp(String.raw`^(${RECORD_KEY})\|(up|down|real|normal|wrong)(?:\|(00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]))?$`);
+// `<record key>|<rating>[:<verdict>]`, then the triage's traceparent on buttons that carry it.
+const RATING = new RegExp(String.raw`^(${RECORD_KEY})\|(up|down|real|normal|wrong)(?::(real|false_positive|duplicate|unconfirmed))?(?:\|(00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]))?$`);
 const RECORD = new RegExp(`^${RECORD_KEY}$`);
+
+/**
+ * Where a record's outcomes live: apart from the records' directories, so that a recovery of a firing without a
+ * record costs the triage digest no read.
+ */
+export const outcomeDir = (record: string): string => record.replace(/^triage\//, "triage/outcomes/");
 
 /** The snapshot of a triage's final reply: the first look is 2, the pending reply 1. */
 const FINAL_SEQ = 3;
@@ -458,12 +464,12 @@ export class TriageService {
     if (server) await this.start(e, server, { burst: true });
   }
 
-  /** Records that a firing recovered, next to its run record, whether or not that is written yet. */
+  /** Records that a firing recovered, whether or not its run record is written yet. */
   private async recovered(e: AlertEvent): Promise<void> {
     const t = this.o.cfg.triage;
     if (!t.feedback.enabled || !this.o.store || e.status !== "resolved" || !t.channels.includes(e.channel) || typeof this.serverOf(e) !== "string") return;
     try {
-      await this.o.store.put(`${recordKey(e)}/outcome/alert_resolved.json`, JSON.stringify({ kind: "alert_resolved", at: this.now().toISOString() }), { ifNoneMatch: "*" });
+      await this.o.store.put(`${outcomeDir(recordKey(e))}/alert_resolved.json`, JSON.stringify({ kind: "alert_resolved", at: this.now().toISOString() }), { ifNoneMatch: "*" });
     } catch (err) {
       // O2 edits its post again: the first time counts.
       if (!(err instanceof PreconditionError)) this.o.log.warn({ err, channel: e.channel, ts: e.ts }, "triage: outcome not saved");
@@ -1180,7 +1186,10 @@ export class TriageService {
         ...(this.o.version && { version: this.o.version }),
         ...(traceId && { traceId }),
         packs,
-        // What an eval case is made of (src/evalset/): the post the runs read.
+        // What an eval case is made of (src/evalset/): the post the runs read, and whether they got more than a case
+        // holds (an incident's alerts, a request's thread), so that export leaves the firing out.
+        ...(this.o.cfg.triage.feedback.enabled && grouped.length > 0 && { incident: grouped.map((m) => m.firing) }),
+        ...(this.o.cfg.triage.feedback.enabled && run.thread?.length && { thread: true }),
         ...(this.o.cfg.triage.feedback.enabled && { requested: run.requested ?? false, ...(message && { message: redact(message.slice(0, MESSAGE_CHARS), { keepUrls: true }).text }) }),
         phases,
         ...(unreadNames(unread).length > 0 && { unread }),
@@ -1660,9 +1669,9 @@ export class TriageService {
   async onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined> {
     const m = RATING.exec(value);
     if (!m) return undefined;
-    const [, key, rating, traceparent] = m as unknown as [string, string, Rating, string | undefined];
+    const [, key, rating, verdict, traceparent] = m as unknown as [string, string, Rating, string | undefined, string | undefined];
     const at = this.now();
-    const fb = { v: 1, ...(rating === "up" || rating === "down" ? { rating } : { label: rating }), user, at: at.toISOString(), channel: where.channel, ...(where.messageTs && { messageTs: where.messageTs }) };
+    const fb = { v: 1, ...(rating === "up" || rating === "down" ? { rating } : { label: rating, ...(verdict && { verdict }) }), user, at: at.toISOString(), channel: where.channel, ...(where.messageTs && { messageTs: where.messageTs }) };
     this.o.log.info({ record: key, rating, user, channel: where.channel }, "triage rated");
     recordTriageRating({ record: key, sessionId: `triage:${key.slice("triage/".length)}`, rating, user, channel: where.channel, ...(traceparent && { traceparent }) });
     await this.save(`${key}/feedback/${at.getTime()}-${user}.json`, fb);
