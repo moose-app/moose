@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { pipeline } from "node:stream";
 import { BlockList, connect, createServer as createTcpServer, isIP, type Server as TcpServer, type Socket } from "node:net";
@@ -112,6 +112,10 @@ export interface ModelGrant {
 }
 
 const MAX_MODEL_REQUEST_BYTES = 32 << 20;
+/** Bounds the request bodies buffered at once. */
+const MAX_MODEL_REQUESTS_IN_FLIGHT = 4;
+/** Bounds what idle and refused connections hold. Room past the requests in flight, so that one more gets its 429. */
+const MAX_MODEL_CONNECTIONS = 16;
 
 // What of a request reaches the gateway: what the harness sends. Gateways and providers act on other fields, and some
 // of those fetch a URL or run a tool on their side, which would be a way out past the egress allowlist.
@@ -166,6 +170,18 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
     const wanted = Buffer.from(`Bearer ${g?.token}`);
     if (!g || given.length !== wanted.length || !timingSafeEqual(given, wanted)) return refuse(401, "unknown token");
     if (req.method !== "POST" || req.url !== "/v1/chat/completions") return refuse(404, "only chat completions");
+    if (g.open.size >= MAX_MODEL_REQUESTS_IN_FLIGHT) return refuse(429, "too many model requests at once");
+    // Counted before the body is read: unfinished uploads take a place, and revoke() cuts them.
+    g.open.add(res);
+    let up: ClientRequest | undefined;
+    // On the socket too: before Node 24.17, a pipelined response still waiting its turn never closes.
+    const release = () => {
+      req.socket.off("close", release);
+      g.open.delete(res);
+      up?.destroy();
+    };
+    res.on("close", release);
+    req.socket.on("close", release);
     const chunks: Buffer[] = [];
     let size = 0;
     try {
@@ -177,6 +193,8 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
     } catch {
       return;
     }
+    // Released already: nothing would end a call to the gateway.
+    if (req.socket.destroyed) return;
     let body: Record<string, unknown>;
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
@@ -192,21 +210,18 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
     if (dropped.size) o.log.info({ fields: [...dropped] }, "model request fields not forwarded");
     // Re-encoded: the gateway gets what was checked, not a second `model` key it might read instead.
     const data = Buffer.from(JSON.stringify(checked));
-    const up = send(upstream, { method: "POST", headers: { authorization: `Bearer ${o.apiKey}`, "content-type": "application/json", "content-length": data.length } }, (from) => {
+    up = send(upstream, { method: "POST", headers: { authorization: `Bearer ${o.apiKey}`, "content-type": "application/json", "content-length": data.length } }, (from) => {
       res.writeHead(from.statusCode!, { "content-type": from.headers["content-type"] ?? "application/json" });
       from.pipe(res);
       from.on("error", () => res.destroy());
-    });
-    g.open.add(res);
-    res.on("close", () => {
-      g.open.delete(res);
-      up.destroy();
     });
     up.on("error", (err) => (res.headersSent ? res.destroy() : refuse(502, `the gateway could not be reached: ${err.message}`)));
     up.end(data);
   }
 
   const server = createServer(guarded(o.log, handle, (_req, res) => (res.headersSent ? res.destroy() : refusal(res)(400, "the request could not be handled"))));
+
+  server.maxConnections = MAX_MODEL_CONNECTIONS;
 
   return {
     server,

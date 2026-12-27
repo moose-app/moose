@@ -69,6 +69,6 @@ journalctl -u 'moose-agent@*' -u moose-runner -u moose-egress-proxy
   file of the base commit (`chmod` on a checked-in script) is refused.
 - The model proxy forwards only the fields, tools and content kinds the harness sends; a new harness release that
   sends another field shows as "model request fields not forwarded" in the runner's log.
-- The model proxy bounds a job by requests (twice `maxTurns`), not tokens: the token and cost limits count what the
-  harness reports, and the gateway key's budget bounds the rest.
+- The model proxy takes 4 requests of a job at once, on at most 16 connections. It bounds a job by requests (twice `maxTurns`), not tokens:
+  the token and cost limits count what the harness reports, and the gateway key's budget bounds the rest.
 - Events of a run stay on the host's trace; the job's result carries the counts, not the events.
