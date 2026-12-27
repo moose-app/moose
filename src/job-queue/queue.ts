@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { z } from "zod";
@@ -17,6 +18,8 @@ const TICK_MS = 1_000;
 const REAP_LIMIT = 20;
 /** Claims waiting at once per runner and Pod: each one queries the database every second. */
 const MAX_POLLS = 4;
+/** Results being received at once per runner and Pod: each holds several copies of up to 16 MB. */
+const MAX_UPLOADS = 2;
 const MAX_REQUEST_BYTES = 1024;
 const JOB_PATH = new RegExp(`^${RUNNER_PATH}/jobs/([0-9a-f-]{36})/(heartbeat|complete)$`);
 
@@ -49,6 +52,7 @@ export function createJobQueue(o: JobQueueOptions) {
   let graced = false;
   let lastOk = Date.now();
   const polls = new Map<string, number>();
+  const uploads = new Map<string, number>();
   let timer: NodeJS.Timeout | undefined;
 
   /** No transaction for `outageMs` is an outage; a single failed one is not. The sweep keeps an idle Pod's clock. */
@@ -129,6 +133,27 @@ export function createJobQueue(o: JobQueueOptions) {
     }
   }
 
+  async function complete(runner: string, id: string, req: IncomingMessage, res: ServerResponse): Promise<Job> {
+    const active = uploads.get(runner) ?? 0;
+    if (active >= MAX_UPLOADS) {
+      // The body stays unread.
+      res.setHeader("connection", "close");
+      throw new HttpError(429, "too_many_uploads", `at most ${MAX_UPLOADS} results at once per runner`, 5);
+    }
+    uploads.set(runner, active + 1);
+    try {
+      const { epoch, state, result } = parse(completeRequestSchema, await readBody(req, MAX_RESULT_BYTES, 413));
+      return await transaction(async (tx) => {
+        await own(tx, runner, id);
+        const job = await jobs.complete(tx, { jobId: id, epoch }, { state, result });
+        await wake(tx, job);
+        return job;
+      });
+    } finally {
+      uploads.set(runner, uploads.get(runner)! - 1);
+    }
+  }
+
   /** The job, if it is this runner's: another's, and an unknown one, answer like a lost lease. */
   async function own(tx: Tx, runner: string, id: string): Promise<Job> {
     const job = await jobs.get(tx, id);
@@ -164,13 +189,7 @@ export function createJobQueue(o: JobQueueOptions) {
         });
         return sendJson(res, reply);
       }
-      const { epoch, state, result } = parse(completeRequestSchema, await readBody(req, MAX_RESULT_BYTES, 413));
-      const done = await transaction(async (tx) => {
-        await own(tx, name, id);
-        const job = await jobs.complete(tx, { jobId: id, epoch }, { state, result });
-        await wake(tx, job);
-        return job;
-      });
+      const done = await complete(name, id, req, res);
       log.info({ jobId: id, runner, state: done.state }, "job completed");
       sendJson(res, { state: done.state, result: done.result });
     } catch (err) {

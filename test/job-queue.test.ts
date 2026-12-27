@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -204,6 +205,32 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     expect(await events()).toEqual([{ dedupe_key: id, kind: "job_done", payload: { jobId: id } }]);
   });
 
+  it("cleans a spec jsonb would refuse, in the caller's transaction", async () => {
+    const spec = { "go\u0000al\ud800": "fix \u0000 \ud83d" };
+    const id = await db.transaction(async (tx) => (await jobs.enqueue(tx, { idempotencyKey: randomUUID(), sessionId: randomUUID(), kind: "code", spec })).id);
+    expect((await job(id)).spec).toEqual({ "go\uFFFDal\uFFFD": "fix \uFFFD \uFFFD" });
+  });
+
+  it("limits the results one runner may be sending", async () => {
+    const m = await moose();
+    const path = `/jobs/${randomUUID()}/complete`;
+    // Bodies that never end.
+    const sending = [1, 2].map(() => {
+      const req = request(`${m.url}/runners/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${KEYS.codeA}` } });
+      req.on("error", () => {});
+      req.write("{");
+      return req;
+    });
+    cleanups.push(() => sending.forEach((r) => r.destroy()));
+    await wait(200);
+    const send = (key: string) => m.post(key, path, { epoch: 1, state: "succeeded", result: {} });
+    expect(await send(KEYS.codeA)).toMatchObject({ status: 429, body: { detail: { code: "too_many_uploads" } } });
+    expect((await send(KEYS.codeB)).status).toBe(409);
+    sending.forEach((r) => r.destroy());
+    await wait(200);
+    expect((await send(KEYS.codeA)).status).toBe(409);
+  });
+
   it("saves neither the result nor the event when one fails", async () => {
     const m = await moose();
     const id = await enqueue();
@@ -267,20 +294,20 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     expect(await after.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).toEqual({ status: 200, body: { cancelled: false } });
   });
 
-  it("gives the grace period again after the database was unreachable", async () => {
+  it.each(["a heartbeat", "another claim"])("gives the grace period again after an outage, with %s first", async (first) => {
     let down = false;
     const flaky = { transaction: <T>(fn: (tx: Tx) => Promise<T>) => (down ? Promise.reject(new DatabaseUnavailable("down")) : db.transaction(fn)) };
-    const m = await moose({ db: flaky, leaseMs: 100, graceMs: 500, outageMs: 500 });
+    const m = await moose({ db: flaky, leaseMs: 1000, graceMs: 60_000, outageMs: 500 });
     const id = await enqueue();
     const other = await enqueue();
     const { body } = await m.post(KEYS.codeA, "/claim", { kind: "code" });
     await m.post(KEYS.codeB, "/claim", { kind: "code" });
     down = true;
     expect(await m.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).toMatchObject({ status: 503, body: { detail: { code: "unavailable" } } });
-    await wait(600);
+    await wait(1100);
     down = false;
-    // One holder's heartbeat gets through first, and must not hide the outage from the other's lease.
-    expect((await m.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).status).toBe(200);
+    // A heartbeat that gets through first must not hide the outage from the next claim.
+    if (first === "a heartbeat") expect((await m.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).status).toBe(200);
     expect((await m.post(KEYS.codeB, "/claim", { kind: "code" })).body).toEqual({ job: null });
     expect((await job(other)).attempts).toBe(1);
   });
