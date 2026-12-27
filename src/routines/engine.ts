@@ -30,7 +30,11 @@ export class Stop extends Error {
 
 /** The period failed for real: a step after its retry, the classify run without a degrade step, a delivery. */
 export class PeriodFailed extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** Only a stop or freeze kept the report back. */
+    readonly refused = false,
+  ) {
     super(message);
     this.name = "PeriodFailed";
   }

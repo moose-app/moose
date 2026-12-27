@@ -19,7 +19,7 @@ import { Inflight } from "./inflight.js";
 import { stripMention } from "./mention.js";
 import { boltLogger, superviseSocket } from "./socket.js";
 import { parseCommand, type CommandHandler } from "../write-controls/commands.js";
-import { WriteRefused } from "../write-controls/gate.js";
+import { isDeliberate, WriteRefused } from "../write-controls/gate.js";
 
 /** Bolt's event types omit `files`, but a mention or DM posted with an upload carries them. */
 const fileCount = (e: object) => (e as { files?: unknown[] }).files?.length ?? 0;
@@ -188,8 +188,8 @@ export function createSlack(
     } catch (err) {
       const run = inboxRun.getStore();
       if (run && (run.failed !== undefined || run.signal.aborted)) throw err;
-      // A refusal is deliberate: keep it out of error alerts.
-      if (err instanceof WriteRefused) log.info({ taskId: task.id, reason: err.reason }, "task refused");
+      // A stop or freeze is deliberate: keep it out of error alerts.
+      if (isDeliberate(err)) log.info({ taskId: task.id, reason: err.reason }, "task refused");
       else log.error({ err, taskId: task.id }, "task failed");
       // Let a retry of this event run again instead of dropping it as a duplicate.
       if (!run) await dedupe.forget(task.id);
@@ -436,7 +436,7 @@ export function createSlack(
           const text = await router.handleAction(actionId, value, { id: user }, channel);
           if (text) await safely("respond", () => respond({ replace_original: true, text }).then(() => {}), { actionId });
         } catch (err) {
-          if (err instanceof WriteRefused) log.info({ actionId, reason: err.reason }, "action refused");
+          if (isDeliberate(err)) log.info({ actionId, reason: err.message }, "action refused");
           else log.error({ err, actionId }, "action failed");
           const failed = err instanceof WriteRefused ? err.message : "That didn't work. It has been logged.";
           await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: failed }).then(() => {}), { actionId });

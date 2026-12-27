@@ -7,6 +7,7 @@ import { REPAIR_VALID } from "../runs/output.js";
 import type { SkillExecutor } from "../sandbox/exec.js";
 import { endRoutineSpan, spanTraceId, startRoutineSpan, traceparentOf } from "../telemetry/spans.js";
 import { PeriodFailed, runPipeline, Stop, type PeriodHandle } from "./engine.js";
+import { isDeliberate } from "../write-controls/gate.js";
 import { acquireLease, LEASE_TIMING, type Lease, type LeaseTiming } from "./lease.js";
 import { DeliveryError, deliveryTargets, type OwnerNotice, type Outbox } from "./delivery.js";
 import {
@@ -92,6 +93,7 @@ export interface PeriodStatus {
   runIds: string[];
   delivered: string[];
   reason?: string;
+  refused?: boolean;
 }
 
 export interface RoutinesOptions {
@@ -403,7 +405,7 @@ export function createRoutines(o: RoutinesOptions) {
       } else {
         reason = stop?.kind === "deadline" ? "deadline" : errText(err);
         await p
-          .update(() => ({ state: "failed", reason, degraded: p.degraded }))
+          .update(() => ({ state: "failed", reason, degraded: p.degraded, ...(err instanceof PeriodFailed && err.refused && { refused: true }) }))
           .catch((e: unknown) => log.error({ ...fields, err: errText(e) }, "could not record the period's failure"));
         if (!(err instanceof PeriodFailed) && !stop) log.error({ ...fields, err }, "period failed");
         else log.warn({ ...fields, reason }, "period failed");
@@ -500,6 +502,7 @@ export function createRoutines(o: RoutinesOptions) {
       return record.write(doc);
     };
     const failed: string[] = [];
+    let refused = true;
     const confirm = async () => {
       p.checkpoint();
       await p.i.lease.ensure();
@@ -543,6 +546,7 @@ export function createRoutines(o: RoutinesOptions) {
           throw reason;
         }
         const step = err instanceof DeliveryError ? err.step : undefined;
+        refused &&= isDeliberate((err as Error).cause);
         entry = { ok: false, at: iso(), error: errText(err).slice(0, 500), ...(step && { step }), ...(detail !== undefined && { detail }) };
         failed.push(`${t.key} (${step ? `${step}: ` : ""}${entry.error!.slice(0, 200)})`);
       }
@@ -550,7 +554,7 @@ export function createRoutines(o: RoutinesOptions) {
     }
     if (failed.length) {
       await p.stepEnded("deliver", { state: "failed", reason: `not delivered: ${failed.join("; ")}` });
-      throw new PeriodFailed(`delivery failed: ${failed.join("; ")}`);
+      throw new PeriodFailed(`delivery failed: ${failed.join("; ")}`, refused);
     }
     await p.stepEnded("deliver", { state: "done" });
     log.info({ ...fields, durationMs: now() - started, outcome: "ok", targets: targets.length }, "routine step finished");
@@ -598,6 +602,7 @@ export function createRoutines(o: RoutinesOptions) {
         .filter(([, v]) => v.ok)
         .map(([k]) => k),
       ...(trusted && run.reason && { reason: run.reason }),
+      ...(state === "failed" && run.refused && { refused: true }),
     };
   }
 

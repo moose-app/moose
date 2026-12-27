@@ -210,7 +210,7 @@ export async function deliverConfluence(
       return await fn();
     } catch (err) {
       if (err instanceof DeliveryError || signal.aborted) throw err;
-      throw new DeliveryError(name, `${label}: ${err instanceof Error ? err.message : String(err)}`, detail);
+      throw new DeliveryError(name, `${label}: ${err instanceof Error ? err.message : String(err)}`, detail, { cause: err });
     }
   };
 

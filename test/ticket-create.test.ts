@@ -413,4 +413,15 @@ describe("ticket-create under a stop", () => {
     stopped = false;
     expect(await click()).toContain("SRE-7");
   });
+
+  it("keeps an unreadable control store at error", async () => {
+    const refused = new WriteRefused("I cannot check whether writes are stopped", undefined, "unavailable");
+    const f = fakes({ jira: { create: vi.fn(async () => Promise.reject(refused)) } });
+    const error = vi.fn();
+    f.ctx.log = { info: vi.fn(), warn: vi.fn(), error } as unknown as SkillContext["log"];
+    await createTicketCreate().run(task(), f.ctx);
+    await createTicketCreate().onAction!({ id: "create", value: draftId(f), actor: { id: "U1" }, channel: "C1" }, f.ctx);
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ err: refused }), "ticket creation failed");
+    expect(f.hidden[0]).toContain("still there");
+  });
 });

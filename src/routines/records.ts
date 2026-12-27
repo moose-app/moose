@@ -61,6 +61,8 @@ export interface RunRecord {
   holders: { holder: string; token: string; startedAt: string; traceId?: string }[];
   degraded: boolean;
   reason?: string;
+  /** Failed only because a stop or freeze refused the delivery. */
+  refused?: boolean;
 }
 
 export interface DeliveredTarget {

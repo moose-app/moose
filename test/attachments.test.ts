@@ -751,6 +751,9 @@ describe("a refused write partway", () => {
     const click = () => createKbFiles().onAction!({ id: "undo", value: "a,b,c", actor: { id: "U9" }, channel: "C1" }, f.ctx);
     vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(refused());
     await expect(click()).rejects.toThrow("I removed 1 of 3 entries");
+    // The cause survives the rethrow: an unreadable control store stays an error.
+    vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(new WriteRefused("I cannot check", undefined, "unavailable"));
+    await expect(click()).rejects.toMatchObject({ by: "unavailable" });
     vi.mocked(f.onyx!.delete).mockRejectedValueOnce(new OnyxError("gone", 404));
     const second = await click();
     expect(second).toContain("Removed 2 files");

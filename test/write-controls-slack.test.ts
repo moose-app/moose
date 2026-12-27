@@ -5,13 +5,17 @@ import { loadConfig } from "../src/config/index.js";
 import { createSlack } from "../src/entries/slack.js";
 import type { Router } from "../src/router/index.js";
 import { createCommands } from "../src/write-controls/commands.js";
-import { WriteRefused } from "../src/write-controls/gate.js";
+import { createGate, WriteRefused } from "../src/write-controls/gate.js";
 import { WriteControlService } from "../src/write-controls/service.js";
 import { MemoryDatabase, MemoryWriteControls } from "./doubles/store.js";
 
 const lines: { level: number; msg: string }[] = [];
 const log = pino({ level: "info" }, { write: (line: string) => void lines.push(JSON.parse(line)) });
 const errors = () => lines.filter((l) => l.level >= 50);
+
+/** A real gate whose control store cannot be read. */
+const unreadable = () =>
+  createGate({ transaction: async () => Promise.reject(new Error("database down")) }, {} as never, log)("kb");
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -93,5 +97,28 @@ describe("stop and resume in the Slack entry", () => {
     expect(errors()).toEqual([]);
     expect(lines).toContainEqual(expect.objectContaining({ level: 30, msg: "action refused" }));
     answers.mockRestore();
+  });
+
+  it("keeps an unreadable control store at error", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    const s = setup(vi.fn(unreadable), vi.fn(async () => unreadable().then(() => undefined)));
+    await s.mention("UAAA", "record this", { channel: "CALLOWED" });
+    await s.click("UAAA", "kb-collect:undo");
+    expect(errors()).toMatchObject([
+      { msg: "task failed", err: expect.anything() },
+      { msg: "action failed", err: expect.anything() },
+    ]);
+  });
+
+  it("logs how far a refused Undo got", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    const s = setup(
+      undefined,
+      vi.fn(async () => {
+        throw new WriteRefused("stopped: writes, everything", "I removed 1 of 3 entries, then stopped.");
+      }),
+    );
+    await s.click("UAAA", "kb-files:undo");
+    expect(lines).toContainEqual(expect.objectContaining({ msg: "action refused", reason: expect.stringContaining("1 of 3") }));
   });
 });
