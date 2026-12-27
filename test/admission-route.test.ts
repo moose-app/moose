@@ -122,6 +122,14 @@ describe("admission route", () => {
     expect(slice).toBeLessThanOrEqual(50);
   });
 
+  it("spends at most its slice when the verdicts come early", async () => {
+    let slice = Number.NaN;
+    const { ask } = setup({ route: (_req, _results, until) => void (slice = until - performance.now()) });
+    await ask(request("A", [{}]));
+    // The deadline is seconds away: only the cap keeps the slice short.
+    expect(slice).toBeLessThanOrEqual(50);
+  });
+
   it("does no route work when the pool is full", async () => {
     const route = vi.fn();
     const { ask } = setup({ cfg: { ...cfg, concurrency: 0 }, route });

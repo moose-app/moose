@@ -84,6 +84,7 @@ Metrics, on `GET /metrics` (served with the agent port, so only with agent runs;
 | `neotags_catalog_lookups_total` | `by` (service, alert, repo, runtime, route), `outcome` (matched, not_found, conflict) |
 | `neotags_catalog_reloads_total` | `result` (ok, failed) |
 | `neotags_catalog_services`, `neotags_catalog_stale` | none; stale is 1 while a changed version is refused |
+| `neotags_catalog_load_failed` | none; 1 while the bot runs without its configured catalog (§5) |
 
 ## 5. Loading, reloading, checking
 
@@ -101,7 +102,8 @@ Metrics, on `GET /metrics` (served with the agent port, so only with agent runs;
 
 ## 6. The `service-owner` skill
 
-Registered only with `catalog.path`; `skills.disabled` leaves it out. Fixed questions (`who owns X`, `who is on call for
+Registered only with a catalog from `catalog.path` (one that failed to load counts as none); `skills.disabled` leaves
+it out. Fixed questions (`who owns X`, `who is on call for
 X`, `X 归谁`, `谁负责 X`) skip the router's LLM; others reach it through the router. Code writes the answer from the
 catalog, without an LLM call. People and groups are shown by name, never as a mention, so asking does not page anyone.
 A fixed question takes the request only when it is certain: a listed service, or a word in backticks that is no stopword, number or ticket id. Otherwise the
