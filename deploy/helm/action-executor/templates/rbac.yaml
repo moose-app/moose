@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "action-executor.fullname" . }}
+  labels: {{- include "action-executor.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+{{- $_ := include "action-executor.namespaces" . }}
+{{- range .Values.namespaces }}
+# Everything the executor may do, in this namespace only: read one Deployment and patch it, which is what a restart is.
+# No ClusterRole, no list or watch, no other resource. test/action-executor-chart.test.ts holds the whole list.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "action-executor.clusterName" $ }}
+  namespace: {{ . }}
+  labels: {{- include "action-executor.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "action-executor.clusterName" $ }}
+  namespace: {{ . }}
+  labels: {{- include "action-executor.labels" $ | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "action-executor.clusterName" $ }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "action-executor.fullname" $ }}, namespace: {{ $.Release.Namespace }} }
+{{- end }}

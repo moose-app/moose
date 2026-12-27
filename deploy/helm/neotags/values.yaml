@@ -171,7 +171,8 @@ routinesJob:
 # while rotating; a different Ed25519 PKCS#8 PEM from the peer relay's), and with config.peers the peers' keys (keyFromEnv, and
 # nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
 # and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating), and with config.jobQueue
-# each runner's (keyFromEnv, and nextKeyFromEnv while rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET.
+# each runner's (keyFromEnv, and nextKeyFromEnv while rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET,
+# and with config.actions each executor's key (clusters.<name>.executor.keyFromEnv, and nextKeyFromEnv while rotating).
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
 # Empty: no Secret is mounted (neotags then needs awsSecretsManager or extraEnv for its credentials).
 existingSecret: neotags-secrets
@@ -251,9 +252,9 @@ service:
   o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
 
 # The relay peers dial out to (docs/design/015 §5.3), its own Service and optional Ingress (templates/peer-relay.yaml;
-# rendered when any config.peers entry's state is not off, or config.clusterReaders.clusters or config.jobQueue.runners is set). The edge needs a proxy read timeout of at least 30 s (a pull
+# rendered when any config.peers entry's state is not off, or config.clusterReaders.clusters, config.jobQueue.runners or an executor in config.actions is set). The edge needs a proxy read timeout of at least 30 s (a pull
 # holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post answers.
-# Cluster readers (docs/design/020) and job runners (docs/design/019) use it too: their sources belong on the allowlist.
+# Cluster readers (docs/design/020), action executors (docs/actions.md) and job runners (docs/design/019) use it too: their sources belong on the allowlist.
 # With job runners the edge must take request bodies of 16 MB on /runners/v1/ (ingress-nginx, 1 MB by default:
 # nginx.ingress.kubernetes.io/proxy-body-size: 16m).
 peerRelay:

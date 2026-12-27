@@ -1,7 +1,7 @@
-# Production actions: proposals and approval
+# Production actions
 
-Moose can propose restarting a Deployment and record who approved it. **It runs nothing**: an approved action waits for
-an executor in the target cluster, which does not exist yet, and expires.
+Moose can propose restarting a Deployment, record who approved it, and have an **executor** in the target cluster do it.
+Moose holds no write credential of any cluster. Without an executor, an approved action waits and expires.
 
 A model can only propose. Code picks the cluster, a person approves, and every step is written to an audit log.
 
@@ -11,7 +11,7 @@ A model can only propose. Code picks the cluster, a person approves, and every s
 config:
   actions:                 # off without clusters; needs database and catalog.path
     clusters:
-      prod-1: { environment: production, namespaces: [payments] }
+      prod-1: { environment: production, namespaces: [payments], executor: { keyFromEnv: PROD_1_EXECUTOR_KEY } }
       stage-1: { environment: staging, namespaces: [payments] }
     ttlMinutes: 240        # how long a proposal and its approval last
 ```
@@ -30,7 +30,8 @@ config:
 - In a channel: `@bot restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`.
 - A triage's full run may propose one (`propose_restart`), with the evidence it rests on, at least one item of it
   observed by Moose itself (a peer agent's answer is not enough). It cannot choose the cluster.
-- The same proposal asked twice in a thread is one action. A card Slack does not take voids its action: ask again.
+- The same proposal asked again in a thread is the same action until it ends (or expires). A card that Slack does not
+  take, or that cannot be recorded, voids its action: ask again.
 
 The cluster is the one typed, else the alert's `cluster` label, else the only one the catalog lists for it. When these
 are missing or disagree, the reply names the choices and no proposal is made.
@@ -56,15 +57,55 @@ click carries their hash.
 `action_audit` in the database holds them all, with parameters and evidence, and the app account cannot change them.
 A step whose entry cannot be written does not happen.
 
-## The executor's side
+## The executor
 
-The executor's routes are not built. They call `ActionService` (`src/actions/service.ts`) after authenticating the
-executor and binding it to one cluster:
+One per cluster, from the same image (`node dist/index.js action-executor`), installed by that cluster's GitOps with the
+chart `deploy/helm/action-executor`. It opens no port, has no model, runs no command and never reads the bot's
+configuration. It dials out to Moose on the relay port and takes one approved action at a time.
 
-| Call | Does |
+To add one:
+
+1. Make a key (`openssl rand -hex 32`), different from every other key, the cluster reader's included. Put it in the
+   bot's Secret as the env var named by `actions.clusters.<name>.executor.keyFromEnv`, and in a Secret of the cluster as
+   `MOOSE_EXECUTOR_KEY`. `nextKeyFromEnv` takes a second key during a rotation.
+2. Make the edge route `/executors/v1/` to the relay port (the chart's relay Ingress does).
+3. Install the chart with `cluster` (the name in `actions.clusters`), `namespaces`, the image, `moose.url` and
+   `moose.existingSecret`.
+
+| Route | Does |
 |---|---|
-| `claim(cluster, executor)` | The first approved action that may run now, or nothing: not expired, not stopped or frozen, parameters matching the approval, its target free. It is `executing` from then on and handed to nobody else |
-| `finish(id, executor, outcome, detail?)` | `succeeded`, `failed` or `unknown`. `unknown` keeps the target locked until an owner or on-call types `action resolve <id> succeeded\|failed reason=<text>` |
+| `POST /executors/v1/claim` | `{action}`, or `{action: null}`: the first approved action of the key's cluster that is not expired, stopped or frozen, has the approved parameters and a free target. It is `executing` from then on and handed out to nobody again. 503, and nothing claimed, when the write controls or the database cannot be read |
+| `POST /executors/v1/results/{id}` | `{outcome: succeeded\|failed\|unknown, detail?}`; 404 when the key's cluster is not running it |
 
-An executor that goes silent leaves its action `executing` and the target locked: its routes must mark that `unknown`.
-It must also check the cluster's own allowlist and the Deployment's current state before acting.
+The executor sends a result again until Moose answers 200, 400 or 404, or the lease below ends; a rate limit, a key
+being rotated or a server error is retried, as long as `Retry-After` asks.
+
+The key names the cluster; no request can name another one.
+
+Moose checks the stop switch, change freezes, expiry, the parameter hash and the target lock when the executor claims an
+action. **A `stop` or a freeze that starts after the claim does not cancel that restart**: nothing asks Moose again.
+
+Before writing, the executor checks by its own configuration and refuses (`failed`, nothing changed):
+
+- an action for another cluster, of a type outside `actions`, in a namespace outside `namespaces`, or whose parameters
+  do not match the approval's hash, or an expired one;
+- a protected target, listed or not: its own and `protectedNamespaces`, `kube-*` system namespaces, the service mesh (Istio,
+  Linkerd, Consul, Kuma), Moose, OpenObserve and ingress gateways, by namespace, Deployment name and `app.kubernetes.io/*` labels
+  (`src/action-executor/checks.ts`);
+- a Deployment that is paused, scaled to zero, being deleted, or restarted after the approval;
+- anything claimed while it is stopping.
+
+Then it sets the annotation `kubectl rollout restart` sets and watches the rollout, `rolloutSeconds` at most:
+
+| Result | When |
+|---|---|
+| `succeeded` | every replica runs the new template and is available |
+| `failed` | refused above or by the API server (4xx), or the Deployment's progress deadline passed |
+| `unknown` | the connection was lost or the server failed during the write, or the rollout was not seen to finish |
+
+`unknown` keeps the target locked until a person resolves it. So does an executor that goes silent: 10 minutes after the
+claim with no result, Moose records `unknown` itself and never hands the action out again.
+
+Permissions: a Role in each listed namespace with `get` and `patch` on Deployments, nothing else
+(`test/action-executor-chart.test.ts`). RBAC cannot limit which fields a patch changes: whoever takes over the executor's
+ServiceAccount can change any Deployment in those namespaces, so list only the ones it is for.

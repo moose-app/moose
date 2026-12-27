@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
 import { createActions, type ActionSlack } from "./actions/index.js";
+import { createActionQueue } from "./entries/action-queue.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
@@ -199,7 +200,9 @@ let reminders: Poller | undefined;
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
-const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, log });
+// Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
+const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
+const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, poster: () => cardPoster, log });
 const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -406,7 +409,11 @@ if (runnerNames.length > 0) {
   jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, log });
 }
 const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
-const dialInRoutes = { ...clusterRoutes, ...jobRoutes };
+// The clusters' action executors (docs/actions.md) too.
+const executorKeys = cfg.secrets.executorKeys ?? {};
+const actionQueue = actions && Object.keys(executorKeys).length > 0 ? createActionQueue({ keys: executorKeys, actions, isDraining: () => shuttingDown, log }) : undefined;
+const executorRoutes: Record<string, Route> = actionQueue ? { "/executors/v1/": actionQueue.route } : {};
+const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes };
 
 const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
 if (relayPeers.length > 0) {
@@ -444,6 +451,7 @@ if (jobQueue) {
   jobQueue.start();
   log.info({ port: cfg.peerRelay.port, runners: runnerNames }, "job runners may connect");
 }
+if (actionQueue) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(executorKeys) }, "action executors may connect");
 if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {

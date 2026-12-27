@@ -1,0 +1,45 @@
+# One release per cluster (docs/actions.md), from that cluster's GitOps: what is listed here is all Moose can ever make
+# this cluster do, and Moose cannot change it. It runs the neotags image with another command.
+image:
+  repository: ""             # required, e.g. ghcr.io/<owner>/<repo>
+  tag: ""                    # required
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+moose:
+  url: ""                    # required: the bot's relay, e.g. https://relay.example.com
+  allowHttp: false           # true only for a bot in this same cluster: the key and the data travel in the
+                             # clear. Add its port (3002) to networkPolicy.egressPorts
+  # The Secret with this cluster's executor key (>= 32 characters; the same value as
+  # actions.clusters.<name>.executor.keyFromEnv on the bot's side). Its own: never another cluster's or the reader's.
+  existingSecret: ""         # required
+  secretKey: MOOSE_EXECUTOR_KEY
+
+cluster: ""                  # required: this cluster's name in the bot's actions.clusters
+# The allowlists. restart_deployment is the only action that exists.
+actions: [restart_deployment]
+namespaces: []               # required: where the ServiceAccount gets its Role
+# Namespaces refused besides the built-in ones (its own, cluster internals, Moose, OpenObserve, ingress gateways):
+# add the bot's when it runs under another name in this cluster.
+protectedNamespaces: []
+# How long it waits for a rollout before reporting the result as unknown (1-480).
+rolloutSeconds: 300
+
+resources:
+  requests: { cpu: 20m, memory: 96Mi }
+  limits: { memory: 384Mi }
+
+# The Pod accepts no connection and may only open the ones listed here. On by default; needs a CNI that enforces it.
+networkPolicy:
+  enabled: true
+  dns:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: kube-system }
+  # Destinations on the ports below. Narrow them to the API server's and the relay's addresses where those are fixed:
+  # a NetworkPolicy takes no host names. 0.0.0.0/0 leaves out the link-local range (cloud metadata).
+  egressCidrs: [0.0.0.0/0]
+  egressPorts: [443, 6443]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

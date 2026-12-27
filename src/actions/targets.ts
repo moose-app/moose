@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import type { RESTART } from "../action-executor/protocol.js";
 import { matchesGlob } from "../catalog/match.js";
 import type { CatalogStore } from "../catalog/store.js";
 import type { ActionsConfig } from "../config/actions.js";
@@ -6,8 +6,7 @@ import type { ActionsConfig } from "../config/actions.js";
 // What an action acts on, decided by code: the cluster from the user, the alert's labels or the service catalog, never
 // from a model; the service whose people approve it from the catalog.
 
-/** The only action so far. */
-export const RESTART = "restart_deployment";
+export { DEPLOYMENT, NAMESPACE, paramsHash, RESTART } from "../action-executor/protocol.js";
 
 export interface Params {
   type: typeof RESTART;
@@ -15,12 +14,6 @@ export interface Params {
   namespace: string;
   name: string;
 }
-
-/** What an approval is of. */
-export const paramsHash = (p: Params): string => createHash("sha256").update(JSON.stringify([p.type, p.cluster, p.namespace, p.name])).digest("hex").slice(0, 32);
-
-export const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
-export const DEPLOYMENT = /^(?=.{1,253}$)[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
 
 export type Catalogued = Pick<CatalogStore, "has" | "byService" | "byRuntime" | "runtimeClusters">;
 

@@ -30,7 +30,7 @@ function status(a: Action): string {
     case "expired":
       return ":hourglass: Expired. Propose it again if it is still needed.";
     case "void":
-      return ":no_entry: Void: writes were stopped after it was proposed or approved. Propose it again.";
+      return ":no_entry: Void: a write stop passed over it, or its card could not be recorded. Propose it again.";
     case "executing":
       return `:arrows_counterclockwise: Running. Approved by ${by}.`;
     case "succeeded":

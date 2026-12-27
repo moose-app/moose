@@ -107,7 +107,10 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
           threadTs: task.reply.threadTs,
         });
         if (!made.ok) return tell(task, made.message);
-        if (made.existing) return tell(task, `That is proposed already: action \`${made.action.id}\`.`);
+        if (made.existing) {
+          const at = made.posting ? "its card is being posted" : made.action.state === "pending" ? "awaiting approval" : made.action.state === "approved" ? "approved, not run yet" : "running";
+          return tell(task, `That is proposed already: action \`${made.action.id}\`, ${at}.`);
+        }
         return;
       }
       if (cmd.do === "log") {

@@ -10,6 +10,7 @@ import { resolveTarget } from "../src/actions/targets.js";
 import { proposeTool } from "../src/actions/tool.js";
 import { Catalog } from "../src/catalog/catalog.js";
 import { actionsSchema } from "../src/config/actions.js";
+import { loadConfig } from "../src/config/index.js";
 import { writeControlsSchema } from "../src/config/write-controls.js";
 import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
@@ -197,6 +198,33 @@ describe("propose_restart", () => {
     await call(["E1"]);
     expect((await call(["E1"])).isError).toBe(true);
     expect(propose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the executors' keys in the config", () => {
+  const [KEY_A, KEY_B] = ["a".repeat(40), "b".repeat(40)];
+  const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", DB: "postgres://x", A_KEY: KEY_A, A_NEXT: KEY_B, R_KEY: "r".repeat(40) };
+  const yaml = (more = "") => `
+database: { urlFromEnv: DB }
+catalog: { path: c.yaml }
+clusterReaders: { clusters: { cluster-a: { keyFromEnv: R_KEY } } }
+actions: { clusters: { cluster-a: { environment: staging, namespaces: [pay], executor: { keyFromEnv: A_KEY, nextKeyFromEnv: A_NEXT } }, cluster-b: { environment: staging, namespaces: [pay] } } }
+${more}`;
+  const load = (over: Record<string, string> = {}, text = yaml()) => loadConfig({ ...env, ...over }, () => text);
+
+  it("reads the current and next key of each cluster with an executor", () => {
+    expect(load().secrets.executorKeys).toEqual({ "cluster-a": [KEY_A, KEY_B] });
+  });
+
+  it("stops startup on a missing, short or shared key", () => {
+    expect(() => load({ A_KEY: "" })).toThrow("actions.clusters.cluster-a: missing required env var A_KEY");
+    expect(() => load({ A_KEY: "short" })).toThrow("at least 32");
+    expect(() => load({ A_KEY: env.R_KEY })).toThrow("another caller's");
+  });
+
+  it("keeps the relay port off the Slack port with only an executor on it", () => {
+    const alone = yaml(`peerRelay: { port: 3000 }`).replace(/^clusterReaders.*$/m, "");
+    expect(() => load({}, alone)).toThrow("must differ from slack.port");
   });
 });
 
@@ -410,8 +438,8 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
 
   it("makes one action and one card of the same proposal made twice at once", async () => {
     class Slow extends PgActions {
-      override async pending(...args: Parameters<PgActions["pending"]>) {
-        const found = await super.pending(...args);
+      override async open(...args: Parameters<PgActions["open"]>) {
+        const found = await super.open(...args);
         await pause(100);
         return found;
       }
@@ -512,6 +540,93 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     const made = await service.propose({ namespace: "jobs", name: "batch", requester: OWNER, reason: "", channel: "C1" });
     expect(made).toMatchObject({ ok: false, message: expect.stringContaining("no one in Slack") });
     expect(cards).toHaveLength(0);
+  });
+
+  it("voids only a card Slack did not take, and rewrites one it cannot record", async () => {
+    class Lost extends PgActions {
+      override async setCard(): Promise<void> {
+        throw new Error("timeout");
+      }
+    }
+    const { service } = make([], { store: new Lost() });
+    expect(await service.propose({ namespace: "pay", name: "payment-api", requester: OWNER, reason: "", channel: "C1" })).toMatchObject({ ok: false });
+    expect(cards[0]!.blocks).toContain("Void");
+    expect(cards[0]!.blocks).not.toContain("action:approve");
+
+    // Changes while posting, so the card is rewritten: a failure there keeps the posted card's action.
+    const moved = make([], {
+      cards: {
+        post: async (...args) => {
+          const ts = await post(...args);
+          await sql("UPDATE actions SET state = 'rejected' WHERE channel = 'C2'");
+          return ts;
+        },
+        update: async () => Promise.reject(new Error("slack down")),
+      },
+    });
+    expect(await moved.service.propose({ namespace: "pay", name: "payment-api", requester: OWNER, reason: "", channel: "C2" })).toMatchObject({ ok: true });
+  });
+
+  it("says a card another request is still posting is being posted", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const { service } = make([], { cards: { post: async (...args) => (await held, post(...args)) } });
+    const first = propose(service);
+    await vi.waitFor(async () => expect((await sql("SELECT card_claimed_at FROM actions"))[0]?.card_claimed_at).toBeTruthy());
+    const second = await service.propose({ namespace: "pay", name: "payment-api", requester: OWNER, reason: "stuck", channel: "C1", threadTs: "1.0" });
+    expect(second).toMatchObject({ ok: true, existing: true, posting: true });
+    release();
+    await first;
+  });
+
+  it("is one action when asked again after approval or while it runs", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    expect((await propose(service)).id).toBe(a.id);
+    await service.claim("prod-1", "x");
+    expect((await propose(service)).id).toBe(a.id);
+    expect(cards).toHaveLength(1);
+  });
+
+  it("does not name a freeze-held action ahead of an exempt one", async () => {
+    const { service } = make([{ name: "release", start: "2000-01-01T00:00", end: "2999-01-01T00:00", timeZone: "UTC" }]);
+    const a = await propose(service);
+    const b = await propose(service, OWNER, "2.0");
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    await service.approve(b.id, b.paramsHash, OWNER, "C1");
+    await service.exempt(OTHER, b.id, "users are down");
+    expect(card(await fresh(b.id))).not.toContain(":lock:");
+    expect(card(await fresh(a.id))).toContain(`action \`${b.id}\` on the same Deployment is approved`);
+  });
+
+  it("holds what an executor never reported on as unknown, and hands it out to nobody again", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    await service.claim("prod-1", "x");
+    await service.sweep();
+    expect(await state(a.id)).toBe("executing");
+    await sql(`UPDATE actions SET claimed_at = now() - interval '11 minutes' WHERE id = '${a.id}'`);
+    await service.sweep();
+    expect(await state(a.id)).toBe("unknown");
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(await service.finish(a.id, "x", "succeeded")).toBe(false);
+    expect(card(await fresh(a.id))).toContain("Result unknown");
+    expect(await events(a.id)).toEqual(["proposed", "approved", "claimed", "unknown"]);
+  });
+
+  it("claims nothing when the stop switch cannot be read", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    await sql("ALTER TABLE write_controls RENAME TO write_controls_away");
+    try {
+      await expect(service.claim("prod-1", "x")).rejects.toThrow();
+    } finally {
+      await sql("ALTER TABLE write_controls_away RENAME TO write_controls");
+    }
+    expect(await state(a.id)).toBe("approved");
   });
 
   it("lets the app account add audit rows and never change them", async () => {

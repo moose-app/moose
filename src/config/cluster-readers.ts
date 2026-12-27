@@ -36,13 +36,15 @@ export function clusterKeys(
   env: NodeJS.ProcessEnv,
   clusters: Record<string, { keyFromEnv: string; nextKeyFromEnv?: string | undefined }>,
   others: (string | undefined)[],
+  /** The config path, for errors. */
+  at = "clusterReaders.clusters",
 ): Record<string, string[]> {
   const seen = new Set(others.filter((k) => !!k));
   const read = (cluster: string, name: string): string => {
     const key = env[name];
-    if (!key) throw new Error(`clusterReaders.clusters.${cluster}: missing required env var ${name}`);
-    if (key.length < KEY_MIN_CHARS) throw new Error(`clusterReaders.clusters.${cluster}: the key in ${name} must be at least ${KEY_MIN_CHARS} characters`);
-    if (seen.has(key)) throw new Error(`clusterReaders.clusters.${cluster}: the key in ${name} is also another cluster's or another caller's; give each its own`);
+    if (!key) throw new Error(`${at}.${cluster}: missing required env var ${name}`);
+    if (key.length < KEY_MIN_CHARS) throw new Error(`${at}.${cluster}: the key in ${name} must be at least ${KEY_MIN_CHARS} characters`);
+    if (seen.has(key)) throw new Error(`${at}.${cluster}: the key in ${name} is also another cluster's or another caller's; give each its own`);
     seen.add(key);
     return key;
   };

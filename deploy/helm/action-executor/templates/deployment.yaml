@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "action-executor.fullname" . }}
+  labels: {{- include "action-executor.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "action-executor.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "action-executor.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "action-executor.fullname" . }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        # No probes: it listens on nothing and exits when it cannot go on.
+        - name: action-executor
+          image: "{{ required "image.repository is required (e.g. ghcr.io/<owner>/<repo>)" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [node, dist/index.js]
+          args: [action-executor]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          env:
+            - name: MOOSE_URL
+              value: {{ required "moose.url is required (the bot's relay)" .Values.moose.url | quote }}
+            {{- if .Values.moose.allowHttp }}
+            - name: MOOSE_ALLOW_HTTP
+              value: "true"
+            {{- end }}
+            - name: MOOSE_EXECUTOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "moose.existingSecret is required (it holds this cluster's executor key)" .Values.moose.existingSecret }}
+                  key: {{ .Values.moose.secretKey }}
+            - name: EXECUTOR_CLUSTER
+              value: {{ required "cluster is required (its name in the bot's actions.clusters)" .Values.cluster | quote }}
+            - name: EXECUTOR_ACTIONS
+              value: {{ join "," .Values.actions | quote }}
+            - name: EXECUTOR_NAMESPACES
+              value: {{ include "action-executor.namespaces" . | quote }}
+            {{- with .Values.protectedNamespaces }}
+            - name: EXECUTOR_PROTECTED_NAMESPACES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: EXECUTOR_ROLLOUT_SECONDS
+              value: {{ .Values.rolloutSeconds | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
