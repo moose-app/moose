@@ -7,25 +7,28 @@ export interface RedactResult {
 const MARK = "[REDACTED]";
 
 // Ordered: specific token shapes first, then generic assignments, then entropy.
-// `needs`: a match without this group is left as it is.
+// Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
+// (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
 const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[] = [
   // O2's per-turn user token (o2ut.<claims>.<mac>), whole: the claims part alone names the user and org. Also a
   // token cut short (no MAC yet), as a capped log line would leave it.
   { name: "o2-user-token", re: /\bo2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g },
-  { name: "private-key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g },
+  // Without an END the match takes the rest of the text and leaves it: no later BEGIN has one either.
+  { name: "private-key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)|[\s\S]*)/g, needs: 1 },
   { name: "aws-access-key", re: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b/g },
   { name: "slack-token", re: /\bxox[abprso]-[A-Za-z0-9-]{10,}\b/g },
   { name: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/g },
-  // The dotted rest is optional, so a failed match consumes its run: `eyJ-eyJ-…` would else be scanned from every start.
   { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)?/g, needs: 1 },
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
-    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]{0,64}["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,}/gi,
-    replace: `$1${MARK}`,
+    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,})?/gi,
+    replace: `$1$2${MARK}`,
+    needs: 2,
   },
-  { name: "url-credentials", re: /(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/]+:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
+  // The scheme is checked backwards from each `://`, not scanned for from every word.
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {
@@ -83,6 +86,48 @@ function isAlertKey(tok: string): boolean {
   return !!m && isKsuid(m[2]!) && readsAsWords(m[1]!);
 }
 
+/**
+ * `text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>,;]+|[A-Za-z0-9+/_=-]{32,}/gi, …)` in linear time: that regex
+ * scans for a `://` from every word. Here the URLs are found from their `://` and their scheme walked backwards.
+ */
+function replaceUrlsAndTokens(text: string, replace: (match: string, isUrl: boolean) => string): string {
+  const separator = /:\/\/(?=[^\s"'`<>,;])/g;
+  const urlRest = /:\/\/[^\s"'`<>,;]+/y;
+  const token = /[A-Za-z0-9+/_=-]{32,}/g;
+  const tokenFrom = (i: number) => ((token.lastIndex = i), token.exec(text));
+  /** The first URL at or after `from` whose `://` is at or after `at`. */
+  const urlFrom = (from: number, at: number) => {
+    separator.lastIndex = at;
+    for (let s = separator.exec(text); s; s = separator.exec(text)) {
+      let start = -1;
+      for (let i = s.index - 1; i >= from && /[a-z0-9+.-]/i.test(text[i]!); i--) {
+        if (/[a-z]/i.test(text[i]!) && !/\w/.test(text[i - 1] ?? "")) start = i;
+      }
+      if (start < 0) continue;
+      urlRest.lastIndex = s.index;
+      urlRest.exec(text);
+      return { start, separator: s.index, end: urlRest.lastIndex };
+    }
+    return null;
+  };
+
+  let out = "";
+  let pos = 0;
+  let url = urlFrom(0, 0);
+  let tok = tokenFrom(0);
+  for (;;) {
+    // What an earlier match ran into is searched for again from where that match ended.
+    if (url && url.start < pos) url = urlFrom(pos, Math.max(pos, url.separator));
+    if (tok && tok.index < pos) tok = tokenFrom(pos);
+    const isUrl = !!url && (!tok || url.start <= tok.index);
+    const start = isUrl ? url!.start : tok?.index;
+    if (start === undefined) return out + text.slice(pos);
+    const end = isUrl ? url!.end : start + tok![0].length;
+    out += text.slice(pos, start) + replace(text.slice(start, end), isUrl);
+    pos = end;
+  }
+}
+
 export function redact(input: string): RedactResult {
   let count = 0;
   let text = input;
@@ -103,8 +148,8 @@ export function redact(input: string): RedactResult {
   // `/` belongs to base64 keys, but in a URL's path it joins the port and path into one long mixed token
   // (`5080/api/<org>/_search`) that reads as random: there, each path segment is judged alone. Only the path: a URL
   // ends at `,` or `;` (a CSV row goes on with other fields), and its query is judged like any other text.
-  text = text.replace(/\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'`<>,;]+|[A-Za-z0-9+/_=-]{32,}/gi, (m) => {
-    if (!m.includes("://")) return random(m);
+  text = replaceUrlsAndTokens(text, (m, isUrl) => {
+    if (!isUrl) return random(m);
     const q = m.search(/[?#]/);
     const [path, rest] = q < 0 ? [m, ""] : [m.slice(0, q), m.slice(q)];
     return path.replace(/[A-Za-z0-9+_=-]{32,}/g, random) + rest.replace(/[A-Za-z0-9+/_=-]{32,}/g, random);

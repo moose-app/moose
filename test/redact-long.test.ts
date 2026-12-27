@@ -4,7 +4,7 @@ import { redact } from "../src/integrations/redact.js";
 // Pod logs reach the redactor a megabyte at a time: a quadratic pattern would stall the process.
 
 describe("redact on long input", () => {
-  it.each(["a.", "a-", "eyJ-", "token-", "secrets_", "x://", "a://b:"])("stays fast on a long run of %j", (unit) => {
+  it.each(["a.", "a-", "eyJ-", "token-", "secrets_", "x://", "a://b:", "0://a ", "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA "])("stays fast on a long run of %j", (unit) => {
     const text = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
     const started = performance.now();
     redact(text);
@@ -15,5 +15,27 @@ describe("redact on long input", () => {
     const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NSJ9", "c2lnbmF0dXJlLXZhbHVl"].join(".");
     expect(redact(`eyJnot-a-token ${jwt} end`)).toEqual({ text: "eyJnot-a-token [REDACTED] end", count: 1 });
     expect(redact("postgres://app:s3cretpw@db.example.com/x").text).toBe("postgres://app:[REDACTED]@db.example.com/x");
+  });
+
+  // Bounding a repeat to stay linear would let these through.
+  it.each([
+    [`secret_${"a".repeat(65)}=hunter2hunter`, `secret_${"a".repeat(65)}=[REDACTED]`],
+    [`TOKEN_${"FOR_THE_PAYMENTS_GATEWAY_".repeat(3)}PROD=hunter2hunter`, `TOKEN_${"FOR_THE_PAYMENTS_GATEWAY_".repeat(3)}PROD=[REDACTED]`],
+    [`${"a".repeat(33)}://app:s3cretpw@db.example.com/x`, `${"a".repeat(33)}://app:[REDACTED]@db.example.com/x`],
+    ["trace0123456789abcdef0123456789abcdefpostgres://app:s3cretpw@db.example.com/x", "[REDACTED]://app:[REDACTED]@db.example.com/x"],
+  ])("redacts %s whatever its length", (input, want) => {
+    expect(redact(input).text).toBe(want);
+  });
+
+  it("redacts a key block, and leaves a BEGIN without END to the other patterns", () => {
+    // Put together here, so no scanner takes the source for a key.
+    const [begin, end] = ["BEGIN", "END"].map((w) => `-----${w} PRIVATE ${"KEY"}-----`);
+    expect(redact(`a ${begin}\nx\n${end} b`).text).toBe("a [REDACTED] b");
+    expect(redact(`${begin}\npassword=hunter2hunter`).text).toBe(`${begin}\npassword=[REDACTED]`);
+  });
+
+  it("finds URLs among long tokens as one pass would", () => {
+    const random = "9f3kQ2mZ8xLpR4tVbN7cY1wD6sHjU5aE0gIoP";
+    expect(redact(`=${random}.https://o2.example.com/a/${random}?q=${random} ${random}`).text).toBe("[REDACTED].https://o2.example.com/a/[REDACTED]?[REDACTED] [REDACTED]");
   });
 });
