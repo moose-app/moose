@@ -8,7 +8,7 @@ import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type
 import { TASKS_TRIGGERS, TASKS_USAGE, type TaskCommands } from "../tasks/commands.js";
 import { HANDOVER_TRIGGERS, HANDOVER_USAGE } from "../handover/commands.js";
 import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
-import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
+import { MERGE_COMMAND, SPLIT_COMMAND, TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
 /**
  * What handles a route: a code skill (code drives, one-shot LLM calls), alert triage (code that starts agent
@@ -104,6 +104,8 @@ export function codeRoute(skill: CodeSkill, context: () => SkillContext | undefi
 /** Alert triage's mention handlers (src/triage/service.ts); read on each request, since triage starts after the router. */
 export interface TriageRouteHooks {
   onCommand(c: TriageCommand): Promise<void>;
+  /** Whether alerts are grouped into incidents (triage.grouping). */
+  readonly grouping?: boolean;
   /** True when the thread has a triage and the follow-up was taken. */
   onFollowUp(f: FollowUp): Promise<boolean>;
 }
@@ -132,6 +134,25 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
         if (!h || !task.thread || !task.triggerTs) return;
         log.info({ type: "app_mention", ...where(task) }, "triage: slack event");
         await h.onCommand({ channel: task.reply.channel, threadTs: task.thread.ts, ts: task.triggerTs, user: task.actor.id, again: !!TRIAGE_COMMAND.exec(task.text)?.[1] });
+      },
+    },
+    {
+      name: "triage-group",
+      kind: "triage",
+      description: "`split` takes this thread's alert out of its incident; `merge <link to another alert's thread>` joins this one to it.",
+      triggers: [SPLIT_COMMAND, MERGE_COMMAND],
+      available: (c) => c.triageChannel && !!hooks()?.grouping,
+      // By its command only: a model never regroups alerts.
+      offered: () => false,
+      async run(task) {
+        const h = hooks();
+        if (!h || !task.thread || !task.triggerTs || !task.botUserId) return;
+        const m = MERGE_COMMAND.exec(task.text);
+        // A link to a reply names its thread.
+        const root = m?.[4] && /[?&](?:amp;)?thread_ts=(\d+\.\d+)/.exec(m[4])?.[1];
+        const group = m ? { op: "merge" as const, channel: m[1]!, threadTs: root || `${m[2]}.${m[3]}` } : { op: "split" as const };
+        log.info({ type: "app_mention", ...where(task), group: group.op }, "triage: slack event");
+        await h.onCommand({ channel: task.reply.channel, threadTs: task.thread.ts, ts: task.triggerTs, user: task.actor.id, again: false, botUserId: task.botUserId, group });
       },
     },
     {

@@ -26,7 +26,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "action"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "triage-group", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "action"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -737,6 +737,22 @@ const fileSchema = z.object({
           quietSec: z.number().nonnegative().default(10),
         })
         .prefault({}),
+      // Different alerts of one incident answered by one triage (docs/design/006 §3): the first alert's thread gets
+      // the conclusion, the others a line pointing to it, with a button that splits them out again. Needs database.
+      grouping: z
+        .strictObject({
+          enabled: z.boolean().default(false),
+          // How far an alert's onset may be from the incident's first.
+          windowSec: z.number().positive().default(900),
+          // Alerts of this O2 priority or more urgent (a lower number) are also announced in the incident's thread.
+          urgentPriority: z.number().int().nonnegative().default(2),
+          // Runs that bring a finished conclusion up to date as alerts join or leave; past it, only the list changes.
+          maxUpdates: z.number().int().nonnegative().default(3),
+          // Alerts that group across hosts and namespaces: a `parent` alert and its `children` (name globs) with the
+          // same value of the label `on`.
+          parents: z.array(z.strictObject({ parent: z.string().min(1), children: z.array(z.string().min(1)).min(1), on: z.string().min(1) })).default([]),
+        })
+        .prefault({}),
     })
     .prefault({}),
   // Who owns which service, for the service-owner skill (docs/design/022-service-catalog.md).
@@ -791,6 +807,8 @@ const fileSchema = z.object({
       ) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
       }
+      // Its two commands are told apart by their own patterns.
+      if (name === "triage-group" && r.triggers.length) ctx.addIssue({ code: "custom", path: at("triggers"), message: "triage-group takes no triggers" });
       continue;
     }
     if (!r.description) ctx.addIssue({ code: "custom", path: at("description"), message: "an agent route needs a description: the router chooses by it" });
@@ -939,6 +957,7 @@ const fileSchema = z.object({
   for (const entry of ["slack", "triage"] as const) {
     if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
   }
+  if (cfg.triage.grouping.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["triage", "grouping"], message: "needs database: incidents are stored in PostgreSQL" });
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
   if (cfg.handover.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["handover", "enabled"], message: "needs database: tasks are in PostgreSQL" });
   if (Object.keys(cfg.tasksApi.callers).length > 0) {
