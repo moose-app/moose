@@ -3,12 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { applyHunks, checkPatch, DENIED_PATHS, parsePatch, pathMatches } from "../src/code-changes/patch.js";
+import { applyHunks, checkPatch, DENIED_PATHS, parsePatch, pathMatches, secretsIn } from "../src/code-changes/patch.js";
 import { createPublisher, type PublishApi } from "../src/code-changes/publisher.js";
 import type { CodeChange } from "../src/code-changes/store.js";
 import { codeChangesSchema } from "../src/config/code-changes.js";
 import { loadConfig } from "../src/config/index.js";
 import { parseMention } from "../src/entries/gitlab-mention.js";
+import { buildRoutes } from "../src/router/registry.js";
 import { trigger } from "../src/router/routes.js";
 import { CHANGE_TRIGGERS } from "../src/code-changes/index.js";
 
@@ -112,6 +113,46 @@ describe("a patch", () => {
     expect(() => check({}, { [path]: content })).not.toThrow();
   });
 
+  it.each([
+    ["a fallback after a lookup", "app.js", `password = process.env.DB_PASSWORD || "${"Super"}Secret123"\n`],
+    ["a lookup's default", "app.py", `password = os.getenv("DB_PASSWORD", "${"Super"}Secret123")\n`],
+    ["a default of a secret setting under another name", "app.py", `x = os.environ.get("API_TOKEN", "${"Super"}Secret123")\n`],
+    ["a shell default", "run.sh", `PASSWORD=\${DB_PASSWORD:-${"Super"}Secret123}\n`],
+    ["a quoted literal in code", "a.ts", `const apiToken: string = "${"abc123"}def456";\n`],
+    ["a compared literal", "a.go", `if token == "${"abc123"}def456" {\n`],
+    ["a bare word in a config file", ".env", `DB_PASSWORD=${"Super"}Secret\n`],
+    ["a password in a URL in code", "a.py", `u = "redis://app:${"s3cret"}pw@cache:6379"\n`],
+    ["a token in the file's name", `keys/${"AKIA"}ABCDEFGHIJKLMNOP.txt`, "x\n"],
+  ])("may not add %s", (_, path, content) => {
+    expect(() => check({}, { [path]: content })).toThrow("secret");
+  });
+
+  it.each([
+    ["a type annotation", "a.ts", "interface O {\n  token: string;\n  password?: string;\n}\n"],
+    ["a property read", "a.ts", "this.token = o.token;\nthis.secret = process.env.APP_SECRET!;\n"],
+    ["a call", "a.ts", 'const token = header(req, "x");\nconst password = z.string().min(8);\n'],
+    ["a lookup without a default", "a.py", 'password = os.getenv("DB_PASSWORD")\ntoken: str = settings.api_token\n'],
+    ["a URL setting", "conf.yaml", "tokenUrl: https://auth.example.com/oauth/token\n"],
+    ["an interpolated header", "a.ts", "const authToken = `Bearer ${token}`;\n"],
+    ["a URL with a variable password", "compose.yaml", "u: postgres://app:${DB_PASSWORD}@db/x\n"],
+    ["a long path in the content", "conf.yaml", 'path: deploy/k8s/overlays/Production/quickwit-jobs\nr: "deploy/k8s/overlays/Production/quickwit-jobs"\n'],
+  ])("may add %s", (_, path, content) => {
+    expect(() => check({}, { [path]: content })).not.toThrow();
+  });
+
+  it("reads a hostile patch quickly", () => {
+    const started = Date.now();
+    secretsIn("a.yaml", `${"=".repeat(200_000)}!\n`);
+    secretsIn("a.yaml", "token:".repeat(30_000));
+    secretsIn("a.yaml", `token${"\n".repeat(100_000)}`);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("does not judge a file by the randomness of its path", () => {
+    const path = "deploy/k8s/overlays/Production/quickwit-jobs.yaml";
+    expect(() => check({ [path]: "replicas: 1\n" }, { [path]: "replicas: 2\n" })).not.toThrow();
+  });
+
   it("may not be binary, a link, too big, or name an unsafe path", () => {
     expect(() => check({}, { "a.bin": Buffer.from([0, 1, 2]) })).toThrow("binary");
     expect(() => check({}, { a: "1\n", b: "2\n" }, { maxFiles: 1 })).toThrow("at most 1");
@@ -134,12 +175,12 @@ describe("publishing", () => {
   const cfg = codeChangesSchema.parse({ repos: { app: { project: "group/app", denyPaths: ["terraform/**"] } } });
   const change = { id: "c1", repo: "app", project: "group/app", branch: "moose/c1", targetBranch: "main", requester: "sre", instruction: "raise it", headSha: null } as CodeChange;
   const base = "a".repeat(40);
-  const run = (path: string, o: { visibility?: string; level?: number; ci?: Record<string, string>; bot?: number } = {}) => {
+  const run = (path: string, o: { visibility?: string; level?: number; ci?: Record<string, string>; bot?: number; ciConfig?: string } = {}) => {
     const written: unknown[] = [];
     const api = {
       me: async () => ({ id: 1, username: "bot" }),
       member: async () => ({ state: "active", access_level: o.level ?? 30 }),
-      project: async () => ({ default_branch: "main", visibility: o.visibility ?? "private" }),
+      project: async () => ({ default_branch: "main", visibility: o.visibility ?? "private", ci_config_path: o.ciConfig }),
       branch: async () => undefined,
       file: async (_p: string, file: string) => (o.ci?.[file] === undefined ? undefined : { content: Buffer.from(o.ci[file]).toString("base64"), last_commit_id: base }),
       commit: async (_p: string, c: unknown) => (written.push(c), { id: "b".repeat(40) }),
@@ -176,10 +217,19 @@ describe("publishing", () => {
     ["an include with a variable", "a", { ci: { ".gitlab-ci.yml": "include: /jobs/$STAGE.yml\n" } }, "cannot resolve"],
     ["a file included through this project's name", "jobs/d.yml", { ci: { ".gitlab-ci.yml": "include:\n  - project: Group/App\n    file: [/jobs/d.yml]\n" } }, "CI or protected"],
     ["a file included after a spec header", "jobs/d.yml", { ci: { ".gitlab-ci.yml": "spec:\n  inputs: {}\n---\ninclude: jobs/d.yml\n" } }, "CI or protected"],
+    ["a CI file kept in another project", "a", { ciConfig: "ci.yml@group/pipelines" }, "outside this repository"],
+    ["this project named by a component", "a", { ci: { ".gitlab-ci.yml": "include:\n  - component: gitlab.example.com/group/app/build@1.0\n" } }, "cannot resolve"],
+    ["this project named by a raw URL", "a", { ci: { ".gitlab-ci.yml": "include:\n  - remote: https://gitlab.example.com/group/app/-/raw/main/x.yml\n" } }, "cannot resolve"],
   ])("refuses %s", async (_, path, o, why) => {
     const { written, done } = run(path, o);
     await expect(done).rejects.toThrow(why);
     expect(written).toEqual([]);
+  });
+
+  it("publishes where a component's project only starts with this one's name", async () => {
+    const { written, done } = run("values.yaml", { ci: { ".gitlab-ci.yml": "include:\n  - component: gitlab.example.com/group/app-templates/build@1.0\n" } });
+    await done;
+    expect(written).toHaveLength(2);
   });
 });
 
@@ -189,6 +239,15 @@ it("does not take a question about a change as a request", () => {
     expect(CHANGE_TRIGGERS.map(trigger).some((t) => t.test(text)), text).toBe(false);
   }
   for (const text of ["请帮忙修改副本数", "修改一下阈值"]) expect(parseMention(`@moose ${text}`, "moose"), text).toBe("fix");
+});
+
+it("leaves a non-SRE's `fix` to the other routes", () => {
+  const notifier = { reply: async () => {}, react: async () => {} };
+  const hooks = { mayAsk: (u: string) => u === "U1", request: async () => "" };
+  const routes = buildRoutes({ cfg: { routes: {} }, skills: [], context: () => undefined, notifier, log: {} as never, codeChanges: () => hooks });
+  const route = routes.find((r) => r.name === "code-change")!;
+  expect(route.available({ user: "U1" } as never)).toBe(true);
+  expect(route.available({ user: "U9" } as never)).toBe(false);
 });
 
 it("takes `@bot fix` as a request to change the code", () => {

@@ -47,13 +47,28 @@ Moose pushes through GitLab's API to a branch `<bot name>/<id>` and refuses a pa
 - changes CI configuration (`.gitlab-ci*.yml`, `*.gitlab-ci.yml`, `.gitlab/`, `.github/`, `ci/`, `.ci/`,
   `Jenkinsfile`, the project's CI file and every file of the repository it includes), `CODEOWNERS`, `.gitmodules` or
   `denyPaths`. **Every publish is refused** while the CI configuration has an include Moose cannot resolve to one file:
-  a glob, a variable, or this project named by a `remote` URL or a `component`;
-- adds what looks like a secret; the answer names the file and the pattern. References such as `secretName: app-tls`,
-  token limits, variable lookups and lockfile or `go.sum` hashes are not secrets;
+  a glob, a variable, or this project named by a `remote` URL or a `component`, and while `ci_config_path` points at
+  another project or a URL;
+- adds what looks like a secret ([below](#what-counts-as-a-secret)); the answer names the file and the pattern;
 - holds a binary file, a link, a submodule, a mode change, a new executable or a file name that needs quoting;
 - is over `maxFiles` or `maxPatchBytes`;
 - is for a merge request that is merged or closed;
 - targets a public project (no step yet for a person to approve the diff first).
+
+### What counts as a secret
+
+Checked in the added lines:
+
+- known token shapes (cloud, Git, Slack and O2 tokens, JWTs, `Bearer …`) and private keys;
+- a password inside a URL;
+- a key named like a secret (`password`, `secret`, `token`, `api_key`, `credential`, …) given a literal of 6 or more
+  characters: quoted, or bare where it is not an identifier. A literal fallback counts too (`… || "x"`,
+  `getenv("DB_PASSWORD", "x")`, `${X:-x}`);
+- a random value of 32 or more characters, quoted or after `:` or `=`.
+
+Not secrets: identifiers, calls and type names in code files; URLs without credentials; variables and placeholders;
+numeric limits; `secretName`-like references and `…File` / `…Path` paths; lockfile and `go.sum` hashes. In other files
+(YAML, env, shell, …) a bare word is a value. A file's name is checked for token shapes only.
 
 The description names the requester and lists the runner's checks, or says that none ran. The coding agent's summary is
 in a code block, so that nothing in it is a live link or image.

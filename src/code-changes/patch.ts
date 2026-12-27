@@ -1,7 +1,7 @@
 // The checks a runner's patch passes before anything is pushed, and the patch applied in memory: Moose pushes through
 // GitLab's commit API and spawns no git. The patch is untrusted. It is `git diff --binary --full-index --no-renames`
 // with a/ b/ prefixes (runner/patch.ts); anything else is refused.
-import { redact } from "../integrations/redact.js";
+import { PATTERNS, redact } from "../integrations/redact.js";
 
 export class Refused extends Error {
   constructor(message: string) {
@@ -116,37 +116,92 @@ export function checkPatch(files: FileChange[], o: { bytes: number; maxBytes: nu
   if (denied) throw new Refused(`the patch changes ${denied.path}, a CI or protected file`);
   for (const f of files) {
     const added = f.hunks.flatMap((h) => h.lines.filter((l) => l.startsWith("+")).map((l) => l.slice(1))).join("");
-    const found = secretsIn(f.path, `${f.path}\n${added}`);
+    const found = secretsIn(f.path, added);
     if (found.length) throw new Refused(`the patch adds what looks like a secret in ${f.path} (${found.join(", ")})`);
   }
 }
 
-// redact() over-matches by design. A publish refused costs a run, so these known non-secrets are set aside first; the
-// value of an assignment is still scanned for token shapes and randomness.
-const ASSIGNMENT = /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?=(["']?\s*[:=]\s*["']?)([^\s"'`,;]{6,}))/gi;
+// The publish check (docs/code-changes.md): known token shapes, private keys, URL credentials, a secret-named key given
+// a literal, and a long random value. Unlike redact(), it must not over-match: a refusal costs a run.
 
-function harmless(key: string, separator: string, value: string): boolean {
-  // The next line's YAML key.
-  if (separator.includes("\n") && value.endsWith(":")) return true;
-  // A variable or a lookup, not the value itself.
-  if (/^(?:\$\{?[A-Za-z_]\w*\}?$|<[\w .-]+>$|(?:os\.environ|os\.getenv|os\.Getenv|process\.env)\b)/.test(value)) return true;
+/** Files where a bare word names something; anywhere else it is the value itself. */
+const CODE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|c|h|cpp|swift|scala|tf|hcl)$/i;
+const SHAPES = PATTERNS.filter((p) => p.name !== "assignment" && p.name !== "url-credentials");
+const SECRET_WORD = /pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential/i;
+// After a secret-named word: a closing quote, a type annotation, then what assigns or compares.
+const ASSIGNS = /["'\]?!]*(?:[ \t]*:[ \t]*[A-Za-z_][\w.[\] |<>]{0,60}?(?=[ \t]*=[^=]))?\s*(?::=|=>|={1,3}|!==?|:)(?=\s*(.{0,2000}))/y;
+const QUOTED = /^[frbu]{0,2}(["'`])((?:\\.|(?!\1)[^\\])*)\1/;
+const BARE = /^(\$\{[^}]*\}|[^\s"'`,;(){}[\]<>]*)(.?)/;
+/** A literal the value falls back to. */
+const FALLBACK = /(?:\|\||\?\?|\bor\b|\bdefault\b|:-)\s*\(?\s*[frbu]?["'`]?([^"'`\s})]{6,})/;
+/** The second argument of a lookup of a secret-named setting. */
+const LOOKUP_DEFAULT = /(?:getenv|environ\.get|Getenv\w*|getOrDefault|getProperty|env\.get)\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*["'`]([^"'`]{6,})["'`]/g;
+const URL_PASSWORD = /:\/\/[^\s:@/"'`]*:([^\s@/"'`]+)@/g;
+/** A variable or a placeholder, not the value itself. */
+const REFERENCE = /^(?:\$[A-Za-z_]\w*|\$\{[\w.]+(?::?-)?\}|\{[\w.]*\}|\{\{.*|<[\w .-]*>|%[sdv])$/;
+
+/** Whether the value a secret-named key is given is the secret itself. */
+function literal(key: string, value: string, bare: boolean, next: string, code: boolean): boolean {
+  if (value.length < 6 || REFERENCE.test(value)) return false;
+  // What is left of an interpolated string says whether a secret is written into it.
+  if (value.replace(/\$\{[\w.]+\}|\{[\w.]*\}|\{\{[^}]*\}\}/g, "").replace(/^(?:bearer|basic|token)\s*/i, "").length < 6) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^@]*$/i.test(value)) return false;
+  // In code: an identifier, a type, or what is called or indexed.
+  if (bare && code && (/^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*[?!]?$/.test(value) || /^[([<{]/.test(next))) return false;
   // A limit: max_tokens: 100000.
-  if (/^\d+$/.test(value) && /(?:tokens|ttl|limit|length|len|count|size|timeout|seconds|sec|ms|days|hours|minutes|expiry|expiration)$/i.test(key)) return true;
+  if (/^\d+$/.test(value) && /(?:tokens|ttl|limit|length|len|count|size|timeout|seconds|sec|ms|days|hours|minutes|expiry|expiration)$/i.test(key)) return false;
   // A reference: secretName: app-tls, tokenFile: /var/run/token.
-  // A word, or words and numbers joined by - or . ; a path for a file.
-  const resource = /^(?:[a-z]+|[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+)$/.test(value);
-  return /(?:name|ref)s?$/i.test(key) ? resource : /(?:file|path)$/i.test(key) && /^[a-z0-9_.-]*[./][a-z0-9_./-]*$/.test(value);
+  if (/(?:name|ref)s?$/i.test(key)) return !/^(?:[a-z]+|[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+)$/.test(value);
+  return !(/(?:file|path)$/i.test(key) && /^[a-z0-9_.-]*[./][a-z0-9_./-]*$/.test(value));
 }
 
-/** The redact() patterns that match in what a file gains. */
+function assigned(added: string, code: boolean): boolean {
+  for (const word of added.matchAll(/[\w.-]+/g)) {
+    const key = word[0];
+    if (!SECRET_WORD.test(key)) continue;
+    ASSIGNS.lastIndex = word.index + key.length;
+    const rest = ASSIGNS.exec(added)?.[1];
+    if (rest === undefined) continue;
+    if (FALLBACK.test(rest)) return true;
+    const quoted = QUOTED.exec(rest);
+    if (quoted) {
+      if (literal(key, quoted[2]!, false, "", code)) return true;
+      continue;
+    }
+    // A quote that does not close within what was read: too long to judge, so refused.
+    if (rest.length === 2000 && /^["'`]/.test(rest)) return true;
+    const [, value, next] = BARE.exec(rest)!;
+    // The next line's YAML key.
+    if (value!.endsWith(":")) continue;
+    if (literal(key, value!, true, next!, code)) return true;
+  }
+  return false;
+}
+
+/** A long random value written out; a path or URL never counts. */
+function random(added: string): boolean {
+  for (const m of added.matchAll(/(["'`])([^"'`\s]{32,})\1|[:=][ \t]*([A-Za-z0-9+/_=-]{32,})/g)) {
+    // Checked here, not by a lookahead, which would backtrack over every long run.
+    if (m[3] && /[^\s,;]/.test(added[m.index + m[0].length] ?? " ")) continue;
+    const value = m[2] ?? m[3]!;
+    const path = value.includes("://") || (value.includes("/") && value.split("/").some((s) => /^[a-z]{3,}(?:-[a-z]+)*$/.test(s)));
+    if (!path && redact(value).count > 0) return true;
+  }
+  return false;
+}
+
+const shapes = (text: string) => SHAPES.filter((p) => [...text.matchAll(p.re)].some((m) => p.needs === undefined || m[p.needs] !== undefined)).map((p) => p.name);
+
+/** What in a file's name or added lines looks like a secret. */
 export function secretsIn(path: string, added: string): string[] {
   // Lockfile integrity hashes.
   let text = added.replace(/\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{27,}={0,2}/g, "hash");
   if (/(?:^|\/)go\.sum$/.test(path)) text = text.replace(/\bh1:[A-Za-z0-9+/]{43}=/g, "hash");
-  // Renaming the key stops the assignment pattern alone; the value stays.
-  text = text.replace(ASSIGNMENT, (key: string, _: string, separator: string, value: string) => (harmless(key, separator, value) ? "x" : key));
-  const found = new Set<string>();
-  redact(text, { onMatch: (name) => found.add(name) });
+  // The name is checked for token shapes only: a deep path reads as random.
+  const found = new Set([...shapes(path), ...shapes(text)]);
+  if ([...text.matchAll(URL_PASSWORD)].some((m) => !REFERENCE.test(m[1]!))) found.add("url-credentials");
+  if (assigned(text, CODE.test(path)) || [...text.matchAll(LOOKUP_DEFAULT)].some((m) => SECRET_WORD.test(m[1]!))) found.add("assignment");
+  if (random(text)) found.add("random-token");
   return [...found];
 }
 

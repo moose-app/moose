@@ -91,7 +91,7 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
       mayWrite: async () => gate.open,
       log: quiet,
     });
-    return { changes, gitlab, gate };
+    return { changes, gitlab, gate, api };
   }
   type Moose = ReturnType<typeof setup>;
 
@@ -108,11 +108,11 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
   const change = async () => (await rows<{ state: string; ci_fixes: number; head_sha: string | null }>("SELECT state, ci_fixes, head_sha FROM code_changes"))[0]!;
 
   /** A runner does the queued job, and its job_done is handled. */
-  async function run(m: Moose, ok = true) {
+  async function run(m: Moose, ok = true, reason?: string) {
     const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "code", runnerId: "r", ttlMs: 60_000 })))!;
     const diff = "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+x\n";
     const spec = job.spec as { baseCommit: string };
-    const result = { status: ok ? "finished" : "gave_up", patch: { base: spec.baseCommit, diff: Buffer.from(diff).toString("base64") } };
+    const result = { status: ok ? "finished" : "gave_up", ...(reason && { reason }), patch: { base: spec.baseCommit, diff: Buffer.from(diff).toString("base64") } };
     await tx((t) => jobs.complete(t, lease, { state: ok ? "succeeded" : "failed", result }));
     await m.changes.handler.run({
       events: [{ payload: { jobId: job.id } }],
@@ -176,6 +176,7 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect(await change()).toMatchObject({ state: "failed", head_sha: pushed });
     expect(m.gitlab.mr).toBeUndefined();
     expect((await replies()).at(-1)).toContain("did not open a merge request");
+    expect((await replies()).at(-1)).not.toContain("<");
   });
 
   async function taskOfSession() {
@@ -192,6 +193,75 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect(await change()).toMatchObject({ state: "failed" });
     await expect(tx((t) => tasks.retry(t, id, "alex"))).rejects.toThrow("cannot be retried here");
     expect(m.gitlab.writes).toBe(0);
+  });
+
+  it("starts nothing for a GitLab user who is not listed", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const c = { project: "group/app", iid: 7, note: { id: 41, body: "@moose fix it", author: { id: 6 } }, discussion: { id: "d", notes: [] } } as never;
+    expect(await m.changes.fix(c)).toContain("Only the configured SREs");
+    expect(await jobSpecs()).toHaveLength(1);
+  });
+
+  it("keeps the latest of a long discussion", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const notes = [{ id: 1, body: "old remark. ".repeat(2000), author: { id: 5 } }, { id: 2, body: "the newest remark", author: { id: 2 } }];
+    await m.changes.fix({ project: "group/app", iid: 7, note: { id: 42, body: "@moose fix that", author: { id: 5 } }, discussion: { id: "d", notes } } as never);
+    expect((await jobSpecs())[1]!.spec.prompt).toContain("the newest remark");
+  });
+
+  it("stays queued and can be cancelled while a finished job waits to be published", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    const id = await taskOfSession();
+    const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "code", runnerId: "r", ttlMs: 60_000 })))!;
+    const diff = "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+x\n";
+    await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: { status: "finished", patch: { base, diff: Buffer.from(diff).toString("base64") } } }));
+    // Its job_done, between two attempts.
+    await tx((t) => new PgInbox().add(t, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } }));
+    expect((await tx((t) => tasks.get(t, id)))!.state).toBe("queued");
+    await tx((t) => tasks.cancel(t, id, "alex"));
+    await m.changes.handler.run({
+      events: [{ payload: { jobId: job.id } }],
+      signal: new AbortController().signal,
+      complete: async (_e: unknown, write?: (t: Tx) => Promise<void>) => tx(async (t) => write?.(t)),
+    } as never);
+    expect(m.gitlab.writes).toBe(0);
+    expect((await replies()).at(-1)).toContain("the task was cancelled");
+  });
+
+  it("fixes the pipeline of a change asked for after a cancel", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    const id = await taskOfSession();
+    await tx((t) => tasks.cancel(t, id, "alex"));
+    await m.changes.checkPipelines();
+    await m.changes.request(task({ triggerTs: "3.0" }), [], slack("public"));
+    await run(m);
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    expect(await jobSpecs()).toHaveLength(3);
+  });
+
+  it("asks for a person when a failed pipeline has no job log", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    failPipeline(m, 11);
+    m.api.pipelineJobs = async () => [];
+    await m.changes.checkPipelines();
+    expect(await jobSpecs()).toHaveLength(1);
+    expect((await replies()).at(-1)).toContain("no log of a failed job");
+  });
+
+  it("sends the runner's reason to Slack with nothing that mentions", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m, false, "<!channel> boom");
+    expect((await replies()).at(-1)).toContain("&lt;!channel&gt; boom");
   });
 
   it("says why a publish was given up", async () => {

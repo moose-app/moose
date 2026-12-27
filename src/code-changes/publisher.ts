@@ -79,6 +79,12 @@ function localPath(value: unknown): string {
 /** Whether `name` is this project, as a CI file may write it. */
 const isProject = (name: string, project: string) => name.toLowerCase() === project.toLowerCase() || /^\$\{?CI_PROJECT_PATH\}?$/.test(name);
 
+/** Whether a URL or component names this project: at segment boundaries, so that `group/app-templates` is another. */
+function names(via: string, project: string): boolean {
+  const path = project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|/)${path}(?:/|@|$)`, "i").test(via.replace(/%2f/gi, "/"));
+}
+
 /** This repository's files named by `include` anywhere in a CI file. */
 function includesOf(doc: unknown, project: string, out: string[] = [], depth = 0): string[] {
   if (depth > 20 || doc === null || typeof doc !== "object") return out;
@@ -97,7 +103,7 @@ function includesOf(doc: unknown, project: string, out: string[] = [], depth = 0
         }
         // This project named through a URL or a component: which file that is, I cannot tell.
         for (const via of [component, remote]) {
-          if (typeof via === "string" && (via.toLowerCase().includes(project.toLowerCase()) || /\$\{?CI_PROJECT_/.test(via))) unresolved(via);
+          if (typeof via === "string" && (names(via, project) || /\$\{?CI_PROJECT_/.test(via))) unresolved(via);
         }
       }
     }
@@ -106,10 +112,12 @@ function includesOf(doc: unknown, project: string, out: string[] = [], depth = 0
   return out;
 }
 
-/** The CI file of the project's own repository; undefined when it lives elsewhere. */
-function ciPath(configured: string, project: string): string | undefined {
+/** The CI file in the project's own repository. One kept elsewhere may include this repository's files. */
+function ciPath(configured: string, project: string): string {
   const [path, from] = (configured || ".gitlab-ci.yml").split("@");
-  if (path!.includes("://") || (from !== undefined && !isProject(from.split(":")[0]!, project))) return undefined;
+  if (path!.includes("://") || (from !== undefined && !isProject(from.split(":")[0]!, project))) {
+    throw new Refused("the CI configuration lives outside this repository, so I cannot tell which files it includes");
+  }
   return path!.replace(/^(?:\.?\/)+/, "");
 }
 
@@ -210,7 +218,7 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi; co
       const diff = Buffer.from(report.patch.diff, "base64");
       const files = parsePatch(diff);
       const ci = ciPath(info.ci_config_path ?? "", project);
-      const denied = [...DENIED_PATHS, ...repo.denyPaths, ...(ci ? await ciFiles(project, ci, job.base) : [])];
+      const denied = [...DENIED_PATHS, ...repo.denyPaths, ...(await ciFiles(project, ci, job.base))];
       checkPatch(files, { bytes: diff.length, maxBytes: cfg.maxPatchBytes, maxFiles: cfg.maxFiles, denied });
       const commit = {
         branch,

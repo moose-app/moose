@@ -87,14 +87,16 @@ const MEMBERS = `up(task_id, sid, parent) AS (
   UNION ALL SELECT m.task_id, s.id FROM member m JOIN sessions s ON s.merged_into = m.sid
 )`;
 
-// A `job_done` event has no handler yet and stays queued for good: it is not work waiting.
+// A `job_done` event is work waiting only for a code change's job, whose handler publishes its result and retries for
+// hours. Other jobs' events have no handler and stay queued for good.
 const STATES = (where: string) => `WITH RECURSIVE picked AS (SELECT * FROM tasks ${where}), ${MEMBERS},
 per_session AS (
   SELECT m.task_id,
     EXISTS (SELECT 1 FROM session_leases l WHERE l.session_id = m.sid::text AND l.held AND l.expires_at > clock_timestamp())
       OR EXISTS (SELECT 1 FROM workspace_jobs w WHERE w.session_id = m.sid AND w.state = 'running' AND w.lease_expires_at > now()) AS running,
     EXISTS (SELECT 1 FROM workspace_jobs w WHERE w.session_id = m.sid AND w.state IN ('queued', 'running'))
-      OR EXISTS (SELECT 1 FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('queued', 'claimed') AND e.kind <> 'job_done')
+      OR EXISTS (SELECT 1 FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('queued', 'claimed')
+        AND (e.kind <> 'job_done' OR EXISTS (SELECT 1 FROM code_changes c WHERE c.job_id::text = e.payload->>'jobId')))
       OR EXISTS (SELECT 1 FROM reply_outbox r WHERE r.session_id = m.sid::text AND r.state IN ('pending', 'sending')) AS queued,
     (SELECT min(due_at) FROM timers t WHERE t.session_id = m.sid::text AND t.state = 'pending') AS check_at,
     j.seq AS job_seq, j.state AS job_state, j.changed_at AS job_at,
