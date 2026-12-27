@@ -196,7 +196,7 @@ export class Router {
         });
       };
       for (const r of routes) {
-        const match = r.triggers.map((t) => t.exec(task.text)).find((m) => m);
+        const match = r.triggers.map((t) => t.exec(task.text)).find((m) => m && (r.claims?.(m) ?? true));
         if (match) {
           note(r.name, r, "trigger");
           return { route: r, match };

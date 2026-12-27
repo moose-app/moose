@@ -146,7 +146,7 @@ A shutdown interrupts a period (also mid-step) without failing it: `run.json` st
 
 ### `GET /internal/v1/routines/{name}/periods/{period}?dryRun=`
 
-`{state, step, updatedAt, leaseExpiresAt, deadlineAt, runIds, delivered[], reason?}`; 404 without `run.json`. `state`: `delivered`; `failed` when the lease is gone (or the failed record is the live holder's); `running` while a live lease exists, with step, time and reason only from the live holder's own record (a superseded holder's is not taken); `stalled` when that record's `updatedAt` is older than its step's budget (a sandbox step's `timeoutSec`, a run's wall clock) plus 5 minutes, logged as a warning; `orphaned` when the lease is gone or expired before the period ended.
+`{state, step, updatedAt, leaseExpiresAt, deadlineAt, runIds, delivered[], reason?, refused?}` (`refused`: only a write stop kept the report back, so `fire` logs a warning, not an error); 404 without `run.json`. `state`: `delivered`; `failed` when the lease is gone (or the failed record is the live holder's); `running` while a live lease exists, with step, time and reason only from the live holder's own record (a superseded holder's is not taken); `stalled` when that record's `updatedAt` is older than its step's budget (a sandbox step's `timeoutSec`, a run's wall clock) plus 5 minutes, logged as a warning; `orphaned` when the lease is gone or expired before the period ended.
 
 ### Routine types and the pipeline engine
 

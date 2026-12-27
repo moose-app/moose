@@ -23,7 +23,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else -}}{{ default "default" .Values.serviceAccount.name }}{{- end -}}
 {{- end }}
 
-{{/* The neotags config file: .Values.config and .Values.routines, plus what the chart owns (the skill pack dir, the sandbox backend and slots). */}}
+{{/* The neotags config file: .Values.config and .Values.routines, plus what the chart owns (the skill pack dir, the catalog path, the sandbox backend and slots). */}}
 {{- define "neotags.config" -}}
 {{- $cfg := deepCopy .Values.config -}}
 {{- with .Values.routines -}}
@@ -33,6 +33,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $sp := default dict $cfg.skillPacks -}}
 {{- $_ := set $sp "dir" "/etc/neotags/skills" -}}
 {{- $_ := set $cfg "skillPacks" $sp -}}
+{{- end -}}
+{{- if .Values.catalog.configMap -}}
+{{- $cat := default dict $cfg.catalog -}}
+{{- $_ := set $cat "path" "/etc/neotags/catalog" -}}
+{{- $_ := set $cfg "catalog" $cat -}}
 {{- end -}}
 {{- if .Values.executor.enabled -}}
 {{- /* Merged over config.sandbox (keeps e.g. queueTimeoutSec); the client's slots follow the executor's limit. */}}
@@ -57,13 +62,22 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and .Values.config.jobsApi .Values.config.jobsApi.enabled -}}true{{- end -}}
 {{- end }}
 
-{{/* The in-cluster agent port (o2Gateway.port) is open: the O2 entry, the internal API, or both. Agent runs drain on it. */}}
-{{- define "neotags.port3001Enabled" -}}
-{{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) -}}true{{- end -}}
+{{/* config.tasksApi.callers: the task API, on the same port. */}}
+{{- define "neotags.tasksApiEnabled" -}}
+{{- if (default dict .Values.config.tasksApi).callers -}}true{{- end -}}
 {{- end }}
 
-{{/* The peer relay is on while any config.peers entry has a state other than "off" (absent means off). */}}
+{{/* The in-cluster port (o2Gateway.port) is open: the O2 entry, the internal API or the task API. */}}
+{{- define "neotags.port3001Enabled" -}}
+{{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) (include "neotags.tasksApiEnabled" .) -}}true{{- end -}}
+{{- end }}
+
+{{/* The relay port is open while a cluster reader (config.clusterReaders.clusters), an action executor (an executor key in
+config.actions.clusters) or a job runner (config.jobQueue.runners) may connect, or any config.peers entry has a state other than "off" (absent means off). */}}
 {{- define "neotags.peerRelayEnabled" -}}
+{{- if include "neotags.actionExecutorsEnabled" . -}}true{{- end -}}
+{{- if include "neotags.clusterReadersEnabled" . -}}true{{- end -}}
+{{- if include "neotags.jobRunnersEnabled" . -}}true{{- end -}}
 {{- range $name, $peer := (.Values.config.peers | default dict) -}}
 {{- if kindIs "map" $peer -}}
 {{- $state := get $peer "state" -}}
@@ -75,6 +89,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end }}
 
+{{- define "neotags.clusterReadersEnabled" -}}
+{{- if (default dict .Values.config.clusterReaders).clusters -}}true{{- end -}}
+{{- end }}
+
+{{- define "neotags.actionExecutorsEnabled" -}}
+{{- range $name, $c := (default dict (default dict .Values.config.actions).clusters) -}}
+{{- if and (kindIs "map" $c) $c.executor -}}true{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "neotags.jobRunnersEnabled" -}}
+{{- if (default dict .Values.config.jobQueue).runners -}}true{{- end -}}
+{{- end }}
+
+{{- define "neotags.gitlabPort" -}}
+{{- .Values.config.gitlab.port | default 3003 -}}
+{{- end }}
+
 {{- define "neotags.peerRelayPort" -}}
 {{- (and .Values.config.peerRelay .Values.config.peerRelay.port) | default 3002 -}}
 {{- end }}
@@ -84,13 +116,13 @@ Agent routes: config.routes keys other than the built-in routes (src/config/inde
 runs and hold their Slack task until the run answers, so shutdown drains for agent.drainSec.
 */}}
 {{- define "neotags.agentRoutes" -}}
-{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "admission" "ticket-create" -}}
+{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "action" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- end }}
 
 {{/* Agent runs start: the O2 entry, the internal API or an agent route. */}}
 {{- define "neotags.agentRuns" -}}
-{{- if or (include "neotags.port3001Enabled" .) (include "neotags.agentRoutes" .) -}}true{{- end -}}
+{{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) (include "neotags.agentRoutes" .) -}}true{{- end -}}
 {{- end }}
 
 {{/*

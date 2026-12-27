@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { CatalogStore } from "../catalog/store.js";
 import type { LlmClient } from "../llm/client.js";
 import type { OnyxClient } from "../integrations/onyx.js";
 import type { SlackReader } from "../integrations/slack.js";
@@ -13,6 +14,8 @@ export interface SkillContext {
   onyx?: OnyxClient;
   /** Undefined when Jira is not configured (jira.baseUrl); ticket-create must say so. */
   tickets?: TicketDeps;
+  /** Undefined when there is no service catalog (catalog.path); service-owner must say so. */
+  catalog?: Pick<CatalogStore, "has" | "byService" | "unnamed">;
   log: Logger;
   botName: string;
   /** Record threads from private channels (config slack.allowPrivateChannels). DMs are never recorded. */
@@ -42,6 +45,8 @@ export interface CodeSkill {
   description: string;
   /** Receives questions no other skill claims, instead of the router answering "none" (at most one skill). */
   defaultForQuestions?: boolean;
+  /** Whether a trigger's match is this skill's to take; false leaves the request to later triggers and the LLM. */
+  claims?(match: RegExpExecArray, ctx: SkillContext): boolean;
   run(task: Task, ctx: SkillContext): Promise<void>;
   /** Handle a button click; the returned text replaces the original message, none (undefined) leaves it as it is. */
   onAction?(action: SkillAction, ctx: SkillContext): Promise<string | undefined>;

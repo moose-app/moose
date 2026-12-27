@@ -63,8 +63,9 @@ export class DeliveryError extends Error {
     readonly step: string,
     message: string,
     readonly detail?: unknown,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "DeliveryError";
   }
 }

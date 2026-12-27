@@ -1,4 +1,7 @@
 import type { AdmissionMetrics } from "../admission/metrics.js";
+import type { CatalogMetrics } from "../catalog/metrics.js";
+import type { Database } from "../db/index.js";
+import type { InboxWorker } from "../inbox/worker.js";
 import type { PeerMetrics } from "../peers/metrics.js";
 import type { RunManager } from "../runs/manager.js";
 import type { Slots } from "../sandbox/slots.js";
@@ -6,10 +9,10 @@ import type { Slots } from "../sandbox/slots.js";
 // GET /metrics on the in-cluster port, in the Prometheus text format. Only counts under fixed labels: no session,
 // user or question ever becomes a label.
 
-export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission" | "peer_task";
+export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission" | "peer_task" | "cluster_read";
 
 /** Shared-state (Redis) errors this process fell back on, by operation; the shared-state client counts them. */
-export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0, admission: 0, peer_task: 0 };
+export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0, admission: 0, peer_task: 0, cluster_read: 0 };
 
 export type LlmTokenKind = "input" | "output" | "cache_read" | "cache_write";
 
@@ -54,8 +57,9 @@ const renderLlmMetrics = (): string[] => [
 
 export interface MetricsOptions {
   /** The `agent` pool: runs holding one of agent.concurrency.total. */
-  runs: Pick<RunManager, "stats">;
-  capacity: number;
+  runs?: Pick<RunManager, "stats">;
+  /** With `runs`. */
+  capacity?: number;
   /** The `job` pool, jobsApi.concurrency; absent when jobsApi is off. Routine engine steps hold these slots too. */
   jobSlots?: Pick<Slots, "held" | "waiting" | "size">;
   draining: () => boolean;
@@ -63,17 +67,24 @@ export interface MetricsOptions {
   admission?: Pick<AdmissionMetrics, "render">;
   /** Present when any peer is configured and not off. */
   peers?: Pick<PeerMetrics, "render">;
+  /** Present when a service catalog is configured. */
+  catalog?: Pick<CatalogMetrics, "render">;
+  /** Present when a database is configured. */
+  database?: Pick<Database, "render">;
+  inbox?: Pick<InboxWorker, "render">;
+  gitlab?: { render(): string[] };
 }
 
 /** Renders the metrics page on each call. */
 export function createMetrics(o: MetricsOptions): () => string {
   return () => {
-    const agent = o.runs.stats();
     const job = o.jobSlots ? { running: o.jobSlots.held, queued: o.jobSlots.waiting } : { running: 0, queued: 0 };
-    const pools = [
-      ["agent", agent, o.capacity],
-      ["job", job, o.jobSlots?.size ?? 0],
-    ] as const;
+    const pools = o.runs
+      ? ([
+          ["agent", o.runs.stats(), o.capacity ?? 0],
+          ["job", job, o.jobSlots?.size ?? 0],
+        ] as const)
+      : [];
     return [
       "# HELP neotags_runs Runs on this Pod, by pool and state.",
       "# TYPE neotags_runs gauge",
@@ -90,6 +101,10 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...renderLlmMetrics(),
       ...(o.admission?.render() ?? []),
       ...(o.peers?.render() ?? []),
+      ...(o.catalog?.render() ?? []),
+      ...(o.database?.render() ?? []),
+      ...(o.inbox?.render() ?? []),
+      ...(o.gitlab?.render() ?? []),
       "",
     ].join("\n");
   };

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
+import type { ActionService } from "../actions/service.js";
+import { PROPOSE_NOTE, proposeTool } from "../actions/tool.js";
 import type { ArtifactStore } from "../artifacts/index.js";
 import type { Config } from "../config/index.js";
 import type { RunManager } from "../runs/index.js";
@@ -14,16 +16,21 @@ import {
   memoryContext,
   memoryOf,
   parseRunRecord,
+  stillUnread,
+  unreadNames,
+  type Unread,
   threadHistory,
   withFollowUp,
   type FollowUp,
   type TriageMemory,
 } from "./followup.js";
-import { onlyAgentEvidence, Ledger, type Evidence } from "./ledger.js";
+import type { ClusterReader, ClusterReadData } from "../cluster-reader/tool.js";
+import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";
 import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
-import { POSTING, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
+import { inboxRun } from "../inbox/context.js";
+import { isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
 import {
   citedIds,
   citedIn,
@@ -36,6 +43,7 @@ import {
   renderNoFirstLook,
   renderPending,
   renderTriage,
+  renderUnavailable,
   type EvidenceRef,
   type Lang,
   type Rendered,
@@ -80,8 +88,8 @@ export const REPLY_EVENT_TYPE = "neotags_triage";
 
 /** What the service needs of Slack; the Slack entry implements it with the bot's client. */
 export interface TriageSlack {
-  /** Posts a thread reply; returns its ts. */
-  reply(channel: string, threadTs: string, m: Rendered, metadata: { event_type: string; event_payload: Record<string, unknown> }): Promise<string>;
+  /** Posts a thread reply; returns its ts. `claim` tells apart the triages of one firing (TriageState.claimedBy). */
+  reply(channel: string, threadTs: string, m: Rendered, metadata: { event_type: string; event_payload: Record<string, unknown> }, claim?: string): Promise<string>;
   /** Edits a message; `metadata` replaces the message's, when given. */
   update(channel: string, ts: string, m: Rendered, metadata?: { event_type: string; event_payload: Record<string, unknown> }): Promise<void>;
   /** A message as Slack returns it, metadata included (best effort: undefined when it can't be read). */
@@ -115,6 +123,10 @@ export interface TriageOptions {
   cfg: Pick<Config, "triage" | "agent">;
   /** Peer agents the full run may consult (`ask_peer`); absent when no peer is configured. */
   peers?: TriageConsult;
+  /** Production actions the full run may propose (`propose_restart`); absent when `actions` is not configured. */
+  proposals?: ActionService;
+  /** Which of the alert's clusters have no reader up (`cluster` label); absent when none is configured. */
+  clusters?: Pick<ClusterReader, "offline">;
   runs: Pick<RunManager, "submit">;
   slack: TriageSlack;
   /** A firing's threads and who analyses it, across Pods: one triage per firing, its replies in every thread. */
@@ -188,6 +200,8 @@ export interface PhaseRecord {
   evidence: Evidence[];
   /** Alert id → folder id, from the run's ListAlerts results: a later run's links to these alerts' pages need them. */
   folders?: Record<string, string>;
+  /** Clusters k8s_read got no data from. */
+  unreadClusters?: string[];
 }
 
 /** An alert id as it appears in a record key: anything but `[A-Za-z0-9_-]` becomes `_`. */
@@ -360,7 +374,32 @@ export class TriageService {
   private background(p: Promise<void>, ctx: object): void {
     const tracked = p.catch((err: unknown) => this.o.log.error({ err, ...ctx }, "triage failed"));
     this.inflight.add(tracked);
+    inboxRun.getStore()?.pending.add(tracked);
     void tracked.finally(() => this.inflight.delete(tracked));
+  }
+
+  /** Whether the message has had its `o2_alert` event. */
+  isExact(thread: AlertThread): Promise<boolean> {
+    return this.o.state.isExact(thread);
+  }
+
+  /** Whether an `o2_alert` event starts or joins a triage; marks its message exact, so that it is never read as text. */
+  async expects(e: AlertEvent): Promise<boolean> {
+    if (!this.o.cfg.triage.enabled) return false;
+    await this.o.state.markExact({ channel: e.channel, ts: e.ts });
+    return typeof this.serverOrSkip(e) === "string";
+  }
+
+  /** Whether a bot's post may be triaged from its text (onMessage's checks). */
+  expectsText(m: AlertMessage): boolean {
+    const t = this.o.cfg.triage;
+    const x = t.textAlerts;
+    return t.enabled && t.channels.includes(m.channel) && x.enabled && !m.hasO2Metadata && !m.resolved && (x.bots.includes("*") || x.bots.includes(m.botId)) && !!this.platformOf(m.links);
+  }
+
+  /** The reply for a thread whose alert can't be triaged now. */
+  unavailable(channel: string): Rendered {
+    return renderUnavailable(this.langOf(channel));
   }
 
   /**
@@ -441,6 +480,9 @@ export class TriageService {
   async onCommand(c: TriageCommand): Promise<void> {
     const t = this.o.cfg.triage;
     if (!t.enabled || !t.channels.includes(c.channel)) return;
+    // A mention's inbox run hands the triage to an event of its own, so that the thread isn't held for it.
+    const detach = inboxRun.getStore()?.detach;
+    if (detach) return detach({ command: c });
     const decline = (why: string, text: string) => {
       this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, why }, "triage: request not triaged");
       return this.o.slack.notice(c.channel, c.threadTs, c.user, text).catch((err: unknown) => this.o.log.warn({ err, channel: c.channel }, "triage: notice not posted"));
@@ -468,7 +510,10 @@ export class TriageService {
     const firing = c.again ? `${firingKey(e)}#again:${c.ts}` : firingKey(e);
     this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, identity: e.identity, firing }, "triage requested");
     const mine = (await this.o.state.threads(firing)).find((x) => x.channel === c.channel && x.ts === c.threadTs);
-    if (mine?.reply === POSTING) return decline("being triaged", "I'm triaging this thread already.");
+    // This very request run again after its Pod was lost: the reply is its own.
+    const owner = inboxRun.getStore()?.owner;
+    if (owner && (await this.o.state.claimedBy(firing)) === owner) return this.start(e, server, run, firing);
+    if (isPosting(mine?.reply)) return decline("being triaged", "I'm triaging this thread already.");
     if (mine?.reply) return decline("triaged already", "This thread is triaged already: see my reply above; `triage again` runs a new triage.");
     await this.start(e, server, run, firing);
   }
@@ -529,6 +574,8 @@ export class TriageService {
   async onFollowUp(f: FollowUp): Promise<boolean> {
     const t = this.o.cfg.triage;
     if (!t.enabled || !t.channels.includes(f.channel) || !f.text.trim()) return false;
+    const detach = inboxRun.getStore()?.detach;
+    if (detach) return detach({ followUp: f }).then(() => true);
     const messages = await this.o.slack.thread(f.channel, f.threadTs).catch((err: unknown) => {
       this.o.log.warn({ err, channel: f.channel, ts: f.threadTs }, "triage: thread not read");
       return undefined;
@@ -574,6 +621,17 @@ export class TriageService {
     const threadAlert = alert && firingKey(alert) !== firingKey(memory.alert) ? alert : undefined;
     this.background(this.followUp(f, memory, { firing: shows.firing, thread: replied.firing, record, server, messages, ...(threadAlert && { threadAlert }) }), ctx);
     return true;
+  }
+
+  /** What a follow-up in this thread would be told of its latest triage; undefined without one. */
+  async threadMemory(messages: readonly { userId?: string; metadata?: SlackMessageLike["metadata"] }[], botUserId: string): Promise<TriageMemory | undefined> {
+    const replied = messages
+      .map((m) => replyOf({ ...(m.userId && { user: m.userId }), ...(m.metadata && { metadata: m.metadata }) }, botUserId))
+      .filter((r) => r && !r.followUp)
+      .at(-1);
+    if (!replied) return undefined;
+    const shows = (await this.o.state.snapshot(replied.firing))?.shows ?? { firing: replied.triage, record: replied.record };
+    return (await this.o.state.memory(shows.firing)) ?? (shows.record ? this.recalled(shows.record) : undefined);
   }
 
   /** A triage's memory from its run record, when the triage state no longer has it (a restart, past its TTL). */
@@ -646,11 +704,11 @@ export class TriageService {
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
     const run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, prior, { refused: (why) => (refused = why) });
     const answered = run && (run.record.state === "done" || run.record.state === "budget_exhausted") && run.answer.trim() ? run : undefined;
+    // The memory as it is now: a follow-up that finished meanwhile may have added to it.
+    const latest = answered ? ((await this.o.state.memory(o.firing)) ?? memory) : memory;
     if (answered) {
-      // Merged into the memory as it is now: a follow-up that finished meanwhile may have added to it.
-      const latest = (await this.o.state.memory(o.firing)) ?? memory;
       // Only its own entries: the ones before them are the memory it started from.
-      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap()));
+      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap(), answered.ledger.clusterReads()));
     }
     const shown = answered
       ? renderFollowUp({
@@ -658,6 +716,8 @@ export class TriageService {
           refs: await this.refs(citedIn(answered.answer), answered.ledger, e.baseUrl),
           labels: new Map((memory.answer?.evidence ?? []).map((x) => [x.id, x.label])),
           lang,
+          // What this run never saw, and what follow-ups before it failed to read.
+          unreadClusters: unreadNames(this.followUpUnread([memory, latest], answered.ledger)),
           footer: { queries: answered.record.toolCalls, seconds: Math.round(answered.record.durationMs / 1000) },
         })
       : renderFollowUpFailed(run?.record.reason ?? (run ? "the model gave no answer" : (refused ?? "the run didn't start")), lang);
@@ -695,10 +755,19 @@ export class TriageService {
     const thread = { channel: e.channel, ts: e.ts };
     await this.o.state.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
-    if (await this.o.state.claim(firing)) {
+    const owner = inboxRun.getStore()?.owner;
+    const resumed = !!owner && (await this.o.state.claimedBy(firing)) === owner;
+    if (await this.o.state.claim(firing, owner)) {
+      if (resumed) {
+        const s = await this.o.state.snapshot(firing);
+        // Finished before its Pod was lost: only what a thread still lacks is posted.
+        if (s && s.seq >= FINAL_SEQ) return this.background(this.fanOut(firing, s), ctx);
+      }
       const b = this.o.cfg.triage.burst;
       const member = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels };
-      const leader = run.burst && b.enabled ? await this.o.state.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
+      // A leader run again keeps its burst, whose window may have passed to another firing by now.
+      const led = resumed && (await this.o.state.burst(firing)).members.some((m) => m.firing === firing);
+      const leader = !led && run.burst && b.enabled ? await this.o.state.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
       if (leader !== firing) {
         this.o.log.info({ ...ctx, alert: e.alertName, leader }, "triage: firing joined a burst");
         // Before anything else: a thread of this firing in another channel (catchUp) shows it, not "looking into".
@@ -733,7 +802,8 @@ export class TriageService {
       this.o.log.warn({ channel: e.channel, ts: e.ts, firing, leader }, "triage: burst never gathered; triaging the firing alone");
       await this.triage(e, firing, server, {});
     };
-    setTimeout(() => this.background(check(), { channel: e.channel, ts: e.ts, firing }), this.o.cfg.triage.burst.windowSec * 1000 + MEMBER_GRACE_MS).unref();
+    // Outside the inbox run: its event is long done when this fires, and its writes would be refused.
+    inboxRun.exit(() => setTimeout(() => this.background(check(), { channel: e.channel, ts: e.ts, firing }), this.o.cfg.triage.burst.windowSec * 1000 + MEMBER_GRACE_MS).unref());
   }
 
   /**
@@ -753,7 +823,7 @@ export class TriageService {
       await sleep(Math.min(quietSec * 1000, end - Date.now()));
     }
     const mine = (await this.o.state.threads(firing)).find((t) => t.channel === e.channel && t.ts === e.ts);
-    const linkTs = mine?.reply && mine.reply !== POSTING ? mine.reply : e.ts;
+    const linkTs = mine?.reply && !isPosting(mine.reply) ? mine.reply : e.ts;
     const link = await this.o.slack.permalink(e.channel, linkTs).catch((err: unknown) => {
       this.o.log.warn({ err, firing, channel: e.channel, ts: linkTs }, "triage: link not read");
       return undefined;
@@ -785,11 +855,18 @@ export class TriageService {
    * whose post failed is unclaimed again, so the next fan-out tries it again.
    */
   private async fanOut(firing: string, s: Snapshot): Promise<void> {
+    const mark = this.mark();
     for (const t of await this.o.state.threads(firing)) {
-      if (t.reply === POSTING) continue;
-      if (t.reply) await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
-      else if (await this.o.state.claimReply(firing, t)) await this.post(firing, t, s);
+      // A reply going through the outbox is posted once however many ask; a directly posted one is its poster's.
+      const open = t.reply === POSTING_INBOX && mark === POSTING_INBOX;
+      if (isPosting(t.reply) && !open) continue;
+      if (t.reply && !open) await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
+      else if (await this.o.state.claimReply(firing, t, mark)) await this.post(firing, t, s);
     }
+  }
+
+  private mark(): string {
+    return inboxRun.getStore() ? POSTING_INBOX : POSTING;
   }
 
   /**
@@ -798,7 +875,7 @@ export class TriageService {
    */
   private async post(firing: string, t: AlertThread, s: Snapshot): Promise<string | undefined> {
     try {
-      const replyTs = await this.o.slack.reply(t.channel, t.ts, s.rendered, replyMetadata(firing, s));
+      const replyTs = await this.o.slack.reply(t.channel, t.ts, s.rendered, replyMetadata(firing, s), await this.o.state.claimedBy(firing));
       await this.o.state.setReply(firing, t, replyTs);
       this.o.log.info({ firing, channel: t.channel, ts: t.ts, replyTs }, "triage: reply posted");
       return replyTs;
@@ -815,7 +892,7 @@ export class TriageService {
    * snapshot once updated (the triage may have published while this reply was being posted or updated).
    */
   private async catchUp(firing: string, thread: AlertThread): Promise<void> {
-    if (!(await this.o.state.claimReply(firing, thread))) return;
+    if (!(await this.o.state.claimReply(firing, thread, this.mark()))) return;
     let shown = (await this.o.state.snapshot(firing)) ?? { seq: 0, rendered: renderPending(this.langOf(thread.channel)) };
     const replyTs = await this.post(firing, thread, shown);
     if (!replyTs) return;
@@ -900,7 +977,7 @@ export class TriageService {
         end.phases.first_look = first.record.state;
       }
       const firstOut = first?.record.output;
-      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
+      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(await this.unread(groups, first!.ledger)), phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
       await this.show(firing, own, 2, firstShown || renderNoFirstLook(lang));
       triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
 
@@ -920,8 +997,19 @@ export class TriageService {
         this.o.log.warn({ err, ...ids }, "triage: peer consult unavailable");
       }
       // A peer store outage yields a blind-spot note even without the tool (design 015 §5.4, 014 §8).
-      const fullNotes = [...notesFor(groups, joined), ...(consult?.notes ?? [])];
-      const runTools = consult?.tools;
+      const fullNotes = [...notesFor(groups, joined), ...(consult?.notes ?? []), ...(this.o.proposals ? [PROPOSE_NOTE] : [])];
+      const proposals = this.o.proposals;
+      const propose =
+        proposals &&
+        proposeTool(proposals, {
+          channel: e.channel,
+          threadTs: e.ts,
+          requester: run.requestedBy ?? "triage",
+          clusters: groups.flatMap((g) => (g.labels.cluster ? [g.labels.cluster] : [])),
+          ledger: fullLedger,
+        });
+      const peerTools = consult?.tools;
+      const runTools: RunInput["runTools"] = propose ? (r) => [...(peerTools?.(r) ?? []), propose] : peerTools;
       const full = await this.phase(
         { ...base, notes: fullNotes, phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA },
         orgOf,
@@ -945,14 +1033,16 @@ export class TriageService {
       const onset = { onsetUs: e.firingStartedAt, identity: e.identity };
       end.groupKeys = groups.map((g) => g.groupKey);
       const shownGroups = groups.map((g) => g.labels);
+      // What the final reply lacks, kept for its follow-ups.
+      const unread = fullOut ? await this.unread(groups, first?.ledger, full!.ledger) : firstOut ? await this.unread(groups, first!.ledger, full?.ledger) : undefined;
       let final: Rendered;
       if (fullOut) {
         const footer = { ...onset, queries: full!.record.toolCalls, seconds: Math.round(full!.record.durationMs / 1000) };
-        final = renderTriage({ out: fullOut, refs: await this.refs(citedIds(fullOut), full!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
+        final = renderTriage({ out: fullOut, refs: await this.refs(citedIds(fullOut), full!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(unread), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else if (firstOut) {
         // The first look stays up, said to be all there is; it can still be rated.
         const footer = { ...onset, queries: first!.record.toolCalls, seconds: Math.round(first!.record.durationMs / 1000), unfinished: full?.record.reason ?? "not started" };
-        final = renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
+        final = renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(unread), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else {
         end.reason = full?.record.reason ?? first?.record.reason ?? "the runs didn't start";
         final = renderFailed(end.reason, lang);
@@ -965,14 +1055,12 @@ export class TriageService {
         end.result = { verdict: shown.verdict, confidence: shown.confidence, urgency: shown.urgency, ...(fullOut?.revision && { revision: fullOut.revision }) };
       }
       // Before the final reply: a follow-up to it finds the memory.
-      await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups }));
-      await this.show(firing, own, FINAL_SEQ, final);
-      triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
-
-      const all = await this.o.state.threads(firing);
-      threads = all.length;
+      await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups, ...(unread && { unread }) }));
       const traceId = spanTraceId(span);
-      await this.save(`${key}/run.json`, {
+      const record = async () => {
+        const all = await this.o.state.threads(firing);
+        threads = all.length;
+        await this.save(`${key}/run.json`, {
         v: 1,
         alert: e,
         firing,
@@ -984,7 +1072,14 @@ export class TriageService {
         ...(traceId && { traceId }),
         packs,
         phases,
-      });
+        ...(unreadNames(unread).length > 0 && { unread }),
+        });
+      };
+      // An inbox event run again past the final snapshot only posts it, so the record is written first too.
+      if (inboxRun.getStore()) await record();
+      await this.show(firing, own, FINAL_SEQ, final);
+      triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
+      await record();
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
     } catch (err) {
       end.error = err instanceof Error ? err.message : String(err);
@@ -1002,6 +1097,30 @@ export class TriageService {
   /** The packs a triage run in `channel` gets: the triage entry's plus that channel's own, once each. */
   private packsOf(channel: string): string[] {
     return [...new Set([...(this.o.cfg.agent.entries.triage ?? []), ...(this.o.cfg.triage.channelPacks[channel] ?? [])])];
+  }
+
+  /**
+   * What a triage reply lacks: failed reads of the runs so far (in order; only a later read that includes what was
+   * missed covers one), and clusters the alert names whose reader is down, asked or not.
+   */
+  private async unread(groups: readonly { labels: Record<string, string> }[], ...ledgers: (Ledger | undefined)[]): Promise<Unread> {
+    let gaps: ClusterReadData[] = [];
+    const read = new Set<string>();
+    for (const l of ledgers) {
+      if (!l) continue;
+      const r = l.clusterReads();
+      gaps = [...uncovered(gaps, r.reads), ...r.gaps];
+      for (const x of r.reads) read.add(x.cluster);
+    }
+    const offline = (await this.o.clusters?.offline(groups.map((g) => g.labels.cluster))) ?? [];
+    return { gaps, offline: offline.filter((c) => !read.has(c)) };
+  }
+
+  /** A follow-up's answer lacks what the triage still did, and what its own reads failed to get. */
+  private followUpUnread(memories: readonly TriageMemory[], ledger: Ledger): Unread {
+    const own = ledger.clusterReads();
+    const carried = memories.map((m) => stillUnread(m.unread ?? { gaps: [], offline: [] }, own.reads));
+    return { gaps: [...carried.flatMap((u) => u.gaps), ...own.gaps], offline: carried.flatMap((u) => u.offline) };
   }
 
   /**
@@ -1057,6 +1176,8 @@ export class TriageService {
     };
     const folders = ledger.folderMap();
     if (Object.keys(folders).length > 0) record.folders = folders;
+    const unread = ledger.unreadClusters();
+    if (unread.length > 0) record.unreadClusters = unread;
     const { output: _output, evidence: _evidence, folders: _folders, ...summary } = record;
     this.o.log.info({ ...ctx, phase: input.phase, ...summary, answered: input.outputSchema ? record.output !== undefined : !!r.answer.trim() }, "triage: run finished");
     return { record, ledger, answer: r.answer };

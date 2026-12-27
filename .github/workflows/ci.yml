@@ -16,13 +16,20 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
-    # test/shared-state.test.ts runs against it.
+    # test/shared-state.test.ts runs against Valkey, test/database.test.ts against PostgreSQL.
     services:
+      postgres:
+        image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
       valkey:
         image: valkey/valkey:8.1-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
         ports: ["6379:6379"]
     env:
       NEOTAGS_TEST_REDIS_URL: redis://127.0.0.1:6379
+      NEOTAGS_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -49,6 +56,12 @@ jobs:
       - run: helm template neotags deploy/helm/neotags --set image.repository=ghcr.io/neotags/neotags --set image.tag=ci --set ingress.enabled=true > /dev/null
       - run: helm lint deploy/helm/neotags -f deploy/helm/neotags/ci/full-values.yaml
       - run: helm template neotags deploy/helm/neotags -f deploy/helm/neotags/ci/full-values.yaml > /dev/null
+      - run: helm lint deploy/helm/cluster-reader -f deploy/helm/cluster-reader/ci/full-values.yaml
+      - run: helm template reader deploy/helm/cluster-reader -f deploy/helm/cluster-reader/ci/full-values.yaml > /dev/null
+      - run: helm lint deploy/helm/action-executor -f deploy/helm/action-executor/ci/full-values.yaml
+      - run: helm template executor deploy/helm/action-executor -f deploy/helm/action-executor/ci/full-values.yaml > /dev/null
+      - run: helm lint deploy/helm/console -f deploy/helm/console/ci/full-values.yaml
+      - run: helm template console deploy/helm/console -f deploy/helm/console/ci/full-values.yaml > /dev/null
       - name: agent routes raise the grace period to the agent drain
         run: |
           helm template neotags deploy/helm/neotags --set image.repository=ghcr.io/neotags/neotags --set image.tag=ci \
@@ -79,6 +92,38 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: neotags:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+  # The web console is its own package and image (console/).
+  console:
+    name: console
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci && npm run typecheck && npm test && npm run build
+        working-directory: console
+      - name: Debian archive state
+        id: debian
+        run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: console
+          load: true
+          tags: neotags-console:ci
+          build-args: DEBIAN_ARCHIVE=${{ steps.debian.outputs.state }}
+      - name: Scan image for fixed vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: neotags-console:ci
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'

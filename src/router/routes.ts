@@ -4,6 +4,10 @@ import type { Notifier, Task } from "../task.js";
 import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
 import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
+import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type SlackIdentityReader } from "../identity/commands.js";
+import { TASKS_TRIGGERS, TASKS_USAGE, type TaskCommands } from "../tasks/commands.js";
+import { HANDOVER_TRIGGERS, HANDOVER_USAGE } from "../handover/commands.js";
+import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
 /**
@@ -38,6 +42,8 @@ export interface Route {
   description: string;
   /** Checked against the whole request before the LLM, in registry order; a match skips the LLM. */
   triggers: RegExp[];
+  /** False: a matching trigger does not take this request. */
+  claims?(match: RegExpExecArray): boolean;
   /** Whether the route can be chosen here at all; one that can't is neither offered nor matched. */
   available(c: RouteContext): boolean;
   /** Whether the LLM may choose it here, when available; default yes. False keeps it to its triggers. */
@@ -58,7 +64,11 @@ export function trigger(source: string): RegExp {
 /** Built-in triggers, before the configured ones (routes.<name>.triggers). */
 export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   admission: ADMISSION_TRIGGERS,
+  identity: IDENTITY_TRIGGERS,
+  tasks: TASKS_TRIGGERS,
+  handover: HANDOVER_TRIGGERS,
   "ticket-create": ["(?:create|file|open|draft)(?: a| the)?(?: jira)?(?: ticket| task| issue)(?: for this| from this| from this thread)?", "建单", "提单", "建(?:个|一个)?(?:jira|工单|任务)(?:单)?"],
+  "service-owner": OWNER_QUESTIONS,
   "kb-collect": ["record(?: this| it| this thread| the thread)?", "save (?:this|it|this thread) to (?:the )?kb"],
 };
 
@@ -69,6 +79,12 @@ export function codeRoute(skill: CodeSkill, context: () => SkillContext | undefi
     kind: "code",
     description: skill.description,
     triggers,
+    ...(skill.claims && {
+      claims: (match: RegExpExecArray) => {
+        const ctx = context();
+        return !ctx || skill.claims!(match, ctx);
+      },
+    }),
     available: () => true,
     ...(skill.defaultForQuestions && { defaultFor: (c: RouteContext) => !c.boundTriage }),
     async run(task) {
@@ -91,6 +107,8 @@ export interface TriageRouteHooks {
   /** True when the thread has a triage and the follow-up was taken. */
   onFollowUp(f: FollowUp): Promise<boolean>;
 }
+
+export const FOLLOW_UP_MISSING = "I couldn't find this thread's triage to follow up on. `triage again` runs a new one.";
 
 /**
  * `triage` (triage this thread now) and `triage-followup` (a question about the thread's triage). Both only in a thread
@@ -135,7 +153,7 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
           text: task.text,
           botUserId: task.botUserId,
         });
-        if (!taken) await notifier.reply(task.reply, "I couldn't find this thread's triage to follow up on. `triage again` runs a new one.");
+        if (!taken) await notifier.reply(task.reply, FOLLOW_UP_MISSING);
       },
     },
   ];
@@ -154,11 +172,62 @@ export function admissionRoute(hooks: () => { run(c: AdmissionCommand | { error:
       const h = hooks();
       if (!h) return;
       // A request that only matched a configured trigger is answered with the usage, after the permission check.
-      const text = await h.run(parseAdmissionCommand(task.text) ?? { error: ADMISSION_USAGE }, task.actor.id);
-      if (task.dm) return notifier.reply(task.reply, text);
-      // Slack drops an ephemeral posted to a thread that has no replies, and still returns ok.
-      const { threadTs, ...channel } = task.reply;
-      await notifier.ephemeral?.(task.thread ? task.reply : channel, task.actor.id, text);
+      await replyToSender(notifier, task, await h.run(parseAdmissionCommand(task.text) ?? { error: ADMISSION_USAGE }, task.actor.id));
     },
   };
+}
+
+/** `identity whoami|link|unlink` (src/identity/commands.ts), answered to the sender alone, never chosen by the model. */
+export function identityRoute(hooks: () => Pick<IdentityCommands, "run"> | undefined, slack: SlackIdentityReader | undefined, notifier: Notifier): Route {
+  return {
+    name: "identity",
+    kind: "code",
+    description: `Link your accounts to your company email: ${IDENTITY_USAGE}`,
+    triggers: [],
+    available: () => !!hooks(),
+    offered: () => false,
+    async run(task) {
+      const h = hooks();
+      if (h) await replyToSender(notifier, task, await h.run(task.text, task.actor.id, slack, !!task.dm));
+    },
+  };
+}
+
+/** `handover` (src/handover/commands.ts), answered to the sender alone, never chosen by the model. */
+export function handoverRoute(hooks: () => { run(task: Task): Promise<string> } | undefined, notifier: Notifier): Route {
+  return {
+    name: "handover",
+    kind: "code",
+    description: `Hand a task over to a colleague: ${HANDOVER_USAGE}`,
+    triggers: [],
+    available: () => !!hooks(),
+    offered: () => false,
+    async run(task) {
+      const h = hooks();
+      if (h) await replyToSender(notifier, task, await h.run(task));
+    },
+  };
+}
+
+/** `tasks` (src/tasks/commands.ts), answered to the sender alone, never chosen by the model. */
+export function tasksRoute(hooks: () => Pick<TaskCommands, "run"> | undefined, slack: Parameters<TaskCommands["run"]>[1], notifier: Notifier): Route {
+  return {
+    name: "tasks",
+    kind: "code",
+    description: `Follow things up: ${TASKS_USAGE}`,
+    triggers: [],
+    available: () => !!hooks(),
+    offered: () => false,
+    async run(task) {
+      const h = hooks();
+      if (h) await replyToSender(notifier, task, await h.run(task, slack));
+    },
+  };
+}
+
+async function replyToSender(notifier: Notifier, task: Task, text: string): Promise<void> {
+  if (task.dm) return notifier.reply(task.reply, text);
+  // Slack drops an ephemeral posted to a thread that has no replies, and still returns ok.
+  const { threadTs, ...channel } = task.reply;
+  await notifier.ephemeral?.(task.thread ? task.reply : channel, task.actor.id, text);
 }

@@ -1688,3 +1688,27 @@ describe("triageSlack userName", () => {
     expect(await triageSlack(api(), 0).userName!("U7")).toBe("U7");
   });
 });
+
+describe("the memory of a thread's triage, as handover reads it", () => {
+  const BOT = "UBOT1";
+  const reply = (userId: string, payload: Record<string, unknown>) => ({ userId, metadata: { event_type: "neotags_triage", event_payload: { v: 1, ...payload } } });
+  const record = recordKey(alert);
+  const memory = { v: 1 as const, record, alert, evidence: [] };
+
+  it("is read by the bot's own triage reply, never another app's or a follow-up's", async () => {
+    const state = new MemoryTriageState();
+    await state.remember("f1", memory);
+    await state.remember("f2", { ...memory, record: "forged" });
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, state, log: recordingLog().log });
+    const own = reply(BOT, { firing: "f1", record });
+    expect(await t.threadMemory([own, reply("UEVIL", { firing: "f2" }), reply(BOT, { firing: "f2", followup: true })], BOT)).toEqual(memory);
+    expect(await t.threadMemory([reply("UEVIL", { firing: "f1" }), reply(BOT, { firing: "f1", followup: true })], BOT)).toBeUndefined();
+  });
+
+  it("is rebuilt from the run record once the state has lost it", async () => {
+    const store = new MemoryArtifactStore();
+    await store.put(`${record}/run.json`, JSON.stringify({ v: 1, alert, phases: { full: { output: out(), evidence: [] } } }));
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, state: new MemoryTriageState(), store, log: recordingLog().log });
+    expect(await t.threadMemory([reply(BOT, { firing: "f1", record })], BOT)).toMatchObject({ record, shown: "full" });
+  });
+});

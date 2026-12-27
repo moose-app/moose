@@ -35,12 +35,25 @@ spec:
       ports:
         - { port: {{ include "neotags.o2Port" . }}, protocol: TCP }
     {{- end }}
+    {{- if include "neotags.tasksApiEnabled" . }}
+    {{- /* An empty `from` would let every source in. */}}
+    {{- if not .Values.networkPolicy.tasksApi }}{{ fail "networkPolicy.tasksApi needs at least one peer while config.tasksApi.callers is set" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.tasksApi | nindent 8 }}
+      ports:
+        - { port: {{ include "neotags.o2Port" . }}, protocol: TCP }
+    {{- end }}
     {{- if include "neotags.peerRelayEnabled" . }}
     {{- /* An empty `from` would let every source in; the relay is the one port peers reach from outside. */}}
-    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge or the peers' egress) while a peer is not off" }}{{ end }}
+    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge or the peers' egress) while a peer is not off or a cluster reader, action executor or job runner is configured" }}{{ end }}
     - from: {{- toYaml .Values.networkPolicy.peerRelay | nindent 8 }}
       ports:
         - { port: {{ include "neotags.peerRelayPort" . }}, protocol: TCP }
+    {{- end }}
+    {{- if .Values.config.gitlab }}
+    {{- if not .Values.networkPolicy.gitlab }}{{ fail "networkPolicy.gitlab needs at least one peer (the edge that forwards GitLab's webhooks) with config.gitlab" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.gitlab | nindent 8 }}
+      ports:
+        - { port: {{ include "neotags.gitlabPort" . }}, protocol: TCP }
     {{- end }}
     {{- if and (include "neotags.port3001Enabled" .) .Values.networkPolicy.metrics }}
     - from: {{- toYaml .Values.networkPolicy.metrics | nindent 8 }}

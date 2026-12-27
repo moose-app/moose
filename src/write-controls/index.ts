@@ -1,0 +1,47 @@
+import type { Logger } from "pino";
+import type { Config } from "../config/index.js";
+import type { Transactor } from "../store/index.js";
+import { createApi } from "./api.js";
+import { createCommands } from "./commands.js";
+import { createGate, createJobGate } from "./gate.js";
+import { PgWriteControls } from "./postgres.js";
+import { WriteControlService } from "./service.js";
+
+const KEY_MIN_CHARS = 32;
+
+/** Each API key and its SRE. A missing, short or shared key stops startup. */
+function apiKeys(cfg: Config, env: NodeJS.ProcessEnv): { user: string; key: string }[] {
+  const s = cfg.secrets;
+  const taken = new Set([s.o2AgentKey, s.admissionKey, ...Object.values(s.jobKeys ?? {}), ...Object.values(s.peerKeys ?? {}).flat(), ...Object.values(s.clusterKeys ?? {}).flat(), ...Object.values(s.executorKeys ?? {}).flat(), ...Object.values(s.runners ?? {}).flatMap((r) => r.keys), ...Object.values(s.tasksApiKeys ?? {}).flat()]);
+  return Object.entries(cfg.writeControls.apiKeys).map(([user, { keyFromEnv }]) => {
+    const key = env[keyFromEnv];
+    if (!key || key.length < KEY_MIN_CHARS) throw new Error(`writeControls.apiKeys.${user}: ${keyFromEnv} must hold at least ${KEY_MIN_CHARS} characters`);
+    if (taken.has(key)) throw new Error(`writeControls.apiKeys.${user}: the key in ${keyFromEnv} is also another caller's; give each its own`);
+    taken.add(key);
+    return { user, key };
+  });
+}
+
+/** Stops and freezes (docs/write-controls.md); undefined without a database, where nothing is gated. */
+export function createWriteControls(o: {
+  cfg: Config;
+  db: Transactor | undefined;
+  post: (channel: string, text: string) => Promise<unknown>;
+  log: Logger;
+  env?: NodeJS.ProcessEnv;
+}) {
+  const { cfg, db, log } = o;
+  if (!db) return undefined;
+  const controls = new PgWriteControls(cfg.writeControls.freezes);
+  const service = new WriteControlService({ cfg: cfg.writeControls, db, controls, post: o.post, log });
+  const keys = apiKeys(cfg, o.env ?? process.env);
+  if (!cfg.writeControls.sre.length) log.warn("writeControls.sre is empty: writes are checked, but nobody can stop them");
+  return {
+    controls,
+    service,
+    gate: createGate(db, controls, log),
+    mayClaim: createJobGate(controls, cfg.writeControls.freezes),
+    command: createCommands(service, log),
+    ...(keys.length && { api: createApi({ keys, service, log }) }),
+  };
+}

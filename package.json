@@ -11,9 +11,11 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "npm run build:bot && npm run build:runner",
+    "build:bot": "tsc -p tsconfig.build.json",
+    "build:runner": "tsc -p tsconfig.runner.json && node dist-runner/runner/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --exclude 'console/**' --exclude '**/node_modules/**'"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1197.0",
@@ -36,6 +38,9 @@
     "ioredis": "6.2.0",
     "jszip": "3.10.2",
     "mammoth": "1.13.1",
+    "markdown-it": "15.0.3",
+    "node-pg-migrate": "^9.0.1",
+    "pg": "8.23.1",
     "pino": "^10.4.0",
     "unpdf": "3.1.0",
     "yaml": "^2.9.1",
@@ -43,6 +48,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "@types/pg": "8.23.1",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

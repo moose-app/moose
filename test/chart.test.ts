@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parseAllDocuments } from "yaml";
+import { BUILTIN_ROUTES } from "../src/config/index.js";
 
 // Renders the Helm chart with ci/full-values.yaml. Needs helm on PATH (CI installs it); skipped without.
 const helm = spawnSync("helm", ["version", "--short"]).status === 0;
@@ -161,6 +162,55 @@ describe.skipIf(!helm)("chart: peers", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: gitlab", () => {
+  const on = ["config.gitlab.baseUrl=https://gitlab.example.com", "config.gitlab.projects[0]=group/project", "networkPolicy.gitlab[0].ipBlock.cidr=10.0.0.0/8"];
+
+  it("renders nothing of it unless configured", () => {
+    expect(JSON.stringify(render())).not.toContain("gitlab");
+  });
+
+  it("opens its own port, and publicly only the webhook path", () => {
+    const docs = render(...on, "gitlabIngress.enabled=true", "gitlabIngress.host=hooks.example.com");
+    expect(docs.find((d) => d.kind === "Service" && d.metadata.name.endsWith("-gitlab"))!.spec.ports).toEqual([{ name: "gitlab", port: 3003, targetPort: "gitlab" }]);
+    expect(docs.find((d) => d.kind === "Deployment")!.spec.template.spec.containers[0].ports).toContainEqual({ name: "gitlab", containerPort: 3003 });
+    const rules = docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-gitlab"))!.spec.rules;
+    expect(rules[0].http.paths.map((p: any) => p.path)).toEqual(["/gitlab/webhook"]);
+    expect(docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress).toContainEqual({ from: [{ ipBlock: { cidr: "10.0.0.0/8" } }], ports: [{ port: 3003, protocol: "TCP" }] });
+  });
+
+  it("needs a NetworkPolicy peer", () => {
+    expect(renderError(...on.slice(0, 2))).toMatch(/networkPolicy\.gitlab needs at least one peer/);
+  });
+});
+
+describe.skipIf(!helm)("chart: job runners", () => {
+  it("opens the relay to them, with only their path added", () => {
+    const paths = (docs: Record<string, any>[]) => docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))!.spec.rules[0].http.paths.map((p: any) => p.path);
+    expect(paths(render())).toEqual(["/peers/v1/"]);
+    const runner = "config.jobQueue.runners.example-review";
+    const docs = render("config.peers=null", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
+    expect(paths(docs)).toContain("/runners/v1/");
+    expect(docs.some((d) => d.kind === "Service" && d.metadata.name.endsWith("-relay"))).toBe(true);
+  });
+});
+
+describe.skipIf(!helm)("chart: service catalog", () => {
+  it("mounts the ConfigMap as a directory and points the config at it", () => {
+    const docs = render("config.catalog.reloadSec=60");
+    const pod = docs.find((d) => d.kind === "Deployment")!.spec.template.spec;
+    expect(pod.volumes).toContainEqual({ name: "catalog", configMap: { name: "neotags-catalog" } });
+    expect(pod.containers[0].volumeMounts).toContainEqual({ name: "catalog", mountPath: "/etc/neotags/catalog", readOnly: true });
+    const config = docs.find((d) => d.kind === "ConfigMap")!.data["neotags.yaml"];
+    expect(parseAllDocuments(config)[0]!.toJS().catalog).toEqual({ path: "/etc/neotags/catalog", reloadSec: 60 });
+  });
+
+  it("mounts nothing without one, and refuses a path that nothing is mounted at", () => {
+    const pod = render("catalog.configMap=").find((d) => d.kind === "Deployment")!.spec.template.spec;
+    expect(pod.volumes.map((v: { name: string }) => v.name)).not.toContain("catalog");
+    expect(renderError("catalog.configMap=", "config.catalog.path=/x")).toMatch(/catalog\.configMap is not/);
+  });
+});
+
 describe.skipIf(!helm)("chart: replicas", () => {
   const two = ["replicaCount=2", "config.redis.urlFromEnv=REDIS_URL"];
   const metricsPeer = "networkPolicy.metrics[0].namespaceSelector.matchLabels.team=metrics";
@@ -198,5 +248,70 @@ describe.skipIf(!helm)("chart: replicas", () => {
     const rules = portRules(render(metricsPeer));
     expect(rules).toHaveLength(3);
     expect(rules[2].from).toEqual([{ namespaceSelector: { matchLabels: { team: "metrics" } } }]);
+  });
+});
+
+describe.skipIf(!helm)("chart: database", () => {
+  it("migrates in a hook Job with its own Secret, which the bot never gets", () => {
+    const docs = render();
+    const job = docs.find((d) => d.kind === "Job")!;
+    expect(job.metadata.annotations["helm.sh/hook"]).toBe("pre-install,pre-upgrade");
+    const container = job.spec.template.spec.containers[0];
+    expect(container.args).toEqual(["node", "dist/index.js", "migrate"]);
+    expect(container.env).toEqual([{ name: "DATABASE_MIGRATION_URL", valueFrom: { secretKeyRef: { name: "neotags-db-migration", key: "DATABASE_MIGRATION_URL" } } }]);
+    expect(container).not.toHaveProperty("envFrom");
+    expect(job.spec.template.metadata.labels).not.toHaveProperty("app.kubernetes.io/name");
+    expect(JSON.stringify(docs.find((d) => d.kind === "Deployment"))).not.toContain("neotags-db-migration");
+  });
+
+  it("mounts a database CA into the bot and the Job", () => {
+    const docs = render("databaseCA.configMap=db-ca");
+    for (const kind of ["Deployment", "Job"]) {
+      const pod = docs.find((d) => d.kind === kind)!.spec.template.spec;
+      expect(pod.volumes).toContainEqual({ name: "database-ca", configMap: { name: "db-ca" } });
+      expect(pod.containers[0].volumeMounts).toContainEqual({ name: "database-ca", mountPath: "/etc/neotags/database-ca", readOnly: true });
+    }
+    expect(JSON.stringify(render())).not.toContain("database-ca");
+  });
+
+  it("renders with values from a release that had no database keys", () => {
+    expect(render("databaseMigration=null", "databaseCA=null").filter((d) => d.kind === "Job")).toEqual([]);
+  });
+
+  it("renders no Job by default, and needs the Secret when enabled", () => {
+    expect(render("databaseMigration.enabled=false").filter((d) => d.kind === "Job")).toEqual([]);
+    expect(renderError("databaseMigration.existingSecret=")).toContain("DATABASE_MIGRATION_URL");
+  });
+});
+
+describe.skipIf(!helm)("chart: task API", () => {
+  // The chart's own values: no agent runs, so the port is the task API's alone.
+  const base = ["image.repository=r", "image.tag=t", "config.database.urlFromEnv=DATABASE_URL", "config.tasksApi.callers.console.keyFromEnv=K"];
+  const restricted = ["networkPolicy.enabled=true", "networkPolicy.slack[0].podSelector.matchLabels.app=ingress"];
+  const peer = "networkPolicy.tasksApi[0].podSelector.matchLabels.app=console";
+  const template = (...set: string[]) => spawnSync("helm", ["template", "t", "deploy/helm/neotags", ...[...base, ...set].flatMap((s) => ["--set", s])], { encoding: "utf8" });
+  const docs = (...set: string[]) => {
+    const r = template(...set);
+    expect(r.stderr).toBe("");
+    return parseAllDocuments(r.stdout).map((d) => d.toJS() as Record<string, any> | null).filter((d): d is Record<string, any> => !!d);
+  };
+  const grace = (all: Record<string, any>[]) => all.find((d) => d.kind === "Deployment")!.spec.template.spec.terminationGracePeriodSeconds;
+
+  it("fails without a peer, which would admit every source", () => {
+    expect(template(...restricted).stderr).toContain("networkPolicy.tasksApi needs at least one peer");
+  });
+
+  it("renders the port, the Service entry and the ingress rule for its peer", () => {
+    const all = docs(...restricted, peer);
+    expect(all.find((d) => d.kind === "Service")!.spec.ports).toContainEqual({ name: "o2", port: 3001, targetPort: "o2" });
+    expect(all.find((d) => d.kind === "NetworkPolicy")!.spec.ingress).toContainEqual({ from: [{ podSelector: { matchLabels: { app: "console" } } }], ports: [{ port: 3001, protocol: "TCP" }] });
+  });
+
+  it("does not count as agent runs: a short grace period stands", () => {
+    expect(grace(docs("terminationGracePeriodSeconds=60"))).toBe(60);
+  });
+
+  it("takes a built-in route's triggers as no agent route", () => {
+    for (const name of BUILTIN_ROUTES) expect(grace(docs(`config.routes.${name}.triggers[0]=x`, "terminationGracePeriodSeconds=60")), name).toBe(60);
   });
 });

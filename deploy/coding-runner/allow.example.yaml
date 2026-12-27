@@ -1,0 +1,4 @@
+# /etc/moose-egress/allow.yaml, mode 0644. Exact host names: `host` (ports 80 and 443) or `host:port`.
+# The model is not listed: it has its own way out. Neither is the Git host: the runner fetches, not the agent.
+allow:
+  - registry.npmjs.org

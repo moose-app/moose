@@ -1,0 +1,12 @@
+# Each connection starts one moose-agent@.service: one command of a job. Only the runner may connect.
+[Unit]
+Description=Moose agent commands
+
+[Socket]
+ListenStream=/run/moose-agent.sock
+SocketUser=moose-runner
+SocketMode=0600
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,47 @@
+import { z } from "zod";
+
+// What runners and Moose say to each other under /runners/v1/ on the relay port (docs/design/019 §2). Shared by both
+// halves, so it loads nothing of either. Every request is a POST with the runner's Bearer key:
+//   claim {kind}                                  long poll: {job, lease, heartbeatSec}, or {job: null}
+//   jobs/{id}/heartbeat {epoch}                   {cancelled}
+//   jobs/{id}/complete {epoch, state, result}     {state, result}; the same again for the same lease
+// 409 lease_lost: the job is no longer this runner's, or is cancelled, and its result is not used.
+
+export const RUNNER_PATH = "/runners/v1";
+export const LEASE_MS = 5 * 60_000;
+export const HEARTBEAT_SEC = 30;
+export const POLL_WAIT_MS = 20_000;
+/** After an outage: how long a runner has to reach Moose before its expired lease can be taken. */
+export const GRACE_MS = 2 * 60_000;
+/** Holds a patch of the default coding.limits.maxPatchBytes (5 MB), which JSON escapes can double. A proxy in between must take as much. */
+export const MAX_RESULT_BYTES = 16 * 1024 * 1024;
+
+export const jobKindSchema = z.enum(["code", "review"]);
+const epoch = z.number().int().positive();
+
+export const claimRequestSchema = z.object({ kind: jobKindSchema });
+export const heartbeatRequestSchema = z.object({ epoch });
+export const completeRequestSchema = z.object({ epoch, state: z.enum(["succeeded", "failed"]), result: z.json() });
+
+export const claimReplySchema = z.union([
+  z.object({ job: z.null() }),
+  z.object({
+    job: z.object({ id: z.uuid(), kind: jobKindSchema, spec: z.json(), attempt: z.number().int().positive() }),
+    lease: z.object({ epoch }),
+    heartbeatSec: z.number().positive(),
+  }),
+]);
+export const heartbeatReplySchema = z.object({ cancelled: z.boolean() });
+
+/** The `spec` of a `code` job. `repo` is a name in the coding runner's own configuration, never a URL. */
+export const codeJobSpecSchema = z.strictObject({
+  repo: z.string().min(1),
+  baseCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  /** The goal and its evidence. */
+  prompt: z.string().min(1),
+  sessionId: z.string().optional(),
+  traceparent: z.string().optional(),
+});
+export type CodeJobSpec = z.infer<typeof codeJobSpecSchema>;
+
+export type ClaimedJob = NonNullable<z.infer<typeof claimReplySchema>["job"]>;

@@ -6,6 +6,7 @@ import type { AdmissionResponse } from "../admission/schema.js";
 import { PERIOD } from "../routines/schedule.js";
 import { FireError, type Routines } from "../routines/period.js";
 import { JobRequestError, type JobRunner } from "../runs/job.js";
+import { DatabaseUnavailable } from "../db/tx.js";
 import { decoded, header, HttpError, keyMatches, readBody, sendJson, TRACEPARENT, type Route } from "./http.js";
 
 // The internal API (docs/design/003-internal-run-api.md): in-cluster callers with their own Bearer keys
@@ -151,8 +152,10 @@ export function createInternalApi(o: InternalApiOptions): { route: Route } {
   const route: Route = (req, res) =>
     handle(req, res).catch((err: unknown) => {
       if (err instanceof HttpError) return sendError(res, err);
-      if (res.destroyed || req.destroyed) return;
+      // The socket, not the request: reading the body to its end destroys that.
+      if (res.destroyed || req.socket.destroyed) return;
       log.error({ err }, "internal api request failed");
+      if (err instanceof DatabaseUnavailable) return sendError(res, new HttpError(503, "unavailable", "the database is unavailable; send again", 5));
       sendError(res, new HttpError(500, "internal_error", "internal error"));
     });
 

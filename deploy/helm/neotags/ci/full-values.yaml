@@ -2,6 +2,7 @@
 image: { repository: ghcr.io/neotags/neotags, tag: lint }
 config:
   llm: { baseUrl: "http://gw.example.com/v1", model: m }
+  database: { urlFromEnv: DATABASE_URL }
   o2Gateway: { enabled: true, orgs: { default: o2 } }
   mcp: { servers: [{ name: o2, url: "http://o2.example.com/api/default/mcp", allowTools: [SearchSQL], headersFromEnv: { Authorization: O2_MCP_AUTH_DEFAULT } }] }
   agent: { entries: { o2: [o2-query-assistant] } }
@@ -46,6 +47,8 @@ skillPacks:
   items:
     - { key: o2-query-assistant.SKILL.md, path: o2-query-assistant/SKILL.md }
     - { key: example-classify.SKILL.md, path: example-classify/SKILL.md }
+catalog: { configMap: neotags-catalog }
+databaseMigration: { enabled: true, existingSecret: neotags-db-migration }
 executor: { enabled: true, image: { tag: v0.0.0-abc1234 }, credentialsSecret: executor-creds }
 networkPolicy:
   enabled: true

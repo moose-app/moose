@@ -14,6 +14,7 @@ oauth_config:
       - app_mentions:read
       - im:read               # recognize the DM channel
       - im:history            # receive message.im and read the DM thread
+      - im:write              # task handover (handover.enabled): open the DMs its messages go to
       - channels:history   # read the thread to record (public channels)
       - channels:read      # check the channel type
       - groups:history     # only needed when slack.allowPrivateChannels is on
@@ -23,6 +24,7 @@ oauth_config:
       - chat:write
       - reactions:write
       - users:read         # resolve display names in the transcript
+      - usergroups:read     # action approvals: owners and on-call that are user groups (docs/actions.md)
       - users:read.email   # requester-authenticated MCP servers: the asker's profile email
       - metadata.message:read   # alert triage: O2's alert posts carry o2_alert message metadata
 settings:

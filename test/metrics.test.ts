@@ -66,6 +66,7 @@ describe("metrics", () => {
       'neotags_shared_state_errors_total{op="triage"}': 0,
       'neotags_shared_state_errors_total{op="admission"}': 0,
       'neotags_shared_state_errors_total{op="peer_task"}': 0,
+      'neotags_shared_state_errors_total{op="cluster_read"}': 0,
     });
     expect(page).toContain("# TYPE neotags_shared_state_errors_total counter");
     expect(page.endsWith("\n")).toBe(true);

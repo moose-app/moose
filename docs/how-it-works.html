@@ -173,7 +173,7 @@ html { scroll-padding-top: 64px; }
 .doc .lede { margin: 0; color: var(--muted); max-width: 75ch; }
 .doc > p { margin: 0; max-width: 75ch; }
 .anchor { color: inherit; text-decoration: none; }
-.doc p a:not(.anchor), .doc li a, .note a, #info a { color: var(--accent); }
+.doc p a:not(.anchor), .doc ul:not(.subnav) li a, .note a, #info a { color: var(--accent); }
 .anchor:hover::after { content: " #"; color: var(--muted); font-weight: 400; }
 .subnav { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .subnav a { display: inline-block; font-size: 13px; color: var(--text); text-decoration: none; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 4px 10px; }
@@ -282,9 +282,9 @@ html { scroll-padding-top: 64px; }
 <div class="tbl"><table>
           <thead><tr><th>Term</th><th>Means</th><th>Example</th></tr></thead>
           <tbody>
-            <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
+            <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API, the GitLab webhook. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
             <tr><td><b>Route</b></td><td>What handles a Slack request, picked by the router from one registry: a code skill, triage, or an agent route.</td><td><code>kb-ask</code>, <code>ops-check</code></td></tr>
-            <tr><td><b>Code skill</b></td><td>Code drives: it fetches, makes one-shot LLM calls with no tools, and does the writes.</td><td>kb-collect, kb-files, kb-ask, ticket-create</td></tr>
+            <tr><td><b>Code skill</b></td><td>Code drives: it fetches, makes one-shot LLM calls with no tools, and does the writes.</td><td>kb-collect, kb-files, kb-ask, ticket-create, service-owner</td></tr>
             <tr><td><b>Agent route</b></td><td>A route defined in config: its description, triggers, skill packs and MCP servers. It answers with an agent run.</td><td><code>routes.ops-check</code></td></tr>
             <tr><td><b>Skill pack</b></td><td>A folder of instructions (<code>SKILL.md</code>) and optional commands an agent run may read and run.</td><td><code>ops-check/SKILL.md</code></td></tr>
             <tr><td><b>Agent run</b></td><td>The model drives: it picks tools in a loop, behind the tool and sandbox guards.</td><td>an O2 panel answer, a triage</td></tr>
@@ -300,26 +300,39 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="how" aria-labelledby="how-h">
     <h2 id="how-h"><a class="anchor" href="#how">How it works</a></h2>
     <p class="lede">What happens inside each box, for the questions that come after the diagram. Each part names the code it comes from.</p>
-    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li><li><a href="#llm-gateways">LLM gateways and cost</a></li></ul>
+    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#gitlab">GitLab comments</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li><li><a href="#llm-gateways">LLM gateways and cost</a></li></ul>
 
     <section class="sub" id="slack" aria-labelledby="slack-h">
       <h3 id="slack-h"><a class="anchor" href="#slack">Slack: how events get in</a></h3>
 <ul>
           <li><b>Two modes.</b> <code>events-http</code> (default): Slack POSTs to <code>/slack/events</code>, and each request's signature is checked with <code>SLACK_SIGNING_SECRET</code>; needs a public HTTPS URL. <code>socket</code>: Moose opens an outbound WebSocket with <code>SLACK_APP_TOKEN</code>, so nothing is exposed but <code>/healthz</code>. Replies always use <code>SLACK_BOT_TOKEN</code>.</li>
           <li><b>Duplicates.</b> Slack resends an event with the same <code>event_id</code> when it misses the ack. Moose drops a seen ID, shared through Redis across replicas, and uses it as the task ID.</li>
+          <li><b>Through the inbox.</b> With <code>inbox.slack</code> (mentions, DMs) or <code>inbox.triage</code> (alert posts) on, an event is stored in PostgreSQL before the ack, run from there under a session lease, and its replies go through the reply outbox, so that a killed Pod neither loses the request nor posts twice. Both are off by default; <code>stop</code> and <code>resume</code> never wait for the inbox (<code>docs/database.md</code>).</li>
           <li><b>Who may ask.</b> <code>slack.allowedChannels</code> and <code>slack.allowedUsers</code>; empty means no limit. DMs skip the channel list. A denied mention gets only a 🚫 reaction.</li>
           <li><b>What starts work.</b> A mention by bot user ID (never by name) or a DM. Plain channel messages start nothing, except other bots' alert posts in triage channels.</li>
+          <li><b>Who is asking.</b> With <code>config.database</code>, <code>identity whoami</code>, <code>identity link</code> and <code>identity unlink</code> tie accounts to a company email: the one Slack returns, a one-time code, or an identity admin (<code>identity.admins</code>), never a name. Code answers them, to the sender only; the links grant no access, and a link made by a code authorizes nothing. Guests and external accounts are refused.</li>
+          <li><b>What is being followed.</b> With <code>config.database</code>, <code>tasks add</code> in a thread makes it a task and <code>tasks</code> lists the open ones, to the sender only. Code derives each task's state from the records, and the task API (<code>config.tasksApi</code>) serves the same tasks to the web console (<code>console/</code>): deployed apart from the bot, it signs people in with the company's SSO and reads the API with its own key, which never reaches the browser. With <code>config.handover</code>, an owner passes a task on with <code>handover @user</code>: code drafts a note from public-channel content only, the owner confirms it, and the task moves when the receiver accepts.</li>
           <li><b>Not checked.</b> Whether the asker can read the thread Moose is asked about. Moose reads whatever its own channel membership allows; private channels are recorded only with <code>slack.allowPrivateChannels</code>.</li>
         </ul>
         <p class="src">Code: <code>src/entries/slack.ts</code>, <code>src/entries/socket.ts</code>, <code>src/guardrails/policy.ts</code>.</p>
+    </section>
+    <section class="sub" id="gitlab" aria-labelledby="gitlab-h">
+      <h3 id="gitlab-h"><a class="anchor" href="#gitlab">GitLab: merge request comments</a></h3>
+<ul>
+          <li><b>What starts work.</b> With <code>config.gitlab</code>, a comment on a merge request of a listed project that mentions the bot's GitLab user. The webhook's secret token is checked first; the event is stored before it is answered.</li>
+          <li><b>Who may ask.</b> Active members with <code>minAccessLevel</code> (default developer). The author and text are read from GitLab's API, not from the webhook.</li>
+          <li><b>Missed webhooks.</b> A scheduled pass over recently updated merge requests queues what did not arrive; a comment is handled once.</li>
+          <li><b>Not built yet.</b> Reviews and answers about code: the reply, in the same discussion, says so.</li>
+        </ul>
+        <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>.</p>
     </section>
     <section class="sub" id="sessions" aria-labelledby="sessions-h">
       <h3 id="sessions-h"><a class="anchor" href="#sessions">Conversations and isolation</a></h3>
 <ul>
           <li><b>The thread is the memory.</b> Moose stores no Slack chat history. Each mention reads the thread again: the router sees the latest 10 messages (2,000 characters), an agent route the latest 20 (8,000 characters), redacted. Moose's own earlier replies become its own turns.</li>
-          <li><b>One run per session.</b> A second mention in a busy thread waits for the first run; a Redis lock keeps this true across replicas. Different threads run side by side.</li>
+          <li><b>One run per session.</b> A second mention in a busy thread waits for the first run; a Redis lock keeps this true across replicas (with <code>inbox.slack</code>, a PostgreSQL lease, and every mention of the thread waits, code skills too). Different threads run side by side.</li>
           <li><b>Shared limits.</b> Up to 4 agent runs at once per replica (<code>agent.concurrency.total</code>), 20 runs per user per hour (<code>perUserPerHour</code>). Triage and routines use their own sessions, so they never queue behind a person's question.</li>
-          <li><b>Code skills are not queued by session.</b> Two kb-collect requests in one thread can run at the same time.</li>
+          <li><b>Code skills are not queued by session</b> without the inbox: two kb-collect requests in one thread can run at the same time.</li>
         </ul>
         <p class="src">Code: <code>src/router/index.ts</code>, <code>src/router/agent.ts</code>, <code>src/runs/manager.ts</code>.</p>
     </section>
@@ -344,6 +357,8 @@ html { scroll-padding-top: 64px; }
             <tr><td>Sandbox guard</td><td>Only the commands a run's own packs declare, run in a bubblewrap sandbox in the executor sidecar</td><td><code>src/guardrails/sandbox.ts</code>, <code>executor/</code></td></tr>
             <tr><td>Redaction</td><td>Secrets removed from Slack text, prompts, tool output and traces</td><td><code>src/integrations/redact.ts</code></td></tr>
             <tr><td>Writes by code</td><td>The model never chooses what is written to the knowledge base or to Jira; code does the Onyx writes, and a Jira ticket is created only by a person's click on Create</td><td><code>src/skills/</code></td></tr>
+            <tr><td>Action proposals</td><td>With <code>actions.clusters</code>: <code>restart …</code>, or a triage's <code>propose_restart</code>, posts an approval card; a service's owner or on-call approves; every step is in an append-only log. The cluster's own executor, if it has one, restarts it after checking its own allowlists. See <code>docs/actions.md</code></td><td><code>src/actions/</code>, <code>src/action-executor/</code></td></tr>
+            <tr><td>Write controls</td><td>With a database, SREs stop writes with <code>stop</code> / <code>resume</code> (read by code, no model): knowledge base, Jira and Confluence writes are refused under <code>stop writes</code> or while the database cannot be read. See <code>docs/write-controls.md</code></td><td><code>src/write-controls/</code></td></tr>
           </tbody>
         </table></div>
     </section>
@@ -355,6 +370,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>SLACK_BOT_TOKEN</code></td><td>Every Slack API call</td><td>Moose to Slack</td></tr>
             <tr><td><code>SLACK_SIGNING_SECRET</code></td><td>Slack entry, events-http mode</td><td>Slack to Moose</td></tr>
             <tr><td><code>SLACK_APP_TOKEN</code></td><td>Slack entry, socket mode</td><td>Moose to Slack (opens the socket)</td></tr>
+            <tr><td><code>GITLAB_TOKEN</code>, <code>GITLAB_WEBHOOK_SECRET</code></td><td>GitLab entry (<code>config.gitlab</code>)</td><td>Moose to GitLab; GitLab to Moose</td></tr>
             <tr><td><code>O2_AGENT_API_KEY</code></td><td>O2 panel entry</td><td>The OpenObserve panel to Moose</td></tr>
             <tr><td>Internal API keys</td><td>Routines' CronJobs; alert admission (<code>O2_ADMISSION_KEY</code>)</td><td>The caller inside the cluster to Moose</td></tr>
             <tr><td><code>ONYX_API_KEY</code>, <code>LLM_API_KEY</code></td><td>Knowledge base; LLM gateway</td><td>Moose to those services</td></tr>
@@ -362,6 +378,9 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>JIRA_API_TOKEN</code>, <code>JIRA_EMAIL</code> (Cloud)</td><td>Jira tickets (<code>jira.baseUrl</code>)</td><td>Moose to Jira, as a service account</td></tr>
             <tr><td><code>PEER_&lt;NAME&gt;_KEY</code></td><td>Each peer entry's relay calls (<code>keyFromEnv</code>)</td><td>The team's agent to Moose's relay</td></tr>
             <tr><td><code>PEER_RELAY_SIGNING_KEY</code></td><td>Requester JWTs on peer tasks (<code>openssl genpkey -algorithm ed25519</code>)</td><td>Moose to the team's agent, as the requester</td></tr>
+            <tr><td>Cluster keys (<code>clusterReaders.clusters.&lt;name&gt;.keyFromEnv</code>); <code>MOOSE_CLUSTER_KEY</code> in the cluster</td><td>Each cluster reader's polls and results</td><td>One cluster's reader to Moose's relay</td></tr>
+            <tr><td>Executor keys (<code>actions.clusters.&lt;name&gt;.executor.keyFromEnv</code>, <code>nextKeyFromEnv</code> while rotating); <code>MOOSE_EXECUTOR_KEY</code> in the cluster</td><td>Each action executor's claims and results</td><td>One cluster's executor, the one component that writes there, to Moose's relay</td></tr>
+            <tr><td>Runner keys (<code>jobQueue.runners.&lt;name&gt;.keyFromEnv</code>, <code>nextKeyFromEnv</code> while rotating)</td><td>Each job runner's claims, heartbeats and results</td><td>One runner to Moose's relay</td></tr>
           </tbody>
         </table></div>
         <p class="src">They come from the <code>neotags-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/neotags/values.yaml</code>.</p>
@@ -383,7 +402,7 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="builtin" aria-labelledby="builtin-h">
     <h2 id="builtin-h"><a class="anchor" href="#builtin">Built-in flows</a></h2>
     <p class="lede">What Moose does out of the box: how to turn each flow on, what you can change, and what stays in code. To add a capability of your own, see <a href="#extend">Extend Moose</a>. Config keys are in <code>config/neotags.example.yaml</code>; in the Helm chart they go under <code>config:</code>.</p>
-    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-peers">Team agents</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
+    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-peers">Team agents</a></li><li><a href="#flow-clusters">Cluster reads</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
 
     <section class="sub" id="flows-summary" aria-labelledby="flows-summary-h">
       <h3 id="flows-summary-h"><a class="anchor" href="#flows-summary">At a glance</a></h3>
@@ -392,10 +411,12 @@ html { scroll-padding-top: 64px; }
           <tbody>
             <tr><td><b>Knowledge base</b><br>kb-collect, kb-files, kb-ask</td><td>A Slack mention, through the router</td><td>On with <code>onyx</code> and an LLM; <code>skills.disabled</code> leaves any out</td><td>Limits (<code>attachments</code>, <code>onyx.maxResults</code>), output budgets, extra <code>triggers</code></td><td>The whole procedure: read, redact, one-shot LLM calls, the Onyx write, Undo</td></tr>
             <tr><td><b>Jira tickets</b><br>ticket-create</td><td>A Slack mention in a thread (<code>create a ticket</code>, <code>建单</code>)</td><td><code>jira.baseUrl</code>, <code>JIRA_API_TOKEN</code> (and <code>JIRA_EMAIL</code> on Cloud)</td><td><code>jira.projects</code>, <code>labels</code>, <code>issueTypes</code>, <code>createdBy</code>, extra <code>triggers</code></td><td>Reading and redacting the thread, the duplicate search, the draft's checks, the Create click as the only write</td></tr>
+            <tr><td><b>Service owners</b><br>service-owner</td><td>A Slack mention (<code>who owns payment-api</code>, <code>payment-api 归谁</code>)</td><td><code>catalog.path</code>: a service catalog (<code>docs/design/022-service-catalog.md</code>)</td><td>The catalog's YAML, extra <code>triggers</code></td><td>The lookup, the default owner for what the catalog lacks, reloads that keep the last good version</td></tr>
             <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
             <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
             <tr><td><b>Team agents</b><br>peers</td><td>Triage full runs (<code>ask_peer</code>), in a team's channels</td><td><code>peers.&lt;name&gt;</code>, <code>peerRelay</code>, a Redis store or one replica, and the team's module dialing out</td><td><code>allowedChannels</code>, <code>skills</code>, <code>mode</code>, <code>state</code>, <code>timeoutSec</code>, <code>queueWaitSec</code>, <code>triage.channelPacks</code></td><td>The relay, leases and deadlines, the signed requester, the read-only check, the ledger entry and verdict cap</td></tr>
-            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code>)</td><td>Scope, checks, known cases, the model step, policy, operators</td><td>The deadline (3 s by default, about 15 s with the live check) and fail-open, the cache, the checks' logic, the policy's safety limits</td></tr>
+            <tr><td><b>Cluster reads</b></td><td>Triage runs (<code>k8s_read</code>)</td><td><code>clusterReaders.clusters.&lt;name&gt;</code>, and the <code>cluster-reader</code> chart installed in that cluster</td><td><code>clusterReaders.entries</code>, each cluster's <code>description</code>, the chart's <code>namespaces</code></td><td>The fixed query set, read-only RBAC, redaction and size caps, the 10 s limit, the missing-data line</td></tr>
+            <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code> and an LLM)</td><td>Scope, checks, known cases, the model step, policy, operators, the deadline cap, cache TTLs</td><td>Fail-open (admit on any problem), how the cache works, the checks' logic, how the policy applies its safety limits (their thresholds are config)</td></tr>
             <tr><td><b>Routines</b></td><td>A CronJob, through the internal API</td><td><code>jobsApi.enabled</code>, <code>artifacts.s3</code>, <code>outbox</code>, <code>routines.&lt;name&gt;</code></td><td>Schedule, packs, MCP servers, instructions, delivery; a pipeline's type and params</td><td>Leases, run records, the pipeline engine, the Outbox, owner notices</td></tr>
           </tbody>
         </table></div>
@@ -457,7 +478,7 @@ agent:
     <section class="sub" id="flow-triage" aria-labelledby="flow-triage-h">
       <h3 id="flow-triage-h"><a class="anchor" href="#flow-triage">Alert triage</a></h3>
       <p>Moose investigates each OpenObserve alert posted to a triage channel and replies in its thread. Follow it in the <a href="#overview" data-flow="triage">🚨 Alert triage</a> flow.</p>
-      <p><b>Not an agent route.</b> A route is "a mention comes in, one agent run answers, the Notifier replies". Triage starts from alert posts, not mentions; shares one triage across every thread and replica of a firing; runs a first look, then a full run; and edits its reply later. That work is code. How it investigates is not: every triage run (first look, full run, follow-ups) has the packs in <code>agent.entries.triage</code> in its system prompt, answers through <code>submit_output</code>, and code writes the Slack message.</p>
+      <p><b>Not an agent route.</b> A route is "a mention comes in, one agent run answers, the Notifier replies". Triage starts from alert posts, not mentions; shares one triage across every thread and replica of a firing; runs a first look, then a full run; and edits its reply later. That work is code. How it investigates is not: every triage run (first look, full run, follow-ups) has the packs in <code>agent.entries.triage</code> in its system prompt. The first look and the full run answer through <code>submit_output</code>, and code writes the Slack message; a follow-up answers in text, which code posts in the thread.</p>
       <ul>
         <li><b>Turn on:</b> <code>triage.enabled</code>, <code>channels</code>, <code>platforms</code> (each O2 platform's base URL and its orgs' MCP servers), at least one pack in <code>agent.entries.triage</code>, <code>o2Gateway</code> or <code>jobsApi</code> enabled, and the Slack app's metadata events (<code>deploy/slack-app-manifest.yaml</code>).</li>
         <li><b>Data:</b> a run gets only the MCP server of the alert's org, from <code>triage.platforms</code>.</li>
@@ -502,13 +523,26 @@ peerRelay:
       <p class="src">Code: <code>src/peers/</code>, <code>src/entries/peer-relay.ts</code>; design: <code>docs/design/015-peer-agents.md</code>.</p>
     </section>
 
+    <section class="sub" id="flow-clusters" aria-labelledby="flow-clusters-h">
+      <h3 id="flow-clusters-h"><a class="anchor" href="#flow-clusters">Reading a Kubernetes cluster</a></h3>
+      <p>A triage run can look at a cluster's workloads, Pods, events, nodes, rollouts and logs. Moose holds no cluster credential: each cluster runs its own reader, which dials out to the relay port (3002) and reads the API with its own read-only ServiceAccount.</p>
+      <ul>
+        <li><b>Turn on:</b> a <code>clusterReaders.clusters.&lt;name&gt;</code> entry with its own key (at least 32 characters), then <code>deploy/helm/cluster-reader</code> in that cluster with the same key in <code>MOOSE_CLUSTER_KEY</code>.</li>
+        <li><b><code>k8s_read { cluster, query, … }</code></b> takes only <code>workloads</code>, <code>pods</code>, <code>events</code>, <code>nodes</code>, <code>rollout</code> or <code>logs</code>. No query reaches a Secret or a ConfigMap, runs a command or writes.</li>
+        <li><b>What comes back:</b> picked fields only, redacted in the cluster and again in Moose, at most 64 KB (logs 500 lines, 48 KB), fenced as untrusted data.</li>
+        <li><b>When it fails:</b> a query gets 10 s. An offline or slow reader, a refusal or a store failure is missing data, not a healthy result, and the triage reply names the cluster in a <b>Missing cluster data</b> line written by code. The same line appears when the alert's <code>cluster</code> label is a configured cluster whose reader is down, even if no run asked. Only a later read that includes what was missed removes it, and follow-ups in the thread keep it until then, their own failed reads included.</li>
+      </ul>
+      <p class="src">Code: <code>src/cluster-reader/</code>, <code>src/entries/cluster-queue.ts</code>; design: <code>docs/design/020-cluster-reader.md</code>.</p>
+    </section>
+
     <section class="sub" id="flow-admission" aria-labelledby="flow-admission-h">
       <h3 id="flow-admission-h"><a class="anchor" href="#flow-admission">Alert admission</a></h3>
       <p>Just before it notifies, OpenObserve's alert engine asks Moose whether each alert group should go out. Follow it in the <a href="#overview" data-flow="admission">🚦 Alert admission</a> flow.</p>
-      <p><b>Not an agent run, and no skill pack.</b> It must answer within its deadline (3 s by default, about 15 s with the live check) and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model: at most one tool-less model call (two with the optional live check, which also runs read-only PromQL queries on the alert's data), which by default can turn a suppress into an annotate but never suppress on its own (<code>policy.modelOnlySuppress: false</code>).</p>
+      <p><b>Not an agent run, and no skill pack.</b> It must answer before the caller's deadline (capped by <code>admission.maxDeadlineMs</code>, 3 s by default; for the live check, set it and the caller's <code>deadline_ms</code> to about 15 s) and admits on any problem; an agent run takes minutes. And what may be suppressed is decided by a policy in code, not by a model. The model step runs only when no known case or check decided: at most one tool-less call per alert group (two with the optional live check, which also runs read-only PromQL queries on the alert's data). By default its "likely false" answer only annotates, and it never suppresses on its own (<code>policy.modelOnlySuppress: false</code>). It never reviews a suppression a case or check made.</p>
       <ul>
-        <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code> and its own key, env <code>O2_ADMISSION_KEY</code>. The caller can run it in shadow mode, where answers are only recorded.</li>
-        <li><b>You change:</b> <code>scope</code> (orgs, folders, rules), <code>checks</code> (flapping, collection down, duplicate of a triaged firing, recently sent, recovered), <code>cases.dir</code> (known cases, one YAML each), <code>model</code>, <code>policy</code> (suppress reasons, priorities, annotate-only folders, P1, per-rule overrides, tripwire, storm, holdout), <code>operators</code> (who may run <code>admission off|on|release|review</code> from Slack).</li>
+        <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code> and at least one caller, its own key (env <code>O2_ADMISSION_KEY</code>, unlike every other key), and an LLM (<code>llm.model</code> or <code>llm.chains</code>), even with the model step off. For the checks to see data, map each O2 org in <code>o2Gateway.orgs</code> to an MCP server that allows <code>SearchSQL</code> (and <code>PrometheusRangeQuery</code> for the recovered and live checks). The caller can run it in shadow mode, where answers are only recorded.</li>
+        <li><b>You change:</b> <code>scope</code> (orgs, folders, rules), <code>checks</code> (flapping, collection down, duplicate of a triaged firing, recently sent, recovered), <code>cases.dir</code> (known cases, one YAML each), <code>maxDeadlineMs</code>, <code>cache</code> (verdict TTLs), <code>model</code>, <code>policy</code> (suppress reasons, priorities, annotate-only folders, P1, per-rule overrides, tripwire, storm, holdout), <code>operators</code> (who may run <code>admission off|on|release|review</code> from Slack).</li>
+        <li><b>Owner (shadow):</b> with <code>catalog.path</code>, each answer also names the team and channel the service catalog gives the alert (<code>route</code>). It is only recorded; the alert goes where it did.</li>
       </ul>
 <pre>admission:
   enabled: true
@@ -523,7 +557,7 @@ peerRelay:
       <h3 id="flow-routines-h"><a class="anchor" href="#flow-routines">Routines</a></h3>
       <p>Scheduled work, such as a weekly report, delivered to Slack and Confluence. The chart makes one CronJob per routine, which runs <code>fire &lt;name&gt;</code>; the work happens in Moose. Follow it in the <a href="#overview" data-flow="routine">⏰ Scheduled report</a> flow.</p>
       <ul>
-        <li><b>Turn on:</b> <code>jobsApi.enabled</code> with a caller key (env, e.g. <code>MOOSE_JOB_KEY</code>), <code>artifacts.s3</code> for leases and records, and <code>outbox</code> with the channels and spaces routines may deliver to.</li>
+        <li><b>Turn on:</b> <code>jobsApi.enabled</code> with a caller key (env, e.g. <code>MOOSE_JOB_KEY</code>), <code>artifacts.s3</code> for leases and records, and <code>outbox</code> with the channels and spaces routines may deliver to, including <code>outbox.slack.testChannel</code> (one of <code>allowedChannels</code>), where dry runs post.</li>
         <li><b><code>kind: agent</code>:</b> one agent run with your <code>instructions</code>, <code>packs</code> and <code>mcp</code> servers; it returns the message to post, plus a report (a file in the thread) when your <code>instructions</code> ask for one.</li>
         <li><b><code>kind: pipeline</code>:</b> a routine type's steps (<code>type</code>, <code>params</code>): sandboxed commands around one classify run. A type is declared by a <b>step pack</b> (front matter <code>pipeline:</code>), so a new type is a new pack, not code. A step pack's <code>classify.context: [triage]</code> makes the engine read the alert-triage records (the store's <code>triage/</code> records, selected by the <code>triageLookup</code> of the <code>classify.after</code> step) into a compact digest, written to <code>triage.json</code> and passed as <code>triage</code> to the classify run and the steps after it.</li>
         <li><b>Each routine also sets</b> <code>trigger</code> (schedule, time zone), <code>owner</code> (failure notices), <code>delivery</code>, and an optional <code>budget</code>.</li>
@@ -679,6 +713,7 @@ config:
             <li>Alert triage: one investigation per alert firing, replies in every thread, follow-up questions, 👍/👎 ratings</li>
             <li>Alert admission (SRE-113): admit, suppress or annotate before an alert notifies; off by default, design still a draft</li>
             <li>Shared state in Redis across replicas; traces for every LLM and tool call</li>
+            <li>Stop switch and change freezes (with a database): Onyx, Jira and Confluence writes and job claims ask them; action proposals, approvals and claims ask them too</li>
           </ul>
         </div>
         <div>
@@ -726,7 +761,7 @@ const NODES = {
 
   // work
   skills: { col: "work", kind: "core", name: "Code skills", sub: "code drives · one-shot LLM calls", src: "src/skills/ (LLM: LlmClient, src/llm/client.ts)",
-            what: "Fixed procedures: save a thread to the knowledge base (kb-collect), save attached files (kb-files), or answer from it (kb-ask). Code decides every step; the LLM is called once (or a few times) to write text and gets no tools. Writes to Onyx are done by code." },
+            what: "Fixed procedures: save a thread to the knowledge base (kb-collect), save attached files (kb-files), or answer from it (kb-ask), draft a Jira ticket (ticket-create), or say who owns a service (service-owner, no LLM). Code decides every step; the LLM is called once (or a few times) to write text and gets no tools. Writes to Onyx are done by code." },
   agent:  { col: "work", kind: "core", name: "Agent runs", sub: "model drives · picks tools in a loop", src: "src/runs/ (RunManager, PiAgentRunner)",
             what: "The model decides the steps: it calls tools, reads the results and repeats until it can answer. Used by the O2 panel, alert triage, routines and Slack agent routes. Around that loop, the run manager queues runs, allows one at a time per conversation (session), rate-limits each user, streams progress and enforces step, time and token budgets." },
   tguard: { col: "work", kind: "guard", name: "Tool guard", sub: "allowlist · limits · redact", src: "src/guardrails/tools.ts",
@@ -748,7 +783,7 @@ const NODES = {
   mcp:    { col: "svc", kind: "ext", name: "MCP tool servers", sub: "OpenObserve logs · metrics · alerts",
             what: "The tools agent runs can use, such as OpenObserve logs, metrics and alerts. Calls run as Moose's read-only service account; in the O2 panel they can run as the asking user instead (<code>o2Gateway.auth: user</code>). Each run gets only the servers its entry or route names." },
   redis:  { col: "svc", kind: "store", name: "Redis", sub: "shared short-term memory",
-            what: "Shared state between Moose replicas: events already seen, conversation locks, which copy owns an alert, the alert admission verdict cache, and peer tasks for the relay. If Redis is down, each copy falls back to its own memory for all of these except peer tasks, which have no fallback: the relay and <code>ask_peer</code> answer unavailable." },
+            what: "Shared state between Moose replicas: events already seen, conversation locks, which copy owns an alert, the alert admission verdict cache, peer tasks and cluster queries for the relay. If Redis is down, each copy falls back to its own memory for all of these except peer tasks and cluster queries, which have no fallback: the relay, <code>ask_peer</code> and <code>k8s_read</code> answer unavailable." },
   s3:     { col: "svc", kind: "store", name: "S3", sub: "run records · leases",
             what: "Durable records: routine leases and results, report bundles, triage runs and ratings." },
   conf:   { col: "svc", kind: "ext", name: "Confluence", sub: "report pages",
@@ -825,7 +860,7 @@ const FLOWS = [
   { id: "admission", em: "🚦", name: "Alert admission",
     intro: "An alert is about to notify, and OpenObserve asks Moose first whether it should.",
     steps: [
-      ["o2",     "An alert rule fires. Before sending, the alert engine sends all its groups in one request, with a deadline (3 s by default, about 15 s with the live check)."],
+      ["o2",     "An alert rule fires. Before sending, the alert engine sends all its groups in one request, with a deadline (Moose caps it at <code>admission.maxDeadlineMs</code>, 3 s by default; the live check needs about 15 s set on both sides)."],
       ["iapi",   "The Internal API checks the admission key."],
       ["admit",  "For each group: is the alert in scope, and is there a cached verdict for it?"],
       ["redis",  "The verdict cache is shared, and only one replica works on the same alert at a time."],
