@@ -128,8 +128,8 @@ const SCENARIOS = {
   "hanging-tool": () => (h.turn(), h.toolStart("t1", "never ends"), forever()),
   // A server left in the background: another session, reparented, deaf to SIGTERM, holding our stdout.
   leftover: async () => {
-    const script = `setsid bash -c 'trap "" TERM; echo $$ >> ${out}/pids; while :; do sleep 1; done' & sleep 0.3`;
-    await new Promise((r) => spawn("bash", ["-c", script], { stdio: "inherit" }).once("exit", r));
+    const script = `setsid bash -c 'trap "" TERM; echo $$ >> "$OUT"/pids; while :; do sleep 1; done' & sleep 0.3`;
+    await new Promise((r) => spawn("bash", ["-c", script], { stdio: "inherit", env: { ...process.env, OUT: out } }).once("exit", r));
     work();
   },
   leak: () => {
@@ -140,8 +140,9 @@ const SCENARIOS = {
     try {
       parent = readFileSync(`/proc/${process.ppid}/environ`, "utf8");
     } catch {}
-    console.error(`stderr ${token} ${parent}`);
-    console.log(`not json ${token}`);
+    // The token goes out on purpose: the test checks that the runner scrubs it.
+    process.stderr.write(`stderr ${token} ${parent}\n`);
+    process.stdout.write(`not json ${token}\n`);
     h.turn();
     h.toolStart(`id-${token}`, `curl -H 'x: ${token}'`);
     h.toolEnd(`id-${token}`, `${token}\n${parent}`);
