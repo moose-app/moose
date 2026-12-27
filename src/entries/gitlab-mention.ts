@@ -7,7 +7,10 @@ export type GitlabCommand = "review" | "question";
 const LINE_END = /\r\n?|\n/;
 const LIST_ITEM = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/;
 // `[\s\S]`, not `.`: `.` stops at U+2028, and the run before it would be retried at every length.
+const HEADING = /^#{1,6}(?![^ \t])/;
 const FENCE = /^(`{3,}|~{3,})([\s\S]*)$/;
+
+const columns = (s: string) => s.replaceAll("\t", "    ").length;
 
 /** The paragraphs a comment says in its own words: quotes, code blocks and block comments left out. */
 function paragraphs(text: string): string[] {
@@ -17,20 +20,16 @@ function paragraphs(text: string): string[] {
     if (lines.length) all.push(lines.join("\n"));
     lines = [];
   };
-  let fence: { run: string; indent: number } | undefined;
+  /** `indent` is its opener's; `column` where its list item's content starts, 0 outside a list. */
+  let fence: { run: string; indent: number; column: number } | undefined;
   let comment = false;
   let quote = false;
   let list = false;
   let blank = true;
+  /** No paragraph is open, so an indented line can start a code block. */
+  let free = true;
   let indented = false;
   for (let line of text.split(LINE_END)) {
-    const indent = /^[ \t]*/.exec(line)![0].replaceAll("\t", "    ").length;
-    const body = line.trimStart();
-    if (fence) {
-      const close = FENCE.exec(body.trimEnd());
-      if (close && !close[2] && close[1]!.startsWith(fence.run) && indent <= fence.indent + 3) fence = undefined;
-      continue;
-    }
     if (quote) {
       quote = line.trimEnd() !== ">>>";
       continue;
@@ -39,29 +38,52 @@ function paragraphs(text: string): string[] {
       const at = line.indexOf("-->");
       if (at < 0) continue;
       comment = false;
+      // Only what follows it is read.
       line = line.slice(at + 3);
+      if (!line.trim()) {
+        free = true;
+        continue;
+      }
+    }
+    const spaces = /^[ \t]*/.exec(line)![0];
+    const indent = columns(spaces);
+    const body = line.trimStart();
+    if (fence) {
+      // A list item ends, and its code block with it, at a line indented less than its content.
+      if (body && indent < fence.column) fence = undefined;
+      else {
+        const close = FENCE.exec(body.trimEnd());
+        if (close && !close[2] && close[1]!.startsWith(fence.run) && indent <= fence.indent + 3) {
+          fence = undefined;
+          free = true;
+        }
+        continue;
+      }
     }
     if (!body) {
       end();
-      blank = true;
+      blank = free = true;
       continue;
     }
-    // An indented code block starts after a blank line. In a list, indented lines are the item's paragraphs.
-    indented = indent >= 4 && !list && (blank || indented);
+    // In a list, indented lines are the item's paragraphs.
+    indented = indent >= 4 && !list && (free || indented);
     if (indented) {
       blank = false;
       continue;
     }
     const item = LIST_ITEM.exec(line);
-    if (item) list = true;
-    else if (blank && indent < 2) list = false;
-    blank = false;
+    if (item) {
+      end();
+      list = true;
+    } else if (blank && indent < 2) list = false;
+    blank = free = false;
     const rest = item ? line.slice(item[0].length) : body;
     const open = item || list || indent <= 3 ? FENCE.exec(rest) : null;
     // A backtick fence's info string has no backtick: otherwise it is inline code.
     if (open && !(open[1]![0] === "`" && open[2]!.includes("`"))) {
       end();
-      fence = { run: open[1]!, indent };
+      const column = item ? columns(item[0]) : list ? indent : 0;
+      fence = { run: open[1]!, indent: item ? column : indent, column };
     } else if (line.trimEnd() === ">>>") {
       end();
       quote = true;
@@ -71,7 +93,14 @@ function paragraphs(text: string): string[] {
       end();
       const at = rest.indexOf("-->", 4);
       if (at < 0) comment = true;
-      else lines.push(rest.slice(at + 3));
+      else if (rest.slice(at + 3).trim()) lines.push(rest.slice(at + 3));
+      else free = true;
+    } else if ((indent <= 3 && HEADING.test(rest)) || rest.startsWith("|")) {
+      // A heading or a table row: its spans end with its line.
+      end();
+      lines.push(line);
+      end();
+      free = HEADING.test(rest);
     } else {
       lines.push(line);
     }
@@ -85,7 +114,7 @@ function paragraphs(text: string): string[] {
  * next run of the same length; one that never closes, like a `<!--`, is plain text.
  */
 function withoutSpans(paragraph: string): string {
-  const marks = [...paragraph.matchAll(/`+|<!--/g)];
+  const marks = [...paragraph.matchAll(/`+|<!--/g)].map((m) => ({ 0: m[0], index: m.index }));
   /** By run length: the runs of that length, and how many are behind. */
   const runs = new Map<number, { at: number[]; next: number }>();
   for (const m of marks) {
@@ -101,10 +130,17 @@ function withoutSpans(paragraph: string): string {
     if (m.index < kept) continue;
     let end: number | undefined;
     if (m[0][0] === "`") {
-      const same = runs.get(m[0].length)!;
+      // After an odd number of backslashes the first backtick is text. Inside a span they are text too, so a run
+      // still closes as written. Each backslash is counted by one run only.
+      let slashes = 0;
+      while (paragraph[m.index - 1 - slashes] === "\\") slashes++;
+      const escaped = slashes % 2;
+      const length = m[0].length - escaped;
+      const same = runs.get(length);
+      if (!same) continue;
       while (same.next < same.at.length && same.at[same.next]! <= m.index) same.next++;
       const close = same.at[same.next];
-      if (close !== undefined) end = close + m[0].length;
+      if (close !== undefined) end = close + length;
     } else {
       // Searched again only once passed, so that many unclosed ones cost one search.
       if (commentEnd >= 0 && commentEnd < m.index + 4) commentEnd = paragraph.indexOf("-->", m.index + 4);

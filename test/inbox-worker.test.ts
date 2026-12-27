@@ -65,6 +65,62 @@ describe("inbox worker", () => {
     expect(worker.render()).toContain("neotags_inbox_wait_seconds_count 1");
   });
 
+  it("retries and gives up only the events a run did not complete", async () => {
+    const { add, start, worker } = setup();
+    const ran: string[][] = [];
+    const told: string[] = [];
+    start({
+      run: async (b) => {
+        ran.push(b.events.map((e) => e.dedupeKey));
+        const done = b.events.filter((e) => e.dedupeKey === "good");
+        if (done.length) await b.complete(done);
+        throw new Error("boom");
+      },
+      dead: async (_tx, events) => void told.push(...events.map((e) => e.dedupeKey)),
+    });
+    await add("s", { dedupeKey: "good" });
+    await add("s", { dedupeKey: "bad" });
+    await expect.poll(() => told).toEqual(["bad"]);
+    expect(ran).toEqual([["good", "bad"], ["bad"], ["bad"], ["bad"]]);
+    expect(worker.render()).toContain("neotags_inbox_dead_total 1");
+    expect(worker.render()).toContain("neotags_inbox_retries_total 3");
+  });
+
+  it("tries a longer schedule's notice again after a deadlock", async () => {
+    const { add, start } = setup({ leaseMs: 60 });
+    let runs = 0;
+    let notices = 0;
+    start({
+      backoffMs: [1, 1, 1, 1, 1, 1],
+      run: async () => {
+        runs++;
+        throw new Error("boom");
+      },
+      dead: async () => {
+        if (!notices++) throw Object.assign(new Error("deadlock"), { code: "40P01" });
+      },
+    });
+    await add("s");
+    await expect.poll(() => notices, { timeout: 3000 }).toBe(2);
+    // The events ran no further while the notice waited.
+    expect(runs).toBe(7);
+  });
+
+  it("waits no more than an hour, however long the error asks for", async () => {
+    const { add, start, inbox } = setup();
+    const fail = vi.spyOn(inbox, "fail");
+    start({
+      run: async () => {
+        throw Object.assign(new Error("later"), { retryAfterMs: 30 * 86_400_000 });
+      },
+    });
+    await add("s");
+    await expect.poll(() => fail.mock.calls.length).toBe(1);
+    const wait = fail.mock.calls[0]![3].retryAt!.getTime() - Date.now();
+    expect(wait).toBeGreaterThan(3_500_000);
+    expect(wait).toBeLessThanOrEqual(3_600_000);
+  });
+
   it("gives up at once on a permanent error, even when the notice fails", async () => {
     const { add, start, worker } = setup();
     let runs = 0;

@@ -37,7 +37,8 @@ function fakeGitlab() {
   let next = 100;
   let status = 200;
   /** Merge requests whose discussions fail, and users whose membership does. */
-  const broken = { mrs: [] as number[], users: [] as number[] };
+  const broken = { mrs: [] as number[], users: [] as number[], status: 500 };
+  let calls = 0;
 
   const comment = (author: typeof BOT, body: string, o: { system?: boolean; agoMs?: number; discussion?: string } = {}) => {
     const note = { id: next++, body, system: o.system ?? false, author, created_at: new Date(Date.now() - (o.agoMs ?? 0)).toISOString() };
@@ -51,6 +52,7 @@ function fakeGitlab() {
     const url = new URL(String(input));
     expect((init?.headers as Record<string, string>)["private-token"]).toBe("tok");
     expect(init?.redirect).toBe("error");
+    calls++;
     if (status !== 200) return new Response("{}", { status, headers: status === 429 ? { "retry-after": "7" } : {} });
     const path = url.pathname.replace("/api/v4", "");
     if (path === "/user") return Response.json(BOT);
@@ -60,8 +62,8 @@ function fakeGitlab() {
       const level = LEVELS[Number(member[1])];
       return level ? Response.json({ state: "active", access_level: level }) : new Response("{}", { status: 404 });
     }
-    if (path === "/projects/group%2Fproject/merge_requests") return Response.json([...broken.mrs, 7].map((iid) => ({ iid })));
-    if (broken.mrs.some((iid) => path.startsWith(`/projects/group%2Fproject/merge_requests/${iid}/`))) return new Response("{}", { status: 500 });
+    if (path === "/projects/group%2Fproject/merge_requests") return Response.json([...new Set([...broken.mrs, 7])].map((iid) => ({ iid })));
+    if (broken.mrs.some((iid) => path.startsWith(`/projects/group%2Fproject/merge_requests/${iid}/`))) return new Response("{}", { status: broken.status });
     const mr = /^\/projects\/group%2Fproject\/merge_requests\/7(\/discussions(?:\/(\w+))?(\/notes)?|\/notes)$/.exec(path);
     if (!mr) return new Response("{}", { status: 404 });
     if (init?.method === "POST") {
@@ -74,7 +76,7 @@ function fakeGitlab() {
     return Response.json(discussions.slice(page - 1, page), { headers: { "x-next-page": page < discussions.length ? String(page + 1) : "" } });
   };
 
-  return { api: new GitlabApi({ baseUrl: BASE, token: "tok", fetch }), discussions, posted, comment, broken, fail: (s: number) => (status = s) };
+  return { api: new GitlabApi({ baseUrl: BASE, token: "tok", fetch }), discussions, posted, comment, broken, calls: () => calls, fail: (s: number) => (status = s) };
 }
 
 const hook = (note: { id: number; body: string }, user: { id: number }, o: { project?: string; type?: string } = {}) => ({
@@ -126,6 +128,27 @@ describe("mentions", () => {
     ["> quoted\r@moose review", "review"],
     ["> quoted\r\n\r\n@moose review", "review"],
     ["> quoted\u2028@moose review", undefined],
+    // What closes a block comment is not read as Markdown; what follows on its line is.
+    ["<!--\n```\n``` -->\n\n@moose review", "review"],
+    ["<!--\n> old --> @moose review", "review"],
+    // A stray backtick pairs with none in another block, and an escaped one opens nothing.
+    ["- fix the ` key\n- @moose review `bar`", "review"],
+    ["# the ` key\n@moose review `bar`", "review"],
+    ["| ` |\n| @moose review `bar` |", "review"],
+    ["\\` @moose review `", "review"],
+    ["\\\\`@moose review`", undefined],
+    ["\\```@moose review``", undefined],
+    ["`a\\` @moose review", "review"],
+    // A list item's fence closes at its content column, and ends with the item.
+    ["10. ```\n    code\n    ```\n\n@moose review", "review"],
+    ["- ```\n  code\n\n@moose review", "review"],
+    ["- item\n\n  ```\n@moose review", "review"],
+    ["- ```\n\n  @moose review", undefined],
+    // Indented code needs no blank line where no paragraph is open.
+    ["```\nx\n```\n    @moose review", undefined],
+    ["# title\n    @moose review", undefined],
+    ["<!-- x -->\n    @moose review", undefined],
+    ["<!--\nx\n-->\n    @moose review", undefined],
   ])("%j -> %s", (text, want) => {
     expect(parseMention(text, "moose")).toBe(want);
   });
@@ -145,6 +168,12 @@ describe("mentions", () => {
     ["multiline quotes", ">>>\n"],
     ["list items", "- "],
     ["mentions", "@moose "],
+    ["headings", "# `\n"],
+    ["table rows", "| `\n"],
+    ["list fences", "- ```\n"],
+    ["backslashes", "\\"],
+    ["escaped backticks", "\\`"],
+    ["backslash runs before backticks", "\\\\\\`` "],
   ])("reads and defuses a hostile megabyte of %s quickly", (_, filler) => {
     const text = `@moose${filler.repeat(1_000_000 / filler.length)}x`;
     const started = Date.now();
@@ -163,6 +192,7 @@ describe("mentions", () => {
     expect(inert("/merge\n  /approve\n@all see a/b and x@example.com")).toBe("\\/merge\n  \\/approve\n@\u200Ball see a/b and x@example.com");
     expect(inert("a\r/merge\u2028\t/close")).toBe("a\r\\/merge\u2028\t\\/close");
     expect(inert("see `@all for details")).toBe("see `@\u200Ball for details");
+    expect(inert("_@all_")).toBe("_@\u200Ball_");
   });
 });
 
@@ -281,19 +311,55 @@ describe.skipIf(!admin)("gitlab entry", () => {
     gitlab.broken.users.push(GUEST.id);
     const worker = retrying(20);
     await expect.poll(replies, { timeout: 5000 }).toBe(1);
-    await expect.poll(async () => (await events()).map((e) => e.state), { timeout: 5000 }).toEqual(["dead", "dead"]);
+    await expect.poll(async () => (await events()).map((e) => e.state), { timeout: 5000 }).toEqual(["dead", "done"]);
     await worker.drain(1000);
-    // The answered one is not counted as given up.
     expect(entry.render()).toContain("neotags_gitlab_dead_total 1");
   });
 
-  it("reads the merge requests after one that fails, and comes back to it", async () => {
+  it("gives up at once what GitLab forbids", async () => {
+    await send(hook(gitlab.comment(DEV, "@moose review"), DEV));
+    gitlab.fail(403);
+    const worker = retrying(20);
+    await expect.poll(async () => (await events())[0]!.state, { timeout: 5000 }).toBe("dead");
+    expect((await sql(url, "SELECT attempts FROM inbox_events")).rows[0].attempts).toBe(1);
+    await worker.drain(1000);
+  });
+
+  it("asks a rate-limiting GitLab no more, for the notes or merge requests left", async () => {
+    for (let i = 0; i < 3; i++) await send(hook(gitlab.comment(DEV, "@moose review"), DEV));
+    gitlab.fail(429);
+    const before = gitlab.calls();
+    const worker = retrying(60_000);
+    await expect.poll(async () => (await sql(url, "SELECT count(*)::int AS n FROM inbox_events WHERE not_before IS NOT NULL")).rows[0].n).toBe(3);
+    await worker.drain(1000);
+    expect(gitlab.calls() - before).toBe(1);
+    gitlab.fail(200);
+    gitlab.broken.mrs.push(12, 13);
+    gitlab.broken.status = 429;
+    const then = gitlab.calls();
+    await entry.reconcile();
+    // The list of merge requests, then the first one's discussions.
+    expect(gitlab.calls() - then).toBe(2);
+  });
+
+  it("comes back to what a failed first pass could not read", async () => {
+    const missed = gitlab.comment(DEV, "@moose review", { agoMs: 9 * 60_000 });
+    gitlab.broken.mrs.push(7);
+    await entry.reconcile();
+    gitlab.broken.mrs.length = 0;
+    await entry.reconcile(Date.now() + 5 * 60_000);
+    expect((await events()).map((e) => e.payload.noteId)).toEqual([missed.id]);
+  });
+
+  it("reads the merge requests after one that fails", async () => {
     gitlab.broken.mrs.push(12);
     const missed = gitlab.comment(DEV, "@moose review", { agoMs: 5 * 60_000 });
     await entry.reconcile();
     expect((await events()).map((e) => e.payload.noteId)).toEqual([missed.id]);
     expect(entry.render()).toContain("neotags_gitlab_reconcile_failures_total 1");
-    expect((await sql(url, "SELECT * FROM gitlab_reconcile")).rows).toEqual([]);
+    // Held at the first pass's start, not moved to its end.
+    const held = (await sql(url, "SELECT extract(epoch FROM now() - reconciled_at)::float8 AS age FROM gitlab_reconcile")).rows[0].age;
+    expect(held).toBeGreaterThan(9 * 60);
   });
 
   /** Runs what is queued, then delivers the replies. */

@@ -36,6 +36,11 @@ export interface Batch {
   signal: AbortSignal;
   /** A transaction that commits only while this run holds the session; LeaseLost otherwise. */
   write<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /**
+   * Completes some of the events now, with `commit`'s writes, so that a later failure of the run retries and counts
+   * only the others.
+   */
+  complete(events: InboxEvent[], commit?: (tx: Tx) => Promise<unknown>): Promise<void>;
 }
 
 export interface Handler {
@@ -268,20 +273,28 @@ export class InboxWorker {
     if (!batch.length || signal.aborted) return true;
     // At the outcome, so that a run handed back is not counted twice.
     const observe = () => batch.forEach((e) => e.attempts === 1 && this.observeWait(e.waitedMs / 1000));
+    let left = batch;
+    const complete: Batch["complete"] = async (done, commit) => {
+      await write(async (tx) => {
+        await commit?.(tx);
+        await this.o.inbox.complete(tx, lease, done.map((e) => e.id));
+      });
+      left = left.filter((e) => !done.includes(e));
+    };
     try {
       if (!handler) throw new Error(`no handler for event kind "${batch[0]!.kind}"`);
-      const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal, write });
+      const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal, write, complete });
       // A handler may return early on abort: what it did not finish must not be completed.
       if (signal.aborted) return true;
       await write(async (tx) => {
         await commit?.(tx);
-        await this.o.inbox.complete(tx, lease, batch.map((e) => e.id));
+        await this.o.inbox.complete(tx, lease, left.map((e) => e.id));
       });
     } catch (err) {
       // Stopped, not failed.
       if (signal.aborted) return true;
       observe();
-      return this.fail(lease, handler, batch, err);
+      return this.fail(lease, handler, left, err);
     }
     observe();
     return true;

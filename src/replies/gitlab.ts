@@ -23,7 +23,8 @@ export const inert = (text: string) =>
     // No line end in the indent, or a run of U+2028 is read once from each of them.
     .replace(/(^|[\n\r\u2028\u2029])([^\S\n\r\u2028\u2029]*)\//g, "$1$2\\/")
     // After a backtick too: an unpaired one makes no code span.
-    .replace(/(?<!\w)@(?=\w)/g, "@\u200B");
+    // Not after `_`: emphasis underscores are gone when GitLab looks for names.
+    .replace(/(?<![A-Za-z0-9])@(?=\w)/g, "@\u200B");
 
 function parse(reply: Reply): { target: GitlabTarget; text: string } {
   const t = reply.target as Partial<GitlabTarget>;

@@ -28,9 +28,20 @@ export class GitlabError extends Error {
     /** Undefined when GitLab did not answer. */
     public readonly status?: number,
     public readonly retryAfterSec?: number,
+    private capped = false,
   ) {
     super(message);
     this.name = "GitlabError";
+  }
+
+  /** Another attempt meets the same answer. Not 401: a token being rotated. */
+  get permanent(): boolean {
+    return this.capped || this.status === 400 || this.status === 403 || this.status === 422;
+  }
+
+  /** GitLab is rate limiting or not answering, so further calls now are wasted. */
+  get unavailable(): boolean {
+    return this.status === 429 || (this.status === undefined && !this.capped);
   }
 
   /** Read by the inbox worker. */
@@ -88,7 +99,7 @@ export class GitlabApi {
 
   private async *pages<T>(url: string): AsyncGenerator<T[]> {
     for (let page = "1", n = 0; page; n++) {
-      if (n >= MAX_PAGES) throw new GitlabError(`GitLab: more than ${MAX_PAGES} pages`);
+      if (n >= MAX_PAGES) throw new GitlabError(`GitLab: more than ${MAX_PAGES} pages`, undefined, undefined, true);
       const r = await this.call<T[]>(`${url}${url.includes("?") ? "&" : "?"}per_page=${PER_PAGE}&page=${page}`);
       yield r.body;
       page = r.nextPage;

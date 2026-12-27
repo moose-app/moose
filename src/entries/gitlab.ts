@@ -3,7 +3,7 @@ import { poll, type Poller } from "../db/poll.js";
 import { pgTx } from "../db/index.js";
 import { GITLAB_ACCESS_LEVELS, type GitlabConfig } from "../config/gitlab.js";
 import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
-import type { Handler } from "../inbox/worker.js";
+import { PermanentError, type Handler } from "../inbox/worker.js";
 import { answerLang } from "../lang.js";
 import type { GitlabBody, GitlabTarget } from "../replies/gitlab.js";
 import type { Transactor, Tx } from "../store/index.js";
@@ -43,7 +43,7 @@ export interface GitlabEntryOptions {
   db: Transactor;
   inbox: Inbox;
   sessions: Pick<Sessions, "resolve">;
-  outbox: Pick<ReplyOutbox, "add" | "list">;
+  outbox: Pick<ReplyOutbox, "add">;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
@@ -149,28 +149,31 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
   const handler: Handler = {
     backoffMs: BACKOFF_MS,
 
-    // Each reply is written as it is ready, so that one failing note holds back no other's; writing it again on the
-    // retry changes nothing.
-    async run({ events, sessionId, write }) {
-      let failure: unknown;
+    // Each note is completed with its reply as it is ready, so that only the failing ones are retried and given up.
+    async run({ events, sessionId, signal, complete }) {
+      const failures: unknown[] = [];
       for (const e of events) {
+        if (signal.aborted) return;
         try {
           const reply = await answer(e.payload as unknown as NoteRef, sessionId);
-          if (reply) await write((tx) => o.outbox.add(tx, reply));
+          await complete([e], reply && ((tx) => o.outbox.add(tx, reply)));
         } catch (err) {
-          failure ??= err;
+          failures.push(err);
+          if (err instanceof GitlabError && err.unavailable) break;
         }
       }
-      if (failure) throw failure;
+      if (!failures.length) return;
+      const passing = failures.filter((f) => !(f instanceof GitlabError && f.permanent));
+      if (!passing.length) throw new PermanentError((failures[0] as Error).message, { cause: failures[0] });
+      // The longest wait asked for.
+      const wait = (err: unknown) => (err as { retryAfterMs?: number }).retryAfterMs ?? 0;
+      throw passing.reduce((a, b) => (wait(b) > wait(a) ? b : a));
     },
     // No reply: who asked may be someone without permission, which could not be checked.
-    async dead(tx, events, error) {
-      const answered = new Set((await o.outbox.list(tx, events[0]!.sessionId)).map((r) => r.idempotencyKey));
+    async dead(_tx, events, error) {
       for (const e of events) {
-        const ref = e.payload as unknown as NoteRef;
-        if (answered.has(replyKey(ref))) continue;
         counts.dead++;
-        log.error({ ...ref, err: error }, "gitlab comment given up: it gets no reply");
+        log.error({ ...(e.payload as unknown as NoteRef), err: error }, "gitlab comment given up: it gets no reply");
       }
     },
   };
@@ -194,11 +197,13 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
       } catch (err) {
         failed = true;
         log.warn({ project, iid, err: (err as Error).message }, "gitlab reconciliation failed for a merge request; the next pass covers it");
+        // The rest would be refused too.
+        if (err instanceof GitlabError && err.status === 429) break;
       }
     }
-    // Held back, so that the next pass reads what this one could not.
     if (failed) counts.failures++;
-    else await db.transaction((tx) => setWatermark(tx, key, new Date(now)));
+    // Held back, so that the next pass reads what this one could not; before the first good pass, from where it began.
+    if (!failed || !last) await db.transaction((tx) => setWatermark(tx, key, failed ? since : new Date(now)));
   }
 
   /** Finds the comments whose webhook never arrived. Every replica may run it: a note is stored once. */
