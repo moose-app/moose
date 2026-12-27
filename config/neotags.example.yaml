@@ -112,6 +112,10 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   minAccessLevel: developer     # reporter | developer | maintainer
 #   port: 3003                    # webhooks: POST /gitlab/webhook
 #   reconcileSec: 300             # look for missed webhooks this often
+# codeChanges:                    # `fix …` -> coding job -> draft merge request (docs/code-changes.md).
+#   repos:                        # by the coding runner's repository name
+#     app: { project: group/project }   # targetBranch, denyPaths
+#   gitlabUsers: [1234]           # who may comment `@bot fix`; Slack: writeControls.sre. Env: GITLAB_PUBLISH_TOKEN
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
 #   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);
