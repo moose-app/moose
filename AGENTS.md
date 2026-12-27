@@ -14,7 +14,7 @@ Read first: docs/design/*.md (architecture, decisions, open questions). `docs/ar
 npm ci
 npm run typecheck      # tsc --noEmit
 npm test               # vitest
-npm run build          # tsc -> dist/
+npm run build          # tsc -> dist/ (bot), dist-runner/ (runner/)
 npm run dev            # tsx watch; needs SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (see README)
 helm lint deploy/helm/neotags --set image.repository=ghcr.io/neotags/neotags --set image.tag=lint
 make hooks             # once per clone: enable gitleaks pre-commit
@@ -52,6 +52,7 @@ src/mcp/                MCP clients (Streamable HTTP): allowlisted tools as pi A
 src/task.ts             Task / Notifier: origin-agnostic interfaces; skills never see the transport
 src/lang.ts             answer language rule (D13), shared by every entry: answerLang() for code-written text, LANGUAGE_RULE for prompts
 src/version.ts          neotags' version (package.json): the agent version of an entry without skill packs
+runner/                 coding harness runs (docs/design/021), the only TypeScript that may spawn a process and not part of the bot: run.ts (runHarness: limits, events, spans, checks), pi.ts (the Pi adapter), process.ts, patch.ts (git, never the checkout's config); no caller yet; `npm run build` emits it to dist-runner/
 test/                   vitest
 deploy/helm/neotags/    Helm chart; deploy/helm/cluster-reader/: chart of a cluster's reader (its RBAC is pinned by test/cluster-reader-chart.test.ts); deploy/slack-app-manifest.yaml
 executor/               executor sidecar image (Python stdlib + bubblewrap): sandboxed /v1/exec over a unix socket, own unittest suite; see executor/README.md
@@ -72,6 +73,7 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 | **skill pack** | An Agent Skills bundle (`src/skillpacks/`): one an agent run may read and run commands from, or a step pack (front matter `pipeline`) whose commands only the routine pipeline engine runs | "skill" alone |
 | **agent run** | The model drives: it picks tools in a loop, behind the tool and sandbox guards (`src/runs/`: `RunManager`, `PiAgentRunner`) | "agent runtime" |
 | **delivery** | Posting the result: the Notifier (replies), the Outbox (routine reports), triage's replies, the O2 panel's SSE stream (`src/entries/o2-stream.ts`) | |
+| **harness** | A coding agent neotags runs as a subprocess on a checkout (`runner/`, docs/design/021): Pi, behind an adapter. Its output is its claim; the patch and check results are the runner's | "agent run" (that is pi-agent-core in the bot), "runtime" |
 | **LLM gateway** | The remote OpenAI-compatible endpoint only. `LlmModels` in `src/llm/models.ts` is the local model set, chains and breakers, not the gateway | |
 | **peer agent** | Another team's AI agent reached over the relay (`src/peers/`, docs/design/015): a team's `qa`, `path`, `topology`, `versions` skills, consulted from triage through `ask_peer`. Not a route in phase 1 (delegation in Slack is phase 2) | "agent route", "MCP server" |
 | **requester** | The Slack user an agent run acts for: identified from the Slack event's user via `users.info` (never from model text) and named per call in a signed JWT to MCP servers with `auth: requester` (`src/mcp/requester.ts`, docs/design/017) | "user" (the run's Slack actor can be a service caller), "peer" |
