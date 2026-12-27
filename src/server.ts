@@ -23,6 +23,8 @@ import { createCatalog } from "./catalog/store.js";
 import { Database } from "./db/index.js";
 import type { Poller } from "./db/poll.js";
 import { createInbox } from "./inbox/index.js";
+import { createDurableEntries } from "./entries/durable.js";
+import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
 import { PgSessions } from "./sessions/pg.js";
@@ -127,6 +129,22 @@ const replies = database && createReplyDelivery({ db: database, slackToken: cfg.
 // Started once the handlers are registered; declared here for a shutdown that arrives first.
 let timers: Poller | undefined;
 
+// Slack mentions, DMs and alerts through the inbox (inbox.slack, inbox.triage); with the database, stored events are
+// run even with both off.
+const durable =
+  database &&
+  createDurableEntries({
+    db: database,
+    inbox: inbox!.inbox,
+    outbox: new PgReplyOutbox(),
+    sessions: new PgSessions(),
+    wake: () => replies!.wake(),
+    holder: pod,
+    switches: cfg.inbox,
+    triage: () => triage,
+    log,
+  });
+
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
@@ -196,6 +214,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   }),
   redis && new RedisDedupe(redis, pod, log),
   () => triage,
+  durable,
 );
 // Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal
 // API share the in-cluster port (o2Gateway.port), routed by path.
@@ -232,7 +251,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
-  const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone] = await Promise.all([
+  const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone] = await Promise.all([
     slackEntry.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
@@ -240,6 +259,8 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     inbox?.worker.drain(DRAIN_TIMEOUT_MS) ?? true,
     // Stops claiming at once: what the runs still write, another Pod delivers.
     replies?.stop(DRAIN_TIMEOUT_MS) ?? true,
+    // Stored events' runs are triages and agent routes: they get as long as those.
+    durable?.worker.drain(cfg.agent.drainSec * 1000) ?? true,
     timers?.stop(),
   ]);
   if (!tasksDone) {
@@ -254,7 +275,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.warn("agent runs still going after agent.drainSec were aborted");
     code = 1;
   }
-  if (!inboxDone) {
+  if (!inboxDone || !eventsDone) {
     log.warn("inbox runs still going after the drain timeout were handed back");
     code = 1;
   }
@@ -431,7 +452,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       triage = new TriageService({
         cfg,
         runs,
-        slack: triageSlack(slackEntry.app.client as unknown as TriageWebApi),
+        slack: ((direct) => durable?.triageSlack(direct) ?? direct)(triageSlack(slackEntry.app.client as unknown as TriageWebApi)),
         state: triageState!,
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
@@ -451,7 +472,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(peerMetrics && { peers: peerMetrics }),
       ...(cfg.catalog.path && { catalog: catalog?.metrics ?? new CatalogMetrics(true) }),
       ...(database && { database }),
-      ...(inbox && { inbox: inbox.worker }),
+      // The worker with handlers; the counters of the other stay at zero.
+      ...(durable && { inbox: durable.worker }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
@@ -462,6 +484,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
 
 // After the handlers are registered (none yet: nothing is claimed).
 inbox?.worker.start();
+durable?.worker.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");

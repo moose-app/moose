@@ -27,7 +27,8 @@ import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js
 import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
-import { POSTING, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
+import { inboxRun } from "../inbox/context.js";
+import { isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
 import {
   citedIds,
   citedIn,
@@ -40,6 +41,7 @@ import {
   renderNoFirstLook,
   renderPending,
   renderTriage,
+  renderUnavailable,
   type EvidenceRef,
   type Lang,
   type Rendered,
@@ -368,7 +370,27 @@ export class TriageService {
   private background(p: Promise<void>, ctx: object): void {
     const tracked = p.catch((err: unknown) => this.o.log.error({ err, ...ctx }, "triage failed"));
     this.inflight.add(tracked);
+    inboxRun.getStore()?.pending.add(tracked);
     void tracked.finally(() => this.inflight.delete(tracked));
+  }
+
+  /** Whether an `o2_alert` event starts or joins a triage; marks its message exact, so that it is never read as text. */
+  async expects(e: AlertEvent): Promise<boolean> {
+    if (!this.o.cfg.triage.enabled) return false;
+    await this.o.state.markExact({ channel: e.channel, ts: e.ts });
+    return typeof this.serverOrSkip(e) === "string";
+  }
+
+  /** Whether a bot's post may be triaged from its text (onMessage's checks). */
+  expectsText(m: AlertMessage): boolean {
+    const t = this.o.cfg.triage;
+    const x = t.textAlerts;
+    return t.enabled && t.channels.includes(m.channel) && x.enabled && !m.hasO2Metadata && !m.resolved && (x.bots.includes("*") || x.bots.includes(m.botId)) && !!this.platformOf(m.links);
+  }
+
+  /** The reply for a thread whose alert can't be triaged now. */
+  unavailable(channel: string): Rendered {
+    return renderUnavailable(this.langOf(channel));
   }
 
   /**
@@ -476,7 +498,10 @@ export class TriageService {
     const firing = c.again ? `${firingKey(e)}#again:${c.ts}` : firingKey(e);
     this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, identity: e.identity, firing }, "triage requested");
     const mine = (await this.o.state.threads(firing)).find((x) => x.channel === c.channel && x.ts === c.threadTs);
-    if (mine?.reply === POSTING) return decline("being triaged", "I'm triaging this thread already.");
+    // This very request run again after its Pod was lost: the reply is its own.
+    const owner = inboxRun.getStore()?.owner;
+    if (owner && (await this.o.state.claimedBy(firing)) === owner) return this.start(e, server, run, firing);
+    if (isPosting(mine?.reply)) return decline("being triaged", "I'm triaging this thread already.");
     if (mine?.reply) return decline("triaged already", "This thread is triaged already: see my reply above; `triage again` runs a new triage.");
     await this.start(e, server, run, firing);
   }
@@ -705,10 +730,19 @@ export class TriageService {
     const thread = { channel: e.channel, ts: e.ts };
     await this.o.state.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
-    if (await this.o.state.claim(firing)) {
+    const owner = inboxRun.getStore()?.owner;
+    const resumed = !!owner && (await this.o.state.claimedBy(firing)) === owner;
+    if (await this.o.state.claim(firing, owner)) {
+      if (resumed) {
+        const s = await this.o.state.snapshot(firing);
+        // Finished before its Pod was lost: only what a thread still lacks is posted.
+        if (s && s.seq >= FINAL_SEQ) return this.background(this.fanOut(firing, s), ctx);
+      }
       const b = this.o.cfg.triage.burst;
       const member = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels };
-      const leader = run.burst && b.enabled ? await this.o.state.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
+      // A leader run again keeps its burst, whose window may have passed to another firing by now.
+      const led = resumed && (await this.o.state.burst(firing)).members.some((m) => m.firing === firing);
+      const leader = !led && run.burst && b.enabled ? await this.o.state.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
       if (leader !== firing) {
         this.o.log.info({ ...ctx, alert: e.alertName, leader }, "triage: firing joined a burst");
         // Before anything else: a thread of this firing in another channel (catchUp) shows it, not "looking into".
@@ -743,7 +777,8 @@ export class TriageService {
       this.o.log.warn({ channel: e.channel, ts: e.ts, firing, leader }, "triage: burst never gathered; triaging the firing alone");
       await this.triage(e, firing, server, {});
     };
-    setTimeout(() => this.background(check(), { channel: e.channel, ts: e.ts, firing }), this.o.cfg.triage.burst.windowSec * 1000 + MEMBER_GRACE_MS).unref();
+    // Outside the inbox run: its event is long done when this fires, and its writes would be refused.
+    inboxRun.exit(() => setTimeout(() => this.background(check(), { channel: e.channel, ts: e.ts, firing }), this.o.cfg.triage.burst.windowSec * 1000 + MEMBER_GRACE_MS).unref());
   }
 
   /**
@@ -763,7 +798,7 @@ export class TriageService {
       await sleep(Math.min(quietSec * 1000, end - Date.now()));
     }
     const mine = (await this.o.state.threads(firing)).find((t) => t.channel === e.channel && t.ts === e.ts);
-    const linkTs = mine?.reply && mine.reply !== POSTING ? mine.reply : e.ts;
+    const linkTs = mine?.reply && !isPosting(mine.reply) ? mine.reply : e.ts;
     const link = await this.o.slack.permalink(e.channel, linkTs).catch((err: unknown) => {
       this.o.log.warn({ err, firing, channel: e.channel, ts: linkTs }, "triage: link not read");
       return undefined;
@@ -795,11 +830,18 @@ export class TriageService {
    * whose post failed is unclaimed again, so the next fan-out tries it again.
    */
   private async fanOut(firing: string, s: Snapshot): Promise<void> {
+    const mark = this.mark();
     for (const t of await this.o.state.threads(firing)) {
-      if (t.reply === POSTING) continue;
-      if (t.reply) await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
-      else if (await this.o.state.claimReply(firing, t)) await this.post(firing, t, s);
+      // A reply going through the outbox is posted once however many ask; a directly posted one is its poster's.
+      const open = t.reply === POSTING_INBOX && mark === POSTING_INBOX;
+      if (isPosting(t.reply) && !open) continue;
+      if (t.reply && !open) await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
+      else if (await this.o.state.claimReply(firing, t, mark)) await this.post(firing, t, s);
     }
+  }
+
+  private mark(): string {
+    return inboxRun.getStore() ? POSTING_INBOX : POSTING;
   }
 
   /**
@@ -825,7 +867,7 @@ export class TriageService {
    * snapshot once updated (the triage may have published while this reply was being posted or updated).
    */
   private async catchUp(firing: string, thread: AlertThread): Promise<void> {
-    if (!(await this.o.state.claimReply(firing, thread))) return;
+    if (!(await this.o.state.claimReply(firing, thread, this.mark()))) return;
     let shown = (await this.o.state.snapshot(firing)) ?? { seq: 0, rendered: renderPending(this.langOf(thread.channel)) };
     const replyTs = await this.post(firing, thread, shown);
     if (!replyTs) return;

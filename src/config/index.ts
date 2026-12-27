@@ -919,6 +919,9 @@ const fileSchema = z.object({
     });
   }
   const runners = Object.keys(cfg.jobQueue.runners).length > 0;
+  for (const entry of ["slack", "triage"] as const) {
+    if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
+  }
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
   // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or a runner uses it.
   if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners) {

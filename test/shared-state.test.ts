@@ -6,7 +6,7 @@ import { sharedStateErrors } from "../src/entries/metrics.js";
 import { RunManager, type RunHandle, type RunManagerOptions, type SessionLock } from "../src/runs/manager.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
 import { createRedis, RedisDedupe, RedisSessionLock, SESSION_LOCK_RENEW_MS, SESSION_LOCK_TTL_MS } from "../src/state/redis.js";
-import { RedisTriageState } from "../src/triage/state.js";
+import { RedisTriageState, POSTING_INBOX } from "../src/triage/state.js";
 
 // Against a real Redis or Valkey: NEOTAGS_TEST_REDIS_URL (CI runs one as a service), e.g.
 // docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:8.1-alpine; NEOTAGS_TEST_REDIS_URL=redis://127.0.0.1:6379
@@ -241,6 +241,20 @@ describe.runIf(url)("shared state on Redis", () => {
     clients.push(raw);
     expect(await raw.pttl(`${b}:triage:replies:f1`)).toBeGreaterThan(23 * 3600_000);
     expect(await raw.pttl(`${b}:triage:memory:f1`)).toBeGreaterThan(23 * 3600_000);
+  });
+
+  it("gives a claim back to the inbox event that holds it, and lets every outbox post of a reply through", async () => {
+    const b = bot();
+    const pod1 = new RedisTriageState(await client(b), quiet);
+    const pod2 = new RedisTriageState(await client(b), quiet);
+    const t = { channel: "C1", ts: "1.1" };
+    expect([await pod1.claim("f", "Ev1"), await pod2.claim("f", "Ev1"), await pod2.claim("f", "Ev2"), await pod2.claim("f")]).toEqual([true, true, false, false]);
+    expect(await pod2.claimedBy("f")).toBe("Ev1");
+    await pod1.join("f", t);
+    expect([await pod1.claimReply("f", t, POSTING_INBOX), await pod2.claimReply("f", t, POSTING_INBOX), await pod2.claimReply("f", t)]).toEqual([true, true, false]);
+    // A direct post stays its poster's.
+    await pod1.releaseReply("f", t);
+    expect([await pod1.claimReply("f", t), await pod2.claimReply("f", t, POSTING_INBOX)]).toEqual([true, false]);
   });
 
   it("shares exact marks and a text alert's first post across Pods, and opens a new window after it", async () => {

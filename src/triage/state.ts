@@ -52,13 +52,20 @@ export interface BurstState {
 export interface TriageState {
   /** Adds a thread to the firing (idempotent). */
   join(firing: string, thread: AlertThread): Promise<void>;
-  /** True for the one caller that is to run this firing's triage. */
-  claim(firing: string): Promise<boolean>;
+  /**
+   * True for the one caller that is to run this firing's triage, and again for the same `owner` (an inbox event run
+   * again after its Pod was lost).
+   */
+  claim(firing: string, owner?: string): Promise<boolean>;
+  claimedBy(firing: string): Promise<string | undefined>;
   threads(firing: string): Promise<ThreadState[]>;
   /** Whether any thread joined the firing; reads only, creates nothing. */
   reported(firing: string): Promise<boolean>;
-  /** True for the one caller that is to post the reply in this thread. */
-  claimReply(firing: string, thread: AlertThread): Promise<boolean>;
+  /**
+   * True for the one caller that is to post the reply in this thread. POSTING_INBOX goes to every caller that asks for
+   * it: the reply outbox posts it once.
+   */
+  claimReply(firing: string, thread: AlertThread, mark?: string): Promise<boolean>;
   setReply(firing: string, thread: AlertThread, replyTs: string): Promise<void>;
   /** Gives up a claimed reply that couldn't be posted, so a later fan-out claims and posts it again. */
   releaseReply(firing: string, thread: AlertThread): Promise<void>;
@@ -91,13 +98,16 @@ export interface TriageState {
 /** How long a firing's threads, replies and snapshot are kept: longer than a triage, shorter than a re-fire's TTL. */
 export const FIRING_TTL_MS = 24 * 3600_000;
 export const POSTING = "posting";
+export const POSTING_INBOX = "posting:inbox";
+export const isPosting = (reply: string | undefined) => reply === POSTING || reply === POSTING_INBOX;
 /** How long an exact mark is kept: past any delay between a message's event and its metadata event. */
 export const EXACT_TTL_MS = 10 * 60_000;
 
 const threadId = (t: AlertThread) => `${t.channel}/${t.ts}`;
 
 interface Entry {
-  claimed: boolean;
+  /** Who claimed the triage; empty without an owner. */
+  claim?: string;
   threads: Map<string, ThreadState>;
   snapshot?: Snapshot;
   burst?: BurstState;
@@ -122,7 +132,7 @@ export class MemoryTriageState implements TriageState {
     for (const [k, e] of this.firings) if (e.expires <= t) this.firings.delete(k);
     let e = this.firings.get(firing);
     if (!e) {
-      e = { claimed: false, threads: new Map(), expires: t + this.ttlMs };
+      e = { threads: new Map(), expires: t + this.ttlMs };
       this.firings.set(firing, e);
     }
     return e;
@@ -133,11 +143,15 @@ export class MemoryTriageState implements TriageState {
     if (!e.threads.has(threadId(thread))) e.threads.set(threadId(thread), { ...thread });
   }
 
-  async claim(firing: string): Promise<boolean> {
+  async claim(firing: string, owner?: string): Promise<boolean> {
     const e = this.entry(firing);
-    if (e.claimed) return false;
-    e.claimed = true;
+    if (e.claim !== undefined) return !!owner && e.claim === owner;
+    e.claim = owner ?? "";
     return true;
+  }
+
+  async claimedBy(firing: string): Promise<string | undefined> {
+    return this.entry(firing).claim || undefined;
   }
 
   async threads(firing: string): Promise<ThreadState[]> {
@@ -149,10 +163,10 @@ export class MemoryTriageState implements TriageState {
     return !!e && e.expires > this.now() && e.threads.size > 0;
   }
 
-  async claimReply(firing: string, thread: AlertThread): Promise<boolean> {
+  async claimReply(firing: string, thread: AlertThread, mark = POSTING): Promise<boolean> {
     const t = this.entry(firing).threads.get(threadId(thread));
-    if (!t || t.reply) return false;
-    t.reply = POSTING;
+    if (!t || (t.reply && !(mark === POSTING_INBOX && t.reply === POSTING_INBOX))) return false;
+    t.reply = mark;
     return true;
   }
 
@@ -163,7 +177,7 @@ export class MemoryTriageState implements TriageState {
 
   async releaseReply(firing: string, thread: AlertThread): Promise<void> {
     const t = this.entry(firing).threads.get(threadId(thread));
-    if (t?.reply === POSTING) delete t.reply;
+    if (t && isPosting(t.reply)) delete t.reply;
   }
 
   async publish(firing: string, s: Snapshot): Promise<void> {
@@ -299,11 +313,20 @@ export class RedisTriageState implements TriageState {
     );
   }
 
-  claim(firing: string): Promise<boolean> {
+  claim(firing: string, owner?: string): Promise<boolean> {
+    const key = this.keys(firing).claim;
     return this.op(
       "claim",
-      async () => (await this.client.set(this.keys(firing).claim, "1", "PX", this.ttlMs, "NX")) === "OK",
-      () => this.local.claim(firing),
+      async () => (await this.client.set(key, owner ?? "1", "PX", this.ttlMs, "NX")) === "OK" || (!!owner && (await this.client.get(key)) === owner),
+      () => this.local.claim(firing, owner),
+    );
+  }
+
+  claimedBy(firing: string): Promise<string | undefined> {
+    return this.op(
+      "claimed by",
+      async () => (await this.client.get(this.keys(firing).claim)) ?? undefined,
+      () => this.local.claimedBy(firing),
     );
   }
 
@@ -331,15 +354,15 @@ export class RedisTriageState implements TriageState {
     );
   }
 
-  claimReply(firing: string, thread: AlertThread): Promise<boolean> {
+  claimReply(firing: string, thread: AlertThread, mark = POSTING): Promise<boolean> {
     const k = this.keys(firing);
     return this.op(
       "claim reply",
       async () => {
-        const [[, set] = []] = (await this.client.multi().hsetnx(k.replies, threadId(thread), POSTING).pexpire(k.replies, this.ttlMs).exec()) ?? [];
-        return set === 1;
+        const [[, set] = []] = (await this.client.multi().hsetnx(k.replies, threadId(thread), mark).pexpire(k.replies, this.ttlMs).exec()) ?? [];
+        return set === 1 || (mark === POSTING_INBOX && (await this.client.hget(k.replies, threadId(thread))) === POSTING_INBOX);
       },
-      () => this.local.claimReply(firing, thread),
+      () => this.local.claimReply(firing, thread, mark),
     );
   }
 
