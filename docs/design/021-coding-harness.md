@@ -170,7 +170,8 @@ it (design 019 §4; [deploy/coding-runner](../../deploy/coding-runner/README.md)
   home and the checks' checkout are shared through that group; the mirrors and the keys are not.
 - **No network.** Each command has a network namespace with only loopback. Two ports there lead, over unix sockets, to
   the allowlisting egress proxy and to the model proxy. The model proxy holds the gateway key, accepts the job's token
-  for the job's model while the job runs, and bounds the number of requests.
+  for the job's model until the harness exits, forwards only what the harness sends (no server-side tool, no URL to
+  fetch), and bounds the number of requests.
 - **Nothing kept.** The unit gives each command new temporary and shared memory and a read-only system; the runner
   deletes the job's directory.
 

@@ -59,6 +59,8 @@ export interface RunOptions {
   /** Where the run's private files go while it runs: a directory outside the checkout, writable by the runner. */
   stateDir: string;
   signal?: AbortSignal;
+  /** The harness process is gone, and with it the need for its token: called before any check runs. */
+  onHarnessExit?: () => void;
   /** Who runs the harness and the checks; default this process's user. */
   executor?: Executor;
   /** Each event as recorded (secrets removed), also those past the recording limit. */
@@ -199,6 +201,7 @@ class Run {
     } catch (err) {
       failure = err as HarnessError;
     }
+    o.onHarnessExit?.();
     // Also after a failure: what was done so far is worth a look, and the checkout must be whole again.
     if (failure?.reason !== "survivors") {
       try {
@@ -416,6 +419,7 @@ class Run {
       tailChars: 1_000,
     }).done;
     if (exit.stopped === "cancelled") throw new HarnessError("cancelled", "cancelled");
+    if (exit.lost) throw new HarnessError("harness_start", "the connection to the agent side was lost before the harness said its version");
     if (exit.startError !== undefined) throw new HarnessError("harness_start", exit.startError);
     const { min, below } = adapter.supported;
     const needs = `${adapter.name} >=${min} <${below} is required`;

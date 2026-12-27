@@ -39,7 +39,9 @@ export const hostSchema = z.strictObject({
   stateDir: z.string().default("/var/lib/moose-runner"),
   agentSocket: z.string().default("/run/moose-agent.sock"),
   captureContent: z.boolean().default(false),
-});
+})
+  // runHarness refuses such a job, and a failed job is final: every queued one would be lost.
+  .refine((c) => c.coding.limits.maxCostUsd === undefined || c.model.price !== undefined, { path: ["model", "price"], message: "coding.limits.maxCostUsd needs the model's price" });
 export type HostConfig = z.infer<typeof hostSchema>;
 
 /** What a `code` job reports. `patch.diff` is base64: file content need not be UTF-8. */
@@ -101,6 +103,8 @@ export async function checkout(o: { mirrors: string; name: string; url: string; 
   if (!(await has())) throw new Error(`commit ${o.commit} is not in ${o.name}`);
   // --no-local: no hard links into the mirror.
   await git(["clone", "-q", "--no-local", "--no-checkout", "--", mirror, o.dest]);
+  // The clone holds what branches and tags reach; the job's commit may be a merge request's, or force-pushed away.
+  await git(["-C", o.dest, "fetch", "-q", "--no-tags", mirror, o.commit]);
   await git(["-C", o.dest, "checkout", "-q", "--detach", o.commit]);
   await git(["-C", o.dest, "remote", "remove", "origin"]);
 }
@@ -125,7 +129,8 @@ export function codingHost(o: HostOptions) {
   /** After each job, and before a claim until it has succeeded: no process of the agent's user, an empty work directory. */
   async function clean(): Promise<void> {
     if (!dirty) return;
-    await agent.reap();
+    // The agent's user deletes what is its own, which may be beyond the runner: long paths, names that are not UTF-8.
+    await agent.purge();
     for (const name of await readdir(cfg.workDir)) await rm(join(cfg.workDir, name), { recursive: true, force: true });
     dirty = false;
   }
@@ -165,7 +170,7 @@ export function codingHost(o: HostOptions) {
         limits,
         env: agentEnv(),
       },
-      { adapter, stateDir, signal, executor: agent, captureContent: cfg.captureContent },
+      { adapter, stateDir, signal, executor: agent, captureContent: cfg.captureContent, onHarnessExit: () => o.models.revoke() },
     );
     const { patch, events: _events, droppedEvents: _dropped, ...rest } = result;
     return { repo: spec.repo, ...rest, ...(patch && { patch: { base: patch.base, diff: patch.diff.toString("base64"), files: patch.files } }) };

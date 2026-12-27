@@ -138,13 +138,15 @@ export interface SuperviseOptions {
   /** Each line of stdout; undefined, with its `head`, for one longer than `maxLineChars`. */
   onLine?: (line: string | undefined, head?: string) => void;
   maxLineChars?: number;
-  /** Each piece of stdout and stderr as it arrives. */
-  onOutput?: (stream: "out" | "err", text: string) => void;
+  /** Each piece of stdout and stderr as it arrives. A promise holds that stream back until it resolves. */
+  onOutput?: (stream: "out" | "err", text: string) => void | Promise<void>;
 }
 
 export interface Exit {
   code: number | null;
   signal: string | null;
+  /** Whoever ran it went away without saying how it ended. */
+  lost?: true;
   /** The process could not be started. */
   startError?: string;
   /** Why it was stopped, when it did not exit by itself. */
@@ -305,18 +307,23 @@ export class Supervised implements Running {
     }
     this.pid = child.pid;
     const lines = new Lines(o.maxLineChars ?? Infinity, o.onLine ?? (() => {}));
+    const hold = (from: NodeJS.ReadableStream, until: void | Promise<void>) => {
+      if (!until) return;
+      from.pause();
+      void until.then(() => from.resume());
+    };
     const out = new StringDecoder("utf8");
     const err = new StringDecoder("utf8");
     child.stdout.on("data", (b: Buffer) => {
       const s = out.write(b);
       stdout.push(s);
       if (o.onLine) lines.push(s);
-      o.onOutput?.("out", s);
+      hold(child.stdout, o.onOutput?.("out", s));
     });
     child.stderr.on("data", (b: Buffer) => {
       const s = err.write(b);
       stderr.push(s);
-      o.onOutput?.("err", s);
+      hold(child.stderr, o.onOutput?.("err", s));
     });
     const closed = new Promise<void>((r) => child.once("close", () => r()));
     const exited = new Promise<Partial<Exit>>((r) => {

@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { pipeline } from "node:stream";
 import { BlockList, connect, createServer as createTcpServer, isIP, type Server as TcpServer, type Socket } from "node:net";
 import type { Logger } from "pino";
 
@@ -55,12 +56,16 @@ export function egressProxy(o: EgressOptions): Server {
     const url = URL.parse(req.url ?? "");
     const port = Number(url?.port || 80);
     const address = url?.protocol === "http:" ? await target(url.hostname, port) : undefined;
+    if (res.destroyed) return;
     if (!address) return void res.writeHead(403).end("this host is not on the runner's egress allowlist\n");
     const { "proxy-authorization": _a, "proxy-connection": _c, ...headers } = req.headers;
-    const up = httpRequest({ host: address, port, method: req.method, path: `${url!.pathname}${url!.search}`, headers: { ...headers, host: url!.host } }, (from) => {
+    // A connection of its own (agent: false), so that ending it with the client touches no other request.
+    const up = httpRequest({ host: address, port, method: req.method, path: `${url!.pathname}${url!.search}`, headers: { ...headers, host: url!.host }, agent: false }, (from) => {
       res.writeHead(from.statusCode!, from.headers);
-      from.pipe(res);
+      // An answer cut short must reach the client as one, not as a wait for the rest.
+      pipeline(from, res, () => {});
     });
+    res.on("close", () => up.destroy());
     up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502).end()));
     req.pipe(up);
   });
@@ -68,6 +73,8 @@ export function egressProxy(o: EgressOptions): Server {
     client.on("error", () => client.destroy());
     const m = /^\[?([^\]]+?)\]?:(\d+)$/.exec(req.url ?? "");
     const address = m ? await target(m[1]!, Number(m[2])) : undefined;
+    // Gone during the lookup: its "close" has passed, so nothing would end the connection upstream.
+    if (client.destroyed) return;
     if (!address) return void client.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
     const up = connect(Number(m![2]), address, () => {
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -89,6 +96,41 @@ export interface ModelGrant {
 }
 
 const MAX_MODEL_REQUEST_BYTES = 32 << 20;
+
+// What of a request reaches the gateway: what the harness sends. Gateways and providers act on other fields, and some
+// of those fetch a URL or run a tool on their side, which would be a way out past the egress allowlist.
+const BODY_FIELDS = new Set([
+  ...["model", "messages", "stream", "stream_options", "store", "max_tokens", "max_completion_tokens", "temperature"],
+  ...["tools", "tool_choice", "tool_stream", "reasoning_effort", "enable_thinking", "thinking", "chat_template_kwargs"],
+  ...["prompt_cache_key", "prompt_cache_retention"],
+]);
+const MESSAGE_FIELDS = new Set(["role", "content", "name", "tool_calls", "tool_call_id", "tools", "cache_control", "reasoning", "reasoning_content", "reasoning_text", "reasoning_details"]);
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const only = (o: Json, fields: Set<string>, dropped: Set<string>) =>
+  Object.fromEntries(Object.entries(o).filter(([k]) => fields.has(k) || !dropped.add(k)));
+/** Tools the harness runs itself. */
+const ownTools = (tools: unknown) => tools === undefined || (Array.isArray(tools) && tools.every((t) => isObject(t) && t.type === "function"));
+/** Text, and images that come with the request. */
+const ownContent = (part: unknown) =>
+  isObject(part) && (part.type === "text" || (part.type === "image_url" && isObject(part.image_url) && String(part.image_url.url).startsWith("data:")));
+
+/** The request as the gateway gets it, or why it gets none. */
+function outgoing(body: Json, dropped: Set<string>): Json | string {
+  const out = only(body, BODY_FIELDS, dropped);
+  if (!ownTools(out.tools)) return "only function tools";
+  if (!Array.isArray(out.messages)) return "no messages";
+  const messages: Json[] = [];
+  for (const m of out.messages) {
+    if (!isObject(m)) return "a message is not an object";
+    const message = only(m, MESSAGE_FIELDS, dropped);
+    if (!ownTools(message.tools)) return "only function tools";
+    if (Array.isArray(message.content) ? !message.content.every(ownContent) : isObject(message.content)) return "only text and inline images";
+    messages.push(message);
+  }
+  return { ...out, messages };
+}
 
 /** Holds the gateway key; the harness holds a token that is good while its job runs, for its one model. */
 export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
@@ -126,8 +168,12 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
     if (body?.model !== g.model) return refuse(403, "not this job's model");
     if (grant !== g) return refuse(401, "unknown token");
     if (++g.used > g.maxRequests) return refuse(429, "the job's model requests are used up");
+    const dropped = new Set<string>();
+    const checked = outgoing(body, dropped);
+    if (typeof checked === "string") return refuse(403, checked);
+    if (dropped.size) o.log.info({ fields: [...dropped] }, "model request fields not forwarded");
     // Re-encoded: the gateway gets what was checked, not a second `model` key it might read instead.
-    const data = Buffer.from(JSON.stringify(body));
+    const data = Buffer.from(JSON.stringify(checked));
     const up = send(upstream, { method: "POST", headers: { authorization: `Bearer ${o.apiKey}`, "content-type": "application/json", "content-length": data.length } }, (from) => {
       res.writeHead(from.statusCode!, { "content-type": from.headers["content-type"] ?? "application/json" });
       from.pipe(res);

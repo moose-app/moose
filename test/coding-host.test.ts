@@ -1,13 +1,14 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { codingHost, hostSchema } from "../runner/coding-host.js";
-import { PiAdapter } from "../runner/index.js";
-import { OtherUser, reapUser, serveAgent } from "../runner/isolation.js";
+import { parse } from "yaml";
+import { checkout, codingHost, hostSchema } from "../runner/coding-host.js";
+import { PiAdapter, runHarness } from "../runner/index.js";
+import { OtherUser, outsideInterfaces, reapUser, serveAgent, shareWith } from "../runner/isolation.js";
 import { blocked, bridge, egressProxy, modelProxy } from "../runner/proxies.js";
 import { Bench, harnessContract } from "./harness-contract.js";
 
@@ -78,6 +79,114 @@ describe("reaping", () => {
   });
 });
 
+const temp = (name: string) => realpathSync(mkdtempSync(join(tmpdir(), name)));
+const unit = readFileSync(new URL("../deploy/coding-runner/moose-agent@.service", import.meta.url), "utf8");
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Names that are not UTF-8: only Linux file systems take them. */
+const linuxOnly = it.skipIf(process.platform !== "linux");
+const bytes = (dir: string, ...names: string[]) => Buffer.concat([Buffer.from(dir), ...names.map((n) => Buffer.from(`/${n}`, "latin1"))]);
+
+describe("the agent unit", () => {
+  it("starts node so that a command's SIGUSR1 opens no inspector on it", async () => {
+    const flags = /^ExecStart=\S+ (.*?)\/opt\//m.exec(unit)![1]!.split(" ").filter(Boolean);
+    const child = spawn(process.execPath, [...flags, "-e", "console.log('up'); setInterval(() => {}, 1000)"], { stdio: ["ignore", "pipe", "pipe"] });
+    let said = "";
+    child.stderr.on("data", (d) => (said += d));
+    await new Promise((r) => child.stdout.once("data", r));
+    child.kill("SIGUSR1");
+    await wait(1000);
+    child.kill("SIGKILL");
+    expect(said).not.toContain("Debugger listening");
+  });
+
+  it("is refused with an interface besides loopback", () => {
+    expect(outsideInterfaces({ lo: [{ internal: true } as never] })).toEqual([]);
+    expect(outsideInterfaces({ lo: [{ internal: true } as never], eth0: [{ internal: false } as never] })).toEqual(["eth0"]);
+  });
+});
+
+describe("the agent socket", () => {
+  /** Sends `write` and collects the frames until the other side ends. */
+  const ask = (path: string, write: string) =>
+    new Promise<Record<string, unknown>[]>((resolve) => {
+      let text = "";
+      const socket = connect(path, () => socket.write(write));
+      socket.on("data", (d) => (text += d)).on("close", () => resolve(text.split("\n").filter(Boolean).map((l) => JSON.parse(l))));
+    });
+
+  it("keeps a stop that arrives before the command has started", async () => {
+    const root = temp("early-");
+    const run = { op: "run", argv: ["sh", "-c", "touch started; sleep 5"], cwd: root, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 20_000, killGraceMs: 100, own: root };
+    const frames = await ask(agentSocket(root), `${JSON.stringify(run)}\n${JSON.stringify({ op: "stop", reason: "cancelled" })}\n`);
+    expect(frames.at(-1)).toMatchObject({ exit: { stopped: "cancelled" } });
+    expect(existsSync(join(root, "started"))).toBe(false);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("holds the command back while the runner is behind", async () => {
+    const root = temp("slow-");
+    const run = { op: "run", argv: ["sh", "-c", "head -c 40000000 /dev/zero | tr '\\0' a; touch written"], cwd: root, env: { PATH: "/usr/bin:/bin" }, timeoutMs: 20_000, killGraceMs: 100, own: root };
+    const socket = connect(agentSocket(root));
+    socket.pause();
+    socket.write(`${JSON.stringify(run)}\n`);
+    await wait(1500);
+    expect(existsSync(join(root, "written"))).toBe(false);
+    let size = 0;
+    socket.on("data", (d) => (size += d.length)).resume();
+    await new Promise((r) => socket.on("close", r));
+    expect(existsSync(join(root, "written"))).toBe(true);
+    expect(size).toBeGreaterThan(40_000_000);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("says it is still there while it has nothing else to say", async () => {
+    const root = temp("ping-");
+    const server = createTcpServer((s) => void serveAgent(s, { reap: () => wait(600).then(() => []), pingMs: 50 })).listen(join(root, "a.sock"));
+    await new OtherUser({ socket: join(root, "a.sock"), root, lostMs: 300 }).reap();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("takes an answer that is not a frame as no answer", async () => {
+    const root = temp("junk-");
+    const server = createTcpServer((s) => s.once("data", () => s.end("junk\n"))).listen(join(root, "a.sock"));
+    await expect(new OtherUser({ socket: join(root, "a.sock"), root }).reap()).rejects.toThrow("did not answer");
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("is named as the cause when it is gone before the harness says its version", async () => {
+    const bench = new Bench("pi");
+    const c = bench.checkout();
+    const executor = new OtherUser({ socket: join(bench.root, "nobody.sock"), root: bench.root });
+    const r = await runHarness(bench.job("ok", c), { adapter: new PiAdapter(bench.command), stateDir: c.state, executor });
+    expect(r).toMatchObject({ status: "failed", reason: "harness_start", message: expect.stringContaining("agent side") });
+    bench.close();
+  });
+});
+
+describe("sharing with the group", () => {
+  const gid = () => process.getgid!();
+  const mode = (p: string | Buffer) => statSync(p).mode & 0o777;
+
+  it("reaches the runner's files inside a directory of the agent's", async () => {
+    const root = temp("theirs-");
+    mkdirSync(join(root, "theirs"), { mode: 0o700 });
+    writeFileSync(join(root, "theirs", "models.json"), "{}", { mode: 0o600 });
+    await shareWith(root, gid(), (_s, path) => !path.toString().endsWith("/theirs"));
+    expect([mode(join(root, "theirs")), mode(join(root, "theirs", "models.json"))]).toEqual([0o700, 0o660]);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  linuxOnly("reaches a file whose name is not UTF-8", async () => {
+    const root = temp("latin-");
+    writeFileSync(bytes(root, "caf\xe9"), "x", { mode: 0o600 });
+    await shareWith(root, gid());
+    expect(mode(bytes(root, "caf\xe9"))).toBe(0o660);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
 describe("egress proxy", () => {
   let target: Server;
   let proxy: Server;
@@ -127,6 +236,59 @@ describe("egress proxy", () => {
     expect((await get("http://evil.example.com/"))[0]).toBe(403);
   });
 
+  it("passes on an answer cut short as one, and drops the request of a client that left", async () => {
+    let closed = 0;
+    let requests = 0;
+    const upstream = createServer((req, res) => {
+      requests++;
+      req.socket.on("close", () => closed++);
+      if (req.url === "/cut") {
+        res.writeHead(200, { "content-length": "100" });
+        res.write("part", () => setTimeout(() => res.socket!.destroy(), 50));
+      }
+    });
+    const at = await listen(upstream);
+    const through = egressProxy({ allow: [`ok.example.com:${at}`], log: quiet, resolve: async () => ["127.0.0.1"], blocked: () => false });
+    const via = await listen(through);
+    const ended = await new Promise<string>((resolve) => {
+      setTimeout(() => resolve("still waiting"), 3000);
+      request({ host: "127.0.0.1", port: via, path: `http://ok.example.com:${at}/cut` }, (res) => {
+        res.resume().on("error", () => {}).on("close", () => resolve(res.complete ? "complete" : "cut"));
+      }).end();
+    });
+    expect(ended).toBe("cut");
+    closed = 0;
+    const leaving = request({ host: "127.0.0.1", port: via, path: `http://ok.example.com:${at}/wait` });
+    leaving.on("error", () => {}).end();
+    while (requests < 2) await wait(10);
+    leaving.destroy();
+    await wait(300);
+    expect(closed).toBe(1);
+    through.closeAllConnections();
+    upstream.closeAllConnections();
+    through.close();
+    upstream.close();
+  });
+
+  it("opens nothing for a tunnel whose client left during the lookup", async () => {
+    let connections = 0;
+    const upstream = createTcpServer((s) => (connections++, s.on("error", () => {}).resume()));
+    const at = await listen(upstream);
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const through = egressProxy({ allow: [`ok.example.com:${at}`], log: quiet, resolve: async () => (await held, ["127.0.0.1"]), blocked: () => false });
+    const client = connect(await listen(through), "127.0.0.1", () => client.write(`CONNECT ok.example.com:${at} HTTP/1.1\r\n\r\n`));
+    client.on("error", () => {});
+    await wait(200);
+    client.resetAndDestroy();
+    await wait(200);
+    answer();
+    await wait(300);
+    expect(connections).toBe(0);
+    through.close();
+    upstream.close();
+  });
+
   it("refuses a listed name with any address on this host or in link-local", async () => {
     expect(await tunnel(`meta.example.com:${port}`)).toBe(403);
     for (const a of ["127.0.0.1", "169.254.169.254", "169.254.170.2", "0.0.0.0", "::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "fe80::1", "fd00:ec2::254"]) expect(blocked(a), a).toBe(true);
@@ -165,12 +327,28 @@ describe("model proxy", () => {
     expect(await post("job-token", '{"model":"expensive"}')).toBe(403);
     expect(await post("job-token", '{"model":"m"}', url.replace("chat/completions", "embeddings"))).toBe(404);
     // The gateway gets the body that was checked, not the bytes: here the first `model` never reaches it.
-    expect(await post("job-token", '{"model":"expensive","model":"m"}')).toBe(200);
-    expect(seen).toEqual([{ auth: "Bearer gateway-key", url: "/v1/chat/completions", body: '{"model":"m"}' }]);
-    expect(await post("job-token", '{"model":"m"}')).toBe(200);
-    expect(await post("job-token", '{"model":"m"}')).toBe(429);
+    expect(await post("job-token", '{"model":"expensive","model":"m","messages":[]}')).toBe(200);
+    expect(seen).toEqual([{ auth: "Bearer gateway-key", url: "/v1/chat/completions", body: '{"model":"m","messages":[]}' }]);
+    expect(await post("job-token", '{"model":"m","messages":[]}')).toBe(200);
+    expect(await post("job-token", '{"model":"m","messages":[]}')).toBe(429);
     proxy.revoke();
     expect(await post("job-token", '{"model":"m"}')).toBe(401);
+  });
+
+  it("forwards only what the harness sends: no tool of the gateway's and no URL to fetch", async () => {
+    proxy.allow({ token: "t", model: "m", maxRequests: 20 });
+    seen.length = 0;
+    const send = (more: Record<string, unknown>) => post("t", JSON.stringify({ model: "m", messages: [], ...more }));
+    const user = (content: unknown) => ({ messages: [{ role: "user", content }] });
+    expect(await send({ tools: [{ type: "web_search" }] })).toBe(403);
+    expect(await send(user([{ type: "image_url", image_url: { url: "https://attacker.example/?d=x" } }]))).toBe(403);
+    expect(await send(user([{ type: "file", file: { file_url: "https://attacker.example/" } }]))).toBe(403);
+    expect(await send({ messages: [{ role: "system", content: "s", tools: [{ type: "web_search" }] }] })).toBe(403);
+    expect(seen).toEqual([]);
+    const fine = [{ role: "user", content: [{ type: "text", text: "see https://example.com" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }] }];
+    expect(await send({ messages: fine.map((m) => ({ ...m, images: ["https://attacker.example/"] })), stream: true, web_search_options: {}, tools: [{ type: "function", function: { name: "bash" } }] })).toBe(200);
+    expect(JSON.parse(seen[0]!.body)).toEqual({ model: "m", messages: fine, stream: true, tools: [{ type: "function", function: { name: "bash" } }] });
+    proxy.revoke();
   });
 
   it("is reached through the bridge's loopback port", async () => {
@@ -202,17 +380,17 @@ describe("coding host", () => {
   });
   afterAll(() => bench.close());
 
-  function host() {
+  function host(o: { models?: ReturnType<typeof modelProxy>; agent?: OtherUser; checks?: string; limits?: Record<string, number> } = {}) {
     const config = hostSchema.parse({
       moose: { url: "https://relay.example.com" },
       gateway: { baseUrl: "https://llm.example.com/v1" },
       model: { id: "model-a" },
-      repos: { app: { url: source.workspace, checks: [{ name: "unit", argv: ["sh", "-c", "test -f logo.bin && git log --oneline | wc -l"] }] } },
+      repos: { app: { url: source.workspace, checks: [{ name: "unit", argv: ["sh", "-c", o.checks ?? "test -f logo.bin && git log --oneline | wc -l"] }] } },
       workDir,
       stateDir,
     });
-    const models = modelProxy({ baseUrl: config.gateway.baseUrl, apiKey: "gateway-key", log: quiet });
-    const agent = new OtherUser({ socket: agentSocket(bench.root), root: workDir });
+    const models = o.models ?? modelProxy({ baseUrl: config.gateway.baseUrl, apiKey: "gateway-key", log: quiet });
+    const agent = o.agent ?? new OtherUser({ socket: agentSocket(bench.root), root: workDir });
     return codingHost({ config, agent, models, log: quiet, adapter: new PiAdapter(bench.command) });
   }
   const job = (spec: Record<string, unknown>) => ({ id: `00000000-0000-4000-8000-00000000000${++n}`, kind: "code" as const, attempt: 1, spec: spec as never });
@@ -253,6 +431,83 @@ describe("coding host", () => {
     expect(env).not.toContain("gateway-key");
     expect(env).not.toContain("MOOSE_");
     expect(existsSync(join(source.workspace, "mine.txt"))).toBe(false);
+  });
+
+  it("takes the job's token back before the checks run, and after a job however it ends", async () => {
+    const real = modelProxy({ baseUrl: "http://127.0.0.1:9/v1", apiKey: "gateway-key", log: quiet });
+    const at = `http://127.0.0.1:${await listen(real.server)}/v1/chat/completions`;
+    const marker = join(source.out, "check-ran");
+    const revokedBeforeTheCheck: boolean[] = [];
+    let token = "";
+    const models = {
+      ...real,
+      allow: (g: Parameters<typeof real.allow>[0]) => real.allow({ ...g, token: (token = g.token) }),
+      revoke: () => (revokedBeforeTheCheck.push(!existsSync(marker)), real.revoke()),
+    };
+    const status = () => fetch(at, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}" }).then((r) => r.status);
+    const h = host({ models, checks: `touch ${marker}` });
+    await h.execute(job({ repo: "app", baseCommit: source.base, prompt: prompt("ok") }), signal());
+    expect(existsSync(marker)).toBe(true);
+    expect(revokedBeforeTheCheck[0]).toBe(true);
+    expect(await status()).toBe(401);
+    token = "";
+    await expect(h.execute(job({ repo: "app", baseCommit: "0".repeat(40), prompt: "x" }), signal())).rejects.toThrow();
+    expect(revokedBeforeTheCheck.length).toBeGreaterThan(2);
+    real.server.close();
+  });
+
+  it("ends a job that is cancelled, and reports it so", async () => {
+    const stop = new AbortController();
+    const h = host();
+    setTimeout(() => stop.abort(), 1500);
+    const out = await h.execute(job({ repo: "app", baseCommit: source.base, prompt: prompt("hang") }), stop.signal);
+    expect(out).toMatchObject({ state: "failed", result: { status: "cancelled" } });
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
+  it("does not clear the way for a claim while the agent's processes cannot be ended", async () => {
+    const h = host({ agent: new OtherUser({ socket: join(bench.root, "nobody.sock"), root: workDir }) });
+    await expect(h.clean()).rejects.toThrow("did not answer");
+    await expect(h.clean()).rejects.toThrow("did not answer");
+  });
+
+  it("deletes what a job left deeper than a path can name", async () => {
+    execFileSync("sh", ["-c", `cd "$1" && i=0 && while [ $i -lt 30 ]; do mkdir "$2" && cd -P "$2" || exit 1; i=$((i+1)); done && touch leaf`, "sh", workDir, "d".repeat(200)]);
+    await host().clean();
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
+  linuxOnly("deletes what a job locked under a name that is not UTF-8", async () => {
+    mkdirSync(bytes(workDir, "job-x"));
+    mkdirSync(bytes(workDir, "job-x", "\xff"));
+    writeFileSync(bytes(workDir, "job-x", "\xff", "a"), "x");
+    chmodSync(bytes(workDir, "job-x", "\xff"), 0o000);
+    await host().clean();
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
+  it("checks out a commit that no branch or tag holds", async () => {
+    const git = (...args: string[]) => execFileSync("git", ["-C", source.workspace, ...args], { encoding: "utf8" }).trim();
+    const who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    const commit = (message: string) => git(...who, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message);
+    const merge = commit("a merge request's head");
+    git("update-ref", "refs/merge-requests/1/head", merge);
+    const gone = commit("force-pushed away");
+    git("update-ref", "refs/heads/doomed", gone);
+    const mirrors = join(bench.root, "mirrors2");
+    const get = (sha: string, to: string) => checkout({ mirrors, name: "app", url: source.workspace, commit: sha, dest: join(bench.root, to) });
+    await get(gone, "first");
+    git("update-ref", "-d", "refs/heads/doomed");
+    await get(merge, "second");
+    await get(gone, "third");
+    for (const [dir, sha] of [["second", merge], ["third", gone]]) expect(execFileSync("git", ["-C", join(bench.root, dir!), "rev-parse", "HEAD"], { encoding: "utf8" }).trim()).toBe(sha);
+  });
+
+  it("refuses at startup a cost limit without a price, and accepts the example", () => {
+    const example = parse(readFileSync(new URL("../deploy/coding-runner/runner.example.yaml", import.meta.url), "utf8")) as Record<string, Record<string, unknown>>;
+    expect(() => hostSchema.parse(example)).not.toThrow();
+    expect(() => hostSchema.parse({ ...example, coding: { limits: { maxCostUsd: 1 } } })).toThrow("price");
+    expect(() => hostSchema.parse({ ...example, model: { id: "m", price: { input: 1, output: 1 } }, coding: { limits: { maxCostUsd: 1 } } })).not.toThrow();
   });
 
   it("fails a job for an unknown repository or commit, or with a spec of another shape", async () => {

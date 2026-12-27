@@ -8,7 +8,8 @@ CollectMode=inactive-or-failed
 User=moose-agent
 Group=moose-work
 Environment=MOOSE_AGENT_USER=moose-agent
-ExecStart=/usr/bin/node /opt/moose/dist-runner/runner/main.js agent-exec
+# The commands run as the same user: without the flag, their SIGUSR1 would make this process take orders from them.
+ExecStart=/usr/bin/node --disable-sigusr1 /opt/moose/dist-runner/runner/main.js agent-exec
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

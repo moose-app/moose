@@ -1,11 +1,11 @@
 import { chmod, chown, readFile, rm, stat } from "node:fs/promises";
 import type { Server } from "node:http";
 import { Socket } from "node:net";
-import { networkInterfaces, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { pino } from "pino";
 import { parse } from "yaml";
 import { z } from "zod";
-import { reapUser, serveAgent } from "./isolation.js";
+import { outsideInterfaces, reapUser, serveAgent } from "./isolation.js";
 import { bridge, EGRESS_PORT, EGRESS_SOCKET, egressProxy, MODEL_PORT, MODEL_SOCKET, modelProxy } from "./proxies.js";
 
 // The coding host's three programs, each its own service (deploy/coding-runner):
@@ -28,8 +28,10 @@ function env(name: string): string {
 
 async function agentExec(): Promise<void> {
   // Fails closed where the service manager could not give this process a namespace of its own.
-  const outside = Object.entries(networkInterfaces()).filter(([, a]) => a?.some((x) => !x.internal));
-  if (outside.length) throw new Error(`refusing to run with a network: ${outside.map(([n]) => n).join(", ")}`);
+  const outside = outsideInterfaces();
+  if (outside.length) throw new Error(`refusing to run with a network: ${outside.join(", ")}`);
+  // Its children are its own user's: SIGUSR1 would open an inspector through which one of them could report for it.
+  if (!process.execArgv.includes("--disable-sigusr1")) throw new Error("refusing to run without node --disable-sigusr1");
   const reap = reapUser(env("MOOSE_AGENT_USER"), userInfo().username);
   const bridges = [bridge(EGRESS_PORT, EGRESS_SOCKET), bridge(MODEL_PORT, MODEL_SOCKET)];
   await Promise.all(bridges.map((b) => new Promise((r, reject) => b.once("error", reject).once("listening", r))));

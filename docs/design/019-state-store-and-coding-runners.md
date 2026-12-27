@@ -77,18 +77,18 @@ Runners `POST` under `/runners/v1/` with their key (`jobQueue.runners`: a name, 
 
 The main agent stays in Moose. It reads, collects evidence, and delegates a job with a goal and that evidence; it does not edit code itself. The job runs a **coding harness** on one or two long-lived EC2 hosts, one job at a time each. A harness is replaceable behind an adapter; the default is Pi. Review jobs use the same queue and have their own rules, below.
 
-1. A **runner** on the host first kills the second user's processes and clears its scheduled tasks and leftover directories, then claims a job. It dials out; Moose opens no connection to the host.
+1. A **runner** on the host first kills the second user's processes and deletes leftover directories, then claims a job. It dials out; Moose opens no connection to the host.
 2. The runner checks out the job's base commit into a fresh directory and runs the harness there as a second OS user.
-3. The runner takes the patch against the base commit, new files and the harness's own commits included, applies it to a fresh checkout of that commit and runs the checks there, after killing all of the second user's processes and clearing its scheduled tasks, with a new home and temporary directory. It does not take the agent's word for either. The checks run the repository's code, so they run as the second user, and the runner's own git never reads configuration from the job's directory.
+3. The runner takes the patch against the base commit, new files and the harness's own commits included, applies it to a fresh checkout of that commit and runs the checks there, after killing all of the second user's processes, with a new home and temporary directory. It does not take the agent's word for either. The checks run the repository's code, so they run as the second user, and the runner's own git never reads configuration from the job's directory.
 4. The control plane checks the patch (paths, size, secrets, configured internal names), pushes it to a `<bot name>/<task id>/…` branch it chooses and opens the merge request. For a public repo, a person approves the diff before the push. A person merges it. A push or merge request whose outcome is unknown is looked up on the git host before anything is retried.
 5. The runner kills the job's processes and deletes its directory, home and temporary files. Review feedback starts a new job from the merge request's branch, which updates that branch and merge request.
 
 Rules:
 
 - The host holds no git write credential, cluster credential or cloud role, and instance metadata is off. The model key, a short-lived, read-only git token and the runner's key belong to the runner's user; the harness gets only the address of a local model proxy and a token for this job.
-- Each job gets its own home and temporary directory, and its user's scheduled tasks are cleared after it.
+- Each job gets its own home and temporary directory, and its user can schedule no task: the host's `cron.allow` and `at.allow` leave it out, and its commands see a read-only system without privilege. The runner clears none.
 - The second user's egress is denied by default: its commands have no network interface but loopback, and the host's firewall refuses the user anything else. The only way out, for the harness and the checks alike, is a local proxy with an allowlist of hosts.
-- The model proxy emits the `chat` spans, and the runner reports the harness's tool calls for the `execute_tool` spans.
+- The runner builds the `chat` and `execute_tool` spans from what the harness reports (021 §3). The model proxy emits none, so a request the agent sends it directly is in no trace; the proxy bounds such requests by number.
 - A task has limits on cost, runs and age. A job to fix a failed CI run counts as started by the task's requester, and, like one started by review feedback, starts only while the branch head is the commit Moose published.
 - A job's state is in PostgreSQL, so a Moose restart does not stop a running job.
 

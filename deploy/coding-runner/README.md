@@ -15,7 +15,7 @@ One host runs one job at a time.
 
 ## The host
 
-- Linux with systemd >= 247 (`ProtectProc`, `PrivateIPC`) and unified cgroups, no container runtime needed.
+- Linux with systemd >= 248 (`ProtectProc`, `PrivateIPC`; an older one ignores what it does not know and runs anyway) and unified cgroups, no container runtime needed.
 - Packages: Node.js >= 24 at `/usr/bin/node`, `git` >= 2.38, `bash`, `nftables`, and the harness, Pi at the version
   `runner/pi.ts` supports, as `pi` in `/usr/local/bin`. Whatever the checks of the configured repositories need.
 - Users and groups, without login shell, password, sudo or SSH keys:
@@ -40,13 +40,16 @@ One host runs one job at a time.
   | `/etc/nftables` include | `root` | [nftables.conf](nftables.conf) |
   | `/etc/cron.allow`, `/etc/at.allow` | `root` | without `moose-agent` |
 
-- Sysctls: `kernel.yama.ptrace_scope` >= 1 (a check must not trace the process that reports its exit code),
+- A check must not take over the process that reports its exit code: `agent-exec` refuses to start without
+  `node --disable-sigusr1`, and the sysctl below keeps its children from tracing it.
+- Sysctls: `kernel.yama.ptrace_scope` >= 1,
   `fs.protected_hardlinks=1`, `fs.protected_symlinks=1`.
 - Enable `moose-agent.socket`, `moose-egress-proxy.service`, `moose-runner.service` and nftables.
 - No inbound port: the programs listen on unix sockets only. Outbound: the relay, the model gateway and the Git host
   (the runner), the allowlisted hosts (the proxy), the OTLP endpoint if set.
 - No cloud role on the instance, instance metadata off, no Git write or cluster credential.
-- Keys: the runner key is this host's own (`kinds: [code]`); the model key has a budget; the Git token reads the
+- Keys: the runner key is this host's own (`kinds: [code]`); the model key has a budget and no server-side tools or
+  URL fetching enabled on the gateway (the agent writes the prompts); the Git token reads the
   configured repositories only.
 - Rebuild the host from nothing on a schedule: two users on one kernel are weaker than a sandbox per job (design 019).
 
@@ -64,6 +67,8 @@ journalctl -u 'moose-agent@*' -u moose-runner -u moose-egress-proxy
 
 - The checkout is the runner's and the agent's user writes it through the group: a command that changes the mode of a
   file of the base commit (`chmod` on a checked-in script) is refused.
+- The model proxy forwards only the fields, tools and content kinds the harness sends; a new harness release that
+  sends another field shows as "model request fields not forwarded" in the runner's log.
 - The model proxy bounds a job by requests (twice `maxTurns`), not tokens: the token and cost limits count what the
   harness reports, and the gateway key's budget bounds the rest.
 - Events of a run stay on the host's trace; the job's result carries the counts, not the events.
