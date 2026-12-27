@@ -51,6 +51,28 @@ migration: [migrations/README.md](../migrations/README.md).
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
 database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
 
+## Identities and sessions
+
+With the database, Slack users link their accounts to their company email (`src/identity/`):
+
+```yaml
+config:
+  identity: { admins: [U0123456789], emailDomains: [example.com] }
+```
+
+| Command (mention or DM) | Does |
+|---|---|
+| `identity whoami` | the email Slack returns for you (needs `users:read.email`), else your binding, else how to bind |
+| `identity link` | without an email: a one-time code, valid 10 minutes |
+| `identity link <code>` | binds the account that got the code to your email |
+| `identity link <@user> <email>`, `identity link <platform> <account> <email>` | admins only |
+| `identity unlink <@user>`, `identity unlink <platform> <account>` | admins, or the person whose email it is |
+
+`identity resolved` log lines (`via`: `platform`, `link` or `none`) give the share recognized without a binding. The
+links grant no access.
+
+Session content is deleted 180 days after it was written; each replica purges hourly.
+
 ## When the database fails
 
 | | |

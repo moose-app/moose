@@ -1,12 +1,13 @@
 import type { Logger } from "pino";
 import type { AdmissionCommands } from "../admission/commands.js";
+import type { IdentityCommands } from "../identity/commands.js";
 import { BUILTIN_ROUTES, type Config } from "../config/index.js";
 import type { SlackReader } from "../integrations/slack.js";
 import type { RunManager } from "../runs/index.js";
 import type { CodeSkill, SkillContext } from "../skills/types.js";
 import type { Notifier } from "../task.js";
 import { agentRoute } from "./agent.js";
-import { DEFAULT_TRIGGERS, admissionRoute, codeRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
+import { DEFAULT_TRIGGERS, admissionRoute, codeRoute, identityRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
   cfg: Pick<Config, "routes"> & { mcp?: Pick<Config["mcp"], "servers" | "requester"> };
@@ -21,6 +22,8 @@ export interface RegistryDeps {
   triage?: () => TriageRouteHooks | undefined;
   /** The Slack admission commands, once admission runs; the route is available only then. */
   admission?: () => AdmissionCommands | undefined;
+  /** The `identity` commands; configured only with a database. */
+  identity?: () => IdentityCommands | undefined;
   /** The run manager, once agent runs are started; agent routes need it. */
   runs?: () => RunManager | undefined;
   log: Logger;
@@ -39,6 +42,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
     routes.push({ ...r, triggers: [...r.triggers, ...triggersOf(r.name)] });
   }
   routes.push({ ...admissionRoute(d.admission ?? (() => undefined), d.notifier), triggers: triggersOf("admission") });
+  routes.push({ ...identityRoute(d.identity ?? (() => undefined), d.slack, d.notifier), triggers: triggersOf("identity") });
   for (const [name, r] of Object.entries(d.cfg.routes)) {
     if ((BUILTIN_ROUTES as readonly string[]).includes(name)) continue;
     routes.push(
