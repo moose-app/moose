@@ -101,12 +101,12 @@ Metrics, on `GET /metrics` (served with the agent port, so only with agent runs;
 Registered only with `catalog.path`; `skills.disabled` leaves it out. Fixed questions (`who owns X`, `who is on call for
 X`, `X 归谁`, `谁负责 X`) skip the router's LLM; others reach it through the router. Code writes the answer from the
 catalog, without an LLM call. People and groups are shown by name, never as a mention, so asking does not page anyone.
-A fixed question takes the request only for a listed service or a word written as a name (with `-` or `_`, or in
-backticks, and not a ticket id); "who owns the outage" goes to the router. An unknown service gets the default owner and is a gap. In a
-question the fixed ones don't cover, the answer names the services it matched (at most 5, saying which it left out),
-since other names in it are dropped. A reply over 3500 characters loses whole lines, never a service's heading alone,
-and says so. Anyone who can ask the bot can read the answer: the catalog
-must hold nothing that they may not see.
+A fixed question takes the request only when it is certain: a listed service, or a word in backticks. Otherwise the
+router decides, so "who owns the follow-up" is not read as a service. A configured trigger always takes its match. Once
+the skill is chosen, an unknown service gets the default owner and is a gap. In a question the fixed ones don't cover,
+the answer names the services it matched (at most 5, saying which it left out), since other names in it are dropped. A
+reply over 3500 characters leaves out whole services and names them; a single oversized one loses whole lines. Anyone
+who can ask the bot can read the answer: the catalog must hold nothing that they may not see.
 
 ## 7. Not built
 

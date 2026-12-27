@@ -40,7 +40,7 @@ export interface Route {
   /** Checked against the whole request before the LLM, in registry order; a match skips the LLM. */
   triggers: RegExp[];
   /** False: a matching trigger does not take this request. */
-  claims?(task: Task): boolean;
+  claims?(match: RegExpExecArray): boolean;
   /** Whether the route can be chosen here at all; one that can't is neither offered nor matched. */
   available(c: RouteContext): boolean;
   /** Whether the LLM may choose it here, when available; default yes. False keeps it to its triggers. */
@@ -74,9 +74,9 @@ export function codeRoute(skill: CodeSkill, context: () => SkillContext | undefi
     description: skill.description,
     triggers,
     ...(skill.claims && {
-      claims: (task: Task) => {
+      claims: (match: RegExpExecArray) => {
         const ctx = context();
-        return !ctx || skill.claims!(task, ctx);
+        return !ctx || skill.claims!(match, ctx);
       },
     }),
     available: () => true,

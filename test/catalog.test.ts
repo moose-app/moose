@@ -14,7 +14,7 @@ import { createMetrics } from "../src/entries/metrics.js";
 import { DEFAULT_TRIGGERS, trigger } from "../src/router/routes.js";
 import { skillsFor } from "../src/skills/registry.js";
 import { createServiceOwner } from "../src/skills/service-owner/index.js";
-import { namesService, ownerSubject } from "../src/skills/service-owner/questions.js";
+import { claimsMatch } from "../src/skills/service-owner/questions.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
 import { routerFor } from "./router-fakes.js";
@@ -439,7 +439,9 @@ describe("service-owner", () => {
   });
 
   it("names the default owner for an unknown service", async () => {
-    const { answer } = await ask("who owns ledger-api?");
+    expect((await ask("who owns ledger?", { route: "service-owner" })).answer).toMatch(/^`ledger` is not in the service catalog/);
+    expect((await ask("who is on call for today?", { route: "service-owner" })).answer).toMatch(/I don't see a service/);
+    const { answer } = await ask("who owns `ledger-api`?");
     expect(answer).toMatch(/^`ledger-api` is not in the service catalog/);
     expect(answer).toContain("On-call: sre on-call");
   });
@@ -468,29 +470,31 @@ describe("service-owner", () => {
     expect((await ask("who owns billing")).answer).toMatch(/^\*billing\*/);
   });
 
-  it("keeps a reply short, cutting whole lines", async () => {
+  it("keeps one oversized service's reply short, cutting whole lines", async () => {
     const long = "n".repeat(190);
     const owners = Array.from({ length: 10 }, (_, i) => `{ name: "${long}${i}", slack: U0ANN }`).join(", ");
-    const names = ["s1", "s2", "s3", "s4", "s5"];
-    const big = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml(Object.fromEntries(names.map((n) => [n, `owners: [${owners}]`]))) }] });
-    const { answer } = await ask(`contacts for ${names.join(" ")}`, { route: "service-owner", catalog: big });
+    const repos = Array.from({ length: 10 }, (_, i) => `{ project: g/${long}${i} }`).join(", ");
+    const big = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml({ s1: `owners: [${owners}], repos: [${repos}]` }) }] });
+    const { answer } = await ask("who owns s1", { catalog: big });
     expect(answer.length).toBeLessThanOrEqual(3500);
-    expect(answer).toContain("*s5*");
+    expect(answer).toMatch(/^\*s1\*\n/);
     expect(answer).toMatch(/\(shortened: ask about one service by name\)$/);
-    for (const line of answer.split("\n").filter((l) => l.startsWith("• Owners"))) expect(line.endsWith(`${long}9`)).toBe(true);
+    for (const line of answer.split("\n").filter((l) => l.startsWith("• Owners") || l.startsWith("• Repositories"))) expect(line.endsWith(`9`) || line.endsWith("9`")).toBe(true);
   });
 
-  it("claims only questions that name a service", () => {
+  it("claims a fixed question only when it is certain of it", () => {
     const claims = (t: string) =>
-      DEFAULT_TRIGGERS["service-owner"]!.some((s) => trigger(s).test(t)) && namesService(ownerSubject(t)!, t, () => false);
-    for (const t of ["who owns payment-api", "Who owns the payment-api service?", "who's on call for `billing`?", "who is responsible for this-api", "payment-api归谁", "payment-api 服务归谁管", "payment-api 是谁负责的？", "payment-api 的负责人是谁", "谁负责 payment-api", "谁负责payment-api服务？", "bug-tracker 归谁", "pr-agent 归谁", "who owns s3-gateway?", "who owns `billing`"]) {
+      DEFAULT_TRIGGERS["service-owner"]!.map((x) => trigger(x).exec(t)).some((m) => m && claimsMatch(m, (n) => n === "payment-api"));
+    for (const t of ["who owns payment-api", "Who owns the payment-api service?", "who's on call for `billing`?", "payment-api归谁", "payment-api 服务归谁管", "payment-api 的负责人是谁", "谁负责payment-api服务？", "who owns `ledger-api`."]) {
       expect(claims(t), t).toBe(true);
     }
-    for (const t of ["who owns this", "who owns it?", "who owns the root cause analysis here", "bug 归谁", "PR 归谁", "SRE-194 归谁？", "who owns SRE-194.", "who owns the `ticket`?", "谁负责 MR", "这个 bug 归谁", "record this", "payment-api is down", "这个归谁"]) expect(claims(t), t).toBe(false);
+    for (const t of ["who owns this", "who owns the follow-up?", "post-mortem 归谁", "who owns ledger-api", "who is on call for today?", "这个归谁"]) expect(claims(t), t).toBe(false);
+    // A configured trigger captures no word, even over a text the built-in ones also match.
+    expect(claimsMatch(trigger("who is on call for (?:today|tonight)").exec("who is on call for tonight")!, () => false)).toBe(true);
   });
 
-  it("leaves a fixed question about a plain word to the router", async () => {
-    for (const t of ["who is responsible for the outage?", "who is on call for today?", "who owns the deployment?", "who owns SRE-194.", "bug 归谁"]) {
+  it("leaves an uncertain fixed question to the router", async () => {
+    for (const t of ["who is responsible for the outage?", "who owns the follow-up?", "who owns ledger-api", "bug 归谁"]) {
       expect((await ask(t)).llmCalls, t).toBe(1);
     }
     expect((await ask("who owns billing")).llmCalls).toBe(0);
@@ -505,8 +509,7 @@ describe("service-owner", () => {
     const names = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
     const c = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml(Object.fromEntries(names.map((n) => [n, ""]))) }] });
     const { answer } = await ask(`contacts for ${names.join(" ")}`, { route: "service-owner", catalog: c });
-    expect(answer).toContain("Your question also names `s6`, `s7`");
-    expect(answer).not.toContain("not in the service catalog");
+    expect(answer).toMatch(/^I answered for `s1`, `s2`, `s3`, `s4`, `s5`\. Your question also names `s6`, `s7`/);
   });
 
   it("never shows one service's lines under another when shortening", async () => {
@@ -514,7 +517,20 @@ describe("service-owner", () => {
     const owners = Array.from({ length: 10 }, (_, i) => `{ name: "${"o".repeat(150)}${i}", slack: U0ANN }`).join(", ");
     const c = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml(Object.fromEntries(names.map((n) => [n, `owners: [${owners}]`]))) }] });
     const { answer } = await ask(`contacts for ${names.join(" ")}`, { route: "service-owner", catalog: c });
-    for (const block of answer.split("\n\n").slice(1, -1)) expect(block).toMatch(/^(\*|\(shortened)/);
+    const [intro, ...blocks] = answer.split("\n\n");
+    // The intro names exactly the services the reply holds, and the others as left out.
+    const answered = blocks.map((b) => /^\*(\S+)\*\n/.exec(b)![1]!);
+    expect(answered.length).toBeLessThan(names.length);
+    expect(intro).toContain(`I answered for ${answered.map((n) => `\`${n}\``).join(", ")}.`);
+    expect(intro).toContain(`also names ${names.slice(answered.length).map((n) => `\`${n}\``).join(", ")}`);
+  });
+
+  it("caps a long left-out list", async () => {
+    const names = Array.from({ length: 200 }, (_, i) => `service-number-${i}`);
+    const c = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml(Object.fromEntries(names.map((n) => [n, ""]))) }] });
+    const { answer } = await ask(`contacts for ${names.join(" ")}`, { route: "service-owner", catalog: c });
+    expect(answer).toContain("(and 185 more)");
+    expect(answer).toContain("*service-number-4*");
   });
 
   it("shortens long path lists instead of dropping the line", async () => {
