@@ -31,6 +31,8 @@ export interface StoredFinding {
   header: string;
   content: string;
   code: string;
+  /** The commit `line` and `code` are of. */
+  sha: string;
   confidence: number;
   /** resolved: by a person; fixed: by Moose; undelivered: GitLab refused its comment. */
   state: "shadow" | "posted" | "resolved" | "fixed" | "undelivered";
@@ -61,13 +63,13 @@ export async function putReview(tx: Tx, r: Review): Promise<void> {
 export async function findings(tx: Tx, project: string, iid: number): Promise<StoredFinding[]> {
   return (
     await pgTx(tx).query<StoredFinding>(
-      "SELECT id, path, line, header, content, code, confidence, state, verdict FROM review_findings WHERE project = $1 AND mr_iid = $2 ORDER BY created_at, id",
+      "SELECT id, path, line, header, content, code, head_sha AS sha, confidence, state, verdict FROM review_findings WHERE project = $1 AND mr_iid = $2 ORDER BY created_at, id",
       [project, iid],
     )
   ).rows;
 }
 
-export async function addFinding(tx: Tx, r: Pick<Review, "project" | "mrIid" | "headSha">, f: Omit<StoredFinding, "id" | "verdict">): Promise<string> {
+export async function addFinding(tx: Tx, r: Pick<Review, "project" | "mrIid" | "headSha">, f: Omit<StoredFinding, "id" | "verdict" | "sha">): Promise<string> {
   const id = randomUUID();
   await pgTx(tx).query(
     `INSERT INTO review_findings (id, project, mr_iid, head_sha, path, line, header, content, code, confidence, state)
@@ -77,10 +79,10 @@ export async function addFinding(tx: Tx, r: Pick<Review, "project" | "mrIid" | "
   return id;
 }
 
-export async function setFinding(tx: Tx, id: string, o: { state?: StoredFinding["state"]; path?: string; line?: number; code?: string }): Promise<void> {
+export async function setFinding(tx: Tx, id: string, o: { state?: StoredFinding["state"]; path?: string; line?: number; code?: string; sha?: string }): Promise<void> {
   await pgTx(tx).query(
-    "UPDATE review_findings SET state = coalesce($2, state), path = coalesce($3, path), line = coalesce($4, line), code = coalesce($5, code) WHERE id = $1",
-    [id, o.state ?? null, o.path ?? null, o.line ?? null, o.code ?? null],
+    "UPDATE review_findings SET state = coalesce($2, state), path = coalesce($3, path), line = coalesce($4, line), code = coalesce($5, code), head_sha = coalesce($6, head_sha) WHERE id = $1",
+    [id, o.state ?? null, o.path ?? null, o.line ?? null, o.code ?? null, o.sha ?? null],
   );
 }
 

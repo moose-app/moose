@@ -103,10 +103,14 @@ function places(content: string, code: string): number[] {
 /** Whether the block `code` is still in the file. */
 export const contains = (content: string, code: string): boolean => places(content, code).length > 0;
 
-/** Whether the block has left line `old.line` and now holds `line`. */
-export function movedTo(content: string, old: { code: string; line: number }, line: number): boolean {
-  const at = places(content, old.code);
-  const size = old.code.split("\n").length;
-  const holds = (n: number) => at.some((p) => p <= n && n < p + size);
-  return !holds(old.line) && holds(line);
+/**
+ * The lines the block now holds, if it has left line `old.line`. Only a block found once in the file, both as commented
+ * (`then`) and now: with a copy, a finding elsewhere may be a second case.
+ */
+export function movedTo(then: string, now: string, old: { code: string; line: number }): { from: number; to: number } | undefined {
+  const [was, is] = [places(then, old.code), places(now, old.code)];
+  if (was.length !== 1 || is.length !== 1) return undefined;
+  const from = is[0]!;
+  const to = from + old.code.split("\n").length - 1;
+  return old.line >= from && old.line <= to ? undefined : { from, to };
 }

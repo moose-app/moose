@@ -52,7 +52,7 @@ describe("a diff", () => {
 });
 
 describe("findings", () => {
-  const old: StoredFinding = { id: "1", path: "app.py", line: 3, header: "Division by zero", content: "", code: "result = total / 0", confidence: 9, state: "posted", verdict: null };
+  const old: StoredFinding = { id: "1", path: "app.py", line: 3, header: "Division by zero", content: "", code: "result = total / 0", sha: "a".repeat(40), confidence: 9, state: "posted", verdict: null };
   it("are one opinion by their code and header, or by header once the lines are gone", () => {
     expect(sameOpinion({ path: "app.py", header: "division by zero", line: 8, code: "  result = total / 0" }, old)).toBe("repeat");
     expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "result = total / 0" }, old)).toBe("covered");

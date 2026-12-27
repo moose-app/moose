@@ -68,6 +68,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       discussions: new Map<number, { id: string; notes: GitlabNote[] }[]>(),
     };
     let noteId = 0;
+    const commits = new Map<string, string>();
     const of = (iid: number) => gl.discussions.get(iid) ?? gl.discussions.set(iid, []).get(iid)!;
     const note = (iid: number, body: string, discussion?: string) => {
       const n = { id: ++noteId, body, system: false, author: { id: 1, username: "moose" }, created_at: "" } as GitlabNote;
@@ -91,7 +92,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       }),
       openMergeRequests: async () => [{ iid: 1, sha: gl.head, title: "Add a handler", state: "opened", web_url: "" }],
       diffs: async () => [{ old_path: "app.py", new_path: "app.py", diff: `@@ -0,0 +1,${gl.content.split("\n").length} @@\n${gl.content.split("\n").map((l) => `+${l}`).join("\n")}\n` }],
-      file: async () => ({ content: Buffer.from(gl.content).toString("base64") }),
+      file: async (_p: string, _path: string, ref: string) => ({ content: Buffer.from(commits.get(ref) ?? gl.content).toString("base64") }),
       discussions: async function* (_p: string, iid: number) {
         yield of(iid);
       },
@@ -148,6 +149,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     const push = async (content = gl.content) => {
       gl.content = content;
       gl.head = randomBytes(20).toString("hex");
+      commits.set(gl.head, content);
       await review.watch();
     };
     const bodies = (iid = 1) => of(iid).flatMap((d) => d.notes.map((n) => n.body));
@@ -318,6 +320,21 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     expect(s.replies("ask")).toEqual([]);
     await s.handle(job!.id);
     expect(s.replies("ask")).toEqual([expect.stringContaining("new commits")]);
+  });
+
+  it.each([
+    ["the commented one of two is fixed", [10, 60], [59]],
+    ["a copy appears as the first moves", [10], [11, 60]],
+  ])("lists a second case of the same line when %s", async (_, before, after) => {
+    const s = setup();
+    const at = (lines: number[]) => Array.from({ length: 80 }, (_, i) => (lines.includes(i + 1) ? "acl_setting = public_read" : `value_${i} = ${i}`)).join("\n");
+    await s.push(at(before));
+    await s.run([finding("Public bucket", 10, 10)]);
+    await s.push(at(after));
+    const second = after.at(-1)!;
+    await s.run([finding("Public bucket", second, second)]);
+    expect(s.inline()).toHaveLength(1);
+    expect(s.summary()).toContain(`app.py:${second}`);
   });
 
   it.each([false, true])("does not list a commented finding again once its code has moved (resolved by a person: %s)", async (byPerson) => {

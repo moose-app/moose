@@ -250,26 +250,37 @@ export function createReview(o: ReviewOptions) {
     return { inline, listed, also };
   }
 
-  /** The files at a commit, redacted like the code of stored findings, each read once. */
-  function reader(project: string, sha: string) {
+  /** A project's files, redacted like the code of stored findings, each read once. */
+  function reader(project: string) {
     const contents = new Map<string, string | undefined>();
-    return async (path: string) => {
-      if (!contents.has(path)) {
+    return async (path: string, sha: string) => {
+      const key = `${sha}:${path}`;
+      if (!contents.has(key)) {
         const file = await api.file(project, path, sha);
-        contents.set(path, file && redact(Buffer.from(file.content, "base64").toString("utf8")).text);
+        contents.set(key, file && redact(Buffer.from(file.content, "base64").toString("utf8")).text);
       }
-      return contents.get(path);
+      return contents.get(key);
     };
   }
 
   /** Whether an earlier comment's lines are no longer where it was made, seen from a finding at `line`. */
-  async function staleness(earlier: StoredFinding[], read: ReturnType<typeof reader>): Promise<Stale> {
-    const contents = new Map<string, string | undefined>();
-    for (const e of earlier) if (e.code.trim()) contents.set(e.id, await read(e.path));
-    return (e, line) => {
+  async function staleness(earlier: StoredFinding[], read: ReturnType<typeof reader>, head: string): Promise<Stale> {
+    const found = new Map<string, { gone: boolean; at?: { from: number; to: number } }>();
+    for (const e of earlier) {
+      if (!e.code.trim()) continue;
       // A missing file may be renamed: nothing is known of it.
-      const content = contents.get(e.id);
-      return content !== undefined && (gone(content, e.code) || movedTo(content, e, line));
+      const now = await read(e.path, head);
+      if (now === undefined) continue;
+      if (gone(now, e.code)) {
+        found.set(e.id, { gone: true });
+        continue;
+      }
+      const then = await read(e.path, e.sha);
+      found.set(e.id, { gone: false, at: then === undefined ? undefined : movedTo(then, now, e) });
+    }
+    return (e, line) => {
+      const f = found.get(e.id);
+      return !!f && (f.gone || (!!f.at && line >= f.at.from && line <= f.at.to));
     };
   }
 
@@ -367,7 +378,7 @@ export function createReview(o: ReviewOptions) {
         return told;
       }
       const recorded = (await db.transaction((tx) => findings(tx, r.project, r.mrIid))).filter((f) => f.state === "shadow");
-      const all = fresh(candidates(output, files), recorded, await staleness(recorded, reader(r.project, spec.headSha)));
+      const all = fresh(candidates(output, files), recorded, await staleness(recorded, reader(r.project), spec.headSha));
       const found = [...all.inline, ...all.listed, ...all.also];
       counts.shadow += found.length;
       log.info({ ...mine, findings: found.length }, "shadow review recorded");
@@ -417,7 +428,7 @@ export function createReview(o: ReviewOptions) {
       const c = output.coverage;
       return !c || (!c.failed_chunks && !c.files_not_reviewed.includes(path) && !c.files_partially_reviewed.includes(path));
     };
-    const updates: { id: string; state?: StoredFinding["state"]; path?: string; line?: number; code?: string }[] = [];
+    const updates: { id: string; state?: StoredFinding["state"]; path?: string; line?: number; code?: string; sha?: string }[] = [];
     const move = (e: StoredFinding, state: StoredFinding["state"]) => {
       e.state = state;
       updates.push({ id: e.id, state });
@@ -427,8 +438,8 @@ export function createReview(o: ReviewOptions) {
     );
     let open = 0;
     let resolved = 0;
-    const read = reader(r.project, spec.headSha);
-    const stale = await staleness(earlier, read);
+    const read = reader(r.project);
+    const stale = await staleness(earlier, read, spec.headSha);
     for (const e of earlier) {
       if (e.state !== "posted") continue;
       const d = discussions.get(e.id);
@@ -443,12 +454,12 @@ export function createReview(o: ReviewOptions) {
         continue;
       }
       // A missing file may be renamed: left open.
-      const content = e.code.trim() ? await read(e.path) : undefined;
+      const content = e.code.trim() ? await read(e.path, spec.headSha) : undefined;
       const left = content !== undefined && gone(content, e.code);
       const match = (c: Candidate) => sameOpinion(opinion(c), e, stale(e, opinion(c).line));
       const same = all.find((c) => match(c) === "repeat");
       // Only the same one moves the record.
-      if (same?.at) updates.push({ id: e.id, path: e.path, line: same.at.line, code: opinion(same).code });
+      if (same?.at) updates.push({ id: e.id, path: e.path, line: same.at.line, code: opinion(same).code, sha: spec.headSha });
       const again = same ?? all.find(match);
       // Still on its way, or deleted by a person.
       if (!d) continue;
