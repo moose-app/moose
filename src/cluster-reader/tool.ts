@@ -158,13 +158,17 @@ function k8sTool(o: {
       if (!c.ok) return reply(`Not allowed: ${c.reason}`, true);
       const { cluster, query } = c;
       let r = await ask(cluster, query, signal);
+      // Moose's own words on a result it cut away: outside the fence.
+      let advice: string | undefined;
       if (r.ok) {
+        const { note } = r.data;
         const shown = renderData(cluster, query, r.data, o.maxChars);
         if (shown) return reply(shown.text, false, { cluster, query, ...(shown.truncated && { truncated: true }) });
         // Cut to nothing, the run saw no data at all.
-        r = { ok: false, code: "too_large", message: "not one item or line of the result fits in a tool reply" };
+        advice = "no item or line of the result came through; narrow the query (name, labels, lines)";
+        r = { ok: false, code: "too_large", message: note ?? "" };
       }
-      const why = fence(cluster, r.message);
+      const why = advice ? [advice, ...(r.message ? [fence(cluster, r.message)] : [])].join(". ") : fence(cluster, r.message);
       // An answer, but no data: neither a gap nor a read that covers one.
       if (r.code === "not_found") return reply(`Not found in cluster "${cluster}": ${why}`, false);
       if (r.code === "bad_request") return reply(`Cluster "${cluster}" refused the query: ${why}`, true);

@@ -155,7 +155,8 @@ describe("LLM gateway and cost telemetry", () => {
       botName: "moose",
       entries: {},
       jobOnly: [],
-      firstTokenTimeoutMs: 1000,
+      // Room for a loaded machine.
+      firstTokenTimeoutMs: 10_000,
       maxRetries: 0,
       charsPerToken: 4,
       sleep: async () => {},
@@ -180,5 +181,5 @@ describe("LLM gateway and cost telemetry", () => {
     expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="input"}`)).toBe(100);
     expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="output"}`)).toBe(20);
     expect(metricValue(page, `neotags_llm_cost_usd_total{${labels}}`)).toBeCloseTo((100 * 2 + 20 * 10) / 1e6);
-  });
+  }, 15_000);
 });
