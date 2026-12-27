@@ -78,7 +78,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
   /** The one repository the request names, or the only one configured. */
   function repoOf(text: string): string | undefined {
     const names = Object.keys(cfg.repos);
-    const named = names.filter((n) => new RegExp(`(?<![\\w.-])${n.replace(/\./g, "\\.")}(?![\\w-]|\\.\\w)`, "i").test(text));
+    const named = names.filter((n) => new RegExp(`(?<![\\w.-])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`, "i").test(text));
     return named.length === 1 ? named[0] : !named.length && names.length === 1 ? names[0] : undefined;
   }
 
