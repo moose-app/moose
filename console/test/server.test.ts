@@ -121,7 +121,7 @@ describe("sign-in", () => {
     const { res, session } = await signIn(app, "/runners");
     expect([res.status, res.headers.get("location")]).toEqual([302, "/runners"]);
     expect((await get(`${app}/runners`, session)).status).toBe(200);
-    for (const next of ["//evil.example", "/\\evil.example", "https://evil.example"]) expect((await signIn(app, next)).res.headers.get("location")).toBe("/");
+    for (const next of ["//evil.example", "/\\evil.example", "https://evil.example", "/\t/evil.example", "/.//evil.example", "/\n\\evil.example"]) expect((await signIn(app, next)).res.headers.get("location")).toBe("/");
   });
 
   it("takes no login cookie for a session, and no session cookie that was altered", async () => {

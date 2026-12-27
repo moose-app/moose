@@ -312,6 +312,20 @@
       ]
     },
     {
+      "id": "console",
+      "type": "backend",
+      "label": "Web console",
+      "sublabel": "SSO · read-only",
+      "pos": [
+        240,
+        10
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
       "id": "o2ui",
       "type": "external",
       "label": "OpenObserve",
@@ -560,6 +574,12 @@
     }
   ],
   "connections": [
+    {
+      "id": "wc2",
+      "from": "console",
+      "to": "internal",
+      "label": "task API"
+    },
     {
       "id": "db1",
       "from": "migratejob",
@@ -930,6 +950,7 @@
       "dot": "emerald",
       "title": "Implemented",
       "items": [
+        "Web console (console/, deployed apart): company SSO, then tasks, records, schedules and runners read from the task API (:3001 /api/v1) with a key the browser never sees; read-only but for notes, off by default",
         "Slack entry, dedupe, graceful drain, allowlists",
         "Route registry: fixed triggers, then an LLM router (optional faster model) that sees the thread; agent routes from config, with only their MCP servers (requester-authenticated servers sign the Slack asker's identity per request; ephemeral replies in channels)",
         "kb-collect: thread reader, redaction, summarizer, Onyx upsert + Undo",

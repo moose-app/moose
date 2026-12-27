@@ -96,8 +96,9 @@ export function createAuth(cfg: Config) {
       const state = random();
       const nonce = random();
       const verifier = random();
-      // A path of this site only: `//host` would leave it.
-      const path = next.startsWith("/") && !/^\/[/\\]/.test(next) && next.length <= 500 ? next : "/";
+      // A path of this site only, resolved as the browser would: it drops tabs and newlines and reads `\` as `/`.
+      const asked = next.length <= 500 ? URL.parse(next, cfg.publicUrl) : null;
+      const path = asked?.origin === cfg.publicUrl.origin && !asked.pathname.startsWith("//") ? asked.pathname + asked.search : "/";
       const url = new URL(authorization);
       for (const [k, v] of Object.entries({
         response_type: "code", client_id: cfg.clientId, redirect_uri: redirectUri, scope: cfg.scopes, state, nonce,
