@@ -1,12 +1,13 @@
 import { createKbAsk } from "./kb-ask/index.js";
 import { createKbCollect } from "./kb-collect/index.js";
 import { createKbFiles } from "./kb-files/index.js";
+import { createServiceOwner } from "./service-owner/index.js";
 import { createTicketCreate } from "./ticket-create/index.js";
 import type { Config } from "../config/index.js";
 import type { CodeSkill } from "./types.js";
 
 /** Every skill the bot ships with, in the order the router lists them. */
-export const allSkills = (): CodeSkill[] => [createKbCollect(), createKbFiles(), createKbAsk(), createTicketCreate()];
+export const allSkills = (): CodeSkill[] => [createKbCollect(), createKbFiles(), createKbAsk(), createTicketCreate(), createServiceOwner()];
 
 /**
  * The skills left after `skills.disabled`. A disabled skill is not registered at all, so the router
@@ -22,11 +23,11 @@ export function selectSkills(all: CodeSkill[], disabled: string[]): CodeSkill[] 
 }
 
 /**
- * The skills this configuration runs: `selectSkills` after `skills.disabled`, and ticket-create only with Jira set up.
- * Without jira.baseUrl it is not registered at all, so its fixed triggers ("create a ticket") don't take requests from
- * a configured agent route or the router.
+ * The skills this configuration runs: `selectSkills` after `skills.disabled`, ticket-create only with Jira set up and
+ * service-owner only with a service catalog. Without jira.baseUrl or catalog.path they are not registered at all, so
+ * their fixed triggers ("create a ticket") don't take requests from a configured agent route or the router.
  */
-export function skillsFor(cfg: Pick<Config, "skills" | "jira">): CodeSkill[] {
-  const off = cfg.jira.baseUrl ? cfg.skills.disabled : [...new Set([...cfg.skills.disabled, "ticket-create"])];
-  return selectSkills(allSkills(), off);
+export function skillsFor(cfg: Pick<Config, "skills" | "jira" | "catalog">): CodeSkill[] {
+  const unset = [...(cfg.jira.baseUrl ? [] : ["ticket-create"]), ...(cfg.catalog.path ? [] : ["service-owner"])];
+  return selectSkills(allSkills(), [...new Set([...cfg.skills.disabled, ...unset])]);
 }

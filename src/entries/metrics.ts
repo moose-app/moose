@@ -1,4 +1,5 @@
 import type { AdmissionMetrics } from "../admission/metrics.js";
+import type { CatalogMetrics } from "../catalog/metrics.js";
 import type { PeerMetrics } from "../peers/metrics.js";
 import type { RunManager } from "../runs/manager.js";
 import type { Slots } from "../sandbox/slots.js";
@@ -63,6 +64,8 @@ export interface MetricsOptions {
   admission?: Pick<AdmissionMetrics, "render">;
   /** Present when any peer is configured and not off. */
   peers?: Pick<PeerMetrics, "render">;
+  /** Present when a service catalog is configured. */
+  catalog?: Pick<CatalogMetrics, "render">;
 }
 
 /** Renders the metrics page on each call. */
@@ -90,6 +93,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...renderLlmMetrics(),
       ...(o.admission?.render() ?? []),
       ...(o.peers?.render() ?? []),
+      ...(o.catalog?.render() ?? []),
       "",
     ].join("\n");
   };
