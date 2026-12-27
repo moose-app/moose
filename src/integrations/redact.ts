@@ -89,40 +89,52 @@ function isAlertKey(tok: string): boolean {
 /**
  * `text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>,;]+|[A-Za-z0-9+/_=-]{32,}/gi, …)` in linear time: that regex
  * scans for a `://` from every word. Here the URLs are found from their `://` and their scheme walked backwards.
+ * Every scan only moves forward, whatever tokens overlap.
  */
 function replaceUrlsAndTokens(text: string, replace: (match: string, isUrl: boolean) => string): string {
   const separator = /:\/\/(?=[^\s"'`<>,;])/g;
   const urlRest = /:\/\/[^\s"'`<>,;]+/y;
   const token = /[A-Za-z0-9+/_=-]{32,}/g;
   const tokenFrom = (i: number) => ((token.lastIndex = i), token.exec(text));
-  /** The first URL at or after `from` whose `://` is at or after `at`. */
-  const urlFrom = (from: number, at: number) => {
-    separator.lastIndex = at;
+  /** The first place in [from, to) where a scheme can begin: a letter at a word boundary; -1 when none. */
+  const schemeStart = (from: number, to: number) => {
+    for (let i = from; i < to; i++) if (/[a-z]/i.test(text[i]!) && !/\w/.test(text[i - 1] ?? "")) return i;
+    return -1;
+  };
+  /** The first URL whose `://` is at or after `from`, starting no earlier than that. */
+  const urlFrom = (from: number) => {
+    separator.lastIndex = from;
     for (let s = separator.exec(text); s; s = separator.exec(text)) {
-      let start = -1;
-      for (let i = s.index - 1; i >= from && /[a-z0-9+.-]/i.test(text[i]!); i--) {
-        if (/[a-z]/i.test(text[i]!) && !/\w/.test(text[i - 1] ?? "")) start = i;
-      }
-      if (start < 0) continue;
-      urlRest.lastIndex = s.index;
-      urlRest.exec(text);
-      return { start, separator: s.index, end: urlRest.lastIndex };
+      let run = s.index;
+      while (run > from && /[a-z0-9+.-]/i.test(text[run - 1]!)) run--;
+      const start = schemeStart(run, s.index);
+      if (start >= 0) return { start, separator: s.index };
     }
     return null;
   };
 
   let out = "";
   let pos = 0;
-  let url = urlFrom(0, 0);
+  let url = urlFrom(0);
   let tok = tokenFrom(0);
   for (;;) {
-    // What an earlier match ran into is searched for again from where that match ended.
-    if (url && url.start < pos) url = urlFrom(pos, Math.max(pos, url.separator));
+    // What an earlier match ran into is searched for again from where that match ended. A URL whose scheme it ran
+    // into starts at the scheme's next possible letter, searched for from there on only.
+    if (url && url.start < pos) {
+      const start = schemeStart(pos, url.separator);
+      url = start >= 0 ? { start, separator: url.separator } : urlFrom(Math.max(pos, url.separator + 1));
+    }
     if (tok && tok.index < pos) tok = tokenFrom(pos);
     const isUrl = !!url && (!tok || url.start <= tok.index);
     const start = isUrl ? url!.start : tok?.index;
     if (start === undefined) return out + text.slice(pos);
-    const end = isUrl ? url!.end : start + tok![0].length;
+    let end: number;
+    if (isUrl) {
+      // Only now: a URL's end can be far off, and one that a token overtakes is never matched.
+      urlRest.lastIndex = url!.separator;
+      urlRest.exec(text);
+      end = urlRest.lastIndex;
+    } else end = start + tok![0].length;
     out += text.slice(pos, start) + replace(text.slice(start, end), isUrl);
     pos = end;
   }

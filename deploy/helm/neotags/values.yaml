@@ -135,7 +135,8 @@ routinesJob:
 # config.admission.enabled), the MCP header values
 # named in config.mcp.servers[].headersFromEnv, with a server of auth: requester MCP_REQUESTER_SIGNING_KEY (+ MCP_REQUESTER_NEXT_SIGNING_KEY
 # while rotating; a different Ed25519 PKCS#8 PEM from the peer relay's), and with config.peers the peers' keys (keyFromEnv, and
-# nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv).
+# nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
+# and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating).
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
 # Empty: no Secret is mounted (neotags then needs awsSecretsManager or extraEnv for its credentials).
 existingSecret: neotags-secrets
@@ -209,8 +210,9 @@ service:
   o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
 
 # The relay peers dial out to (docs/design/015 §5.3), its own Service and optional Ingress (templates/peer-relay.yaml;
-# rendered when any config.peers entry's state is not off). The edge needs a proxy read timeout of at least 30 s (a pull
+# rendered when any config.peers entry's state is not off, or config.clusterReaders.clusters is set). The edge needs a proxy read timeout of at least 30 s (a pull
 # holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post answers.
+# Cluster readers (docs/design/020) use it too: their sources belong on the allowlist.
 peerRelay:
   service:
     port: 80
@@ -231,7 +233,8 @@ networkPolicy:
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: openobserve }
   # Peers of the relay port, e.g. the edge or the peers' egress: [{ namespaceSelector: {...}, podSelector: {...} }].
-  # Required while any peer's state is not off: an empty list would block every peer.
+  # Required while any peer's state is not off or a cluster reader is configured (add the readers' sources): an empty
+  # list would block them all.
   peerRelay: []
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).

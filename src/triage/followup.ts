@@ -1,6 +1,7 @@
 import type { HistoryTurn } from "../runs/types.js";
 import type { AlertEvent } from "./event.js";
-import type { Evidence } from "./ledger.js";
+import type { ClusterReadData } from "../cluster-reader/tool.js";
+import { type Evidence, uncovered } from "./ledger.js";
 import type { TriageOutput } from "./output.js";
 import type { Lang } from "./render.js";
 import type { PhaseRecord } from "./service.js";
@@ -17,6 +18,19 @@ export interface FollowUp {
   text: string;
   /** The bot's user id: its messages in the thread are the assistant's turns. */
   botUserId: string;
+}
+
+/** What a triage reply lacks: failed cluster reads, and clusters the alert names whose reader was down. */
+export interface Unread {
+  gaps: ClusterReadData[];
+  offline: string[];
+}
+
+export const unreadNames = (u: Unread | undefined): string[] => [...new Set([...(u?.gaps.map((g) => g.cluster) ?? []), ...(u?.offline ?? [])])].sort();
+
+/** `u` after a later run's reads. A cluster that was only down has no query to match: any read of it covers it. */
+export function stillUnread(u: Unread, reads: readonly ClusterReadData[]): Unread {
+  return { gaps: uncovered(u.gaps, reads), offline: u.offline.filter((c) => !reads.some((r) => r.cluster === c)) };
 }
 
 /**
@@ -37,6 +51,8 @@ export interface TriageMemory {
   folders?: Record<string, string>;
   /** A burst's groups (each group's labels), when the triage covered more than one. */
   groups?: Record<string, string>[];
+  /** The cluster data the reply says is missing, until a follow-up reads it. */
+  unread?: Unread;
 }
 
 /** A run record as a follow-up reads it back: the alert, the runs and a burst's groups. */
@@ -44,6 +60,7 @@ export interface RunRecord {
   alert: AlertEvent;
   phases: { firstLook?: PhaseRecord; full?: PhaseRecord };
   groups?: { labels: Record<string, string> }[];
+  unread?: Unread;
 }
 
 /** Evidence output a follow-up gets, per entry: enough to recall what a query showed, not the whole result. */
@@ -73,6 +90,7 @@ export function memoryOf(record: string, run: RunRecord): TriageMemory {
     evidence: (phase?.evidence ?? []).map(capped),
     ...(phase?.folders && Object.keys(phase.folders).length > 0 && { folders: phase.folders }),
     ...(groups.length > 1 && { groups }),
+    ...(unreadNames(run.unread).length > 0 && { unread: run.unread }),
   };
 }
 
@@ -82,7 +100,7 @@ export function memoryOf(record: string, run: RunRecord): TriageMemory {
  * their entries after the memory they started from, so an id already taken gets the next free one. Ids only matter
  * to later citations; the answers already posted show numbered links, not ids.
  */
-export function withFollowUp(latest: TriageMemory, evidence: readonly Evidence[], folders: Record<string, string>): TriageMemory {
+export function withFollowUp(latest: TriageMemory, evidence: readonly Evidence[], folders: Record<string, string>, reads: readonly ClusterReadData[] = []): TriageMemory {
   const have = new Set(latest.evidence.map((e) => e.id));
   let next = 1 + Math.max(0, ...latest.evidence.map((e) => Number(e.id.slice(1)) || 0));
   const added = evidence.map((e) => {
@@ -94,6 +112,7 @@ export function withFollowUp(latest: TriageMemory, evidence: readonly Evidence[]
   const allFolders = { ...folders, ...latest.folders };
   return {
     ...latest,
+    ...(latest.unread && { unread: stillUnread(latest.unread, reads) }),
     evidence: [...latest.evidence, ...added].slice(0, MEMORY_EVIDENCE),
     ...(Object.keys(allFolders).length > 0 && { folders: allFolders }),
   };
@@ -137,7 +156,8 @@ export function memoryContext(m: TriageMemory): Record<string, unknown> {
     ...(e.trust && { trust: e.trust }),
     ...(e.peer && { peer: e.peer }),
   }));
-  return { ...(m.shown && { shown: m.shown, answer: m.answer }), ...(m.groups && { groups: m.groups }), evidence };
+  const unread = unreadNames(m.unread);
+  return { ...(m.shown && { shown: m.shown, answer: m.answer }), ...(m.groups && { groups: m.groups }), ...(unread.length > 0 && { unread_clusters: unread }), evidence };
 }
 
 /** Slack markup in a message's text as people read it: mentions as `@U…`, links as their label. */
@@ -174,6 +194,7 @@ export function threadHistory(messages: SlackMessageLike[], f: Pick<FollowUp, "t
 export const FOLLOW_UP_NOTES = [
   "Someone asked the question in the alert's Slack thread, after the triage in <page_context>: `triage.answer` is what the triage reply shows, with `detail` its full reasoning, and `triage.evidence` the results it rests on (and what earlier follow-ups in the thread queried), each with the query that ran, its window and the start of its output. Answer the question: explain the triage, check it, dig further or correct it, as asked. Query again when the question needs data the evidence doesn't hold, or a window it didn't cover; say so plainly when the triage was wrong.",
   "When `triage.groups` is set the triage covered a burst of this alert's groups; `thread_alert`, when set, is the group whose thread the question was asked in: answer for that group, using the triage's evidence where it covers it.",
+  "When `triage.unread_clusters` is set, the triage got no data, or only part of it, from those clusters, whatever `triage.answer` says: call nothing there healthy unless you read it now, and say what was not checked.",
   "Cite results inline as [E<n>]: the triage's ids from `triage.evidence`, or the ids printed before your own tool results. Code turns them into numbered links to the query in O2; never write URLs or queries in the text. Write times in UTC.",
   "Your answer is posted as it is in the thread and read on a phone: the answer first, in a few short sentences or bullets; Slack formatting only (*bold*, bullets), no headings or tables.",
 ];

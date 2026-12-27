@@ -10,6 +10,7 @@ import { createRunManager, type RunInput, type RunObserver, type RunResult } fro
 import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { parseAlertEvent } from "../src/triage/event.js";
+import { memoryOf, parseRunRecord } from "../src/triage/followup.js";
 import { Ledger } from "../src/triage/ledger.js";
 import type { TriageOutput } from "../src/triage/output.js";
 import { renderFollowUp, type Rendered } from "../src/triage/render.js";
@@ -51,7 +52,7 @@ async function triage(noData?: (phase: string | undefined) => boolean | undefine
       const isError = noData?.(input.phase);
       if (isError !== undefined) {
         input.annotateTool?.({ id: "k", name: K8S_TOOL, args: { cluster: "cluster-a", query: queryOf(input.phase) }, isError });
-        observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError, output: "…", data: { cluster: "cluster-a", query: queryOf(input.phase), ...(isError && { noData: "unavailable" }) } });
+        observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError, output: "…", data: { cluster: "cluster-a", query: { query: queryOf(input.phase), limit: 50 }, ...(isError && { noData: "unavailable" }) } });
       }
       const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
       return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
@@ -91,7 +92,7 @@ describe("triage without cluster data", () => {
     const runs = {
       submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
         const followup = input.phase === "followup";
-        if (followup) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: true, output: "…", data: { cluster: "cluster-a", query: "pods", noData: "timeout" } });
+        if (followup) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: true, output: "…", data: { cluster: "cluster-a", query: { query: "pods", limit: 50 }, noData: "timeout" } });
         const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: followup ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
         return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
       },
@@ -116,7 +117,7 @@ describe("triage without cluster data", () => {
     expect(l.annotate({ id: "1", name: K8S_TOOL, args, isError: true })).toBeUndefined();
     expect(l.annotate({ id: "2", name: K8S_TOOL, args, isError: false })).toContain("[E1]");
     expect(l.get("E1")).toMatchObject({ server: "cluster:cluster-a", tool: K8S_TOOL, args });
-    l.record({ id: "1", name: K8S_TOOL, output: "", data: { cluster: "cluster-a", query: "pods", noData: "timeout" } });
+    l.record({ id: "1", name: K8S_TOOL, output: "", data: { cluster: "cluster-a", query: { query: "pods", limit: 50 }, noData: "timeout" } });
     expect(l.unreadClusters()).toEqual(["cluster-a"]);
   });
 });
@@ -189,4 +190,91 @@ describe("an alert naming a cluster whose reader is down", () => {
     const { shown } = await triage((phase) => (phase === "first_look" ? true : undefined));
     expect(shown.at(-1)).toContain("Missing cluster data");
   });
+});
+
+// What a failed k8s_read missed is covered only by a later successful read that includes it.
+describe("covering a gap", () => {
+  const pods = { query: "pods", namespace: "payments", limit: 50 };
+  const logs = { query: "logs", namespace: "payments", name: "api-0", previous: false, lines: 200 };
+  const unread = (...calls: [Record<string, unknown>, ("timeout" | "namespace_required" | "ok" | "truncated")][]) => {
+    const l = new Ledger(() => undefined);
+    calls.forEach(([query, outcome], i) =>
+      l.record({ id: `${i}`, name: K8S_TOOL, output: "", data: { cluster: "cluster-a", query, ...(outcome === "truncated" ? { truncated: true } : outcome !== "ok" && { noData: outcome }) } }),
+    );
+    return l.unreadClusters().length > 0;
+  };
+
+  it("drops a gap that a retry in the same run read", () => {
+    expect(unread([pods, "timeout"], [pods, "ok"])).toBe(false);
+    expect(unread([{ query: "pods", limit: 50 }, "namespace_required"], [pods, "ok"])).toBe(false);
+    expect(unread([pods, "ok"], [pods, "timeout"])).toBe(true);
+    // A timed-out read of every namespace is not covered by one of them.
+    expect(unread([{ query: "pods", limit: 50 }, "timeout"], [pods, "ok"])).toBe(true);
+  });
+
+  it.each([
+    ["another Pod's logs", logs, { ...logs, name: "other-0" }],
+    ["another namespace", pods, { ...pods, namespace: "checkout" }],
+    ["a name filter", pods, { ...pods, name: "api-1" }],
+    ["labels", pods, { ...pods, labels: { app: "x" } }],
+    ["warnings only", { query: "events", limit: 50, warningsOnly: false }, { query: "events", limit: 50, warningsOnly: true }],
+    ["the previous run", logs, { ...logs, previous: true }],
+    ["another container", { ...logs, container: "app" }, { ...logs, container: "proxy" }],
+    ["fewer lines", logs, { ...logs, lines: 10 }],
+    ["a shorter window", logs, { ...logs, sinceMinutes: 5 }],
+    ["another kind", { query: "workloads", limit: 50, kind: "daemonset" }, { query: "workloads", limit: 50, kind: "deployment" }],
+  ])("keeps a gap after a read of %s", (_name, missed, read) => {
+    expect(unread([missed, "timeout"], [read, "ok"])).toBe(true);
+  });
+
+  it.each([
+    ["all namespaces", pods, { query: "pods", limit: 50 }],
+    ["a wider filter", { ...pods, name: "api-1" }, pods],
+    ["more lines", logs, { ...logs, lines: 500 }],
+  ])("covers it with a read of %s, unless that one was cut", (_name, missed, read) => {
+    expect(unread([missed, "timeout"], [read, "ok"])).toBe(false);
+    if (read.query === "pods") expect(unread([missed, "timeout"], [read, "truncated"])).toBe(true);
+  });
+
+  it("covers a gap with the same read, cut or not", () => {
+    expect(unread([pods, "timeout"], [pods, "truncated"])).toBe(false);
+  });
+});
+
+it("tells a follow-up what the triage could not read, and says so under its answer", async () => {
+  const shown: Rendered[] = [];
+  const inputs: RunInput[] = [];
+  let posted: unknown;
+  const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const query = { query: "pods", namespace: "payments", limit: 50 };
+  let followUpReads = false;
+  const runs = {
+    submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
+      inputs.push(input);
+      const followup = input.phase === "followup";
+      if (!followup || followUpReads) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: !followup, output: "…", data: { cluster: "cluster-a", query, ...(!followup && { noData: "timeout" }) } });
+      const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: followup ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+      return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
+    },
+  };
+  const store = new MemoryArtifactStore();
+  const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store, log });
+  await t.onAlert(alert);
+  expect(await t.drain(1000)).toBe(true);
+  const ask = async (ts: string) => {
+    expect(await t.onFollowUp({ channel: "C1", ts, threadTs: alert.ts, user: "U1", text: "so the pods are fine?", botUserId: "UBOT" })).toBe(true);
+    expect(await t.drain(1000)).toBe(true);
+    return JSON.stringify(shown.at(-1)!.blocks);
+  };
+
+  expect(await ask("1796549900.000100")).toContain("Missing cluster data");
+  expect((inputs.at(-1)!.context as { triage: { unread_clusters?: string[] } }).triage.unread_clusters).toEqual(["cluster-a"]);
+  // Read now: covered, and not carried on.
+  followUpReads = true;
+  expect(await ask("1796549901.000100")).not.toContain("Missing cluster data");
+  followUpReads = false;
+  expect(await ask("1796549902.000100")).not.toContain("Missing cluster data");
+  // A lost state is rebuilt from the record, gap and all.
+  const key = (await store.list("triage/")).keys.find((k) => k.endsWith("run.json"))!;
+  expect(memoryOf("triage/x", parseRunRecord((await store.get(key))!.body.toString())!).unread?.gaps[0]).toMatchObject({ cluster: "cluster-a", noData: "timeout" });
 });

@@ -17,6 +17,17 @@ describe("redact on long input", () => {
     expect(redact("postgres://app:s3cretpw@db.example.com/x").text).toBe("postgres://app:[REDACTED]@db.example.com/x");
   });
 
+  // A token that ends inside a pending URL's scheme run, segment after segment, and one that swallows a scheme's
+  // start and leaves its `://`.
+  it.each([
+    ["tokens inside a scheme run", `${`${"0".repeat(31)}-a.`.repeat(30_000)}://x`],
+    ["tokens over every scheme", `${"0".repeat(31)}=a://`.repeat(30_000)],
+  ])("stays fast with %s", (_name, text) => {
+    const started = performance.now();
+    redact(text);
+    expect(performance.now() - started).toBeLessThan(3000);
+  }, 120_000);
+
   // Bounding a repeat to stay linear would let these through.
   it.each([
     [`secret_${"a".repeat(65)}=hunter2hunter`, `secret_${"a".repeat(65)}=[REDACTED]`],

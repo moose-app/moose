@@ -13,7 +13,7 @@ import { toolOutput } from "../src/agent/index.js";
 import { createKube } from "../src/cluster-reader/kube.js";
 import { rolloutState, runQuery } from "../src/cluster-reader/queries.js";
 import { readerEnv, runReader } from "../src/cluster-reader/reader.js";
-import { cleanResult, type ClusterQuery, fitData, MAX_LOG_BYTES, MAX_RESULT_BYTES, querySchema } from "../src/cluster-reader/schema.js";
+import { cleanResult, type ClusterQuery, fitData, MAX_LOG_BYTES, MAX_RESULT_BYTES, querySchema, type ResultData } from "../src/cluster-reader/schema.js";
 import { type ClusterStore, ClusterStoreUnavailable, MAX_QUEUED, MemoryClusterStore, RedisClusterStore } from "../src/cluster-reader/store.js";
 import { createClusterReader, K8S_TOOL } from "../src/cluster-reader/tool.js";
 import { loadConfig } from "../src/config/index.js";
@@ -175,6 +175,11 @@ describe("query set", () => {
     expect(kube.requests.at(-1)!.params.fieldSelector).toBe(`involvedObject.name=${POD},type=Warning`);
   });
 
+  it("says that newer events may be missing from a list it could not read to the end", async () => {
+    kube.routes["/api/v1/events"] = { metadata: { continue: "more" }, items: [{ reason: "old", lastTimestamp: "2026-12-01T00:00:00Z" }] };
+    expect((await okData({ query: "events" })).note).toContain("newer events may be among those not read");
+  });
+
   it("judges rollouts like kubectl", () => {
     const d = (status: object, spec: object = {}) => rolloutState("deployment", { metadata: { generation: 1 }, spec: { replicas: 2, ...spec }, status: { observedGeneration: 1, ...status } }).state;
     const full = { replicas: 2, updatedReplicas: 2, availableReplicas: 2 };
@@ -281,7 +286,8 @@ describe("the reader's connection", () => {
 describe("the reader's API access", () => {
   it("answers only for its own namespaces", async () => {
     for (const q of [{ query: "pods" }, { query: "pods", namespace: "other" }, { query: "logs", namespace: "other", name: "p" }, { query: "rollout", namespace: "other", kind: "deployment", name: "x" }]) {
-      expect(await ask(q, ["payments"])).toMatchObject({ ok: false, code: "refused" });
+      // Asked without a namespace: a retry with one can read it.
+      expect(await ask(q, ["payments"])).toMatchObject({ ok: false, code: "namespace" in q ? "refused" : "namespace_required" });
     }
     expect(kube.requests).toEqual([]);
     kube.routes["/api/v1/namespaces/payments/pods"] = { items: [] };
@@ -534,4 +540,22 @@ it("has no memory fallback when Redis fails", async () => {
   for (const f of [store.seen("a"), store.up("a"), store.submit("a", Q, 1), store.take("a"), store.complete("a", "x", { ok: true, data: {} }), store.result("a", "x"), store.forget("a", "x")]) {
     await expect(f).rejects.toBeInstanceOf(ClusterStoreUnavailable);
   }
+});
+
+describe("what a read tells the ledger", () => {
+  it("says a result was cut, and that one cut to nothing brought no data", async () => {
+    const store = new MemoryClusterStore();
+    await store.seen("cluster-a");
+    const m = createClusterReader({ cfg: load(), store, isDraining: () => false, log: quiet })!;
+    const tool = m.tools({ source: "triage" })[0]!;
+    const answer = async (data: ResultData) => {
+      const call = tool.execute("c", { cluster: "cluster-a", query: "nodes" });
+      let taken;
+      while (!(taken = await store.take("cluster-a"))) await new Promise((r) => setTimeout(r, 5));
+      await store.complete("cluster-a", taken.id, { ok: true, data });
+      return (await call).details;
+    };
+    expect(await answer({ items: [{ name: "n1" }], truncated: true })).toMatchObject({ neotagsResultData: { query: { query: "nodes" }, truncated: true } });
+    expect(await answer({ items: [{ message: "x ".repeat(20_000) }] })).toMatchObject({ neotagsResultData: { noData: "too_large" } });
+  });
 });

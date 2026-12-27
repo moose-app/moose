@@ -34,7 +34,7 @@ export async function runQuery(raw: unknown, d: QueryDeps, signal: AbortSignal):
   if (!parsed.success) return fail("bad_request", issuesText(parsed.error));
   const q = parsed.data;
   if (d.namespaces && q.query !== "nodes" && (!q.namespace || !d.namespaces.includes(q.namespace))) {
-    return fail("refused", `this cluster's reader only answers for a namespace out of: ${d.namespaces.join(", ")}`);
+    return fail(q.namespace ? "refused" : "namespace_required", `this cluster's reader only answers for a namespace out of: ${d.namespaces.join(", ")}`);
   }
   try {
     return cleanResult({ ok: true, data: await answer(q, d.kube, signal) });
@@ -67,7 +67,10 @@ async function answer(q: ClusterQuery, kube: Kube, signal: AbortSignal): Promise
       const { entries, more } = await list(kube, inNamespace("/api/v1", q.namespace, "events"), fields.length ? { fieldSelector: fields.join(",") } : {}, signal, event);
       // The API lists events in no useful order: newest first, whatever their type.
       entries.sort((a, b) => String(b.item.last ?? "").localeCompare(String(a.item.last ?? "")));
-      return { items: entries.slice(0, q.limit).map((e) => e.item), ...cutNote(entries.length, q.limit, more) };
+      const cut = cutNote(entries.length, q.limit, more);
+      // Unread pages are not older ones: the API's order is not by time.
+      if (more) cut.note += ": newer events may be among those not read; `name` or `warningsOnly` narrows the list";
+      return { items: entries.slice(0, q.limit).map((e) => e.item), ...cut };
     }
     case "nodes": {
       if (q.name) return { items: [node(await one(`/api/v1/nodes/${q.name}`)).item] };

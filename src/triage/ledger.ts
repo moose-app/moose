@@ -1,7 +1,12 @@
 import { panelTool, sqlCallArgs, type SqlCallArgs } from "../entries/o2-events.js";
-import { clusterReadData, K8S_TOOL } from "../cluster-reader/tool.js";
+import { covers } from "../cluster-reader/schema.js";
+import { type ClusterReadData, clusterReadData, K8S_TOOL } from "../cluster-reader/tool.js";
 import { splitToolName } from "../guardrails/tools.js";
 import type { PeerLedger } from "../peers/ask-peer.js";
+
+/** The gaps that none of `reads` includes. */
+export const uncovered = (gaps: readonly ClusterReadData[], reads: readonly ClusterReadData[]): ClusterReadData[] =>
+  gaps.filter((g) => !reads.some((r) => r.cluster === g.cluster && covers(r.query, g.query, { truncated: !!r.truncated, anyNamespace: g.noData === "namespace_required" })));
 
 /** One result a triage run got, numbered in call order: what the answer cites as [E<n>]. */
 export interface Evidence {
@@ -42,9 +47,9 @@ export class Ledger implements PeerLedger {
   /** The next entry's number, after `prior`'s. */
   private next: number;
   private added = 0;
-  /** k8s_read's gaps and successful reads: "<cluster> <query>" -> the cluster. */
-  private gaps = new Map<string, string>();
-  private reads = new Map<string, string>();
+  /** k8s_read's gaps that no later call has covered, and the reads that returned data. */
+  private gaps: ClusterReadData[] = [];
+  private reads: ClusterReadData[] = [];
 
   /**
    * @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed).
@@ -106,7 +111,11 @@ export class Ledger implements PeerLedger {
   /** RunObserver.toolEnd: keeps what the call returned with its entry, and the folders ListAlerts named. */
   record(end: { id: string; name?: string; output: string; data?: unknown }): void {
     const read = end.name === K8S_TOOL ? clusterReadData(end.data) : undefined;
-    if (read) (read.noData ? this.gaps : this.reads).set(`${read.cluster} ${read.query}`, read.cluster);
+    if (read?.noData) this.gaps.push(read);
+    else if (read) {
+      this.reads.push(read);
+      this.gaps = uncovered(this.gaps, [read]);
+    }
     const e = this.byCall.get(end.id);
     if (!e) return;
     e.output = end.output;
@@ -119,11 +128,10 @@ export class Ledger implements PeerLedger {
 
   /** Clusters a k8s_read call got no data from, whatever the answer says about it: the reply names them. */
   unreadClusters(): string[] {
-    return [...new Set(this.gaps.values())].sort();
+    return [...new Set(this.gaps.map((g) => g.cluster))].sort();
   }
 
-  /** The same gaps, and the reads that returned data, each by cluster and query type. */
-  clusterReads(): { gaps: ReadonlyMap<string, string>; reads: ReadonlyMap<string, string> } {
+  clusterReads(): { gaps: readonly ClusterReadData[]; reads: readonly ClusterReadData[] } {
     return { gaps: this.gaps, reads: this.reads };
   }
 

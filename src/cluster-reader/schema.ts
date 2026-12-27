@@ -68,7 +68,7 @@ export type ResultData = z.infer<typeof dataSchema>;
 /**
  * `not_found` and `bad_request` are the cluster's answer to the query; every other code means there is no data.
  */
-export const ERROR_CODES = ["not_found", "bad_request", "refused", "forbidden", "timeout", "too_large", "api_error"] as const;
+export const ERROR_CODES = ["not_found", "bad_request", "namespace_required", "refused", "forbidden", "timeout", "too_large", "api_error"] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export const resultSchema = z.discriminatedUnion("ok", [
@@ -76,6 +76,26 @@ export const resultSchema = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(false), code: z.enum(ERROR_CODES), message: z.string().max(500) }),
 ]);
 export type ClusterResult = z.infer<typeof resultSchema>;
+
+/**
+ * Whether a read that returned data includes what a failed query asked for. `truncated`: something the read matched
+ * was left out, so only the same target vouches for what was missed. `anyNamespace`: the query named no namespace and
+ * the cluster's reader needs one, so a read of any that it serves answers it.
+ */
+export function covers(read: ClusterQuery, missed: ClusterQuery, o: { truncated?: boolean; anyNamespace?: boolean } = {}): boolean {
+  type Target = { namespace?: string; kind?: string; name?: string; container?: string; previous?: boolean; labels?: Record<string, string>; warningsOnly?: boolean; sinceMinutes?: number; lines?: number; limit?: number };
+  const [r, m] = [read as Target, missed as Target];
+  if (read.query !== missed.query || r.container !== m.container || r.previous !== m.previous) return false;
+  // Logs: as far back as was asked. A read without a window goes back further than any.
+  if ((r.lines ?? 0) < (m.lines ?? 0) || (r.sinceMinutes !== undefined && !(r.sinceMinutes >= (m.sinceMinutes ?? Infinity)))) return false;
+  const labels = (of: Target, inThat: Target) => Object.entries(of.labels ?? {}).every(([k, v]) => inThat.labels?.[k] === v);
+  // Each filter of the read is absent or the missed query's own.
+  const wider = (key: "namespace" | "kind" | "name") => r[key] === undefined || r[key] === m[key] || (key === "namespace" && !!o.anyNamespace);
+  if (!wider("namespace") || !wider("kind") || !wider("name") || !labels(r, m) || (r.warningsOnly && !m.warningsOnly)) return false;
+  if (!o.truncated) return true;
+  const same = (key: "namespace" | "kind" | "name") => r[key] === m[key] || (key === "namespace" && !!o.anyNamespace);
+  return same("namespace") && same("kind") && same("name") && labels(m, r) && r.warningsOnly === m.warningsOnly && (r.limit ?? 0) >= (m.limit ?? 0);
+}
 
 /** What a poll returns; `query` is checked per entry, so one bad query is refused by id and not lost with its batch. */
 export const pollReplySchema = z.object({

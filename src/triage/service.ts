@@ -14,13 +14,16 @@ import {
   memoryContext,
   memoryOf,
   parseRunRecord,
+  stillUnread,
+  unreadNames,
+  type Unread,
   threadHistory,
   withFollowUp,
   type FollowUp,
   type TriageMemory,
 } from "./followup.js";
-import type { ClusterReader } from "../cluster-reader/tool.js";
-import { onlyAgentEvidence, Ledger, type Evidence } from "./ledger.js";
+import type { ClusterReader, ClusterReadData } from "../cluster-reader/tool.js";
+import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";
 import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
@@ -655,7 +658,7 @@ export class TriageService {
       // Merged into the memory as it is now: a follow-up that finished meanwhile may have added to it.
       const latest = (await this.o.state.memory(o.firing)) ?? memory;
       // Only its own entries: the ones before them are the memory it started from.
-      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap()));
+      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap(), answered.ledger.clusterReads().reads));
     }
     const shown = answered
       ? renderFollowUp({
@@ -663,7 +666,7 @@ export class TriageService {
           refs: await this.refs(citedIn(answered.answer), answered.ledger, e.baseUrl),
           labels: new Map((memory.answer?.evidence ?? []).map((x) => [x.id, x.label])),
           lang,
-          unreadClusters: answered.ledger.unreadClusters(),
+          unreadClusters: unreadNames(this.followUpUnread(memory, answered.ledger)),
           footer: { queries: answered.record.toolCalls, seconds: Math.round(answered.record.durationMs / 1000) },
         })
       : renderFollowUpFailed(run?.record.reason ?? (run ? "the model gave no answer" : (refused ?? "the run didn't start")), lang);
@@ -906,7 +909,7 @@ export class TriageService {
         end.phases.first_look = first.record.state;
       }
       const firstOut = first?.record.output;
-      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: await this.unreadClusters(groups, first!.ledger), phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
+      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(await this.unread(groups, first!.ledger)), phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
       await this.show(firing, own, 2, firstShown || renderNoFirstLook(lang));
       triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
 
@@ -951,14 +954,16 @@ export class TriageService {
       const onset = { onsetUs: e.firingStartedAt, identity: e.identity };
       end.groupKeys = groups.map((g) => g.groupKey);
       const shownGroups = groups.map((g) => g.labels);
+      // What the final reply lacks, kept for its follow-ups.
+      const unread = fullOut ? await this.unread(groups, first?.ledger, full!.ledger) : firstOut ? await this.unread(groups, first!.ledger, full?.ledger) : undefined;
       let final: Rendered;
       if (fullOut) {
         const footer = { ...onset, queries: full!.record.toolCalls, seconds: Math.round(full!.record.durationMs / 1000) };
-        final = renderTriage({ out: fullOut, refs: await this.refs(citedIds(fullOut), full!.ledger, e.baseUrl), lang, unreadClusters: await this.unreadClusters(groups, first?.ledger, full!.ledger), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
+        final = renderTriage({ out: fullOut, refs: await this.refs(citedIds(fullOut), full!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(unread), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else if (firstOut) {
         // The first look stays up, said to be all there is; it can still be rated.
         const footer = { ...onset, queries: first!.record.toolCalls, seconds: Math.round(first!.record.durationMs / 1000), unfinished: full?.record.reason ?? "not started" };
-        final = renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: await this.unreadClusters(groups, first!.ledger, full?.ledger), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
+        final = renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(unread), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else {
         end.reason = full?.record.reason ?? first?.record.reason ?? "the runs didn't start";
         final = renderFailed(end.reason, lang);
@@ -971,7 +976,7 @@ export class TriageService {
         end.result = { verdict: shown.verdict, confidence: shown.confidence, urgency: shown.urgency, ...(fullOut?.revision && { revision: fullOut.revision }) };
       }
       // Before the final reply: a follow-up to it finds the memory.
-      await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups }));
+      await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups, ...(unread && { unread }) }));
       await this.show(firing, own, FINAL_SEQ, final);
       triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
 
@@ -990,6 +995,7 @@ export class TriageService {
         ...(traceId && { traceId }),
         packs,
         phases,
+        ...(unreadNames(unread).length > 0 && { unread }),
       });
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
     } catch (err) {
@@ -1011,32 +1017,33 @@ export class TriageService {
   }
 
   /**
-   * The cited evidence's links in O2 (shortened when a Shortener is set, else the long ones) and fallback labels.
-   * Shortening runs in parallel and each call is bounded, so a slow O2 delays the reply by seconds at most.
+   * What a triage reply lacks: failed reads of the runs so far (in order; only a later read that includes what was
+   * missed covers one), and clusters the alert names whose reader is down, asked or not.
    */
-  /**
-   * The clusters a triage reply lacks data from: failed reads of the runs so far (in order; only a later run's
-   * successful read of the same cluster and query type covers one), and clusters the alert names whose reader is
-   * down, asked or not.
-   */
-  private async unreadClusters(groups: readonly { labels: Record<string, string> }[], ...ledgers: (Ledger | undefined)[]): Promise<string[]> {
-    const gaps = new Map<string, string>();
+  private async unread(groups: readonly { labels: Record<string, string> }[], ...ledgers: (Ledger | undefined)[]): Promise<Unread> {
+    let gaps: ClusterReadData[] = [];
     const read = new Set<string>();
     for (const l of ledgers) {
       if (!l) continue;
       const r = l.clusterReads();
-      for (const [key, cluster] of r.reads) {
-        gaps.delete(key);
-        read.add(cluster);
-      }
-      for (const [key, cluster] of r.gaps) gaps.set(key, cluster);
+      gaps = [...uncovered(gaps, r.reads), ...r.gaps];
+      for (const x of r.reads) read.add(x.cluster);
     }
-    const unread = new Set(gaps.values());
     const offline = (await this.o.clusters?.offline(groups.map((g) => g.labels.cluster))) ?? [];
-    for (const c of offline) if (!read.has(c)) unread.add(c);
-    return [...unread].sort();
+    return { gaps, offline: offline.filter((c) => !read.has(c)) };
   }
 
+  /** A follow-up's answer lacks what the triage still did, and what its own reads failed to get. */
+  private followUpUnread(memory: TriageMemory, ledger: Ledger): Unread {
+    const own = ledger.clusterReads();
+    const carried = stillUnread(memory.unread ?? { gaps: [], offline: [] }, own.reads);
+    return { gaps: [...carried.gaps, ...own.gaps], offline: carried.offline };
+  }
+
+  /**
+   * The cited evidence's links in O2 (shortened when a Shortener is set, else the long ones) and fallback labels.
+   * Shortening runs in parallel and each call is bounded, so a slow O2 delays the reply by seconds at most.
+   */
   private async refs(ids: string[], ledger: Ledger, baseUrl: string): Promise<Map<string, EvidenceRef>> {
     const refs = new Map<string, EvidenceRef>();
     await Promise.all(

@@ -100,6 +100,10 @@ describe.skipIf(!helm)("cluster-reader chart, rendered", () => {
     expect(np.egress[1].to).toEqual([{ ipBlock: { cidr: "0.0.0.0/0", except: ["169.254.0.0/16"] } }]);
   });
 
+  it("refuses an empty list that would allow every destination", () => {
+    for (const list of ["dns", "egressCidrs", "egressPorts"]) expect(() => render(`networkPolicy.${list}=[]`), list).toThrow("at least one entry");
+  });
+
   it("opens the bot's relay port and routes /clusters/v1/ with a cluster configured and no peer", () => {
     const bot = (...set: string[]) =>
       parseAllDocuments(

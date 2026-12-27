@@ -18,14 +18,17 @@ const POLL_MS = 250;
 /** What the tool reports next to its text (RESULT_DATA), for code that must know a cluster went unread (triage). */
 export interface ClusterReadData {
   cluster: string;
-  query: string;
+  query: ClusterQuery;
   /** Why the call brought no data; absent when the query returned some. */
   noData?: string;
+  /** Data came, but not all the query matched. */
+  truncated?: boolean;
 }
 
 export function clusterReadData(v: unknown): ClusterReadData | undefined {
   const d = v as Partial<ClusterReadData> | null | undefined;
-  return typeof d?.cluster === "string" && typeof d.query === "string" ? { cluster: d.cluster, query: d.query, ...(typeof d.noData === "string" && { noData: d.noData }) } : undefined;
+  if (typeof d?.cluster !== "string" || typeof d.query?.query !== "string") return undefined;
+  return { cluster: d.cluster, query: d.query, ...(typeof d.noData === "string" && { noData: d.noData }), ...(d.truncated === true && { truncated: true }) };
 }
 
 type Checked = { ok: true; cluster: string; query: ClusterQuery } | { ok: false; reason: string };
@@ -155,16 +158,21 @@ function k8sTool(o: {
       if (!c.ok) return reply(`Not allowed: ${c.reason}`, true);
       const { cluster, query } = c;
       const r = await ask(cluster, query, signal);
-      if (r.ok) return reply(renderData(cluster, query, r.data, o.maxChars), false, { cluster, query: query.query });
+      if (r.ok) {
+        const shown = renderData(cluster, query, r.data, o.maxChars);
+        return reply(shown.text, false, { cluster, query, ...shown.read });
+      }
       const why = fence(cluster, r.message);
       // An answer, but no data: neither a gap nor a read that covers one.
       if (r.code === "not_found") return reply(`Not found in cluster "${cluster}": ${why}`, false);
       if (r.code === "bad_request") return reply(`Cluster "${cluster}" refused the query: ${why}`, true);
+      // A gap until a retry with a namespace reads it.
+      if (r.code === "namespace_required") return reply(`No data from cluster "${cluster}" yet: ${why}. Retry with \`namespace\`.`, true, { cluster, query, noData: r.code });
       o.log.warn({ cluster, query: query.query, code: r.code }, "cluster read brought no data");
       return reply(
         `unavailable: no data from cluster "${cluster}" (${r.code}: ${r.code === "unavailable" ? r.message : why}). This is missing data, not a healthy result: do not conclude anything about the cluster from it, and say in the answer that cluster "${cluster}" could not be checked.`,
         true,
-        { cluster, query: query.query, noData: r.code },
+        { cluster, query, noData: r.code },
       );
     },
   };
@@ -173,7 +181,12 @@ function k8sTool(o: {
 /** What came from the cluster is data; it cannot close the tag around it. */
 const fence = (cluster: string, body: string) => `<cluster_data cluster="${cluster}" untrusted="true">${body.replace(/<(\/?\s*cluster_data)/gi, "&lt;$1")}</cluster_data>`;
 
-function renderData(cluster: string, query: ClusterQuery, full: Extract<ClusterResult, { ok: true }>["data"], maxChars: number): string {
+function renderData(
+  cluster: string,
+  query: ClusterQuery,
+  full: Extract<ClusterResult, { ok: true }>["data"],
+  maxChars: number,
+): { text: string; read: Pick<ClusterReadData, "noData" | "truncated"> } {
   // The cut is made in whole items or lines here, not by characters later.
   const d = fitData(full, maxChars);
   const head = [
@@ -182,5 +195,7 @@ function renderData(cluster: string, query: ClusterQuery, full: Extract<ClusterR
     ...(d.truncated ? ["The result is incomplete: narrow the query to see the rest."] : []),
   ].join(" ");
   const body = [...(d.note ? [d.note] : []), ...(d.items ?? []).map((i) => JSON.stringify(i)), ...(d.log !== undefined ? [d.log] : [])].join("\n");
-  return `${head}\n${fence(cluster, body)}`;
+  // Cut to nothing, the run saw no data at all.
+  const read = !d.truncated ? {} : d.items?.length || d.log ? { truncated: true } : { noData: "too_large" };
+  return { text: `${head}\n${fence(cluster, body)}`, read };
 }
