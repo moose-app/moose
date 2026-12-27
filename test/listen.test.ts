@@ -313,6 +313,7 @@ describe("Slack entry listening", () => {
       onMessage,
       onCommand: vi.fn(async () => {}),
       onFollowUp: vi.fn(async () => true),
+      onSplit: vi.fn(async () => {}),
       onRate: vi.fn(async () => undefined),
     };
     const s = setup({ hooks });
