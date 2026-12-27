@@ -387,11 +387,38 @@ describe("model proxy", () => {
     proxy.allow({ token: "t", model: "m", maxRequests: 20 });
     const image = '{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":{"toString":1}}}]}]}';
     expect(await post("t", image)).toBe(403);
-    // Parses, but is too deep to encode again.
-    const deep = `{"model":"m","messages":[],"tool_choice":${"[".repeat(1_000_000)}${"]".repeat(1_000_000)}}`;
-    expect(await post("t", deep)).toBe(400);
+    // A throw no check expects: the log of the dropped field.
+    vi.spyOn(quiet, "info").mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+    expect(await post("t", '{"model":"m","messages":[],"extra":1}')).toBe(400);
     expect(await post("t", '{"model":"m","messages":[]}')).toBe(200);
     proxy.revoke();
+  });
+
+  /** A request whose body never ends, once the proxy has it. */
+  async function upload() {
+    const arrived = new Promise((r) => proxy.server.once("request", r));
+    const req = request(url, { method: "POST", headers: { authorization: "Bearer t", "content-length": 100 }, agent: false });
+    const closed = new Promise<void>((r) => req.on("close", () => r()));
+    req.on("error", () => {});
+    const status = new Promise<number>((r) => req.on("response", (res) => r(res.resume().statusCode!)));
+    req.write('{"model":');
+    await arrived;
+    return { req, status, closed };
+  }
+  const small = '{"model":"m","messages":[]}';
+
+  it("takes only a few requests at once, unfinished uploads among them, and revoke cuts those", async () => {
+    proxy.allow({ token: "t", model: "m", maxRequests: 20 });
+    const held = [await upload(), await upload(), await upload(), await upload()];
+    expect(await (await upload()).status).toBe(429);
+    expect(await post("t", small)).toBe(429);
+    // One given up leaves its place.
+    held[0]!.req.destroy();
+    await vi.waitFor(async () => expect(await post("t", small)).toBe(200));
+    proxy.revoke();
+    await Promise.all(held.map((h) => h.closed));
   });
 
   it("is reached through the bridge's loopback port", async () => {
