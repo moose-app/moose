@@ -44,4 +44,17 @@ export const codeJobSpecSchema = z.strictObject({
 });
 export type CodeJobSpec = z.infer<typeof codeJobSpecSchema>;
 
+/**
+ * The `spec` of a `review` job. `project` must be one the review runner is configured for; the runner builds the URL.
+ * `context` is what Moose gathered for the engine, untrusted text included.
+ */
+export const reviewJobSpecSchema = z.strictObject({
+  project: z.string().regex(/^[\w.-]+(\/[\w.-]+)+$/),
+  iid: z.number().int().positive(),
+  headSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  context: z.string().max(50_000),
+  minConfidence: z.number().int().min(1).max(10),
+});
+export type ReviewJobSpec = z.infer<typeof reviewJobSpecSchema>;
+
 export type ClaimedJob = NonNullable<z.infer<typeof claimReplySchema>["job"]>;

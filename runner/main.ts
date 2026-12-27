@@ -8,10 +8,12 @@ import { z } from "zod";
 import { outsideInterfaces, reapUser, serveAgent } from "./isolation.js";
 import { bridge, EGRESS_PORT, EGRESS_SOCKET, egressProxy, MODEL_PORT, MODEL_SOCKET, modelProxy } from "./proxies.js";
 
-// The coding host's three programs, each its own service (deploy/coding-runner):
+// The coding host's three programs, each its own service (deploy/coding-runner), and the review runner
+// (deploy/review-runner):
 //   run <config.yaml>          claims jobs, as the runner's user; holds the secrets
 //   agent-exec                 one command, as the agent's user, in a network namespace of its own
 //   egress-proxy <allow.yaml>  the allowlisting proxy
+//   review <config.yaml>       claims review jobs and runs the review engine
 
 const log = pino(pino.destination(2));
 
@@ -83,14 +85,31 @@ async function runHost(path: string): Promise<void> {
   process.exit(0);
 }
 
+async function runReview(path: string): Promise<void> {
+  const [{ reviewHost, reviewHostSchema }, { runQueueRunner }] = await Promise.all([import("./review.js"), import("./queue-client.js")]);
+  const config = reviewHostSchema.parse(parse(await readFile(path, "utf8")));
+  const stop = new AbortController();
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => stop.abort(new Error("the runner is stopping")));
+  await runQueueRunner({
+    url: config.moose.url,
+    allowHttp: config.moose.allowHttp,
+    key: env("MOOSE_RUNNER_KEY"),
+    kind: "review",
+    execute: reviewHost({ config, env: process.env, log }).execute,
+    signal: stop.signal,
+    log,
+  });
+  process.exit(0);
+}
+
 const [command, file] = process.argv.slice(2);
 const commands: Record<string, (() => Promise<void>) | undefined> = {
   "agent-exec": agentExec,
-  ...(file && { run: () => runHost(file), "egress-proxy": () => serveEgress(file) }),
+  ...(file && { run: () => runHost(file), "egress-proxy": () => serveEgress(file), review: () => runReview(file) }),
 };
 const chosen = commands[command ?? ""];
 if (!chosen) {
-  console.error("usage: main.js run <config.yaml> | agent-exec | egress-proxy <allow.yaml>");
+  console.error("usage: main.js run <config.yaml> | agent-exec | egress-proxy <allow.yaml> | review <config.yaml>");
   process.exit(2);
 }
 chosen().catch((err: Error) => {

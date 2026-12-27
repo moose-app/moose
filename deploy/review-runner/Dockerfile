@@ -1,0 +1,19 @@
+# The review runner: the headless review engine's image with Moose's runner in it. Build from the repository root:
+#   docker build -f deploy/review-runner/Dockerfile --build-arg ENGINE_IMAGE=<engine's `headless` target> .
+ARG ENGINE_IMAGE
+
+FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY tsconfig*.json ./
+COPY src ./src
+COPY runner ./runner
+RUN npm run build:runner && npm prune --omit=dev
+
+FROM ${ENGINE_IMAGE}
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /app/package.json /opt/moose/
+COPY --from=build /app/node_modules /opt/moose/node_modules
+COPY --from=build /app/dist-runner /opt/moose/dist-runner
+ENTRYPOINT ["node", "/opt/moose/dist-runner/runner/main.js", "review", "/etc/moose-review/config.yaml"]

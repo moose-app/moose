@@ -1,6 +1,6 @@
 # neotags — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4) and publishing on request ([code changes](../code-changes.md)) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
@@ -57,7 +57,7 @@ Runners `POST` under `/runners/v1/` with their key (`jobQueue.runners`: a name, 
 
 - 409 `lease_lost`: the job is another's or cancelled, and the result is not used.
 - A job runs at most twice, and only a lost lease runs it again: a `failed` result is final. A job lost twice is failed by a sweep.
-- A finished job, failed by a sweep too, and its `job` inbox event are one transaction. [Code changes](../code-changes.md) handles that event (`job_done`); without it, it waits in the inbox and holds back its session's later events ([database.md](../database.md#event-inbox)).
+- A finished job, failed by a sweep too, and its `job` inbox event are one transaction. [Code changes](../code-changes.md) and [code review](../code-review.md) handle that event (`job_done`); without them, it waits in the inbox and holds back its session's later events ([database.md](../database.md#event-inbox)).
 - On startup, and after 2 minutes without the database (not after one failed request), every running job's lease gets at least 2 more minutes before anything can take it.
 - The runner keeps a result until Moose answers for it, so a restart of Moose loses neither the job nor its result. After 10 minutes of refusals while heartbeats get through (or 401, 403, 404, or a lost lease), it gives up and the lease runs out.
 - On a Pod, at most 4 claims of one runner wait at once, and 2 of its results are received at once (429). The client is `runner/queue-client.ts`.

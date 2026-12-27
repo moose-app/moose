@@ -323,7 +323,8 @@ html { scroll-padding-top: 64px; }
           <li><b>Who may ask.</b> Active members with <code>minAccessLevel</code> (default developer). The author and text are read from GitLab's API, not from the webhook.</li>
           <li><b>Missed webhooks.</b> A scheduled pass over recently updated merge requests queues what did not arrive; a comment is handled once.</li>
           <li><b>Code changes.</b> With <code>config.codeChanges</code>, an SRE's <code>@bot fix …</code> in Slack starts a coding job whose patch Moose publishes as a draft merge request on its own branch; on that merge request <code>@bot fix …</code> revises it, and a failed pipeline is fixed at most twice. Moose never merges (<code>docs/code-changes.md</code>).</li>
-          <li><b>Not built yet.</b> Reviews and answers about code: the reply, in the same discussion, says so.</li>
+          <li><b>Code review.</b> With <code>config.review</code> (stages <code>off</code>, <code>shadow</code>, <code>manual</code>, <code>auto</code>), a <code>review</code> job runs the headless review engine in the review runner, and code decides what of its result is posted: up to 10 comments on lines of the diff and one summary; a fixed comment is resolved. Moose never approves or merges (<code>docs/code-review.md</code>).</li>
+          <li><b>Not built yet.</b> Answers about code, and reviews where <code>config.review</code> is off: the reply, in the same discussion, says so.</li>
         </ul>
         <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>.</p>
     </section>

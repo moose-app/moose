@@ -1,0 +1,160 @@
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { reviewHost, reviewHostSchema } from "../runner/review.js";
+import { reviewIssues, reviewSchema } from "../src/config/review.js";
+import { parseMention } from "../src/entries/gitlab-mention.js";
+import { jobDoneHandler } from "../src/job-queue/done.js";
+import type { ClaimedJob } from "../src/job-queue/protocol.js";
+import { marker, gitlabReplySender } from "../src/replies/gitlab.js";
+import { anchor, contains, parseDiffs, position, suggestion } from "../src/review/diff.js";
+import { safe, sameOpinion } from "../src/review/index.js";
+import type { StoredFinding } from "../src/review/store.js";
+import type { Reply } from "../src/store/replies.js";
+
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+const diff = "@@ -1,3 +1,4 @@\n a = 1\n-b = 2\n+b = compute(a)\n+c = b / 0\n d = 4\n";
+const file = parseDiffs([{ old_path: "app.py", new_path: "app.py", diff }]).get("app.py")!;
+
+describe("a diff", () => {
+  it("anchors on an added line in the range, else any line of the diff, else none", () => {
+    expect(anchor(file, 1, 3)).toEqual({ line: 2, code: "a = 1\nb = compute(a)\nc = b / 0" });
+    expect(anchor(file, 4, 9)).toEqual({ line: 4, code: "d = 4" });
+    expect(anchor(file, 20, 22)).toBeUndefined();
+  });
+
+  it("gives an unchanged line its old number too", () => {
+    const refs = { base_sha: "b", start_sha: "s", head_sha: "h" };
+    expect(position(file, 4, refs)).toMatchObject({ new_line: 4, old_line: 3 });
+    expect(position(file, 2, refs)).not.toHaveProperty("old_line");
+  });
+
+  it("suggests only over exactly the code the model quoted", () => {
+    const at = { line: 2, start: 2, end: 3, existing: "b = compute(a)\nc = b / 0\n", improved: "b = compute(a)\nc = b\n" };
+    expect(suggestion(file, at)).toBe("```suggestion:-0+1\nb = compute(a)\nc = b\n```");
+    for (const existing of ["b = compute(a)\nc = b/0", " b = compute(a)\nc = b / 0", "b = compute(a)"]) expect(suggestion(file, { ...at, existing }), existing).toBeUndefined();
+    // Past the diff, and a change that changes nothing.
+    expect(suggestion(file, { ...at, end: 9 })).toBeUndefined();
+    expect(suggestion(file, { ...at, improved: at.existing })).toBeUndefined();
+    expect(suggestion(file, { ...at, improved: "```\n@all\n/merge" })).toMatch(/^````suggestion:-0\+1\n/);
+  });
+
+  it("finds a block whatever its indentation", () => {
+    expect(contains("x\n    c = b / 0\ny\n", "c = b / 0")).toBe(true);
+    expect(contains("x\nc = b\ny\n", "c = b / 0")).toBe(false);
+  });
+});
+
+describe("findings", () => {
+  const old: StoredFinding = { id: "1", path: "app.py", line: 3, header: "Division by zero", content: "", code: "result = total / 0", confidence: 9, state: "posted", verdict: null };
+  it("are one opinion by their code, or by header nearby", () => {
+    expect(sameOpinion({ path: "app.py", header: "Crash", line: 40, code: "  result = total / 0" }, old)).toBe(true);
+    const reworded = { path: "app.py", header: "division by zero", line: 8, code: "result = total / zero" };
+    expect(sameOpinion(reworded, old, true)).toBe(true);
+    // The old line is still there: another line with the same header is another finding.
+    expect(sameOpinion(reworded, old)).toBe(false);
+    expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "other_value = load()" }, old)).toBe(false);
+    expect(sameOpinion({ path: "b.py", header: "Division by zero", line: 3, code: "result = total / 0" }, old)).toBe(false);
+  });
+
+  it("are made harmless", () => {
+    const text = safe("![x](https://example.com/?d=1) <img src=a> ```suggestion\nx\n``` password=hunter2hunter2");
+    expect(text).not.toMatch(/!\[|<img|```|hunter2/);
+  });
+});
+
+it("reads a rating only when it is all the line says", () => {
+  for (const [text, want] of [["@moose useful", "useful"], ["@moose: false positive.", "false_positive"], ["@moose 误报", "false_positive"], ["@moose 有用！", "useful"], ["@moose useful for what?", "question"], ["@moose review", "review"]] as const) {
+    expect(parseMention(text, "moose"), text).toBe(want);
+  }
+});
+
+it("review is off by default, and on needs its parts", () => {
+  expect(reviewSchema.parse({}).mode).toBe("off");
+  const cfg = { review: reviewSchema.parse({ mode: "auto", projects: ["a/b"] }), jobQueue: { runners: {} }, jira: {} };
+  expect(reviewIssues(cfg).map((i) => i.message)).toEqual(["needs database", "needs gitlab", "needs a jobQueue runner of kind review"]);
+  expect(reviewIssues({ ...cfg, review: reviewSchema.parse({}) })).toEqual([]);
+});
+
+it("posts a diff comment, and keeps one summary comment up to date", async () => {
+  const notes: { id: number; body: string; author: { id: number } }[] = [];
+  const positions: unknown[] = [];
+  const api = {
+    me: async () => ({ id: 1, username: "moose" }),
+    discussions: async function* () {
+      yield notes.map((n) => ({ id: `d${n.id}`, notes: [n] }));
+    },
+    addNote: async (_p: string, _i: number, _d: string | undefined, body: string) => (notes.push({ id: notes.length + 1, body, author: { id: 1 } }), notes.at(-1)!),
+    addDiffNote: async (_p: string, _i: number, at: unknown, body: string) => (positions.push(at), notes.push({ id: notes.length + 1, body, author: { id: 1 } }), { id: "d", notes: [notes.at(-1)!] }),
+    editNote: async (_p: string, _i: number, id: number, body: string) => void (notes.find((n) => n.id === id)!.body = body),
+  };
+  const sender = gitlabReplySender(api as never, "https://gitlab.example.com");
+  const reply = (key: string, target: object, body: object) => ({ idempotencyKey: key, target: { kind: "gitlab", project: "a/b", iid: 1, ...target }, body }) as unknown as Reply;
+  await sender.send(reply("f1", { position: { new_line: 2 } }, { text: "bad @all", suggestion: "```suggestion:-0+0\n@decorator\n// x\n```" }));
+  await sender.send(reply("s1", { upsert: "sum" }, { text: "one" }));
+  await sender.send(reply("s2", { upsert: "sum" }, { text: "two" }));
+  expect(notes).toHaveLength(2);
+  expect(positions).toEqual([{ new_line: 2 }]);
+  // The suggestion is the code as it is; the prose cannot mention.
+  expect(notes[0]!.body).toContain("@decorator\n// x");
+  expect(notes[0]!.body).not.toContain("@all");
+  expect(notes[1]!.body).toBe(`two\n\n${marker("s2")}\n\n${marker("sum")}`);
+});
+
+it("hands each finished job to the handler of its kind", async () => {
+  const seen: string[] = [];
+  const handler = (name: string, backoffMs: number[]) => ({ backoffMs, run: async (b: { events: { payload: unknown }[] }) => void seen.push(`${name}:${(b.events[0]!.payload as { jobId: string }).jobId}`) });
+  const done = jobDoneHandler({
+    db: { transaction: async (fn) => fn({} as never) },
+    jobs: { get: async (_tx, id) => (id === "gone" ? undefined : ({ kind: id.startsWith("r") ? "review" : "code" } as never)) },
+    byKind: { code: handler("code", [1]), review: handler("review", [1, 2]) },
+    log: { warn: () => {} },
+  });
+  const completed: unknown[] = [];
+  const events = ["r1", "c1", "gone"].map((jobId) => ({ payload: { jobId } }));
+  await done.run({ events, signal: new AbortController().signal, complete: async (e: unknown) => void completed.push(e) } as never);
+  expect(seen).toEqual(["review:r1", "code:c1"]);
+  expect(completed).toHaveLength(1);
+  expect(done.backoffMs).toEqual([1, 2]);
+});
+
+describe("the review runner", () => {
+  const spec = { project: "group/app", iid: 3, headSha: "a".repeat(40), context: "## CI job plan\n+ create", minConfidence: 7 };
+  const job = (o: object = {}) => ({ id: "00000000-0000-4000-8000-000000000000", kind: "review", attempt: 1, spec: { ...spec, ...o } }) as ClaimedJob;
+
+  /** A stand-in engine: it writes what it was given as the result. */
+  function host(status: string) {
+    const dir = mkdtempSync(join(tmpdir(), "review-test-"));
+    dirs.push(dir);
+    const engine = join(dir, "engine.cjs");
+    writeFileSync(
+      engine,
+      `const fs = require("node:fs"); const out = process.argv.find((a) => a.startsWith("--json-output=")).slice(14);
+       fs.writeFileSync(out, JSON.stringify({ schema_version: "1.0", status: ${JSON.stringify(status)}, argv: process.argv.slice(2), env: process.env, context: fs.readFileSync(process.env.PR_AGENT_ARTIFACT_PATH, "utf8") }));`,
+    );
+    chmodSync(engine, 0o700);
+    const config = reviewHostSchema.parse({ moose: { url: "https://relay.example.com" }, gitlab: { url: "https://gitlab.example.com/" }, projects: ["group/app"], engine: { command: [process.execPath, engine] } });
+    return reviewHost({ config, env: { PATH: process.env.PATH, MOOSE_RUNNER_KEY: "key", GITLAB__URL: "https://elsewhere.example.com", PR_AGENT_ARTIFACT_PATH: "/etc/passwd" }, log: { info: () => {}, warn: () => {} } });
+  }
+
+  it("runs the engine on the commit, with its own secrets kept from it", async () => {
+    const got = await host("ok").execute(job(), new AbortController().signal);
+    expect(got.state).toBe("succeeded");
+    const r = got.result as { argv: string[]; env: Record<string, string>; context: string };
+    expect(r.argv).toContain("--pr_url=https://gitlab.example.com/group/app/-/merge_requests/3");
+    expect(r.argv).toContain(`--head-commit=${"a".repeat(40)}`);
+    expect(r.argv).toContain("--pr_reviewer.min_finding_confidence=7");
+    expect(r.env).not.toHaveProperty("MOOSE_RUNNER_KEY");
+    expect(r.env.GITLAB__URL).toBe("https://gitlab.example.com");
+    expect(r.context).toBe(spec.context);
+    expect(() => readFileSync(r.env.PR_AGENT_ARTIFACT_PATH!)).toThrow();
+  });
+
+  it("reports an engine error as a failed job, and refuses other projects", async () => {
+    expect((await host("error").execute(job(), new AbortController().signal)).state).toBe("failed");
+    await expect(host("ok").execute(job({ project: "group/other" }), new AbortController().signal)).rejects.toThrow("not configured");
+  });
+});

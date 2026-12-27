@@ -52,11 +52,14 @@ import { createConfluence, createOutbox, type SlackApi } from "./outbox/index.js
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
 import { createClusterReader } from "./cluster-reader/tool.js";
+import { jobDoneHandler } from "./job-queue/done.js";
 import { PgWorkspaceJobs } from "./job-queue/pg-store.js";
 import { createJobQueue } from "./job-queue/queue.js";
 import { createSlack } from "./entries/slack.js";
 import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
+import { createReview } from "./review/index.js";
+import { reviewRecords } from "./review/store.js";
 import { Router } from "./router/index.js";
 import { buildRoutes, hasAgentRoutes } from "./router/registry.js";
 import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPacks, type RunManager } from "./runs/index.js";
@@ -145,7 +148,7 @@ const writeControls = createWriteControls({ cfg, db: database, post: (channel, t
 if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords())];
+const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords)];
 // Config validation has made sure GitLab comes with the database.
 const gitlabApi = cfg.gitlab && new GitlabApi({ baseUrl: cfg.gitlab.baseUrl, token: cfg.secrets.gitlab!.token });
 const replies =
@@ -179,6 +182,7 @@ const durable =
     triage: () => triage,
     log,
   });
+const gitlabMetrics = () => ({ render: () => [...gitlab!.render(), ...(review?.render() ?? [])] });
 const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.worker] : []) };
 
 // The task center: the Slack command, and the API the console and other callers read.
@@ -203,6 +207,7 @@ const codeChanges =
     log,
   });
 let pipelineWatch: Poller | undefined;
+let reviewWatch: Poller | undefined;
 const handover =
   cfg.handover.enabled && database
     ? new HandoverCommands({
@@ -228,6 +233,24 @@ const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig
 const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, poster: () => cardPoster, log });
 const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
+
+// Merge request review (docs/code-review.md). Config validation has made sure of the database, GitLab and a runner.
+const review =
+  cfg.review && cfg.review.mode !== "off"
+    ? createReview({
+        cfg: cfg.review,
+        gitlabUrl: cfg.gitlab!.baseUrl,
+        api: gitlabApi!,
+        db: database!,
+        jobs: new PgWorkspaceJobs(),
+        sessions: new PgSessions(),
+        outbox: new PgReplyOutbox(),
+        mayWrite: writeControls!.mayClaim,
+        ...(catalog && { catalog }),
+        ...(cfg.jira.baseUrl && cfg.secrets.jira && { jira: new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token }) }),
+        log,
+      })
+    : undefined;
 
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
 // Slack entry on each alert event.
@@ -342,6 +365,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // Not awaited: a pass can take long, and the next Pod's covers what it leaves.
   void gitlabReconciler?.stop();
   void pipelineWatch?.stop();
+  void reviewWatch?.stop();
   try {
     await slackEntry.stop(); // stop accepting new events
   } catch (err) {
@@ -421,10 +445,14 @@ if (cfg.gitlab) {
     outbox: new PgReplyOutbox(),
     log,
     ...(codeChanges && { fix: codeChanges.fix }),
+    ...(review && { review }),
   });
   inbox!.worker.handle(GITLAB_EVENT, gitlab.handler);
 }
-if (codeChanges) inbox!.worker.handle(JOB_DONE, codeChanges.handler);
+if (codeChanges || review) {
+  const byKind = { ...(codeChanges && { code: codeChanges.handler }), ...(review && { review: review.handler }) };
+  inbox!.worker.handle(JOB_DONE, jobDoneHandler({ db: database!, jobs: new PgWorkspaceJobs(), byKind, log }));
+}
 
 // Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the same port as the peers.
 const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
@@ -608,7 +636,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(database && { database }),
       // Two workers, one set of series: counters summed.
       ...(inbox && { inbox: inboxMetrics }),
-      ...(gitlab && { gitlab }),
+      ...(gitlab && { gitlab: gitlabMetrics() }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
@@ -619,7 +647,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
 
 // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
 if (!port && Object.keys(apiRoutes).length > 0) {
-  const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(gitlab && { gitlab }), draining: () => shuttingDown });
+  const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(gitlab && { gitlab: gitlabMetrics() }), draining: () => shuttingDown });
   port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
   await port.listen(cfg.o2Gateway.port);
   log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");
@@ -634,6 +662,7 @@ if (gitlab) {
 // After the handlers are registered.
 inbox?.worker.start();
 pipelineWatch = codeChanges?.startWatching();
+reviewWatch = review?.startWatching();
 durable?.worker.start();
 actions?.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });

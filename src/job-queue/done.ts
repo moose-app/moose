@@ -1,0 +1,36 @@
+import type { Logger } from "pino";
+import type { Handler } from "../inbox/worker.js";
+import type { Transactor } from "../store/index.js";
+import type { JobKind, WorkspaceJobs } from "../store/jobs.js";
+
+// The inbox takes one handler per kind of event: this one hands each finished job to the handler of the job's kind.
+
+export function jobDoneHandler(o: { db: Transactor; jobs: Pick<WorkspaceJobs, "get">; byKind: Partial<Record<JobKind, Handler>>; log: Pick<Logger, "warn"> }): Handler {
+  const jobId = (e: { payload: unknown }) => String((e.payload as { jobId?: unknown }).jobId);
+  const kindOf = (id: string) => o.db.transaction(async (tx) => (await o.jobs.get(tx, id))?.kind);
+  const handlers = Object.values(o.byKind);
+  // The longest schedule: one waits for GitLab through an outage.
+  const backoffMs = handlers.map((h) => h.backoffMs ?? []).sort((a, b) => b.length - a.length)[0];
+  return {
+    ...(backoffMs?.length && { backoffMs }),
+    async run(batch) {
+      for (const e of batch.events) {
+        if (batch.signal.aborted) return;
+        const kind = await kindOf(jobId(e));
+        const handler = kind && o.byKind[kind];
+        if (handler) {
+          await handler.run({ ...batch, events: [e] });
+        } else {
+          o.log.warn({ jobId: jobId(e), kind }, "a finished job nothing handles");
+          await batch.complete([e]);
+        }
+      }
+    },
+    async dead(tx, events, error) {
+      for (const e of events) {
+        const kind = (await o.jobs.get(tx, jobId(e)))?.kind;
+        await (kind && o.byKind[kind])?.dead?.(tx, [e], error);
+      }
+    },
+  };
+}
