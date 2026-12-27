@@ -54,7 +54,7 @@ database is unreachable) its database features refuse, and it checks again every
 ## Event inbox
 
 Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
-lease with a rising number (`session_leases`). No entry stores to it yet. The worker claims only kinds it has a handler
+lease with a rising number (`session_leases`). The GitLab entry (`gitlab`) stores to it. The worker claims only kinds it has a handler
 for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
 
 The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source
@@ -68,7 +68,8 @@ config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
 ```
 
-A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`. A run that was cut off by a
+A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`; a kind may set its own waits (GitLab
+comments: 6 retries over about two hours), and an error's `retryAfterMs` lengthens one, up to an hour. A run that was cut off by a
 lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
 `neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
 `neotags_inbox_dead_total`. Alert on `increase(neotags_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
@@ -117,6 +118,37 @@ SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('u
 
 A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
 marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
+
+## Tasks
+
+With the database, what is followed to completion is a task: at most one per session, its state derived by code from
+the session's jobs, inbox events, lease, unsent replies and pending timers. `tasks add [title]` in a Slack thread makes
+one; `tasks` lists the open ones, to the sender alone. The console and other callers read
+[the task API](api/tasks.openapi.yaml):
+
+```yaml
+config:
+  tasksApi: { callers: { console: { keyFromEnv: MOOSE_TASKS_CONSOLE_KEY } } }   # served on o2Gateway.port
+networkPolicy:
+  tasksApi: [...]                                                               # who may reach it
+```
+
+A key is at least 32 characters. Everyone behind a caller sees every task's title, owner and next step; content that
+not everyone in the company may read is never returned. The Slack command refuses guests, external and app accounts.
+`tasks` is now a built-in route name: an agent route or peer of that name stops startup.
+
+| State | When (the first that holds) |
+|---|---|
+| `cancelled` | a person cancelled it |
+| `running` | a run holds the session, or a job runs |
+| `queued` | a job, event or unsent reply waits |
+| `waiting_external` | a timer is pending |
+| `failed` | the last job failed, or an event died since and none was done after it |
+| `done` | the last job succeeded |
+| `waiting_human` | otherwise |
+
+Cancelling leaves queued events and unsent replies in place, so a handler of queued events must check that the task is
+not cancelled before it acts.
 
 ## When the database fails
 

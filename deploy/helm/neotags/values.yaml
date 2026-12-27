@@ -80,6 +80,9 @@ config:
   # gateway off. Each caller's key comes from the Secret (keyFromEnv). The chart adds the ports and lets the Pods
   # labelled app.kubernetes.io/component: <bot name>-job in (networkPolicy).
   # jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
+  # The task API (docs/api/tasks.openapi.yaml), on o2Gateway.port; needs config.database. A caller's key opens it,
+  # from the Secret; name its Pods in networkPolicy.tasksApi.
+  # tasksApi: { callers: { console: { keyFromEnv: MOOSE_TASKS_CONSOLE_KEY } } }
   # Alert admission (docs/design/013-alert-admission.md): POST /internal/v1/admissions on the jobsApi port, with its
   # own key (O2_ADMISSION_KEY in the Secret, different from every other key). Needs jobsApi.enabled; the alert engine's
   # Pods go in networkPolicy.jobsApi.
@@ -101,9 +104,20 @@ config:
     refs: {}                      # single reference files of other packs
   # PostgreSQL for process state (docs/database.md). The URL, of the runtime account, comes from the Secret.
   # database: { urlFromEnv: DATABASE_URL, poolSize: 10 }
+  # GitLab merge request comments (README "GitLab"). Needs database; Secret: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET. Set
+  # networkPolicy.gitlab with it, and add GitLab to networkPolicy.egress when that is set.
+  # gitlab: { baseUrl: "https://gitlab.example.com", projects: [group/project] }
   telemetry:
     captureContent: false   # true: prompts/replies on trace spans (see config example)
   logLevel: info
+
+# A public route for GitLab's webhooks, /gitlab/webhook only; needs config.gitlab.
+gitlabIngress:
+  enabled: false
+  host: ""
+  className: ""
+  annotations: {}
+  tls: []
 
 # `migrate` as a Helm hook Job, before each install and upgrade (docs/database.md). Its Secret holds only
 # DATABASE_MIGRATION_URL, the account that owns the tables; the bot never gets it.
@@ -155,7 +169,7 @@ routinesJob:
 # while rotating; a different Ed25519 PKCS#8 PEM from the peer relay's), and with config.peers the peers' keys (keyFromEnv, and
 # nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
 # and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating), and with config.jobQueue
-# each runner's (keyFromEnv, and nextKeyFromEnv while rotating).
+# each runner's (keyFromEnv, and nextKeyFromEnv while rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET.
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
 # Empty: no Secret is mounted (neotags then needs awsSecretsManager or extraEnv for its credentials).
 existingSecret: neotags-secrets
@@ -263,9 +277,13 @@ networkPolicy:
   # Required while any peer's state is not off or a cluster reader is configured (add the readers' sources): an empty
   # list would block them all.
   peerRelay: []
+  # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab.
+  gitlab: []
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).
   jobsApi: []
+  # Callers of the task API (config.tasksApi), e.g. the console's Pods. Required while it has callers.
+  tasksApi: []
   # Peers that scrape GET /metrics on the agent port, e.g. the metrics agent's namespace and Pods. Empty: none. A
   # NetworkPolicy cannot tell paths apart, so they also reach the O2 entry and internal API, which check their keys.
   metrics: []

@@ -57,8 +57,9 @@ const renderLlmMetrics = (): string[] => [
 
 export interface MetricsOptions {
   /** The `agent` pool: runs holding one of agent.concurrency.total. */
-  runs: Pick<RunManager, "stats">;
-  capacity: number;
+  runs?: Pick<RunManager, "stats">;
+  /** With `runs`. */
+  capacity?: number;
   /** The `job` pool, jobsApi.concurrency; absent when jobsApi is off. Routine engine steps hold these slots too. */
   jobSlots?: Pick<Slots, "held" | "waiting" | "size">;
   draining: () => boolean;
@@ -71,17 +72,19 @@ export interface MetricsOptions {
   /** Present when a database is configured. */
   database?: Pick<Database, "render">;
   inbox?: Pick<InboxWorker, "render">;
+  gitlab?: { render(): string[] };
 }
 
 /** Renders the metrics page on each call. */
 export function createMetrics(o: MetricsOptions): () => string {
   return () => {
-    const agent = o.runs.stats();
     const job = o.jobSlots ? { running: o.jobSlots.held, queued: o.jobSlots.waiting } : { running: 0, queued: 0 };
-    const pools = [
-      ["agent", agent, o.capacity],
-      ["job", job, o.jobSlots?.size ?? 0],
-    ] as const;
+    const pools = o.runs
+      ? ([
+          ["agent", o.runs.stats(), o.capacity ?? 0],
+          ["job", job, o.jobSlots?.size ?? 0],
+        ] as const)
+      : [];
     return [
       "# HELP neotags_runs Runs on this Pod, by pool and state.",
       "# TYPE neotags_runs gauge",
@@ -101,6 +104,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.catalog?.render() ?? []),
       ...(o.database?.render() ?? []),
       ...(o.inbox?.render() ?? []),
+      ...(o.gitlab?.render() ?? []),
       "",
     ].join("\n");
   };

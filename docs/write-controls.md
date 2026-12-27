@@ -10,7 +10,7 @@ there is no `stop` command.
 | `actions` (default) | production actions |
 | `writes` | production actions and every other write |
 
-Queries, triage and Slack replies (routines' Slack reports included) go on at both levels.
+Queries, triage, Slack replies (routines' Slack reports included) and replies to GitLab comments go on at both levels.
 
 A stop covers everything, or a `cluster`, a `service` and an `action` type. **It also covers whatever does not name a
 field it sets:** a knowledge base write names no cluster, so `stop writes cluster=c1` refuses it. Values are compared as
@@ -29,7 +29,7 @@ The writes behind the `writes` level today, by action type:
 A `writes` stop and a change freeze both hold the job queue: no runner is handed a job, of either kind, until it ends.
 A job names no cluster or service, so a stop or freeze scoped to one holds it too; one scoped to an `action` other than
 `code` does not. An `actions` stop holds no job. When the controls cannot be read, the claim fails and nothing is handed
-out. Queued jobs wait and run after the stop; nothing in Slack or the API cancels one yet.
+out. Queued jobs wait and run after the stop; cancelling its [task](database.md#tasks) cancels one.
 
 A job already running is not interrupted: its heartbeats extend the lease and its result is stored and wakes its
 session. A lost one is not handed to another runner while held. Whatever publishes a result (a push, a merge request, a

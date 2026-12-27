@@ -10,11 +10,13 @@ import type { InboxStats } from "./pg.js";
 
 export const MAX_RETRIES = 3;
 const MAX_ATTEMPTS = 1 + MAX_RETRIES;
-/** Past this, events go dead without a notice that still fails: it must not hold their session for good. */
-const NOTICE_ATTEMPTS = MAX_ATTEMPTS + 2;
+/** This many claims past the last, events go dead without a notice that still fails: it must not hold their session for good. */
+const NOTICE_EXTRA = 2;
 /** SQLSTATEs another try mends, besides an outage: serialization failure and deadlock. */
 const PASSING_SQLSTATES = new Set(["40001", "40P01"]);
 const BACKOFF_MS = [2_000, 10_000, 60_000];
+/** The most an error's `retryAfterMs` can ask for. */
+const MAX_RETRY_AFTER_MS = 3_600_000;
 const ERROR_CHARS = 2000;
 const WAIT_BUCKETS = [0.5, 1, 2, 5, 10, 30, 60];
 
@@ -34,12 +36,20 @@ export interface Batch {
   signal: AbortSignal;
   /** A transaction that commits only while this run holds the session; LeaseLost otherwise. */
   write<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /**
+   * Completes some of the events now, with `commit`'s writes, so that a later failure of the run retries and counts
+   * only the others.
+   */
+  complete(events: InboxEvent[], commit?: (tx: Tx) => Promise<unknown>): Promise<void>;
 }
 
 export interface Handler {
+  /** The waits before this kind's retries, one for each, instead of the worker's. */
+  backoffMs?: number[];
   /**
-   * Throw to retry (MAX_RETRIES times, with backoff), PermanentError to give up. A returned function writes in the
-   * transaction that completes the events: both happen or neither does.
+   * Throw to retry (MAX_RETRIES times or `backoffMs`, with backoff; an error's `retryAfterMs` lengthens the wait),
+   * PermanentError to give up. A returned function writes in the transaction that completes the events: both happen or
+   * neither does.
    */
   run(batch: Batch): Promise<void | ((tx: Tx) => Promise<void>)>;
   /** Tells the owner, in the transaction that declares the events dead. */
@@ -67,6 +77,9 @@ interface Running {
   abort: AbortController;
   done: Promise<void>;
 }
+
+/** `backoffMs` is one wait per retry. */
+const maxAttempts = (handler: Handler | undefined) => (handler?.backoffMs ? 1 + handler.backoffMs.length : MAX_ATTEMPTS);
 
 export class InboxWorker {
   private o: Required<WorkerOptions>;
@@ -250,29 +263,38 @@ export class InboxWorker {
   private async runEvents(lease: SessionLease, events: InboxEvent[], signal: AbortSignal, write: Batch["write"]): Promise<boolean> {
     const handler = this.handlers.get(events[0]!.kind);
     // Claimed too often: its runs ended without an outcome, as when it takes the process down.
-    const poison = events.filter((e) => e.attempts > MAX_ATTEMPTS);
+    const max = maxAttempts(handler);
+    const poison = events.filter((e) => e.attempts > max);
     if (poison.length) {
-      const error = new PermanentError(poison[0]!.lastError ?? `claimed ${MAX_ATTEMPTS} times without an outcome`);
+      const error = new PermanentError(poison[0]!.lastError ?? `claimed ${max} times without an outcome`);
       if (!(await this.fail(lease, handler, poison, error))) return false;
     }
-    const batch = events.filter((e) => e.attempts <= MAX_ATTEMPTS);
+    const batch = events.filter((e) => e.attempts <= max);
     if (!batch.length || signal.aborted) return true;
     // At the outcome, so that a run handed back is not counted twice.
     const observe = () => batch.forEach((e) => e.attempts === 1 && this.observeWait(e.waitedMs / 1000));
+    let left = batch;
+    const complete: Batch["complete"] = async (done, commit) => {
+      await write(async (tx) => {
+        await commit?.(tx);
+        await this.o.inbox.complete(tx, lease, done.map((e) => e.id));
+      });
+      left = left.filter((e) => !done.includes(e));
+    };
     try {
       if (!handler) throw new Error(`no handler for event kind "${batch[0]!.kind}"`);
-      const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal, write });
+      const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal, write, complete });
       // A handler may return early on abort: what it did not finish must not be completed.
       if (signal.aborted) return true;
       await write(async (tx) => {
         await commit?.(tx);
-        await this.o.inbox.complete(tx, lease, batch.map((e) => e.id));
+        await this.o.inbox.complete(tx, lease, left.map((e) => e.id));
       });
     } catch (err) {
       // Stopped, not failed.
       if (signal.aborted) return true;
       observe();
-      return this.fail(lease, handler, batch, err);
+      return this.fail(lease, handler, left, err);
     }
     observe();
     return true;
@@ -280,16 +302,19 @@ export class InboxWorker {
 
   /** False when nothing was recorded. */
   private async fail(lease: SessionLease, handler: Handler | undefined, events: InboxEvent[], err: unknown): Promise<boolean> {
-    const { db, inbox, log, backoffMs } = this.o;
+    const { db, inbox, log } = this.o;
+    const backoffMs = handler?.backoffMs ?? this.o.backoffMs;
+    const max = maxAttempts(handler);
+    const retryAfter = Math.min((err as { retryAfterMs?: number } | null)?.retryAfterMs ?? 0, MAX_RETRY_AFTER_MS);
     const error = redact(err instanceof Error ? err.message : String(err)).text.slice(0, ERROR_CHARS);
-    const dead = events.filter((e) => err instanceof PermanentError || e.attempts >= MAX_ATTEMPTS);
+    const dead = events.filter((e) => err instanceof PermanentError || e.attempts >= max);
     const retry = events.filter((e) => !dead.includes(e));
     const about = { session: lease.sessionId, kind: events[0]!.kind, err: error };
     const record = (tell: boolean) =>
       db.transaction(async (tx) => {
         if (retry.length) {
           const wait = backoffMs[Math.min(Math.max(...retry.map((e) => e.attempts)), backoffMs.length) - 1]!;
-          await inbox.fail(tx, lease, retry.map((e) => e.id), { error, retryAt: new Date(Date.now() + wait) });
+          await inbox.fail(tx, lease, retry.map((e) => e.id), { error, retryAt: new Date(Date.now() + Math.max(wait, retryAfter)) });
         }
         if (dead.length) {
           await inbox.fail(tx, lease, dead.map((e) => e.id), { error });
@@ -300,7 +325,7 @@ export class InboxWorker {
       await record(true).catch(async (e: unknown) => {
         // An outage or a deadlock passes: the notice is tried again with the events, not dropped.
         const passing = e instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((e as { code?: string }).code ?? "");
-        if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing && dead.every((d) => d.attempts <= NOTICE_ATTEMPTS))) throw e;
+        if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing && dead.every((d) => d.attempts <= max + NOTICE_EXTRA))) throw e;
         // A broken notice must not keep the events alive for good.
         log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events");
         await record(false);
