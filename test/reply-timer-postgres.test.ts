@@ -65,6 +65,26 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
       for (let i = 0; i < n; i++) await timers.schedule(tx, { sessionId: randomUUID(), key: randomUUID(), dueAt: new Date(Date.now() - 3_600_000), purpose: "recheck", data: [1] });
     });
 
+  it("keeps a thread to one live reply while another claim is still open", async () => {
+    await empty();
+    const outbox = new PgReplyOutbox();
+    const session = randomUUID();
+    const add = (key: string) => other.transaction((tx) => outbox.add(tx, { idempotencyKey: key, sessionId: session, target: { kind: "x", channel: "A" }, body: {} }));
+    const claim = (tx: Tx) => outbox.claim(tx, { holder: "w", ttlMs: 60_000, limit: 10, perChannel: 1 });
+    await add("retried");
+    const [first] = await db.transaction(claim);
+    await db.transaction((tx) => outbox.fail(tx, first!.lease, { error: "x", retryAt: new Date(0) }));
+    let second: ReturnType<typeof claim> | undefined;
+    await db.transaction(async (tx) => {
+      expect(await claim(tx)).toHaveLength(1);
+      // Untried, so it would be the thread's first for a claim that does not see the one above.
+      await add("new");
+      second = other.transaction(claim);
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    expect(await second).toEqual([]);
+  });
+
   it("fires each timer once with two replicas scanning at once, an hour late too", async () => {
     await empty();
     await late(250);

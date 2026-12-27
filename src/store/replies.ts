@@ -43,6 +43,12 @@ export interface ClaimedReply {
   maybeSent: boolean;
 }
 
+export interface ChannelRoom {
+  kind: string;
+  channel: string;
+  max: number;
+}
+
 export interface ReplyOutbox {
   /** Records a reply; one with the same idempotency key changes nothing and returns `duplicate`. */
   add(tx: Tx, reply: NewReply): Promise<{ id: string; duplicate: boolean }>;
@@ -51,9 +57,10 @@ export interface ReplyOutbox {
    * Concurrent callers get different replies. No order is promised across claims. With `perChannel`, at most one per
    * thread (`target.kind`, `channel` and `threadTs`; without `threadTs`, the channel's own), the least claimed and then
    * the oldest, so that one that keeps failing does not hold up the rest; none of a thread that has a live lease; and no
-   * more than would give the channel `perChannel` live leases.
+   * more than would give the channel `perChannel` live leases. `room` lowers that for the channels it names: this
+   * claim takes at most `max` of one.
    */
-  claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; perChannel?: number }): Promise<ClaimedReply[]>;
+  claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; perChannel?: number; room?: ChannelRoom[] }): Promise<ClaimedReply[]>;
   /**
    * Extends the lease; LeaseLost if another has taken the reply. A claim of several shares one ttl: call this just
    * before posting each.

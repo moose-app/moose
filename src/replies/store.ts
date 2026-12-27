@@ -1,6 +1,6 @@
 import { pgTx } from "../db/index.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
-import type { NewReply, Receipt, Reply, ReplyLease, ReplyOutbox, ReplyState } from "../store/replies.js";
+import type { ChannelRoom, NewReply, Receipt, Reply, ReplyLease, ReplyOutbox, ReplyState } from "../store/replies.js";
 
 // The ReplyOutbox contract on PostgreSQL. Leases run on the database's clock; `retryAt` is compared with the Pod's,
 // which set it.
@@ -54,8 +54,10 @@ export class PgReplyOutbox implements ReplyOutbox {
     return { id: found.rows[0]!.id, duplicate: true };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; perChannel?: number }) {
-    // A claim racing another picks the same row per thread, and then skips it: locked, or no longer due.
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; perChannel?: number; room?: ChannelRoom[] }) {
+    // The limits count live leases, so one such claim at a time, until it commits. A statement of its own: the claim's
+    // snapshot must be taken after the lock.
+    if (o.perChannel !== undefined) await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtext('reply_outbox.claim'))");
     const { rows } = await pgTx(tx).query<Row>(
       `WITH live AS (
          SELECT target->>'kind' AS kind, target->>'channel' AS channel, target->>'threadTs' AS thread FROM reply_outbox
@@ -71,6 +73,8 @@ export class PgReplyOutbox implements ReplyOutbox {
        ), room AS (
          SELECT id FROM (SELECT id, kind, channel, row_number() OVER (PARTITION BY kind, channel ORDER BY attempts, seq) AS n FROM head) h
          WHERE n <= $5::int - (SELECT count(*) FROM live WHERE live.kind = h.kind AND live.channel IS NOT DISTINCT FROM h.channel)
+           AND n <= coalesce((SELECT f.max FROM jsonb_to_recordset($6::jsonb) AS f(kind text, channel text, max int)
+             WHERE f.kind = h.kind AND f.channel = h.channel), n)
        ), due AS (
          SELECT id FROM reply_outbox
          WHERE ${DUE} AND ($5::int IS NULL OR id IN (SELECT id FROM room))
@@ -79,7 +83,7 @@ export class PgReplyOutbox implements ReplyOutbox {
        UPDATE reply_outbox r SET maybe_sent = r.maybe_sent OR r.state = 'sending', state = 'sending', epoch = r.epoch + 1,
          attempts = r.attempts + 1, holder = $1, expires_at = ${LEASE_END("$2")}
        FROM due WHERE r.id = due.id RETURNING r.*`,
-      [o.holder, o.ttlMs, o.limit, new Date(), o.perChannel ?? null],
+      [o.holder, o.ttlMs, o.limit, new Date(), o.perChannel ?? null, JSON.stringify(o.room ?? [])],
     );
     return rows
       .sort((a, b) => Number(a.seq) - Number(b.seq))

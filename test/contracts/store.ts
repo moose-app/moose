@@ -349,6 +349,20 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(keys(await run(three))).toEqual(["2"]);
     });
 
+    it("claims no more of a channel than `room` leaves it", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      const to = (channel: string, key: string) => ({ ...reply(session, `${session}-${key}`), target: { kind: "slack", channel, threadTs: key } });
+      for (const r of [to("A", "1"), to("B", "2"), to("A", "3"), to("B", "4"), to("A", "5"), to("C", "6")]) await run((s, tx) => s.add(tx, r));
+      const room = [{ kind: "slack", channel: "A", max: 2 }, { kind: "slack", channel: "B", max: 0 }, { kind: "gitlab", channel: "C", max: 0 }];
+      const claim = () => run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 3, perChannel: 10, room }));
+      const keys = async () => (await claim()).map((c) => c.reply.idempotencyKey.slice(session.length + 1));
+      // "B" takes none of the limit.
+      expect(await keys()).toEqual(["1", "3", "6"]);
+      // Of this claim, whatever is already live.
+      expect(await keys()).toEqual(["5"]);
+    });
+
     it("lets a channel's untried replies go before one that was claimed", async () => {
       const { run } = await open(make);
       const session = randomUUID();
