@@ -16,7 +16,7 @@ Moose should answer with **everything it can reach** and should **work with othe
 | S6 | A peer is unavailable, slow, or wrong. | Triage still answers, says what it could not see, and does not present a peer's claim as established. |
 | S7 | Another team registers their agent. | A config entry and a test set, no change to Moose's code. |
 | S8 | Later: GitHub/GitLab events, other agents calling Moose, actions with approval, long-term incident memory. | Room in the structure, no rebuild. |
-| S9 | A code review agent (its own team's, its own entry) reviews a PR/MR and should know the service's owner, runbook, past incidents and discussions; Moose's triage should use it to judge recent changes. | Moose both consumes it as a peer and offers it read-only context (§15). |
+| S9 | A code review agent (its own team's, its own entry) reviews a PR/MR and should know the service's owner, runbook, past incidents and discussions; Moose's triage should use it to judge recent changes. | Moose both consumes it as a peer and offers it read-only context (§15). *(019: the review agent is Moose's own.)* |
 
 ## 2. Principles
 
@@ -139,7 +139,7 @@ interface ToolProvider {
 | Peers | `ask_peer { peer, skill, question, params? }` (§7; 015 §4) | the only provider with `trust: agent` |
 | Catalog (when it exists) | `search`, `get`: owner, on-call, runbook, dependencies, last deploy | an MCP server owned elsewhere |
 
-Rules: a capability lists provider groups, not tools; the guard, argument allowlists, query limits and output redaction apply to every provider as they do to MCP now; a capability that lists many tools gets deferred loading so the prompt stays small; a `write` provider is not enabled in this design and needs the approval step in §10 first (one exception, decided in 019: for a coding job, code pushes its own branch and opens a PR, which a person reviews).
+Rules: a capability lists provider groups, not tools; the guard, argument allowlists, query limits and output redaction apply to every provider as they do to MCP now; a capability that lists many tools gets deferred loading so the prompt stays small; a `write` provider is not enabled in this design and needs the approval step in §10 first (one exception, decided in 019: for a coding job, code pushes its own branch and opens a PR, which a person reviews; in a public repo a person approves the diff before the push).
 
 ## 7. Peers
 
@@ -192,7 +192,7 @@ Triage's outcome set widens from `real | false_positive | duplicate | unconfirme
 | New entry (GitHub, GitLab, A2A in, other chat) | a key derivation and a Principal producer | the entry and its capabilities |
 | New source | a `ToolProvider` | the provider and its entry on a capability's allowlist |
 | New kind of peer (MCP-only, Slack-bot-only) | `transport` in the registry | an adapter behind the Delegator |
-| Other agents calling Moose | the work object and run API are what 003's internal API already exposes; Principal covers a calling agent | first a read-only context server (§15), later an A2A server over runs |
+| Other agents calling Moose | the work object and run API are what 003's internal API already exposes; Principal covers a calling agent | first a read-only context server (§15), later an A2A server over runs *(019: no context server for code review.)* |
 | Actions and remediation | `effect: write` on providers | an approval step: a Principal with the right to approve, a recorded decision on the work object, per-tool risk class; none enabled before it |
 | Multi-hop agents | a hop count in the request and the one-hop rule as a configured limit | trust propagation rules per hop |
 | Long-term memory | work-object records are structured and searchable by alert and service | an index over past records as a `curated` provider; poisoning rules (only code writes, entries carry provenance) |
@@ -219,7 +219,7 @@ Each phase ships alone; behavior is unchanged until the change it names.
 | Phase | Scope | Pick up when / exit |
 |---|---|---|
 | **P0 Foundations** | Replay harness and routing-set format (synthetic fixtures). `Principal` produced at every entry. Ledger entries widened with `source`, `trust`, `digest`; triage is the only writer. `gen_ai.conversation.id` carries a stable investigation id. | Now. Exit: the harness grades existing triage; every entry makes a Principal; triage output unchanged. |
-| **P1 Work object** | `src/work/` grown from `TriageState`; keys and bindings; `Notifier.send()` receipts; triage, its follow-up and the panel run as modes on the work object. | After P0. Exit: an alert in two channels and the panel share one ledger; a follow-up cites the first run's `E#`; no regression on the harness. |
+| **P1 Work object** | `src/work/` grown from `TriageState`; keys and bindings; `Notifier.send()` receipts; triage, its follow-up and the panel run as modes on the work object. | After P0. Exit: an alert in two channels and the panel share one ledger; a follow-up cites the first run's `E#`; no regression on the harness. *(019: the work object is stored in PostgreSQL.)* |
 | **P2 Tool plane** | Providers for KB and Slack; per-capability allowlists in place of `mcp.only [server]`; `ask` capability; verifier; `inconclusive` and `partial` outcomes with blind spots. Code skills stay. | After P1. Exit: a synthetic incident cites KB, O2 and Slack in one `E#` namespace; a failed source appears as a blind spot. |
 | **P3 Peers** | Delegator, `peers.yaml`, delegate capability, `ask_peer`, signed requester, budgets, unfurls off; the networking team's agent in shadow, then on. Tests against a fake relay peer (015 §12). | The **delegate** half can start beside P0 and P1 for the networking team; **consult** from triage runs on triage's own ledger (015 §3.3) and starts with it; consult from other runs needs P1. Exit: owner reviews a week of shadow decisions; peer routing beats the baseline; no peer answer posted without provenance. |
 | **P4 Grow** | Children investigators, catalog provider, `steer`, shortlist, registry in a config repo, A2A server. | When the earlier phases show the need. |
@@ -245,7 +245,7 @@ Each phase ships alone; behavior is unchanged until the change it names.
 
 ## 15. Worked extension: a code review agent
 
-> **Replaced by [019](019-state-store-and-coding-runners.md):** code review is Moose's own capability, not another team's peer agent.
+> **Replaced by [019](019-state-store-and-coding-runners.md):** code review is Moose's own capability, not another team's peer agent. §15.3's visibility rule for review comments stays.
 
 A team runs its own agent that reviews pull and merge requests. It has its own entry (the VCS webhook), its own prompts and its own comments on the PR. It should stay that way: Moose does not take over its entry. Two directions are added, and both are additions on the structure above.
 

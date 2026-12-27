@@ -1,6 +1,6 @@
 # neotags — Design 004: Shared state across replicas (Redis)
 
-Status: **v1** · Date: 2026-12-01
+Status: **v1** · Date: 2026-12-01 · Amended by: [019](019-state-store-and-coding-runners.md) (§1 there: events that go through its inbox are deduped and serialized in PostgreSQL, not Redis)
 
 With more than one replica, two pieces of state can no longer live only in a Pod's memory: Slack event dedupe (a retry can land on another Pod and be handled twice) and the one-run-per-session lock (two mentions in one thread can run on two Pods at once). Both move to Redis (or Valkey) when `redis` is configured. Without it they stay in memory, exactly as before: one replica, tests, local runs.
 

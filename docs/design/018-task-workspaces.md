@@ -195,7 +195,7 @@ stateDiagram-v2
 
 ## 7. Security
 
-> **019:** kept: no write credential with the code, the egress allowlist, no internal data beyond the brief, own branches only, no pipeline changes, the secret check, no CI secrets, approval before a public publish. Replaced: nothing secret inside the workspace (the host holds a model key and a read-only git token, apart from the harness's user), gVisor and NetworkPolicy.
+> **019:** kept: no write credential with the code, the egress allowlist, no internal data beyond the brief, own branches only, no pipeline changes, the secret and internal-name check, short-lived tokens, no CI secrets, approval before a public publish. Replaced: nothing secret inside the workspace (the host holds a model key and a read-only git token, apart from the harness's user), gVisor and NetworkPolicy.
 
 A workspace runs code nobody has reviewed, chosen by a model that has read text from strangers. We assume both can turn hostile. This table is the whole security story; the notes below explain the less obvious rows.
 
@@ -220,7 +220,7 @@ A workspace runs code nobody has reviewed, chosen by a model that has read text 
 
 ## 8. Who decides what
 
-> **019:** kept.
+> **019:** kept, narrowed for the first backend: only the operating team starts a job, directly or by review feedback.
 
 014 allows only reads until there is an approval step. This design adds one narrow case, where the PR is that step:
 
@@ -245,7 +245,7 @@ A workspace runs code nobody has reviewed, chosen by a model that has read text 
 
 ## 9. Tasks and the event log
 
-> **019:** replaced: the record is in PostgreSQL, claims are leases, and a lost job re-runs from its commit. A task belongs to a session rather than becoming a kind of work object, and code derives its state. Kept: Moose logs its own calls before they run; two automatic CI fixes.
+> **019:** replaced: the record is in PostgreSQL, claims are leases, and a lost job re-runs from its commit. A task belongs to a session rather than becoming a kind of work object, and code derives its state. Kept: Moose logs its own calls before they run; an interrupted publish is looked up on the git host; two automatic CI fixes; a person can stop a task; its cost, run and age limits.
 
 A task has its own record. Threads, issues and PRs attach to it by key, in the format 014 §4 defines. 014's work object is not built yet, and this design does not wait for it: when it is, a task becomes one of its kinds.
 
