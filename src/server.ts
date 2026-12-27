@@ -16,6 +16,7 @@ import { createAdmission } from "./admission/handler.js";
 import { createHistory } from "./admission/history.js";
 import { createLiveQueries } from "./admission/live.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
+import { createRouter } from "./admission/route.js";
 import { RedisAdmissionState } from "./admission/state.js";
 import { createCatalog } from "./catalog/store.js";
 import { createMetrics } from "./entries/metrics.js";
@@ -104,8 +105,9 @@ const pod = process.env.POD_NAME || hostname();
 const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
 const sessionLock = redis && new RedisSessionLock(redis, log);
 
-// Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here.
-const catalog = createCatalog(cfg.catalog, log);
+// Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
+// must keep answering without it (docs/design/013 §11).
+const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
 const skills = skillsFor(cfg);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -361,7 +363,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           onTripwire: () => m.tripwireOpened(),
           log,
         });
-        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, cache, ...(redis && { redis }) }) };
+        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, cache, ...(redis && { redis }), ...(catalog && { route: createRouter({ catalog, log }) }) }) };
         admissionCommands = new AdmissionCommands({
           operators: cfg.admission.operators,
           cache,

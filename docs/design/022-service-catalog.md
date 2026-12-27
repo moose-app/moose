@@ -4,8 +4,8 @@ Status: **built** · Date: 2026-12-26 · Amends: none · Related: 006 (alert tri
 
 A reviewed YAML file that says who owns which service: team, repositories, alerts, clusters and namespaces, Slack
 channels, on-call and owners. Code looks owners up in it; the model never guesses one. Alert routing, approvals and
-handovers are meant to use the same lookups. Today one thing does: the `service-owner` skill (`@bot who owns
-payment-api`).
+handovers are meant to use the same lookups. Today two things do: the `service-owner` skill (`@bot who owns
+payment-api`) and alert admission, which records an alert's owner without routing by it (013 §11).
 
 ```yaml
 catalog:
@@ -74,19 +74,21 @@ one service, the answer is a `conflict`. A question to `service-owner` that name
 `service` gap, without the question's text.
 
 Each lookup uses only its own rules: `byAlert` does not fall back to the namespace on its own. A caller that wants that
-asks both and sees both answers.
+asks both and sees both answers. `route`, for admission, does: selectors, then runtime if none matched (013 §11). It is
+counted once, as `by="route"`, and its gaps are in admission's log, not the store's, as it is asked at every evaluation.
 
 Metrics, on `GET /metrics` (served with the agent port, so only with agent runs; the log lines are always there):
 
 | Metric | Labels |
 |---|---|
-| `neotags_catalog_lookups_total` | `by` (service, alert, repo, runtime), `outcome` (matched, not_found, conflict) |
+| `neotags_catalog_lookups_total` | `by` (service, alert, repo, runtime, route), `outcome` (matched, not_found, conflict) |
 | `neotags_catalog_reloads_total` | `result` (ok, failed) |
 | `neotags_catalog_services`, `neotags_catalog_stale` | none; stale is 1 while a changed version is refused |
 
 ## 5. Loading, reloading, checking
 
-- **Startup** fails on a catalog that is unreadable or not valid, with every problem in the message.
+- **Startup** fails on a catalog that is unreadable or not valid, with every problem in the message. With
+  `admission.enabled` it is logged instead, and the bot runs without a catalog until restarted (013 §11).
 - **Reload:** the files are read every `reloadSec`. A changed, valid version replaces the one in use at once; a bad or
   unreadable one is logged and counted once, and the last good version keeps answering. A Pod restarted while the
   files are bad does not start, which is why the check belongs in CI. In a ConfigMap mount all files are read from one
@@ -111,5 +113,5 @@ who can ask the bot can read the answer: the catalog must hold nothing that they
 ## 7. Not built
 
 - The person on shift right now: the answer has the on-call's name and link, not a scheduler query.
-- Use by triage, admission, approvals and handovers.
+- Use by triage, approvals and handovers; routing alerts by admission's `route`.
 - Filling the catalog from Kubernetes labels, or editing it in a UI.

@@ -1,6 +1,7 @@
 // The catalog's part of GET /metrics; every label value is from a fixed set.
 
-const BY = ["service", "alert", "repo", "runtime"] as const;
+// route: admission's answer for a group, after alert selectors and runtime.
+const BY = ["service", "alert", "repo", "runtime", "route"] as const;
 export type LookupBy = (typeof BY)[number];
 const OUTCOMES = ["matched", "not_found", "conflict"] as const;
 export type LookupOutcome = (typeof OUTCOMES)[number];

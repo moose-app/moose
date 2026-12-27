@@ -345,7 +345,7 @@ describe("catalog store", () => {
     const page = createMetrics({ runs: { stats: () => ({ running: 0, queued: 0 }) } as never, capacity: 1, draining: () => false, catalog: s.metrics })();
     expect(page).toContain('neotags_catalog_lookups_total{by="alert",outcome="matched"} 1');
     expect(page).toContain('neotags_catalog_lookups_total{by="alert",outcome="not_found"} 1');
-    expect(page.match(/^neotags_catalog_lookups_total\{/gm)).toHaveLength(12);
+    expect(page.match(/^neotags_catalog_lookups_total\{/gm)).toHaveLength(15);
     expect(page).not.toContain("Down");
   });
 

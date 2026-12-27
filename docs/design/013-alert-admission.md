@@ -4,7 +4,7 @@ Status: **draft** · Scope: the wire contract, the endpoint, the verdict cache, 
 
 An alert engine can ask neotags, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; neotags answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
 
-The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`, `decide.ts` (cases, checks, model, then policy), `model.ts` (the model call), `checks/`, `cases.ts`, `history.ts` (triggers queries), `live.ts` (the live check's data queries), `prompts.ts` (its system prompts), `policy.ts` (pure), `state.ts` (markers, windows); examples: `test/fixtures/admission/`.
+The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`, `decide.ts` (cases, checks, model, then policy), `model.ts` (the model call), `checks/`, `cases.ts`, `history.ts` (triggers queries), `live.ts` (the live check's data queries), `prompts.ts` (its system prompts), `policy.ts` (pure), `state.ts` (markers, windows), `route.ts` (the owner, §11); examples: `test/fixtures/admission/`.
 
 ## 1. Request
 
@@ -101,6 +101,7 @@ Unknown fields are ignored on both sides. Adding a field, or a `reason` or `sour
 | `reason` | `none`, `flapping`, `collection_down`, `duplicate`, `recovered`, `known_case`, `deferred`, `model`, `busy`, `degraded`, `out_of_scope`, `released`, `disabled`, `recently_sent`. The caller stores it and does not interpret it |
 | `note` | Optional, at most 300 characters, plain text (no Slack mrkdwn). Shown for `annotate`; stored for the others. The caller escapes it for each output (Slack mrkdwn, HTML mail body); a caller template that builds its own payload must escape it itself |
 | `source` | `cache`, `case`, `check`, `model`, `policy`, `holdout`, `default`. For records and metrics |
+| `route` | Optional `{team, channel, basis}`: who owns the group's alert (§11). Recorded only; a caller may ignore it |
 
 Overload (pool full) and a model whose circuit is open are not errors: neotags answers 200 with `admit` and reason `busy`, or, for a group the model step could not serve, `degraded` (the verdict the earlier steps gave, not cached).
 
@@ -306,3 +307,25 @@ The `admission` route (code, fixed triggers, never offered to the router's LLM) 
 `admission:id:<id>` holds the fingerprint of every `suppress` an answer carried (cached, `duplicate`, `deferred`), for 24 h, written after the answer is recorded and not waited for; admit, annotate and holdout answers get none. It does not depend on `updated_at`. In a Pod's memory the id map keeps at most 10 000 entries, oldest dropped first. Without Redis the markers live in the Pod that took the command. The marker is written first and the cached verdict is then deleted best effort: the marker already overrides a cached suppress.
 
 Only `operators` may run them; anyone else gets "no permission" whatever they typed. An operator's unreadable command gets the usage text. Slack's `&amp;`/`&lt;`/`&gt;` and `<url|label>` links are decoded first; a trailing number without a unit in `off` is an error. Only the sender sees the reply: a normal message in a DM, else ephemeral, in the thread the command was posted in or, for a top-level message, in the channel (Slack doesn't show an ephemeral in a thread with no replies). Each call logs one `admission command` line (`command`, `target`, `user`, `result`: `ok`, `denied`, `invalid`, `unknown` or `error`; `command` is `invalid` when it could not be read) and records an `admission command` span with the same fields (a permitted `review`: one of each per id).
+
+## 11. Owner of an alert (shadow)
+
+With a service catalog (`catalog.path`, 022), each result may carry `route`: the owning `team`, its main Slack `channel` and the `basis`. No model has a part in it, and nothing about whether or where an alert is sent depends on it: the caller keeps its destinations.
+
+| `basis` | Means |
+|---|---|
+| `alert` | An alert selector matched the group's labels, with `alertname` set to the rule name |
+| `runtime` | No selector did; the group's `namespace` label, with `cluster` if it has one, names one service |
+| `not_found` | Neither: the catalog's default owner |
+| `conflict` | Equally specific rules of several services: the default owner. A selector conflict is not settled by the runtime |
+
+It is worked out for every request from that request's labels and the catalog in use, after the verdicts, and is never cached with them. It is left out without a catalog, when a lookup fails, when the request has no time for a decision (§4, `marginMs`), and for the groups not reached within 50 ms (or `marginMs / 2`, if less) past the decision deadline. A catalog that fails to reload keeps the last good version. One that fails to load at startup stops the bot, except with `admission.enabled`: then it runs without the catalog (no `route`, `service-owner` says it has none) until restarted with a valid one.
+
+Each distinct answer (org, alert, its `alertname`, `service`, `cluster` and `namespace` labels, service, route) is logged once a day per Pod as `admission route`, with the `id` of the decision it first came with. `neotags_catalog_lookups_total{by="route"}` counts every group asked. Both reviews read those log lines; neither is scheduled. On the Pods' JSON logs of the last 7 days:
+
+```sh
+# Weekly: the alerts without an owner.
+jq -r 'select(.msg == "admission route" and (.basis == "not_found" or .basis == "conflict")) | [.org, .alert, .labels.cluster, .labels.namespace, .labels.service, .basis] | @tsv' logs.jsonl | sort -u
+# Spot check after a week of shadow: 50 distinct answers at random, to be judged by hand.
+jq -r 'select(.msg == "admission route") | [.org, .alert, .labels.cluster, .labels.namespace, .labels.service, .team, .channel, .basis] | @tsv' logs.jsonl | sort -u | awk 'BEGIN{srand()} {print rand() "\t" $0}' | sort -n | head -50 | cut -f2-
+```

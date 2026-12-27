@@ -524,6 +524,7 @@ peerRelay:
       <ul>
         <li><b>Turn on:</b> <code>admission.enabled</code> with <code>jobsApi.enabled</code> and at least one caller, its own key (env <code>O2_ADMISSION_KEY</code>, unlike every other key), and an LLM (<code>llm.model</code> or <code>llm.chains</code>), even with the model step off. For the checks to see data, map each O2 org in <code>o2Gateway.orgs</code> to an MCP server that allows <code>SearchSQL</code> (and <code>PrometheusRangeQuery</code> for the recovered and live checks). The caller can run it in shadow mode, where answers are only recorded.</li>
         <li><b>You change:</b> <code>scope</code> (orgs, folders, rules), <code>checks</code> (flapping, collection down, duplicate of a triaged firing, recently sent, recovered), <code>cases.dir</code> (known cases, one YAML each), <code>maxDeadlineMs</code>, <code>cache</code> (verdict TTLs), <code>model</code>, <code>policy</code> (suppress reasons, priorities, annotate-only folders, P1, per-rule overrides, tripwire, storm, holdout), <code>operators</code> (who may run <code>admission off|on|release|review</code> from Slack).</li>
+        <li><b>Owner (shadow):</b> with <code>catalog.path</code>, each answer also names the team and channel the service catalog gives the alert (<code>route</code>). It is only recorded; the alert goes where it did.</li>
       </ul>
 <pre>admission:
   enabled: true
