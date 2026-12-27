@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import { createMetrics } from "../src/entries/metrics.js";
 import { DEFAULT_TRIGGERS, trigger } from "../src/router/routes.js";
 import { skillsFor } from "../src/skills/registry.js";
 import { createServiceOwner } from "../src/skills/service-owner/index.js";
+import { namesService, ownerSubject } from "../src/skills/service-owner/questions.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
 import { routerFor } from "./router-fakes.js";
@@ -437,8 +439,8 @@ describe("service-owner", () => {
   });
 
   it("names the default owner for an unknown service", async () => {
-    const { answer } = await ask("who owns ledger?");
-    expect(answer).toMatch(/^`ledger` is not in the service catalog/);
+    const { answer } = await ask("who owns ledger-api?");
+    expect(answer).toMatch(/^`ledger-api` is not in the service catalog/);
     expect(answer).toContain("On-call: sre on-call");
   });
 
@@ -457,14 +459,13 @@ describe("service-owner", () => {
     expect(gaps()).toBe(before + 1);
   });
 
-  it("says which names it matched in a question the fixed ones don't cover, and records the gap", async () => {
+  it("says which names it matched in a question the fixed ones don't cover, without counting a gap", async () => {
     const gaps = () => Number(/by="service",outcome="not_found"\} (\d+)/.exec(catalog.metrics.render().join("\n"))![1]);
     const before = gaps();
     const { answer } = await ask("who should I ping about the ledger api and billing", { route: "service-owner" });
     expect(answer).toMatch(/^I matched `billing` in your question; any other name in it is not in the service catalog/);
-    expect(gaps()).toBe(before + 1);
+    expect(gaps()).toBe(before);
     expect((await ask("who owns billing")).answer).toMatch(/^\*billing\*/);
-    expect(gaps()).toBe(before + 1);
   });
 
   it("keeps a reply short, cutting whole lines", async () => {
@@ -480,11 +481,46 @@ describe("service-owner", () => {
   });
 
   it("claims only questions that name a service", () => {
-    const claims = (t: string) => DEFAULT_TRIGGERS["service-owner"]!.some((s) => trigger(s).test(t));
+    const claims = (t: string) =>
+      DEFAULT_TRIGGERS["service-owner"]!.some((s) => trigger(s).test(t)) && namesService(ownerSubject(t)!, t, () => false);
     for (const t of ["who owns payment-api", "Who owns the payment-api service?", "who's on call for `billing`?", "who is responsible for this-api", "payment-api归谁", "payment-api 服务归谁管", "payment-api 是谁负责的？", "payment-api 的负责人是谁", "谁负责 payment-api", "谁负责payment-api服务？", "bug-tracker 归谁", "pr-agent 归谁", "who owns s3-gateway?", "who owns `billing`"]) {
       expect(claims(t), t).toBe(true);
     }
     for (const t of ["who owns this", "who owns it?", "who owns the root cause analysis here", "bug 归谁", "PR 归谁", "SRE-194 归谁？", "who owns SRE-194.", "who owns the `ticket`?", "谁负责 MR", "这个 bug 归谁", "record this", "payment-api is down", "这个归谁"]) expect(claims(t), t).toBe(false);
+  });
+
+  it("leaves a fixed question about a plain word to the router", async () => {
+    for (const t of ["who is responsible for the outage?", "who is on call for today?", "who owns the deployment?", "who owns SRE-194.", "bug 归谁"]) {
+      expect((await ask(t)).llmCalls, t).toBe(1);
+    }
+    expect((await ask("who owns billing")).llmCalls).toBe(0);
+  });
+
+  it("takes a listed name that looks like a ticket id", async () => {
+    const c = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml({ "redis-2": "" }) }] });
+    expect(await ask("who owns redis-2", { catalog: c })).toMatchObject({ llmCalls: 0, answer: expect.stringMatching(/^\*redis-2\*/) });
+  });
+
+  it("says which services it left out past five", async () => {
+    const names = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
+    const c = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml(Object.fromEntries(names.map((n) => [n, ""]))) }] });
+    const { answer } = await ask(`contacts for ${names.join(" ")}`, { route: "service-owner", catalog: c });
+    expect(answer).toContain("Your question also names `s6`, `s7`");
+    expect(answer).not.toContain("not in the service catalog");
+  });
+
+  it("never shows one service's lines under another when shortening", async () => {
+    const names = ["a", "b", "c", "d", "e"].map((x) => `${x}${"n".repeat(90)}`);
+    const owners = Array.from({ length: 10 }, (_, i) => `{ name: "${"o".repeat(150)}${i}", slack: U0ANN }`).join(", ");
+    const c = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml(Object.fromEntries(names.map((n) => [n, `owners: [${owners}]`]))) }] });
+    const { answer } = await ask(`contacts for ${names.join(" ")}`, { route: "service-owner", catalog: c });
+    for (const block of answer.split("\n\n").slice(1, -1)) expect(block).toMatch(/^(\*|\(shortened)/);
+  });
+
+  it("shortens long path lists instead of dropping the line", async () => {
+    const globs = Array.from({ length: 150 }, (_, i) => `"dir${i}/**"`).join(", ");
+    const c = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text: yaml({ mono: `repos: [{ project: g/mono, paths: [${globs}] }]` }) }] });
+    expect((await ask("who owns mono", { catalog: c })).answer).toMatch(/• Repositories: `g\/mono` \(.*and 140 more\)/);
   });
 
   it("is registered only with catalog.path", () => {
@@ -494,6 +530,14 @@ describe("service-owner", () => {
     expect(names("catalog: { path: /c }\nskills: { disabled: [service-owner] }\n")).not.toContain("service-owner");
     expect(() => names("catalog: { file: /c }\n")).toThrow(/file/);
   });
+});
+
+describe("catalog-check entrypoint", () => {
+  it("runs without configuration and fetches no secrets", () => {
+    const env = { PATH: process.env.PATH, AWS_SECRETS_MANAGER_SECRET_IDS: "no-such-secret" };
+    const r = spawnSync(process.execPath, ["--import", "tsx", "src/index.ts", "catalog-check", "config/catalog.example.yaml"], { env, encoding: "utf8", timeout: 20_000 });
+    expect(r.status, r.stderr).toBe(0);
+  }, 30_000);
 });
 
 describe("server wiring", () => {

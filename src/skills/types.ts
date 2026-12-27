@@ -45,6 +45,8 @@ export interface CodeSkill {
   description: string;
   /** Receives questions no other skill claims, instead of the router answering "none" (at most one skill). */
   defaultForQuestions?: boolean;
+  /** Whether a trigger's match is this skill's to take; false leaves the request to later triggers and the LLM. */
+  claims?(task: Task, ctx: SkillContext): boolean;
   run(task: Task, ctx: SkillContext): Promise<void>;
   /** Handle a button click; the returned text replaces the original message, none (undefined) leaves it as it is. */
   onAction?(action: SkillAction, ctx: SkillContext): Promise<string | undefined>;

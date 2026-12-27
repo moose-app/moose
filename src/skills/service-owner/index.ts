@@ -2,7 +2,7 @@ import type { Ownership, Service } from "../../catalog/schema.js";
 import { answerLang, type AnswerLang } from "../../lang.js";
 import type { Task } from "../../task.js";
 import type { CodeSkill, SkillContext } from "../types.js";
-import { ownerSubject } from "./questions.js";
+import { namesService, ownerSubject } from "./questions.js";
 
 const NAME = "service-owner";
 /** Services answered for in one message, and repositories or clusters listed for each. */
@@ -16,6 +16,7 @@ const TEXT = {
     team: "Team", oncall: "On-call", channels: "Channels", repos: "Repositories", runtime: "Runs in", owners: "Owners",
     unknown: (name: string) => `\`${name}\` is not in the service catalog. Until it is, the default owner answers for it:`,
     matched: (names: string) => `I matched ${names} in your question; any other name in it is not in the service catalog. To check one, ask \`who owns <name>\`.`,
+    cut: (answered: string, left: string) => `I answered for ${answered}. Your question also names ${left}: ask about those separately.`,
     shortened: "(shortened: ask about one service by name)",
     which: "I don't see a service from the catalog in your question. Ask with its name, e.g. `who owns payment-api`. For anything the catalog doesn't cover, the default owner is:",
     more: (n: number) => `and ${n} more`,
@@ -24,6 +25,7 @@ const TEXT = {
     team: "团队", oncall: "On-call", channels: "频道", repos: "仓库", runtime: "运行位置", owners: "负责人",
     unknown: (name: string) => `服务目录里没有 \`${name}\`。登记之前由默认负责人处理：`,
     matched: (names: string) => `我从问题中匹配到 ${names}；其中的其他名称不在服务目录里。要查某一个，请问 \`<服务名> 归谁\`。`,
+    cut: (answered: string, left: string) => `这里回答了 ${answered}。问题里还提到 ${left}，请分开询问。`,
     shortened: "（内容已缩短：请按服务名单独查询）",
     which: "你的问题里没有服务目录中的服务。请带上服务名再问，例如 `payment-api 归谁`。目录没有覆盖的，由默认负责人处理：",
     more: (n: number) => `还有 ${n} 项`,
@@ -39,12 +41,23 @@ function list(items: string[], lang: AnswerLang): string {
   return items.slice(0, MAX_ITEMS).join(", ") + (more > 0 ? ` (${TEXT[lang].more(more)})` : "");
 }
 
-/** Whole lines only, so no link or code span is cut open. */
-function capped(text: string, lang: AnswerLang): string {
+/** Whole lines only, so no link or code span is cut open; no line without its block's first, its heading. */
+function capped(blocks: string[], lang: AnswerLang): string {
+  const text = blocks.join("\n\n");
   if (text.length <= MAX_REPLY) return text;
   const note = TEXT[lang].shortened;
   let out = "";
-  for (const line of text.split("\n")) if (out.length + line.length + 1 + note.length <= MAX_REPLY) out += `${line}\n`;
+  const add = (line: string) => {
+    if (out.length + line.length + 1 + note.length > MAX_REPLY) return false;
+    out += `${line}\n`;
+    return true;
+  };
+  for (const block of blocks) {
+    const [head, ...rest] = block.split("\n");
+    if (!add(head!)) break;
+    rest.forEach(add);
+    add("");
+  }
   return out + note;
 }
 
@@ -61,8 +74,8 @@ function ownerLines(o: Ownership, lang: AnswerLang): string[] {
 
 function serviceLines(s: Service, lang: AnswerLang): string[] {
   const t = TEXT[lang];
-  const repos = s.repos.map((r) => `\`${esc(r.project)}\`${r.paths.includes("**") ? "" : ` (${r.paths.map((p) => `\`${esc(p)}\``).join(", ")})`}`);
-  const runtime = s.runtime.map((r) => `\`${esc(r.cluster)}\` / ${r.namespaces.map((n) => `\`${esc(n)}\``).join(", ")}`);
+  const repos = s.repos.map((r) => `\`${esc(r.project)}\`${r.paths.includes("**") ? "" : ` (${list(r.paths.map((p) => `\`${esc(p)}\``), lang)})`}`);
+  const runtime = s.runtime.map((r) => `\`${esc(r.cluster)}\` / ${list(r.namespaces.map((n) => `\`${esc(n)}\``), lang)}`);
   return [
     `*${s.name}*`,
     ...ownerLines(s, lang),
@@ -78,15 +91,23 @@ export function createServiceOwner(): CodeSkill {
     description:
       "Say who owns a named service: its team, on-call, Slack channels, repositories and where it runs, from the service catalog (e.g. 'who owns payment-api?', 'who is on call for billing?', 'which repo is payment-api in?'). Only for ownership and contact questions about a service, not for how it works or its health.",
 
+    claims(task, { catalog }) {
+      const word = ownerSubject(task.text);
+      // A configured trigger captures no service: it is the skill's.
+      return !catalog || word === undefined || namesService(word, task.text, (n) => catalog.has(n));
+    },
+
     async run(task: Task, ctx: SkillContext) {
       const { catalog } = ctx;
       if (!catalog) return ctx.notifier.reply(task.reply, "The service catalog is not configured for me yet.");
       const lang = answerLang(task.text);
-      const subject = ownerSubject(task.text);
+      const word = ownerSubject(task.text);
+      const subject = word !== undefined && namesService(word, task.text, (n) => catalog.has(n)) ? word : undefined;
       // Not one of the fixed questions: the catalog's service names that the text has as whole words.
-      const names = subject
+      const found = subject
         ? [subject]
-        : [...new Set((task.text.toLowerCase().match(/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/g) ?? []).filter((w) => catalog.has(w)))].slice(0, MAX_SERVICES);
+        : [...new Set((task.text.toLowerCase().match(/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/g) ?? []).filter((w) => catalog.has(w)))];
+      const names = found.slice(0, MAX_SERVICES);
       if (!names.length) return ctx.notifier.reply(task.reply, [TEXT[lang].which, ...ownerLines(catalog.unnamed(), lang)].join("\n"));
       const parts = names.map((name) => {
         const r = catalog.byService(name);
@@ -94,10 +115,11 @@ export function createServiceOwner(): CodeSkill {
       });
       // Words picked out of free text: say which, since a name the catalog lacks is dropped silently otherwise.
       if (!subject) {
-        catalog.unnamed();
-        parts.unshift(TEXT[lang].matched(names.map((n) => `\`${n}\``).join(", ")));
+        const quoted = (list: string[]) => list.map((n) => `\`${n}\``).join(", ");
+        const left = found.slice(MAX_SERVICES);
+        parts.unshift(left.length ? TEXT[lang].cut(quoted(names), quoted(left)) : TEXT[lang].matched(quoted(names)));
       }
-      await ctx.notifier.reply(task.reply, capped(parts.join("\n\n"), lang));
+      await ctx.notifier.reply(task.reply, capped(parts, lang));
     },
   };
 }
