@@ -33,7 +33,7 @@ export async function undoEntries(value: string, ctx: SkillContext): Promise<{ r
       }
       // Thrown, so the button stays for another click.
       if (err instanceof WriteRefused && removed > 0) {
-        throw new WriteRefused(err.reason, `I removed ${removed} of ${ids.length} entries, then stopped: ${err.reason}. Click Undo again later for the rest.`);
+        throw new WriteRefused(err.reason, `I removed ${removed} of ${ids.length} entries, then stopped: ${err.reason}. Click Undo again later for the rest.`, err.by);
       }
       throw err;
     }

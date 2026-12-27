@@ -5,15 +5,24 @@ import { loadConfig } from "../src/config/index.js";
 import { createSlack } from "../src/entries/slack.js";
 import type { Router } from "../src/router/index.js";
 import { createCommands } from "../src/write-controls/commands.js";
-import { WriteRefused } from "../src/write-controls/gate.js";
+import { createGate, WriteRefused } from "../src/write-controls/gate.js";
 import { WriteControlService } from "../src/write-controls/service.js";
 import { MemoryDatabase, MemoryWriteControls } from "./doubles/store.js";
 
-const log = pino({ level: "silent" });
+const lines: { level: number; msg: string }[] = [];
+const log = pino({ level: "info" }, { write: (line: string) => void lines.push(JSON.parse(line)) });
+const errors = () => lines.filter((l) => l.level >= 50);
 
-afterEach(() => vi.restoreAllMocks());
+/** A real gate whose control store cannot be read. */
+const unreadable = () =>
+  createGate({ transaction: async () => Promise.reject(new Error("database down")) }, {} as never, log)("kb");
 
-function setup(handle = vi.fn(async () => {})) {
+afterEach(() => {
+  vi.restoreAllMocks();
+  lines.length = 0;
+});
+
+function setup(handle = vi.fn(async () => {}), handleAction = vi.fn(async (): Promise<string | undefined> => undefined)) {
   const reactions: string[] = [];
   const posts: { channel: string; text: string }[] = [];
   vi.spyOn(WebClient.prototype, "apiCall").mockImplementation(async (method: string, args?: any) => {
@@ -25,7 +34,7 @@ function setup(handle = vi.fn(async () => {})) {
   const db = new MemoryDatabase();
   const controls = new MemoryWriteControls(db);
   const service = new WriteControlService({ cfg: { sre: ["UAAA", "UBBB"], onCall: [], nonProdClusters: [], freezes: [] }, db, controls, post: async () => {}, log });
-  const entry = createSlack(cfg, log, () => ({ handle }) as unknown as Router, undefined, undefined, createCommands(service, log));
+  const entry = createSlack(cfg, log, () => ({ handle, handleAction }) as unknown as Router, undefined, undefined, createCommands(service, log));
   let n = 0;
   const mention = async (user: string, text: string, extra: object = {}) => {
     const ts = `1.${++n}`;
@@ -33,7 +42,12 @@ function setup(handle = vi.fn(async () => {})) {
     await entry.app.processEvent({ body: { type: "event_callback", event_id: `E${n}`, team_id: "T", event }, ack: async () => {} });
     await entry.drain(5000);
   };
-  return { posts, reactions, service, handle, mention };
+  const click = async (user: string, action_id: string) => {
+    const body = { type: "block_actions", team: { id: "T" }, user: { id: user }, channel: { id: "CALLOWED" }, response_url: "https://hooks.example.com/r", actions: [{ type: "button", action_id, value: "v" }] };
+    await entry.app.processEvent({ body, ack: async () => {} });
+    await entry.drain(5000);
+  };
+  return { posts, reactions, service, handle, mention, click };
 }
 
 describe("stop and resume in the Slack entry", () => {
@@ -68,5 +82,43 @@ describe("stop and resume in the Slack entry", () => {
     );
     await s.mention("UAAA", "record this", { channel: "CALLOWED" });
     expect(s.posts.at(-1)!.text).toBe("I did not write that: stopped: writes, everything.");
+    expect(errors()).toEqual([]);
+    expect(lines).toContainEqual(expect.objectContaining({ level: 30, msg: "task refused" }));
+  });
+
+  it("does not log a refused button click as an error", async () => {
+    const answers = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    const handleAction = vi.fn(async (): Promise<string | undefined> => {
+      throw new WriteRefused("stopped: writes, everything");
+    });
+    const s = setup(undefined, handleAction);
+    await s.click("UAAA", "kb-collect:undo");
+    expect(handleAction).toHaveBeenCalled();
+    expect(errors()).toEqual([]);
+    expect(lines).toContainEqual(expect.objectContaining({ level: 30, msg: "action refused" }));
+    answers.mockRestore();
+  });
+
+  it("keeps an unreadable control store at error", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    const s = setup(vi.fn(unreadable), vi.fn(async () => unreadable().then(() => undefined)));
+    await s.mention("UAAA", "record this", { channel: "CALLOWED" });
+    await s.click("UAAA", "kb-collect:undo");
+    expect(errors()).toMatchObject([
+      { msg: "task failed", err: expect.anything() },
+      { msg: "action failed", err: expect.anything() },
+    ]);
+  });
+
+  it("logs how far a refused Undo got", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    const s = setup(
+      undefined,
+      vi.fn(async () => {
+        throw new WriteRefused("stopped: writes, everything", "I removed 1 of 3 entries, then stopped.");
+      }),
+    );
+    await s.click("UAAA", "kb-files:undo");
+    expect(lines).toContainEqual(expect.objectContaining({ msg: "action refused", reason: expect.stringContaining("1 of 3") }));
   });
 });

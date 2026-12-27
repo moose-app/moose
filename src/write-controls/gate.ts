@@ -3,7 +3,7 @@ import type { JiraClient } from "../integrations/jira.js";
 import type { OnyxClient } from "../integrations/onyx.js";
 import type { Transactor } from "../store/index.js";
 import type { Tx } from "../store/index.js";
-import { checkWrite, covers, type Freeze, type WriteControls, type WriteTarget } from "../store/write-controls.js";
+import { checkWrite, covers, type Freeze, type WriteControls, type WriteDecision, type WriteTarget } from "../store/write-controls.js";
 
 // The writes Moose does today, behind the `writes` level: each asks right before it happens.
 
@@ -12,11 +12,15 @@ export class WriteRefused extends Error {
   constructor(
     readonly reason: string,
     message = `I did not write that: ${reason}.`,
+    readonly by: Extract<WriteDecision, { allowed: false }>["by"] = "stop",
   ) {
     super(message);
     this.name = "WriteRefused";
   }
 }
+
+/** A stop or a freeze, not an unreadable control store, which is a fault to alert on. */
+export const isDeliberate = (err: unknown): err is WriteRefused => err instanceof WriteRefused && err.by !== "unavailable";
 
 /** Throws WriteRefused unless a write of this kind may happen now. */
 export type WriteGate = (actionType: "kb" | "ticket" | "page") => Promise<void>;
@@ -27,7 +31,7 @@ export function createGate(db: Transactor, controls: WriteControls, log: Pick<Lo
     if (d.allowed) return;
     log.warn({ actionType, by: d.by, reason: d.reason }, "write refused");
     // The database's own error text stays in the log.
-    throw new WriteRefused(d.by === "unavailable" ? "I cannot check whether writes are stopped" : d.reason);
+    throw new WriteRefused(d.by === "unavailable" ? "I cannot check whether writes are stopped" : d.reason, undefined, d.by);
   };
 }
 

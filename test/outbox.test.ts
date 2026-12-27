@@ -630,4 +630,29 @@ describe("outbox: Confluence under a stop", () => {
     expect(detail().detail).not.toHaveProperty("pendingTitle");
     expect(confluence.pages).toHaveLength(0);
   });
+
+  it("marks a period as refused only when a stop or freeze alone kept the report back", async () => {
+    const run = async (refusal: WriteRefused, slackDown = false) => {
+      const store = new MemoryArtifactStore();
+      rendered(store, PAGES_DIR);
+      const cfg = cfgFor();
+      cfg.routines.pages!.delivery.slack = cfg.routines.daily!.delivery.slack;
+      const confluence = fakeConfluence();
+      const slack = fakeSlack({
+        onPost: () => {
+          if (slackDown) throw new Error("slack is down");
+        },
+      });
+      const gate = async () => {
+        throw refusal;
+      };
+      const h = harness({ store, cfg, slack, confluence: { ...confluence, fetch: gateFetch(gate, "page", confluence.fetch) } });
+      await h.fire("pages");
+      return h.routines.status("pages", P, false);
+    };
+    const stop = new WriteRefused("stopped: writes, everything");
+    expect(await run(stop)).toMatchObject({ state: "failed", refused: true });
+    expect(await run(stop, true)).not.toHaveProperty("refused");
+    expect(await run(new WriteRefused("I cannot check", undefined, "unavailable"))).not.toHaveProperty("refused");
+  });
 });

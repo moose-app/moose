@@ -7,7 +7,7 @@ import { checkChannel } from "../channel-policy.js";
 import { fitToBudget, prepare, transcriptOf } from "../kb-collect/prepare.js";
 import type { Task } from "../../task.js";
 import type { CodeSkill, SkillAction, SkillContext } from "../types.js";
-import { WriteRefused } from "../../write-controls/gate.js";
+import { isDeliberate, WriteRefused } from "../../write-controls/gate.js";
 
 const NAME = "ticket-create";
 
@@ -198,13 +198,15 @@ export function createTicketCreate(): CodeSkill {
         }
         return `:white_check_mark: Ticket ${issue.key} created by <@${action.actor.id}>: ${esc(taken.summary)}`;
       } catch (err) {
-        ctx.log.error({ err, project: taken.project }, "ticket creation failed");
         // Nothing reached Jira.
         if (err instanceof WriteRefused) {
+          if (isDeliberate(err)) ctx.log.info({ project: taken.project, reason: err.reason }, "ticket creation refused");
+          else ctx.log.error({ err, project: taken.project }, "ticket creation failed");
           await t.drafts.put(action.value, taken);
           await tell(`${err.message} The draft is still there; try Create again later.`);
           return undefined;
         }
+        ctx.log.error({ err, project: taken.project }, "ticket creation failed");
         // Only a refusal (4xx) is known not to have created the ticket, so only then can Create be tried again. After a
         // timeout, a dropped connection or a 5xx Jira may have created it, and a retry would file it twice.
         if (err instanceof JiraError && err.status !== undefined && err.status >= 400 && err.status < 500) {
