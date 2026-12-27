@@ -75,6 +75,8 @@ export class TaskRefused extends Error {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Stored and shown text: secrets scrubbed, and no NUL or lone surrogate (a cut pair too), which PostgreSQL refuses. */
 const clean = (text: string, max: number) => redact(text.replaceAll("\0", "")).text.trim().slice(0, max).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+/** As clean, on one line: a title or next step is one entry of a list. */
+const line = (text: string, max: number) => clean(text.replace(/\s+/g, " "), max);
 
 /** `member(task_id, sid)`: the sessions of each task in `picked`, those merged with its own included. */
 const MEMBERS = `up(task_id, sid, parent) AS (
@@ -201,10 +203,11 @@ export class PgTasks {
     if (existing) {
       const reopened = await db.query("UPDATE tasks SET cancelled_at = NULL, updated_at = now() WHERE id = $1 AND cancelled_at IS NOT NULL", [existing]);
       if (!reopened.rowCount) return { id: existing, created: false };
-      await this.audit(tx, existing, o.actor, "reopen", { state: "cancelled" }, null);
+      const [now] = await this.list(tx, { id: existing });
+      await this.audit(tx, existing, o.actor, "reopen", { state: "cancelled" }, { state: now!.state });
       return { id: existing, created: false, reopened: true };
     }
-    const title = clean(o.title, MAX_TITLE) || "Untitled task";
+    const title = line(o.title, MAX_TITLE) || "Untitled task";
     const { rows } = await db.query<{ id: string }>("INSERT INTO tasks (session_id, title, source, owner, team) VALUES ($1, $2, $3, $4, $5) RETURNING id", [
       root, title, o.source, o.owner ?? null, o.team ?? null,
     ]);
@@ -250,7 +253,8 @@ export class PgTasks {
          -- The cast is guarded: other tables also hold session ids that are no UUID.
          SELECT s.id, s.merged_into FROM sessions s
            WHERE s.id IN (SELECT CASE WHEN sid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sid::uuid END FROM touched)
-         UNION SELECT s.id, s.merged_into FROM up JOIN sessions s ON s.id = up.parent
+         -- OFFSET 0 keeps one index lookup per parent: joined flat, the planner scans all of sessions.
+         UNION SELECT s.id, s.merged_into FROM up CROSS JOIN LATERAL (SELECT id, merged_into FROM sessions WHERE id = up.parent OFFSET 0) s
        ), tree(id) AS (
          SELECT id FROM up WHERE parent IS NULL
          UNION SELECT s.id FROM tree t JOIN sessions s ON s.merged_into = t.id
@@ -313,7 +317,7 @@ export class PgTasks {
     const note = o.note === undefined ? "" : clean(o.note, MAX_NOTE);
     if (note) await this.audit(tx, id, actor, "note", null, { note });
     if (o.nextStep !== undefined) {
-      const next = o.nextStep === null ? null : clean(o.nextStep, MAX_NEXT_STEP) || null;
+      const next = o.nextStep === null ? null : line(o.nextStep, MAX_NEXT_STEP) || null;
       // What a person writes or clears supersedes the agent's proposal.
       await pgTx(tx).query("UPDATE tasks SET next_step = $2, next_step_by = $3, suggested_next_step = NULL, updated_at = now() WHERE id = $1", [id, next, next && "person"]);
       await this.audit(tx, id, actor, "next_step", { nextStep: task.next_step, by: task.next_step_by }, { nextStep: next, by: next && "person" });
@@ -325,7 +329,7 @@ export class PgTasks {
    * everyone who lists tasks may read `source`.
    */
   async suggestNextStep(tx: Tx, id: string, text: string, source: Audience): Promise<boolean> {
-    const next = clean(text, MAX_NEXT_STEP);
+    const next = line(text, MAX_NEXT_STEP);
     if (!next || !mayQuote(source, VIEWER)) return false;
     const task = await this.lock(tx, id);
     const suggestion = task.next_step_by === "person";
@@ -339,7 +343,10 @@ export class PgTasks {
     return true;
   }
 
-  /** Cancels the task, its queued and running jobs and its pending timers. A run in progress is not stopped. */
+  /**
+   * Cancels the task, its queued and running jobs and its pending timers. A run in progress is not stopped, and queued
+   * events and unsent replies stay: a handler of queued events must check that the task is not cancelled before it acts.
+   */
   async cancel(tx: Tx, id: string, actor: string): Promise<void> {
     await this.lock(tx, id);
     const [task] = await this.list(tx, { id });

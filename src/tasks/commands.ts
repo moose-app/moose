@@ -43,7 +43,7 @@ export class TaskCommands {
       if (!who.ok && who.reason !== "email_missing") {
         return who.reason === "lookup_failed" || who.reason === "lookup_unavailable" ? "I couldn't ask Slack about your account; try again shortly." : REFUSED;
       }
-      if (add) return await this.add(task, slackText(add[1]!).trim(), slack);
+      if (add) return await this.add(task, slackText(add[1]!).replace(/^[\s.!?]+$/, "").trim(), slack);
       // Anything else a configured trigger brought here asks for the list.
       return await this.list();
     } catch (err) {

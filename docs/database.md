@@ -147,6 +147,9 @@ not everyone in the company may read is never returned. The Slack command refuse
 | `done` | the last job succeeded |
 | `waiting_human` | otherwise |
 
+Cancelling leaves queued events and unsent replies in place, so a handler of queued events must check that the task is
+not cancelled before it acts.
+
 ## When the database fails
 
 | | |

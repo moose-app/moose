@@ -388,6 +388,26 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     await tx((t) => tasks.cancel(t, id, "test"));
     expect(await say("tasks add", "1.1")).toContain("Reopened");
     expect(await state(id)).toBe("waiting_human");
+    const timeline = (await call(`/tasks/${id}/timeline`)).body;
+    conforms("Timeline", timeline);
+    expect(timeline.items.at(-1)).toMatchObject({ action: "reopen", after: { state: "waiting_human" } });
+  });
+
+  it("does not take punctuation for a title", async () => {
+    await commander()("tasks add?!", "1.1");
+    expect((await tx((t) => tasks.list(t)))[0]!.title).toMatch(/^Slack thread in channel /);
+  });
+
+  it("keeps a title and a next step on one line", async () => {
+    const say = commander();
+    await say("tasks add quota\n• *done*  ship it", "1.1");
+    const [{ id }] = (await tx((t) => tasks.list(t))) as [Task];
+    await post(`/tasks/${id}/notes`, { note: "two\nlines", nextStep: "roll\n\nback" });
+    expect((await tx((t) => tasks.get(t, id)))!.nextStep!.text).toBe("roll back");
+    await tx((t) => tasks.note(t, id, "test", { nextStep: null }));
+    await tx((t) => tasks.suggestNextStep(t, id, "page\nthem", { kind: "org" }));
+    expect((await tx((t) => tasks.get(t, id)))!.nextStep!.text).toBe("page them");
+    expect((await say("tasks", "1.1")).split("\n").filter((l) => l.startsWith("•"))).toHaveLength(1);
   });
 
   it("keeps records of one instant in the order they were written", async () => {
@@ -574,7 +594,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
 
   // Wall-clock: run it on a quiet machine, not among the suite on a shared runner.
   it.runIf(process.env.NEOTAGS_TEST_PERF)("lists 5000 tasks with a P95 under 500 ms", async () => {
-    // Each with a finished job and event; a tenth also with a queued job, a tenth with a timer.
+    // Each with a finished job, four events and a sent reply; a tenth also with a queued job and a pending timer.
     await tx(async (t) => {
       const q = (text: string) => pgTx(t).query(text);
       await q("CREATE TEMP TABLE seed ON COMMIT DROP AS SELECT gen_random_uuid() AS sid, n FROM generate_series(1, 5000) n");
@@ -584,6 +604,8 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, state) SELECT 'a' || n, sid, 'code', '{}', 'succeeded' FROM seed");
       await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec) SELECT 'b' || n, sid, 'code', '{}' FROM seed WHERE n % 10 = 0");
       await q("INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, state) SELECT 's', n || '-' || i, sid::text, 'k', '{}', 'done' FROM seed, generate_series(1, 4) i");
+      await q("INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) SELECT 'r' || n, sid::text, '{}', '{}', 'sent' FROM seed");
+      await q("INSERT INTO timers (key, session_id, due_at, purpose, data) SELECT 't' || n, sid::text, now() + interval '1 day', 'check', '{}' FROM seed WHERE n % 10 = 0");
     });
     await sql("ANALYZE");
     const took: number[] = [];
@@ -597,7 +619,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     console.log(`task list, 5000 tasks: p95 ${p95.toFixed(0)} ms, max ${took.at(-1)!.toFixed(0)} ms`);
     expect(p95).toBeLessThan(500);
     await sql("UPDATE tasks SET updated_at = now() - interval '1 hour'");
-    for (const table of ["workspace_jobs", "inbox_events", "session_leases"]) await sql(`UPDATE ${table} SET changed_at = now() - interval '1 hour'`);
+    for (const table of ["workspace_jobs", "inbox_events", "reply_outbox", "timers", "session_leases"]) await sql(`UPDATE ${table} SET changed_at = now() - interval '1 hour'`);
     const started = performance.now();
     await tx((t) => tasks.changed(t));
     console.log(`stream read with nothing changed: ${(performance.now() - started).toFixed(0)} ms`);
