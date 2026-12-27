@@ -58,6 +58,43 @@ export function inboxContract(make: Make<Inbox>) {
       expect(await run((s, tx) => s.acquire(tx, a, "panel", TTL))).toBeUndefined();
     });
 
+    it("claims the oldest events of one kind, and counts no attempt on those behind", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      for (const [key, kind] of [["1", "message"], ["2", "message"], ["3", "timer"], ["4", "message"]] as const)
+        await run((s, tx) => s.add(tx, { ...event(session, key), kind }));
+      const taken: [string[], number[]][] = [];
+      for (let i = 0; i < 3; i++) {
+        const c = (await run((s, tx) => claim(s, tx)))!;
+        taken.push([c.events.map((e) => e.dedupeKey), c.events.map((e) => e.attempts)]);
+        await run(async (s, tx) => {
+          await s.complete(tx, c.lease, c.events.map((e) => e.id));
+          await s.release(tx, c.lease);
+        });
+      }
+      expect(taken).toEqual([[["1", "2"], [1, 1]], [["3"], [1]], [["4"], [1]]]);
+    });
+
+    it("leaves a session whose oldest event is of an unwanted kind", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      await run((s, tx) => s.add(tx, { ...event(session), kind: "new" }));
+      await run((s, tx) => s.add(tx, event(session)));
+      const of = (kinds: string[]) => run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, kinds }));
+      expect(await of(["message"])).toBeUndefined();
+      expect((await of(["message", "new"]))!.events.map((e) => [e.kind, e.attempts])).toEqual([["new", 1]]);
+    });
+
+    it("reports how long a claimed event waited, in ms", async () => {
+      const { run } = await open(make);
+      await run((s, tx) => s.add(tx, event(randomUUID())));
+      await lapse();
+      const { waitedMs } = (await run((s, tx) => claim(s, tx)))!.events[0]!;
+      // Some slack below: a timer may fire a shade early.
+      expect(waitedMs).toBeGreaterThan(SHORT);
+      expect(waitedMs).toBeLessThan(5000);
+    });
+
     it("waits for a session's events to settle", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.add(tx, event(randomUUID())));

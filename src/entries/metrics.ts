@@ -1,6 +1,7 @@
 import type { AdmissionMetrics } from "../admission/metrics.js";
 import type { CatalogMetrics } from "../catalog/metrics.js";
 import type { Database } from "../db/index.js";
+import type { InboxWorker } from "../inbox/worker.js";
 import type { PeerMetrics } from "../peers/metrics.js";
 import type { RunManager } from "../runs/manager.js";
 import type { Slots } from "../sandbox/slots.js";
@@ -69,6 +70,7 @@ export interface MetricsOptions {
   catalog?: Pick<CatalogMetrics, "render">;
   /** Present when a database is configured. */
   database?: Pick<Database, "render">;
+  inbox?: Pick<InboxWorker, "render">;
 }
 
 /** Renders the metrics page on each call. */
@@ -98,6 +100,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.peers?.render() ?? []),
       ...(o.catalog?.render() ?? []),
       ...(o.database?.render() ?? []),
+      ...(o.inbox?.render() ?? []),
       "",
     ].join("\n");
   };
