@@ -14,6 +14,7 @@ config:
       prod-1: { environment: production, namespaces: [payments], executor: { keyFromEnv: PROD_1_EXECUTOR_KEY } }
       stage-1: { environment: staging, namespaces: [payments] }
     ttlMinutes: 240        # how long a proposal and its approval last
+    verify: { enabled: true, settleMinutes: 10, recheckMinutes: 30 }   # off by default; see "After a restart"
 ```
 
 - A cluster and namespace not listed here takes no proposal.
@@ -100,8 +101,8 @@ Then it sets the annotation `kubectl rollout restart` sets and watches the rollo
 | Result | When |
 |---|---|
 | `succeeded` | every replica runs the new template and is available |
-| `failed` | refused above or by the API server (4xx), or the Deployment's progress deadline passed |
-| `unknown` | the connection was lost or the server failed during the write, or the rollout was not seen to finish |
+| `failed` | refused above or by the API server (4xx), the Deployment's progress deadline passed, or the rollout was still unfinished after `rolloutSeconds` |
+| `unknown` | the connection was lost or the server failed during the write or the watch, or the executor stopped first |
 
 `unknown` keeps the target locked until a person resolves it. So does an executor that goes silent: 10 minutes after the
 claim with no result, Moose records `unknown` itself and never hands the action out again.
@@ -109,3 +110,41 @@ claim with no result, Moose records `unknown` itself and never hands the action 
 Permissions: a Role in each listed namespace with `get` and `patch` on Deployments, nothing else
 (`test/action-executor-chart.test.ts`). RBAC cannot limit which fields a patch changes: whoever takes over the executor's
 ServiceAccount can change any Deployment in those namespaces, so list only the ones it is for.
+
+## After a restart
+
+With `actions.verify.enabled`, Moose checks each restart twice and says what it found in the card's thread. Code judges;
+no model is asked, and nothing is proposed or run again.
+
+- The first check is `settleMinutes` after the executor's result, or at once for a rollout that failed. It names the
+  approver and says when the next one is.
+- The second is `recheckMinutes` after the result. A message is posted only when the cluster or the alert changed; one
+  that turned bad names the service's on-call (else its owners), unless the first already said "Not recovered" and only
+  learned what it could not tell then. Both checks are in the audit log (`verified`,
+  `rechecked`, by `moose`), so `action log <id>` shows the whole timeline.
+- A restart that was refused before any write is not checked. One with an `unknown` result is, and still needs
+  `action resolve`. A result more than a day old is not checked.
+
+| Checked | From | Bad when |
+|---|---|---|
+| Cluster | the cluster's [reader](design/020-cluster-reader.md) (`clusterReaders.clusters.<name>`, the same name as in `actions.clusters`): the rollout and the Deployment's Pods | the rollout is not complete or a Pod is not ready (evicted and Job Pods aside); those Pods are listed |
+| Alert | the O2 MCP server of the alert's org (`triage.platforms`): `GetAlert`, then the rule's PromQL (`PrometheusRangeQuery`) or logs SQL (`SearchSQL`), over what passed since the restart, at most the rule's period (60 min) | the rule is past its threshold |
+
+Recovered means both are good. Whatever cannot be read or judged is "cannot tell", never healthy: no reader, no alert
+(a typed `restart` outside an O2 alert's thread, a text alert, a triaged request), a rule with custom conditions, VRL or
+a non-logs SQL, no data, or a rule that looks back further than the time since the restart. A PromQL rule also reads
+back by its ranges, offsets and the engine's lookback delta (5 min, Prometheus's default): only steps that read nothing
+from before the restart are judged, so keep `settleMinutes` above 5 for PromQL. So are:
+
+- a rule the tool guard redacted;
+- a PromQL rule that needs more than one series to fire (its trigger threshold), since Moose does not count them;
+- one group of a SQL rule with some rows of its own, but not enough to pass the threshold, or none under the rule's own
+  `LIMIT`;
+- groups of a SQL rule beyond the first 10 of a burst, unless all 10 fire or a firing one names the Deployment;
+- a burst where only some groups still fire and none names the Deployment. Groups whose `namespace`, `cluster` or
+  `deployment` label (or its `k8s_…_name` form) names something else are left out, unless every group does.
+
+The server needs
+`tools_call` and `PrometheusRangeQuery` / `SearchSQL` in `allowTools`, and `GetAlert` in `innerAllow`.
+
+The alert is re-evaluated, not read from O2's alert state: O2 writes no evaluation while an alert is silenced.

@@ -290,7 +290,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     expect((await rows<{ context: string }>("SELECT spec->>'context' AS context FROM workspace_jobs ORDER BY seq DESC LIMIT 1"))[0]!.context).toContain("1 to destroy");
   });
 
-  it("cancels a stale run while the plan of the new head is awaited, and still answers who asked", async () => {
+  it("cancels a stale run while the plan of the new head is awaited, and promises no answer", async () => {
     const s = setup();
     await s.ask();
     s.gl.planStatus = "running";
@@ -301,7 +301,36 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     s.gl.planStatus = "success";
     await s.review.watch();
     await s.run([]);
-    expect(s.replies("ask")).toEqual([expect.stringContaining("cancelled"), expect.stringContaining("Done")]);
+    expect(s.replies("ask")).toEqual([expect.stringContaining("ask again")]);
+    expect(s.summary()).toContain("No issues");
+  });
+
+  it("reports no cancel of a job that finished while the plan was read", async () => {
+    const s = setup();
+    await s.ask();
+    let job: { id: string } | undefined;
+    s.api.pipelineJobs = async () => {
+      job ??= await s.complete([]);
+      return [{ id: 7, name: "plan", status: "running" }];
+    };
+    await s.push();
+    await s.deliver();
+    expect(s.replies("ask")).toEqual([]);
+    await s.handle(job!.id);
+    expect(s.replies("ask")).toEqual([expect.stringContaining("new commits")]);
+  });
+
+  it.each([false, true])("does not list a commented finding again once its code has moved (resolved by a person: %s)", async (byPerson) => {
+    const s = setup();
+    const line = "acl_setting = public_read";
+    const at = (n: number) => Array.from({ length: 80 }, (_, i) => (i + 1 === n ? line : `value_${i} = ${i}`)).join("\n");
+    await s.push(at(10));
+    await s.run([finding("Public bucket", 10, 10)]);
+    if (byPerson) Object.assign(s.inline()[0]!.notes[0]!, { resolved: true, resolved_by: { id: 5 } });
+    await s.push(at(30));
+    await s.run([finding("Public bucket", 30, 30)]);
+    expect(s.inline()).toHaveLength(1);
+    expect(s.summary()).not.toContain("Also found");
   });
 
   it("waits a little for a pipeline not made yet", async () => {

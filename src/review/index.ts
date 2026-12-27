@@ -12,7 +12,7 @@ import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import { gather, planPending, type ContextApi, type ContextSources } from "./context.js";
-import { anchor, gone, parseDiffs, position, significant, suggestion, type Anchor, type FileDiff } from "./diff.js";
+import { anchor, gone, movedTo, parseDiffs, position, significant, suggestion, type Anchor, type FileDiff } from "./diff.js";
 import { engineOutputSchema, findingsDropped, wellFormed, type EngineFinding, type EngineOutput } from "./output.js";
 import { addFinding, findings, getReview, putReview, reviewOfJob, setFinding, setVerdict, type Review, type StoredFinding } from "./store.js";
 
@@ -57,37 +57,27 @@ interface Request {
   ask?: { discussionId: string; lang: AnswerLang; noteId: number };
 }
 
+type Stale = (earlier: StoredFinding, line: number) => boolean;
+
 interface Candidate {
   finding: EngineFinding;
   path: string;
   at: Anchor | undefined;
 }
 
-/** A code span of one line, which shows entities and raw HTML as written. */
-const CODE_SPAN = /(?<![\\`])(`{1,2})(?!`)(?:(?!\1(?!`))[^\n|])+?(?<!`)\1(?!`)/g;
-
 /**
- * A model's text for a comment: no secret, and outside code spans no raw HTML or image that would load from elsewhere;
- * no code fence, and no HTML comment anywhere, which Moose's own markers are. A backtick without its pair could shift
- * what a renderer takes for code, so then none is kept.
+ * A model's text for a comment: no secret, no raw HTML or image that would load from elsewhere, no code fence and no
+ * HTML comment, which Moose's own markers are. A zero-width space breaks each one, in code spans too: what a renderer
+ * takes for code depends on links, autolinks and backticks that are not worth second-guessing.
  */
 export function safe(text: string, max = MAX_CONTENT): string {
-  const cut = wellFormed(redact(text.replaceAll("\0", "")).text.slice(0, max))
-    // A lone CR ends a line too.
+  return wellFormed(redact(text.replaceAll("\0", "")).text.slice(0, max))
     .replace(/\r\n?/g, "\n")
     .replace(/`{3,}|~{3,}/g, "''")
-    .replaceAll("<!--", "<!\u200B--");
-  const escape = (t: string) => t.replace(/<(?=[A-Za-z!/?])/g, "&lt;").replace(/!\[/g, "!\u200B[");
-  if (cut.replace(CODE_SPAN, "").includes("`")) return escape(cut.replaceAll("`", "'")).trim();
-  let out = "";
-  let from = 0;
-  for (const span of cut.matchAll(CODE_SPAN)) {
-    out += escape(cut.slice(from, span.index)) + span[0];
-    from = span.index + span[0].length;
-  }
-  return (out + escape(cut.slice(from))).trim();
+    .replace(/<(?=[A-Za-z!/?])/g, "<\u200B")
+    .replace(/!\[/g, "!\u200B[")
+    .trim();
 }
-// On one line first: joining lines afterwards would pair backticks anew.
 const oneLine = (text: string, max = 100) => safe(text.replace(/\s+/g, " "), max);
 
 const norm = (header: string) => header.trim().toLowerCase();
@@ -239,7 +229,7 @@ export function createReview(o: ReviewOptions) {
    * The confident findings, each once: `inline` to comment on, `listed` for the summary only, and `also` for those an
    * earlier comment about the same lines, under another header, leaves to the summary. `refused` comments GitLab would not take.
    */
-  function fresh(all: Candidate[], earlier: StoredFinding[], edited: ReadonlySet<string> = new Set(), refused: StoredFinding[] = []) {
+  function fresh(all: Candidate[], earlier: StoredFinding[], stale: Stale, refused: StoredFinding[] = []) {
     const inline: (Candidate & { at: Anchor })[] = [];
     const listed: Candidate[] = [];
     const also: Candidate[] = [];
@@ -251,13 +241,36 @@ export function createReview(o: ReviewOptions) {
       const key = JSON.stringify([c.path, c.finding.start_line, c.finding.end_line, norm(it.header)]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const covered = earlier.map((t) => sameOpinion(it, t, edited.has(t.id)));
+      const covered = earlier.map((t) => sameOpinion(it, t, stale(t, it.line)));
       if (covered.includes("repeat")) continue;
       if (covered.includes("covered")) also.push(c);
       else if (c.at && inline.length < MAX_INLINE && !refused.some((t) => sameOpinion(it, t))) inline.push(c as Candidate & { at: Anchor });
       else listed.push(c);
     }
     return { inline, listed, also };
+  }
+
+  /** The files at a commit, redacted like the code of stored findings, each read once. */
+  function reader(project: string, sha: string) {
+    const contents = new Map<string, string | undefined>();
+    return async (path: string) => {
+      if (!contents.has(path)) {
+        const file = await api.file(project, path, sha);
+        contents.set(path, file && redact(Buffer.from(file.content, "base64").toString("utf8")).text);
+      }
+      return contents.get(path);
+    };
+  }
+
+  /** Whether an earlier comment's lines are no longer where it was made, seen from a finding at `line`. */
+  async function staleness(earlier: StoredFinding[], read: ReturnType<typeof reader>): Promise<Stale> {
+    const contents = new Map<string, string | undefined>();
+    for (const e of earlier) if (e.code.trim()) contents.set(e.id, await read(e.path));
+    return (e, line) => {
+      // A missing file may be renamed: nothing is known of it.
+      const content = contents.get(e.id);
+      return content !== undefined && (gone(content, e.code) || movedTo(content, e, line));
+    };
   }
 
   const stored = (c: Candidate, state: StoredFinding["state"]) => ({
@@ -354,7 +367,7 @@ export function createReview(o: ReviewOptions) {
         return told;
       }
       const recorded = (await db.transaction((tx) => findings(tx, r.project, r.mrIid))).filter((f) => f.state === "shadow");
-      const all = fresh(candidates(output, files), recorded);
+      const all = fresh(candidates(output, files), recorded, await staleness(recorded, reader(r.project, spec.headSha)));
       const found = [...all.inline, ...all.listed, ...all.also];
       counts.shadow += found.length;
       log.info({ ...mine, findings: found.length }, "shadow review recorded");
@@ -414,16 +427,8 @@ export function createReview(o: ReviewOptions) {
     );
     let open = 0;
     let resolved = 0;
-    /** Open comments whose lines are no longer in their file. */
-    const edited = new Set<string>();
-    const contents = new Map<string, string | undefined>();
-    const read = async (path: string) => {
-      if (!contents.has(path)) {
-        const file = await api.file(r.project, path, spec.headSha);
-        contents.set(path, file && redact(Buffer.from(file.content, "base64").toString("utf8")).text);
-      }
-      return contents.get(path);
-    };
+    const read = reader(r.project, spec.headSha);
+    const stale = await staleness(earlier, read);
     for (const e of earlier) {
       if (e.state !== "posted") continue;
       const d = discussions.get(e.id);
@@ -440,11 +445,11 @@ export function createReview(o: ReviewOptions) {
       // A missing file may be renamed: left open.
       const content = e.code.trim() ? await read(e.path) : undefined;
       const left = content !== undefined && gone(content, e.code);
-      if (left) edited.add(e.id);
-      const same = all.find((c) => sameOpinion(opinion(c), e, left) === "repeat");
+      const match = (c: Candidate) => sameOpinion(opinion(c), e, stale(e, opinion(c).line));
+      const same = all.find((c) => match(c) === "repeat");
       // Only the same one moves the record.
       if (same?.at) updates.push({ id: e.id, path: e.path, line: same.at.line, code: opinion(same).code });
-      const again = same ?? all.find((c) => sameOpinion(opinion(c), e, left));
+      const again = same ?? all.find(match);
       // Still on its way, or deleted by a person.
       if (!d) continue;
       if (again || !left || !covered(e.path)) {
@@ -464,7 +469,7 @@ export function createReview(o: ReviewOptions) {
     }
 
     const covering = earlier.filter((e) => e.state === "posted" || e.state === "resolved" || (e.state === "fixed" && discussions.get(e.id)?.notes[0]?.resolved === false));
-    const { inline, listed: rest, also } = fresh(all, covering, edited, earlier.filter((e) => e.state === "undelivered"));
+    const { inline, listed: rest, also } = fresh(all, covering, stale, earlier.filter((e) => e.state === "undelivered"));
     const listed = [...rest, ...also];
     return async (tx) => {
       for (const u of updates) await setFinding(tx, u.id, u);
@@ -537,30 +542,28 @@ export function createReview(o: ReviewOptions) {
       return { review, going: await active(tx, review) };
     });
     if (review?.headSha === mr.sha) return;
-    if ((cfg.mode === "auto" || cfg.mode === "shadow") && !mr.draft) {
-      if (await waitsForPlan(project, mr, now)) {
-        // The stale run stops now; who asked for it stays to be answered by the next.
-        if (going) {
-          await db.transaction(async (tx) => {
-            const current = await getReview(tx, project, mr.iid);
-            if (current?.jobId !== going.id) return;
-            await jobs.cancel(tx, going.id);
-            for (const a of current.askers) {
-              const text = a.lang === "zh" ? "有新的提交，原评审已取消；CI plan 就绪后评审新的提交。" : "New commits arrived, so I cancelled that review; the new ones are reviewed once the CI plan is ready.";
-              await say(tx, `review-wait:${going.id}:${a.discussionId}`, current, { text }, { discussionId: a.discussionId });
-            }
-          });
-        }
-        return;
-      }
-      await enqueue({ project, iid: mr.iid, sha: mr.sha, title: mr.title });
-    } else if (going) {
+    /** Stops the stale run and tells who asked for it; no later run is sure to answer them. */
+    const cancel = async (en: string, zh: string) => {
+      if (!going) return;
       await db.transaction(async (tx) => {
         const current = await getReview(tx, project, mr.iid);
         if (current?.jobId !== going.id) return;
-        await jobs.cancel(tx, going.id);
-        await tell(current, going, "New commits arrived, so I cancelled that review. Ask again for the new ones.", "有新的提交，原评审已取消。需要的话请重新发起。")(tx);
+        // It may have finished meanwhile: its `job_done` answers then.
+        if ((await jobs.cancel(tx, going.id)).state !== "cancelled") return;
+        await tell(current, going, en, zh)(tx);
       });
+    };
+    if ((cfg.mode === "auto" || cfg.mode === "shadow") && !mr.draft) {
+      if (await waitsForPlan(project, mr, now)) {
+        await cancel(
+          "New commits arrived, so I cancelled that review. They get their own once the CI plan is ready; ask again if none appears.",
+          "有新的提交，原评审已取消。CI plan 就绪后会评审新的提交；如果没有看到结果，请重新发起。",
+        );
+        return;
+      }
+      await enqueue({ project, iid: mr.iid, sha: mr.sha, title: mr.title });
+    } else {
+      await cancel("New commits arrived, so I cancelled that review. Ask again for the new ones.", "有新的提交，原评审已取消。需要的话请重新发起。");
     }
   }
 

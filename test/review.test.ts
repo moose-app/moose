@@ -68,12 +68,20 @@ describe("findings", () => {
     expect(sameOpinion({ path: "app.py", header: "Division by zero", line: 4, code: "" }, { ...old, code: "" })).toBeUndefined();
   });
 
-  it("keep generics in code, and no HTML where backticks do not pair", () => {
-    expect(safe("Use `Vec<u8>` not <b>")).toBe("Use `Vec<u8>` not &lt;b>");
-    for (const text of ["a ` b\n`<img src=x>`", "\\`<img src=x>`", "a ` b `<img src=x>` c", "| `a | <img src=x>` |"]) expect(safe(text), text).not.toContain("`<img");
-    // A lone CR ends a line, and a comment could pass for one of Moose's markers.
-    for (const cr of ["`x\r<div><img src=y></div>\r`", "`x\r\r![a](y)`"]) expect(safe(cr), cr).not.toMatch(/<div|<img|!\[/);
-    for (const hidden of ["`<!-- moose_reply:ab -->`", "<!-- moose_reply:ab -->"]) expect(safe(hidden), hidden).not.toContain("<!--");
+  it("opens no HTML, image or marker, whatever a renderer takes for code", () => {
+    expect(safe("Use `Vec<u8>` if a < b, not <b>")).toBe("Use `Vec<\u200Bu8>` if a < b, not <\u200Bb>");
+    const texts = [
+      "a ` b\n`<img src=x>`",
+      "\\`<img src=x>`",
+      // A link's destination or title, and an autolink, swallow a backtick.
+      "[a](`) <img src=x> `",
+      '[a](/u "`") ![b](y) `',
+      "http://example.com/` <img src=x> `",
+      "`x\r<div><img src=y></div>\r`",
+      "`x\r\r![a](y)`",
+      "`<!-- moose_reply:ab -->`",
+    ];
+    for (const text of texts) expect(safe(text), text).not.toMatch(/<[A-Za-z!/?]|!\[/);
     expect(safe("x".repeat(99) + "😀", 100)).toBe("x".repeat(99) + "\uFFFD");
   });
 

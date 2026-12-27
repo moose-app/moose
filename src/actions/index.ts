@@ -4,9 +4,19 @@ import type { Config } from "../config/index.js";
 import type { Transactor } from "../store/index.js";
 import type { WriteControls } from "../store/write-controls.js";
 import type { WriteControlService } from "../write-controls/service.js";
+import type { ClusterReader } from "../cluster-reader/tool.js";
+import type { McpHub } from "../mcp/index.js";
+import { FollowUps } from "./follow-up.js";
 import { ActionService, type Cards } from "./service.js";
+import { checkAlert, checkCluster } from "./verify.js";
 
 export { ActionService } from "./service.js";
+
+export interface Actions {
+  service: ActionService;
+  /** Present with actions.verify.enabled. */
+  followUps?: FollowUps;
+}
 
 /** The parts of Slack's Web API the cards need. */
 export interface ActionSlack {
@@ -42,21 +52,43 @@ export function createActions(o: {
   /** Posts the cards: give up well within a minute, no retry, or a second card can follow (claimCard). */
   poster?: () => ActionSlack;
   log: Logger;
-}): ActionService | undefined {
+  /** What the checks after a restart read; both are read on each call, started after this. */
+  verify: { reader: () => Pick<ClusterReader, "read"> | undefined; hub: () => McpHub | undefined };
+}): Actions | undefined {
   if (!Object.keys(o.cfg.actions.clusters).length) return undefined;
   if (!o.db || !o.writeControls || !o.catalog) {
     o.log.error({ database: !!o.db, writeControls: !!o.writeControls, catalog: !!o.catalog }, "actions.clusters is set, but production actions are off: a dependency did not start");
     return undefined;
   }
-  return new ActionService({
+  const cards = cardsOf(o.slack, o.poster ?? o.slack);
+  const service = new ActionService({
     cfg: o.cfg.actions,
     db: o.db,
     controls: o.writeControls.controls,
     exemptions: o.writeControls.service,
     catalog: o.catalog,
-    cards: cardsOf(o.slack, o.poster ?? o.slack),
+    cards,
     groupMembers: async (usergroup) => (await o.slack().usergroups.users.list({ usergroup })).users ?? [],
     auditors: o.cfg.writeControls.sre,
     log: o.log,
   });
+  const { verify } = o.cfg.actions;
+  if (!verify.enabled) return { service };
+  const followUps = new FollowUps({
+    db: o.db,
+    service,
+    cards,
+    cluster: (a) => checkCluster(o.verify.reader(), a),
+    alert: async (alert, restartedAt, a) => {
+      const hub = o.verify.hub();
+      const platform = o.cfg.triage.platforms.find((p) => p.baseUrl === alert.baseUrl);
+      const server = platform && Object.hasOwn(platform.orgs, alert.org) ? platform.orgs[alert.org] : undefined;
+      if (!hub || !server) return { status: "unknown", detail: "no MCP server for the alert's O2 org (triage.platforms)" };
+      return checkAlert({ hub, server, captureContent: o.cfg.telemetry.captureContent, log: o.log }, alert, restartedAt, a);
+    },
+    settleMinutes: verify.settleMinutes,
+    recheckMinutes: verify.recheckMinutes,
+    log: o.log,
+  });
+  return { service, followUps };
 }

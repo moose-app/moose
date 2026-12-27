@@ -242,6 +242,36 @@ describe("triage peers", () => {
     expect(full!.notes!.join("\n")).toContain("propose_restart");
   });
 
+  it("proposes with the alert under triage, for the check after a restart", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const { slack } = fakeSlack();
+    const proposed: unknown[] = [];
+    const proposals = { propose: async (p: unknown) => (proposed.push(p), { ok: true, existing: false, action: { id: "a1", cluster: "c1" } }) } as unknown as ActionService;
+    const t = new TriageService({ cfg, proposals, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+
+    const full = runs.inputs[1]!;
+    full.annotateTool!({ id: "c1", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: false });
+    await full.runTools!({ softDeadline: 1000 })[0]!.execute("p", { namespace: "pay", deployment: "api", reason: "stuck", evidence: ["E1"] });
+    expect(proposed).toEqual([expect.objectContaining({ alert: { org: "default", baseUrl: BASE, alertId: alert.alertId, name: alert.alertName, groups: [alert.groupLabels] } })]);
+  });
+
+  it("proposes an ungrouped alert of a burst with no labels, not the placeholder its reply names it by", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const { slack } = fakeSlack();
+    const proposed: any[] = [];
+    const proposals = { propose: async (p: unknown) => (proposed.push(p), { ok: true, existing: false, action: { id: "a1", cluster: "c1" } }) } as unknown as ActionService;
+    const t = new TriageService({ cfg, proposals, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(parseAlertEvent(slackEvent(payload({ group_key: "all", group_labels: {} })))!);
+    await settle(t);
+
+    const full = runs.inputs[1]!;
+    full.annotateTool!({ id: "c1", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: false });
+    await full.runTools!({ softDeadline: 1000 })[0]!.execute("p", { namespace: "pay", deployment: "api", reason: "stuck", evidence: ["E1"] });
+    expect(proposed[0].alert.groups).toEqual([{}]);
+  });
+
   it("tells the full run which peer was unreachable when the store is down, with no ask_peer tool", async () => {
     const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
     const peers: TriageConsult = {

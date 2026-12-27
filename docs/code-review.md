@@ -28,7 +28,9 @@ good enough. **Before `manual`, turn off any other review bot on these projects*
   replacement holds no code fence and no line starting with `/` and a letter (a quick action, to GitLab).
 - A later review does not comment again under the same header on mostly the same lines. Nearly the same lines under
   another header, or like lines more than 10 lines from the earlier ones, get no comment either, and are listed in the
-  summary. A comment GitLab refused is listed too.
+  summary. A comment GitLab refused is listed too. Commented code that moved as it is keeps its comment.
+- The engine's text is posted with a zero-width space inside whatever could open an HTML tag or an image, in code spans
+  too: copy code from the file, not from a comment.
 - Where most of the commented lines are gone and the finding is not raised again, Moose resolves its discussion; raised
   again later, it is commented anew. A discussion a person resolved stays as it is. **Turn off GitLab's
   automatic resolving of outdated diff threads** on these projects: it counts as the pusher's own resolving, which

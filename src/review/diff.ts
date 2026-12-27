@@ -93,9 +93,20 @@ export function gone(content: string, code: string): boolean {
   return told.filter((l) => all.has(l)).length * 2 <= told.length;
 }
 
-/** Whether the block `code` is still in the file, indentation aside. */
-export function contains(content: string, code: string): boolean {
+/** The lines where the block `code` starts in the file, indentation aside. */
+function places(content: string, code: string): number[] {
   const lines = (s: string) => s.split("\n").map((l) => l.trim());
   const [all, want] = [lines(content), lines(code)];
-  return all.some((_, i) => want.every((l, j) => all[i + j] === l));
+  return all.flatMap((_, i) => (want.every((l, j) => all[i + j] === l) ? [i + 1] : []));
+}
+
+/** Whether the block `code` is still in the file. */
+export const contains = (content: string, code: string): boolean => places(content, code).length > 0;
+
+/** Whether the block has left line `old.line` and now holds `line`. */
+export function movedTo(content: string, old: { code: string; line: number }, line: number): boolean {
+  const at = places(content, old.code);
+  const size = old.code.split("\n").length;
+  const holds = (n: number) => at.some((p) => p <= n && n < p + size);
+  return !holds(old.line) && holds(line);
 }
