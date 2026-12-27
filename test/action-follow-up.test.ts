@@ -224,7 +224,7 @@ services:
     alert = { status: "firing", detail: "past again" };
     await later(25);
     await followUps.runOne();
-    expect(posts[1]).toContain(`<@${ONCALL}> now is not healthy`);
+    expect(posts[1]).toContain(`<@${ONCALL}> this is not healthy`);
     expect(posts[1]).toContain("Nothing was run again.");
     expect(await sql("SELECT count(*)::int AS n FROM actions")).toEqual([{ n: 1 }]);
   });
