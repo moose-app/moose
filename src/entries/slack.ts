@@ -16,6 +16,8 @@ import { isDmMessage, type MaybeDm } from "./dm.js";
 import { Inflight } from "./inflight.js";
 import { stripMention } from "./mention.js";
 import { boltLogger, superviseSocket } from "./socket.js";
+import { parseCommand, type CommandHandler } from "../write-controls/commands.js";
+import { WriteRefused } from "../write-controls/gate.js";
 
 /** Bolt's event types omit `files`, but a mention or DM posted with an upload carries them. */
 const fileCount = (e: object) => (e as { files?: unknown[] }).files?.length ?? 0;
@@ -44,6 +46,8 @@ export function createSlack(
   makeRouter: (d: SlackDeps) => Router,
   dedupe: EventDedupe = new Dedupe(),
   triage: () => TriageHooks | undefined = () => undefined,
+  /** `stop` / `resume` (src/write-controls/): its answer, or undefined for any other message. */
+  command?: CommandHandler,
   durable?: DurableEntries,
 ) {
   const health = (_req: unknown, res: { writeHead(c: number): unknown; end(b: string): unknown }) => {
@@ -153,6 +157,8 @@ export function createSlack(
     team: string;
     /** The Slack event, for one the inbox could not store. */
     body: object;
+    /** Posted by an app, under a person's name or not. */
+    viaApp?: boolean;
   }
 
   /** Events the inbox did not store: their ack is withheld, so that Slack sends them again. */
@@ -165,6 +171,8 @@ export function createSlack(
     } catch (err) {
       log.error({ err, eventId }, "event not stored in the inbox");
       unstored.add(body);
+      // A `stop`-like message was marked before it was stored.
+      await dedupe.forget(eventId);
       return false;
     }
     await dedupe.isDuplicate(eventId);
@@ -183,7 +191,7 @@ export function createSlack(
       if (!run) await dedupe.forget(task.id);
       await safely(
         "reply",
-        () => notifier.reply(task.reply, "Something went wrong handling that. It has been logged."),
+        () => notifier.reply(task.reply, err instanceof WriteRefused ? err.message : "Something went wrong handling that. It has been logged."),
         { eventId: task.id },
       );
     }
@@ -208,6 +216,12 @@ export function createSlack(
           channel,
           user,
         );
+        // Before the router, and whatever the allowlists say of an SRE: no model is asked.
+        const answer = await command?.(input.text, user, !!input.viaApp, decision.ok);
+        if (answer !== undefined) {
+          await safely("reply", () => notifier.reply(reply, answer), { eventId });
+          return;
+        }
         if (!decision.ok) {
           // Quiet 🚫 reaction instead of a public message: no channel noise, no hint to outsiders.
           log.info({ eventId, user, channel, reason: decision.reason, ...(input.dm && { dm: true }) }, "denied");
@@ -234,14 +248,16 @@ export function createSlack(
     );
   };
 
+  /** The inbox dedupes what it stores; `stop` / `resume` are answered before it. */
+  const dedupedHere = (text: string) => !durable?.on.slack || parseCommand(text) !== undefined;
+
   app.event("app_mention", async ({ event, body, context }) => {
     // Bolt acks the request (HTTP response or socket envelope) itself; the work below runs after the 3s window is safe.
     const eventId = (body as { event_id?: string }).event_id ?? `${event.channel}:${event.ts}`;
     const user = event.user;
     if (!user || !context.botUserId) return;
     const text = stripMention(event.text, context.botUserId);
-    // The inbox dedupes its own.
-    if (!durable?.on.slack && (await dedupe.isDuplicate(eventId))) return;
+    if (dedupedHere(text) && (await dedupe.isDuplicate(eventId))) return;
 
     await runTask({
       eventId,
@@ -254,6 +270,7 @@ export function createSlack(
       botUserId: context.botUserId,
       team: (body as { team_id?: string }).team_id ?? context.teamId ?? "",
       body,
+      viaApp: !!event.bot_id,
     });
   });
 
@@ -275,7 +292,9 @@ export function createSlack(
   if (durable?.on.slack || durable?.on.triage) {
     const process = app.processEvent.bind(app);
     app.processEvent = async (event) => {
-      const e = (event.body as { event?: { type?: string; channel_type?: string } }).event;
+      const e = (event.body as { event?: { type?: string; channel_type?: string; user?: string; text?: string } }).event;
+      // An SRE's `stop` / `resume` is never stored, and is acked at once.
+      if (e?.user && cfg.writeControls.sre.includes(e.user) && parseCommand((e.text ?? "").replace(/<@[^>]*>/g, " ")) !== undefined) return process(event);
       const toInbox =
         e?.type === "app_mention" || (e?.type === "message" && e.channel_type === "im")
           ? durable.on.slack
@@ -316,7 +335,7 @@ export function createSlack(
       return;
     }
     const eventId = (body as { event_id?: string }).event_id ?? `${e.channel}:${e.ts}`;
-    if (!durable?.on.slack && (await dedupe.isDuplicate(eventId))) return;
+    if (dedupedHere(context.botUserId ? stripMention(e.text, context.botUserId) : e.text) && (await dedupe.isDuplicate(eventId))) return;
 
     await runTask({
       eventId,
@@ -327,6 +346,7 @@ export function createSlack(
       text: context.botUserId ? stripMention(e.text, context.botUserId) : e.text,
       files: fileCount(e),
       dm: true,
+      viaApp: "bot_id" in event && !!event.bot_id,
       ...(context.botUserId && { botUserId: context.botUserId }),
       team: (body as { team_id?: string }).team_id ?? context.teamId ?? "",
       body,
@@ -403,7 +423,8 @@ export function createSlack(
           if (text) await safely("respond", () => respond({ replace_original: true, text }).then(() => {}), { actionId });
         } catch (err) {
           log.error({ err, actionId }, "action failed");
-          await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: "That didn't work. It has been logged." }).then(() => {}), { actionId });
+          const failed = err instanceof WriteRefused ? err.message : "That didn't work. It has been logged.";
+          await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: failed }).then(() => {}), { actionId });
         }
       })(),
     );
@@ -413,6 +434,7 @@ export function createSlack(
 
   return {
     app,
+    notifier,
     /**
      * Starts receiving. Socket mode does not wait for Slack: the connection is retried in the background (a Slack
      * outage must not hold up the process or the O2 entry), and `fatal` is called if Slack refuses the app token.

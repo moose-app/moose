@@ -148,7 +148,7 @@ marked `expired` and wakes nothing. Nothing schedules timers or handles their ev
 | Alert admission, the O2 panel | answer as usual |
 | Asynchronous entries on the database | answer 503 (Slack: 500, or no ack in socket mode); the sender retries, or reconciliation finds the event |
 | Jobs | none is created, claimed or completed |
-| Production actions and other writes behind the write controls | refused |
+| Production actions and other writes behind the [write controls](write-controls.md) (KB, Jira, Confluence) | refused |
 
 Each query is cut off after `queryTimeoutMs` (2 s), and waiting for a pool connection counts. `/metrics` has
 `neotags_db_pool_connections`, `neotags_db_pool_max`, `neotags_db_errors_total` and `neotags_db_schema_ready`.

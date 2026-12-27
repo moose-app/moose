@@ -7,6 +7,7 @@ import { Database, pgTx } from "../../src/db/index.js";
 import { Dedupe, type EventDedupe } from "../../src/entries/dedupe.js";
 import { createDurableEntries } from "../../src/entries/durable.js";
 import { createSlack } from "../../src/entries/slack.js";
+import type { CommandHandler } from "../../src/write-controls/commands.js";
 import { PgInbox } from "../../src/inbox/index.js";
 import { startDelivery } from "../../src/replies/delivery.js";
 import { slackReplySender, type ReplySlackApi } from "../../src/replies/slack.js";
@@ -52,6 +53,7 @@ export interface PodOptions {
   state?: TriageState;
   dedupe?: EventDedupe;
   said?: (line: string) => void;
+  command?: CommandHandler;
 }
 
 export function pod(o: PodOptions) {
@@ -148,6 +150,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
     },
     o.dedupe ?? new Dedupe(),
     () => triage,
+    o.command,
     durable,
   );
   Object.assign(slackEntry.app.client.chat, api.chat);

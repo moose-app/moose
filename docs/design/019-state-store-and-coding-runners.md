@@ -51,7 +51,7 @@ Runners `POST` under `/runners/v1/` with their key (`jobQueue.runners`: a name, 
 
 | Request | Answer |
 |---|---|
-| `claim {kind}` | a long poll of up to 20 s: `{job, lease, heartbeatSec}` or `{job: null}`; 403 for a kind the key may not claim |
+| `claim {kind}` | a long poll of up to 20 s: `{job, lease, heartbeatSec}` or `{job: null}`; 403 for a kind the key may not claim; `{job: null}` under a `writes` stop or a change freeze ([write controls](../write-controls.md#coding-and-review-jobs)) |
 | `jobs/{id}/heartbeat {epoch}` | `{cancelled}`; every 30 s, the lease lasts 5 min |
 | `jobs/{id}/complete {epoch, state, result}` | `{state, result}`, the same again for the same lease |
 
