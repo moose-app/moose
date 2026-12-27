@@ -63,8 +63,8 @@ config:
 | Command (mention or DM) | Does |
 |---|---|
 | `identity whoami` | the email Slack returns for you (needs `users:read.email`), else your binding, else how to bind |
-| `identity link` | without an email: a one-time code, valid 10 minutes |
-| `identity link <code>` | in a DM: binds the account that got the code to your email; one sent in a channel is cancelled |
+| `identity link` | without an email: a one-time code, valid 10 minutes; an account a code already recorded gets no new one |
+| `identity link <code>` | in a DM: binds the account that got the code to your email. One in an `identity` command the bot takes in a channel is cancelled; a message it refuses or does not take as a command leaves the code valid until it expires |
 | `identity link <@user> <email>`, `identity link <platform> <account> <email>` | admins only |
 | `identity unlink <@user>`, `identity unlink <platform> <account>` | admins, or the person whose email it is |
 

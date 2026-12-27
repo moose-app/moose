@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
-import { IdentityCommands, parseIdentityCommand, type SlackIdentityReader } from "../src/identity/commands.js";
+import { IdentityCommands, type SlackIdentityReader } from "../src/identity/commands.js";
 import { PgIdentities } from "../src/identity/store.js";
 import { attach } from "../src/sessions/attach.js";
 import { PgSessions, RETENTION_DAYS } from "../src/sessions/pg.js";
@@ -203,6 +203,17 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     expect(await read(a, org)).toEqual([]);
   });
 
+  it("erases a merged id without deadlocking with the undo", async () => {
+    // unmerge locks in id order, so the survivor gets the smaller id.
+    const [a, b] = [await session(threadA), await session(threadB)].sort() as [string, string];
+    await tx((t) => sessions.merge(t, { from: b, into: a, confirmedBy: "u" }));
+    const lock = (id: string) => (t: Tx) => pgTx(t).query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", [id]);
+    const end = await held(lock(a));
+    const erase = tx((t) => sessions.erase(t, b));
+    await new Promise((r) => setTimeout(r, 200));
+    await Promise.all([end(lock(b)), erase]);
+  });
+
   it("purges at most a batch at a time", async () => {
     const a = await session(threadA);
     for (const text of ["1", "2", "3"]) await say(a, text, org);
@@ -222,7 +233,7 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
       },
     };
     const commands = () => new IdentityCommands({ db, cfg: { admins: ["UADMIN"], emailDomains: ["example.com"] }, log: quiet });
-    const send = (text: string, user: string, dm = true) => commands().run(parseIdentityCommand(text), user, slack, dm);
+    const send = (text: string, user: string, dm = true) => commands().run(text, user, slack, dm);
     beforeEach(() => Object.keys(flags).forEach((k) => delete flags[k]));
     const emailOf = (account: string, platform: "slack" | "gitlab" = "slack") => tx(async (t) => (await identities.find(t, { platform, account }))?.email);
     const codeIn = (reply: string) => /`([A-Z2-9]{10})`/.exec(reply)![1]!;
@@ -249,6 +260,8 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
       await send(`identity link ${codeIn(await send("identity link", "UNOMAIL"))}`, "UKNOWN");
       const whoami = await send("identity whoami", "UNOMAIL");
       expect(whoami).not.toContain("gitlab");
+      // No code is on offer, so none is suggested.
+      expect(await send("identity link ABCDEFGHJK", "UNOMAIL")).toBe(whoami);
       expect(await send("identity unlink gitlab kim", "UNOMAIL")).toContain("not linked to you");
       const code = codeIn(await send("identity link", "UNOMAIL2"));
       await send(`identity link ${code}`, "UNOMAIL");
@@ -265,7 +278,8 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
         for (const user of ["UKNOWN", "UNOMAIL"]) {
           flags[user] = { [flag]: true };
           for (const text of ["identity whoami", "identity link", "identity link ABCDEFGHJK"]) expect(await send(text, user), text).toContain(answer);
-          expect(await send("identity unlink gitlab kim", user)).toContain("not linked to you");
+          // A refused account owns nothing; without Slack's answer the owner is unknown.
+          expect(await send("identity unlink gitlab kim", user)).toContain(flag === "down" ? answer : "not linked to you");
         }
       }
       expect(await emailOf("kim", "gitlab")).toBe("kim@example.com");
@@ -275,6 +289,11 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
       const code = codeIn(await send("identity link", "UNOMAIL"));
       expect(await send(`identity link ${code}`, "UKNOWN", false)).toContain("direct message");
       expect(await send(`identity link ${code}`, "UKNOWN")).toContain("wrong, used or expired");
+      for (const text of ["identity link CODE please", "identity link `CODE`,"]) {
+        const next = codeIn(await send("identity link", "UNOMAIL"));
+        expect(await send(text.replace("CODE", next), "UKNOWN", false), text).toContain("direct message");
+        expect(await send(`identity link ${next}`, "UKNOWN"), text).toContain("wrong, used or expired");
+      }
     });
 
     it("refuses an expired or replaced code", async () => {

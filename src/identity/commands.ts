@@ -30,6 +30,11 @@ export const USAGE =
 
 const EMAIL = /^[^\s@<>|]{1,128}@[^\s@<>|]{1,128}\.[^\s@<>|]{2,}$/;
 const MENTION = /^<@([UW][A-Z0-9]+)(?:\|[^>]*)?>$/;
+/** A typed user id, long and with a digit so that a name such as `wang` or `ulrich` is not one. */
+const SLACK_ID = /^[UW](?=[A-Z]*\d)[A-Z0-9]{8,}$/i;
+
+/** Every word shaped like a link code, however the message is put together. */
+const codesIn = (text: string) => text.toUpperCase().split(/[^A-Z0-9]+/).filter((w) => CODE.test(w));
 
 /** Slack's `<mailto:a|a>` and `<http://x|x>` back to what was typed; mentions stay. */
 const typed = (word: string) => word.replace(/^<(?!@)(?:[^|>]*\|)?([^>]*)>$/, "$1");
@@ -43,7 +48,7 @@ function accountOf(words: string[]): { account: Account; rest: string[] } | unde
   if (!second || !PLATFORMS.includes(platform)) return undefined;
   if (platform !== "slack") return { account: { platform, account: second }, rest };
   // A name or a typo would be stored and never match anyone.
-  const id = MENTION.exec(second)?.[1] ?? (/^[UW][A-Z0-9]{2,}$/i.test(second) ? second.toUpperCase() : undefined);
+  const id = MENTION.exec(second)?.[1] ?? (SLACK_ID.test(second) ? second.toUpperCase() : undefined);
   return id ? { account: { platform, account: id }, rest } : undefined;
 }
 
@@ -86,6 +91,7 @@ export type Standing =
 
 const REFUSED = "This Slack account can't be bound: only an active member with a confirmed company email, or with no email at all, can use identity commands.";
 const UNAVAILABLE = "I couldn't ask Slack about your account; try again shortly.";
+const SEND_BY_DM = "Send codes to me in a direct message only. I cancelled that one: run `identity link` from the account again for a new code.";
 
 export class IdentityCommands {
   private store: PgIdentities;
@@ -95,10 +101,17 @@ export class IdentityCommands {
   }
 
   /** The reply, for the sender's eyes only. `dm`: the command came in a direct message. */
-  async run(cmd: IdentityCommand | undefined, user: string, slack: SlackIdentityReader | undefined, dm: boolean): Promise<string> {
-    if (!cmd) return `I didn't understand that. ${USAGE}`;
+  async run(text: string, user: string, slack: SlackIdentityReader | undefined, dm: boolean): Promise<string> {
+    const cmd = parseIdentityCommand(text);
     try {
-      return await this.apply(cmd, user, slack, dm);
+      // A code a channel has seen could be redeemed by anyone there, whatever else the message says.
+      let cancelled = false;
+      if (!dm) {
+        for (const code of codesIn(text)) cancelled = (await this.o.db.transaction((tx) => this.store.burnCode(tx, code))) || cancelled;
+        if (cmd?.kind === "redeem" || (cancelled && !cmd)) return SEND_BY_DM;
+      }
+      if (!cmd) return `I didn't understand that. ${USAGE}`;
+      return await this.apply(cmd, user, slack);
     } catch (err) {
       if (!(err instanceof DatabaseUnavailable)) throw err;
       this.o.log.error({ err: err.message }, "identity command failed");
@@ -123,16 +136,11 @@ export class IdentityCommands {
     return standing;
   }
 
-  private async apply(cmd: IdentityCommand, user: string, slack: SlackIdentityReader | undefined, dm: boolean): Promise<string> {
+  private async apply(cmd: IdentityCommand, user: string, slack: SlackIdentityReader | undefined): Promise<string> {
     const { db, cfg, log } = this.o;
     const admin = cfg.admins.includes(user);
     const me: Account = { platform: "slack", account: user };
 
-    // A code a channel has seen could be redeemed by anyone there.
-    if (cmd.kind === "redeem" && !dm) {
-      await db.transaction((tx) => this.store.burnCode(tx, cmd.code));
-      return "Send codes to me in a direct message only. I cancelled that one: run `identity link` from the account again for a new code.";
-    }
     if (cmd.kind === "admin-link") {
       if (!admin) return "Only an identity admin can bind an account to an email.";
       const domain = cmd.email.slice(cmd.email.lastIndexOf("@") + 1);
@@ -145,6 +153,8 @@ export class IdentityCommands {
     const standing = await this.standingOf(user, slack);
     const email = standing.is === "trusted" ? standing.email : undefined;
     if (cmd.kind === "unlink") {
+      // Without Slack's answer the owner is unknown, not someone else.
+      if (!admin && standing.is === "unavailable") return UNAVAILABLE;
       const done = await db.transaction(async (tx) => {
         const link = await this.store.find(tx, cmd.account);
         // Not the admin: only a binding to one's own email, and no hint about anyone else's.
@@ -156,6 +166,9 @@ export class IdentityCommands {
     }
     if (standing.is === "refused") return REFUSED;
     if (standing.is === "unavailable") return UNAVAILABLE;
+    if (standing.is === "unbound" && standing.recorded) {
+      return `This account is recorded as \`${standing.recorded}\`. Slack gives no email for it, so it gets no new code and can't list, link or unlink accounts: to change that, ask an identity admin to send \`identity link slack ${user} <your company email>\`.`;
+    }
     if (cmd.kind === "redeem") {
       if (!email) return this.howToBind(user);
       const account = await db.transaction((tx) => this.store.redeemCode(tx, cmd.code, email, `slack:${user}`));
@@ -166,9 +179,6 @@ export class IdentityCommands {
     if (email) {
       const accounts = await db.transaction((tx) => this.store.accounts(tx, email));
       return `You are \`${email}\`: ${accounts.map(show).join(", ")}.\nTo add another account, run \`identity link\` there and send me \`identity link <code>\` here, in a direct message.`;
-    }
-    if (standing.is === "unbound" && standing.recorded) {
-      return `This account is recorded as \`${standing.recorded}\`. Slack gives no email for it, so it can't list, link or unlink accounts: for that, ask an identity admin to send \`identity link slack ${user} <your company email>\`.`;
     }
     if (cmd.kind === "whoami") return this.howToBind(user);
     const code = await db.transaction((tx) => this.store.issueCode(tx, me));

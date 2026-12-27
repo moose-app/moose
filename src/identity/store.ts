@@ -91,8 +91,10 @@ export class PgIdentities {
     return rowCount ? a : undefined;
   }
 
-  async burnCode(tx: Tx, code: string): Promise<void> {
-    await pgTx(tx).query("DELETE FROM identity_link_codes WHERE code_hash = $1", [hash(code)]);
+  /** True if there was such a code. */
+  async burnCode(tx: Tx, code: string): Promise<boolean> {
+    const { rowCount } = await pgTx(tx).query("DELETE FROM identity_link_codes WHERE code_hash = $1", [hash(code)]);
+    return !!rowCount;
   }
 
   private async person(tx: Tx, email: string): Promise<void> {

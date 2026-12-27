@@ -27,11 +27,11 @@ it("routes a command through the registry to the hooks, and purges in batches un
       context: () => undefined,
       notifier: { ...notifier, reply: async (_t, text) => void seen.push(text) },
       log,
-      identity: () => ({ run: async (cmd, user, _slack, dm) => `${cmd?.kind} ${user} ${dm}` }),
+      identity: () => ({ run: async (text, user, _slack, dm) => `${text} ${user} ${dm}` }),
     }),
   });
   await router.handle({ id: "e", source: "slack", actor: { id: "U1" }, text: "identity whoami", dm: true, reply: { kind: "slack", channel: "D1" } });
-  expect(seen).toEqual(["whoami U1 true"]);
+  expect(seen).toEqual(["identity whoami U1 true"]);
 
   const batches = [PURGE_BATCH, PURGE_BATCH, 3];
   const retention = startRetention(new MemoryDatabase(), log, { purge: async () => batches.shift() ?? 0 });
@@ -65,8 +65,8 @@ describe("identity route", () => {
   });
 
   it("takes only a Slack user id for a Slack account", () => {
-    expect(parseIdentityCommand("identity link slack u0123abc kim@example.com")).toMatchObject({ account: { account: "U0123ABC" } });
-    expect(parseIdentityCommand("identity link slack kim kim@example.com")).toBeUndefined();
+    expect(parseIdentityCommand("identity link slack u0123abcd kim@example.com")).toMatchObject({ account: { account: "U0123ABCD" } });
+    for (const name of ["kim", "wang", "ulrichson"]) expect(parseIdentityCommand(`identity link slack ${name} kim@example.com`), name).toBeUndefined();
     expect(parseIdentityCommand("identity unlink slack &lt;@U12&gt;")).toBeUndefined();
   });
 
@@ -81,7 +81,7 @@ describe("identity route", () => {
     db.down = true;
     const commands = new IdentityCommands({ db, cfg: { admins: [], emailDomains: [] }, log: { info: () => {}, error: () => {} } });
     const slack = { userIdentity: async () => ({ bot: false, deleted: false, guest: false, stranger: false }) };
-    expect(await commands.run({ kind: "whoami" }, "U1", slack, true)).toContain("can't reach the database");
+    expect(await commands.run("identity whoami", "U1", slack, true)).toContain("can't reach the database");
   });
 });
 

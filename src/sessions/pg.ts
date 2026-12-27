@@ -149,8 +149,7 @@ export class PgSessions implements Sessions {
 
   /** A user's request to delete the body: of this session and of all merged with it. Returns how many entries. */
   async erase(tx: Tx, sessionId: string): Promise<number> {
-    // Waits for appends and merges under way, and holds off new ones.
-    const root = known(await this.follow(tx, sessionId, "FOR UPDATE"), sessionId);
+    const root = await this.lockRoot(tx, sessionId);
     const { rowCount } = await pgTx(tx).query(`${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree)`, [root]);
     return rowCount ?? 0;
   }
@@ -164,13 +163,28 @@ export class PgSessions implements Sessions {
     return rowCount ?? 0;
   }
 
+  /**
+   * The session standing for `sessionId`, locked alone: appends and merges of its tree wait. Locking the way up to it
+   * would take rows in the opposite order to an unmerge, and deadlock.
+   */
+  private async lockRoot(tx: Tx, sessionId: string): Promise<string> {
+    let root = await this.current(tx, sessionId);
+    for (;;) {
+      await pgTx(tx).query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", [root]);
+      // A merge or its undo may have committed while this waited.
+      const now = await this.current(tx, sessionId);
+      if (now === root) return root;
+      root = now;
+    }
+  }
+
   /** `current`, holding off a merge of the sessions on the way until this transaction ends. */
   private async lockCurrent(tx: Tx, sessionId: string): Promise<string> {
     return known(await this.follow(tx, sessionId, "FOR SHARE"), sessionId);
   }
 
   /** The session standing for `sessionId`, each row on the way locked; undefined for an unknown one. */
-  private async follow(tx: Tx, sessionId: string, lock: "" | "FOR SHARE" | "FOR UPDATE"): Promise<string | undefined> {
+  private async follow(tx: Tx, sessionId: string, lock: "" | "FOR SHARE"): Promise<string | undefined> {
     for (let id = sessionId; ; ) {
       // Checked here: a malformed id would fail the statement and abort the transaction.
       const row = UUID.test(id)

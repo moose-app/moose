@@ -4,7 +4,7 @@ import type { Notifier, Task } from "../task.js";
 import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
 import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
-import { IDENTITY_TRIGGERS, parseIdentityCommand, USAGE as IDENTITY_USAGE, type IdentityCommands, type SlackIdentityReader } from "../identity/commands.js";
+import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type SlackIdentityReader } from "../identity/commands.js";
 import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
@@ -182,7 +182,7 @@ export function identityRoute(hooks: () => Pick<IdentityCommands, "run"> | undef
     offered: () => false,
     async run(task) {
       const h = hooks();
-      if (h) await replyToSender(notifier, task, await h.run(parseIdentityCommand(task.text), task.actor.id, slack, !!task.dm));
+      if (h) await replyToSender(notifier, task, await h.run(task.text, task.actor.id, slack, !!task.dm));
     },
   };
 }
