@@ -285,6 +285,20 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(await run(one)).toMatchObject([{ maybeSent: false, reply: { idempotencyKey: `${session}-2` } }]);
     });
 
+    it("lets a channel's untried replies go before one that was claimed", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      await run((s, tx) => s.add(tx, reply(session, `${session}-1`)));
+      const one = (s: ReplyOutbox, tx: Tx, ttlMs = TTL) => s.claim(tx, { holder: "w", ttlMs, limit: 10, onePerChannel: true });
+      await run((s, tx) => one(s, tx, SHORT));
+      await run((s, tx) => s.add(tx, reply(session, `${session}-2`)));
+      await lapse();
+      const [next] = await run((s, tx) => one(s, tx));
+      expect(next!.reply.idempotencyKey).toBe(`${session}-2`);
+      await run((s, tx) => s.sent(tx, next!.lease, {}));
+      expect(await run((s, tx) => one(s, tx))).toMatchObject([{ maybeSent: true, reply: { idempotencyKey: `${session}-1` } }]);
+    });
+
     it("keeps a decision not to send, and never claims it", async () => {
       const { run } = await open(make);
       const session = randomUUID();

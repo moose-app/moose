@@ -64,7 +64,7 @@ export class PgReplyOutbox implements ReplyOutbox {
          SELECT DISTINCT ON (target->>'kind', target->>'channel') id FROM reply_outbox r
          WHERE $5 AND ${DUE}
            AND NOT EXISTS (SELECT FROM live WHERE live.kind = r.target->>'kind' AND live.channel IS NOT DISTINCT FROM r.target->>'channel')
-         ORDER BY target->>'kind', target->>'channel', seq
+         ORDER BY target->>'kind', target->>'channel', attempts, seq
        ), due AS (
          SELECT id FROM reply_outbox
          WHERE ${DUE} AND (NOT $5 OR id IN (SELECT id FROM first))

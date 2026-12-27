@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import { poll } from "../db/poll.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { ClaimedReply, Receipt, ReplyOutbox } from "../store/replies.js";
-import type { Sessions } from "../store/sessions.js";
+import { KeyTaken, type Sessions } from "../store/sessions.js";
 import { SendError, type ReplySender } from "./sender.js";
 
 // The reply delivery worker (docs/design/019 §1): claims replies and posts each at most once. Not the routines'
@@ -20,6 +20,8 @@ const LANE_GAP_MS = 1000;
 const MAX_ATTEMPTS = 20;
 const BACKOFF_MS = 30_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
+/** Rate limits do not count as attempts, so age ends them: a day-old reply is stale. */
+const MAX_RATE_LIMITED_AGE_MS = 24 * 3_600_000;
 
 export interface DeliveryOptions {
   db: Transactor;
@@ -66,19 +68,32 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
   }
 
   async function sent({ reply, lease }: ClaimedReply, sender: ReplySender, receipt: Receipt): Promise<void> {
-    await write((tx) => o.outbox.sent(tx, lease, receipt));
-    // Each in its own transaction: a failed bind must not undo the receipt.
-    for (const key of o.sessions ? sender.sessionKeys(reply, receipt) : []) {
-      await write((tx) => o.sessions!.bind(tx, reply.sessionId, key)).catch((err: unknown) => o.log.warn({ err, reply: reply.id, key }, "thread not bound to the reply's session"));
-    }
+    const keys = o.sessions ? sender.sessionKeys(reply, receipt) : [];
+    const notBound = (key: string) => (err: unknown) => o.log.warn({ err, reply: reply.id, key }, "thread not bound to the reply's session");
+    const bind = (tx: Tx, key: string) => o.sessions!.bind(tx, reply.sessionId, key);
+    // With the receipt, so that a passing failure leaves the reply to be claimed and bound again. On the last attempt
+    // the receipt goes first: a bind that always fails must not undo it for ever.
+    const together = reply.attempts < MAX_ATTEMPTS;
+    await write(async (tx) => {
+      await o.outbox.sent(tx, lease, receipt);
+      for (const key of together ? keys : []) {
+        await bind(tx, key).catch((err: unknown) => {
+          if (!(err instanceof KeyTaken)) throw err;
+          notBound(key)(err);
+        });
+      }
+    });
+    for (const key of together ? [] : keys) await write((tx) => bind(tx, key)).catch(notBound(key));
   }
 
   async function deliver(c: ClaimedReply, sender: ReplySender, lane: string, stopped: () => boolean): Promise<void> {
     const { reply, lease } = c;
     /** Nothing posted, and no fault of the reply's: the claim does not count. */
     const release = (at: number, error?: string) => write((tx) => o.outbox.release(tx, lease, { retryAt: new Date(at), ...(error !== undefined && { error }) }));
-    const rateLimited = (e: SendError) => {
+    const rateLimited = (e: SendError, giveUp: typeof failed) => {
       held.set(lane, Date.now() + e.retryAfterMs);
+      o.log.warn({ reply: reply.id, lane, retryAfterMs: e.retryAfterMs, error: e.message }, "reply rate limited");
+      if (Date.now() - reply.createdAt.getTime() > MAX_RATE_LIMITED_AGE_MS) return giveUp(c, `still rate limited a day after it was written: ${e.message}`);
       return release(Date.now() + e.retryAfterMs, e.message);
     };
     const again = (error: string) => write((tx) => o.outbox.fail(tx, lease, { error, retryAt: retryAt(reply.attempts) }));
@@ -97,7 +112,7 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
       } catch (err) {
         if (err instanceof Stopping) return release(Date.now());
         if (!(err instanceof SendError)) throw err;
-        if (err.outcome === "rate_limited") return rateLimited(err);
+        if (err.outcome === "rate_limited") return rateLimited(err, unknown);
         if (err.outcome === "rejected" || reply.attempts >= MAX_ATTEMPTS) return unknown(c, err.message);
         return again(err.message);
       }
@@ -117,7 +132,7 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
     } catch (err) {
       const e = err instanceof SendError ? err : new SendError((err as Error).message, "unsure");
       if (e.outcome === "rejected") return failed(c, e.message);
-      if (e.outcome === "rate_limited") return rateLimited(e);
+      if (e.outcome === "rate_limited") return rateLimited(e, failed);
       if (e.outcome === "retry") return reply.attempts < MAX_ATTEMPTS ? again(e.message) : failed(c, e.message);
       // The lease is left to lapse: the next claim searches for the marker first.
       o.log.warn({ reply: reply.id, error: e.message }, "reply may or may not have been posted");

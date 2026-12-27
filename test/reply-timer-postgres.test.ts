@@ -87,14 +87,21 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
     expect(await events()).toBe(1);
   });
 
-  it("keeps the receipt when binding fails a statement", async () => {
+  it("binds again after a failed statement, without posting again", async () => {
     await empty();
     const outbox = new PgReplyOutbox();
     const session = randomUUID();
     await db.transaction((tx) => outbox.add(tx, { idempotencyKey: "b", sessionId: session, target: { kind: "x" }, body: null }));
-    const sender: ReplySender = { lane: () => "c", find: async () => undefined, send: async () => ({ ts: "1" }), sessionKeys: () => ["k"] };
-    const sessions = { bind: async (tx: Tx) => void (await pgTx(tx).query("SELECT nope")) };
-    await (await replyDelivery({ db, outbox, sessions, senders: { x: sender }, holder: "w", log }).tick()).done;
+    let posts = 0;
+    const sender: ReplySender = { lane: () => "c", find: async () => ({ ts: "1" }), send: async () => ({ ts: `${++posts}` }), sessionKeys: () => ["k"] };
+    let binds = 0;
+    const sessions = { bind: async (tx: Tx) => void (await pgTx(tx).query(binds++ ? "SELECT 1" : "SELECT nope")) };
+    const delivery = replyDelivery({ db, outbox, sessions, senders: { x: sender }, holder: "w", log, leaseMs: 200 });
+    await (await delivery.tick()).done;
+    expect(await db.transaction((tx) => outbox.list(tx, session))).toMatchObject([{ state: "sending" }]);
+    await new Promise((r) => setTimeout(r, 400));
+    await (await delivery.tick()).done;
+    expect([posts, binds]).toEqual([1, 2]);
     expect(await db.transaction((tx) => outbox.list(tx, session))).toMatchObject([{ state: "sent" }]);
   });
 

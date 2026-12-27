@@ -49,7 +49,8 @@ export interface ReplyOutbox {
   /**
    * Leases up to `limit` replies, oldest first: pending ones that are due, and sending ones whose lease ran out.
    * Concurrent callers get different replies. No order is promised across claims. With `onePerChannel`, at most one
-   * per channel (`target.kind` and `target.channel`), the oldest, and none of a channel that has a live lease.
+   * per channel (`target.kind` and `target.channel`), the least claimed and then the oldest, so that one that keeps
+   * failing does not hold up the rest; and none of a channel that has a live lease.
    */
   claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }): Promise<ClaimedReply[]>;
   /**

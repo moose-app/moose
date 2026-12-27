@@ -226,9 +226,11 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     const now = Date.now();
     const channel = (r: ReplyRow) => `${r.target.kind}:${String(r.target.channel)}`;
     const taken = new Set(o.onePerChannel ? [...this.rows.values()].filter((r) => r.state === "sending" && r.expiresAt > now).map(channel) : []);
-    const due = [...this.rows.values()]
-      .filter((r) => (r.state === "pending" && r.retryAt <= now) || (r.state === "sending" && r.expiresAt <= now))
-      .filter((r) => !o.onePerChannel || (!taken.has(channel(r)) && !!taken.add(channel(r))));
+    let due = [...this.rows.values()].filter((r) => (r.state === "pending" && r.retryAt <= now) || (r.state === "sending" && r.expiresAt <= now));
+    if (o.onePerChannel) {
+      const first = new Set([...due].sort((a, b) => a.attempts - b.attempts).filter((r) => !taken.has(channel(r)) && !!taken.add(channel(r))));
+      due = due.filter((r) => first.has(r));
+    }
     return due.slice(0, o.limit).map((r) => {
       r.maybeSent ||= r.state === "sending";
       Object.assign(r, { state: "sending", epoch: r.epoch + 1, expiresAt: now + o.ttlMs, attempts: r.attempts + 1 });

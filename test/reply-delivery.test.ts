@@ -454,4 +454,76 @@ describe("reply delivery", () => {
     await vi.waitFor(() => expect(posting).toBe(true));
     expect(await running.stop(50)).toBe(false);
   });
+
+  it("binds again after a passing failure", async () => {
+    const s = await setup();
+    await s.add();
+    let fails = 1;
+    const sessions = { bind: async (...a: Parameters<typeof s.sessions.bind>) => (fails-- > 0 ? Promise.reject(new Error("unavailable")) : s.sessions.bind(...a)) };
+    await s.worker({ sessions })();
+    expect((await s.replies())[0]!.state).toBe("sending");
+    await lapse();
+    await s.worker({ sessions })();
+    expect(s.slack.posted).toHaveLength(1);
+    expect((await s.replies())[0]!.state).toBe("sent");
+    expect(await s.db.transaction((tx) => s.sessions.find(tx, sessionKey.slack("T1", "C1", "1.0")))).toBe(s.sessionId);
+  });
+
+  it("keeps the receipt in the end when binding always fails", async () => {
+    const s = await setup();
+    await s.add();
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    try {
+      const run = s.worker({ sessions: { bind: async () => Promise.reject(new Error("unknown session")) } });
+      for (let i = 1; i <= 20; i++) {
+        vi.setSystemTime(now + i * 1000);
+        await run();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(s.slack.posted).toHaveLength(1);
+    expect((await s.replies())[0]).toMatchObject({ state: "sent", attempts: 20 });
+  });
+
+  it("lets a channel's later replies past one whose post keeps ending unsure", async () => {
+    const s = await setup();
+    await s.add({ body: { text: "poison" } });
+    await s.add();
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = async (a) => {
+      if (a.text === "poison") throw platform("internal_error");
+      return post(a);
+    };
+    await s.worker()();
+    await lapse();
+    await s.worker()();
+    expect(s.slack.posted.map((m) => m.text)).toEqual(["done"]);
+  });
+
+  for (const [where, state] of [["post", "failed"], ["marker search", "unknown"]] as const) {
+    it(`logs a rate limit of the ${where}, and ends a day-old reply as ${state}`, async () => {
+      const warn = vi.fn();
+      const s = await setup({ log: { ...log, warn } });
+      await s.add();
+      const limited = slackError("slack_webapi_rate_limited_error", { retryAfter: 1 });
+      if (where === "post") s.slack.fail = limited;
+      else {
+        await s.worker({ outbox: dies(s.outbox) })();
+        await lapse();
+        s.slack.searchFail = limited;
+      }
+      await s.worker()();
+      expect((await s.replies())[0]!.state).toBe("pending");
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ retryAfterMs: 1000 }), "reply rate limited");
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 25 * 3_600_000 });
+      try {
+        await s.worker()();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect((await s.replies())[0]!.state).toBe(state);
+    });
+  }
 });
