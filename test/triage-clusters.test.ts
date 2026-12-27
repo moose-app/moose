@@ -10,7 +10,7 @@ import { createRunManager, type RunInput, type RunObserver, type RunResult } fro
 import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { parseAlertEvent } from "../src/triage/event.js";
-import { memoryOf, parseRunRecord, unreadNames, withFollowUp } from "../src/triage/followup.js";
+import { memoryContext, memoryOf, parseRunRecord, unreadNames, withFollowUp } from "../src/triage/followup.js";
 import { Ledger } from "../src/triage/ledger.js";
 import type { TriageOutput } from "../src/triage/output.js";
 import { renderFollowUp, type Rendered } from "../src/triage/render.js";
@@ -347,6 +347,39 @@ it("shows, under a follow-up queued behind another, what the first one could not
   expect(JSON.stringify(shown.at(-1)!.blocks)).toContain("Missing cluster data");
 });
 
+it("keeps the line under a follow-up that never saw what the one before it read", async () => {
+  const shown: Rendered[] = [];
+  let posted: unknown;
+  const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const query = { query: "pods", namespace: "payments", limit: 50 };
+  const followUps: (() => void)[] = [];
+  const runs = {
+    submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
+      const followup = input.phase === "followup";
+      const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: followup ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+      // The triage's read fails, the first follow-up's succeeds, the second reads nothing.
+      if (!followup || followUps.length === 0) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: !followup, output: "…", data: { cluster: "cluster-a", query, ...(!followup && { noData: "timeout" }) } });
+      if (!followup) return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
+      return { ok: true, run: { id: "r", result: new Promise<RunResult>((r) => followUps.push(() => r(result))) } as unknown as RunHandle };
+    },
+  };
+  const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: new MemoryArtifactStore(), log });
+  await t.onAlert(alert);
+  expect(await t.drain(1000)).toBe(true);
+  for (const ts of ["1796549900.000100", "1796549901.000100"]) expect(await t.onFollowUp({ channel: "C1", ts, threadTs: alert.ts, user: "U1", text: "so they are fine?", botUserId: "UBOT" })).toBe(true);
+  const replies: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    while (!followUps[i]) await new Promise((r) => setTimeout(r, 5));
+    const before = shown.length;
+    followUps[i]!();
+    while (shown.length === before) await new Promise((r) => setTimeout(r, 5));
+    replies.push(JSON.stringify(shown.at(-1)!.blocks));
+  }
+  expect(await t.drain(1000)).toBe(true);
+  expect(replies[0]).not.toContain("Missing cluster data");
+  expect(replies[1]).toContain("Missing cluster data");
+});
+
 it("keeps every cluster's gap when the unread reads pass the cap, the latest last", () => {
   const gap = (cluster: string, name: string) => ({ cluster, query: { query: "logs" as const, namespace: "payments", name, previous: false, lines: 200 }, noData: "timeout" as const });
   const memory = memoryOf("triage/x", { alert: {} as never, phases: {}, unread: { gaps: [gap("cluster-b", "db-0")], offline: [] } });
@@ -355,4 +388,5 @@ it("keeps every cluster's gap when the unread reads pass the cap, the latest las
   expect(unreadNames(next.unread)).toEqual(["cluster-a", "cluster-b"]);
   expect(next.unread!.gaps.length).toBeLessThanOrEqual(21);
   expect(next.unread!.gaps.at(-1)!.query).toMatchObject({ name: "api-10" });
+  expect(memoryContext(next).unread_reads).toContainEqual(expect.objectContaining({ cluster: "cluster-b", name: "db-0" }));
 });

@@ -186,7 +186,7 @@ export function memoryContext(m: TriageMemory): Record<string, unknown> {
   }));
   const unread = unreadNames(m.unread);
   // The queries to retry: only a read that includes one covers it.
-  const missed = (m.unread?.gaps ?? []).slice(-MEMORY_GAPS).map((g) => ({ cluster: g.cluster, ...g.query, failed: g.noData }));
+  const missed = addGaps(m.unread?.gaps ?? [], []).map((g) => ({ cluster: g.cluster, ...g.query, failed: g.noData }));
   return { ...(m.shown && { shown: m.shown, answer: m.answer }), ...(m.groups && { groups: m.groups }), ...(unread.length > 0 && { unread_clusters: unread }), ...(missed.length > 0 && { unread_reads: missed }), evidence };
 }
 

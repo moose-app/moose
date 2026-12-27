@@ -666,7 +666,8 @@ export class TriageService {
           refs: await this.refs(citedIn(answered.answer), answered.ledger, e.baseUrl),
           labels: new Map((memory.answer?.evidence ?? []).map((x) => [x.id, x.label])),
           lang,
-          unreadClusters: unreadNames(this.followUpUnread(latest, answered.ledger)),
+          // What this run never saw, and what follow-ups before it failed to read.
+          unreadClusters: unreadNames(this.followUpUnread([memory, latest], answered.ledger)),
           footer: { queries: answered.record.toolCalls, seconds: Math.round(answered.record.durationMs / 1000) },
         })
       : renderFollowUpFailed(run?.record.reason ?? (run ? "the model gave no answer" : (refused ?? "the run didn't start")), lang);
@@ -1034,10 +1035,10 @@ export class TriageService {
   }
 
   /** A follow-up's answer lacks what the triage still did, and what its own reads failed to get. */
-  private followUpUnread(memory: TriageMemory, ledger: Ledger): Unread {
+  private followUpUnread(memories: readonly TriageMemory[], ledger: Ledger): Unread {
     const own = ledger.clusterReads();
-    const carried = stillUnread(memory.unread ?? { gaps: [], offline: [] }, own.reads);
-    return { gaps: [...carried.gaps, ...own.gaps], offline: carried.offline };
+    const carried = memories.map((m) => stillUnread(m.unread ?? { gaps: [], offline: [] }, own.reads));
+    return { gaps: [...carried.flatMap((u) => u.gaps), ...own.gaps], offline: carried.flatMap((u) => u.offline) };
   }
 
   /**

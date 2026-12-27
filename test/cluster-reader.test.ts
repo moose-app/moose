@@ -564,5 +564,7 @@ describe("what a read tells the ledger", () => {
     // The reader's own cut to nothing: its note says why.
     const cut = await answer({ log: "", note: "ask for fewer lines", truncated: true });
     expect(toolOutput(cut)).toContain("ask for fewer lines");
+    // Moose's advice stays outside what the model is told not to trust.
+    expect(toolOutput(cut).replace(/<cluster_data[\s\S]*<\/cluster_data>/, "")).toContain("narrow the query");
   });
 });
