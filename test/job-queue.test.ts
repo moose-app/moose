@@ -1,23 +1,23 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runQueueRunner, type QueueRunnerOptions } from "../runner/queue-client.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database, DatabaseUnavailable, pgTx } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
+import { PgInbox } from "../src/inbox/pg.js";
 import { createPortServer, type PortServer } from "../src/entries/http.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { createJobQueue, type JobQueueOptions } from "../src/job-queue/queue.js";
-import type { Inbox, NewEvent } from "../src/store/inbox.js";
+import type { NewEvent } from "../src/store/inbox.js";
 import type { Tx } from "../src/store/index.js";
 import type { NewJob } from "../src/store/jobs.js";
-import { workspaceJobsContract } from "./contracts/store.js";
+import { compositionContract, workspaceJobsContract } from "./contracts/store.js";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const KEYS = { review: "review-key-".padEnd(40, "r"), codeA: "code-a-key-".padEnd(40, "a"), codeB: "code-b-key-".padEnd(40, "b") };
@@ -33,6 +33,14 @@ async function until<T>(get: () => T | Promise<T>, ms = 8000): Promise<NonNullab
     if (v) return v as NonNullable<T>;
     if (Date.now() > end) throw new Error("timed out waiting");
   }
+}
+
+async function freePort(): Promise<number> {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  const { port } = s.address() as { port: number };
+  await new Promise((r) => s.close(r));
+  return port;
 }
 
 describe("job queue config", () => {
@@ -58,18 +66,15 @@ describe("job queue config", () => {
 // As test/database.test.ts: NEOTAGS_TEST_DATABASE_URL, a superuser.
 const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
 
-/** The contract's `add` alone, on a table of the test's own: the inbox is another feature's. */
-const testInbox = {
-  fail: false,
+const pgInbox = new PgInbox();
+/** The real inbox, whose `add` a test can make fail. */
+const testInbox = Object.assign(new PgInbox(), {
+  broken: false,
   async add(tx: Tx, e: NewEvent) {
-    if (this.fail) throw new Error("inbox down");
-    const { rows } = await pgTx(tx).query<{ id: string }>(
-      "INSERT INTO test_events (source, dedupe_key, session_id, kind, payload) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (source, dedupe_key) DO NOTHING RETURNING id",
-      [e.source, e.dedupeKey, e.sessionId, e.kind, JSON.stringify(e.payload)],
-    );
-    return { id: rows[0]?.id ?? "", duplicate: !rows[0] };
+    if (this.broken) throw new Error("inbox down");
+    return pgInbox.add(tx, e);
   },
-};
+});
 
 describe.skipIf(!admin)("job queue on PostgreSQL", () => {
   const name = `jobs_${randomBytes(6).toString("hex")}`;
@@ -91,12 +96,11 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     await sql(admin!, `CREATE DATABASE ${name}`);
     const url = Object.assign(new URL(admin!), { pathname: `/${name}` }).href;
     await migrate({ url, log: quiet });
-    await sql(url, "CREATE TABLE test_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), source text, dedupe_key text, session_id uuid, kind text, payload jsonb, UNIQUE (source, dedupe_key))");
     db = new Database({ url, poolSize: 8, queryTimeoutMs: 2000, log: quiet });
   });
-  const reset = () => db.transaction(async (tx) => void (await pgTx(tx).query("TRUNCATE workspace_jobs, test_events")));
+  const reset = () => db.transaction(async (tx) => void (await pgTx(tx).query("TRUNCATE workspace_jobs, inbox_events, session_leases")));
   beforeEach(async () => {
-    testInbox.fail = false;
+    testInbox.broken = false;
     await reset();
   });
   afterEach(async () => {
@@ -112,15 +116,20 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     return { db, store: jobs };
   });
 
+  compositionContract(async () => {
+    await reset();
+    return { db, jobs, inbox: pgInbox };
+  });
+
   const enqueue = async (kind: NewJob["kind"] = "code") =>
     (await db.transaction((tx) => jobs.enqueue(tx, { idempotencyKey: randomUUID(), sessionId: randomUUID(), kind, spec: { goal: "fix" } }))).id;
   const job = async (id: string) => (await db.transaction((tx) => jobs.get(tx, id)))!;
-  const events = () => db.transaction(async (tx) => (await pgTx(tx).query("SELECT dedupe_key, kind, payload FROM test_events")).rows);
+  const events = () => db.transaction(async (tx) => (await pgTx(tx).query("SELECT source, dedupe_key, kind, payload FROM inbox_events")).rows);
 
   /** A Moose serving the runners' routes. */
   async function moose(o: Partial<JobQueueOptions> = {}, port = 0) {
     let draining = false;
-    const queue = createJobQueue({ runners: RUNNERS, db, jobs, inbox: testInbox as unknown as Inbox, isDraining: () => draining, log: quiet, pollWaitMs: 200, heartbeatSec: 0.05, ...o });
+    const queue = createJobQueue({ runners: RUNNERS, db, jobs, inbox: testInbox, isDraining: () => draining, log: quiet, pollWaitMs: 200, heartbeatSec: 0.05, ...o });
     const server: PortServer = createPortServer({ routes: { "/runners/v1/": queue.route }, log: quiet, name: "test", drainAnswers503: false });
     await server.listen(port, "127.0.0.1");
     const address = server.server.address() as { port: number };
@@ -155,6 +164,19 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     cleanups.push(end);
     return end;
   }
+
+  it("is wired up by the server: a finished job's event lands in the inbox", async () => {
+    const config = join(mkdtempSync(join(tmpdir(), "jobs-")), "config.yaml");
+    const relay = await freePort();
+    writeFileSync(config, `slack: { port: ${await freePort()} }\npeerRelay: { port: ${relay} }\ndatabase: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }`);
+    const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, A: KEYS.codeA };
+    const server = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], { env, stdio: "ignore" });
+    cleanups.push(() => server.kill("SIGKILL"));
+    const id = await enqueue();
+    runner(`http://127.0.0.1:${relay}`, KEYS.codeA, async () => ({ state: "succeeded", result: {} }));
+    await until(async () => (await job(id)).state === "succeeded", 40_000);
+    expect(await events()).toEqual([{ source: "job", dedupe_key: id, kind: "job_done", payload: { jobId: id } }]);
+  }, 60_000);
 
   it("gives concurrent runners different jobs", async () => {
     const m = await moose();
@@ -202,7 +224,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     const first = await send("succeeded", { patch: "a\u0000b\ud800" });
     expect(first).toEqual({ status: 200, body: { state: "succeeded", result: { patch: "a\uFFFDb\uFFFD" } } });
     expect(await send("failed", null)).toEqual(first);
-    expect(await events()).toEqual([{ dedupe_key: id, kind: "job_done", payload: { jobId: id } }]);
+    expect(await events()).toEqual([{ source: "job", dedupe_key: id, kind: "job_done", payload: { jobId: id } }]);
   });
 
   it("cleans a spec jsonb would refuse, in the caller's transaction", async () => {
@@ -236,11 +258,11 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     const id = await enqueue();
     const { body } = await m.post(KEYS.codeA, "/claim", { kind: "code" });
     const send = () => m.post(KEYS.codeA, `/jobs/${id}/complete`, { epoch: body.lease.epoch, state: "succeeded", result: {} });
-    testInbox.fail = true;
+    testInbox.broken = true;
     expect((await send()).status).toBe(500);
     expect((await job(id)).state).toBe("running");
     expect(await events()).toEqual([]);
-    testInbox.fail = false;
+    testInbox.broken = false;
     expect((await send()).status).toBe(200);
   });
 
@@ -472,16 +494,6 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     expect((await job(huge)).result).toEqual({ error: "Moose refused the result: HTTP 413" });
   });
 });
-
-it("does not start with runners while there is no event inbox", async () => {
-  const config = join(mkdtempSync(join(tmpdir(), "jobs-")), "config.yaml");
-  writeFileSync(config, "database: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }");
-  const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://127.0.0.1:1/none", A: KEYS.codeA };
-  await expect(promisify(execFile)(process.execPath, ["--import", "tsx", "src/index.ts"], { env, timeout: 50_000 })).rejects.toMatchObject({
-    code: 1,
-    stderr: expect.stringContaining("needs the event inbox"),
-  });
-}, 60_000);
 
 it("refuses to send the key over http unless allowed", async () => {
   await expect(runQueueRunner({ url: "http://moose.example.com", key: "k", kind: "code", execute: async () => ({ state: "failed", result: null }), signal: AbortSignal.abort(), log: quiet })).rejects.toThrow("https");

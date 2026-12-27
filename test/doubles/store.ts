@@ -57,7 +57,7 @@ export class MemoryDatabase implements Transactor {
 /** What a JSON column gives back, and a copy the caller cannot change the store through. */
 const stored = <T extends Json>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
-type EventRow = InboxEvent & { state: "queued" | "claimed" | "done" | "dead"; notBefore?: number; epoch?: number };
+type EventRow = Omit<InboxEvent, "waitedMs"> & { state: "queued" | "claimed" | "done" | "dead"; notBefore?: number; epoch?: number };
 type LeaseRow = { epoch: number; held: boolean; expiresAt: number };
 
 export class MemoryInbox implements Inbox {
@@ -78,19 +78,26 @@ export class MemoryInbox implements Inbox {
     return { id, duplicate: false };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[] }) {
     this.db.use(tx);
     const now = Date.now();
     const open = [...this.events.values()].filter((r) => (r.state === "queued" || r.state === "claimed") && !this.live(r.sessionId));
     // Insertion order is age order.
     const session = open.find(
-      (r) => now - r.createdAt.getTime() >= (o.settleMs ?? 0) && open.every((e) => e.sessionId !== r.sessionId || (e.notBefore ?? 0) <= now),
+      // The first row of a session is its oldest event.
+      (r, i) =>
+        open.findIndex((e) => e.sessionId === r.sessionId) === i &&
+        (o.kinds?.includes(r.kind) ?? true) &&
+        now - r.createdAt.getTime() >= (o.settleMs ?? 0) &&
+        open.every((e) => e.sessionId !== r.sessionId || (e.notBefore ?? 0) <= now),
     )?.sessionId;
     if (session === undefined) return undefined;
     const lease = this.take(session, o.ttlMs);
-    const events = open.filter((r) => r.sessionId === session);
+    const waiting = open.filter((r) => r.sessionId === session);
+    const other = waiting.findIndex((r) => r.kind !== waiting[0]!.kind);
+    const events = other < 0 ? waiting : waiting.slice(0, other);
     for (const r of events) Object.assign(r, { state: "claimed", epoch: lease.epoch, attempts: r.attempts + 1 });
-    return { lease, events: events.map(({ state: _s, notBefore: _n, epoch: _e, ...e }) => structuredClone(e)) };
+    return { lease, events: events.map(({ state: _s, notBefore: _n, epoch: _e, ...e }) => ({ ...structuredClone(e), waitedMs: now - e.createdAt.getTime() })) };
   }
 
   async acquire(tx: Tx, sessionId: string, _holder: string, ttlMs: number) {
@@ -221,10 +228,16 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     return { id, duplicate: false };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }) {
     this.db.use(tx);
     const now = Date.now();
-    const due = [...this.rows.values()].filter((r) => (r.state === "pending" && r.retryAt <= now) || (r.state === "sending" && r.expiresAt <= now));
+    const channel = (r: ReplyRow) => `${r.target.kind}:${String(r.target.channel)}`;
+    const taken = new Set(o.onePerChannel ? [...this.rows.values()].filter((r) => r.state === "sending" && r.expiresAt > now).map(channel) : []);
+    let due = [...this.rows.values()].filter((r) => (r.state === "pending" && r.retryAt <= now) || (r.state === "sending" && r.expiresAt <= now));
+    if (o.onePerChannel) {
+      const first = new Set([...due].sort((a, b) => a.attempts - b.attempts).filter((r) => !taken.has(channel(r)) && !!taken.add(channel(r))));
+      due = due.filter((r) => first.has(r));
+    }
     return due.slice(0, o.limit).map((r) => {
       r.maybeSent ||= r.state === "sending";
       Object.assign(r, { state: "sending", epoch: r.epoch + 1, expiresAt: now + o.ttlMs, attempts: r.attempts + 1 });
@@ -234,6 +247,11 @@ export class MemoryReplyOutbox implements ReplyOutbox {
 
   async renew(tx: Tx, lease: ReplyLease, ttlMs: number) {
     this.held(tx, lease).expiresAt = Date.now() + ttlMs;
+  }
+
+  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string }) {
+    const row = this.held(tx, lease);
+    Object.assign(row, { state: "pending", attempts: row.attempts - 1, retryAt: o.retryAt.getTime(), ...(o.error !== undefined && { error: o.error }) });
   }
 
   async sent(tx: Tx, lease: ReplyLease, receipt: Receipt) {
