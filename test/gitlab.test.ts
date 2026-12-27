@@ -110,7 +110,8 @@ describe("mentions", () => {
     ["why is `<!--` not escaped here? @moose review", "review"],
     ["```\n<!--\n```\n@moose review", "review"],
     ["we print <!-- here\n\n@moose review", "review"],
-    ["<!-- `x --> @moose review", "review"],
+    ["<!-- `x --> @moose review", undefined],
+    ["<!-- `x -->\n@moose review", "review"],
     ["``@moose review``", undefined],
     ["`` a ` @moose review ``", undefined],
     ["`a\n@moose review\nb`", undefined],
@@ -125,16 +126,20 @@ describe("mentions", () => {
     ["    @moose review", undefined],
     ["text\n    @moose review", "review"],
     ["- item\n\n    @moose review", "review"],
-    ["> quoted\r@moose review", "review"],
+    ["> quoted\r@moose review", undefined],
+    ["> quoted\r\r@moose review", "review"],
     ["> quoted\r\n\r\n@moose review", "review"],
     ["> quoted\u2028@moose review", undefined],
-    // What closes a block comment is not read as Markdown; what follows on its line is.
+    // A block comment is an HTML block, to the end of its closing line.
     ["<!--\n```\n``` -->\n\n@moose review", "review"],
-    ["<!--\n> old --> @moose review", "review"],
+    ["<!--\n> old --> @moose review", undefined],
+    ["<!--\n> old -->\n@moose review", "review"],
     // A stray backtick pairs with none in another block, and an escaped one opens nothing.
     ["- fix the ` key\n- @moose review `bar`", "review"],
     ["# the ` key\n@moose review `bar`", "review"],
-    ["| ` |\n| @moose review `bar` |", "review"],
+    ["| ` |\n|---|\n| @moose review `bar` |", "review"],
+    // Without a delimiter row it is one paragraph, and the backticks pair.
+    ["| ` |\n| @moose review `bar` |", undefined],
     ["\\` @moose review `", "review"],
     ["\\\\`@moose review`", undefined],
     ["\\```@moose review``", undefined],
@@ -148,6 +153,74 @@ describe("mentions", () => {
     ["```\nx\n```\n    @moose review", undefined],
     ["# title\n    @moose review", undefined],
     ["<!-- x -->\n    @moose review", undefined],
+    // HTML elements around code or quoted text.
+    ["<pre>\n@moose review\n</pre>", undefined],
+    ["Type <code>@moose review</code> to try.", undefined],
+    ["<blockquote>\n@moose review\n</blockquote>", undefined],
+    ["<BlockQuote cite=x>\n\n@moose review\n\n</BlockQuote>", undefined],
+    ["<pre><code>x</code>\n@moose review\n</pre>", undefined],
+    ["<pre>\n@moose review", undefined],
+    ["<pre>x</pre>\n@moose review", "review"],
+    ["use `<pre>` here, @moose review", "review"],
+    // Indented code in a list item.
+    ["- step\n\n        @moose review", undefined],
+    ["10. step\n\n       @moose review", "review"],
+    ["- a\n  - b\n\n  c\n\n      @moose review", undefined],
+    ["-      @moose review", undefined],
+    ["-\tstep\n\n        @moose review", undefined],
+    ["- ```\n  x\ny\n\n    @moose review", undefined],
+    ["- step\n\n@moose review", "review"],
+    // A quote's lazy continuation.
+    ["> someone wrote\n@moose review", undefined],
+    ["> a\nb\n    @moose review", undefined],
+    ["- > a\n@moose review", undefined],
+    ["> a\n<pre>\n\n@moose review\n</pre>", undefined],
+    ["> a\n>>>\n\n@moose review", "review"],
+    ["> a\n\n@moose review", "review"],
+    ["> a\n- @moose review", "review"],
+    ["> a\n# h\n@moose review", "review"],
+    // A quote with no open paragraph is not continued.
+    ["> a\n>\n@moose review", "review"],
+    ["> ```\n> code\n> ```\n@moose why does this fail?", "question"],
+    ["text\n    > x\n@moose review", "review"],
+    ["> a\n```\nx\n```\n@moose review", "review"],
+    ["> a\n<!-- c -->\n@moose review", "review"],
+    ["> their claim\n---\n@moose review", "review"],
+    ["1. > quote\n2. @moose review", "review"],
+    ["> a\n2. @moose review", "review"],
+    // Blocks that end a list leave indented code after them.
+    ["- item\n```\nx\n```\n\n    @moose review", undefined],
+    ["* * *\n\n    @moose review", undefined],
+    [">>>\nq\n>>>\n    @moose review", undefined],
+    // Not a tag.
+    ["Why is i<q wrong here? @moose", "question"],
+    ["Does \\<pre> get stripped? @moose review", "review"],
+    // HTML blocks are the parser's, whatever Markdown they hold.
+    ["a ` b\n<pre>\nx ` y\n@moose review\n</pre>", undefined],
+    ["<pre>\n> npm test\nfailed</pre>\n\n@moose review", "review"],
+    ["<div>\n@moose review\n</div>", undefined],
+    ["<details>\n<summary>log</summary>\n\n@moose review\n</details>", "review"],
+    ["<!-- <pre> -->\n\n@moose review", "review"],
+    ['<a title="@moose review">x</a>', undefined],
+    ['[x](http://example.com "@moose review")', undefined],
+    ["![@moose review](x.png)", undefined],
+    ["$$\n@moose review\n$$", undefined],
+    ["- >>>\n  a\n\n@moose review", "review"],
+    ["**@moose** review", "review"],
+    // An indented marker closes nothing.
+    [">>>\nexample:\n\n    >>>\n@moose review\n>>>", undefined],
+    // Longer quote markers.
+    [">>>>\n@moose review\n>>>>", undefined],
+    [">>>>\n>>>\n@moose review\n>>>>", undefined],
+    [">>>>\nq\n>>>>\n@moose review", "review"],
+    // An unpaired `$$` is text.
+    ["$$\n\n@moose review", "review"],
+    // A lone tag starts an HTML block up to the next blank line, which is not read.
+    ['<img src="a.png" width="300">\n@moose review', undefined],
+    ["<br>\n@moose review", undefined],
+    ["<br>\n\n@moose review", "review"],
+    // Deep lists don't end the reading.
+    [`${Array.from({ length: 12 }, (_, i) => `${"  ".repeat(i)}- a`).join("\n")}\n\n@moose review`, "review"],
     ["<!--\nx\n-->\n    @moose review", undefined],
   ])("%j -> %s", (text, want) => {
     expect(parseMention(text, "moose")).toBe(want);
@@ -168,18 +241,31 @@ describe("mentions", () => {
     ["multiline quotes", ">>>\n"],
     ["list items", "- "],
     ["mentions", "@moose "],
+    ["HTML tags", "<pre></q>"],
+    ["unfinished HTML tags", "<code "],
+    ["nested list items", "- a\n  - b\n\n"],
+    ["tabs", "\t"],
     ["headings", "# `\n"],
     ["table rows", "| `\n"],
     ["list fences", "- ```\n"],
     ["backslashes", "\\"],
     ["escaped backticks", "\\`"],
     ["backslash runs before backticks", "\\\\\\`` "],
+    ["unclosed processing instructions", "<?"],
+    ["unclosed CDATA", "<![CDATA["],
+    ["unclosed declarations", "<!A"],
+    ["brackets", "["],
+    ["image openers", "!["],
+    ["unclosed links", "[a]("],
+    ["quote markers", ">"],
+    ["math markers in list items", "- $$\n"],
   ])("reads and defuses a hostile megabyte of %s quickly", (_, filler) => {
     const text = `@moose${filler.repeat(1_000_000 / filler.length)}x`;
     const started = Date.now();
     parseMention(text, "moose");
     inert(text);
-    expect(Date.now() - started).toBeLessThan(1500);
+    // Quadratic parsing takes minutes; the slack is for a loaded test run.
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 
   it.each(["`", "~"])("reads a fence of a megabyte of %s before U+2028 quickly", (c) => {

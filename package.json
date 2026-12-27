@@ -38,6 +38,7 @@
     "ioredis": "6.2.0",
     "jszip": "3.10.2",
     "mammoth": "1.13.1",
+    "markdown-it": "15.0.3",
     "node-pg-migrate": "^9.0.1",
     "pg": "8.23.1",
     "pino": "^10.4.0",
