@@ -139,7 +139,7 @@ let timers: Poller | undefined;
 
 // The task center: the Slack command, and the API the console and other callers read.
 const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(), timers: new PgTimers(), inbox: new PgInbox() });
-const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log });
+const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log, emailDomains: cfg.identity.emailDomains });
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -231,7 +231,11 @@ let triageConsult: TriageConsult | undefined;
 // Config validation has made sure callers come with the database.
 const tasksApi =
   Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, log }) : undefined;
-const taskRoutes: Record<string, Route> = tasksApi ? { [TASKS_PATH]: tasksApi.route } : {};
+// The in-cluster port's APIs that need no agent run.
+const apiRoutes: Record<string, Route> = {
+  ...(writeControls?.api && { [API_PREFIX]: writeControls.api }),
+  ...(tasksApi && { [TASKS_PATH]: tasksApi.route }),
+};
 
 let shuttingDown = false;
 async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
@@ -363,11 +367,6 @@ if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cf
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   if (!llmModels) {
     log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
-    // Stopping writes needs no model.
-    if (writeControls?.api) {
-      port = createPortServer({ routes: { [API_PREFIX]: writeControls.api }, log, name: "write controls api" });
-      await port.listen(cfg.o2Gateway.port);
-    }
   } else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
@@ -378,8 +377,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
     runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }) });
-    const routes: Record<string, Route> = { ...taskRoutes };
-    if (writeControls?.api) routes[API_PREFIX] = writeControls.api;
+    const routes: Record<string, Route> = { ...apiRoutes };
     let jobSlots: Slots | undefined;
     let admissionMetrics: AdmissionMetrics | undefined;
     let admission: { key: string; handle: ReturnType<typeof createAdmission> } | undefined;
@@ -490,12 +488,14 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   }
 }
 
-// Without agent runs the port is the task API's alone.
-if (!port && tasksApi) {
-  port = createPortServer({ routes: taskRoutes, log, name: "task api" });
+// Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
+if (!port && Object.keys(apiRoutes).length > 0) {
+  const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inbox.worker }), draining: () => shuttingDown });
+  port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
   await port.listen(cfg.o2Gateway.port);
+  log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");
 }
-if (tasksApi) log.info({ port: cfg.o2Gateway.port, callers: Object.keys(cfg.tasksApi.callers) }, "task api listening");
+if (tasksApi) log.info({ port: cfg.o2Gateway.port, callers: Object.keys(cfg.tasksApi.callers) }, "task api enabled");
 
 // After the handlers are registered (none yet: nothing is claimed).
 inbox?.worker.start();

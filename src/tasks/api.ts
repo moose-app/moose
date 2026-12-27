@@ -6,7 +6,7 @@ import { DatabaseUnavailable } from "../db/tx.js";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "../entries/http.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { routineSchedules } from "./schedules.js";
-import { MAX_NEXT_STEP, MAX_NOTE, TASK_STATES, TaskRefused, type PgTasks, type Task } from "./store.js";
+import { CHANGE_WINDOW_MS, MAX_NEXT_STEP, MAX_NOTE, TASK_STATES, TaskRefused, type PgTasks, type Task } from "./store.js";
 
 // The task API (docs/api/tasks.openapi.yaml) on the in-cluster port. A caller's Bearer key opens it; a write also
 // names the person it is for. No answer carries content that not everyone in the company may read.
@@ -49,27 +49,38 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
 export function createTasksApi(o: TasksApiOptions) {
   const { db, tasks, log } = o;
   const streams = new Set<ServerResponse>();
-  /** Task id to the last JSON sent; undefined until the first read after someone listens. */
-  let snapshot: Map<string, string> | undefined;
+  /** Task id to the JSON of what changed lately, as last read; undefined while nobody listens. */
+  let snapshot: Promise<Map<string, string>> | undefined;
+  let readAt = 0;
   let timer: NodeJS.Timeout | undefined;
   let lastPing = 0;
   let stopped = false;
 
   const tx = <T>(fn: (t: Tx) => Promise<T>) => db.transaction(fn);
-  const send = (event: string, data: unknown) => {
-    for (const res of streams) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const send = (text: string) => {
+    for (const res of streams) if (res.headersSent) res.write(text);
   };
+  const end = () => {
+    // One still reading has sent nothing: it answers itself.
+    for (const res of streams) if (res.headersSent) res.end();
+    streams.clear();
+    snapshot = undefined;
+  };
+
+  const read = async () => {
+    const started = Date.now();
+    const changed = await tx((t) => tasks.changed(t));
+    readAt = started;
+    return changed;
+  };
+  const asMap = (changed: Task[]) => new Map(changed.map((task): [string, string] => [task.id, JSON.stringify(task)]));
 
   /** One read for all the streams of this Pod; the database is what the Pods share. */
   async function push(): Promise<void> {
-    const all = await tx((t) => tasks.list(t));
-    const next = new Map(all.map((task): [string, string] => [task.id, JSON.stringify(task)]));
-    if (snapshot) for (const task of all) if (snapshot.get(task.id) !== next.get(task.id)) send("task", task);
-    snapshot = next;
-    if (Date.now() - lastPing >= PING_MS) {
-      lastPing = Date.now();
-      for (const res of streams) res.write(": ping\n\n");
-    }
+    const before = await snapshot!;
+    const changed = await read();
+    for (const task of changed) if (before.get(task.id) !== JSON.stringify(task)) send(`event: task\ndata: ${JSON.stringify(task)}\n\n`);
+    snapshot = Promise.resolve(asMap(changed));
   }
 
   function watch(): void {
@@ -79,6 +90,12 @@ export function createTasksApi(o: TasksApiOptions) {
         await push();
       } catch (err) {
         log.warn({ err: (err as Error).message }, "task stream could not read the tasks");
+        // Changes older than the window are not read again: the clients reconnect and list.
+        if (Date.now() - readAt > CHANGE_WINDOW_MS / 2) end();
+      }
+      if (Date.now() - lastPing >= PING_MS) {
+        lastPing = Date.now();
+        send(": ping\n\n");
       }
       timer = undefined;
       if (streams.size === 0) snapshot = undefined;
@@ -89,12 +106,21 @@ export function createTasksApi(o: TasksApiOptions) {
 
   async function stream(res: ServerResponse): Promise<void> {
     if (streams.size >= MAX_STREAMS) throw new HttpError(429, "too_many_streams", "too many open streams", 30);
-    // Read before answering: a change made after `ready` is then always sent.
-    snapshot ??= new Map((await tx((t) => tasks.list(t))).map((task) => [task.id, JSON.stringify(task)]));
-    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no" });
-    res.write("event: ready\ndata: {}\n\n");
+    // Listed before the read: a client that leaves meanwhile is taken off again, and `stop` ends this one too.
     streams.add(res);
     res.once("close", () => streams.delete(res));
+    try {
+      // Read before answering, once for all who arrive together: a change after `ready` is then sent.
+      snapshot ??= read().then(asMap);
+      await snapshot;
+    } catch (err) {
+      streams.delete(res);
+      snapshot = undefined;
+      throw err;
+    }
+    if (res.destroyed || stopped) return void (streams.delete(res), res.destroyed || sendJson(res, { detail: { code: "shutting_down", message: "shutting down; ask again" } }, 503));
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no" });
+    res.write("event: ready\ndata: {}\n\n");
     watch();
   }
 
@@ -129,12 +155,15 @@ export function createTasksApi(o: TasksApiOptions) {
       const person = header(req, "x-moose-actor");
       if (!person || !ACTOR.test(person)) throw new HttpError(400, "bad_request", "name the person in the x-moose-actor header, e.g. their email");
       const actor = `${caller}:${person}`;
-      if (sub === "notes") {
-        const body = parse(noteBody, await readBody(req, MAX_REQUEST_BYTES, 413));
-        await tx((t) => tasks.note(t, id!, actor, body));
-      } else await tx((t) => tasks[sub as "cancel" | "retry"](t, id!, actor));
+      const body = sub === "notes" ? parse(noteBody, await readBody(req, MAX_REQUEST_BYTES, 413)) : undefined;
+      // Read in the write's transaction: a failure after the commit would ask for a second note.
+      const changed = await tx(async (t) => {
+        if (body) await tasks.note(t, id!, actor, body);
+        else await tasks[sub as "cancel" | "retry"](t, id!, actor);
+        return tasks.get(t, id!);
+      });
       log.info({ caller, actor: person, taskId: id, action: sub }, "task changed");
-      return sendJson(res, await detail(id!));
+      return sendJson(res, changed);
     }
     if (resource === "stream") return stream(res);
     if (resource === "schedules") return sendJson(res, { routines: routineSchedules(o.cfg.routines), timers: await tx((t) => tasks.timers(t)) });
@@ -168,7 +197,8 @@ export function createTasksApi(o: TasksApiOptions) {
       const e =
         err instanceof HttpError ? err
         : err instanceof TaskRefused ? new HttpError(err.code === "not_found" ? 404 : 409, err.code, err.message)
-        : err instanceof DatabaseUnavailable ? new HttpError(503, "unavailable", "the database is unavailable; send again", 5)
+        : err instanceof DatabaseUnavailable
+          ? new HttpError(503, "unavailable", req.method === "POST" ? "the database failed; whether this was recorded is unknown: read the task before sending again" : "the database is unavailable; send again", 5)
         : new HttpError(500, "internal_error", "internal error");
       if (e.status === 500) log.error({ err, caller }, "task API request failed");
       if (e.retryAfterSec !== undefined) res.setHeader("retry-after", String(e.retryAfterSec));
@@ -182,8 +212,7 @@ export function createTasksApi(o: TasksApiOptions) {
     stop: () => {
       stopped = true;
       clearTimeout(timer);
-      for (const res of streams) res.end();
-      streams.clear();
+      end();
     },
   };
 }

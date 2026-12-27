@@ -24,7 +24,7 @@ CREATE TABLE task_events (
   task_id uuid NOT NULL REFERENCES tasks,
   at timestamptz NOT NULL DEFAULT clock_timestamp(),
   actor text NOT NULL,
-  action text NOT NULL CHECK (action IN ('create', 'note', 'next_step', 'suggest', 'cancel', 'retry')),
+  action text NOT NULL CHECK (action IN ('create', 'note', 'next_step', 'suggest', 'cancel', 'retry', 'reopen')),
   before jsonb,
   after jsonb
 );
@@ -40,5 +40,29 @@ CREATE TABLE runner_seen (
   seen_at timestamptz NOT NULL
 );
 
+-- When each record a task's state is derived from last changed state: it orders the tasks and feeds the stream.
+CREATE FUNCTION set_changed_at() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.changed_at := clock_timestamp();
+  RETURN NEW;
+END $$;
+ALTER TABLE workspace_jobs ADD COLUMN changed_at timestamptz NOT NULL DEFAULT now();
+CREATE TRIGGER workspace_jobs_changed BEFORE UPDATE OF state ON workspace_jobs FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION set_changed_at();
+CREATE INDEX workspace_jobs_changed_at ON workspace_jobs (changed_at);
+ALTER TABLE inbox_events ADD COLUMN changed_at timestamptz NOT NULL DEFAULT now();
+CREATE TRIGGER inbox_events_changed BEFORE UPDATE OF state ON inbox_events FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION set_changed_at();
+CREATE INDEX inbox_events_changed_at ON inbox_events (changed_at);
+ALTER TABLE reply_outbox ADD COLUMN changed_at timestamptz NOT NULL DEFAULT now();
+CREATE TRIGGER reply_outbox_changed BEFORE UPDATE OF state ON reply_outbox FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION set_changed_at();
+CREATE INDEX reply_outbox_changed_at ON reply_outbox (changed_at);
+ALTER TABLE timers ADD COLUMN changed_at timestamptz NOT NULL DEFAULT now();
+CREATE TRIGGER timers_changed BEFORE UPDATE OF state ON timers FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION set_changed_at();
+CREATE INDEX timers_changed_at ON timers (changed_at);
+ALTER TABLE session_leases ADD COLUMN changed_at timestamptz NOT NULL DEFAULT now();
+CREATE TRIGGER session_leases_changed BEFORE UPDATE OF held, epoch ON session_leases FOR EACH ROW WHEN ((OLD.held, OLD.epoch) IS DISTINCT FROM (NEW.held, NEW.epoch)) EXECUTE FUNCTION set_changed_at();
+CREATE INDEX session_leases_changed_at ON session_leases (changed_at);
+CREATE INDEX tasks_updated_at ON tasks (updated_at);
+CREATE INDEX session_leases_expiry ON session_leases (expires_at) WHERE held;
+CREATE INDEX timers_session_all ON timers (session_id);
 -- A task's state reads its session's finished events.
-CREATE INDEX inbox_events_finished ON inbox_events (session_id, state, created_at) WHERE state IN ('done', 'dead');
+CREATE INDEX inbox_events_finished ON inbox_events (session_id, state, changed_at) WHERE state IN ('done', 'dead');

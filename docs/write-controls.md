@@ -29,7 +29,7 @@ The writes behind the `writes` level today, by action type:
 A `writes` stop and a change freeze both hold the job queue: no runner is handed a job, of either kind, until it ends.
 A job names no cluster or service, so a stop or freeze scoped to one holds it too; one scoped to an `action` other than
 `code` does not. An `actions` stop holds no job. When the controls cannot be read, the claim fails and nothing is handed
-out. Queued jobs wait and run after the stop; nothing in Slack or the API cancels one yet.
+out. Queued jobs wait and run after the stop; cancelling its [task](database.md#tasks) cancels one.
 
 A job already running is not interrupted: its heartbeats extend the lease and its result is stored and wakes its
 session. A lost one is not handed to another runner while held. Whatever publishes a result (a push, a merge request, a

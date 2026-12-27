@@ -33,6 +33,7 @@ describe.skipIf(!admin)("the bot's write controls", () => {
   const name = `wcs_${randomBytes(6).toString("hex")}`;
   const url = Object.assign(new URL(admin ?? "postgres://x"), { pathname: `/${name}` }).href;
   const key = "k".repeat(32);
+  const tasksKey = "t".repeat(32);
   /** What reached Onyx, Jira, Slack's response_url and the model. */
   const seen: string[] = [];
   let fake: Server;
@@ -90,10 +91,11 @@ writeControls:
   sre: [UAAA, UBBB]
   notifyChannel: CSRE
   apiKeys: { UBBB: { keyFromEnv: KEY_B } }
+tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
 `,
     );
     const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], {
-      env: { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, DATABASE_URL: url },
+      env: { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, KEY_T: tasksKey, DATABASE_URL: url },
     });
     bots.push(bot);
     let out = "";
@@ -109,6 +111,8 @@ writeControls:
     let n = 0;
     return {
       out: () => out,
+      tasks: async () => (await fetch(`http://127.0.0.1:${apiPort}/api/v1/tasks`, { headers: { authorization: `Bearer ${tasksKey}` } })).status,
+      metrics: async () => (await fetch(`http://127.0.0.1:${apiPort}/metrics`)).text(),
       mention: (text: string) =>
         slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel: "C1", ts: `1.${n}`, thread_ts: "1.0" } }), "application/json"),
       click: (action: string, value: string) =>
@@ -132,6 +136,7 @@ writeControls:
 
     await bot.mention("stop writes");
     await until(() => bot.out().includes("Stopped *writes*"), bot.out);
+    expect(await bot.tasks()).toBe(200);
     expect((await bot.api("")).stops).toMatchObject([{ level: "writes", actor: "UAAA" }]);
     // The announcement, through the Notifier.
     expect(bot.out()).toMatch(/"channel":"CSRE"/);
@@ -146,5 +151,8 @@ writeControls:
   it("serves the API without a model", async () => {
     const bot = await start(false);
     expect(await bot.api("/stop", { reason: "r" })).toHaveProperty("stopId");
+    // The task API shares the port and /api/v1/, and the port has metrics without agent runs.
+    expect(await bot.tasks()).toBe(200);
+    expect(await bot.metrics()).toContain("neotags_db_schema_ready 1");
   }, 60_000);
 });

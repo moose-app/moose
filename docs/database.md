@@ -133,7 +133,8 @@ networkPolicy:
 ```
 
 A key is at least 32 characters. Everyone behind a caller sees every task's title, owner and next step; content that
-not everyone in the company may read is never returned.
+not everyone in the company may read is never returned. The Slack command refuses guests, external and app accounts.
+`tasks` is now a built-in route name: an agent route or peer of that name stops startup.
 
 | State | When (the first that holds) |
 |---|---|
@@ -141,7 +142,7 @@ not everyone in the company may read is never returned.
 | `running` | a run holds the session, or a job runs |
 | `queued` | a job, event or unsent reply waits |
 | `waiting_external` | a timer is pending |
-| `failed` | the last job failed, or an event is dead since |
+| `failed` | the last job failed, or an event died since and none was done after it |
 | `done` | the last job succeeded |
 | `waiting_human` | otherwise |
 

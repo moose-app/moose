@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import { DatabaseUnavailable } from "../db/tx.js";
 import { PgIdentities } from "../identity/store.js";
-import type { SlackReader } from "../integrations/slack.js";
+import { resolveRequesterIdentity, slackText, type SlackReader } from "../integrations/slack.js";
 import { PgSessions } from "../sessions/pg.js";
 import type { Transactor } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
@@ -20,7 +20,13 @@ export interface TaskCommandOptions {
   db: Transactor;
   tasks: PgTasks;
   log: Pick<Logger, "error">;
+  /** identity.emailDomains: an account with an email of another domain is not the company's. */
+  emailDomains: readonly string[];
 }
+
+export type TaskSlackReader = Pick<SlackReader, "userIdentity" | "botWorkspace">;
+
+const REFUSED = "Only company members can use tasks: not guests, external or app accounts.";
 
 export class TaskCommands {
   private sessions = new PgSessions();
@@ -29,11 +35,16 @@ export class TaskCommands {
   constructor(private o: TaskCommandOptions) {}
 
   /** The reply, for the sender's eyes only. */
-  async run(task: Task, slack: Pick<SlackReader, "botWorkspace"> | undefined): Promise<string> {
+  async run(task: Task, slack: TaskSlackReader | undefined): Promise<string> {
     const add = /^\s*tasks\s+add\b([\s\S]*)$/i.exec(task.text);
     try {
-      if (add) return await this.add(task, add[1]!.trim(), slack);
-      if (!/^\s*tasks[\s.!?]*$/i.test(task.text)) return TASKS_USAGE;
+      // Titles, owners and next steps are for the company alone; a member without an email still is one.
+      const who = await resolveRequesterIdentity(slack, task.actor.id, this.o.emailDomains);
+      if (!who.ok && who.reason !== "email_missing") {
+        return who.reason === "lookup_failed" || who.reason === "lookup_unavailable" ? "I couldn't ask Slack about your account; try again shortly." : REFUSED;
+      }
+      if (add) return await this.add(task, slackText(add[1]!).trim(), slack);
+      // Anything else a configured trigger brought here asks for the list.
       return await this.list();
     } catch (err) {
       if (!(err instanceof DatabaseUnavailable)) throw err;
@@ -55,7 +66,7 @@ export class TaskCommands {
     return lines.join("\n");
   }
 
-  private async add(task: Task, title: string, slack: Pick<SlackReader, "botWorkspace"> | undefined): Promise<string> {
+  private async add(task: Task, title: string, slack: TaskSlackReader | undefined): Promise<string> {
     if (!task.thread) return "Send `tasks add [title]` in the thread to follow up.";
     const team = (await slack?.botWorkspace?.().catch(() => undefined))?.teamId;
     if (!team) return "I couldn't ask Slack which workspace this is; try again shortly.";
@@ -70,6 +81,7 @@ export class TaskCommands {
       // Never from the thread's text: the channel may be private.
       return this.o.tasks.create(tx, { sessionId, title: title || `Slack thread in channel ${channel}`, source: "slack", owner, actor: `slack:${user}` });
     });
+    if (made.reopened) return `Reopened this thread's cancelled task: \`${made.id}\`.`;
     return made.created ? `Made this thread a task: \`${made.id}\`.` : `This thread is a task already: \`${made.id}\`.`;
   }
 }

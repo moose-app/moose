@@ -45,6 +45,7 @@ paths:
     post:
       summary: Add a note and/or set the next step
       description: >
+        Not safe to resend blindly: after a 503 read the task first.
         A next step set here is a person's: an agent can then only suggest one. `nextStep: null` removes it. Everyone
         who lists tasks reads both.
       requestBody:
@@ -99,7 +100,7 @@ paths:
       description: >
         `event: ready` once, then `event: task` with a Task as data whenever one is new or changed, within a few
         seconds; `: ping` comments keep the connection open. Nothing is replayed: after (re)connecting, list again on
-        `ready`. The key goes in the Authorization header, so read the stream with fetch, not EventSource.
+        `ready`. The server ends a stream it can no longer keep complete. The key goes in the Authorization header, so read the stream with fetch, not EventSource.
       responses:
         "200": { description: The stream, content: { text/event-stream: { schema: { type: string } } } }
         default: { $ref: "#/components/responses/Error" }

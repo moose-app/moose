@@ -106,12 +106,18 @@ export function createJobQueue(o: JobQueueOptions) {
     return parsed.data;
   }
 
+  /** For the task center; its own transaction, so that its row lock is never held with a job's. */
+  const seen = (runner: string) =>
+    transaction((tx) => jobs.seen(tx, runner)).catch((err: unknown) => log.warn({ runner, err: (err as Error).message }, "could not record that the runner is there"));
+
   async function claim(runner: string, kind: JobKind, closed: () => boolean): Promise<unknown> {
     if (!o.runners[runner]!.kinds.includes(kind)) throw new HttpError(403, "kind_not_allowed", `this key may not claim ${kind} jobs`);
     const active = polls.get(runner) ?? 0;
     if (active >= MAX_POLLS) throw new HttpError(429, "too_many_polls", `at most ${MAX_POLLS} claims at once per runner`, 1);
     polls.set(runner, active + 1);
     try {
+      // Once a long poll, well within the time a runner counts as online.
+      await seen(runner);
       return await poll(runner, kind, closed);
     } finally {
       polls.set(runner, polls.get(runner)! - 1);
@@ -124,10 +130,7 @@ export function createJobQueue(o: JobQueueOptions) {
       // Checked before each claim: a job handed to a closed connection would sit out its lease.
       if (closed()) return undefined;
       if (o.isDraining()) throw new HttpError(503, "shutting_down", "shutting down; ask again", 1);
-      const got = await takeover(async (tx) => {
-        await jobs.seen(tx, runner);
-        return (await o.mayClaim(tx)) ? jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs }) : undefined;
-      });
+      const got = await takeover(async (tx) => ((await o.mayClaim(tx)) ? jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs }) : undefined));
       if (got) {
         const { job, lease } = got;
         log.info({ jobId: job.id, kind, runner, attempt: job.attempts }, "job claimed");
@@ -190,9 +193,9 @@ export function createJobQueue(o: JobQueueOptions) {
         const { epoch } = parse(heartbeatRequestSchema, await readBody(req, MAX_REQUEST_BYTES, 413));
         const reply = await transaction(async (tx) => {
           await own(tx, name, id);
-          await jobs.seen(tx, name);
           return jobs.heartbeat(tx, { jobId: id, epoch }, leaseMs);
         });
+        await seen(name);
         return sendJson(res, reply);
       }
       const done = await complete(name, id, req, res);

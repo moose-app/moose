@@ -18,6 +18,8 @@ export const MAX_NEXT_STEP = 500;
 export const MAX_NOTE = 4000;
 /** Newest items a timeline returns. */
 export const MAX_TIMELINE = 500;
+/** What the stream reads again each time: well over its interval and a transaction's time. */
+export const CHANGE_WINDOW_MS = 30_000;
 /** A runner long-polls for 20 s and heartbeats every 30 s. */
 const ONLINE_MS = 90_000;
 
@@ -41,6 +43,7 @@ export interface Task {
 
 export interface TaskFilter {
   id?: string;
+  ids?: readonly string[];
   state?: readonly TaskState[];
   owner?: string;
   team?: string;
@@ -70,8 +73,8 @@ export class TaskRefused extends Error {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Stored and shown text: secrets scrubbed, and no NUL, which PostgreSQL refuses. */
-const clean = (text: string, max: number) => redact(text.replaceAll("\0", "")).text.trim().slice(0, max);
+/** Stored and shown text: secrets scrubbed, and no NUL or lone surrogate (a cut pair too), which PostgreSQL refuses. */
+const clean = (text: string, max: number) => redact(text.replaceAll("\0", "")).text.trim().slice(0, max).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
 
 /** `member(task_id, sid)`: the sessions of each task in `picked`, those merged with its own included. */
 const MEMBERS = `up(task_id, sid, parent) AS (
@@ -92,18 +95,25 @@ per_session AS (
       OR EXISTS (SELECT 1 FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('queued', 'claimed') AND e.kind <> 'job_done')
       OR EXISTS (SELECT 1 FROM reply_outbox r WHERE r.session_id = m.sid::text AND r.state IN ('pending', 'sending')) AS queued,
     (SELECT min(due_at) FROM timers t WHERE t.session_id = m.sid::text AND t.state = 'pending') AS check_at,
-    j.seq AS job_seq, j.state AS job_state, j.created_at AS job_at,
-    (SELECT max(created_at) FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state = 'dead') AS dead_at,
-    (SELECT max(created_at) FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state = 'done') AS done_at
+    j.seq AS job_seq, j.state AS job_state, j.changed_at AS job_at,
+    (SELECT max(changed_at) FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state = 'dead') AS dead_at,
+    (SELECT max(changed_at) FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state = 'done' AND e.kind <> 'job_done') AS done_at,
+    greatest(
+      (SELECT max(changed_at) FROM workspace_jobs w WHERE w.session_id = m.sid),
+      (SELECT max(changed_at) FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('queued', 'claimed') AND e.kind <> 'job_done'),
+      (SELECT max(changed_at) FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('done', 'dead') AND e.kind <> 'job_done'),
+      (SELECT max(changed_at) FROM reply_outbox r WHERE r.session_id = m.sid::text),
+      (SELECT max(changed_at) FROM timers t WHERE t.session_id = m.sid::text),
+      (SELECT changed_at FROM session_leases l WHERE l.session_id = m.sid::text)) AS changed_at
   FROM member m
-  LEFT JOIN LATERAL (SELECT seq, state, created_at FROM workspace_jobs w WHERE w.session_id = m.sid ORDER BY seq DESC LIMIT 1) j ON true
+  LEFT JOIN LATERAL (SELECT seq, state, changed_at FROM workspace_jobs w WHERE w.session_id = m.sid ORDER BY seq DESC LIMIT 1) j ON true
 ), facts AS (
   SELECT task_id, bool_or(running) AS running, bool_or(queued) AS queued, min(check_at) AS check_at,
     (array_agg(job_state ORDER BY job_seq DESC NULLS LAST))[1] AS job_state, max(job_at) AS job_at,
-    max(dead_at) AS dead_at, max(done_at) AS done_at
+    max(dead_at) AS dead_at, max(done_at) AS done_at, max(changed_at) AS changed_at
   FROM per_session GROUP BY task_id
 ), derived AS (
-  SELECT p.*, f.check_at, CASE
+  SELECT p.*, f.check_at, greatest(p.updated_at, f.changed_at) AS last_change, CASE
     WHEN p.cancelled_at IS NOT NULL THEN 'cancelled'
     WHEN f.running THEN 'running'
     WHEN f.queued THEN 'queued'
@@ -129,6 +139,7 @@ interface Row {
   check_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  last_change: Date;
 }
 
 /** The person's words first; then what code reads from the records; an agent's words where code has nothing better. */
@@ -155,11 +166,11 @@ const taskOf = (r: Row): Task => ({
   suggestedNextStep: r.suggested_next_step,
   nextCheckAt: r.state === "waiting_external" ? r.check_at!.toISOString() : null,
   createdAt: r.created_at.toISOString(),
-  updatedAt: r.updated_at.toISOString(),
+  updatedAt: r.last_change.toISOString(),
 });
 
 export interface TaskStoreDeps {
-  jobs: Pick<WorkspaceJobs, "enqueue" | "list" | "cancel">;
+  jobs: Pick<WorkspaceJobs, "enqueue" | "get" | "list" | "cancel">;
   timers: Pick<Timers, "cancel" | "pending">;
   inbox: Pick<PgInbox, "revive">;
   sessions?: PgSessions;
@@ -172,14 +183,27 @@ export class PgTasks {
     this.sessions = d.sessions ?? new PgSessions();
   }
 
-  /** The session's task, made if it has none; `created` is false for one already there. */
-  async create(tx: Tx, o: { sessionId: string; title: string; source: string; owner?: string; team?: string; actor: string }): Promise<{ id: string; created: boolean }> {
+  /**
+   * For this transaction. The recursive queries' estimates, on tables never analyzed or large, make PostgreSQL compile
+   * them first, which takes seconds: longer than the statement timeout.
+   */
+  private async noJit(tx: Tx): Promise<void> {
+    await pgTx(tx).query("SET LOCAL jit = off");
+  }
+
+  /** The session's task, made if it has none; a cancelled one is reopened. */
+  async create(tx: Tx, o: { sessionId: string; title: string; source: string; owner?: string; team?: string; actor: string }): Promise<{ id: string; created: boolean; reopened?: boolean }> {
     const db = pgTx(tx);
     const root = await this.sessions.current(tx, o.sessionId);
     // Held to the transaction's end: two callers cannot each give the session, or one merged into it, a task.
     await db.query("SELECT pg_advisory_xact_lock(hashtext('tasks'), hashtext($1))", [root]);
     const existing = await this.ofSession(tx, root);
-    if (existing) return { id: existing, created: false };
+    if (existing) {
+      const reopened = await db.query("UPDATE tasks SET cancelled_at = NULL, updated_at = now() WHERE id = $1 AND cancelled_at IS NOT NULL", [existing]);
+      if (!reopened.rowCount) return { id: existing, created: false };
+      await this.audit(tx, existing, o.actor, "reopen", { state: "cancelled" }, null);
+      return { id: existing, created: false, reopened: true };
+    }
     const title = clean(o.title, MAX_TITLE) || "Untitled task";
     const { rows } = await db.query<{ id: string }>("INSERT INTO tasks (session_id, title, source, owner, team) VALUES ($1, $2, $3, $4, $5) RETURNING id", [
       root, title, o.source, o.owner ?? null, o.team ?? null,
@@ -195,14 +219,47 @@ export class PgTasks {
     const values: unknown[] = [];
     const param = (v: unknown) => `$${values.push(v)}`;
     const where = (["id", "owner", "team", "source"] as const).flatMap((k) => (f[k] === undefined ? [] : [`${k} = ${param(f[k])}`]));
+    if (f.ids) where.push(`id = ANY(${param(f.ids)}::uuid[])`);
+    await this.noJit(tx);
     const states = f.state?.length ? `WHERE state = ANY(${param(f.state)}::text[])` : "";
     const page = f.limit === undefined ? "" : `LIMIT ${param(f.limit)} OFFSET ${param(f.offset ?? 0)}`;
     const { rows } = await pgTx(tx).query<Row>(
       `${STATES(where.length ? `WHERE ${where.join(" AND ")}` : "")}
-       SELECT * FROM derived ${states} ORDER BY (state = 'waiting_human') DESC, updated_at DESC, id ${page}`,
+       SELECT * FROM derived ${states} ORDER BY (state = 'waiting_human') DESC, last_change DESC, id ${page}`,
       values,
     );
     return rows.map(taskOf);
+  }
+
+  /**
+   * The tasks with a record changed, or a lease run out, within CHANGE_WINDOW_MS: what the stream reads, so that its cost
+   * follows the changes, not the number of tasks.
+   */
+  async changed(tx: Tx): Promise<Task[]> {
+    await this.noJit(tx);
+    const { rows } = await pgTx(tx).query<{ id: string }>(
+      `WITH RECURSIVE cut AS (SELECT clock_timestamp() - $1 * interval '1 millisecond' AS at),
+       touched(sid) AS (
+         SELECT session_id::text FROM workspace_jobs, cut WHERE changed_at > at OR (state = 'running' AND lease_expires_at BETWEEN at AND now())
+         UNION SELECT session_id FROM inbox_events, cut WHERE changed_at > at
+         UNION SELECT session_id FROM reply_outbox, cut WHERE changed_at > at
+         UNION SELECT session_id FROM timers, cut WHERE changed_at > at
+         UNION SELECT session_id FROM session_leases, cut WHERE changed_at > at OR (held AND expires_at BETWEEN at AND clock_timestamp())
+         UNION SELECT unnest(ARRAY[from_id, into_id])::text FROM session_merges, cut WHERE merged_at > at OR undone_at > at
+       ), up(id, parent) AS (
+         -- The cast is guarded: other tables also hold session ids that are no UUID.
+         SELECT s.id, s.merged_into FROM sessions s
+           WHERE s.id IN (SELECT CASE WHEN sid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN sid::uuid END FROM touched)
+         UNION SELECT s.id, s.merged_into FROM up JOIN sessions s ON s.id = up.parent
+       ), tree(id) AS (
+         SELECT id FROM up WHERE parent IS NULL
+         UNION SELECT s.id FROM tree t JOIN sessions s ON s.merged_into = t.id
+       )
+       SELECT id FROM tasks WHERE session_id IN (SELECT id FROM tree)
+       UNION SELECT t.id FROM tasks t, cut WHERE t.updated_at > cut.at`,
+      [CHANGE_WINDOW_MS],
+    );
+    return rows.length ? this.list(tx, { ids: rows.map((r) => r.id) }) : [];
   }
 
   async get(tx: Tx, id: string): Promise<(Task & { keys: string[] }) | undefined> {
@@ -225,7 +282,7 @@ export class PgTasks {
       "SELECT at, actor, action, before, after FROM task_events WHERE task_id = $1 ORDER BY seq DESC LIMIT $2",
       [id, MAX_TIMELINE],
     );
-    for (const c of changes.rows) items.push({ type: "change", at: c.at.toISOString(), actor: c.actor, action: c.action, before: c.before, after: c.after });
+    for (const c of changes.rows.reverse()) items.push({ type: "change", at: c.at.toISOString(), actor: c.actor, action: c.action, before: c.before, after: c.after });
     for (const e of await this.sessions.outline(tx, task.session_id, VIEWER, MAX_TIMELINE)) {
       items.push({ type: "entry", at: e.at.toISOString(), kind: e.kind, restricted: e.body === undefined, ...(e.body !== undefined && { body: e.body }) });
     }
@@ -238,15 +295,15 @@ export class PgTasks {
       "SELECT created_at, source, kind, state, attempts FROM inbox_events WHERE session_id = ANY($1) AND kind <> 'job_done' ORDER BY seq DESC LIMIT $2",
       [members, MAX_TIMELINE],
     );
-    for (const e of events.rows) items.push({ type: "event", at: e.created_at.toISOString(), source: e.source, kind: e.kind, state: e.state, attempts: e.attempts });
+    for (const e of events.rows.reverse()) items.push({ type: "event", at: e.created_at.toISOString(), source: e.source, kind: e.kind, state: e.state, attempts: e.attempts });
     const replies = await db.query<{ created_at: Date; platform: string; state: string; url: string | null }>(
       "SELECT created_at, target->>'kind' AS platform, state, receipt->>'url' AS url FROM reply_outbox WHERE session_id = ANY($1) ORDER BY seq DESC LIMIT $2",
       [members, MAX_TIMELINE],
     );
-    for (const r of replies.rows) items.push({ type: "reply", at: r.created_at.toISOString(), platform: r.platform, state: r.state, url: r.url });
+    for (const r of replies.rows.reverse()) items.push({ type: "reply", at: r.created_at.toISOString(), platform: r.platform, state: r.state, url: r.url });
     // Timers have no creation time: their due time places them.
     const timers = await db.query<{ due_at: Date; state: string }>("SELECT due_at, state FROM timers WHERE session_id = ANY($1) ORDER BY due_at DESC LIMIT $2", [members, MAX_TIMELINE]);
-    for (const t of timers.rows) items.push({ type: "timer", at: t.due_at.toISOString(), state: t.state, dueAt: t.due_at.toISOString() });
+    for (const t of timers.rows.reverse()) items.push({ type: "timer", at: t.due_at.toISOString(), state: t.state, dueAt: t.due_at.toISOString() });
     return items.sort((a, b) => a.at.localeCompare(b.at)).slice(-MAX_TIMELINE);
   }
 
@@ -307,24 +364,26 @@ export class PgTasks {
     const [task] = await this.list(tx, { id });
     if (task!.state !== "failed" && task!.state !== "cancelled") throw new TaskRefused("conflict", `only a failed or cancelled task can be retried; this one is ${task!.state}`);
     const members = await this.members(tx, id);
-    const jobs = [];
-    for (const sid of members) jobs.push(...(await this.d.jobs.list(tx, sid)));
-    const last = jobs.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).at(-1);
-    let again: { job?: string; event?: string } = {};
-    if (last && (last.state === "failed" || last.state === "cancelled")) {
+    const { rows } = await pgTx(tx).query<{ id: string; state: string; changed_at: Date }>(
+      "SELECT id, state, changed_at FROM workspace_jobs WHERE session_id = ANY($1::uuid[]) ORDER BY seq DESC LIMIT 1",
+      [members],
+    );
+    const last = rows[0];
+    // A dead event is the failure to run again only if it is newer than the last job's outcome.
+    const event = await this.d.inbox.revive(tx, members, last?.changed_at);
+    let again: { job?: string; event?: string } = event ? { event } : {};
+    if (!event && last && (last.state === "failed" || last.state === "cancelled")) {
+      const job = (await this.d.jobs.get(tx, last.id))!;
       try {
-        const added = await this.d.jobs.enqueue(tx, { idempotencyKey: `retry:${last.id}`, sessionId: last.sessionId, kind: last.kind, spec: last.spec });
+        const added = await this.d.jobs.enqueue(tx, { idempotencyKey: `retry:${job.id}`, sessionId: job.sessionId, kind: job.kind, spec: job.spec });
         again = { job: added.id };
       } catch (err) {
         if (!(err instanceof JobActive)) throw err;
         throw new TaskRefused("conflict", "the session already has an active job of this kind");
       }
-    } else {
-      const event = await this.d.inbox.revive(tx, members);
-      if (event) again = { event };
-      // A cancelled task with nothing to run again is only reopened.
-      else if (task!.state === "failed") throw new TaskRefused("conflict", "there is nothing to run again");
     }
+    // A cancelled task with nothing to run again is only reopened.
+    if (!again.job && !again.event && task!.state === "failed") throw new TaskRefused("conflict", "there is nothing to run again");
     await pgTx(tx).query("UPDATE tasks SET cancelled_at = NULL, updated_at = now() WHERE id = $1", [id]);
     const [now] = await this.list(tx, { id });
     await this.audit(tx, id, actor, "retry", { state: task!.state }, { state: now!.state, ...again });
@@ -332,10 +391,11 @@ export class PgTasks {
 
   /** Pending timers by due time, with the task each belongs to. */
   async timers(tx: Tx): Promise<{ id: string; dueAt: string; taskId: string | null; title: string | null }[]> {
+    await this.noJit(tx);
     const { rows } = await pgTx(tx).query<{ id: string; due_at: Date; task_id: string | null; title: string | null }>(
       `WITH RECURSIVE picked AS (SELECT * FROM tasks), ${MEMBERS}
        SELECT t.id, t.due_at, p.id AS task_id, p.title FROM timers t
-       LEFT JOIN LATERAL (SELECT task_id FROM member WHERE sid::text = t.session_id LIMIT 1) m ON true
+       LEFT JOIN (SELECT DISTINCT ON (sid) sid::text AS sid, task_id FROM member ORDER BY sid, task_id) m ON m.sid = t.session_id
        LEFT JOIN picked p ON p.id = m.task_id
        WHERE t.state = 'pending' ORDER BY t.due_at LIMIT $1`,
       [MAX_TIMELINE],
@@ -382,7 +442,7 @@ export class PgTasks {
     return rows.map((r) => r.sid);
   }
 
-  private async row(tx: Tx, id: string, lock = ""): Promise<Omit<Row, "state" | "check_at"> | undefined> {
+  private async row(tx: Tx, id: string, lock = ""): Promise<Omit<Row, "state" | "check_at" | "last_change"> | undefined> {
     if (!UUID.test(id)) return undefined;
     return (await pgTx(tx).query<Row>(`SELECT * FROM tasks WHERE id = $1 ${lock}`, [id])).rows[0];
   }

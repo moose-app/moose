@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parseAllDocuments } from "yaml";
+import { BUILTIN_ROUTES } from "../src/config/index.js";
 
 // Renders the Helm chart with ci/full-values.yaml. Needs helm on PATH (CI installs it); skipped without.
 const helm = spawnSync("helm", ["version", "--short"]).status === 0;
@@ -259,5 +260,37 @@ describe.skipIf(!helm)("chart: database", () => {
   it("renders no Job by default, and needs the Secret when enabled", () => {
     expect(render("databaseMigration.enabled=false").filter((d) => d.kind === "Job")).toEqual([]);
     expect(renderError("databaseMigration.existingSecret=")).toContain("DATABASE_MIGRATION_URL");
+  });
+});
+
+describe.skipIf(!helm)("chart: task API", () => {
+  // The chart's own values: no agent runs, so the port is the task API's alone.
+  const base = ["image.repository=r", "image.tag=t", "config.database.urlFromEnv=DATABASE_URL", "config.tasksApi.callers.console.keyFromEnv=K"];
+  const restricted = ["networkPolicy.enabled=true", "networkPolicy.slack[0].podSelector.matchLabels.app=ingress"];
+  const peer = "networkPolicy.tasksApi[0].podSelector.matchLabels.app=console";
+  const template = (...set: string[]) => spawnSync("helm", ["template", "t", "deploy/helm/neotags", ...[...base, ...set].flatMap((s) => ["--set", s])], { encoding: "utf8" });
+  const docs = (...set: string[]) => {
+    const r = template(...set);
+    expect(r.stderr).toBe("");
+    return parseAllDocuments(r.stdout).map((d) => d.toJS() as Record<string, any> | null).filter((d): d is Record<string, any> => !!d);
+  };
+  const grace = (all: Record<string, any>[]) => all.find((d) => d.kind === "Deployment")!.spec.template.spec.terminationGracePeriodSeconds;
+
+  it("fails without a peer, which would admit every source", () => {
+    expect(template(...restricted).stderr).toContain("networkPolicy.tasksApi needs at least one peer");
+  });
+
+  it("renders the port, the Service entry and the ingress rule for its peer", () => {
+    const all = docs(...restricted, peer);
+    expect(all.find((d) => d.kind === "Service")!.spec.ports).toContainEqual({ name: "o2", port: 3001, targetPort: "o2" });
+    expect(all.find((d) => d.kind === "NetworkPolicy")!.spec.ingress).toContainEqual({ from: [{ podSelector: { matchLabels: { app: "console" } } }], ports: [{ port: 3001, protocol: "TCP" }] });
+  });
+
+  it("does not count as agent runs: a short grace period stands", () => {
+    expect(grace(docs("terminationGracePeriodSeconds=60"))).toBe(60);
+  });
+
+  it("takes a built-in route's triggers as no agent route", () => {
+    for (const name of BUILTIN_ROUTES) expect(grace(docs(`config.routes.${name}.triggers[0]=x`, "terminationGracePeriodSeconds=60")), name).toBe(60);
   });
 });

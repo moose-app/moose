@@ -1,15 +1,18 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import formatsPlugin from "ajv-formats";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { loadConfig } from "../src/config/index.js";
-import { Database, pgTx } from "../src/db/index.js";
+import { Database, DatabaseUnavailable, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { createPortServer, type PortServer } from "../src/entries/http.js";
 import { PgInbox } from "../src/inbox/pg.js";
+import type { SlackIdentity } from "../src/integrations/slack.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Audience } from "../src/sessions/visibility.js";
@@ -38,6 +41,16 @@ it("gives a suspended routine no next run", () => {
   expect(routineSchedules({ daily: routine } as never)).toEqual([
     { name: "daily", schedule: "0 9 * * *", timeZone: "UTC", enabled: false, nextRunAt: null, owner: "C1", targets: ["slack:C2"] },
   ]);
+});
+
+it("routes /api/v1/write-controls past the task API, whichever is listed first", async () => {
+  const route = (name: string) => async (_req: unknown, res: ServerResponse) => void res.end(name);
+  const server = createPortServer({ routes: { "/api/v1/": route("tasks"), "/api/v1/write-controls": route("controls") }, log: quiet, name: "test" });
+  await server.listen(0, "127.0.0.1");
+  const at = `http://127.0.0.1:${(server.server.address() as { port: number }).port}/api/v1`;
+  expect(await (await fetch(`${at}/write-controls/stop`)).text()).toBe("controls");
+  expect(await (await fetch(`${at}/tasks`)).text()).toBe("tasks");
+  await server.close(10);
 });
 
 it("needs the database and a long key of each caller's own", () => {
@@ -83,6 +96,9 @@ const org: Audience = { kind: "org" };
 const secret: Audience = { kind: "place", place: "slack:T1:CPRIVATE" };
 const SECRET_TEXT = "restricted-body-7f3a";
 const KEY = "k".repeat(40);
+async function until(what: () => boolean) {
+  while (!what()) await sleep(10);
+}
 
 describe.skipIf(!admin)("tasks on PostgreSQL", () => {
   const name = `t_${randomBytes(6).toString("hex")}`;
@@ -317,24 +333,247 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     abort.abort();
   });
 
-  it("makes a thread a task from Slack, and lists open ones without their bodies", async () => {
-    const commands = new TaskCommands({ db, tasks, log: quiet });
-    const slack = { botWorkspace: async () => ({ teamId: "T1" }) };
-    const say = (text: string, thread?: string) =>
+  /** `tasks` commands from a Slack account with `identity`, a company member unless told otherwise. */
+  const commander = (identity: Partial<SlackIdentity> = {}, emailDomains: string[] = []) => {
+    const commands = new TaskCommands({ db, tasks, log: quiet, emailDomains });
+    const slack = {
+      botWorkspace: async () => ({ teamId: "T1" }),
+      userIdentity: async () => ({ bot: false, deleted: false, guest: false, stranger: false, teamId: "T1", ...identity }),
+    };
+    return (text: string, thread?: string) =>
       commands.run(
         { id: "e", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "CPRIVATE" }, ...(thread && { thread: { ts: thread } }) },
         slack,
       );
+  };
+
+  it("refuses guests, external and app accounts, to read and to add", async () => {
+    await task("internal incident");
+    for (const who of [{ guest: true }, { stranger: true }, { appUser: true }, { bot: true }, { deleted: true }, { teamId: "T2" }]) {
+      const say = commander(who);
+      for (const reply of [await say("tasks"), await say("tasks add mine", "9.9")]) {
+        expect(reply, JSON.stringify(who)).toContain("Only company members");
+      }
+    }
+    expect(await commander({ email: "kim@other.example" }, ["example.com"])("tasks")).toContain("Only company members");
+    expect(await commander({ email: "kim@example.com" }, ["example.com"])("tasks")).toContain("internal incident");
+    expect(await tx((t) => tasks.list(t))).toHaveLength(1);
+    // Fails closed without Slack's answer.
+    const commands = new TaskCommands({ db, tasks, log: quiet, emailDomains: [] });
+    expect(await commands.run({ id: "e", source: "slack", actor: { id: "U1" }, text: "tasks", reply: { kind: "slack", channel: "C1" } }, undefined)).toContain("couldn't ask Slack");
+  });
+
+  it("makes a thread a task from Slack, and lists open ones without their bodies", async () => {
+    const say = commander();
     expect(await say("tasks")).toBe("No open tasks.");
     expect(await say("tasks add")).toContain("in the thread");
-    expect(await say("tasks add check <!channel> quota", "1.1")).toContain("Made this thread a task");
+    expect(await say("tasks add check &lt;!channel&gt; quota", "1.1")).toContain("Made this thread a task");
     expect(await say("tasks add", "1.1")).toContain("a task already");
     const listed = await say("Tasks?");
     expect(listed).toContain("*waiting human* check &lt;!channel&gt; quota (slack:U1");
     expect((await tx((t) => tasks.list(t)))[0]).toMatchObject({ source: "slack", owner: "slack:U1" });
+    // A configured trigger brings other words here.
+    expect(await say("todo list")).toContain("quota");
   });
 
-  it("lists 5000 tasks with a P95 under 500 ms", async () => {
+  it("stores a title as typed, not as Slack sends it", async () => {
+    await commander()("tasks add fix Q&amp;A p99 &gt; 2s, see <https://wiki.example.com/x|the runbook>", "2.2");
+    expect((await tx((t) => tasks.list(t)))[0]!.title).toBe("fix Q&A p99 > 2s, see the runbook");
+  });
+
+  it("reopens a cancelled thread's task on `tasks add`", async () => {
+    const say = commander();
+    await say("tasks add quota", "1.1");
+    const [{ id }] = (await tx((t) => tasks.list(t))) as [Task];
+    await tx((t) => tasks.cancel(t, id, "test"));
+    expect(await say("tasks add", "1.1")).toContain("Reopened");
+    expect(await state(id)).toBe("waiting_human");
+  });
+
+  it("keeps records of one instant in the order they were written", async () => {
+    const { id, sessionId } = await task();
+    await post(`/tasks/${id}/notes`, { note: "looking", nextStep: "roll back" });
+    await event(sessionId, "first");
+    await event(sessionId, "second");
+    for (const table of ["task_events SET at", "inbox_events SET created_at"]) await sql(`UPDATE ${table} = '2026-01-01T00:00:00Z'`);
+    const items = (await call(`/tasks/${id}/timeline`)).body.items;
+    expect(items.map((i: any) => i.action ?? i.kind)).toEqual(["create", "note", "next_step", "first", "second"]);
+  });
+
+  it("orders and dates tasks by the latest change of their records", async () => {
+    const older = await task("older");
+    await enqueue(older.sessionId);
+    const claimed = (await claim())!;
+    const newer = await task("newer");
+    await enqueue(newer.sessionId);
+    await sql("UPDATE workspace_jobs SET state = 'failed' WHERE session_id = $1", [newer.sessionId]);
+    const before = (await tx((t) => tasks.get(t, older.id)))!.updatedAt;
+    await finish(claimed.lease, "failed");
+    const listed = await tx((t) => tasks.list(t));
+    expect(listed.map((t) => t.title)).toEqual(["older", "newer"]);
+    expect(listed[0]!.updatedAt > before).toBe(true);
+  });
+
+  // Compiling these queries takes longer than the statement timeout.
+  it("runs the task queries without JIT", async () => {
+    for (const read of [(t: Tx) => tasks.list(t), (t: Tx) => tasks.changed(t), (t: Tx) => tasks.timers(t)]) {
+      const jit = await tx(async (t) => {
+        await read(t);
+        return (await pgTx(t).query<{ jit: string }>("SHOW jit")).rows[0]!.jit;
+      });
+      expect(jit).toBe("off");
+    }
+  });
+
+  it("reads for the stream only what changed lately", async () => {
+    const quietOne = await task("quiet");
+    const busy = await task("busy");
+    await sql("UPDATE tasks SET updated_at = now() - interval '1 hour'");
+    expect(await tx((t) => tasks.changed(t))).toEqual([]);
+    await enqueue(busy.sessionId);
+    expect((await tx((t) => tasks.changed(t))).map((t) => t.id)).toEqual([busy.id]);
+    expect(await state(quietOne.id)).toBe("waiting_human");
+  });
+
+  it("cuts and cleans text PostgreSQL would refuse", async () => {
+    const { id } = await task(`${"x".repeat(199)}\u{1F600}`);
+    expect((await tx((t) => tasks.get(t, id)))!.title).toBe(`${"x".repeat(199)}\uFFFD`);
+    expect((await post(`/tasks/${id}/notes`, { note: "a\ud800b", nextStep: "\udc00" })).status).toBe(200);
+  });
+
+  it("retries the newer failure, and never an event that later work superseded", async () => {
+    const die = async (sessionId: string) => {
+      await event(sessionId);
+      const got = (await tx((t) => inbox.claim(t, { holder: "pod", ttlMs: 60_000 })))!;
+      await tx(async (t) => {
+        await inbox.fail(t, got.lease, got.events.map((e) => e.id), { error: "x" });
+        await inbox.release(t, got.lease);
+      });
+    };
+    // A job failed, then an event died: the event is what runs again.
+    const a = await task("a");
+    await enqueue(a.sessionId);
+    await finish((await claim())!.lease, "failed");
+    await die(a.sessionId);
+    await tx((t) => tasks.retry(t, a.id, "test"));
+    expect((await tx((t) => jobs.list(t, a.sessionId))).map((j) => j.state)).toEqual(["failed"]);
+    expect((await sql("SELECT state FROM inbox_events WHERE session_id = $1", [a.sessionId])).rows).toEqual([{ state: "queued" }]);
+
+    // An event died, a later one was done: reopening the cancelled task runs nothing.
+    await sql("TRUNCATE inbox_events, session_leases, workspace_jobs");
+    const b = await task("b");
+    await die(b.sessionId);
+    await event(b.sessionId);
+    const got = (await tx((t) => inbox.claim(t, { holder: "pod", ttlMs: 60_000 })))!;
+    await tx(async (t) => {
+      await inbox.complete(t, got.lease, got.events.map((e) => e.id));
+      await inbox.release(t, got.lease);
+    });
+    await tx((t) => tasks.cancel(t, b.id, "test"));
+    await tx((t) => tasks.retry(t, b.id, "test"));
+    expect((await sql("SELECT state FROM inbox_events WHERE session_id = $1 ORDER BY seq", [b.sessionId])).rows.map((r) => r.state)).toEqual(["dead", "done"]);
+  });
+
+  /** An API of its own on a database whose transactions a test can hold back or fail. */
+  async function withApi(transaction: <T>(n: number, run: () => Promise<T>) => Promise<T>, test: (base: string, api: ReturnType<typeof createTasksApi>) => Promise<void>) {
+    let n = 0;
+    const own = createTasksApi({
+      keys: { console: [KEY] },
+      cfg: { routines: {}, jobQueue: { runners: {} } },
+      db: { transaction: <T>(fn: (t: Tx) => Promise<T>) => transaction(++n, () => db.transaction(fn)) },
+      tasks,
+      log: quiet,
+      streamMs: 20,
+    });
+    const server = createPortServer({ routes: { "/api/v1/": own.route }, log: quiet, name: "test" });
+    await server.listen(0, "127.0.0.1");
+    try {
+      await test(`http://127.0.0.1:${(server.server.address() as { port: number }).port}/api/v1`, own);
+    } finally {
+      own.stop();
+      await server.close(10);
+    }
+  }
+  const headers = { authorization: `Bearer ${KEY}`, "x-moose-actor": "alex" };
+  const gate = () => {
+    let open!: () => void;
+    const shut = new Promise<void>((r) => (open = r));
+    return { open, shut };
+  };
+
+  it("answers a write from its own transaction, so that a resend is not asked for after it committed", async () => {
+    const { id } = await task();
+    await withApi(
+      (n, run) => (n > 1 ? Promise.reject(new DatabaseUnavailable("gone")) : run()),
+      async (at) => {
+        const res = await fetch(`${at}/tasks/${id}/notes`, { method: "POST", headers, body: JSON.stringify({ note: "n" }) });
+        expect(res.status).toBe(200);
+      },
+    );
+  });
+
+  it("drops a stream whose client left during the first read, and ends one that stop() overtook", async () => {
+    const first = gate();
+    let reads = 0;
+    await withApi(
+      async (_n, run) => {
+        reads++;
+        await first.shut;
+        return run();
+      },
+      async (at) => {
+        const abort = new AbortController();
+        const left = fetch(`${at}/stream`, { headers, signal: abort.signal }).catch(() => {});
+        await until(() => reads === 1);
+        abort.abort();
+        await left;
+        await sleep(50);
+        first.open();
+        await sleep(200);
+        expect(reads).toBe(1);
+      },
+    );
+    const second = gate();
+    let started = false;
+    await withApi(
+      async (_n, run) => {
+        started = true;
+        await second.shut;
+        return run();
+      },
+      async (at, own) => {
+        const res = fetch(`${at}/stream`, { headers });
+        await until(() => started);
+        own.stop();
+        second.open();
+        expect((await res).status).toBe(503);
+      },
+    );
+  });
+
+  it("shares the first read between streams that arrive together", async () => {
+    const first = gate();
+    let reads = 0;
+    await withApi(
+      async (_n, run) => {
+        reads++;
+        await first.shut;
+        return run();
+      },
+      async (at) => {
+        const abort = new AbortController();
+        const both = [1, 2].map(() => fetch(`${at}/stream`, { headers, signal: abort.signal }));
+        await sleep(200);
+        expect(reads).toBe(1);
+        first.open();
+        await Promise.all(both);
+        abort.abort();
+      },
+    );
+  });
+
+  // Wall-clock: run it on a quiet machine, not among the suite on a shared runner.
+  it.runIf(process.env.NEOTAGS_TEST_PERF)("lists 5000 tasks with a P95 under 500 ms", async () => {
     // Each with a finished job and event; a tenth also with a queued job, a tenth with a timer.
     await tx(async (t) => {
       const q = (text: string) => pgTx(t).query(text);
@@ -357,5 +596,10 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     const p95 = took.sort((a, b) => a - b)[Math.ceil(took.length * 0.95) - 1]!;
     console.log(`task list, 5000 tasks: p95 ${p95.toFixed(0)} ms, max ${took.at(-1)!.toFixed(0)} ms`);
     expect(p95).toBeLessThan(500);
+    await sql("UPDATE tasks SET updated_at = now() - interval '1 hour'");
+    for (const table of ["workspace_jobs", "inbox_events", "session_leases"]) await sql(`UPDATE ${table} SET changed_at = now() - interval '1 hour'`);
+    const started = performance.now();
+    await tx((t) => tasks.changed(t));
+    console.log(`stream read with nothing changed: ${(performance.now() - started).toFixed(0)} ms`);
   }, 60_000);
 });

@@ -67,7 +67,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if (default dict .Values.config.tasksApi).callers -}}true{{- end -}}
 {{- end }}
 
-{{/* The in-cluster port (o2Gateway.port) is open: the O2 entry, the internal API or the task API. Agent runs drain on it. */}}
+{{/* The in-cluster port (o2Gateway.port) is open: the O2 entry, the internal API or the task API. */}}
 {{- define "neotags.port3001Enabled" -}}
 {{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) (include "neotags.tasksApiEnabled" .) -}}true{{- end -}}
 {{- end }}
@@ -104,13 +104,13 @@ Agent routes: config.routes keys other than the built-in routes (src/config/inde
 runs and hold their Slack task until the run answers, so shutdown drains for agent.drainSec.
 */}}
 {{- define "neotags.agentRoutes" -}}
-{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "admission" "ticket-create" "tasks" -}}
+{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "admission" "ticket-create" "service-owner" "identity" "tasks" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- end }}
 
 {{/* Agent runs start: the O2 entry, the internal API or an agent route. */}}
 {{- define "neotags.agentRuns" -}}
-{{- if or (include "neotags.port3001Enabled" .) (include "neotags.agentRoutes" .) -}}true{{- end -}}
+{{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) (include "neotags.agentRoutes" .) -}}true{{- end -}}
 {{- end }}
 
 {{/*

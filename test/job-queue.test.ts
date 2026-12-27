@@ -186,6 +186,19 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     expect(await res.json()).toMatchObject({ runners: [{ name: "a", online: true }] });
   }, 60_000);
 
+  it("claims and heartbeats when the runner cannot be recorded", async () => {
+    const broken = Object.assign(new PgWorkspaceJobs(), { seen: async () => Promise.reject(new Error("locked")) });
+    const m = await moose({ jobs: broken });
+    const id = await enqueue();
+    const post = async (path: string, body: unknown) => {
+      const res = await fetch(`${m.url}/runners/v1/${path}`, { method: "POST", headers: { authorization: `Bearer ${KEYS.codeA}` }, body: JSON.stringify(body) });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const claimed = await post("claim", { kind: "code" });
+    expect(claimed.body.job.id).toBe(id);
+    expect((await post(`jobs/${id}/heartbeat`, { epoch: claimed.body.lease.epoch })).status).toBe(200);
+  });
+
   it("gives concurrent runners different jobs", async () => {
     const m = await moose();
     const ids = [await enqueue(), await enqueue()].sort();
