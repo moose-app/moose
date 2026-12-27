@@ -3,8 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runHarness, type HarnessAdapter, type HarnessEvent, type HarnessJob, type HarnessResult, type RunOptions } from "../runner/index.js";
+
+// Each case starts git and child processes many times: the default 5 s is too little on a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-harness.mjs", import.meta.url));
 export const TOKEN = "run-token-0123456789abcdef";

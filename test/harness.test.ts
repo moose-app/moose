@@ -3,11 +3,14 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { codingSchema } from "../src/config/harness.js";
 import { createHarness, harnessLimits, PiAdapter, runHarness, type HarnessJob, type HarnessLimits, type RunOptions } from "../runner/index.js";
 import { startTelemetry } from "../src/telemetry/index.js";
 import { Bench, harnessContract, TOKEN } from "./harness-contract.js";
+
+// Each case starts git and child processes many times: the default 5 s is too little on a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 harnessContract("pi", { dialect: "pi", adapter: (c) => new PiAdapter(c), repoCode: [".pi/extensions/a.mjs", ".agents/extensions/b.mjs"] });
 

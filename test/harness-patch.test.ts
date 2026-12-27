@@ -2,9 +2,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { PiAdapter, runHarness, type HarnessResult } from "../runner/index.js";
 import { Bench, TOKEN } from "./harness-contract.js";
+
+// Each case starts git and child processes many times: the default 5 s is too little on a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const bench = new Bench("pi");
 afterAll(() => bench.close());
