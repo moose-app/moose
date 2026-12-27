@@ -115,6 +115,10 @@ export class CatalogStore {
     return this.count("runtime", this.catalog.byRuntime(cluster, namespace), () => ({ ...(cluster !== undefined && { cluster: logged(cluster) }), namespace: logged(namespace) }));
   }
 
+  runtimeClusters(namespace: string, name: string): string[] {
+    return this.catalog.runtimeClusters(namespace, name);
+  }
+
   /** A question that names no listed service: a gap too. The question itself stays out of the log. */
   unnamed(): Ownership {
     return this.count("service", { matched: false, reason: "not_found", owner: this.fallback }, () => ({})).owner;

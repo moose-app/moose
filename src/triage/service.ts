@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Logger } from "pino";
+import type { ActionService } from "../actions/service.js";
+import { PROPOSE_NOTE, proposeTool } from "../actions/tool.js";
 import type { ArtifactStore } from "../artifacts/index.js";
 import type { Config } from "../config/index.js";
 import type { RunManager } from "../runs/index.js";
@@ -138,6 +140,8 @@ export interface TriageOptions {
   cfg: Pick<Config, "triage" | "agent">;
   /** Peer agents the full run may consult (`ask_peer`); absent when no peer is configured. */
   peers?: TriageConsult;
+  /** Production actions the full run may propose (`propose_restart`); absent when `actions` is not configured. */
+  proposals?: ActionService;
   /** Which of the alert's clusters have no reader up (`cluster` label); absent when none is configured. */
   clusters?: Pick<ClusterReader, "offline">;
   /** Alerts of one incident share one triage (triage.grouping); absent without a database. */
@@ -1061,8 +1065,19 @@ export class TriageService {
         this.o.log.warn({ err, ...ids }, "triage: peer consult unavailable");
       }
       // A peer store outage yields a blind-spot note even without the tool (design 015 §5.4, 014 §8).
-      const fullNotes = [...notesFor(groups, joined), ...(grouped.length ? [INCIDENT_NOTE] : []), ...(consult?.notes ?? [])];
-      const runTools = consult?.tools;
+      const fullNotes = [...notesFor(groups, joined), ...(grouped.length ? [INCIDENT_NOTE] : []), ...(consult?.notes ?? []), ...(this.o.proposals ? [PROPOSE_NOTE] : [])];
+      const proposals = this.o.proposals;
+      const propose =
+        proposals &&
+        proposeTool(proposals, {
+          channel: e.channel,
+          threadTs: e.ts,
+          requester: run.requestedBy ?? "triage",
+          clusters: groups.flatMap((g) => (g.labels.cluster ? [g.labels.cluster] : [])),
+          ledger: fullLedger,
+        });
+      const peerTools = consult?.tools;
+      const runTools: RunInput["runTools"] = propose ? (r) => [...(peerTools?.(r) ?? []), propose] : peerTools;
       const full = await this.phase(
         { ...base, notes: fullNotes, phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA },
         orgOf,

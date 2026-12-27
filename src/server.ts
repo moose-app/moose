@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
+import { createActions, type ActionSlack } from "./actions/index.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
@@ -181,6 +182,7 @@ const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!,
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
+const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, log });
 const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -220,6 +222,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       admission: () => admissionCommands,
       identity: () => identity,
       tasks: () => taskCommands,
+      actions: () => actions,
       runs: () => runs,
       slack,
       log,
@@ -282,6 +285,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
   peerSweeper?.stop();
+  actions?.stop();
   jobQueue?.stop();
   retention?.stop();
   port?.drain();
@@ -534,6 +538,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
             return lookup.matched ? lookup.service.name : undefined;
           },
         }),
+        ...(actions && { proposals: actions }),
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
@@ -574,6 +579,7 @@ if (gitlab) {
 // After the handlers are registered.
 inbox?.worker.start();
 durable?.worker.start();
+actions?.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");

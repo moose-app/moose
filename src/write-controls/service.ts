@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import type { WriteControlsConfig } from "../config/write-controls.js";
 import { redact } from "../integrations/redact.js";
-import type { Transactor } from "../store/index.js";
+import type { Transactor, Tx } from "../store/index.js";
 import { describeScope, NoActiveStop, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls } from "../store/write-controls.js";
 
 // Who may stop, resume and exempt, and the announcements. Callers pass an identity they have verified (a Slack event's
@@ -90,14 +90,17 @@ export class WriteControlService {
     return result;
   }
 
-  /** For the action approval flow (S17): `requester` is the action's, as its record has it. */
-  async approveExemption(approver: string, e: { actionId: string; requester: string; reason: string }): Promise<void> {
+  /** `requester` is the action's, as its record has it; `record` writes in the exemption's transaction. */
+  async approveExemption(approver: string, e: { actionId: string; requester: string; reason: string }, record?: (tx: Tx) => Promise<void>): Promise<void> {
     if (!this.o.cfg.onCall.includes(approver)) throw new Refused("forbidden", "Only someone on call can exempt an action from a freeze.");
     if (approver === e.requester) throw new Refused("forbidden", "Another on-call has to approve: you requested this action.");
     if (!e.reason.trim()) throw new Refused("bad_request", "An exemption needs a reason.");
-    await this.o.db.transaction((tx) => this.o.controls.exempt(tx, { ...e, reason: redact(e.reason).text, approver }));
+    await this.o.db.transaction(async (tx) => {
+      await this.o.controls.exempt(tx, { ...e, reason: redact(e.reason).text, approver });
+      await record?.(tx);
+    });
     this.o.log.info({ actionId: e.actionId, requester: e.requester, approver }, "freeze exemption approved");
-    this.announce(`:unlock: <@${approver}> exempted action \`${plain(e.actionId)}\`, requested by <@${e.requester}>, from change freezes. Reason: ${plain(e.reason)}`);
+    this.announce(`:unlock: <@${approver}> exempted action \`${plain(e.actionId)}\`, requested by ${/^[UW][A-Z0-9]+$/.test(e.requester) ? `<@${e.requester}>` : e.requester}, from change freezes. Reason: ${plain(e.reason)}`);
   }
 
   /** Active stops, and freezes that have not ended. */

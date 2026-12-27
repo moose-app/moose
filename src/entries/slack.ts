@@ -244,6 +244,7 @@ export function createSlack(
           ...(input.threadTs && { thread: { ts: input.threadTs } }),
           ...(input.files && { files: input.files }),
           ...(input.dm && { dm: true }),
+          ...(input.viaApp && { viaApp: true }),
           ...(input.botUserId && { botUserId: input.botUserId }),
         };
         log.info({ taskId: task.id, user, channel, ...(input.dm && { dm: true }) }, "task received");
