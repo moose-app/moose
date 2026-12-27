@@ -6,10 +6,18 @@ export interface RedactResult {
 
 const MARK = "[REDACTED]";
 
+// A whole variable or placeholder, nothing appended and no fallback inside: not a secret.
+const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\w+|\$\([^()\r\n]{0,200}\)|\{\{[^{}\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>)(?![^\s"'\x60,;|&<>)\]}\\])`;
+/** A `name=value` whose value is something else. */
+const NOT_A_REFERENCE = new RegExp(String.raw`=(?!\\?["']?${REFERENCE})`);
+/** A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. */
+const value = (bare: number) =>
+  String.raw`(?:(?<=\\["'])[^"'\\\r\n]{${bare},}|(?<=(?<!\\)")[^\s+),][^"\r\n]{${bare - 1},}|(?<=(?<!\\)')[^\s+),][^'\r\n]{${bare - 1},}|(?<!["'])(?!-)[^\s"'\x60]{${bare === 3 ? 4 : bare},})`;
+
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
 // (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
-const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[] = [
+const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number; keep?: (match: string) => boolean }[] = [
   // O2's per-turn user token (o2ut.<claims>.<mac>), whole: the claims part alone names the user and org. Also a
   // token cut short (no MAC yet), as a capped log line would leave it.
   { name: "o2-user-token", re: /\bo2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g },
@@ -23,35 +31,34 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
   // The next few skip a value that only names a variable or a placeholder: the publish check reads them too.
   { name: "basic-auth", re: /\b(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/_-]{6,}={0,2}/gi, replace: `$1${MARK}` },
-  // The whole header: any of its pairs may be the session. A name has no `:`, which keeps repeats linear, and
-  // no closing quote is required, so no start is ever scanned twice for nothing.
-  { name: "cookie", re: /\b((?:set-)?cookie[ \t]*:[ \t]*)[^\s=;:"'[\\]+=(?!\$[{(])[^\r\n]*/gi, replace: `$1${MARK}` },
-  // Quoted, as JSON and inspected objects print it; `set-cookie` is an array there.
+  // From the first `name=` to the end of the line: every pair may be the session, and printers quote, escape
+  // and bracket headers each their own way. An array broken over lines goes on with quoted pairs. A name has no
+  // `:`, which keeps repeats linear.
   {
     name: "cookie",
-    re: /\b((?:set-)?cookie["']?[ \t]*:[ \t]*(?:\[[ \t]*)?(["']))[^\s=;:"'\\]+=(?:\\.|(?!\2)[^\\\r\n])*(?:\2[ \t]*,[ \t]*\2(?:\\.|(?!\2)[^\\\r\n])*)*/gi,
+    re: /\b((?:set-)?cookie(?:\\?["'])?[ \t]*:[\s\\"'[]{0,40})[^\s=;:"'\\]+=[^\r\n]*(?:\r?\n[ \t]*\\?["'][^\s=;:"'\\]+=[^\r\n]*)*/gi,
     replace: `$1${MARK}`,
+    keep: (match) => !NOT_A_REFERENCE.test(match),
   },
-  // Inside an escaped JSON string.
-  { name: "cookie", re: /\b((?:set-)?cookie\\["'][ \t]*:[ \t]*(?:\[[ \t]*)?\\["'])[^\s=;:"'\\]+=[^"'\\\r\n]*/gi, replace: `$1${MARK}` },
   {
     // A quoted value runs to its quote; `","` is the next item of an argv array.
     name: "password-flag",
-    re: /(--(?:password|passwd|token|secret|api-key)(?:[ \t]+|["'][ \t]*,[ \t]*)["']?)(?!\$[{(]|\$\w+(?![^\s"'`,;|&<>)\]}])|<|\{\{|id=)(?:(?<=")[^"\r\n]{6,}|(?<=')[^'\r\n]{6,}|(?<!["'])(?!-)[^\s"'`]{6,})/gi,
+    re: new RegExp(`(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=)${value(6)}`, "gi"),
     replace: `$1${MARK}`,
   },
   {
     // `-p<password>` means a password to the MySQL tools only; `-p3306:3306` publishes a port.
     name: "mysql-password",
-    re: /\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\b[^\r\n]{0,200}?[ \t]-p["']?)(?!\$[{(]|\$\w+(?![^\s"'`,;|&<>)\]}])|<|\{\{|\d+:\d)(?:(?<=")[^"\r\n]{3,}|(?<=')[^'\r\n]{3,}|(?<!["'])(?!-)[^\s"'`]{4,})/g,
+    re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
   {
     name: "assignment-zh",
-    re: /((?:密码|口令|密钥|秘钥|令牌)["']?[ \t]*(?:[:：=]|是|为)[ \t]*["']?)(?!\$[{(]|https?:)(?:(?!["'`,;<>])[!-~]){6,}/g,
+    // The value may hold punctuation; a quote or comma ends it only where the text around it goes on.
+    re: new RegExp(`((?:密码|口令|密钥|秘钥|令牌)["']?[ \\t]*(?:[:：=]|是|为)[ \\t]*["']?)(?!${REFERENCE}|https?:)(?:(?!["'](?:[,}\\]\\s]|$)|,["']|[<>])[!-~]){6,}`, "g"),
     replace: `$1${MARK}`,
   },
-  { name: "xml-element", re: /(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!\$[{(]|\{\{)[^<\r\n]+(?=<\/\2>)/gi, replace: `$1${MARK}` },
+  { name: "xml-element", re: new RegExp(`(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!${REFERENCE})[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
@@ -60,7 +67,7 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
     needs: 2,
   },
   // The scheme is checked backwards from each `://`, not scanned for from every word.
-  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"'<>|]*)*(@)/gi, replace: `$1${MARK}$2` },
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"<>|]*)*(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {
@@ -185,7 +192,7 @@ export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (patter
   let text = input;
   for (const p of PATTERNS) {
     text = text.replace(p.re, (...args) => {
-      if (p.needs !== undefined && args[p.needs] === undefined) return String(args[0]);
+      if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[0]))) return String(args[0]);
       count++;
       o.onMatch?.(p.name);
       if (!p.replace) return MARK;
