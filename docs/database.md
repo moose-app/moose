@@ -92,6 +92,26 @@ authorizes nothing. Guests, external, deactivated and app accounts and other dom
 
 Session content is deleted 180 days after it was written; each replica purges hourly.
 
+## Reply outbox and timers
+
+Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
+channel. The pacing of one a second per channel is each Pod's own: with several Pods a channel can get more, and Slack's
+429 then holds it back. A decision not to send is a row in state `skipped`, with the reason in `skip`.
+
+A rate limit is logged (`reply rate limited`) and retried without counting as an attempt; a reply still rate limited a
+day after it was written ends as `failed`, or `unknown` when it was the marker search that was limited.
+
+A reply in state `unknown` may or may not be in the channel: its marker (the message metadata `moose_reply`, naming the
+reply's `idempotency_key`) could not be searched for, and it is not sent again. Check the channel; the error is in
+`error`.
+
+```sql
+SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
+```
+
+A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
+marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
+
 ## When the database fails
 
 | | |
@@ -131,10 +151,16 @@ Restore into a new, empty database, never over the live one.
 4. Check: `migrate` against the new database reports the schema current (or applies what the dump predates); as
    `moose_app`, `SELECT name FROM schema_migrations` lists the migrations and `CREATE TABLE x (id int)` is refused.
    Compare row counts of the main tables with what you expect.
-5. Point both Secrets at the new database, scale the bot up, check `neotags_db_schema_ready` is 1, start the runners.
+5. A reply unsent at the backup may have been sent since. Make the worker look for its marker before posting:
 
-State after the backup is lost, and older state acts again: replies may be sent again (their workers look for the
-marker first), timers may fire again, jobs may run again. Review pending actions and set the stops again before
+   ```sh
+   psql "$NEW_ADMIN_URL" -c "UPDATE reply_outbox SET maybe_sent = true WHERE state IN ('pending', 'sending')"
+   ```
+
+6. Point both Secrets at the new database, scale the bot up, check `neotags_db_schema_ready` is 1, start the runners.
+
+State after the backup is lost, and older state acts again: replies may be sent again (despite step 5, when the marker
+cannot be found), timers may fire again, jobs may run again. Review pending actions and set the stops again before
 allowing production actions.
 
 ### Rehearsals

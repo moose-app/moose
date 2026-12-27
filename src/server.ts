@@ -21,12 +21,17 @@ import { RedisAdmissionState } from "./admission/state.js";
 import { CatalogMetrics } from "./catalog/metrics.js";
 import { createCatalog } from "./catalog/store.js";
 import { Database } from "./db/index.js";
+import type { Poller } from "./db/poll.js";
 import { createInbox } from "./inbox/index.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
+import { PgSessions } from "./sessions/pg.js";
 import { startRetention } from "./sessions/retention.js";
+import { createTimerWorker } from "./timers/index.js";
+import { PgTimers } from "./timers/store.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
+import { createReplyDelivery } from "./replies/index.js";
 import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
 import { Delegator } from "./peers/delegator.js";
 import { createRequesterSigner } from "./peers/jwt.js";
@@ -116,6 +121,9 @@ void database?.start();
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
 const retention = database && startRetention(database, log);
+const replies = database && createReplyDelivery({ db: database, slackToken: cfg.secrets.slackBotToken, holder: pod, log, sessions: new PgSessions() });
+// Started once the handlers are registered; declared here for a shutdown that arrives first.
+let timers: Poller | undefined;
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -220,12 +228,15 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
-  const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone] = await Promise.all([
+  const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone] = await Promise.all([
     slackEntry.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,
     inbox?.worker.drain(DRAIN_TIMEOUT_MS) ?? true,
+    // Stops claiming at once: what the runs still write, another Pod delivers.
+    replies?.stop(DRAIN_TIMEOUT_MS) ?? true,
+    timers?.stop(),
   ]);
   if (!tasksDone) {
     log.warn("timed out waiting for in-flight tasks");
@@ -245,6 +256,10 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   }
   if (!triagesDone) {
     log.warn("alert triages still going after agent.drainSec");
+    code = 1;
+  }
+  if (!repliesDone) {
+    log.warn("replies still being delivered after the drain timeout");
     code = 1;
   }
   await port?.close();
@@ -430,5 +445,6 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
 
 // After the handlers are registered (none yet: nothing is claimed).
 inbox?.worker.start();
+timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");

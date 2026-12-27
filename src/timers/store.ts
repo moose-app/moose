@@ -1,0 +1,59 @@
+import { pgTx } from "../db/index.js";
+import type { Json, Tx } from "../store/index.js";
+import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timer, type Timers } from "../store/timers.js";
+
+// The Timers contract on PostgreSQL. Due times are compared with the Pod's clock, which set them.
+
+interface Row {
+  id: string;
+  key: string;
+  session_id: string;
+  due_at: Date;
+  purpose: string;
+  data: Json;
+  state: Timer["state"];
+}
+
+const timerOf = (r: Row): Timer => ({ id: r.id, key: r.key, sessionId: r.session_id, dueAt: r.due_at, purpose: r.purpose, data: r.data, state: r.state });
+
+export class PgTimers implements Timers {
+  async schedule(tx: Tx, t: NewTimer) {
+    const db = pgTx(tx);
+    // Held to the transaction's end, so that concurrent schedules count each other's timers.
+    await db.query("SELECT pg_advisory_xact_lock(hashtext('timers'), hashtext($1))", [t.sessionId]);
+    const existing = async () => (await db.query<{ id: string }>("SELECT id FROM timers WHERE key = $1", [t.key])).rows[0];
+    const found = await existing();
+    if (found) return { id: found.id, duplicate: true };
+    const pending = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM timers WHERE session_id = $1 AND state = 'pending'", [t.sessionId]);
+    if (pending.rows[0]!.n >= MAX_PENDING_TIMERS) throw new TimerLimit(t.sessionId);
+    const added = await db.query<{ id: string }>(
+      "INSERT INTO timers (key, session_id, due_at, purpose, data) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (key) DO NOTHING RETURNING id",
+      [t.key, t.sessionId, t.dueAt, t.purpose, JSON.stringify(t.data)],
+    );
+    // The key went to another session's concurrent call.
+    return added.rows[0] ? { id: added.rows[0].id, duplicate: false } : { id: (await existing())!.id, duplicate: true };
+  }
+
+  async cancel(tx: Tx, id: string) {
+    const r = await pgTx(tx).query("UPDATE timers SET state = 'cancelled' WHERE id = $1 AND state = 'pending'", [id]);
+    return r.rowCount === 1;
+  }
+
+  async fire(tx: Tx, limit: number) {
+    const now = Date.now();
+    const { rows } = await pgTx(tx).query<Row>(
+      `WITH due AS (
+         SELECT id FROM timers WHERE state = 'pending' AND due_at <= $1 ORDER BY due_at LIMIT $3 FOR UPDATE SKIP LOCKED
+       )
+       UPDATE timers t SET state = CASE WHEN t.due_at < $2 THEN 'expired' ELSE 'fired' END
+       FROM due WHERE t.id = due.id RETURNING t.*`,
+      [new Date(now), new Date(now - TIMER_EXPIRY_MS), limit],
+    );
+    return rows.map(timerOf).sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime());
+  }
+
+  async pending(tx: Tx, sessionId?: string) {
+    const { rows } = await pgTx(tx).query<Row>("SELECT * FROM timers WHERE state = 'pending' AND ($1::text IS NULL OR session_id = $1) ORDER BY due_at", [sessionId ?? null]);
+    return rows.map(timerOf);
+  }
+}
