@@ -40,6 +40,9 @@ jira:                    # ticket-create: draft a Jira ticket from a thread, cre
   labels: {}             # category label -> when to use it; the draft picks at most one. e.g. { platform: "changes to the platform itself", onboarding: "onboarding a new target" }
   createdBy: requester   # requester: only who asked may click Create | channel: anyone in the channel
   maxDuplicates: 3       # open tickets shown as possible duplicates (0 skips the check)
+# actions:                        # propose Deployment restarts for approval (docs/actions.md); needs database and catalog
+#   clusters:
+#     prod-1: { environment: production, namespaces: [payments] }
 # catalog:                        # who owns which service, for "who owns payment-api" (docs/design/022-service-catalog.md)
 #   path: /etc/neotags/catalog    # a YAML file or a directory of them, see catalog.example.yaml; unset: off
 #   reloadSec: 30                 # checked for changes this often; a bad change keeps the last good version

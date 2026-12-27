@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
+import { createActions, type ActionSlack } from "./actions/index.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
@@ -180,6 +181,7 @@ const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!,
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
+const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, log });
 const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -219,6 +221,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       admission: () => admissionCommands,
       identity: () => identity,
       tasks: () => taskCommands,
+      actions: () => actions,
       runs: () => runs,
       slack,
       log,
@@ -525,6 +528,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         shorten: o2Shortener(cfg.mcp.servers, process.env),
         ...(triageConsult && { peers: triageConsult }),
         ...(clusterReader && { clusters: clusterReader }),
+        ...(actions && { proposals: actions }),
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
