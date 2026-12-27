@@ -7,7 +7,7 @@ export interface RedactResult {
 const MARK = "[REDACTED]";
 
 // A whole variable or placeholder, nothing appended and no fallback or literal inside: not a secret.
-const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\w+|\$\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>)(?![^\s"'\x60,;|&<>)\]}\\])`;
+const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\w+|\$\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|\{\w+\}|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
 /**
  * A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. The quote before it may close a
  * flag's string (`"--token " + x`), so a value that begins like the rest of an expression must reach its own quote
@@ -15,21 +15,12 @@ const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{
  */
 function value(min: number): string {
   const quoted = (q: string) => String.raw`(?<=(?<!\\)${q})(?:(?![\s+),])[^${q}\r\n]{${min},}|[+),][^${q}\s]{${min - 1},}(?=${q}))`;
-  return String.raw`(?:(?<=\\")(?:[^"\\\r\n]|\\[^"\r\n]){${min},}|(?<=\\')[^'\\\r\n]{${min},}|${quoted('"')}|${quoted("'")}|(?<!["'])(?!-)[^\s"'\x60]{${Math.max(min, 4)},})`;
+  return String.raw`(?:(?<=\\")(?:[^"\\\r\n]|\\[^"\r\n]){${min},}|(?<=\\')[^'\\\r\n]{${min},}|${quoted('"')}|${quoted("'")}|(?<!["'])(?!-)(?:(?!\\["'])[^\s"'\x60]){${Math.max(min, 4)},})`;
 }
-// The next line of the same text; a Pod log begins each with its time.
-const NEXT_LINE = String.raw`\r?\n(?:\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)[ \t]+)?[ \t]*`;
-const COOKIE_ARRAY = String.raw`(?:\[(?:${NEXT_LINE}|[ \t]*))?`;
-/** A cookie header whose every value is a reference, attributes aside. */
-const COOKIE_REFERENCES = new RegExp(
-  String.raw`^(?:set-)?cookie(?:\\?["'])?[ \t]*:[\s\\"'[]*[\w.[\]-]+=${REFERENCE}(?:;[ \t]*(?:(?:Path|Domain|Max-Age|Expires|SameSite)=[^;"'\\\r\n]*|[\w.-]+=${REFERENCE}|Secure|HttpOnly))*;?[ \t]*(?:$|[\r\n\\"'\]])`,
-  "i",
-);
-
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
 // (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
-const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number; keep?: (match: string) => boolean }[] = [
+const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[] = [
   // O2's per-turn user token (o2ut.<claims>.<mac>), whole: the claims part alone names the user and org. Also a
   // token cut short (no MAC yet), as a capped log line would leave it.
   { name: "o2-user-token", re: /\bo2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g },
@@ -43,35 +34,6 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number; ke
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
   // The next few skip a value that only names a variable or a placeholder: the publish check reads them too.
   { name: "basic-auth", re: /\b(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/_-]{6,}={0,2}/gi, replace: `$1${MARK}` },
-  // A quoted value, as JSON and inspected objects print it, ends at its quote, so the fields after it stay; an
-  // array goes on with more of them. None of these requires the closing quote, and a name has no `:`: both keep
-  // repeats linear.
-  {
-    name: "cookie",
-    re: new RegExp(
-      String.raw`\b((?:set-)?cookie(?:["'])?[ \t]*:[ \t]*${COOKIE_ARRAY}(["']))[^\s=;:"'\\]+=(?:\\.|(?!\2)[^\\\r\n])*(?:\2[ \t]*,(?:${NEXT_LINE}|[ \t]*)\2[^\s=;:"'\\]+=(?:\\.|(?!\2)[^\\\r\n])*)*`,
-      "gi",
-    ),
-    replace: `$1${MARK}`,
-    keep: (match) => COOKIE_REFERENCES.test(match),
-  },
-  // The same inside an escaped JSON string.
-  {
-    name: "cookie",
-    re: new RegExp(
-      String.raw`\b((?:set-)?cookie\\"[ \t]*:[ \t]*(?:\[[ \t]*)?\\")[^\s=;:"'\\]+=(?:[^"\\\r\n]|\\\\\\"|\\[^"\r\n])*(?:\\"[ \t]*,[ \t]*\\"[^\s=;:"'\\]+=(?:[^"\\\r\n]|\\\\\\"|\\[^"\r\n])*)*`,
-      "gi",
-    ),
-    replace: `$1${MARK}`,
-    keep: (match) => COOKIE_REFERENCES.test(match),
-  },
-  // A raw header runs to the end of the line: any of its pairs may be the session, quoted or not.
-  {
-    name: "cookie",
-    re: new RegExp(String.raw`\b((?:set-)?cookie[ \t]*:[ \t]*${COOKIE_ARRAY})[^\s=;:"'\\]+=[^\r\n]*`, "gi"),
-    replace: `$1${MARK}`,
-    keep: (match) => COOKIE_REFERENCES.test(match),
-  },
   {
     // A quoted value runs to its quote; `","` is the next item of an argv array.
     name: "password-flag",
@@ -84,13 +46,7 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number; ke
     re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
-  {
-    name: "assignment-zh",
-    // The value may hold punctuation; a quote or comma ends it only where the text around it goes on.
-    re: new RegExp(`((?:密码|口令|密钥|秘钥|令牌)["']?[ \\t]*(?:[:：=]|是|为)[ \\t]*["']?)(?!${REFERENCE}|https?:|<)(?:(?!["'](?:[,}\\]\\s]|$)|,["']|<(?:https?:|mailto:|[/#@!]))[!-~]){6,}`, "g"),
-    replace: `$1${MARK}`,
-  },
-  { name: "xml-element", re: new RegExp(`(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!${REFERENCE})[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
+  { name: "xml-element", re: new RegExp(`(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
@@ -224,7 +180,7 @@ export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (patter
   let text = input;
   for (const p of PATTERNS) {
     text = text.replace(p.re, (...args) => {
-      if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[0]))) return String(args[0]);
+      if (p.needs !== undefined && args[p.needs] === undefined) return String(args[0]);
       count++;
       o.onMatch?.(p.name);
       if (!p.replace) return MARK;
