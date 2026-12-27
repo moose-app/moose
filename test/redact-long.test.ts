@@ -19,6 +19,7 @@ describe("redact on long input", () => {
     const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NSJ9", "c2lnbmF0dXJlLXZhbHVl"].join(".");
     expect(redact(`eyJnot-a-token ${jwt} end`)).toEqual({ text: "eyJnot-a-token [REDACTED] end", count: 1 });
     expect(redact("postgres://app:s3cretpw@db.example.com/x").text).toBe("postgres://app:[REDACTED]@db.example.com/x");
+    expect(redact("redis://:s3cretpw@cache:6379").text).toBe("redis://:[REDACTED]@cache:6379");
   });
 
   // A token that ends inside a pending URL's scheme run, segment after segment, and one that swallows a scheme's

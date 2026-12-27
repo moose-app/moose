@@ -123,11 +123,15 @@ export function checkPatch(files: FileChange[], o: { bytes: number; maxBytes: nu
 
 // The publish check (docs/code-changes.md) is redact(), which over-matches, so it fails closed: a refused publish
 // costs a run, a pushed secret more. Set aside first: references, limits and lockfile hashes.
-const ASSIGNMENT = /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?=(["']?\s*[:=]\s*["']?)([^\s"'`,;]{6,}))/gi;
+const ASSIGNMENT = /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]{0,100})(?=(["']?\s*[:=]\s*["']?)([^\s"'`,;]{6,201}))/gi;
 /** A variable or a lookup with nothing after it: a fallback, on this line or the next, is not exempt. */
 const LOOKUP = /^(?:\$\{?[A-Za-z_]\w*\}?|<[\w .-]+>|(?:os\.environ|os\.getenv|os\.Getenv|process\.env)(?:\.get)?(?:\.\w+|\[["']\w+["']\]|\(\s{0,20}["']\w+["']\s{0,20}\))?)!?["'`]?[ \t]*[;,]?[ \t]*\r?(?:$|\n(?!\s*(?:\|\||\?|or\b|\+|\.)))/;
 
 function harmless(key: string, separator: string, value: string, from: string): boolean {
+  // Read only in part: never exempt.
+  if (value.length > 200) return false;
+  // A type annotation: what follows is the value.
+  if (/^[\w.[\]|<>]+[ \t]*=(?!=)/.test(from)) return false;
   // The next line's YAML key.
   if (separator.includes("\n") && value.endsWith(":")) return true;
   // A variable or a lookup, not the value itself.
@@ -146,19 +150,31 @@ const QUOTED_AFTER_NAME = /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|acce
 
 const WORD = /[\w-]+/g;
 const SECRET_WORD = /pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential/i;
-/** What gives a word a value, as in ASSIGNMENT. */
-const GIVEN = /(["']?\s*[:=]\s*["']?)([^\s"'`,;]{6,200})/y;
+/** What gives a word a value or compares it, after a closing quote or bracket, or `?`. */
+const GIVEN = /(["'\]?!]{0,3}\s*(?::=|=>|={1,3}|!==?|:)\s*["']?)([^\s"'`,;]{6,201})/y;
+/** Where a bare word compared with may be a variable. */
+const CODE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|c|h|cpp|swift|scala)$/i;
+/** A quoted string given to or compared with a word, spaces and the other quotes in it, after a type if any. */
+const GIVEN_QUOTED = /["'\]?!]{0,3}(?:[ \t]{0,20}:[ \t]{0,20}[\w.[\]|<> ]{1,60}?(?==))?\s{0,20}(?::=|=>|={1,3}|!==?|:)\s{0,20}[frbu]{0,2}(["'`])(?:\1\1)?((?:\\.|(?!\1)[^\\\n]){6,500})/y;
+
+/** Whether a quoted string holds anything but what is interpolated into it. */
+const written = (value: string) => /[a-z0-9]/i.test(value.replace(/\$\{[\w.]*\}|\{\{[^}"'`]*\}\}|\{[\w.]*\}|\$\w+/g, "").replace(/^(?:bearer|basic|token)\s/i, ""));
 
 /**
- * The assignment pattern without its lookbehind, for camelCase keys: adminPassword: x. It only adds refusals. Word by
- * word, so that a long run is read once.
+ * The assignment pattern without its lookbehind, for camelCase keys (adminPassword: x), and quoted strings. It only
+ * adds refusals. Word by word, so that a long run is read once.
  */
-function camelAssigned(text: string): boolean {
+function namedValue(text: string, code: boolean): boolean {
   for (const { 0: key, index } of text.matchAll(WORD)) {
     if (!SECRET_WORD.test(key)) continue;
     GIVEN.lastIndex = index + key.length;
     const [, separator, value] = GIVEN.exec(text) ?? [];
-    if (value && !harmless(key, separator!, value, text.slice(GIVEN.lastIndex - value.length, GIVEN.lastIndex - value.length + 200))) return true;
+    const variable = code && /[=!]=/.test(separator ?? "") && /^[A-Za-z_$][\w$.?]*[)\]{}:]*$/.test(value ?? "");
+    if (value && !variable && !harmless(key, separator!, value, text.slice(GIVEN.lastIndex - value.length, GIVEN.lastIndex - value.length + 200))) return true;
+    GIVEN_QUOTED.lastIndex = index + key.length;
+    const [, , quoted] = GIVEN_QUOTED.exec(text) ?? [];
+    // A reference keeps its exemption: secretName: "app-tls".
+    if (quoted && written(quoted) && !harmless(key, ":", quoted, "")) return true;
   }
   return false;
 }
@@ -168,7 +184,7 @@ export function secretsIn(path: string, added: string): string[] {
   // Lockfile integrity hashes.
   let text = added.replace(/\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{27,}={0,2}/g, "hash");
   if (/(?:^|\/)go\.sum$/.test(path)) text = text.replace(/\bh1:[A-Za-z0-9+/]{43}=/g, "hash");
-  const camel = camelAssigned(text);
+  const named = namedValue(text, CODE.test(path));
   // Renaming the key stops the assignment pattern alone; the value stays.
   text = text.replace(ASSIGNMENT, (key: string, _: string, separator: string, value: string, at: number, all: string) =>
     harmless(key, separator, value, all.slice(at + key.length + separator.length, at + key.length + separator.length + 200)) ? "x" : key,
@@ -177,7 +193,7 @@ export function secretsIn(path: string, added: string): string[] {
   // A deep path reads as random.
   redact(path, { onMatch: (name) => name !== "random-token" && name !== "assignment" && found.add(name) });
   redact(text, { onMatch: (name) => found.add(name) });
-  if (camel || QUOTED_AFTER_NAME.test(text)) found.add("assignment");
+  if (named || QUOTED_AFTER_NAME.test(text)) found.add("assignment");
   return [...found];
 }
 

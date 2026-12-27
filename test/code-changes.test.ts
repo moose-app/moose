@@ -102,6 +102,8 @@ describe("a patch", () => {
   });
 
   it.each([
+    ["an interpolated quoted string", "a.ts", 'const password = "${secret}";\nconst token = `Bearer ${value}`;\n'],
+    ["a comparison with a variable", "a.ts", "if (token !== expected) return;\n"],
     ["a camelCase token limit", "conf.yaml", "maxTokens: 100000\n"],
     ["a secret's name", "conf.yaml", "tls:\n  - secretName: my-app-tls\n  - secretName: grafana\n  - secretName: app-tls-v2\n"],
     ["a token limit", "conf.yaml", "max_tokens: 100000\ntoken_ttl_seconds: 3600\n"],
@@ -134,6 +136,17 @@ describe("a patch", () => {
     ["a fallback on the next line", "app.js", `password = process.env.DB_PASSWORD\n  || "${"Super"}Secret123";\n`],
     ["a camelCase key in a config file", "values.yaml", `adminPassword: ${"Super"}Secret123\n`],
     ["a camelCase key in an env file", ".env", `dbApiKey=${"abc123"}def456\n`],
+    ["a URL password without a user", "conf.yaml", `u: redis://:${"s3cret"}pw@cache:6379\n`],
+    ["a quoted secret with spaces", ".env", `DB_PASSWORD="${"open sesame"} 2024"\n`],
+    ["a quoted secret with the other quote in it", "a.py", `password = "it's ${"a secret"}"\n`],
+    ["a triple-quoted secret", "a.py", `password = """${"open sesame"}"""\n`],
+    ["a quoted secret beside an interpolation", "a.ts", "const apiToken = `${user} " + `${"open"}sesame\`;\n`],
+    ["a := assignment", "Makefile", `DB_PASSWORD := ${"Secret"}123\n`],
+    ["a => assignment", "a.php", `'password' => ${"Secret"}123,\n`],
+    ["an optional field's value", "a.yaml", `password?: "${"open sesame"} 2024"\n`],
+    ["a bare value under an indexed name", "a.sh", `env["API_TOKEN"] = ${"Secret"}123\n`],
+    ["a compared bare value", "a.sh", `[ $token == ${"Secret"}123 ]\n`],
+    ["a fallback after a type annotation", "a.ts", `secretName: string = x || "${"Super"}Secret123";\n`],
   ])("may not add %s", (_, path, content) => {
     expect(() => check({}, { [path]: content })).toThrow("secret");
   });
@@ -152,6 +165,9 @@ describe("a patch", () => {
     secretsIn("a.yaml", "token:".repeat(30_000));
     secretsIn("a.yaml", `token${"\n".repeat(100_000)}`);
     secretsIn("a.yaml", "Token".repeat(40_000));
+    secretsIn("a.yaml", "-token".repeat(30_000));
+    secretsIn("a.yaml", "token=".repeat(30_000));
+    secretsIn("a.yaml", `token: "${"a ".repeat(100_000)}`);
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
@@ -166,6 +182,8 @@ describe("a patch", () => {
     ["a type under a camelCase key", "a.ts", "interface O { authToken: string; }\n"],
     ["a property read under a camelCase key", "a.ts", "this.apiToken = options.apiToken;\n"],
     ["a camelCase Helm reference", "values.yaml", "existingSecret: my-app-secret\n"],
+    ["a := call", "a.go", 'token := r.Header.Get("Authorization")\n'],
+    ["a => function", "a.ts", "const getToken = () => 1;\nconst apiToken => fetchIt();\n"],
     ["a fetch credential mode", "a.ts", 'fetch(url, { credentials: "include" });\n'],
   ])("known false refusal: %s", (_, path, content) => {
     expect(() => check({}, { [path]: content })).toThrow("secret");

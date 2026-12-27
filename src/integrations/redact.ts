@@ -29,7 +29,7 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
     needs: 2,
   },
   // The scheme is checked backwards from each `://`, not scanned for from every word.
-  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {

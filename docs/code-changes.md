@@ -72,7 +72,9 @@ by hand:
 - a URL under a secret-named key (`tokenUrl: https://…`), or a variable password in a URL (`app:${DB_PASSWORD}@db`);
 - a long mixed-case path in the file's content;
 - a quoted word after such a name: `credentials: "include"`;
-- the same under camelCase keys (`authToken: string;`), and keys like `existingSecret: my-app-secret`.
+- the same under camelCase keys (`authToken: string;`), and keys like `existingSecret: my-app-secret`;
+- a call or function after `:=` or `=>` (`token := r.Header.Get(…)`), and, outside code files, anything of 6 or more
+  characters compared with a secret-named word.
 
 It matches patterns and is not a secret scanner: review the diff before merging.
 
