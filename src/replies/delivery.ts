@@ -11,12 +11,16 @@ import { SendError, type ReplySender } from "./sender.js";
 
 /** Longer than any one Slack call, so a lapsed lease means its post has ended. */
 const LEASE_MS = 60_000;
-/** Replies being delivered at once, each of another channel. */
-const CONCURRENCY = 20;
-/** One claim takes one reply of a channel, so this also bounds a channel's rate on a Pod. */
+/** Replies being delivered at once, those waiting for their channel's turn included: room for five full channels. */
+const CONCURRENCY = 50;
 const POLL_MS = 1000;
-/** Slack takes about one message per second per channel. Per Pod; a 429 holds the channel as long as Slack says. */
+/**
+ * Slack takes about one message per second per channel, short bursts aside: each channel has a bucket of LANE_BURST
+ * posts, refilled one per LANE_GAP_MS. Per Pod; a 429 holds the channel as long as Slack says.
+ */
 const LANE_GAP_MS = 1000;
+/** Also a channel's replies in flight at once, across Pods, each of another thread. */
+const LANE_BURST = 10;
 const MAX_ATTEMPTS = 20;
 const BACKOFF_MS = 30_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
@@ -34,6 +38,7 @@ export interface DeliveryOptions {
   log: Pick<Logger, "info" | "warn" | "error">;
   leaseMs?: number;
   laneGapMs?: number;
+  laneBurst?: number;
 }
 
 class Stopping extends Error {}
@@ -45,11 +50,13 @@ export interface Delivery {
   idle(): Promise<unknown>;
 }
 
-export function replyDelivery(o: DeliveryOptions): Delivery {
+/** `delivered` runs as each claimed reply is dealt with: the next of its thread or channel can be claimed then. */
+export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Delivery {
   const leaseMs = o.leaseMs ?? LEASE_MS;
   const gap = o.laneGapMs ?? LANE_GAP_MS;
-  /** Each lane's next free slot, and the end of a rate limit's hold. */
-  const next = new Map<string, number>();
+  const burst = o.laneBurst ?? LANE_BURST;
+  /** When each lane's bucket is full again, and the end of a rate limit's hold. */
+  const full = new Map<string, number>();
   const held = new Map<string, number>();
   const running = new Set<Promise<void>>();
 
@@ -91,10 +98,13 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
     /** Nothing posted, and no fault of the reply's: the claim does not count. */
     const release = (at: number, error?: string) => write((tx) => o.outbox.release(tx, lease, { retryAt: new Date(at), ...(error !== undefined && { error }) }));
     const rateLimited = (e: SendError, giveUp: typeof failed) => {
-      held.set(lane, Date.now() + e.retryAfterMs);
+      const until = Math.max(held.get(lane) ?? 0, Date.now() + e.retryAfterMs);
+      held.set(lane, until);
+      // One post when the hold ends, then the sustained rate: no burst.
+      full.set(lane, until + (burst - 1) * gap);
       o.log.warn({ reply: reply.id, lane, retryAfterMs: e.retryAfterMs, error: e.message }, "reply rate limited");
       if (Date.now() - reply.createdAt.getTime() > MAX_RATE_LIMITED_AGE_MS) return giveUp(c, `still rate limited a day after it was written: ${e.message}`);
-      return release(Date.now() + e.retryAfterMs, e.message);
+      return release(until, e.message);
     };
     const again = (error: string) => write((tx) => o.outbox.fail(tx, lease, { error, retryAt: retryAt(reply.attempts) }));
     const renew = () => write((tx) => o.outbox.renew(tx, lease, leaseMs));
@@ -121,10 +131,16 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
     }
     if (reply.attempts > MAX_ATTEMPTS) return failed(c, `gave up after ${MAX_ATTEMPTS} attempts: ${reply.error ?? "no outcome"}`);
 
-    const slot = Math.max(Date.now(), next.get(lane) ?? 0);
-    next.set(lane, slot + gap);
-    if (slot > Date.now()) await delay(slot - Date.now());
-    if (stopped()) return release(Date.now());
+    // Takes a token only once there is one, so that a 429 meanwhile stops those still waiting.
+    for (;;) {
+      if (stopped()) return release(Date.now());
+      const limited = held.get(lane) ?? 0;
+      if (limited > Date.now()) return release(limited, "channel rate limited");
+      const wait = (full.get(lane) ?? 0) - (burst - 1) * gap - Date.now();
+      if (wait <= 0) break;
+      await delay(wait);
+    }
+    full.set(lane, Math.max(full.get(lane) ?? 0, Date.now()) + gap);
     await renew();
     let receipt: Receipt;
     try {
@@ -167,10 +183,13 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
   return {
     async tick(stopped = () => false) {
       const limit = CONCURRENCY - running.size;
-      const claimed = limit > 0 ? await o.db.transaction((tx) => o.outbox.claim(tx, { holder: o.holder, ttlMs: leaseMs, limit, perChannel: 1 })) : [];
+      const claimed = limit > 0 ? await o.db.transaction((tx) => o.outbox.claim(tx, { holder: o.holder, ttlMs: leaseMs, limit, perChannel: burst })) : [];
       // Not awaited: a slow channel holds up no other.
       const started = claimed.map((c) => {
-        const p = one(c, stopped).finally(() => running.delete(p));
+        const p = one(c, stopped).finally(() => {
+          running.delete(p);
+          delivered?.();
+        });
         running.add(p);
         return p;
       });
@@ -182,13 +201,16 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
 
 /** Delivers until stopped. */
 export function startDelivery(o: DeliveryOptions): { wake(): void; stop(timeoutMs: number): Promise<boolean> } {
-  const delivery = replyDelivery(o);
+  const delivery = replyDelivery(o, () => wake());
   const poller = poll("reply delivery", POLL_MS, async (stopped) => void (await delivery.tick(stopped)), o.log);
   let stopping = false;
+  const wake = () => {
+    if (!stopping) void claim();
+  };
   /** One claim of `wake` at a time, and one more for what was written meanwhile. */
   let waking = false;
   let again = false;
-  const wake = async () => {
+  const claim = async () => {
     if (waking) return void (again = true);
     waking = true;
     do {
@@ -200,9 +222,7 @@ export function startDelivery(o: DeliveryOptions): { wake(): void; stop(timeoutM
   };
   return {
     /** Claims now, for a reply just written: the next poll is up to a second away. */
-    wake() {
-      if (!stopping) void wake();
-    },
+    wake,
     /** False when something is still being delivered after `timeoutMs`: its lease lapses. */
     stop(timeoutMs) {
       stopping = true;

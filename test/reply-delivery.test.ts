@@ -270,10 +270,76 @@ describe("reply delivery", () => {
     const at: number[] = [];
     const post = s.slack.api.chat.postMessage;
     s.slack.api.chat.postMessage = async (a) => (at.push(Date.now()), post(a));
-    const run = s.worker({ laneGapMs: 50, leaseMs: 5000 });
+    const run = s.worker({ laneGapMs: 50, laneBurst: 1, leaseMs: 5000 });
     await run();
     await run();
     expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(45);
+  });
+
+  /** `n` replies to C1, each in its own thread, and when each was posted. */
+  async function burstOf(n: number, over: Partial<DeliveryOptions> = {}) {
+    const s = await setup({ leaseMs: 5000, ...over });
+    for (let i = 0; i < n; i++) await s.add({ target: { kind: "slack", team: "T1", channel: "C1", threadTs: `${i}.0` } });
+    const at: number[] = [];
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = async (a) => (at.push(Date.now()), post(a));
+    return { ...s, at };
+  }
+
+  it("sends a channel's burst at once, then holds the sustained rate", async () => {
+    const s = await burstOf(14, { laneGapMs: 100 });
+    const start = Date.now();
+    const running = startDelivery(s.options());
+    await vi.waitFor(() => expect(s.at).toHaveLength(14), { timeout: 3000, interval: 10 });
+    await running.stop(1000);
+    expect(s.at[9]! - start).toBeLessThan(90);
+    // The 11th to 14th, one per gap. A timer may fire a shade early.
+    for (let i = 10; i < 14; i++) expect(s.at[i]! - start).toBeGreaterThanOrEqual((i - 9) * 100 - 5);
+    expect(s.at[13]! - start).toBeLessThan(900);
+  });
+
+  it("stops those waiting for their turn on a 429, and resumes without a burst", async () => {
+    const s = await burstOf(6, { laneGapMs: 100, laneBurst: 2 });
+    const post = s.slack.api.chat.postMessage;
+    let tries = 0;
+    let limitedAt = 0;
+    // The third is refused while the fourth waits for its token.
+    s.slack.api.chat.postMessage = async (a) => {
+      if (++tries !== 3) return post(a);
+      limitedAt = Date.now();
+      throw slackError("slack_webapi_rate_limited_error", { retryAfter: 0.5 });
+    };
+    const delivery = replyDelivery(s.options());
+    // Claims often, so that the bucket has no time to refill after the hold.
+    const ticking = setInterval(() => void delivery.tick(), 10);
+    try {
+      await vi.waitFor(() => expect(s.at).toHaveLength(6), { timeout: 3000, interval: 10 });
+    } finally {
+      clearInterval(ticking);
+    }
+    await delivery.idle();
+    const after = s.at.slice(2);
+    expect(after[0]! - limitedAt).toBeGreaterThanOrEqual(495);
+    for (let i = 1; i < 4; i++) expect(after[i]! - after[i - 1]!).toBeGreaterThanOrEqual(90);
+  });
+
+  it("posts a thread's replies one at a time, in order", async () => {
+    const s = await setup({ leaseMs: 5000 });
+    for (const text of ["1", "2", "3"]) await s.add({ body: { text } });
+    const post = s.slack.api.chat.postMessage;
+    let posting = 0;
+    let most = 0;
+    s.slack.api.chat.postMessage = async (a) => {
+      most = Math.max(most, ++posting);
+      await new Promise((r) => setTimeout(r, 10));
+      posting--;
+      return post(a);
+    };
+    const running = startDelivery(s.options());
+    await vi.waitFor(() => expect(s.slack.posted).toHaveLength(3), { interval: 10 });
+    await running.stop(1000);
+    expect(s.slack.posted.map((m) => m.text)).toEqual(["1", "2", "3"]);
+    expect(most).toBe(1);
   });
 
   it("keeps a reply of an unknown platform for a version that knows it", async () => {
@@ -436,7 +502,7 @@ describe("reply delivery", () => {
     const s = await setup();
     await s.add();
     await s.add();
-    const slow = s.worker({ laneGapMs: 400 });
+    const slow = s.worker({ laneGapMs: 400, laneBurst: 1 });
     await slow();
     const waiting = slow();
     await lapse();
