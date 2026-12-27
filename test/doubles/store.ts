@@ -57,7 +57,7 @@ export class MemoryDatabase implements Transactor {
 /** What a JSON column gives back, and a copy the caller cannot change the store through. */
 const stored = <T extends Json>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
-type EventRow = InboxEvent & { state: "queued" | "claimed" | "done" | "dead"; notBefore?: number; epoch?: number };
+type EventRow = Omit<InboxEvent, "waitedMs"> & { state: "queued" | "claimed" | "done" | "dead"; notBefore?: number; epoch?: number };
 type LeaseRow = { epoch: number; held: boolean; expiresAt: number };
 
 export class MemoryInbox implements Inbox {
@@ -78,19 +78,26 @@ export class MemoryInbox implements Inbox {
     return { id, duplicate: false };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[] }) {
     this.db.use(tx);
     const now = Date.now();
     const open = [...this.events.values()].filter((r) => (r.state === "queued" || r.state === "claimed") && !this.live(r.sessionId));
     // Insertion order is age order.
     const session = open.find(
-      (r) => now - r.createdAt.getTime() >= (o.settleMs ?? 0) && open.every((e) => e.sessionId !== r.sessionId || (e.notBefore ?? 0) <= now),
+      // The first row of a session is its oldest event.
+      (r, i) =>
+        open.findIndex((e) => e.sessionId === r.sessionId) === i &&
+        (o.kinds?.includes(r.kind) ?? true) &&
+        now - r.createdAt.getTime() >= (o.settleMs ?? 0) &&
+        open.every((e) => e.sessionId !== r.sessionId || (e.notBefore ?? 0) <= now),
     )?.sessionId;
     if (session === undefined) return undefined;
     const lease = this.take(session, o.ttlMs);
-    const events = open.filter((r) => r.sessionId === session);
+    const waiting = open.filter((r) => r.sessionId === session);
+    const other = waiting.findIndex((r) => r.kind !== waiting[0]!.kind);
+    const events = other < 0 ? waiting : waiting.slice(0, other);
     for (const r of events) Object.assign(r, { state: "claimed", epoch: lease.epoch, attempts: r.attempts + 1 });
-    return { lease, events: events.map(({ state: _s, notBefore: _n, epoch: _e, ...e }) => structuredClone(e)) };
+    return { lease, events: events.map(({ state: _s, notBefore: _n, epoch: _e, ...e }) => ({ ...structuredClone(e), waitedMs: now - e.createdAt.getTime() })) };
   }
 
   async acquire(tx: Tx, sessionId: string, _holder: string, ttlMs: number) {

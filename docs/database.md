@@ -51,6 +51,47 @@ migration: [migrations/README.md](../migrations/README.md).
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
 database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
 
+## Event inbox
+
+Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
+lease with a rising number (`session_leases`). No entry stores to it yet. The worker claims only kinds it has a handler
+for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
+
+```yaml
+config:
+  inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
+```
+
+A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`. A run that was cut off by a
+lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
+`neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
+`neotags_inbox_dead_total`. Alert on `increase(neotags_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
+dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
+
+## Identities and sessions
+
+With the database, Slack users link their accounts to their company email (`src/identity/`):
+
+```yaml
+config:
+  identity: { admins: [U0123456789], emailDomains: [example.com] }
+```
+
+| Command (mention or DM) | Does |
+|---|---|
+| `identity whoami` | the email Slack returns for you (needs `users:read.email`), else your binding, else how to bind |
+| `identity link` | without an email: a one-time code, valid 10 minutes; an account a code already recorded gets no new one |
+| `identity link <code>` | in a DM: binds the account that got the code to your email. One in an `identity` command the bot takes in a channel is cancelled; a message it refuses or does not take as a command leaves the code valid until it expires |
+| `identity link <@user> <email>`, `identity link <platform> <account> <email>` | admins only |
+| `identity unlink <@user>`, `identity unlink <platform> <account>` | admins, or the person whose email it is |
+
+`identity resolved` log lines (`via`: `platform`, `link` or `none`) give the share recognized without a binding. The
+links grant no access yet. Only an email Slack verifies at the time of the command, or an admin's binding of an account
+Slack has no email for, lets the sender list, link or unlink accounts; a binding made by a code is a record that
+authorizes nothing. Guests, external, deactivated and app accounts and other domains are refused.
+
+Session content is deleted 180 days after it was written; each replica purges hourly.
+
 ## Reply outbox and timers
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
@@ -68,8 +109,8 @@ reply's `idempotency_key`) could not be searched for, and it is not sent again. 
 SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
 ```
 
-The timer worker is not started yet (it needs the event inbox), so timers stay `pending`. Once it is, a timer fires
-within 10 s of its time, and one found more than 6 hours late is marked `expired` and wakes nothing.
+A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
+marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
 
 ## When the database fails
 
