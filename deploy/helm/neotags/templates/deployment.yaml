@@ -154,6 +154,11 @@ spec:
             - name: o2
               containerPort: {{ include "neotags.o2Port" . }}
             {{- end }}
+            {{- if .Values.config.gitlab }}
+            # GitLab webhooks.
+            - name: gitlab
+              containerPort: {{ include "neotags.gitlabPort" . }}
+            {{- end }}
             {{- if $relay }}
             # The peer relay (docs/design/015): peers dial out here.
             - name: relay

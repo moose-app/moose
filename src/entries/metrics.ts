@@ -72,6 +72,7 @@ export interface MetricsOptions {
   /** Present when a database is configured. */
   database?: Pick<Database, "render">;
   inbox?: Pick<InboxWorker, "render">;
+  gitlab?: { render(): string[] };
 }
 
 /** Renders the metrics page on each call. */
@@ -103,6 +104,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.catalog?.render() ?? []),
       ...(o.database?.render() ?? []),
       ...(o.inbox?.render() ?? []),
+      ...(o.gitlab?.render() ?? []),
       "",
     ].join("\n");
   };

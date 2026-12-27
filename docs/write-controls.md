@@ -10,7 +10,7 @@ there is no `stop` command.
 | `actions` (default) | production actions |
 | `writes` | production actions and every other write |
 
-Queries, triage and Slack replies (routines' Slack reports included) go on at both levels.
+Queries, triage, Slack replies (routines' Slack reports included) and replies to GitLab comments go on at both levels.
 
 A stop covers everything, or a `cluster`, a `service` and an `action` type. **It also covers whatever does not name a
 field it sets:** a knowledge base write names no cluster, so `stop writes cluster=c1` refuses it. Values are compared as

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
+import { gitlabSchema } from "./gitlab.js";
 import { identitySchema } from "./identity.js";
 import { catalogSchema } from "./catalog.js";
 import { inboxSchema } from "./inbox.js";
@@ -665,6 +666,7 @@ const fileSchema = z.object({
   clusterReaders: clusterReadersSchema(RUN_SOURCES),
   jobQueue: jobQueueSchema,
   tasksApi: tasksApiSchema,
+  gitlab: gitlabSchema.optional(),
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
   // metadata `o2_alert`; the bot answers in its thread, a first look and then the full triage in one reply.
   // Runs are source `triage`: packs from agent.entries.triage, wall clock agent.wallClockSec.triage.
@@ -922,6 +924,12 @@ const fileSchema = z.object({
       seenSkills.add(s);
     });
   }
+  if (cfg.gitlab) {
+    if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
+    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0;
+    const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(relay ? [cfg.peerRelay.port] : [])];
+    if (taken.includes(cfg.gitlab.port)) ctx.addIssue({ code: "custom", path: ["gitlab", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
+  }
   const runners = Object.keys(cfg.jobQueue.runners).length > 0;
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
   if (Object.keys(cfg.tasksApi.callers).length > 0) {
@@ -974,6 +982,8 @@ export interface Secrets {
   redisUrl?: string;
   /** From database.urlFromEnv; set when the database is configured. */
   databaseUrl?: string;
+  /** GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET; set when gitlab is configured. */
+  gitlab?: { token: string; webhookSecret: string };
 }
 
 export type Config = z.infer<typeof fileSchema> & { secrets: Secrets };
@@ -990,6 +1000,12 @@ function parseJsonEnv(key: string, value: string): unknown {
   } catch {
     throw new Error(`env var ${key} is not valid JSON`);
   }
+}
+
+function gitlabSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
+  const webhookSecret = required(env, "GITLAB_WEBHOOK_SECRET");
+  if (webhookSecret.length < 32) throw new Error("gitlab: the secret in GITLAB_WEBHOOK_SECRET must be at least 32 characters");
+  return { token: required(env, "GITLAB_TOKEN"), webhookSecret };
 }
 
 /** Is any model configured, through `chains` or the single `model`? */
@@ -1197,6 +1213,7 @@ export function loadConfig(
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
       ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
+      ...(file.gitlab && { gitlab: gitlabSecrets(env) }),
     },
   };
 }

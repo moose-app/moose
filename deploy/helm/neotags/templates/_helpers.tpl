@@ -95,6 +95,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if (default dict .Values.config.jobQueue).runners -}}true{{- end -}}
 {{- end }}
 
+{{- define "neotags.gitlabPort" -}}
+{{- .Values.config.gitlab.port | default 3003 -}}
+{{- end }}
+
 {{- define "neotags.peerRelayPort" -}}
 {{- (and .Values.config.peerRelay .Values.config.peerRelay.port) | default 3002 -}}
 {{- end }}

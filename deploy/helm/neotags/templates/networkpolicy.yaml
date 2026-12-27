@@ -49,6 +49,12 @@ spec:
       ports:
         - { port: {{ include "neotags.peerRelayPort" . }}, protocol: TCP }
     {{- end }}
+    {{- if .Values.config.gitlab }}
+    {{- if not .Values.networkPolicy.gitlab }}{{ fail "networkPolicy.gitlab needs at least one peer (the edge that forwards GitLab's webhooks) with config.gitlab" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.gitlab | nindent 8 }}
+      ports:
+        - { port: {{ include "neotags.gitlabPort" . }}, protocol: TCP }
+    {{- end }}
     {{- if and (include "neotags.port3001Enabled" .) .Values.networkPolicy.metrics }}
     - from: {{- toYaml .Values.networkPolicy.metrics | nindent 8 }}
       ports:
