@@ -4,6 +4,7 @@ import { pino } from "pino";
 import { createActions, type ActionSlack } from "./actions/index.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
+import { createCodeChanges, JOB_DONE } from "./code-changes/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
 import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/index.js";
@@ -181,6 +182,24 @@ const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.wor
 const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(), timers: new PgTimers(), inbox: new PgInbox() });
 const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log, emailDomains: cfg.identity.emailDomains });
 
+// Change code on request (docs/code-changes.md). Config validation has made sure of the database, GitLab and SREs.
+const codeChanges =
+  cfg.codeChanges &&
+  createCodeChanges({
+    cfg: cfg.codeChanges,
+    botName: cfg.bot.name,
+    sre: cfg.writeControls.sre,
+    gitlabUrl: cfg.gitlab!.baseUrl,
+    api: new GitlabApi({ baseUrl: cfg.gitlab!.baseUrl, token: cfg.secrets.gitlabPublishToken! }),
+    commentBot: () => gitlabApi!.me(),
+    db: database!,
+    jobs: new PgWorkspaceJobs(),
+    sessions: new PgSessions(),
+    outbox: new PgReplyOutbox(),
+    mayWrite: writeControls!.mayClaim,
+    log,
+  });
+let pipelineWatch: Poller | undefined;
 const handover =
   cfg.handover.enabled && database
     ? new HandoverCommands({
@@ -242,6 +261,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       admission: () => admissionCommands,
       identity: () => identity,
       tasks: () => taskCommands,
+      codeChanges: () => codeChanges,
       ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
       actions: () => actions,
       runs: () => runs,
@@ -316,6 +336,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   void reminders?.stop();
   // Not awaited: a pass can take long, and the next Pod's covers what it leaves.
   void gitlabReconciler?.stop();
+  void pipelineWatch?.stop();
   try {
     await slackEntry.stop(); // stop accepting new events
   } catch (err) {
@@ -394,9 +415,11 @@ if (cfg.gitlab) {
     sessions: new PgSessions(),
     outbox: new PgReplyOutbox(),
     log,
+    ...(codeChanges && { fix: codeChanges.fix }),
   });
   inbox!.worker.handle(GITLAB_EVENT, gitlab.handler);
 }
+if (codeChanges) inbox!.worker.handle(JOB_DONE, codeChanges.handler);
 
 // Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the same port as the peers.
 const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
@@ -605,6 +628,7 @@ if (gitlab) {
 }
 // After the handlers are registered.
 inbox?.worker.start();
+pipelineWatch = codeChanges?.startWatching();
 durable?.worker.start();
 actions?.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });

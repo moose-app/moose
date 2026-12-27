@@ -116,7 +116,7 @@ Agent routes: config.routes keys other than the built-in routes (src/config/inde
 runs and hold their Slack task until the run answers, so shutdown drains for agent.drainSec.
 */}}
 {{- define "neotags.agentRoutes" -}}
-{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "triage-group" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "action" -}}
+{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "triage-group" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "code-change" "action" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- end }}
 

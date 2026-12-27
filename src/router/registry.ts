@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { CodeChanges } from "../code-changes/index.js";
 import { actionRoute } from "../actions/route.js";
 import type { ActionService } from "../actions/service.js";
 import type { AdmissionCommands } from "../admission/commands.js";
@@ -10,12 +11,12 @@ import type { CodeSkill, SkillContext } from "../skills/types.js";
 import type { TaskCommands } from "../tasks/commands.js";
 import type { Notifier, Task } from "../task.js";
 import { agentRoute } from "./agent.js";
-import { DEFAULT_TRIGGERS, admissionRoute, codeRoute, handoverRoute, identityRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
+import { DEFAULT_TRIGGERS, admissionRoute, codeChangeRoute, codeRoute, handoverRoute, identityRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
   cfg: Pick<Config, "routes"> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester"> };
   /** Slack reader with `userIdentity` and `botWorkspace` for routes that list a requester server. */
-  slack?: Pick<SlackReader, "userIdentity" | "botWorkspace">;
+  slack?: Pick<SlackReader, "userIdentity" | "botWorkspace" | "channel" | "userName">;
   /** The code skills left after skills.disabled, in the order the router lists them. */
   skills: CodeSkill[];
   /** Builds the per-request skill context (Slack reader, Onyx, ...); undefined without an LLM. */
@@ -29,6 +30,8 @@ export interface RegistryDeps {
   identity?: () => Pick<IdentityCommands, "run"> | undefined;
   /** The `tasks` commands; configured only with a database. */
   tasks?: () => Pick<TaskCommands, "run"> | undefined;
+  /** Code changes; configured only with `codeChanges`. */
+  codeChanges?: () => Pick<CodeChanges, "request" | "mayAsk"> | undefined;
   /** The `handover` commands; configured by `handover.enabled`. */
   handover?: () => { run(task: Task): Promise<string> } | undefined;
   /** Production actions; configured only with `actions.clusters`. */
@@ -53,6 +56,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
   routes.push({ ...admissionRoute(d.admission ?? (() => undefined), d.notifier), triggers: triggersOf("admission") });
   routes.push({ ...identityRoute(d.identity ?? (() => undefined), d.slack, d.notifier), triggers: triggersOf("identity") });
   routes.push({ ...tasksRoute(d.tasks ?? (() => undefined), d.slack, d.notifier), triggers: triggersOf("tasks") });
+  routes.push({ ...codeChangeRoute(d.codeChanges ?? (() => undefined), d.slack as Parameters<typeof codeChangeRoute>[1], d.notifier), triggers: triggersOf("code-change") });
   routes.push({ ...handoverRoute(d.handover ?? (() => undefined), d.notifier), triggers: triggersOf("handover") });
   const actions = actionRoute(d.actions ?? (() => undefined), d.notifier, Object.keys(d.cfg.actions?.clusters ?? {}).length > 0);
   routes.push({ ...actions, triggers: [...actions.triggers, ...triggersOf("action")] });

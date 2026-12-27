@@ -3,7 +3,7 @@ import markdownit from "markdown-it";
 // What a GitLab comment asks of the bot. The text is any commenter's, up to GitLab's megabyte, and is read before any
 // permission check: markdown-it parses it in well under a second.
 
-export type GitlabCommand = "review" | "question";
+export type GitlabCommand = "review" | "fix" | "question";
 
 // At the preset's 20 levels, a list nested ten deep drops the rest of the comment; `![` costs time per level.
 const markdown = markdownit("commonmark", { maxNesting: 40 }).enable("table");
@@ -86,11 +86,13 @@ export function parseMention(text: string, username: string): GitlabCommand | un
   const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const mention = new RegExp(`(?<![\\w.@/-])@${name}(?![\\w-]|\\.\\w)`, "gi");
   const review = /[^\S\n]*(?:[,:][^\S\n]*)?review\b/iy;
-  let found = false;
+  const fix = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(?:please[^\S\n]+)?fix\b|请?(?:帮忙修改|(?:帮忙)?(?:修一下|修改一下)))/iy;
+  let found: GitlabCommand | undefined;
   for (const m of own.matchAll(mention)) {
-    found = true;
-    review.lastIndex = m.index + m[0].length;
+    found ??= "question";
+    review.lastIndex = fix.lastIndex = m.index + m[0].length;
     if (review.test(own)) return "review";
+    if (fix.test(own)) found = "fix";
   }
-  return found ? "question" : undefined;
+  return found;
 }

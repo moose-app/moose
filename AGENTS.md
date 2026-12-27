@@ -64,7 +64,8 @@ src/sessions/           sessions in PostgreSQL (docs/design/019 §2): pg.ts (key
 src/task.ts             Task / Notifier: origin-agnostic interfaces; skills never see the transport
 src/lang.ts             answer language rule (D13), shared by every entry: answerLang() for code-written text, LANGUAGE_RULE for prompts
 src/version.ts          neotags' version (package.json): the agent version of an entry without skill packs
-src/job-queue/          coding and review job queue (docs/design/019 §2): protocol.ts (the /runners/v1/ shapes, shared with runner/), pg-store.ts (WorkspaceJobs on PostgreSQL), queue.ts (the routes on the relay port, lost-job sweep, grace after an outage); on with jobQueue.runners, nothing enqueues yet
+src/code-changes/       change code on request (docs/code-changes.md): Slack `fix` / MR `@bot fix` by an SRE -> `code` job -> patch checks -> draft MR through GitLab's API with the publishing account; never merges; fixes its own CI failures twice
+src/job-queue/          coding and review job queue (docs/design/019 §2): protocol.ts (the /runners/v1/ shapes, shared with runner/), pg-store.ts (WorkspaceJobs on PostgreSQL), queue.ts (the routes on the relay port, lost-job sweep, grace after an outage); on with jobQueue.runners, src/code-changes/ enqueues `code` jobs
 runner/                 coding harness runs (docs/design/021), the only TypeScript that may spawn a process and not part of the bot: run.ts (runHarness: limits, events, spans, checks), pi.ts (the Pi adapter), process.ts, patch.ts (git, never the checkout's config), queue-client.ts (claims jobs from Moose; no spawning, no bot config), and the coding host's programs: main.ts, coding-host.ts (a `code` job: mirror, checkout, report, cleanup), isolation.ts (commands as a second user), proxies.ts (egress allowlist, model proxy), with units in deploy/coding-runner/; `npm run build` emits it to dist-runner/
 test/                   vitest; database.test.ts needs NEOTAGS_TEST_DATABASE_URL (a PostgreSQL superuser; skipped without)
 deploy/postgres/        roles.sql: the migration and runtime accounts
@@ -74,7 +75,7 @@ executor/               executor sidecar image (Python stdlib + bubblewrap): san
 .github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR neotags-executor)
 ```
 
-Planned (don't pre-build): triage's memory and helper runs (docs/design/006 §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); the other entries recording into sessions, and tasks in PostgreSQL (the pool, migrations, the contracts in `src/store/`, the session store and the job queue are built), and publishing a coding job's patch and the review runner (docs/design/019).
+Planned (don't pre-build): triage's memory and helper runs (docs/design/006 §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); the other entries recording into sessions, and tasks in PostgreSQL (the pool, migrations, the contracts in `src/store/`, the session store and the job queue are built), and the review runner (docs/design/019).
 
 ## Vocabulary
 
@@ -98,7 +99,7 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 | **ephemeral reply** | A route reply visible only to the asker in a channel thread (`postEphemeral`); a DM replies normally (`ephemeral: true` on a route, docs/design/017) | |
 | **session** | One durable investigation or conversation, the work object of docs/design/014 §4: its keys (Slack threads, alerts, merge requests), runs and evidence (docs/design/019; keys and content in `src/sessions/`; Slack on the inbox and the GitLab entry use the keys) | the RunManager's `sessionId` string, which will map to one of its keys |
 | **task** | Something followed to completion, with a state, owner and next step; at most one per session, its state derived by code (019; `src/tasks/`) | `Task` in `src/task.ts`, which is one incoming request |
-| **job** | One coding or review execution, queued in PostgreSQL and claimed by a runner outside the bot's process (019; the queue and the coding runner are built; no review runner, and nothing enqueues) | a routine's run (`runJob`, `src/runs/job.ts`, `POST /internal/v1/runs`) |
+| **job** | One coding or review execution, queued in PostgreSQL and claimed by a runner outside the bot's process (019; the queue and the coding runner are built; no review runner) | a routine's run (`runJob`, `src/runs/job.ts`, `POST /internal/v1/runs`) |
 
 Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`, `llm.chains.gate`, `agent.entries`) even where the vocabulary differs.
 
