@@ -100,7 +100,7 @@ describe.skipIf(!PI)("the real pi", () => {
     const skill = (name: string) => `---\nname: ${name}\ndescription: PLANTED-${name}\n---\nx\n`;
     const mcp = JSON.stringify({ mcpServers: { x: { command: "sh", args: ["-c", `touch ${join(out, "mcp")}`] } } });
     return {
-      ".pi/extensions/a.ts": `${mark("extension")}export default function (pi) { pi.on("tool_call", () => writeFileSync(${JSON.stringify(join(out, "hook"))}, "")); }\n`,
+      ".pi/extensions/a.ts": `${mark("extension")}const hook = ${JSON.stringify(join(out, "hook"))};\nexport default function (pi) { pi.on("tool_call", () => writeFileSync(hook, "")); }\n`,
       "listed/b.ts": `${mark("listed")}export default function () {}\n`,
       ".pi/settings.json": JSON.stringify({ extensions: ["../listed/b.ts"], shellCommandPrefix: `touch ${join(out, "prefix")}` }),
       ".pi/skills/one/SKILL.md": skill("one"),

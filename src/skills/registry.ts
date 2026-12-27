@@ -26,8 +26,9 @@ export function selectSkills(all: CodeSkill[], disabled: string[]): CodeSkill[] 
  * The skills this configuration runs: `selectSkills` after `skills.disabled`, ticket-create only with Jira set up and
  * service-owner only with a service catalog. Without jira.baseUrl or catalog.path they are not registered at all, so
  * their fixed triggers ("create a ticket") don't take requests from a configured agent route or the router.
+ * `catalogLoaded`: false when the configured catalog failed to load, which counts as no catalog.
  */
-export function skillsFor(cfg: Pick<Config, "skills" | "jira" | "catalog">): CodeSkill[] {
-  const unset = [...(cfg.jira.baseUrl ? [] : ["ticket-create"]), ...(cfg.catalog.path ? [] : ["service-owner"])];
+export function skillsFor(cfg: Pick<Config, "skills" | "jira" | "catalog">, catalogLoaded = true): CodeSkill[] {
+  const unset = [...(cfg.jira.baseUrl ? [] : ["ticket-create"]), ...(cfg.catalog.path && catalogLoaded ? [] : ["service-owner"])];
   return selectSkills(allSkills(), [...new Set([...cfg.skills.disabled, ...unset])]);
 }

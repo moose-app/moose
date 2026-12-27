@@ -14,6 +14,7 @@ import { createMetrics } from "../src/entries/metrics.js";
 import { DEFAULT_TRIGGERS, trigger } from "../src/router/routes.js";
 import { skillsFor } from "../src/skills/registry.js";
 import { createServiceOwner } from "../src/skills/service-owner/index.js";
+import { CatalogMetrics } from "../src/catalog/metrics.js";
 import { claimsMatch } from "../src/skills/service-owner/questions.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
@@ -345,7 +346,7 @@ describe("catalog store", () => {
     const page = createMetrics({ runs: { stats: () => ({ running: 0, queued: 0 }) } as never, capacity: 1, draining: () => false, catalog: s.metrics })();
     expect(page).toContain('neotags_catalog_lookups_total{by="alert",outcome="matched"} 1');
     expect(page).toContain('neotags_catalog_lookups_total{by="alert",outcome="not_found"} 1');
-    expect(page.match(/^neotags_catalog_lookups_total\{/gm)).toHaveLength(12);
+    expect(page.match(/^neotags_catalog_lookups_total\{/gm)).toHaveLength(15);
     expect(page).not.toContain("Down");
   });
 
@@ -560,6 +561,16 @@ describe("catalog-check entrypoint", () => {
 
 describe("server wiring", () => {
   // server.ts has no boot test; without the catalog in the skill context, service-owner answers "not configured".
+  it("runs without a catalog only with admission, offering no service-owner and saying so in the metrics", () => {
+    const server = readFileSync("src/server.ts", "utf8");
+    expect(server).toContain("createCatalog(cfg.catalog, log, cfg.admission.enabled)");
+    expect(server).toContain("skillsFor(cfg, !!catalog)");
+    expect(server).toContain("route: createRouter({ catalog, log })");
+    expect(server).toContain("catalog?.metrics ?? new CatalogMetrics(true)");
+    expect(new CatalogMetrics(true).render()).toContain("neotags_catalog_load_failed 1");
+    expect(new CatalogMetrics().render()).toContain("neotags_catalog_load_failed 0");
+  });
+
   it("passes the catalog to the skills", () => {
     expect(readFileSync("src/server.ts", "utf8")).toMatch(/context: \(\) =>\s*llm && \{[^}]*?\n\s*catalog,\n/);
   });
