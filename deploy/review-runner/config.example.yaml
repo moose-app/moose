@@ -1,0 +1,8 @@
+# /etc/moose-review/config.yaml. No secrets here: they are in the environment.
+moose:
+  url: https://relay.example.com # Moose's relay port; its jobQueue.runners needs a `review` entry for this key
+gitlab:
+  url: https://gitlab.example.com # https only: every request carries the token (allowHttp for a test)
+projects: [group/project] # the only projects a job may name
+# engine:
+#   timeoutSec: 1800

@@ -268,6 +268,12 @@ describe("mentions", () => {
     expect(Date.now() - started).toBeLessThan(4000);
   });
 
+  it("reads a rating followed by a megabyte of spaces quickly", () => {
+    const started = Date.now();
+    expect(parseMention(`@moose useful${" ".repeat(1_000_000)}x`, "moose")).toBe("question");
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
   it.each(["`", "~"])("reads a fence of a megabyte of %s before U+2028 quickly", (c) => {
     const started = Date.now();
     parseMention(`${c.repeat(1_000_000)}\u2028x`, "moose");

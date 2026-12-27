@@ -88,7 +88,7 @@ const MEMBERS = `up(task_id, sid, parent) AS (
 )`;
 
 // A `job_done` event is work waiting only for a code change's job, whose handler publishes its result and retries for
-// hours. Other jobs' events have no handler and stay queued for good.
+// hours. Other jobs' events are not counted: a review runs in a session of its own, which has no task.
 const STATES = (where: string) => `WITH RECURSIVE picked AS (SELECT * FROM tasks ${where}), ${MEMBERS},
 per_session AS (
   SELECT m.task_id,

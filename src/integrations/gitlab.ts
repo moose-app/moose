@@ -17,6 +17,8 @@ export interface GitlabNote {
   created_at: string;
   /** Of a comment on a diff line. */
   position?: { new_path?: string; new_line?: number | null } | null;
+  resolved?: boolean;
+  resolved_by?: { id: number } | null;
 }
 
 export interface GitlabDiscussion {
@@ -30,7 +32,31 @@ export interface GitlabMergeRequest {
   state: string;
   sha?: string;
   head_pipeline?: { id: number; status: string; sha: string } | null;
+  title?: string;
+  draft?: boolean;
+  diff_refs?: { base_sha: string; start_sha: string; head_sha: string } | null;
+  /** Of a single merge request: whether this token's account could merge it. */
+  user?: { can_merge?: boolean };
 }
+
+export interface GitlabDiff {
+  old_path: string;
+  new_path: string;
+  diff: string;
+  renamed_file?: boolean;
+  too_large?: boolean;
+}
+
+/** Where a comment on a diff line goes. */
+export type GitlabPosition = {
+  base_sha: string;
+  start_sha: string;
+  head_sha: string;
+  old_path: string;
+  new_path: string;
+  new_line: number;
+  old_line?: number;
+};
 
 export interface GitlabCommitAction {
   action: "create" | "update" | "delete";
@@ -114,6 +140,35 @@ export class GitlabApi {
   async addNote(project: string, iid: number, discussionId: string | undefined, body: string): Promise<GitlabNote> {
     const at = `${path(project)}/merge_requests/${iid}${discussionId ? `/discussions/${encodeURIComponent(discussionId)}` : ""}/notes`;
     return (await this.call<GitlabNote>(at, { body })).body;
+  }
+
+  // For reviews (src/review/).
+
+  /** Open merge requests touched since then. */
+  async openMergeRequests(project: string, since: Date): Promise<{ iid: number; sha: string; draft?: boolean; title: string }[]> {
+    const all: { iid: number; sha: string; draft?: boolean; title: string }[] = [];
+    const q = `scope=all&state=opened&order_by=updated_at&sort=asc&updated_after=${encodeURIComponent(since.toISOString())}`;
+    for await (const page of this.pages<(typeof all)[number]>(`${path(project)}/merge_requests?${q}`)) all.push(...page);
+    return all;
+  }
+
+  async diffs(project: string, iid: number): Promise<GitlabDiff[]> {
+    const all: GitlabDiff[] = [];
+    for await (const page of this.pages<GitlabDiff>(`${path(project)}/merge_requests/${iid}/diffs`)) all.push(...page);
+    return all;
+  }
+
+  /** A new discussion on a diff line. */
+  async addDiffNote(project: string, iid: number, position: GitlabPosition, body: string): Promise<{ id: string; notes: GitlabNote[] }> {
+    return (await this.call<{ id: string; notes: GitlabNote[] }>(`${path(project)}/merge_requests/${iid}/discussions`, { body, position: { position_type: "text", ...position } })).body;
+  }
+
+  async editNote(project: string, iid: number, noteId: number, body: string): Promise<void> {
+    await this.call(`${path(project)}/merge_requests/${iid}/notes/${noteId}`, { body }, "PUT");
+  }
+
+  async resolveDiscussion(project: string, iid: number, discussionId: string): Promise<void> {
+    await this.call(`${path(project)}/merge_requests/${iid}/discussions/${encodeURIComponent(discussionId)}`, { resolved: true }, "PUT");
   }
 
   // For publishing code changes. There is deliberately no call that merges or approves.

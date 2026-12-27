@@ -1,0 +1,76 @@
+# Code review of merge requests
+
+With `review`, Moose reviews the merge requests of the operating team's repositories: a `review` job runs the headless
+review engine ([design 019 §4](design/019-state-store-and-coding-runners.md#4-coding-jobs), "Review jobs") in the
+[review runner](../deploy/review-runner/README.md), and Moose decides what of its result is posted. Moose never
+approves or merges. Off without the block.
+
+## Stages
+
+| `review.mode` | What runs | What is posted |
+|---|---|---|
+| `off` (default) | nothing | nothing |
+| `shadow` | every new or updated merge request that is not a draft | nothing: findings are recorded and counted |
+| `manual` | `@bot review` on a merge request, by a project member (`gitlab.minAccessLevel`) | the result |
+| `auto` | `manual`, and every new or updated merge request that is not a draft | the result |
+
+Open merge requests are looked at every `pollSec` (those touched within the last hour), so `auto` needs no merge
+request webhook; a longer outage is made up for with `@bot review`. Move from one stage to the next once its results are
+good enough. **Before `manual`, turn off any other review bot on these projects**, or authors get two sets of comments.
+
+## What is posted
+
+- At most 10 inline comments a review, on lines of the diff, each at or above `minConfidence` (0 to 10, the engine's
+  own). Lower ones are dropped.
+- One summary comment per merge request, edited by each review: what was found, the rest of the findings, the services
+  touched (service catalog), past incidents and tickets. With nothing to raise, only the summary.
+- A one-click suggestion only when the code the engine quoted is exactly the lines it would replace, and the
+  replacement holds no code fence and no line starting with `/` and a letter (a quick action, to GitLab).
+- A later review does not comment again under the same header on mostly the same lines. Nearly the same lines under
+  another header, or like lines more than 10 lines from the earlier ones, get no comment either, and are listed in the
+  summary. A comment GitLab refused is listed too. Commented code that moved as it is keeps its comment.
+- The engine's text is posted with a zero-width space inside whatever could open an HTML tag or an image, in code spans
+  too: copy code from the file, not from a comment.
+- Where most of the commented lines are gone and the finding is not raised again, Moose resolves its discussion; raised
+  again later, it is commented anew. A discussion a person resolved stays as it is. **Turn off GitLab's
+  automatic resolving of outdated diff threads** on these projects: it counts as the pusher's own resolving, which
+  silences the finding. A file that is missing (renamed, or
+  deleted) resolves nothing.
+- Nothing, when the head has moved since the review started (the job is cancelled), when writes are
+  [stopped or frozen](write-controls.md), or when Moose's account could merge the merge request.
+- Whoever asked is told when nothing is posted, and why. A failed run blocks nothing; an automatic one is only logged.
+- Not built yet: the check for internal names that design 019 §4 asks for. Comments are redacted for secrets only.
+
+To rate a comment, reply in its thread with a mention and `useful` or `false-positive` (`有用`, `误报`).
+`review_findings` holds each finding with its state and rating; `GET /metrics` counts them
+(`neotags_review_findings_total`, `neotags_review_verdicts_total`, `neotags_review_runs_dropped_total`). In the table,
+the false-positive rate is `verdict = 'false_positive'` over the rated ones, and `state` `fixed` (by Moose) or
+`resolved` (by a person) counts the findings acted on. Rows are deleted after 180 days. Shadow findings have `state = 'shadow'`: read them there to judge the stage.
+
+## What the engine is told
+
+The diff, and: the logs of the head pipeline's `planJobs` that have ended (redacted; an automatic review waits up to
+15 minutes for those still to end, and 2 for a pipeline not made yet, so a project without CI is reviewed 2 minutes
+after a push), the services of the changed paths
+from the [service catalog](design/022-service-catalog.md), and, when turned on, published incident records naming them
+(`context.incidents`) and open Jira tickets (`context.jiraProjects`). A comment may quote any of it, so turn these on
+only where whoever reads the repository may read them. A public project gets none of the internal sources.
+
+## Configure
+
+```yaml
+config:
+  review:
+    mode: shadow
+    projects: [group/app] # each one of gitlab.projects
+    # minConfidence: 7, pollSec: 60, planJobs: ["*plan*"]
+    # context: { incidents: true, jiraProjects: [OPS] }
+  jobQueue:
+    runners:
+      review01: { keyFromEnv: MOOSE_REVIEW01_KEY, kinds: [review] }
+```
+
+- It needs `database`, `gitlab` and a `jobQueue` runner of kind `review`.
+- `GITLAB_TOKEN` is Moose's comment account. It must **not** be able to merge: protect the target branches so that only
+  people's roles merge. To resolve its own discussions it needs the Developer role.
+- The runner has its own read-only GitLab token and model key.

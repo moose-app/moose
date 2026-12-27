@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { GitlabError, type GitlabApi } from "../integrations/gitlab.js";
+import { GitlabError, type GitlabApi, type GitlabPosition, type GitlabNote } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import type { Receipt, Reply } from "../store/replies.js";
 import { sessionKey } from "../store/sessions.js";
@@ -7,8 +7,23 @@ import { SendError, type ReplySender } from "./sender.js";
 
 // GitLab merge request comments. The marker is an HTML comment, which GitLab does not show.
 
-export type GitlabTarget = { kind: "gitlab"; project: string; iid: number; discussionId?: string; channel: string };
-export type GitlabBody = { text: string };
+export type GitlabTarget = {
+  kind: "gitlab";
+  project: string;
+  iid: number;
+  discussionId?: string;
+  channel: string;
+  /** A new discussion on this line of the diff. */
+  position?: GitlabPosition;
+  /** One comment kept up to date: the bot's comment with this key is edited, or posted if there is none. */
+  upsert?: string;
+  /** Of an upsert: a later text is not replaced by an earlier one that was retried. */
+  version?: number;
+  /** The reply's session is not the merge request's: bind no key to it. */
+  detached?: boolean;
+};
+/** `suggestion`: a suggestion block, appended as it is; its maker checks it, since `inert` would change the code. */
+export type GitlabBody = { text: string; suggestion?: string };
 
 const MAX_TEXT_CHARS = 100_000;
 
@@ -26,12 +41,13 @@ export const inert = (text: string) =>
     // Not after `_`: emphasis underscores are gone when GitLab looks for names.
     .replace(/(?<![A-Za-z0-9])@(?=\w)/g, "@\u200B");
 
-function parse(reply: Reply): { target: GitlabTarget; text: string } {
+function parse(reply: Reply): { target: GitlabTarget; text: string; suggestion?: string } {
   const t = reply.target as Partial<GitlabTarget>;
   const text = (reply.body as Partial<GitlabBody> | null)?.text;
   if (typeof t.project !== "string" || !Number.isInteger(t.iid)) throw new SendError("a GitLab target needs project and iid", "rejected");
   if (typeof text !== "string") throw new SendError("a GitLab body needs text", "rejected");
-  return { target: t as GitlabTarget, text };
+  const { suggestion } = reply.body as Partial<GitlabBody>;
+  return { target: t as GitlabTarget, text, ...(typeof suggestion === "string" && { suggestion }) };
 }
 
 function sendError(what: string, err: unknown): SendError {
@@ -40,7 +56,7 @@ function sendError(what: string, err: unknown): SendError {
   return new SendError(`${what}: ${message}`, outcome, status === 429 ? (retryAfterSec ?? 30) * 1000 : 0);
 }
 
-export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "addNote">, baseUrl: string): ReplySender {
+export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "addNote" | "addDiffNote" | "editNote">, baseUrl: string): ReplySender {
   const host = new URL(baseUrl).host;
   const receipt = (t: GitlabTarget, noteId: number): Receipt => ({
     ts: String(noteId),
@@ -48,33 +64,51 @@ export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "a
     ...(t.discussionId && { discussionId: t.discussionId }),
   });
 
+  async function findNote(target: GitlabTarget, wanted: string, onPage?: () => Promise<unknown>): Promise<GitlabNote | undefined> {
+    const bot = await api.me();
+    for await (const page of api.discussions(target.project, target.iid)) {
+      // Only the bot's own note counts: anyone can type a marker.
+      const found = page.flatMap((d) => d.notes).find((n) => n.author.id === bot.id && n.body.includes(wanted));
+      if (found) return found;
+      await onPage?.();
+    }
+    return undefined;
+  }
+
+  async function find(target: GitlabTarget, wanted: string, onPage?: () => Promise<unknown>): Promise<Receipt | undefined> {
+    const note = await findNote(target, wanted, onPage);
+    return note && receipt(target, note.id);
+  }
+
   return {
     lane: (reply) => `gitlab:${parse(reply).target.project}!${parse(reply).target.iid}`,
 
     async find(reply, onPage) {
-      const { target } = parse(reply);
-      const wanted = marker(reply.idempotencyKey);
       try {
-        const bot = await api.me();
-        for await (const page of api.discussions(target.project, target.iid)) {
-          // Only the bot's own note counts: anyone can type a marker.
-          const found = page.flatMap((d) => d.notes).find((n) => n.author.id === bot.id && n.body.includes(wanted));
-          if (found) return receipt(target, found.id);
-          await onPage?.();
-        }
+        return await find(parse(reply).target, marker(reply.idempotencyKey), onPage);
       } catch (err) {
         if (!(err instanceof GitlabError)) throw err;
         throw sendError("marker search", err);
       }
-      return undefined;
     },
 
     async send(reply) {
-      const { target, text } = parse(reply);
+      const { target, text, suggestion } = parse(reply);
       const clean = inert(redact(text).text);
-      const body = `${clean.length > MAX_TEXT_CHARS ? `${clean.slice(0, MAX_TEXT_CHARS)}\n…` : clean}\n\n${marker(reply.idempotencyKey)}`;
+      const version = target.version !== undefined && `<!-- moose_version:${target.version} -->`;
+      const parts = [clean.length > MAX_TEXT_CHARS ? `${clean.slice(0, MAX_TEXT_CHARS)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version, target.upsert && marker(target.upsert)];
+      const body = parts.filter(Boolean).join("\n\n");
       try {
-        return receipt(target, (await api.addNote(target.project, target.iid, target.discussionId, body)).id);
+        const { project, iid } = target;
+        if (target.position) return receipt(target, (await api.addDiffNote(project, iid, target.position, body)).notes[0]!.id);
+        const existing = target.upsert ? await findNote(target, marker(target.upsert)) : undefined;
+        if (existing) {
+          // Moose's own marker is the last: a model's text comes before it.
+          const shown = Number([...existing.body.matchAll(/<!-- moose_version:(\d+) -->/g)].at(-1)?.[1] ?? 0);
+          if (target.version === undefined || shown <= target.version) await api.editNote(project, iid, existing.id, body);
+          return receipt(target, existing.id);
+        }
+        return receipt(target, (await api.addNote(project, iid, target.discussionId, body)).id);
       } catch (err) {
         throw sendError("comment", err);
       }
@@ -82,7 +116,7 @@ export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "a
 
     sessionKeys: (reply) => {
       const { target } = parse(reply);
-      return [sessionKey.gitlabMr(host, target.project, target.iid)];
+      return target.detached ? [] : [sessionKey.gitlabMr(host, target.project, target.iid)];
     },
   };
 }
