@@ -36,7 +36,8 @@ export interface ChannelInfo {
 }
 
 export interface SlackReader {
-  thread(channel: string, threadTs: string): Promise<SlackMessage[]>;
+  /** `truncated`: the thread has more messages than were read. */
+  thread(channel: string, threadTs: string): Promise<SlackMessage[] & { truncated?: boolean }>;
   permalink(channel: string, ts: string): Promise<string>;
   channel(channel: string): Promise<ChannelInfo>;
   userName(userId: string): Promise<string>;
@@ -342,7 +343,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
           ...(m.metadata && { metadata: m.metadata }),
         });
       }
-      return out;
+      return Object.assign(out, (cursor || raw.length > MAX_MESSAGES) && { truncated: true });
     },
 
     async download(file, maxBytes) {

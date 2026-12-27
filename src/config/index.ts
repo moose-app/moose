@@ -7,6 +7,7 @@ import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
 import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
 import { gitlabSchema } from "./gitlab.js";
 import { handoverSchema } from "./handover.js";
+import { incidentRecordSchema } from "./incident-record.js";
 import { identitySchema } from "./identity.js";
 import { catalogSchema } from "./catalog.js";
 import { inboxSchema } from "./inbox.js";
@@ -27,7 +28,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "triage-group", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "code-change", "action"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "triage-group", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "incident-record", "code-change", "action"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -292,6 +293,7 @@ const fileSchema = z.object({
           answer: z.number().int().positive().default(1200), // kb-ask answer
           ticket: z.number().int().positive().default(1500), // ticket-create: one draft (summary, description, labels)
           handover: z.number().int().positive().default(1500), // handover: one note of seven short fields
+          incidentRecord: z.number().int().positive().default(3000), // incident record: one draft of five sections
         })
         .prefault({}),
       // Prompt budget for summaries and answers, in tokens. Default: half the context window minus the
@@ -672,6 +674,7 @@ const fileSchema = z.object({
   jobQueue: jobQueueSchema,
   tasksApi: tasksApiSchema,
   handover: handoverSchema,
+  incidentRecord: incidentRecordSchema,
   gitlab: gitlabSchema.optional(),
   codeChanges: codeChangesSchema.optional(),
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
@@ -967,6 +970,14 @@ const fileSchema = z.object({
   if (cfg.triage.grouping.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["triage", "grouping"], message: "needs database: incidents are stored in PostgreSQL" });
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
   if (cfg.handover.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["handover", "enabled"], message: "needs database: tasks are in PostgreSQL" });
+  if (cfg.incidentRecord.enabled) {
+    const need = (message: string) => ctx.addIssue({ code: "custom", path: ["incidentRecord"], message });
+    const target = cfg.incidentRecord.confluence;
+    if (!cfg.database) need("needs database: drafts are in PostgreSQL");
+    if (!cfg.onyx.baseUrl) need("needs onyx.baseUrl: a confirmed record is saved there");
+    if (!cfg.outbox.confluence || !target) need("needs outbox.confluence and incidentRecord.confluence: a confirmed record becomes a page");
+    else if (!cfg.outbox.confluence.allowedSpaces.includes(target.space)) need(`space ${target.space} is not in outbox.confluence.allowedSpaces`);
+  }
   if (Object.keys(cfg.tasksApi.callers).length > 0) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["tasksApi", "callers"], message: "needs database: tasks are in PostgreSQL" });
     // It is served on the in-cluster port.

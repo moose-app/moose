@@ -77,6 +77,8 @@ import { createTasksApi, TASKS_PATH } from "./tasks/api.js";
 import { TaskCommands } from "./tasks/commands.js";
 import { PgTasks } from "./tasks/store.js";
 import { HandoverCommands } from "./handover/commands.js";
+import { createIncidentRecords } from "./incident-record/index.js";
+import { PgIncidentRecords } from "./incident-record/store.js";
 import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
@@ -142,7 +144,7 @@ const writeControls = createWriteControls({ cfg, db: database, post: (channel, t
 if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-const retention = database && startRetention(database, log);
+const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords())];
 // Config validation has made sure GitLab comes with the database.
 const gitlabApi = cfg.gitlab && new GitlabApi({ baseUrl: cfg.gitlab.baseUrl, token: cfg.secrets.gitlab!.token });
 const replies =
@@ -215,6 +217,7 @@ const handover =
       })
     : undefined;
 let reminders: Poller | undefined;
+const incidentRecords = createIncidentRecords({ cfg, db: database, llm, onyx: () => onyx, gate: writeControls?.gate, memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId), log });
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -263,6 +266,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       tasks: () => taskCommands,
       codeChanges: () => codeChanges,
       ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
+      ...(incidentRecords && { incidentRecord: () => ({ run: (t) => incidentRecords.run(t, slack) }) }),
       actions: () => actions,
       runs: () => runs,
       slack,
@@ -328,7 +332,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   peerSweeper?.stop();
   actions?.stop();
   jobQueue?.stop();
-  retention?.stop();
+  retention?.forEach((r) => r.stop());
   port?.drain();
   tasksApi?.stop();
   relayPort?.drain();
