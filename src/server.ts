@@ -24,6 +24,7 @@ import { Database } from "./db/index.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
+import { createReplyDelivery } from "./replies/index.js";
 import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
 import { Delegator } from "./peers/delegator.js";
 import { createRequesterSigner } from "./peers/jwt.js";
@@ -110,6 +111,7 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 // Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
 const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
 void database?.start();
+const replies = database && createReplyDelivery({ db: database, slackToken: cfg.secrets.slackBotToken, holder: pod, log });
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -238,6 +240,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   await relayPort?.close();
   await sessionLock?.releaseAll();
   redis?.disconnect();
+  await replies?.stop();
   await database?.close().catch((err: unknown) => log.warn({ err }, "failed to close the database pool"));
   await mcp?.close().catch((err: unknown) => log.warn({ err }, "failed to close MCP clients"));
   if (telemetry) {

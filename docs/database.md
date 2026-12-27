@@ -51,6 +51,21 @@ migration: [migrations/README.md](../migrations/README.md).
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
 database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
 
+## Reply outbox and timers
+
+Replies are written to `reply_outbox` first; each Pod's delivery worker posts them, at most one a second per channel,
+after redaction. A decision not to send is a row in state `skipped`, with the reason in `skip`.
+
+A reply in state `unknown` may or may not be in the channel: its marker (the message metadata `moose_reply`, naming the
+reply's `idempotency_key`) could not be searched for, and it is not sent again. Check the channel; the error is in
+`error`.
+
+```sql
+SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
+```
+
+A timer fires within 10 s of its time; one found more than 6 hours late is marked `expired` and wakes nothing.
+
 ## When the database fails
 
 | | |
