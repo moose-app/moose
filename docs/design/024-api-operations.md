@@ -1,4 +1,4 @@
-# neotags — Design 024: API operations
+# Moose — Design 024: API operations
 
 Status: **proposed**, nothing built · Date: 2026-12-27 · Builds on: 023 (human approvals, an extension of the built [actions](../actions.md)), 017 (requester identity) · Amends: none
 
@@ -30,7 +30,7 @@ The examples below use an invented library service.
 | A3 | Everything not known to be a read is a change, and needs an approval (023) for the exact calls. |
 | A4 | Changes run only in an executor (023 §6), which holds the write credential. They are one action type, `api_change`. |
 | A5 | The rules file says what is refused even with an approval. |
-| A6 | MCP servers keep their list of allowed tools. A route with `actions` may use only servers configured `readOnly: true`, by which the deployment states that every tool in `allowTools` and `innerAllow` only reads. Startup refuses others. |
+| A6 | MCP servers keep their list of allowed tools. An agent route with `actions` may use only servers configured `readOnly: true`, by which the deployment states that every tool in `allowTools` and `innerAllow` only reads. Startup refuses others. |
 
 ## 3. Configuration
 
@@ -43,11 +43,8 @@ apis:
     spec: https://library.test.example.com/openapi.json
     headersFromEnv: { Authorization: LIBRARY_TEST_READ_AUTH }    # read-only
     readHint: /x-library/readOnly        # optional: where the document marks an operation as a read
-    rules: /etc/neotags/api-rules/library.yaml
+    rules: /etc/moose/api-rules/library.yaml
     executor: { keyFromEnv: LIBRARY_TEST_EXECUTOR_KEY }          # as for a cluster's; absent: proposals only
-    approvers: { group: librarians }     # of actions.approvers (023 §4)
-    ttlMinutes: 1440
-    remindAfterMinutes: 240
 
 routes:
   library-help:
@@ -55,11 +52,17 @@ routes:
     packs: [library-help]
     mcp: [library]
     apis: [library-test]                 # new: the only APIs its runs may use
-    actions: [api_change]                # new: the action types (023) its runs may propose
+    actions:                             # new: what its runs may propose, and who approves it (023 §4)
+      api_change:
+        approvers: [U0123456789, U0987654321]
+        ttlMinutes: 1440
+        remindAfterMinutes: 240
     allowedChannels: [C0123456789]
-    listen: { quietFor: librarians }     # new, see below
+    listen: { quietFor: approvers }      # new, see below
     quoteToolText: false                 # new, see below
 ```
+
+**Approvers belong to the route, not to the API.** Two routes in different channels may use one API with different approvers, and each approves only what its own route proposed (023 §4). Adding a route with `apis` and `actions` therefore gives its approvers a say over that API; the API's rules file limits all of them alike.
 
 **The bot's account for an API is fixed.** The deployment creates it once, and every read of every request uses it. The same holds for the executor's account. A request never creates an account for Moose itself; it may ask for one that the requester needs.
 
@@ -70,7 +73,7 @@ routes:
 - It covers people's new top-level posts, with or without files, and replies by a thread's first author while Moose is handling it. Everyone else mentions Moose.
 - Code sends these posts straight to the route. The router's LLM does not see them, so ordinary talk cannot start another skill.
 - Bots, edits and channel notices are ignored, and so is a message that mentions Moose, because Slack also delivers it as a mention.
-- `quietFor` names a group of `actions.approvers`: people who also handle requests there. Their posts are ignored unless they mention Moose. Once one of them replies in a thread, Moose posts nothing more there until it is mentioned, reminders included, except the results of an approved change.
+- `quietFor` names the people who also handle requests there: `approvers` for the route's own, or a list. Their posts are ignored unless they mention Moose. Once one of them replies in a thread, Moose posts nothing more there until it is mentioned, reminders included, except the results of an approved change.
 - It requires `allowedChannels`, and a channel has at most one listening route.
 
 **`quoteToolText`** must be set on a route with `apis`. `false` is for channels with a wider audience than the data: in every text the model writes there, including a card's note, any stretch of 40 or more characters copied from an API or MCP result is replaced with "[text removed]". Links and skill pack text stay. Shorter pieces and paraphrases can still pass, so the skill pack must also say what may be posted. Text that code takes from the API is limited too:
@@ -81,7 +84,7 @@ routes:
 
 **Requester.** The author of the message that started the run (023 §4). If an approver starts it in someone else's thread, the card says "Requested by A for B", and a key goes to B, the thread's first author, who must pass the same identity checks. If B does not, a change that returns a key is refused. Nobody else's request can send a key to another person.
 
-A proposal that a group must approve is not made in a DM, where the group could not see it.
+A change is not proposed in a DM, where the approvers could not see it.
 
 ## 4. Reading
 
@@ -184,7 +187,7 @@ One executor per API, beside it: the `api-executor` command, with the loop and p
 
 | Situation | Result |
 |---|---|
-| A fact on the card has changed | Nothing runs, and the action is `failed` with the code `changed`. Only that code makes Moose propose again, once, for the same requester and recipient. If it happens again, Moose asks the approvers |
+| A fact on the card has changed | Nothing runs, and the action is `failed` with the code `changed`. Only that code makes Moose propose again, once, for the same route, requester and recipient. If it happens again, Moose asks the approvers |
 | A step answers 2xx | Next step |
 | A step answers 3xx or 4xx | Stops. No redirect is followed. The thread gets the API's error message, redacted and within §3's limits, and which steps ran. Going on needs a new approval |
 | A step answers 5xx, or not at all | `unknown`, because the change may have happened. Not repeated; an approver checks and types `action resolve` |
@@ -211,7 +214,7 @@ One executor per API, beside it: the `api-executor` command, with the loop and p
 
 | Phase | Moose can | Needs | Done when |
 |---|---|---|---|
-| 1 | Read; post proposals that people run by hand. Such a proposal is an ordinary reply in the thread, with the card's text but no buttons. It is not an action, has no record and cannot be answered | `apis`, `listen`, the checks, the rules file. No database | Approvers would have run 5 proposals in a row unchanged |
+| 1 | Read; post proposals that people run by hand. Such a proposal is an ordinary reply in the thread, with the card's text and a mention of the route's approvers, but no buttons. It is not an action, has no record and cannot be answered | `apis`, `listen`, the checks, the rules file. No database | Approvers would have run 5 proposals in a row unchanged |
 | 2 | Run approved changes outside production | 023 phase 2, the database | One access change and one key completed end to end, and 023's tests pass |
 | 3 | Run approved changes on production | 2; the stop switch and approvers are configured there | |
 
