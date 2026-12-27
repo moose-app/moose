@@ -103,6 +103,8 @@ return 1`;
 const COMPLETE = `if redis.call("del", KEYS[1]) == 0 then return 0 end
 redis.call("set", KEYS[2], ARGV[1], "PX", ARGV[2])
 return 1`;
+const FORGET = `redis.call("lrem", KEYS[1], 0, ARGV[1])
+return redis.call("del", KEYS[2], KEYS[3])`;
 /** How long a result waits for its run, which polls several times a second. */
 const RESULT_TTL_MS = 10_000;
 
@@ -168,6 +170,7 @@ export class RedisClusterStore implements ClusterStore {
   }
 
   async forget(cluster: string, id: string): Promise<void> {
-    await this.op(() => this.r.del(this.key(cluster, `query:${id}`), this.key(cluster, `result:${id}`)));
+    // Off the queue too, or abandoned ids fill it while the reader is slow.
+    await this.op(() => this.r.eval(FORGET, 3, this.key(cluster, "q"), this.key(cluster, `query:${id}`), this.key(cluster, `result:${id}`), id));
   }
 }

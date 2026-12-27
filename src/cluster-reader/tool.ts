@@ -18,13 +18,14 @@ const POLL_MS = 250;
 /** What the tool reports next to its text (RESULT_DATA), for code that must know a cluster went unread (triage). */
 export interface ClusterReadData {
   cluster: string;
-  /** Why the call brought no data; absent when the cluster answered. */
+  query: string;
+  /** Why the call brought no data; absent when the query returned some. */
   noData?: string;
 }
 
 export function clusterReadData(v: unknown): ClusterReadData | undefined {
   const d = v as Partial<ClusterReadData> | null | undefined;
-  return typeof d?.cluster === "string" ? { cluster: d.cluster, ...(typeof d.noData === "string" && { noData: d.noData }) } : undefined;
+  return typeof d?.cluster === "string" && typeof d.query === "string" ? { cluster: d.cluster, query: d.query, ...(typeof d.noData === "string" && { noData: d.noData }) } : undefined;
 }
 
 type Checked = { ok: true; cluster: string; query: ClusterQuery } | { ok: false; reason: string };
@@ -124,6 +125,7 @@ function k8sTool(o: {
       "Reads live state from a Kubernetes cluster through its read-only component. Use it when the question or alert concerns workloads, Pods or nodes of one of these clusters:",
       ...Object.entries(o.clusters).map(([name, c]) => `- ${name}${c.description ? `: ${c.description}` : ""}`),
       "Queries: workloads (namespace?, kind?, labels?, limit?), pods (namespace?, name?, labels?, limit?), events (namespace?, name? of the object, warningsOnly?, limit?), nodes (name?, limit?), rollout (namespace, kind, name), logs (namespace, name of the Pod, container?, previous?, sinceMinutes?, lines?).",
+      "A cluster may answer only for some namespaces: pass `namespace` in every query but nodes when you know it, and always after a refusal that names them.",
       "Unhealthy objects come first. Environment variables, Secrets and ConfigMaps are never available. A result that says there is no data is a gap to report, not a sign of health.",
     ].join("\n"),
     parameters: {
@@ -153,15 +155,16 @@ function k8sTool(o: {
       if (!c.ok) return reply(`Not allowed: ${c.reason}`, true);
       const { cluster, query } = c;
       const r = await ask(cluster, query, signal);
-      if (r.ok) return reply(renderData(cluster, query, r.data, o.maxChars), false, { cluster });
+      if (r.ok) return reply(renderData(cluster, query, r.data, o.maxChars), false, { cluster, query: query.query });
       const why = fence(cluster, r.message);
-      if (r.code === "not_found") return reply(`Not found in cluster "${cluster}": ${why}`, false, { cluster });
-      if (r.code === "bad_request") return reply(`Cluster "${cluster}" refused the query: ${why}`, true, { cluster });
+      // An answer, but no data: neither a gap nor a read that covers one.
+      if (r.code === "not_found") return reply(`Not found in cluster "${cluster}": ${why}`, false);
+      if (r.code === "bad_request") return reply(`Cluster "${cluster}" refused the query: ${why}`, true);
       o.log.warn({ cluster, query: query.query, code: r.code }, "cluster read brought no data");
       return reply(
         `unavailable: no data from cluster "${cluster}" (${r.code}: ${r.code === "unavailable" ? r.message : why}). This is missing data, not a healthy result: do not conclude anything about the cluster from it, and say in the answer that cluster "${cluster}" could not be checked.`,
         true,
-        { cluster, noData: r.code },
+        { cluster, query: query.query, noData: r.code },
       );
     },
   };

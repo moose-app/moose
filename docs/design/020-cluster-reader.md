@@ -49,7 +49,7 @@ Both sides validate with the same strict schema: Moose in the tool guard and the
 
 Limits: 10 s for a query from the tool call to its result (the reader gets that less a second for the way back); 64 KB per result; 500 log lines, 48 KB, 2,000 characters a line; 100 items; 1,000 objects read per list; 8 MB per API response; 20 queries waiting per cluster.
 
-Redaction (`integrations/redact.ts`) runs in the reader before a result leaves the cluster and again in Moose before it is stored, always before a text is cut. One exception, on both sides: a `name`, `namespace` or `node` field whose value is a valid Kubernetes name is kept, because the redactor's entropy rule takes long generated Pod names for keys and a hidden name cannot be queried again.
+Redaction (`integrations/redact.ts`) runs in the reader before a result leaves the cluster and again in Moose before it is stored, always before a text is cut. A value in `labels` or `selector` is also judged next to its key (`password: …`). One exception, on both sides, outside those two maps: a `name`, `namespace` or `node` field whose value is a valid Kubernetes name is kept, because the redactor's entropy rule takes long generated Pod names for keys and a hidden name cannot be queried again.
 
 ## 4. The queue (`src/entries/cluster-queue.ts`, `src/cluster-reader/store.ts`)
 
@@ -67,7 +67,7 @@ Redaction (`integrations/redact.ts`) runs in the reader before a result leaves t
 
 `k8s_read` is offered to runs of `clusterReaders.entries` (default: triage only), because whoever can start such a run can read these clusters through it. The tool guard refuses an unknown cluster, naming the configured ones, and anything outside the query set. Output is fenced as untrusted data.
 
-A successful read gets an evidence id in a triage, like a query. When a read brought no data (offline, timed out, refused, forbidden, store down), the tool result says that this is a gap and not a sign of health, and the triage reply gets a "Missing cluster data" line naming the cluster, written by code from the run's own calls whatever the model answered. "Not found" and "bad request" are answers, not gaps. A later run of the same triage that reads a cluster without failing covers an earlier run's gap. The line also names a configured cluster that the alert's `cluster` label names while its reader is down, so an offline reader shows even when the model never asked. Runs of other entries get the tool result only.
+A successful read gets an evidence id in a triage, like a query. When a read brought no data (offline, timed out, refused, forbidden, store down), the tool result says that this is a gap and not a sign of health, and the triage reply gets a "Missing cluster data" line naming the cluster, written by code from the run's own calls whatever the model answered. "Not found" and "bad request" are answers, not gaps. Only a later run of the same triage whose query of the same type returns data from that cluster covers an earlier run's gap; "not found" and "bad request" do not. The line also names a configured cluster that the alert's `cluster` label names while its reader is down, so an offline reader shows even when the model never asked. Runs of other entries get the tool result only.
 
 ## 6. Permissions
 

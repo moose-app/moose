@@ -43,15 +43,15 @@ llm: { baseUrl: http://gw.test/v1, model: m }
 `);
 
 /** `noData(phase)`: whether that run's one k8s_read failed; undefined: the run made no call. */
-async function triage(noData?: (phase: string | undefined) => boolean | undefined, clusters?: Pick<ClusterReader, "offline">) {
+async function triage(noData?: (phase: string | undefined) => boolean | undefined, clusters?: Pick<ClusterReader, "offline">, queryOf: (phase: string | undefined) => string = () => "pods") {
   const shown: Rendered[] = [];
   const slack = { reply: async () => "1.1", update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
   const runs = {
     submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
       const isError = noData?.(input.phase);
       if (isError !== undefined) {
-        input.annotateTool?.({ id: "k", name: K8S_TOOL, args: { cluster: "cluster-a", query: "pods" }, isError });
-        observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError, output: "…", data: { cluster: "cluster-a", ...(isError && { noData: "unavailable" }) } });
+        input.annotateTool?.({ id: "k", name: K8S_TOOL, args: { cluster: "cluster-a", query: queryOf(input.phase) }, isError });
+        observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError, output: "…", data: { cluster: "cluster-a", query: queryOf(input.phase), ...(isError && { noData: "unavailable" }) } });
       }
       const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
       return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
@@ -79,6 +79,32 @@ describe("triage without cluster data", () => {
     expect(shown.at(-1)).not.toContain("Missing cluster data");
   });
 
+  it("keeps a gap that the full run covered with another query only", async () => {
+    const { shown } = await triage((phase) => phase === "first_look", undefined, (phase) => (phase === "first_look" ? "logs" : "pods"));
+    expect(shown.at(-1)).toContain("Missing cluster data");
+  });
+
+  it("says it in the reply to a follow-up whose own read failed", async () => {
+    const shown: Rendered[] = [];
+    let posted: unknown;
+    const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+    const runs = {
+      submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
+        const followup = input.phase === "followup";
+        if (followup) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: true, output: "…", data: { cluster: "cluster-a", query: "pods", noData: "timeout" } });
+        const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: followup ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+        return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
+      },
+    };
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: new MemoryArtifactStore(), log });
+    await t.onAlert(alert);
+    expect(await t.drain(1000)).toBe(true);
+    expect(JSON.stringify(shown.at(-1)!.blocks)).not.toContain("Missing cluster data");
+    expect(await t.onFollowUp({ channel: "C1", ts: "1796549900.000100", threadTs: alert.ts, user: "U1", text: "and the pods?", botUserId: "UBOT" })).toBe(true);
+    expect(await t.drain(1000)).toBe(true);
+    expect(JSON.stringify(shown.at(-1)!.blocks)).toContain("Missing cluster data");
+  });
+
   it("says it in follow-ups and in Chinese", () => {
     const m = renderFollowUp({ answer: "ok", refs: new Map(), labels: new Map(), lang: "zh", footer: { queries: 1, seconds: 1 }, unreadClusters: ["cluster-a"] });
     expect(JSON.stringify(m.blocks)).toContain("缺少集群数据");
@@ -90,7 +116,7 @@ describe("triage without cluster data", () => {
     expect(l.annotate({ id: "1", name: K8S_TOOL, args, isError: true })).toBeUndefined();
     expect(l.annotate({ id: "2", name: K8S_TOOL, args, isError: false })).toContain("[E1]");
     expect(l.get("E1")).toMatchObject({ server: "cluster:cluster-a", tool: K8S_TOOL, args });
-    l.record({ id: "1", name: K8S_TOOL, output: "", data: { cluster: "cluster-a", noData: "timeout" } });
+    l.record({ id: "1", name: K8S_TOOL, output: "", data: { cluster: "cluster-a", query: "pods", noData: "timeout" } });
     expect(l.unreadClusters()).toEqual(["cluster-a"]);
   });
 });
@@ -129,6 +155,20 @@ it("records a gap from a real k8s_read call of an agent run", async () => {
   );
   expect(ledger.unreadClusters()).toEqual(["cluster-a"]);
   expect(ledger.entries()).toEqual([]);
+});
+
+it("counts not found and a refused query as neither a gap nor a read", async () => {
+  const store = new MemoryClusterStore();
+  await store.seen("cluster-a");
+  const reader = createClusterReader({ cfg: readerCfg, store, isDraining: () => false, log })!;
+  const tool = reader.tools({ source: "triage" })[0]!;
+  for (const code of ["not_found", "bad_request"] as const) {
+    const answered = tool.execute("c", { cluster: "cluster-a", query: "nodes" });
+    let taken;
+    while (!(taken = await store.take("cluster-a"))) await new Promise((r) => setTimeout(r, 5));
+    await store.complete("cluster-a", taken.id, { ok: false, code, message: "no" });
+    expect((await answered).details).toBeUndefined();
+  }
 });
 
 describe("an alert naming a cluster whose reader is down", () => {

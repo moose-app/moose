@@ -1015,18 +1015,23 @@ export class TriageService {
    * Shortening runs in parallel and each call is bounded, so a slow O2 delays the reply by seconds at most.
    */
   /**
-   * The clusters a triage reply lacks data from: failed reads of the runs so far (in order; a later run that read a
-   * cluster without failing covers an earlier gap), and clusters the alert names whose reader is down, asked or not.
+   * The clusters a triage reply lacks data from: failed reads of the runs so far (in order; only a later run's
+   * successful read of the same cluster and query type covers one), and clusters the alert names whose reader is
+   * down, asked or not.
    */
   private async unreadClusters(groups: readonly { labels: Record<string, string> }[], ...ledgers: (Ledger | undefined)[]): Promise<string[]> {
-    const unread = new Set<string>();
+    const gaps = new Map<string, string>();
     const read = new Set<string>();
     for (const l of ledgers) {
       if (!l) continue;
-      for (const c of l.readClusters()) unread.delete(c);
-      for (const c of l.readClusters()) read.add(c);
-      for (const c of l.unreadClusters()) unread.add(c);
+      const r = l.clusterReads();
+      for (const [key, cluster] of r.reads) {
+        gaps.delete(key);
+        read.add(cluster);
+      }
+      for (const [key, cluster] of r.gaps) gaps.set(key, cluster);
     }
+    const unread = new Set(gaps.values());
     const offline = (await this.o.clusters?.offline(groups.map((g) => g.labels.cluster))) ?? [];
     for (const c of offline) if (!read.has(c)) unread.add(c);
     return [...unread].sort();

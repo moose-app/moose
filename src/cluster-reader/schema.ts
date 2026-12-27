@@ -82,6 +82,17 @@ export const pollReplySchema = z.object({
   queries: z.array(z.object({ id: z.uuid(), query: z.unknown(), timeoutMs: z.number().int().min(1).max(QUERY_TIMEOUT_MS) })).max(MAX_SLOTS),
 });
 
+// Maps whose keys say what their values are.
+const LABEL_MAPS = new Set(["labels", "selector"]);
+
+/** A label's value, also judged next to its key (`password: …`); no name exemption, whatever the key. */
+function cleanLabel(k: string, v: unknown): unknown {
+  if (typeof v !== "string") return cleanValue(v);
+  const alone = redact(v).text;
+  const inContext = `${k}: ${alone}`;
+  return cut(redact(inContext).text === inContext ? alone : "[REDACTED]", MAX_TEXT_CHARS);
+}
+
 // The fields that hold a Kubernetes object's name. The redactor's entropy rule takes a long generated one
 // (`payments-gateway-worker-7d9f8b6c5d-x2x4z`) for a random key, and without its name an object cannot be queried
 // again. Only a value the API server itself accepts as a name is kept.
@@ -93,7 +104,10 @@ const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…
 function cleanValue(v: unknown, key?: string): unknown {
   if (typeof v === "string") return key !== undefined && NAME_FIELDS.has(key) && v.length <= 253 && SUBDOMAIN.test(v) ? v : cut(redact(v).text, MAX_TEXT_CHARS);
   if (Array.isArray(v)) return v.map((x) => cleanValue(x));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [cut(redact(k).text, MAX_TEXT_CHARS), cleanValue(x, k)]));
+  if (v && typeof v === "object") {
+    const clean = key !== undefined && LABEL_MAPS.has(key) ? cleanLabel : (k: string, x: unknown) => cleanValue(x, k);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [cut(redact(k).text, MAX_TEXT_CHARS), clean(k, x)]));
+  }
   return v;
 }
 

@@ -42,9 +42,9 @@ export class Ledger implements PeerLedger {
   /** The next entry's number, after `prior`'s. */
   private next: number;
   private added = 0;
-  /** k8s_read calls that brought no data, by call: the cluster. */
-  private unread = new Map<string, string>();
-  private read = new Set<string>();
+  /** k8s_read's gaps and successful reads: "<cluster> <query>" -> the cluster. */
+  private gaps = new Map<string, string>();
+  private reads = new Map<string, string>();
 
   /**
    * @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed).
@@ -106,8 +106,7 @@ export class Ledger implements PeerLedger {
   /** RunObserver.toolEnd: keeps what the call returned with its entry, and the folders ListAlerts named. */
   record(end: { id: string; name?: string; output: string; data?: unknown }): void {
     const read = end.name === K8S_TOOL ? clusterReadData(end.data) : undefined;
-    if (read?.noData) this.unread.set(end.id, read.cluster);
-    else if (read) this.read.add(read.cluster);
+    if (read) (read.noData ? this.gaps : this.reads).set(`${read.cluster} ${read.query}`, read.cluster);
     const e = this.byCall.get(end.id);
     if (!e) return;
     e.output = end.output;
@@ -120,12 +119,12 @@ export class Ledger implements PeerLedger {
 
   /** Clusters a k8s_read call got no data from, whatever the answer says about it: the reply names them. */
   unreadClusters(): string[] {
-    return [...new Set(this.unread.values())].sort();
+    return [...new Set(this.gaps.values())].sort();
   }
 
-  /** Clusters a k8s_read call got an answer from. */
-  readClusters(): string[] {
-    return [...this.read].sort();
+  /** The same gaps, and the reads that returned data, each by cluster and query type. */
+  clusterReads(): { gaps: ReadonlyMap<string, string>; reads: ReadonlyMap<string, string> } {
+    return { gaps: this.gaps, reads: this.reads };
   }
 
   folderOf(alertId: string): string | undefined {

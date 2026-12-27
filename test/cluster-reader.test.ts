@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -220,6 +221,60 @@ describe("limits and redaction", () => {
 
   it("redacts a value in a name field that is not a Kubernetes name", () => {
     expect(cleanResult({ ok: true, data: { items: [{ name: `Bearer ${"A1b2".repeat(8)}`, namespace: POD }] } })).toMatchObject({ data: { items: [{ name: "Bearer [REDACTED]", namespace: POD }] } });
+  });
+});
+
+describe("redaction before the cut, and in label maps", () => {
+  it("redacts a text before cutting it, so a cut can't leave part of a secret", () => {
+    // The cut falls three characters into the value: cut first, no pattern would match what is left.
+    const at = (max: number) => `${"x ".repeat((max - 12) / 2)}password=hunter2hunter2`;
+    const r = cleanResult({ ok: true, data: { items: [{ message: at(1000) }], log: at(2000) } });
+    expect(JSON.stringify(r)).not.toContain("hun");
+  });
+
+  it("judges a label's value next to its key, and exempts no name in labels or selectors", () => {
+    const random = "k3j9x2m8q7w4e5r6t1y0u9i8o7p6a5s4";
+    const map = { password: "hunter2hunter", "app.example.com/api-key": SECRET, name: random, app: "api" };
+    const r = cleanResult({ ok: true, data: { items: [{ name: random, labels: map, selector: map }] } });
+    const clean = { password: "[REDACTED]", "app.example.com/api-key": "[REDACTED]", name: "[REDACTED]", app: "api" };
+    expect(r).toMatchObject({ data: { items: [{ name: random, labels: clean, selector: clean }] } });
+    // Moose cleans what the reader cleaned.
+    expect(cleanResult(r)).toEqual(r);
+  });
+});
+
+describe("the reader's connection", () => {
+  it("follows no redirect with its key", async () => {
+    const seen: string[] = [];
+    const other = createHttpServer((req, res) => void (seen.push(req.headers.authorization ?? ""), res.end('{"queries":[]}')));
+    const moved = createHttpServer((req, res) => void res.writeHead(307, { location: `http://127.0.0.1:${(other.address() as AddressInfo).port}${req.url}` }).end());
+    for (const s of [other, moved]) {
+      await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok));
+      stops.push(() => s.close());
+    }
+    let failed = 0;
+    const stop = new AbortController();
+    const done = runReader({ url: `http://127.0.0.1:${(moved.address() as AddressInfo).port}`, key: KEY_A, kube: client(), log: { ...quiet, warn: () => void failed++ }, signal: stop.signal, sleep: async () => void stop.abort() });
+    await done;
+    expect(failed).toBe(1);
+    expect(seen).toEqual([]);
+  });
+
+  it("holds at most four polls of a cluster at once", async () => {
+    const m = await moose();
+    const polls = [...Array(5)].map(() => post(m.url, "/poll", KEY_A, { slots: 1 }));
+    expect((await Promise.all(polls)).map((r) => r.status).sort()).toEqual([200, 200, 200, 200, 429]);
+  });
+
+  it("reports nothing offline when triage gets no cluster tool", async () => {
+    const m = createClusterReader({ cfg: load(`${YAML}  entries: [o2]\n`), isDraining: () => false, log: quiet })!;
+    expect(await m.offline(["cluster-a"])).toEqual([]);
+  });
+
+  it("counts a failing store as offline", async () => {
+    const down = { exists: async () => Promise.reject(new Error("down")) } as unknown as Redis;
+    const m = createClusterReader({ cfg: load(), store: new RedisClusterStore(down, quiet), isDraining: () => false, log: quiet })!;
+    expect(await m.offline(["cluster-a"])).toEqual(["cluster-a"]);
   });
 });
 
@@ -465,6 +520,8 @@ for (const [name, on] of [["memory", true], ["redis", !!redisUrl]] as const) {
       await store.forget("a", id);
       expect(await store.take("a")).toBeUndefined();
       expect(await store.complete("a", id, { ok: true, data: {} })).toBe(false);
+      // Abandoned queries leave no id in the queue.
+      for (let i = 0; i <= MAX_QUEUED; i++) await store.forget("a", (await store.submit("a", Q, 5000))!);
       for (let i = 0; i < MAX_QUEUED; i++) expect(await store.submit("a", Q, 5000)).toBeDefined();
       expect(await store.submit("a", Q, 5000)).toBeUndefined();
     });
