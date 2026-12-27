@@ -2,6 +2,8 @@ import { SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from ".
 
 /** Button action of a rating; its value is `<record key>|up` or `<record key>|down`. Not `<skill>:<action>`. */
 export const RATE_ACTION = "triage.rate";
+/** Button action that splits an alert out of its incident; its value is the incident member's id. */
+export const SPLIT_ACTION = "triage.split";
 
 /** The reply's language: the labels code writes; the model writes its text in it too (triage.channelLanguages). */
 export type Lang = "en" | "zh";
@@ -36,10 +38,22 @@ interface Labels {
   followUpPending: string;
   followUpFailed: (reason: string) => string;
   noClusterData: (clusters: string) => string;
+  incident: (alerts: number) => string;
+  incidentMember: (primary: string, alerts: number) => string;
+  urgentJoined: (priority: number, alert: string) => string;
+  splitOut: (alert: string) => string;
+  notCovered: string;
+  coversSplit: string;
 }
 
 const LABELS: Record<Lang, Labels> = {
   en: {
+    incident: (n) => `*Incident: ${n} alerts in one triage*`,
+    incidentMember: (p, n) => `:link: Grouped with ${p}, ${n} alerts in the incident. Its thread has the triage.`,
+    urgentJoined: (p, a) => `:rotating_light: *P${p} alert joined this incident:* ${a}`,
+    splitOut: (a) => `Split out ${a}`,
+    notCovered: "_not covered by the conclusion above_",
+    coversSplit: "_The conclusion above still counts an alert that has since been split out._",
     verdict: { real: ":red_circle: *Real alert*", false_positive: ":white_check_mark: *False positive*", duplicate: ":link: *Duplicate*", unconfirmed: ":grey_question: *Unconfirmed*" },
     urgency: { act_now: "Act now", watch: "Watch", no_action: "No action" },
     confidence: (c) => `confidence ${c}`,
@@ -71,6 +85,12 @@ const LABELS: Record<Lang, Labels> = {
     noClusterData: (c) => `:warning: *Missing cluster data* · no data, or only part of it, from ${c}: this answer does not fully cover its live state`,
   },
   zh: {
+    incident: (n) => `*同一事故：${n} 条告警合并分诊*`,
+    incidentMember: (p, n) => `:link: 已归入 ${p}，该事故共 ${n} 条告警，结论见其线程。`,
+    urgentJoined: (p, a) => `:rotating_light: *P${p} 告警加入本事故：* ${a}`,
+    splitOut: (a) => `拆分 ${a}`,
+    notCovered: "_上述结论未覆盖_",
+    coversSplit: "_上述结论仍包含一条已拆出的告警。_",
     verdict: { real: ":red_circle: *真实告警*", false_positive: ":white_check_mark: *误报*", duplicate: ":link: *重复告警*", unconfirmed: ":grey_question: *未确认*" },
     urgency: { act_now: "立即处理", watch: "需关注", no_action: "无需处理" },
     confidence: (c) => `置信度${{ high: "高", medium: "中", low: "低" }[c]}`,
@@ -429,4 +449,69 @@ export function renderFollowUpFailed(reason: string, lang: Lang): Rendered {
 export function ratingThanks(rating: "up" | "down", lang: Lang): string {
   if (lang === "zh") return rating === "up" ? "已记录 👍，谢谢" : "已记录 👎，谢谢。在线程里回复哪里不对最有帮助。";
   return rating === "up" ? "Thanks, recorded 👍" : "Thanks, recorded 👎. A reply in the thread saying what was wrong helps most.";
+}
+
+/** One alert of an incident, as its lines name it. */
+export interface IncidentAlert {
+  /** The incident member's id: what its split button carries. */
+  memberId: string;
+  name: string;
+  priority: number | null;
+  link?: string;
+  /** The conclusion shown never saw it. */
+  uncovered?: boolean;
+}
+
+/** Members the triage's reply names and offers to split at most; the rest split from their own threads. */
+const SHOWN_MEMBERS = 5;
+const BUTTON_CHARS = 75;
+/** Block ids of the incident's blocks, replaced as alerts join and leave. */
+const INCIDENT_BLOCK = "incident";
+
+const alertLink = (a: { name: string; link?: string }) => {
+  const name = esc(cut(a.name, 200)).replace(/\|/g, "¦");
+  return a.link ? `<${a.link}|${name}>` : name;
+};
+const splitButton = (L: Labels, a: IncidentAlert, i: number) => ({
+  type: "button",
+  action_id: `${SPLIT_ACTION}${i ? `.${i}` : ""}`,
+  text: { type: "plain_text", text: cut(L.splitOut(a.name), BUTTON_CHARS) },
+  value: a.memberId,
+});
+
+/** The triage's reply with its incident's other alerts listed, in place of any list it had. */
+export function withIncident(r: Rendered, members: readonly IncidentAlert[], lang: Lang, coversSplit = false): Rendered {
+  const L = LABELS[lang];
+  const blocks = r.blocks.filter((b) => !(b as { block_id?: string }).block_id?.startsWith(INCIDENT_BLOCK));
+  const stale = coversSplit ? [{ ...context(L.coversSplit), block_id: `${INCIDENT_BLOCK}_stale` }] : [];
+  if (!members.length) return { text: r.text, blocks: [...blocks, ...stale] };
+  const shown = members.slice(0, SHOWN_MEMBERS);
+  const lines = shown.map((m) => `• ${alertLink(m)}${m.priority === null ? "" : ` · P${m.priority}`}${m.uncovered ? ` · ${L.notCovered}` : ""}`);
+  const rest = members.slice(SHOWN_MEMBERS);
+  if (rest.length) lines.push(`+${rest.length}${rest.some((m) => m.uncovered) ? ` · ${L.notCovered}` : ""}`);
+  return {
+    text: r.text,
+    blocks: [
+      ...blocks,
+      { ...section([L.incident(members.length + 1), ...lines].join("\n")), block_id: INCIDENT_BLOCK },
+      { type: "actions", block_id: `${INCIDENT_BLOCK}_split`, elements: shown.map((m, i) => splitButton(L, m, i)) },
+      ...stale,
+    ],
+  };
+}
+
+/** The reply in the thread of an alert that joined an incident: where its triage is, and a button to split it out. */
+export function renderIncidentMember(me: IncidentAlert, primary: { name: string; link?: string }, alerts: number, lang: Lang): Rendered {
+  const L = LABELS[lang];
+  const t = L.incidentMember(alertLink(primary), alerts);
+  return {
+    text: t.replace(/^:link: /, "").replace(/<([^|>]+)\|([^>]+)>/, "$2"),
+    blocks: [context(t), { type: "actions", block_id: `${INCIDENT_BLOCK}_split`, elements: [splitButton(L, me, 0)] }],
+  };
+}
+
+/** A new message in the incident's thread for an urgent alert that joined it: an edit alone would notify nobody. */
+export function renderUrgentJoin(a: { name: string; priority: number; link?: string }, lang: Lang): Rendered {
+  const t = LABELS[lang].urgentJoined(a.priority, alertLink(a));
+  return { text: t.replace(/^:rotating_light: /, "").replace(/\*/g, "").replace(/<([^|>]+)\|([^>]+)>/, "$2"), blocks: [context(t)] };
 }

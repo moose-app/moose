@@ -206,7 +206,7 @@ describe("createSlack app_mention in a triage channel's thread", () => {
       onMessage: async () => {},
       onCommand: async () => void triaged.push("command"),
       onFollowUp: async () => (triaged.push("follow-up"), true),
-      onRate: async () => undefined,
+      onRate: async () => undefined, onSplit: async () => undefined,
     };
     const g = createSlack(cfg, pino({ level: "silent" }), () => ({ handle: async (t: (typeof routed)[number]) => void routed.push(t) }) as never, new Dedupe(), () => hooks);
     (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
@@ -219,5 +219,38 @@ describe("createSlack app_mention in a triage channel's thread", () => {
     expect(triaged).toEqual([]);
     expect(routed.map((t) => t.text)).toEqual(["triage again", "why is it real?", "record this"]);
     expect(routed.every((t) => t.botUserId === "UBOT1" && t.thread?.ts === "1796549775.000001")).toBe(true);
+  });
+});
+
+describe("createSlack's triage split button", () => {
+  const cfg = loadConfig(
+    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+    () => "slack:\n  port: 0\n  allowedUsers: [U7]\n",
+  );
+  const click = async (user: string, onSplit: (value: string) => Promise<string>) => {
+    const said: string[] = [];
+    // What `respond` posts to the response_url; Bolt takes fetch when the app is built.
+    const real = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => (said.push((JSON.parse(String(init?.body)) as { text: string }).text), new Response("ok"));
+    try {
+      const g = createSlack(cfg, pino({ level: "silent" }), () => ({}) as never, new Dedupe(), () => ({ onSplit }) as never);
+      (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
+      const body = {
+        type: "block_actions", user: { id: user }, team: { id: "T1" }, channel: { id: "C1" }, response_url: "https://hooks.example.com/r",
+        actions: [{ type: "button", action_id: "triage.split", block_id: "b", value: "m1", action_ts: "1.0" }],
+      };
+      await g.app.processEvent({ body, ack: async () => {} } as never);
+      await g.drain(1000);
+    } finally {
+      globalThis.fetch = real;
+    }
+    return said;
+  };
+
+  it("refuses a user outside the allowlist, and says when the split failed", async () => {
+    const split: string[] = [];
+    expect(await click("U8", async (v) => (split.push(v), "done"))).toEqual([expect.stringContaining("Sorry")]);
+    expect(split).toEqual([]);
+    expect(await click("U7", async () => Promise.reject(new Error("database down")))).toEqual(["The split didn't work. It has been logged."]);
   });
 });
