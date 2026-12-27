@@ -39,7 +39,9 @@ A key belongs to one session; a new key for the same matter joins it.
 
 A **task** is something to be followed to completion, with a state, an owner and a next step. A session has at most one, and an ordinary question creates none. Code derives its state from the records; a model cannot set it.
 
-A **job** is one coding or review execution, queued in PostgreSQL and claimed by a runner outside Moose's process: coding jobs by the runner on a coding host (§4), review jobs by the runner in the review Pod. No runner connects to PostgreSQL: it claims, renews its lease and returns results through Moose's internal API, with its own key, limited to its kind of job.
+A **job** is one coding or review execution, queued in PostgreSQL and claimed by a runner outside Moose's process: coding jobs by the runner on a coding host (§4), review jobs by the runner in the review Pod. No runner connects to PostgreSQL: it claims, renews its lease and returns results through routes of their own on the relay port (015 §5.3), with its own key, limited to its kind of job; the internal API of 003 stays in-cluster.
+
+A job gets only text that the whole audience of its repo may read, since what it writes reaches that audience: its goal, evidence and anything else from the session (014 §15.3). When the run that delegates it has read a narrower source, the requester approves that text before the job starts.
 
 Every job, of either kind, has a lease, at most 2 attempts (a lost runner's job is queued again from the same commit), and limits on time, turns and cost; only the current lease holder's result is accepted; a person can stop it; its model calls and tool calls get `chat` and `execute_tool` spans, with content only behind `telemetry.captureContent`, redacted. A session has at most one active job of each kind.
 
@@ -60,7 +62,7 @@ The main agent stays in Moose. It reads, collects evidence, and delegates a job 
 
 1. A **runner** on the host first kills the second user's processes and clears its scheduled tasks and leftover directories, then claims a job. It dials out; Moose opens no connection to the host.
 2. The runner checks out the job's base commit into a fresh directory and runs the harness there as a second OS user.
-3. The runner takes the patch against the base commit, new files and the harness's own commits included, applies it to a fresh checkout of that commit and runs the checks there, after killing the harness's processes and with a new home and temporary directory. It does not take the agent's word for either. The checks run the repository's code, so they run as the second user, and the runner's own git never reads configuration from the job's directory.
+3. The runner takes the patch against the base commit, new files and the harness's own commits included, applies it to a fresh checkout of that commit and runs the checks there, after killing all of the second user's processes and clearing its scheduled tasks, with a new home and temporary directory. It does not take the agent's word for either. The checks run the repository's code, so they run as the second user, and the runner's own git never reads configuration from the job's directory.
 4. The control plane checks the patch (paths, size, secrets, configured internal names), pushes it to a `<bot name>/<task id>/…` branch it chooses and opens the merge request. For a public repo, a person approves the diff before the push. A person merges it. A push or merge request whose outcome is unknown is looked up on the git host before anything is retried.
 5. The runner kills the job's processes and deletes its directory, home and temporary files. Review feedback starts a new job from the merge request's branch, which updates that branch and merge request.
 
@@ -70,7 +72,7 @@ Rules:
 - Each job gets its own home and temporary directory, and its user's scheduled tasks are cleared after it.
 - The second user's egress is denied by default, by the host's firewall. The only way out, for the harness and the checks alike, is a local proxy with an allowlist of hosts.
 - The model proxy emits the `chat` spans, and the runner reports the harness's tool calls for the `execute_tool` spans.
-- A task has limits on cost, runs and age. A job to fix a failed CI run counts as started by the task's requester, and starts only while the branch head is the commit Moose published.
+- A task has limits on cost, runs and age. A job to fix a failed CI run counts as started by the task's requester, and, like one started by review feedback, starts only while the branch head is the commit Moose published.
 - A job's state is in PostgreSQL, so a Moose restart does not stop a running job.
 
 **Accepted risk.** Two OS users are weaker isolation than 018's gVisor Pods: a job that escalates to root can read the runner's secrets and every repo mirrored on the host, and what a job manages to leave outside its own directories can reach later jobs. So only the operating team may start coding jobs, whether by request or by review feedback, only on its own repos, and hosts are rebuilt from a script on a schedule. Coding jobs are not offered to other teams until they run in a sandbox with gVisor or microVM isolation; [Agent Substrate](https://github.com/agent-substrate/substrate) is the intended one.
@@ -81,7 +83,7 @@ Rules:
 - Its tools only read and search the checkout.
 - The Pod holds a read-only git token for the allowed repos, a model key with a budget and the runner's key: no publish credential, service account token or cloud role. Egress is denied by default.
 - In the first phase they cover the operating team's repos only, started by a person there or, later, by a new merge request.
-- Only evidence that the repo's whole audience may read goes into a review job (014 §15.3's visibility rule, applied to its input, since code cannot trace a model's sentence to its source).
+- Its inputs are the merge request, the repo and text that passes the audience rule of §2.
 - Moose posts the comments, each after redaction and the secret and internal-name check.
 
 ## 5. What this means for 018
