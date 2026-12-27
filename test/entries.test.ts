@@ -206,7 +206,7 @@ describe("createSlack app_mention in a triage channel's thread", () => {
       onMessage: async () => {},
       onCommand: async () => void triaged.push("command"),
       onFollowUp: async () => (triaged.push("follow-up"), true),
-      onRate: async () => undefined, onSplit: async () => undefined,
+      onRate: async () => undefined, onSplit: async () => undefined, noteView: () => undefined, onNote: async () => {},
     };
     const g = createSlack(cfg, pino({ level: "silent" }), () => ({ handle: async (t: (typeof routed)[number]) => void routed.push(t) }) as never, new Dedupe(), () => hooks);
     (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });

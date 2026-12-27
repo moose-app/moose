@@ -24,6 +24,10 @@ if (process.argv[2] === "migrate") {
 } else if (process.argv[2] === "fire") {
   const { fireMain } = await import("./routines/fire.js");
   process.exit(await fireMain(process.argv.slice(3), env));
+} else if (process.argv[2] === "evalset") {
+  for (const [key, value] of Object.entries(env)) if (value !== undefined && process.env[key] === undefined) process.env[key] = value;
+  const { evalsetMain } = await import("./evalset/cli.js");
+  process.exit(await evalsetMain(process.argv.slice(3)));
 } else if (process.argv[2] === "action-executor") {
   const { actionExecutorMain } = await import("./action-executor/executor.js");
   process.exit(await actionExecutorMain(process.argv.slice(3), env));

@@ -718,6 +718,9 @@ const fileSchema = z.object({
           graceSec: z.number().nonnegative().default(5),
         })
         .prefault({}),
+      // Reason buttons (real issue, expected behaviour, wrong conclusion) with an optional note, in place of 👍/👎; the
+      // records then keep what `evalset export` needs to make eval cases (src/evalset/).
+      feedback: z.strictObject({ enabled: z.boolean().default(false) }).prefault({}),
       // The first look: a short run, posted as soon as it ends; the full run then replaces it in the same reply.
       firstLook: z
         .object({

@@ -1,8 +1,13 @@
 import { pino } from "pino";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
+import { exportCases, type EvalCase } from "../src/evalset/cases.js";
+import { accepted, compare, replayCase, type Results } from "../src/evalset/replay.js";
 import { loadConfig } from "../src/config/index.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
@@ -1710,5 +1715,110 @@ describe("the memory of a thread's triage, as handover reads it", () => {
     await store.put(`${record}/run.json`, JSON.stringify({ v: 1, alert, phases: { full: { output: out(), evidence: [] } } }));
     const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, state: new MemoryTriageState(), store, log: recordingLog().log });
     expect(await t.threadMemory([reply(BOT, { firing: "f1", record })], BOT)).toMatchObject({ record, shown: "full" });
+  });
+});
+
+describe("reason labels and eval cases", () => {
+  const fbCfg = loadConfig(env, () => `${cfgYaml}  feedback: { enabled: true }\n`);
+  const key = recordKey(alert);
+  const verdicts = () => fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+  const tick = () => {
+    let ms = Date.parse("2026-12-06T09:37:00Z");
+    return () => new Date((ms += 1000));
+  };
+
+  async function labelled() {
+    const store = new MemoryArtifactStore();
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg: fbCfg, runs: verdicts(), slack, state: new MemoryTriageState(), store, log, now: tick() });
+    await t.onAlert(alert);
+    await settle(t);
+    return { t, store, calls };
+  }
+
+  it("offers three reasons in place of thumbs, and a note that never changes which label is last", async () => {
+    const { t, store, calls } = await labelled();
+    const reply = blockText(calls.at(-1)!.m!);
+    for (const label of ["real", "normal", "wrong"]) expect(reply).toContain(`${key}|${label}`);
+    expect(reply).not.toContain("triage.rate.up");
+    const view = t.noteView(`${key}|wrong`, "C1")!;
+    expect(view.callback_id).toBe("triage.note");
+    expect(t.noteView(`${key}|up`, "C1")).toBeUndefined();
+
+    expect(await t.onRate(`${key}|wrong`, "U1", { channel: "C1" })).toContain("Wrong conclusion");
+    await t.onRate(`${key}|normal`, "U2", { channel: "C1" });
+    await t.onNote(view.private_metadata, "U1", " the job restarts nightly ");
+    await t.onNote("not json", "U1", "ignored");
+    await t.onNote(JSON.stringify({ value: `${key}|wrong`, channel: "C9" }), "U1", "ignored");
+    await t.onAlert({ ...alert, status: "resolved", edited: true });
+
+    const dir = mkdtempSync(join(tmpdir(), "evalset-"));
+    try {
+      const to = { dev: join(dir, "dev"), holdout: join(dir, "holdout"), holdoutFrom: new Date("2027-01-01") };
+      expect(await exportCases(store, to)).toEqual({ triaged: 1, labelled: 1, dev: 1, holdout: 0 });
+      const file = readdirSync(to.dev)[0]!;
+      const c = JSON.parse(readFileSync(join(to.dev, file), "utf8")) as EvalCase;
+      expect(c.expected).toEqual({ label: "normal", verdict: "real" });
+      expect(c.history.map((h) => [h.user, h.label, h.note])).toEqual([["U1", "wrong", "the job restarts nightly"], ["U2", "normal", undefined]]);
+      expect(c.outcomes.map((o) => o.kind)).toEqual(["alert_resolved"]);
+      expect(c.audience).toEqual([{ kind: "place", place: "slack:C1" }]);
+      expect(c.input).toMatchObject({ alert: { status: "firing", edited: false }, message: expect.stringContaining("is firing") });
+      // No answer, note or outcome reaches a replay.
+      expect(JSON.stringify(c.input)).not.toMatch(/OOM <event>|restarts nightly|alert_resolved|"verdict"/);
+      // A later cutoff the other way moves the case, leaving no copy behind.
+      expect(await exportCases(store, { ...to, holdoutFrom: new Date("2026-01-01") })).toMatchObject({ dev: 0, holdout: 1 });
+      expect(readdirSync(to.dev)).toEqual([]);
+      expect(readdirSync(to.holdout)).toEqual([file]);
+      await expect(exportCases(store, { ...to, holdout: join(to.dev, "held") })).rejects.toThrow("apart");
+      mkdirSync(join(dir, "repo", ".git"), { recursive: true });
+      await expect(exportCases(store, { ...to, dev: join(dir, "repo", "dev") })).rejects.toThrow("git checkout");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes a firing without a label for no case, and 👍/👎 for no label", async () => {
+    const { t, store } = await labelled();
+    await t.onRate(`${key}|up`, "U1", { channel: "C1" });
+    const dir = mkdtempSync(join(tmpdir(), "evalset-"));
+    try {
+      expect(await exportCases(store, { dev: join(dir, "a"), holdout: join(dir, "b"), holdoutFrom: new Date("2027-01-01") })).toEqual({ triaged: 1, labelled: 0, dev: 0, holdout: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const made: EvalCase = {
+    v: 1,
+    id: "made-up",
+    record: key,
+    audience: [{ kind: "place", place: "slack:C1" }],
+    input: { alert, groups: [{ groupKey: alert.groupKey, labels: alert.groupLabels }, { groupKey: "pod=p2", labels: { pod: "p2" } }], message: "made-up alert is firing" },
+    expected: { label: "real", verdict: "false_positive" },
+    history: [],
+    outcomes: [],
+  };
+
+  it("replays a case through triage with its post and groups, the same each time", async () => {
+    const runs = verdicts();
+    const first = await replayCase(made, { cfg, runs, log });
+    expect(first).toMatchObject({ id: "made-up", verdict: "real", accepted: true, costUsd: null });
+    expect(runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full"]);
+    expect(runs.inputs[0]!.context).toMatchObject({ message: "made-up alert is firing", groups: [{ cluster: "c1", pod: "p1" }, { pod: "p2" }] });
+    expect(await replayCase(made, { cfg, runs: verdicts(), log })).toMatchObject({ verdict: first.verdict, accepted: true });
+    await expect(replayCase({ ...made, input: { alert: { ...alert, org: "other" } } }, { cfg, runs, log })).rejects.toThrow("not triaged");
+  });
+
+  it("grades against the label, and compares two versions on the cases both ran", () => {
+    expect(accepted({ label: "normal", verdict: "real" }, "false_positive")).toBe(true);
+    expect(accepted({ label: "real", verdict: "real" }, "unconfirmed")).toBe(false);
+    expect(accepted({ label: "wrong", verdict: "real" }, "false_positive")).toBe(true);
+    expect(accepted({ label: "wrong", verdict: "real" }, "real")).toBe(false);
+    expect(accepted({ label: "wrong", verdict: "real" }, "unconfirmed")).toBe(false);
+    expect(accepted({ label: "real", verdict: "real" }, undefined)).toBe(false);
+    const results = (name: string, ok: boolean, costUsd: number): Results => ({ v: 1, name, at: "", cases: [{ id: "a", accepted: ok, verdict: ok ? "real" : "unconfirmed", costUsd, durationMs: 2000 }] });
+    expect(compare(results("old", false, 0.01), results("new", true, 0.02))).toBe(
+      "old: accepted 0/1 (0%), cost $0.0100, mean time 2.0 s\nnew: accepted 1/1 (100%), cost $0.0200, mean time 2.0 s\n  a: unconfirmed (not) -> real (accepted)",
+    );
   });
 });
