@@ -503,6 +503,18 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     expect(await later.t.onSplit(buttons(s.thread(c)[0]!)[0]!, "U1", { channel: "C1" })).toContain("too old to split");
   });
 
+  it("does not join an incident whose reply a restart lost, and joins a newer one", async () => {
+    const s = service();
+    await s.fire(event("A22", { host: "h31" }));
+    const later = service(fakeRuns(), config(), { incidents: s.incidents });
+    const [b, c] = [event("B22", { host: "h31" }, 30), event("C22", { host: "h31" }, 60)];
+    await later.fire(b);
+    expect(later.thread(b)[0]).toContain("triage.rate.up");
+    await later.fire(c);
+    expect(later.thread(c)[0]).toContain("Grouped with");
+    expect(later.thread(b)[0]).toContain("C22");
+  });
+
   it("stops giving alerts to a dead primary's incident and triages its members alone", async () => {
     const runs = fakeRuns();
     const release = hold(runs, 1);
@@ -533,11 +545,13 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     await s.fire(a);
     await s.fire(event("B20", { host: "h29" }, 30));
     failing = false;
+    // Past a day, left alone.
+    await sql(url(), "UPDATE alert_incidents SET claimed_by = 'gone', claimed_until = now() - interval '1 second', created_at = now() - interval '25 hours'");
     // drain() stopped this service's own sweeper: another Pod's, sharing its state.
     const other = service(s.runs, config(), { state: s.state as MemoryTriageState, incidents: s.incidents });
     await other.t.sweep();
-    expect(s.thread(a)[0]).toContain("not covered");
-    await sql(url(), "UPDATE alert_incidents SET claimed_by = 'gone', claimed_until = now() - interval '1 second'");
+    expect(s.runs.inputs).toHaveLength(3);
+    await sql(url(), "UPDATE alert_incidents SET created_at = now()");
     await other.t.sweep();
     expect(s.runs.inputs).toHaveLength(4);
   });

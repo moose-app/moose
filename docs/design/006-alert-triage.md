@@ -395,7 +395,7 @@ What step 1 implements, and where it differs from §2 to §7:
   its burst ends the burst as it joins one. `@bot split` and `@bot merge <thread link>` do by hand what code
   didn't; a rule split from an incident never joins it again, nor the one that takes it over. When the primary gets no
   answer, its members are triaged alone. While its triage runs the primary renews a claim on the incident's row; an
-  incident with no conclusion and no live claim takes no more alerts, and each Pod looks every minute for one with
+  incident with no conclusion and no live claim, or whose primary's reply state is gone, takes no more alerts, and each Pod looks every minute for one, of the last day, with
   members and triages them alone (the dead primary's own triage is lost, as a burst's is, unless `inbox.triage` runs
   its event again). The same claim lets one caller at a time edit a finished reply, and one that ran out tells the
   others to finish the edit. Incidents are in PostgreSQL (`src/triage/incidents.ts`), one session

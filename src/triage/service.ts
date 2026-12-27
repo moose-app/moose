@@ -26,7 +26,7 @@ import {
 } from "./followup.js";
 import type { ClusterReader, ClusterReadData } from "../cluster-reader/tool.js";
 import { related, type ServiceOf } from "./group.js";
-import { CLAIM_MS, primaryClaim, type Incident, type Incidents, type Member } from "./incidents.js";
+import { CLAIM_MS, primaryClaim, type Incident, type Incidents, type MayJoin, type Member } from "./incidents.js";
 import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";
 import type { RunConsult, TriageConsult } from "../peers/ask-peer.js";
 import { evidenceUrl, type Shortener } from "./links.js";
@@ -999,7 +999,10 @@ export class TriageService {
       if (run.burst && this.grouping) {
         // Only a firing that is all of its burst joins another's incident, and its burst ends as it does, so none joins
         // it after. A primary keeps its burst open until the full run.
-        const mayJoin = async () => {
+        const mayJoin: MayJoin = async (primary, concluded) => {
+          // A restart without Redis, or a Pod lost before the final reply, leaves nothing to list this alert in.
+          const s = await this.o.state.snapshot(primary.firing);
+          if (!s || (concluded && s.seq < FINAL_SEQ)) return false;
           if (!burst) return true;
           const alone = async () => (await this.o.state.burst(firing)).members.length <= 1;
           if (!(await alone())) return false;
@@ -1213,7 +1216,7 @@ export class TriageService {
    * that triage is brought up to date. Else the firing is triaged here, `leads` naming the incident it leads, none
    * when the database fails.
    */
-  private async joinIncident(e: AlertEvent, firing: string, mayJoin: () => Promise<boolean>): Promise<{ grouped: boolean; leads?: string }> {
+  private async joinIncident(e: AlertEvent, firing: string, mayJoin: MayJoin): Promise<{ grouped: boolean; leads?: string }> {
     const g = this.o.cfg.triage.grouping;
     let at: { member: Member; primary: Member; alerts: number };
     try {

@@ -44,18 +44,21 @@ export interface NewMember {
   link?: string;
 }
 
+/** Whether the firing may join this open incident; `concluded` once its primary's triage ended. */
+export type MayJoin = (primary: Member, concluded: boolean) => Promise<boolean>;
+
 export interface Incidents {
   /**
    * The firing's place: where it is already, else a member of the open incident whose primary `matches` (the earliest
    * onset of those within `windowUs` of its own; never one an alert of the same rule was split from), else the primary
-   * of its own. An incident whose primary stopped before it concluded isn't open. `mayJoin` is asked once a matching
-   * one is found. `alerts` counts the incident's. Concurrent joins of one platform and org are serialized.
+   * of its own. An incident whose primary stopped before it concluded isn't open. `mayJoin` is asked of each matching
+   * one, earliest first, until it takes one. `alerts` counts the incident's. Concurrent joins of one platform and org are serialized.
    */
   join(
     m: NewMember,
     matches: (primary: AlertEvent) => boolean,
     windowUs: number,
-    mayJoin?: () => Promise<boolean>,
+    mayJoin?: MayJoin,
   ): Promise<{ member: Member; primary: Member; alerts: number }>;
   /**
    * What a Pod that died left behind: `disband`, incidents with members and no conclusion to come; `refresh`, finished
@@ -99,7 +102,7 @@ export class PgIncidents implements Incidents {
     private sessions: Sessions,
   ) {}
 
-  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number, mayJoin: () => Promise<boolean> = async () => true) {
+  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number, mayJoin: MayJoin = async () => true) {
     return this.db.transaction(async (tx) => {
       const scope = scopeOf(m.alert);
       await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`incident:${scope}`]);
@@ -109,8 +112,8 @@ export class PgIncidents implements Incidents {
         const at = (await this.read(tx, known.incidentId))!;
         return { member: known, primary: at.primary, alerts: at.members.length + 1 };
       }
-      const { rows } = await pgTx(tx).query<Row>(
-        `SELECT ${COLUMNS} FROM alert_incident_members m JOIN alert_incidents i ON i.id = m.incident_id
+      const { rows } = await pgTx(tx).query<Row & { concluded: boolean }>(
+        `SELECT ${COLUMNS}, i.concluded IS NOT NULL AS concluded FROM alert_incident_members m JOIN alert_incidents i ON i.id = m.incident_id
          WHERE i.scope = $1 AND NOT i.closed AND m.is_primary
            AND (i.concluded IS NOT NULL OR i.claimed_until > now())
            AND abs((m.alert->>'firingStartedAt')::bigint - $3::bigint) <= $4::bigint
@@ -118,8 +121,14 @@ export class PgIncidents implements Incidents {
          ORDER BY (m.alert->>'firingStartedAt')::bigint, m.alert->>'alertId'`,
         [scope, m.alert.alertId, m.alert.firingStartedAt, Math.round(windowUs)],
       );
-      let primary = rows.map(member).find((p) => matches(p.alert));
-      if (primary && !(await mayJoin())) primary = undefined;
+      let primary: Member | undefined;
+      for (const r of rows) {
+        const p = member(r);
+        if (matches(p.alert) && (await mayJoin(p, r.concluded))) {
+          primary = p;
+          break;
+        }
+      }
       const key = sessionKey.alert(m.alert.org, m.firing);
       const incidentId = primary?.incidentId ?? (await attach(tx, this.sessions, [key])).sessionId;
       if (primary) await this.move(tx, key, incidentId);
@@ -200,6 +209,8 @@ export class PgIncidents implements Incidents {
              (i.closed OR (i.concluded IS NULL AND (i.claimed_until IS NULL OR i.claimed_until < now())))
                AND EXISTS (SELECT 1 FROM alert_incident_members m WHERE m.incident_id = i.id AND NOT m.is_primary) AS disband
            FROM alert_incidents i
+           -- Older threads are left alone.
+           WHERE i.created_at > now() - interval '24 hours'
          ) s WHERE disband OR (NOT closed AND concluded IS NOT NULL AND claimed_until < now())`,
       );
       return { disband: rows.filter((r) => r.disband).map((r) => r.id), refresh: rows.filter((r) => !r.disband).map((r) => r.id) };
