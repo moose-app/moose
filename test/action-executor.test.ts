@@ -151,10 +151,11 @@ describe("the executor against a fake API server", () => {
     expect(writes).toHaveLength(1);
   });
 
-  it("reports failed for a refusal, unknown for a server error and for a rollout it did not see end", async () => {
+  it("reports failed for a refusal and an unfinished rollout, unknown for a server error", async () => {
     expect((await execute({ patch: (_r, _b, res) => json(res, { message: "forbidden" }, 403) })).result).toMatchObject({ outcome: "failed", detail: expect.stringContaining("forbidden") });
     expect((await execute({ patch: (_r, _b, res) => json(res, {}, 500) })).result.outcome).toBe("unknown");
-    expect((await execute({ after: { spec: { replicas: 2 }, status: { observedGeneration: 2, replicas: 3, updatedReplicas: 1 } } })).result.outcome).toBe("unknown");
+    // Seen unfinished when the time is up.
+    expect((await execute({ after: { spec: { replicas: 2 }, status: { observedGeneration: 2, replicas: 3, updatedReplicas: 1 } } })).result).toMatchObject({ outcome: "failed", detail: expect.stringMatching(/^restarted, but the rollout did not finish/) });
     const stuck = { status: { observedGeneration: 2, conditions: [{ type: "Progressing", status: "False", reason: "ProgressDeadlineExceeded" }] } };
     expect((await execute({ after: stuck })).result.outcome).toBe("failed");
   });

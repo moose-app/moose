@@ -225,7 +225,18 @@ const incidentRecords = createIncidentRecords({ cfg, db: database, llm, onyx: ()
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
 // Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
 const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
-const actions = createActions({ cfg, db: database, writeControls, catalog, slack: () => slackEntry.app.client as unknown as ActionSlack, poster: () => cardPoster, log });
+const restarts = createActions({
+  cfg,
+  db: database,
+  writeControls,
+  catalog,
+  slack: () => slackEntry.app.client as unknown as ActionSlack,
+  poster: () => cardPoster,
+  log,
+  verify: { reader: () => clusterReader, hub: () => mcp },
+});
+const actions = restarts?.service;
+let followUps: Poller | undefined;
 const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -332,6 +343,8 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   let code = exitCode;
   peerSweeper?.stop();
   actions?.stop();
+  // Not awaited: a check cut short is taken up again once its claim runs out.
+  void followUps?.stop();
   jobQueue?.stop();
   retention?.forEach((r) => r.stop());
   port?.drain();
@@ -636,6 +649,7 @@ inbox?.worker.start();
 pipelineWatch = codeChanges?.startWatching();
 durable?.worker.start();
 actions?.start();
+followUps = restarts?.followUps?.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
 reminders = handover?.startReminders();
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));

@@ -22,7 +22,7 @@ namespaces: []               # required: where the ServiceAccount gets its Role
 # Namespaces refused besides the built-in ones (its own, cluster internals, Moose, OpenObserve, ingress gateways):
 # add the bot's when it runs under another name in this cluster.
 protectedNamespaces: []
-# How long it waits for a rollout before reporting the result as unknown (1-480).
+# How long it waits for a rollout before reporting it failed, or unknown if the cluster stopped answering (1-480).
 rolloutSeconds: 300
 
 resources:

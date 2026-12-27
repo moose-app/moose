@@ -19,6 +19,9 @@ export const LEASE_MS = 10 * 60_000;
 /** The longest an executor waits for a rollout: inside the lease, with time to report. */
 export const MAX_ROLLOUT_SEC = 480;
 
+/** How the detail of a result starts once the Deployment was patched: Moose checks what became of it. */
+export const RESTARTED = "restarted";
+
 /** `POST /executors/v1/claim`. */
 export const claimReplySchema = z.object({
   action: z

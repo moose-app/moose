@@ -2,6 +2,7 @@ import { slackText } from "../integrations/slack.js";
 import type { Route } from "../router/routes.js";
 import type { SkillAction } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
+import { parseAlertEvent } from "../triage/event.js";
 import { esc } from "../triage/render.js";
 import { quoted, who } from "./card.js";
 import type { ActionService, Answer } from "./service.js";
@@ -95,7 +96,9 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
       if (cmd.do === "restart") {
         // A DM has no one else to approve there, and its card would be seen by the requester alone.
         if (task.dm) return tell(task, "Ask in a channel, where the service's owners can see the card.");
-        const root = c.alertRoot ? c.messages[0]?.metadata?.event_payload : undefined;
+        const first = c.alertRoot ? c.messages[0] : undefined;
+        const root = first?.metadata?.event_payload;
+        const alert = first && parseAlertEvent({ type: "message_metadata_posted", channel_id: task.reply.channel, message_ts: first.ts, metadata: first.metadata });
         const made = await s.propose({
           namespace: cmd.namespace,
           name: cmd.deployment,
@@ -105,6 +108,7 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
           reason: cmd.reason,
           channel: task.reply.channel,
           threadTs: task.reply.threadTs,
+          ...(alert && { alert: { org: alert.org, baseUrl: alert.baseUrl, alertId: alert.alertId, name: alert.alertName, groups: [alert.groupLabels] } }),
         });
         if (!made.ok) return tell(task, made.message);
         if (made.existing) {
