@@ -24,6 +24,17 @@ The writes behind the `writes` level today, by action type:
 | `ticket` | creating a Jira issue |
 | `page` | routines' Confluence folders, pages and attachments |
 
+### Coding and review jobs
+
+A `writes` stop and a change freeze both hold the job queue: no runner is handed a job, of either kind, until it ends.
+A job names no cluster or service, so a stop or freeze scoped to one holds it too; one scoped to an `action` other than
+`code` does not. An `actions` stop holds no job. When the controls cannot be read, the claim fails and nothing is handed
+out. Queued jobs wait and run after the stop: cancel those no longer wanted.
+
+A job already running is not interrupted: its heartbeats extend the lease and its result is stored and wakes its
+session. A lost one is not handed to another runner while held. Whatever publishes a result (a push, a merge request, a
+comment) asks the controls itself.
+
 Not gated: what an operator's MCP servers or skill pack commands can do, which Moose's allowlists bound.
 
 ## Slack
@@ -72,7 +83,7 @@ config:
 ```
 
 Keep it in the configuration repository: a change takes effect when the Pods restart, and an invalid one stops startup.
-A freeze holds production actions only. A local time that a clock change repeats or skips is read the wider way.
+A freeze holds production actions and job claims only. A local time that a clock change repeats or skips is read the wider way.
 
 ## For production actions
 

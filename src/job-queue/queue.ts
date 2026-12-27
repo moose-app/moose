@@ -35,6 +35,8 @@ export interface JobQueueOptions {
   db: Transactor;
   jobs: JobStore;
   inbox: Inbox;
+  /** Whether a job may be handed out now, asked in the claim's transaction; a throw hands out none. */
+  mayClaim: (tx: Tx) => Promise<boolean>;
   isDraining: () => boolean;
   log: Pick<Logger, "info" | "warn" | "error">;
   /** Tests only, as are the other times. */
@@ -122,7 +124,7 @@ export function createJobQueue(o: JobQueueOptions) {
       // Checked before each claim: a job handed to a closed connection would sit out its lease.
       if (closed()) return undefined;
       if (o.isDraining()) throw new HttpError(503, "shutting_down", "shutting down; ask again", 1);
-      const got = await takeover((tx) => jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs }));
+      const got = await takeover(async (tx) => ((await o.mayClaim(tx)) ? jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs }) : undefined));
       if (got) {
         const { job, lease } = got;
         log.info({ jobId: job.id, kind, runner, attempt: job.attempts }, "job claimed");

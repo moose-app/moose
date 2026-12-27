@@ -302,7 +302,7 @@ const clusterRoutes: Record<string, Route> = clusterReader ? { "/clusters/v1/": 
 const runnerNames = Object.keys(cfg.jobQueue.runners);
 // Config validation has made sure runners come with the database.
 if (runnerNames.length > 0) {
-  jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, isDraining: () => shuttingDown, log });
+  jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, log });
 }
 const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
 const dialInRoutes = { ...clusterRoutes, ...jobRoutes };

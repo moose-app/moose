@@ -2,7 +2,8 @@ import type { Logger } from "pino";
 import type { JiraClient } from "../integrations/jira.js";
 import type { OnyxClient } from "../integrations/onyx.js";
 import type { Transactor } from "../store/index.js";
-import { checkWrite, type WriteControls } from "../store/write-controls.js";
+import type { Tx } from "../store/index.js";
+import { checkWrite, covers, type Freeze, type WriteControls, type WriteTarget } from "../store/write-controls.js";
 
 // The writes Moose does today, behind the `writes` level: each asks right before it happens.
 
@@ -29,6 +30,20 @@ export function createGate(db: Transactor, controls: WriteControls, log: Pick<Lo
     throw new WriteRefused(d.by === "unavailable" ? "I cannot check whether writes are stopped" : d.reason);
   };
 }
+
+const JOB: WriteTarget = { kind: "write", actionType: "code" };
+
+/**
+ * Whether a runner may be handed a job, of either kind: each ends in code or a review comment. A `writes` stop holds
+ * it, and so does a freeze, unlike other writes. Ask in the claim's transaction, so a stop waits for it.
+ */
+export const createJobGate =
+  (controls: WriteControls, freezes: readonly Freeze[]) =>
+  async (tx: Tx): Promise<boolean> => {
+    if (!(await controls.check(tx, JOB)).allowed) return false;
+    const now = new Date();
+    return !freezes.some((f) => f.start <= now && now < f.end && covers(f.scope, JOB));
+  };
 
 export const gateOnyx = (c: OnyxClient, gate: WriteGate): OnyxClient => ({
   upsert: async (doc) => (await gate("kb"), c.upsert(doc)),

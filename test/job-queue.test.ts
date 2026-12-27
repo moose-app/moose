@@ -17,6 +17,9 @@ import { createJobQueue, type JobQueueOptions } from "../src/job-queue/queue.js"
 import type { NewEvent } from "../src/store/inbox.js";
 import type { Tx } from "../src/store/index.js";
 import type { NewJob } from "../src/store/jobs.js";
+import { PgWriteControls } from "../src/write-controls/postgres.js";
+import { createJobGate } from "../src/write-controls/gate.js";
+import type { Freeze } from "../src/store/write-controls.js";
 import { compositionContract, workspaceJobsContract } from "./contracts/store.js";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
@@ -129,7 +132,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
   /** A Moose serving the runners' routes. */
   async function moose(o: Partial<JobQueueOptions> = {}, port = 0) {
     let draining = false;
-    const queue = createJobQueue({ runners: RUNNERS, db, jobs, inbox: testInbox, isDraining: () => draining, log: quiet, pollWaitMs: 200, heartbeatSec: 0.05, ...o });
+    const queue = createJobQueue({ runners: RUNNERS, db, jobs, inbox: testInbox, mayClaim: async () => true, isDraining: () => draining, log: quiet, pollWaitMs: 200, heartbeatSec: 0.05, ...o });
     const server: PortServer = createPortServer({ routes: { "/runners/v1/": queue.route }, log: quiet, name: "test", drainAnswers503: false });
     await server.listen(port, "127.0.0.1");
     const address = server.server.address() as { port: number };
@@ -198,6 +201,65 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
       } finally {
         await other.close();
       }
+    });
+  });
+
+  describe("under write controls", () => {
+    const controls = new PgWriteControls();
+    const stop = (level: "actions" | "writes") => db.transaction((tx) => controls.stop(tx, { level, scope: {}, actor: "U1", reason: "drill" }));
+    const controlled = (freezes: Freeze[] = []) => moose({ mayClaim: createJobGate(controls, freezes) });
+    beforeEach(() => db.transaction(async (tx) => void (await pgTx(tx).query("TRUNCATE write_controls"))));
+
+    it("hands out no job of either kind while writes are stopped, and hands it out once resumed", async () => {
+      const m = await controlled();
+      const id = await enqueue();
+      await enqueue("review");
+      const stopId = await stop("writes");
+      expect((await m.post(KEYS.codeA, "/claim", { kind: "code" })).body).toEqual({ job: null });
+      expect((await m.post(KEYS.review, "/claim", { kind: "review" })).body).toEqual({ job: null });
+      expect((await job(id)).state).toBe("queued");
+      await db.transaction((tx) => controls.resume(tx, { stopId, actor: "U2", reason: "done" }));
+      expect((await m.post(KEYS.codeA, "/claim", { kind: "code" })).body.job?.id).toBe(id);
+    });
+
+    it("goes on handing out jobs under an actions stop", async () => {
+      const m = await controlled();
+      const id = await enqueue();
+      await stop("actions");
+      expect((await m.post(KEYS.codeA, "/claim", { kind: "code" })).body.job?.id).toBe(id);
+    });
+
+    it("hands out no job during a change freeze", async () => {
+      const m = await controlled([{ name: "release", start: new Date(Date.now() - 1000), end: new Date(Date.now() + 60_000), scope: {} }]);
+      await enqueue();
+      expect((await m.post(KEYS.codeA, "/claim", { kind: "code" })).body).toEqual({ job: null });
+    });
+
+    it("lets a running job heartbeat and report, but does not hand a lost one to another runner", async () => {
+      const m = await moose({ mayClaim: createJobGate(controls, []), leaseMs: 100, graceMs: 0 });
+      const id = await enqueue();
+      const { body } = await m.post(KEYS.codeA, "/claim", { kind: "code" });
+      await stop("writes");
+      await wait(150);
+      expect((await m.post(KEYS.codeB, "/claim", { kind: "code" })).body).toEqual({ job: null });
+      expect(await m.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).toEqual({ status: 200, body: { cancelled: false } });
+      expect((await m.post(KEYS.codeA, `/jobs/${id}/complete`, { epoch: body.lease.epoch, state: "succeeded", result: {} })).status).toBe(200);
+      expect((await job(id)).state).toBe("succeeded");
+    });
+
+    it("hands out no job when the controls cannot be read", async () => {
+      const m = await controlled();
+      const id = await enqueue();
+      const rename = (from: string, to: string) => db.transaction(async (tx) => void (await pgTx(tx).query(`ALTER TABLE ${from} RENAME TO ${to}`)));
+      await rename("write_controls", "write_controls_gone");
+      try {
+        const res = await m.post(KEYS.codeA, "/claim", { kind: "code" });
+        expect(res.status).toBeGreaterThanOrEqual(500);
+        expect(res.body.job).toBeUndefined();
+      } finally {
+        await rename("write_controls_gone", "write_controls");
+      }
+      expect((await job(id)).state).toBe("queued");
     });
   });
 

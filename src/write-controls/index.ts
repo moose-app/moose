@@ -3,7 +3,7 @@ import type { Config } from "../config/index.js";
 import type { Transactor } from "../store/index.js";
 import { createApi } from "./api.js";
 import { createCommands } from "./commands.js";
-import { createGate } from "./gate.js";
+import { createGate, createJobGate } from "./gate.js";
 import { PgWriteControls } from "./postgres.js";
 import { WriteControlService } from "./service.js";
 
@@ -12,7 +12,7 @@ const KEY_MIN_CHARS = 32;
 /** Each API key and its SRE. A missing, short or shared key stops startup. */
 function apiKeys(cfg: Config, env: NodeJS.ProcessEnv): { user: string; key: string }[] {
   const s = cfg.secrets;
-  const taken = new Set([s.o2AgentKey, s.admissionKey, ...Object.values(s.jobKeys ?? {}), ...Object.values(s.peerKeys ?? {}).flat(), ...Object.values(s.clusterKeys ?? {}).flat()]);
+  const taken = new Set([s.o2AgentKey, s.admissionKey, ...Object.values(s.jobKeys ?? {}), ...Object.values(s.peerKeys ?? {}).flat(), ...Object.values(s.clusterKeys ?? {}).flat(), ...Object.values(s.runners ?? {}).flatMap((r) => r.keys)]);
   return Object.entries(cfg.writeControls.apiKeys).map(([user, { keyFromEnv }]) => {
     const key = env[keyFromEnv];
     if (!key || key.length < KEY_MIN_CHARS) throw new Error(`writeControls.apiKeys.${user}: ${keyFromEnv} must hold at least ${KEY_MIN_CHARS} characters`);
@@ -40,6 +40,7 @@ export function createWriteControls(o: {
     controls,
     service,
     gate: createGate(db, controls, log),
+    mayClaim: createJobGate(controls, cfg.writeControls.freezes),
     command: createCommands(service, log),
     ...(keys.length && { api: createApi({ keys, service, log }) }),
   };
