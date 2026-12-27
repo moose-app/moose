@@ -1,0 +1,82 @@
+import { createHash } from "node:crypto";
+import { GitlabError, type GitlabApi } from "../integrations/gitlab.js";
+import { redact } from "../integrations/redact.js";
+import type { Receipt, Reply } from "../store/replies.js";
+import { sessionKey } from "../store/sessions.js";
+import { SendError, type ReplySender } from "./sender.js";
+
+// GitLab merge request comments. The marker is an HTML comment, which GitLab does not show.
+
+export type GitlabTarget = { kind: "gitlab"; project: string; iid: number; discussionId?: string; channel: string };
+export type GitlabBody = { text: string };
+
+const MAX_TEXT_CHARS = 100_000;
+
+export const marker = (key: string) => `<!-- moose_reply:${createHash("sha256").update(key).digest("hex")} -->`;
+
+/**
+ * A comment GitLab cannot act on: a line starting with `/` runs as a quick action (`/merge`, `/approve`) with the
+ * bot's permissions, and `@name` notifies people.
+ */
+export const inert = (text: string) => text.replace(/^([^\S\r\n]*)\//gm, "$1\\/").replace(/(^|[^\w`])@(?=\w)/g, "$1@\u200B");
+
+function parse(reply: Reply): { target: GitlabTarget; text: string } {
+  const t = reply.target as Partial<GitlabTarget>;
+  const text = (reply.body as Partial<GitlabBody> | null)?.text;
+  if (typeof t.project !== "string" || !Number.isInteger(t.iid)) throw new SendError("a GitLab target needs project and iid", "rejected");
+  if (typeof text !== "string") throw new SendError("a GitLab body needs text", "rejected");
+  return { target: t as GitlabTarget, text };
+}
+
+function sendError(what: string, err: unknown): SendError {
+  const { status, retryAfterSec, message } = err as GitlabError;
+  const outcome = status === 429 ? "rate_limited" : status === 401 ? "retry" : status !== undefined && status < 500 ? "rejected" : "unsure";
+  return new SendError(`${what}: ${message}`, outcome, status === 429 ? (retryAfterSec ?? 30) * 1000 : 0);
+}
+
+export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "addNote">, baseUrl: string): ReplySender {
+  const host = new URL(baseUrl).host;
+  const receipt = (t: GitlabTarget, noteId: number): Receipt => ({
+    ts: String(noteId),
+    url: `${baseUrl}/${t.project}/-/merge_requests/${t.iid}#note_${noteId}`,
+    ...(t.discussionId && { discussionId: t.discussionId }),
+  });
+
+  return {
+    lane: (reply) => `gitlab:${parse(reply).target.project}!${parse(reply).target.iid}`,
+
+    async find(reply, onPage) {
+      const { target } = parse(reply);
+      const wanted = marker(reply.idempotencyKey);
+      try {
+        const bot = await api.me();
+        for await (const page of api.discussions(target.project, target.iid)) {
+          // Only the bot's own note counts: anyone can type a marker.
+          const found = page.flatMap((d) => d.notes).find((n) => n.author.id === bot.id && n.body.includes(wanted));
+          if (found) return receipt(target, found.id);
+          await onPage?.();
+        }
+      } catch (err) {
+        if (!(err instanceof GitlabError)) throw err;
+        throw sendError("marker search", err);
+      }
+      return undefined;
+    },
+
+    async send(reply) {
+      const { target, text } = parse(reply);
+      const clean = inert(redact(text).text);
+      const body = `${clean.length > MAX_TEXT_CHARS ? `${clean.slice(0, MAX_TEXT_CHARS)}\n…` : clean}\n\n${marker(reply.idempotencyKey)}`;
+      try {
+        return receipt(target, (await api.addNote(target.project, target.iid, target.discussionId, body)).id);
+      } catch (err) {
+        throw sendError("comment", err);
+      }
+    },
+
+    sessionKeys: (reply) => {
+      const { target } = parse(reply);
+      return [sessionKey.gitlabMr(host, target.project, target.iid)];
+    },
+  };
+}

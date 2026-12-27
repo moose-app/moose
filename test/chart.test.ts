@@ -161,6 +161,27 @@ describe.skipIf(!helm)("chart: peers", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: gitlab", () => {
+  const on = ["config.gitlab.baseUrl=https://gitlab.example.com", "config.gitlab.projects[0]=group/project", "networkPolicy.gitlab[0].ipBlock.cidr=10.0.0.0/8"];
+
+  it("renders nothing of it unless configured", () => {
+    expect(JSON.stringify(render())).not.toContain("gitlab");
+  });
+
+  it("opens its own port, and publicly only the webhook path", () => {
+    const docs = render(...on, "gitlabIngress.enabled=true", "gitlabIngress.host=hooks.example.com");
+    expect(docs.find((d) => d.kind === "Service" && d.metadata.name.endsWith("-gitlab"))!.spec.ports).toEqual([{ name: "gitlab", port: 3003, targetPort: "gitlab" }]);
+    expect(docs.find((d) => d.kind === "Deployment")!.spec.template.spec.containers[0].ports).toContainEqual({ name: "gitlab", containerPort: 3003 });
+    const rules = docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-gitlab"))!.spec.rules;
+    expect(rules[0].http.paths.map((p: any) => p.path)).toEqual(["/gitlab/webhook"]);
+    expect(docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress).toContainEqual({ from: [{ ipBlock: { cidr: "10.0.0.0/8" } }], ports: [{ port: 3003, protocol: "TCP" }] });
+  });
+
+  it("needs a NetworkPolicy peer", () => {
+    expect(renderError(...on.slice(0, 2))).toMatch(/networkPolicy\.gitlab needs at least one peer/);
+  });
+});
+
 describe.skipIf(!helm)("chart: job runners", () => {
   it("opens the relay to them, with only their path added", () => {
     const paths = (docs: Record<string, any>[]) => docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))!.spec.rules[0].http.paths.map((p: any) => p.path);

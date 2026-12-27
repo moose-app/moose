@@ -1,6 +1,6 @@
 # neotags — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer and the job queue (§2) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2) and the GitLab comment entry with its reconciliation (§1) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 

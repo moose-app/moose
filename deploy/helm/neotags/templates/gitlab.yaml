@@ -1,0 +1,43 @@
+{{- if .Values.config.gitlab }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "neotags.fullname" . }}-gitlab
+  labels: {{- include "neotags.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "neotags.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: gitlab
+      port: {{ include "neotags.gitlabPort" . }}
+      targetPort: gitlab
+{{- if (.Values.gitlabIngress | default dict).enabled }}
+---
+# Only the webhook's path. Where GitLab is inside the cluster's network, no Ingress is needed.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "neotags.fullname" . }}-gitlab
+  labels: {{- include "neotags.labels" . | nindent 4 }}
+  {{- with .Values.gitlabIngress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.gitlabIngress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.gitlabIngress.tls }}
+  tls: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ required "gitlabIngress.host is required with gitlabIngress.enabled" .Values.gitlabIngress.host | quote }}
+      http:
+        paths:
+          - path: /gitlab/webhook
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "neotags.fullname" . }}-gitlab
+                port: { name: gitlab }
+{{- end }}
+{{- end }}

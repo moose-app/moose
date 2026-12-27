@@ -54,7 +54,7 @@ database is unreachable) its database features refuse, and it checks again every
 ## Event inbox
 
 Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
-lease with a rising number (`session_leases`). No entry stores to it yet. The worker claims only kinds it has a handler
+lease with a rising number (`session_leases`). The GitLab entry (`gitlab`) stores to it. The worker claims only kinds it has a handler
 for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
 
 The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source

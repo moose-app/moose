@@ -1,0 +1,324 @@
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { gitlabSchema } from "../src/config/gitlab.js";
+import { loadConfig } from "../src/config/index.js";
+import { Database } from "../src/db/index.js";
+import { migrate } from "../src/db/migrate.js";
+import { createGitlabEntry, GITLAB_EVENT, parseMention, WEBHOOK_PATH } from "../src/entries/gitlab.js";
+import { createPortServer, type PortServer } from "../src/entries/http.js";
+import { InboxWorker, PgInbox } from "../src/inbox/index.js";
+import { GitlabApi, type GitlabDiscussion } from "../src/integrations/gitlab.js";
+import { replyDelivery } from "../src/replies/delivery.js";
+import { gitlabReplySender, inert, marker } from "../src/replies/gitlab.js";
+import { SendError } from "../src/replies/sender.js";
+import { PgReplyOutbox } from "../src/replies/store.js";
+import { PgSessions } from "../src/sessions/pg.js";
+
+const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+const BASE = "https://gitlab.example.com";
+const SECRET = "s".repeat(32);
+const BOT = { id: 1, username: "moose" };
+const DEV = { id: 2, username: "dev" };
+const GUEST = { id: 3, username: "guest" };
+const OUTSIDER = { id: 4, username: "outsider" };
+const LEVELS: Record<number, number> = { [DEV.id]: 30, [GUEST.id]: 10 };
+
+/** The part of GitLab the entry calls, for one project with merge request !7. */
+function fakeGitlab() {
+  const discussions: GitlabDiscussion[] = [];
+  const posted: { url: string; body: string }[] = [];
+  let next = 100;
+  let status = 200;
+
+  const comment = (author: typeof BOT, body: string, o: { system?: boolean; agoMs?: number; discussion?: string } = {}) => {
+    const note = { id: next++, body, system: o.system ?? false, author, created_at: new Date(Date.now() - (o.agoMs ?? 0)).toISOString() };
+    const existing = discussions.find((d) => d.id === o.discussion);
+    if (existing) existing.notes.push(note);
+    else discussions.push({ id: `d${note.id}`, notes: [note] });
+    return note;
+  };
+
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    expect((init?.headers as Record<string, string>)["private-token"]).toBe("tok");
+    expect(init?.redirect).toBe("error");
+    if (status !== 200) return new Response("{}", { status, headers: { "retry-after": "7" } });
+    const path = url.pathname.replace("/api/v4", "");
+    if (path === "/user") return Response.json(BOT);
+    const member = /^\/projects\/group%2Fproject\/members\/all\/(\d+)$/.exec(path);
+    if (member) {
+      const level = LEVELS[Number(member[1])];
+      return level ? Response.json({ state: "active", access_level: level }) : new Response("{}", { status: 404 });
+    }
+    if (path === "/projects/group%2Fproject/merge_requests") return Response.json([{ iid: 7 }]);
+    const mr = /^\/projects\/group%2Fproject\/merge_requests\/7(\/discussions(?:\/(\w+))?(\/notes)?|\/notes)$/.exec(path);
+    if (!mr) return new Response("{}", { status: 404 });
+    if (init?.method === "POST") {
+      const { body } = JSON.parse(String(init.body)) as { body: string };
+      posted.push({ url: path, body });
+      return Response.json(comment(BOT, body, { discussion: mr[2] }), { status: 201 });
+    }
+    // One discussion per page, to go through the paging.
+    const page = Number(url.searchParams.get("page"));
+    return Response.json(discussions.slice(page - 1, page), { headers: { "x-next-page": page < discussions.length ? String(page + 1) : "" } });
+  };
+
+  return { api: new GitlabApi({ baseUrl: BASE, token: "tok", fetch }), discussions, posted, comment, fail: (s: number) => (status = s) };
+}
+
+const hook = (note: { id: number; body: string }, user: { id: number }, o: { project?: string; type?: string } = {}) => ({
+  object_kind: "note",
+  user,
+  project: { path_with_namespace: o.project ?? "group/project" },
+  merge_request: { iid: 7 },
+  object_attributes: { id: note.id, note: note.body, noteable_type: o.type ?? "MergeRequest", system: false, action: "create" },
+});
+
+describe("mentions", () => {
+  it.each([
+    ["@moose review", "review"],
+    ["please @Moose, review this", "review"],
+    ["@moose why does this retry?", "question"],
+    ["thanks @moose.", "question"],
+    ["@moose what do you think? @moose review", "review"],
+    ["@moose-bot review", undefined],
+    ["@moose.dev review", undefined],
+    ["mail a@moose review", undefined],
+    ["> @moose review", undefined],
+    ["run `@moose review`", undefined],
+    ["```\n@moose review\n```", undefined],
+    ["```\n@moose review", undefined],
+    [">>>\n@moose review\n>>>\nok", undefined],
+    ["<!-- @moose review -->", undefined],
+  ])("%j -> %s", (text, want) => {
+    expect(parseMention(text, "moose")).toBe(want);
+  });
+
+  it("reads a hostile megabyte comment quickly", () => {
+    const started = Date.now();
+    for (const filler of ["<!--", "\n", " ", "> ", "```\n", "@moose ", "`"]) parseMention(`@moose${filler.repeat(1_000_000 / filler.length)}x`, "moose");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("leaves nothing GitLab would act on in a comment", () => {
+    expect(inert("/merge\n  /approve\n@all see a/b and x@example.com")).toBe("\\/merge\n  \\/approve\n@\u200Ball see a/b and x@example.com");
+  });
+});
+
+describe("gitlab config", () => {
+  const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DATABASE_URL: "postgres://x", GITLAB_TOKEN: "t", GITLAB_WEBHOOK_SECRET: SECRET };
+  const load = (yaml: string, e: Record<string, string> = env) => loadConfig({ ...e, NEOTAGS_CONFIG: "c" }, () => yaml);
+  const gitlab = `gitlab: { baseUrl: "${BASE}/", projects: [group/project] }\n`;
+  const database = "database: { urlFromEnv: DATABASE_URL }\n";
+
+  it("is off unless configured", () => {
+    expect(load("{}", { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x" }).gitlab).toBeUndefined();
+  });
+  it("needs the database, https, projects and a long secret", () => {
+    expect(load(database + gitlab).gitlab).toMatchObject({ baseUrl: BASE, minAccessLevel: "developer", port: 3003 });
+    expect(() => load(gitlab)).toThrow(/needs database/);
+    expect(() => load(database + gitlab, { ...env, GITLAB_WEBHOOK_SECRET: "short" })).toThrow(/32 characters/);
+    expect(() => load(database + gitlab.replace("https", "http"))).toThrow();
+    expect(() => load(database + gitlab.replace("group/project", ""))).toThrow();
+    expect(() => load(database + gitlab.replace("] }", "], port: 3000 }"))).toThrow(/other ports/);
+  });
+});
+
+const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const s = createServer().listen(0, () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+
+describe.skipIf(!admin)("gitlab entry", () => {
+  const name = `t_gitlab_${randomBytes(6).toString("hex")}`;
+  const cfg = gitlabSchema.parse({ baseUrl: BASE, projects: ["group/project"] });
+  const inbox = new PgInbox();
+  const outbox = new PgReplyOutbox();
+  const sessions = new PgSessions();
+  let db: Database;
+  let url: string;
+  let port: PortServer;
+  let at: string;
+  let gitlab: ReturnType<typeof fakeGitlab>;
+  let entry: ReturnType<typeof createGitlabEntry>;
+
+  async function sql(to: string, text: string) {
+    const c = new pg.Client({ connectionString: to });
+    await c.connect();
+    try {
+      return await c.query(text);
+    } finally {
+      await c.end();
+    }
+  }
+  const events = async () => (await sql(url, "SELECT payload, state FROM inbox_events ORDER BY seq")).rows;
+
+  beforeAll(async () => {
+    await sql(admin!, `CREATE DATABASE ${name}`);
+    const u = new URL(admin!);
+    u.pathname = `/${name}`;
+    url = u.href;
+    await migrate({ url, log: quiet });
+    db = new Database({ url, poolSize: 5, queryTimeoutMs: 2000, log: quiet });
+    port = createPortServer({ routes: { "/gitlab/": (req, res) => entry.route(req, res) }, log: quiet, name: "gitlab" });
+    await port.listen(0, "127.0.0.1");
+    at = `http://127.0.0.1:${(port.server.address() as AddressInfo).port}${WEBHOOK_PATH}`;
+  });
+  beforeEach(async () => {
+    await sql(url, "TRUNCATE inbox_events, session_leases, reply_outbox, gitlab_reconcile, sessions CASCADE");
+    gitlab = fakeGitlab();
+    entry = createGitlabEntry({ cfg, secret: SECRET, api: gitlab.api, db, inbox, sessions, outbox, log: quiet });
+  });
+  afterAll(async () => {
+    await port.close(0);
+    await db.close();
+    await sql(admin!, `DROP DATABASE ${name} WITH (FORCE)`);
+  });
+
+  const send = async (body: unknown, token: string | undefined = SECRET) =>
+    (await fetch(at, { method: "POST", headers: { ...(token !== undefined && { "x-gitlab-token": token }) }, body: JSON.stringify(body) })).status;
+
+  /** Runs what is queued, then delivers the replies. */
+  async function work() {
+    const worker = new InboxWorker({ db, inbox, holder: "w", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
+    worker.handle(GITLAB_EVENT, entry.handler);
+    worker.start();
+    await expect.poll(async () => (await events()).every((e) => e.state === "done")).toBe(true);
+    await worker.drain(1000);
+    const delivery = replyDelivery({ db, outbox, sessions, holder: "w", log: quiet, senders: { gitlab: gitlabReplySender(gitlab.api, BASE) }, laneGapMs: 0 });
+    await (await delivery.tick()).done;
+  }
+
+  it("is wired up by the server, on its own port", async () => {
+    const config = join(mkdtempSync(join(tmpdir(), "gitlab-")), "config.yaml");
+    const listen = await freePort();
+    writeFileSync(config, `slack: { port: ${await freePort()} }\ndatabase: { urlFromEnv: DATABASE_URL }\ngitlab: { baseUrl: "https://gitlab.invalid", projects: [group/project], port: ${listen} }`);
+    const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: url, GITLAB_TOKEN: "t", GITLAB_WEBHOOK_SECRET: SECRET };
+    const server = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
+    try {
+      const post = (token: string) =>
+        fetch(`http://127.0.0.1:${listen}${WEBHOOK_PATH}`, { method: "POST", headers: { "x-gitlab-token": token }, body: "{}" }).then((r) => r.status, () => 0);
+      await expect.poll(() => post("x".repeat(32)), { timeout: 30_000, interval: 100 }).toBe(401);
+      expect(await post(SECRET)).toBe(200);
+    } finally {
+      server.kill("SIGKILL");
+    }
+  }, 40_000);
+
+  it("answers a member's command in its discussion, once however often the webhook comes", async () => {
+    const note = gitlab.comment(DEV, "@moose review");
+    for (let i = 0; i < 3; i++) expect(await send(hook(note, DEV))).toBe(200);
+    await work();
+    expect(await send(hook(note, DEV))).toBe(200);
+    await work();
+    expect(gitlab.posted).toHaveLength(1);
+    expect(gitlab.posted[0]!.url).toBe(`/projects/group%2Fproject/merge_requests/7/discussions/d${note.id}/notes`);
+    expect(gitlab.posted[0]!.body).toContain("Code review is not available yet");
+    const session = await db.transaction((tx) => sessions.find(tx, "gitlab:gitlab.example.com:group/project:mr:7"));
+    expect(await db.transaction((tx) => outbox.list(tx, session!))).toMatchObject([{ state: "sent", target: { iid: 7 } }]);
+    // The webhook's body is not stored.
+    expect((await events())[0]!.payload).toEqual({ project: "group/project", iid: 7, noteId: note.id });
+  });
+
+  it("refuses a wrong or missing secret with 401 and stores nothing", async () => {
+    const note = gitlab.comment(DEV, "@moose review");
+    expect(await send(hook(note, DEV), "x".repeat(32))).toBe(401);
+    expect(await send(hook(note, DEV), "")).toBe(401);
+    expect((await fetch(at, { method: "POST", body: "{}" })).status).toBe(401);
+    expect(await events()).toEqual([]);
+  });
+
+  it("stores nothing for another project, its own comments, issues or comments without a mention", async () => {
+    const note = gitlab.comment(DEV, "@moose review");
+    expect(await send(hook(note, DEV, { project: "group/other" }))).toBe(200);
+    expect(await send(hook(note, BOT))).toBe(200);
+    expect(await send(hook(note, DEV, { type: "Issue" }))).toBe(200);
+    expect(await send(hook({ id: 999, body: "looks good" }, DEV))).toBe(200);
+    expect(await send({ object_kind: "merge_request" })).toBe(200);
+    expect(await send(null)).toBe(200);
+    expect(await events()).toEqual([]);
+  });
+
+  it("does not answer those without permission", async () => {
+    for (const user of [GUEST, OUTSIDER]) expect(await send(hook(gitlab.comment(user, "@moose review"), user))).toBe(200);
+    await work();
+    expect(gitlab.posted).toEqual([]);
+    expect(entry.render()).toContain("neotags_gitlab_denied_total 2");
+  });
+
+  it("acts on GitLab's author and text, not the webhook's", async () => {
+    const theirs = gitlab.comment(OUTSIDER, "@moose review");
+    const plain = gitlab.comment(DEV, "no mention here");
+    await send(hook(theirs, DEV));
+    await send(hook({ id: plain.id, body: "@moose review" }, DEV));
+    await send(hook({ id: 4242, body: "@moose review" }, DEV));
+    await work();
+    expect(gitlab.posted).toEqual([]);
+  });
+
+  it("answers a question in Chinese when asked in Chinese", async () => {
+    await send(hook(gitlab.comment(DEV, "@moose 这里为什么要重试？"), DEV));
+    await work();
+    expect(gitlab.posted[0]!.body).toContain("暂时还不能回答");
+  });
+
+  it("finds by reconciliation the comments whose webhook never came", async () => {
+    const missed = gitlab.comment(DEV, "@moose review", { agoMs: 9 * 60_000 });
+    gitlab.comment(DEV, "@moose review", { agoMs: 3 * 3_600_000 }); // before the first pass's window
+    gitlab.comment(DEV, "@moose review"); // its webhook may still be on the way
+    gitlab.comment(BOT, "@moose review", { agoMs: 5 * 60_000 });
+    gitlab.comment(DEV, "@moose review", { agoMs: 5 * 60_000, system: true });
+    await entry.reconcile();
+    await entry.reconcile();
+    expect((await events()).map((e) => e.payload.noteId)).toEqual([missed.id]);
+    expect(entry.render()).toContain('neotags_gitlab_events_total{via="reconcile"} 1');
+    // The late webhook of a reconciled comment changes nothing.
+    await send(hook(missed, DEV));
+    await work();
+    expect(gitlab.posted).toHaveLength(1);
+  });
+
+  it("reads back to the last good pass after an outage, but not past a day", async () => {
+    await sql(url, "INSERT INTO gitlab_reconcile VALUES ('gitlab.example.com:group/project', now() - interval '3 days')");
+    const within = gitlab.comment(DEV, "@moose review", { agoMs: 20 * 3_600_000 });
+    gitlab.comment(DEV, "@moose review", { agoMs: 30 * 3_600_000 });
+    gitlab.fail(502);
+    await entry.reconcile();
+    expect(entry.render()).toContain("neotags_gitlab_reconcile_failures_total 1");
+    gitlab.fail(200);
+    await entry.reconcile();
+    expect((await events()).map((e) => e.payload.noteId)).toEqual([within.id]);
+  });
+
+  it("answers 503 while GitLab cannot say who the bot is", async () => {
+    gitlab.fail(500);
+    expect(await send(hook({ id: 5, body: "@moose review" }, DEV))).toBe(503);
+    gitlab.fail(200);
+    expect(await send(hook(gitlab.comment(DEV, "@moose review"), DEV))).toBe(200);
+  });
+
+  it("finds its own earlier reply by the marker, not another's copy of it", async () => {
+    const sender = gitlabReplySender(gitlab.api, BASE);
+    const reply = { idempotencyKey: "k", target: { kind: "gitlab", project: "group/project", iid: 7 }, body: { text: "/merge" } } as never;
+    gitlab.comment(DEV, `copied ${marker("k")}`);
+    expect(await sender.find(reply)).toBeUndefined();
+    const receipt = await sender.send(reply);
+    expect(gitlab.posted[0]).toMatchObject({ url: "/projects/group%2Fproject/merge_requests/7/notes", body: `\\/merge\n\n${marker("k")}` });
+    expect(await sender.find(reply)).toEqual(receipt);
+    for (const [status, outcome] of [[429, "rate_limited"], [403, "rejected"], [401, "retry"], [502, "unsure"]] as const) {
+      gitlab.fail(status);
+      await expect(sender.send(reply)).rejects.toSatisfy((e) => e instanceof SendError && e.outcome === outcome);
+    }
+  });
+});

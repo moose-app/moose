@@ -29,7 +29,11 @@ import { PgSessions } from "./sessions/pg.js";
 import { startRetention } from "./sessions/retention.js";
 import { createTimerWorker } from "./timers/index.js";
 import { PgTimers } from "./timers/store.js";
+import { createGitlabEntry, GITLAB_EVENT, type GitlabEntry } from "./entries/gitlab.js";
 import { createO2Entry } from "./entries/o2.js";
+import { GitlabApi } from "./integrations/gitlab.js";
+import { gitlabReplySender } from "./replies/gitlab.js";
+import { PgReplyOutbox } from "./replies/store.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
 import { createReplyDelivery } from "./replies/index.js";
 import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
@@ -123,7 +127,21 @@ void database?.start();
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
 const retention = database && startRetention(database, log);
-const replies = database && createReplyDelivery({ db: database, slackToken: cfg.secrets.slackBotToken, holder: pod, log, sessions: new PgSessions() });
+// Config validation has made sure GitLab comes with the database.
+const gitlabApi = cfg.gitlab && new GitlabApi({ baseUrl: cfg.gitlab.baseUrl, token: cfg.secrets.gitlab!.token });
+const replies =
+  database &&
+  createReplyDelivery({
+    db: database,
+    slackToken: cfg.secrets.slackBotToken,
+    holder: pod,
+    log,
+    sessions: new PgSessions(),
+    ...(gitlabApi && { senders: { gitlab: gitlabReplySender(gitlabApi, cfg.gitlab!.baseUrl) } }),
+  });
+let gitlab: GitlabEntry | undefined;
+let gitlabPort: PortServer | undefined;
+let gitlabReconciler: Poller | undefined;
 // Started once the handlers are registered; declared here for a shutdown that arrives first.
 let timers: Poller | undefined;
 
@@ -222,6 +240,9 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   retention?.stop();
   port?.drain();
   relayPort?.drain();
+  gitlabPort?.drain();
+  // Not awaited: a pass can take long, and the next Pod's covers what it leaves.
+  void gitlabReconciler?.stop();
   try {
     await slackEntry.stop(); // stop accepting new events
   } catch (err) {
@@ -268,6 +289,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   }
   await port?.close();
   await relayPort?.close();
+  await gitlabPort?.close();
   await sessionLock?.releaseAll();
   redis?.disconnect();
   await database?.close().catch((err: unknown) => log.warn({ err }, "failed to close the database pool"));
@@ -285,6 +307,21 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
 // Registered before anything listens: a SIGTERM during startup (the agent API is already taking runs while Slack
 // connects) still drains instead of killing runs mid-flight.
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shutdown(sig));
+
+// The GitLab entry: its own port, so that exposing the webhook exposes nothing else.
+if (cfg.gitlab) {
+  gitlab = createGitlabEntry({
+    cfg: cfg.gitlab,
+    secret: cfg.secrets.gitlab!.webhookSecret,
+    api: gitlabApi!,
+    db: database!,
+    inbox: inbox!.inbox,
+    sessions: new PgSessions(),
+    outbox: new PgReplyOutbox(),
+    log,
+  });
+  inbox!.worker.handle(GITLAB_EVENT, gitlab.handler);
+}
 
 // Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the same port as the peers.
 const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
@@ -452,6 +489,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(cfg.catalog.path && { catalog: catalog?.metrics ?? new CatalogMetrics(true) }),
       ...(database && { database }),
       ...(inbox && { inbox: inbox.worker }),
+      ...(gitlab && { gitlab }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
@@ -460,7 +498,13 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   }
 }
 
-// After the handlers are registered (none yet: nothing is claimed).
+if (gitlab) {
+  gitlabPort = createPortServer({ routes: { "/gitlab/": gitlab.route }, log, name: "gitlab webhook" });
+  await gitlabPort.listen(cfg.gitlab!.port);
+  gitlabReconciler = gitlab.startReconciling();
+  log.info({ port: cfg.gitlab!.port, projects: cfg.gitlab!.projects }, "gitlab entry listening");
+}
+// After the handlers are registered.
 inbox?.worker.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));

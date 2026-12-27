@@ -106,6 +106,12 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   urlFromEnv: DATABASE_URL      # the runtime account; `migrate` uses DATABASE_MIGRATION_URL
 #   poolSize: 10                  # connections per Pod
 #   queryTimeoutMs: 2000
+# gitlab:                         # merge request comments that mention the bot (README "GitLab"); needs database.
+#   baseUrl: https://gitlab.example.com   # https only. Env: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET
+#   projects: [group/project]     # no other project is answered
+#   minAccessLevel: developer     # reporter | developer | maintainer
+#   port: 3003                    # webhooks: POST /gitlab/webhook
+#   reconcileSec: 300             # look for missed webhooks this often
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
 #   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);
