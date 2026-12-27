@@ -10,7 +10,7 @@ bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the 
   a signed cookie that lasts `CONSOLE_SESSION_HOURS`: a removed account keeps its access (reading, and adding notes
   when they are on) until then.
 - **The task API key stays in the server.** The browser reaches only the reads listed in `server/app.ts`.
-- **Writes:** none, except a note with `CONSOLE_NOTES=true`, recorded as `<caller>:<signed-in email>`.
+- **Writes:** none, except a note with `CONSOLE_NOTES=true`, recorded as `<caller>:<signed-in email>` (characters the API refuses become `:` and their hex code).
 - **My tasks** lists tasks whose owner is your email. `tasks add` records it when Slack gives one; tasks made before,
   or by an account without one, are owned as `slack:<user id>` and do not show there.
 - Pages read again every 4 seconds. Times show in the viewer's time zone.
