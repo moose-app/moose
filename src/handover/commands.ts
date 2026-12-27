@@ -170,10 +170,19 @@ export class HandoverCommands {
     if (!usable) return `I can't hand a task to <@${to}>: they must be a company member who may use me.`;
 
     let skipped = 0;
+    let dropped = 0;
     const found = await this.o.db.transaction(async (tx) => {
       if (which === "all") {
         const mine: TaskRecord[] = [];
         for (const owner of me.aliases) mine.push(...(await this.o.tasks.list(tx, { owner, state: OPEN })));
+        // `send all` must not reach whoever an earlier run named.
+        for (const old of await this.handovers.draftsForOthers(tx, mine.map((t) => t.id), me.user, to, toTeam)) {
+          await this.o.tasks.locked(tx, old.taskId);
+          if ((await this.handovers.get(tx, old.id, true))?.state !== "draft") continue;
+          await this.handovers.move(tx, old.id, "withdrawn");
+          await this.o.tasks.recordHandover(tx, old.taskId, `slack:${me.user}`, { step: "withdrawn", handover: old.id });
+          dropped++;
+        }
         // Before the limit, so that the next run reaches the rest and keeps what was edited.
         const taken = await this.handovers.taken(tx, mine.map((t) => t.id), me.user);
         skipped = taken.size;
@@ -202,14 +211,17 @@ export class HandoverCommands {
     const receiverEmail = receiver.ok ? receiver.email : undefined;
     const drafts: string[] = [];
     for (const t of found.slice(0, MAX_BULK)) {
-      drafts.push(await this.draft(t, slack, me, { user: to, team: toTeam, channels, ...(receiverEmail && { email: receiverEmail }) }, task.botUserId ?? ""));
+      drafts.push(await this.draft(t, slack, me, { user: to, team: toTeam, channels, ...(receiverEmail && { email: receiverEmail }) }, task.botUserId ?? "", which === "all"));
     }
     if (found.length > MAX_BULK) drafts.push(`${found.length - MAX_BULK} more open tasks: run it again for the next ${MAX_BULK}.`);
+    // Ids and titles only: ten notes overrun a Slack message.
+    if (which === "all") drafts.push("Read each with `handover show <id>`, then `handover send <id>` or `handover send all`.");
+    if (dropped) drafts.push(`Withdrew ${dropped} earlier drafts made for someone else or another team.`);
     if (already) drafts.push(already);
-    return drafts.join("\n\n");
+    return drafts.join(which === "all" ? "\n" : "\n\n");
   }
 
-  private async draft(t: TaskRecord, slack: SlackReader, me: Sender, to: Receiver, botUserId: string): Promise<string> {
+  private async draft(t: TaskRecord, slack: SlackReader, me: Sender, to: Receiver, botUserId: string, brief: boolean): Promise<string> {
     const refusal = (x: TaskRecord) =>
       !x.owner || !me.aliases.includes(x.owner)
         ? `Only its owner can hand over \`${x.id}\`.`
@@ -242,6 +254,7 @@ export class HandoverCommands {
       return h;
     });
     if (typeof made === "string") return made;
+    if (brief) return `• \`${made.id}\` draft for <@${to.user}>, not sent: *${escape(t.title)}*`;
     return `Draft for <@${to.user}>, not sent yet:\n${renderNote(t.title, made.note)}\nCheck it, then \`handover send ${made.id}\` (or \`handover edit ${made.id} <field> <text>\`, \`handover withdraw ${made.id}\`).`;
   }
 
@@ -428,7 +441,13 @@ export class HandoverCommands {
     for (const due of await this.o.db.transaction((tx) => this.handovers.unanswered(tx, afterMs))) {
       const reminded = await this.o.db.transaction(async (tx) => {
         const t = await this.o.tasks.locked(tx, due.taskId);
-        if (!t?.owner || t.state === "done" || t.state === "cancelled") return false;
+        // Nobody can take over an ended task: close its offer, or every poll finds it again.
+        if (!t?.owner || t.state === "done" || t.state === "cancelled") {
+          if ((await this.handovers.get(tx, due.id, true))?.state !== "offered") return false;
+          await this.handovers.move(tx, due.id, "withdrawn");
+          await this.o.tasks.recordHandover(tx, due.taskId, "code", { step: "withdrawn", handover: due.id });
+          return false;
+        }
         const h = await this.handovers.markReminded(tx, due.id, t.owner);
         if (!h) return false;
         await this.o.tasks.recordHandover(tx, t.id, "code", { step: "reminded", handover: h.id });

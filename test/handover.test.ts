@@ -56,6 +56,13 @@ it("drops every id the note does not list, grouped ones too", async () => {
   expect(note.ruledOut).toBe("a  b [E1] c [E1]");
 });
 
+it("leaves a code in the title, and in text drafted without a triage", async () => {
+  const s = { title: "Washer stops with (E15)", transcripts: ["x"] };
+  const note = await draftNote(llm(JSON.stringify({ done: "reset [E101]" })), s, () => {});
+  expect(note).toMatchObject({ goal: s.title, done: "reset [E101]" });
+  expect((await draftNote(llm("{}"), { ...s, memory }, () => {})).goal).toBe(s.title);
+});
+
 it("answers `handover` to the sender alone", async () => {
   const sent: unknown[] = [];
   const notifier = { reply: async () => void sent.push("reply"), react: async () => {}, ephemeral: async (_t: unknown, user: string, text: string) => void sent.push([user, text]) };
@@ -143,7 +150,7 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     },
     channel: async (id: string) => ({ id, name: id, kind: id.startsWith("CPUB") ? "public" : "private" }),
     permalink: async (c: string, ts: string) => `https://example.com/${c}/${ts}`,
-    thread: async (c: string) => c === "CPUBNOREAD" ? Promise.reject(new Error("not_in_channel")) : [{ ts: "1.0", userName: "a", text: c === "CPUB" ? "public words" : "secret words", files: [], bot: false }],
+    thread: async (c: string, ts: string) => c === "CPUBNOREAD" ? Promise.reject(new Error("not_in_channel")) : [{ ts: "1.0", userName: "a", text: c === "CPUB" ? `public words ${ts}` : "secret words", files: [], bot: false }],
   } as unknown as SlackReader;
 
   const say = (user: string, text: string, o: { channel?: string; thread?: string } = {}) =>
@@ -235,7 +242,11 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     await task("CPUB", "slack:UANN", "1.0");
     await task("CPUB", "uann@example.com", "2.0");
     await task("CPUB", "slack:UEVE", "3.0");
-    await say("UANN", "handover all <@UBOB>");
+    const drafts = await say("UANN", "handover all <@UBOB>");
+    // Ids and titles only; `show` has the note.
+    expect(drafts).toContain(await handoverId());
+    expect(drafts).not.toContain("why now?");
+    expect(await say("UANN", `handover show ${await handoverId()}`)).toContain("why now?");
     expect(await say("UANN", "handover send all")).toMatch(/Sent to[\s\S]*Sent to/);
     expect((await dms()).map((d) => d.to)).toEqual(["DUBOB", "DUBOB"]);
   });
@@ -250,6 +261,34 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     expect(await sql("SELECT 1 FROM task_handovers WHERE state = 'draft'")).toHaveLength(12);
     expect(await sql("SELECT 1 FROM task_handovers WHERE note->>'done' = 'kept'")).toHaveLength(1);
     expect(await say("UANN", "handover all <@UBOB>")).toContain("12 of your open tasks already have");
+  });
+
+  it("sends nothing to whoever an earlier `handover all` named", async () => {
+    for (let i = 1; i <= 12; i++) await task("CPUB", "slack:UANN", `${i}.0`);
+    await say("UANN", "handover all <@UEVE>");
+    await say("UANN", "handover all <@UEVE>");
+    const again = await say("UANN", "handover all <@UBOB>");
+    expect(again).toContain("Withdrew 12 earlier drafts");
+    expect(again).toContain("2 more open tasks");
+    await say("UANN", "handover send all");
+    expect((await dms()).map((d) => d.to)).toEqual(Array(10).fill("DUBOB"));
+    // Another team is another offer.
+    await sql("TRUNCATE task_handovers");
+    await say("UANN", "handover all <@UBOB>");
+    expect(await say("UANN", "handover all <@UBOB> team=dev")).toContain("Withdrew 10 earlier drafts");
+    expect(await sql("SELECT 1 FROM task_handovers WHERE state = 'draft' AND to_team IS NULL")).toEqual([]);
+  }, 30_000);
+
+  it("closes an unanswered offer of a task that ended", async () => {
+    const id = await task();
+    await say("UANN", `handover ${id} <@UBOB>`);
+    await say("UANN", "handover send all");
+    await sql("UPDATE task_handovers SET offered_at = now() - interval '31 minutes'");
+    await tx((t) => tasks.cancel(t, id, "test"));
+    await commands.remind();
+    expect((await sql("SELECT state FROM task_handovers"))[0].state).toBe("withdrawn");
+    expect((await dms()).map((d) => d.to)).toEqual(["DUBOB"]);
+    expect(await steps(id)).toEqual(["drafted", "offered", "withdrawn"]);
   });
 
   it("takes one person's two forms of owner for the same", async () => {
@@ -289,6 +328,7 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     // One Slack refused, one over the limit of three.
     expect(draft).toContain("Not read: 2 thread");
     expect(draft).toContain("why now?");
+    expect(prompts[0]!.text.match(/public words [\d.]+/g)).toEqual(["public words 4.0", "public words 3.0", "public words 2.0"]);
   });
 
   it("says when Slack could not be asked about the receiver, or opened no DM", async () => {

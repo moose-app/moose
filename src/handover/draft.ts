@@ -87,7 +87,12 @@ export async function draftNote(llm: LlmClient | undefined, s: Sources, onError:
         .map((id) => `[${id}]`)
         .join(""),
     );
-  const fields = Object.fromEntries(FIELDS.map((f) => [f, clean(cited(drafted?.[f] || known[f]))])) as Record<Field, string>;
+  // Without a triage, "(E15)" is the text's own code; the title always is.
+  const field = (f: Field) => {
+    const text = drafted?.[f] || known[f];
+    return answer && !(f === "goal" && !drafted?.goal) ? cited(text) : text;
+  };
+  const fields = Object.fromEntries(FIELDS.map((f) => [f, clean(field(f))])) as Record<Field, string>;
   if (s.personNextStep) fields.nextStep = clean(s.personNextStep);
   return { ...fields, evidence };
 }

@@ -78,6 +78,16 @@ export class PgHandovers {
     return !!rowCount;
   }
 
+  /** The user's drafts of these tasks for another receiver or team. */
+  async draftsForOthers(tx: Tx, taskIds: string[], user: string, to: string, toTeam: string | null): Promise<{ id: string; taskId: string }[]> {
+    const { rows } = await pgTx(tx).query<{ id: string; task_id: string }>(
+      `SELECT id, task_id FROM task_handovers WHERE task_id = ANY($1::uuid[]) AND from_user = $2 AND state = 'draft'
+       AND (to_user <> $3 OR to_team IS DISTINCT FROM $4) ORDER BY task_id`,
+      [taskIds, user, to, toTeam],
+    );
+    return rows.map((r) => ({ id: r.id, taskId: r.task_id }));
+  }
+
   /** Which of these tasks the user has a draft of, or anyone an offer. */
   async taken(tx: Tx, taskIds: string[], user: string): Promise<Set<string>> {
     const { rows } = await pgTx(tx).query<{ task_id: string }>(
