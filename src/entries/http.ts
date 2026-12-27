@@ -103,7 +103,8 @@ export function createPortServer(o: {
     route(req, res).catch((err: unknown) => {
       // Routes answer their own errors, except one: without the database an asynchronous entry stores nothing and
       // lets the sender retry. Anything else here is a bug in a route.
-      if (res.destroyed || req.destroyed) return;
+      // The socket, not the request: reading the body to its end destroys that.
+      if (res.destroyed || req.socket.destroyed) return;
       log.error({ err }, `${o.name} request failed`);
       if (res.headersSent) return void res.end();
       if (err instanceof DatabaseUnavailable) {

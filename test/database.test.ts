@@ -26,6 +26,7 @@ function migrations(files: Record<string, string>): string {
 describe.skipIf(!admin)("PostgreSQL", () => {
   const dbs: Database[] = [];
   const created: string[] = [];
+  const roles: string[] = [];
 
   async function sql(url: string, text: string): Promise<pg.QueryResult> {
     const c = new pg.Client({ connectionString: url });
@@ -66,6 +67,7 @@ describe.skipIf(!admin)("PostgreSQL", () => {
   afterAll(async () => {
     await Promise.all(dbs.map((d) => d.close()));
     for (const name of created) await sql(admin!, `DROP DATABASE ${name} WITH (FORCE)`);
+    for (const role of roles) await sql(admin!, `DROP ROLE IF EXISTS ${role}`);
   });
 
   it("commits a transaction's writes together or not at all", async () => {
@@ -97,6 +99,44 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     ).rejects.toThrow("rolled back");
     expect(await count(db)).toBe(2);
     expect(db.render()).toContain('neotags_db_errors_total{kind="query"} 1');
+  });
+
+  it("runs nothing a branch queues after the transaction has failed", async () => {
+    const db = open(url, { poolSize: 1 });
+    let late!: Promise<unknown>;
+    await expect(
+      db.transaction((tx) => {
+        late = (async () => {
+          await q(tx, "SELECT pg_sleep(0.1)");
+          await q(tx, "INSERT INTO t VALUES (9)");
+        })().catch(() => {});
+        return Promise.all([Promise.reject(new Error("no")), late]);
+      }),
+    ).rejects.toThrow("no");
+    await late;
+    expect(await count(db)).toBe(2);
+  });
+
+  const pid = (db: Database) => db.transaction(async (tx) => (await q(tx, "SELECT pg_backend_pid() AS pid")).rows[0]!.pid as number);
+
+  it("takes a read-only server as unavailable and drops the connection", async () => {
+    const db = open(url, { poolSize: 1 });
+    const before = await pid(db);
+    await expect(
+      db.transaction(async (tx) => {
+        await q(tx, "SET TRANSACTION READ ONLY");
+        await q(tx, "INSERT INTO t VALUES (8)");
+      }),
+    ).rejects.toBeInstanceOf(DatabaseUnavailable);
+    expect(await pid(db)).not.toBe(before);
+  });
+
+  it("reports a value it cannot send as the bug it is, not as an outage", async () => {
+    const db = open(url, { poolSize: 1 });
+    const before = await pid(db);
+    await expect(db.transaction((tx) => pgTx(tx).query("SELECT $1::jsonb", [{ n: 1n }]))).rejects.toThrow(TypeError);
+    expect(await pid(db)).toBe(before);
+    expect(db.render()).toContain('neotags_db_errors_total{kind="unavailable"} 0');
   });
 
   it("ends a query past the timeout and keeps serving", async () => {
@@ -161,6 +201,21 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     await expect(migrate({ url: u, dir: migrations({ "c.sql": "" }), log: quiet })).rejects.toThrow("name it");
   });
 
+  it("gives up on a locked table instead of queueing everyone behind the migration", async () => {
+    const u = await fresh();
+    const a = { "20260101000000_a.sql": "CREATE TABLE a (id int)" };
+    await migrate({ url: u, dir: migrations(a), log: quiet });
+    const reader = new pg.Client({ connectionString: u });
+    await reader.connect();
+    await reader.query("BEGIN; SELECT * FROM a");
+    try {
+      const dir = migrations({ ...a, "20260201000000_b.sql": "ALTER TABLE a ADD COLUMN n int" });
+      await expect(migrate({ url: u, dir, log: quiet, lockTimeoutMs: 200 })).rejects.toThrow("lock timeout");
+    } finally {
+      await reader.end();
+    }
+  });
+
   it("runs each migration once when two processes migrate at once", async () => {
     const u = await fresh();
     // Slow enough that the second process arrives while the first is inside.
@@ -172,14 +227,24 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     expect((await sql(u, "SELECT count(*) FROM once")).rows[0].count).toBe("1");
   }, 30_000);
 
-  it("gives the runtime account rows and no schema", async () => {
-    const u = await fresh();
-    await sql(u, readFileSync("deploy/postgres/roles.sql", "utf8"));
+  // As on a managed server: the administrator has CREATEROLE and owns the database, and is no superuser. Role names
+  // of the test's own, since roles belong to the server and one here may be a real Moose's.
+  it("sets up the two accounts as a non-superuser administrator: rows for one, the schema for the other", async () => {
+    const tag = randomBytes(6).toString("hex");
+    const [dba, owner, app] = [`t_dba_${tag}`, `t_owner_${tag}`, `t_app_${tag}`];
     const password = randomBytes(12).toString("hex");
-    for (const role of ["moose_owner", "moose_app"]) await sql(u, `ALTER ROLE ${role} PASSWORD '${password}'`);
+    await sql(admin!, `CREATE ROLE ${dba} LOGIN CREATEROLE PASSWORD '${password}'`);
+    roles.push(owner, app, dba);
+    const u = await fresh();
+    await sql(admin!, `ALTER DATABASE ${new URL(u).pathname.slice(1)} OWNER TO ${dba}`);
+    const script = readFileSync("deploy/postgres/roles.sql", "utf8").replaceAll("moose_owner", owner).replaceAll("moose_app", app);
+    await sql(as(u, dba, password), script);
+    await sql(as(u, dba, password), script);
+    for (const role of [owner, app]) await sql(as(u, dba, password), `ALTER ROLE ${role} PASSWORD '${password}'`);
+
     const dir = migrations({ "20260101000000_a.sql": "CREATE TABLE a (id serial PRIMARY KEY)" });
-    await migrate({ url: as(u, "moose_owner", password), dir, log: quiet });
-    const db = open(as(u, "moose_app", password), { migrationsDir: dir });
+    await migrate({ url: as(u, owner, password), dir, log: quiet });
+    const db = open(as(u, app, password), { migrationsDir: dir });
     await db.transaction(async (tx) => {
       await q(tx, "INSERT INTO a DEFAULT VALUES");
       await q(tx, "UPDATE a SET id = id");
@@ -187,5 +252,7 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     });
     await expect(db.transaction((tx) => q(tx, "CREATE TABLE b (id int)"))).rejects.toThrow("permission denied");
     await expect(db.transaction((tx) => q(tx, "DROP TABLE a"))).rejects.toThrow("must be owner");
+    // What the administrator's backup needs.
+    await sql(as(u, dba, password), "SELECT * FROM a");
   });
 });

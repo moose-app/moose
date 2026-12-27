@@ -9,3 +9,5 @@ database does not have, in name order, each in its own transaction. See [docs/da
 - The running version must work on the new schema (the old Pods serve during a rollout): add first, remove in a later
   release.
 - A file runs inside a transaction, so no `CREATE INDEX CONCURRENTLY`.
+- A statement that waits 5 s for a table lock fails the run, so that the bot's queries do not queue behind it; the Job
+  retries.

@@ -1,4 +1,5 @@
-{{- if .Values.databaseMigration.enabled }}
+{{- /* `default dict`: an upgrade with --reuse-values from before these keys has neither. */}}
+{{- if (default dict .Values.databaseMigration).enabled }}
 # Applies the database migrations before the new Pods start (docs/database.md). Replicas and retries are safe: whoever
 # holds the database's advisory lock migrates. A hook Job, not an init container: a Pod that restarts while the database
 # is down must still come up (alert admission and the O2 panel do not need it).
@@ -47,6 +48,16 @@ spec:
                   name: {{ required "databaseMigration.existingSecret is required: the Secret holding DATABASE_MIGRATION_URL" .Values.databaseMigration.existingSecret }}
                   key: DATABASE_MIGRATION_URL
           resources: {{- toYaml .Values.databaseMigration.resources | nindent 12 }}
+          {{- if (default dict .Values.databaseCA).configMap }}
+          volumeMounts:
+            - { name: database-ca, mountPath: /etc/neotags/database-ca, readOnly: true }
+          {{- end }}
+      {{- with (default dict .Values.databaseCA).configMap }}
+      volumes:
+        - name: database-ca
+          configMap:
+            name: {{ . }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

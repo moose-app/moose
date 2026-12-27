@@ -114,6 +114,12 @@ databaseMigration:
     requests: { cpu: 10m, memory: 64Mi }
     limits: { memory: 256Mi }
 
+# The CA of a database whose certificate Node does not already trust (managed servers' private CAs): a ConfigMap made
+# outside the chart, mounted into the bot and the migration Job at /etc/neotags/database-ca. Name the file in both URLs:
+# ?sslmode=verify-full&sslrootcert=/etc/neotags/database-ca/<key>
+databaseCA:
+  configMap: ""
+
 # Routines by name (config.routines; config/neotags.example.yaml has the fields): rendered into the config file next
 # to config, and each one into a CronJob of the same name that runs `fire <name>` on trigger.schedule in
 # trigger.timeZone (suspended while enabled: false). Its Pod gets only the jobsApi job caller's key from the Secret
@@ -264,6 +270,7 @@ networkPolicy:
   # sandboxes reach only their declared hosts through its proxy, and that proxy's own reach is what this allows.
   # Empty: egress is not restricted by this chart. Set it to the LLM gateway, MCP servers, Onyx, the OTLP collector
   # and the hosts skill packs declare, e.g. [{ to: [{ namespaceSelector: {...} }], ports: [{ port: 443 }] }].
+  # With config.database also allow the database server on its port (5432); the migration Job is not restricted.
   # With awsSecretsManager (or S3 artifacts) also allow the regional AWS endpoints on 443: secretsmanager.<region>,
   # sts.<region> (IRSA's AssumeRoleWithWebIdentity), s3.<region>; EKS Pod Identity adds the agent at 169.254.170.23:80.
   # DNS (port 53 to networkPolicy.dns) is added when this list is set.

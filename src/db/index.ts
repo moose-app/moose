@@ -26,13 +26,20 @@ export class PgTx extends Tx {
   /** `$1`-style parameters. A failed statement aborts the transaction: avoid errors with ON CONFLICT and the like. */
   async query<R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values?: unknown[]): Promise<pg.QueryResult<R>> {
     if (this.done) throw new Error("this transaction has ended");
+    return this.send<R>(text, values);
+  }
+
+  /** `query` without the check, for the COMMIT or ROLLBACK that ends the transaction. */
+  async send<R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values?: unknown[]): Promise<pg.QueryResult<R>> {
     try {
       return await this.client.query<R>(text, values);
     } catch (err) {
-      const mapped = this.onError(err);
+      // A value the driver cannot serialise: the caller's bug, and the connection is fine.
+      if (err instanceof TypeError) throw err;
       // No SQLSTATE: the driver's own error (socket, client timeout), after which the connection cannot be trusted.
-      if (!(err instanceof pg.DatabaseError)) this.broken = true;
-      throw mapped;
+      // Nor can one to a server that no longer takes writes, as after a failover.
+      if (!(err instanceof pg.DatabaseError) || err.code === READ_ONLY_SQLSTATE) this.broken = true;
+      throw this.onError(err);
     }
   }
 }
@@ -43,8 +50,9 @@ export function pgTx(tx: Tx): PgTx {
   return tx;
 }
 
+const READ_ONLY_SQLSTATE = "25006";
 /** SQLSTATE classes meaning the database cannot serve: connection, resources, operator intervention (timeouts too). */
-const UNAVAILABLE_SQLSTATE = /^(08|53|57|58|25P03|28|3D)/;
+const UNAVAILABLE_SQLSTATE = /^(08|53|57|58|25006|25P03|28|3D)/;
 
 export interface DatabaseOptions {
   url: string;
@@ -159,16 +167,17 @@ export class Database implements Transactor {
     client.on("error", dropped);
     try {
       await tx.query("BEGIN");
-      const result = await fn(tx);
+      // Ended as soon as `fn` settles: a branch of it still running must not queue a statement behind the ROLLBACK,
+      // where it would commit on its own.
+      const result = await fn(tx).finally(() => (tx.done = true));
       // After a failed statement that `fn` swallowed, COMMIT "succeeds" by rolling back.
-      const { command } = await tx.query("COMMIT");
+      const { command } = await tx.send("COMMIT");
       if (command !== "COMMIT") throw new Error("transaction rolled back: a statement in it failed");
       return result;
     } catch (err) {
-      if (!tx.broken) await tx.query("ROLLBACK").catch(() => (tx.broken = true));
+      if (!tx.broken) await tx.send("ROLLBACK").catch(() => (tx.broken = true));
       throw err;
     } finally {
-      tx.done = true;
       client.off("error", dropped);
       client.release(tx.broken);
     }

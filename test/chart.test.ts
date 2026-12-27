@@ -231,6 +231,20 @@ describe.skipIf(!helm)("chart: database", () => {
     expect(JSON.stringify(docs.find((d) => d.kind === "Deployment"))).not.toContain("neotags-db-migration");
   });
 
+  it("mounts a database CA into the bot and the Job", () => {
+    const docs = render("databaseCA.configMap=db-ca");
+    for (const kind of ["Deployment", "Job"]) {
+      const pod = docs.find((d) => d.kind === kind)!.spec.template.spec;
+      expect(pod.volumes).toContainEqual({ name: "database-ca", configMap: { name: "db-ca" } });
+      expect(pod.containers[0].volumeMounts).toContainEqual({ name: "database-ca", mountPath: "/etc/neotags/database-ca", readOnly: true });
+    }
+    expect(JSON.stringify(render())).not.toContain("database-ca");
+  });
+
+  it("renders with values from a release that had no database keys", () => {
+    expect(render("databaseMigration=null", "databaseCA=null").filter((d) => d.kind === "Job")).toEqual([]);
+  });
+
   it("renders no Job by default, and needs the Secret when enabled", () => {
     expect(render("databaseMigration.enabled=false").filter((d) => d.kind === "Job")).toEqual([]);
     expect(renderError("databaseMigration.existingSecret=")).toContain("DATABASE_MIGRATION_URL");

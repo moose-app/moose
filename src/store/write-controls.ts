@@ -1,12 +1,15 @@
 import type { Transactor, Tx } from "./index.js";
 
-// Stops and freezes (docs/design/019 §1): whether Moose may write right now. Code asks in the transaction that
+// Write controls (docs/design/019 §1): whether Moose may write right now. Code asks in the transaction that
 // proposes, approves or claims; a model never stops or resumes. Records are only added.
 
 /** `actions` stops production actions; `writes` stops those and every other write (push, merge request, ticket, KB). */
 export type StopLevel = "actions" | "writes";
 
-/** Unset fields match anything, so `{}` is global; set fields must all equal the target's. */
+/**
+ * What a stop covers; `{}` is everything. Every set field must be the target's value, or one the target does not name:
+ * an unknown service is not taken to be another one.
+ */
 export interface Scope {
   cluster?: string;
   service?: string;
@@ -15,10 +18,10 @@ export interface Scope {
 
 /** A production action names its cluster and type. */
 export type WriteTarget =
-  | { kind: "action"; cluster: string; actionType: string; service?: string; actionId?: string }
+  | { kind: "action"; cluster: string; actionType: string; service?: string }
   | { kind: "write"; cluster?: string; service?: string; actionType?: string };
 
-export type WriteDecision = { allowed: true } | { allowed: false; by: "stop" | "freeze" | "unavailable"; reason: string };
+export type WriteDecision = { allowed: true } | { allowed: false; by: "stop" | "unavailable"; reason: string };
 
 export interface WriteControls {
   /**

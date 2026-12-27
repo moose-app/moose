@@ -13,6 +13,8 @@ export const MIGRATIONS_DIR = fileURLToPath(new URL("../../migrations", import.m
 const NAME = /^\d{14}_[a-z0-9_]+\.sql$/;
 /** pg_advisory_lock key, one per database: whoever holds it migrates, the others wait and then find nothing to do. */
 const LOCK_KEY = 7_019_001;
+/** How long a migration waits for a table lock. While it waits, the bot's queries on that table queue behind it. */
+const LOCK_TIMEOUT_MS = 5000;
 
 interface Migration {
   name: string;
@@ -47,7 +49,7 @@ export async function pendingMigrations(tx: PgTx, dir = MIGRATIONS_DIR): Promise
 }
 
 /** Applies what is pending, each file in its own transaction; returns the names applied by this call. */
-export async function migrate(o: { url: string; dir?: string; log: Pick<Logger, "info"> }): Promise<string[]> {
+export async function migrate(o: { url: string; dir?: string; log: Pick<Logger, "info">; lockTimeoutMs?: number }): Promise<string[]> {
   const migrations = readMigrations(o.dir);
   const client = new pg.Client({ connectionString: o.url, connectionTimeoutMillis: 10_000 });
   // A lost connection also fails the query in flight, which reports it.
@@ -69,6 +71,7 @@ export async function migrate(o: { url: string; dir?: string; log: Pick<Logger, 
         continue;
       }
       await client.query("BEGIN");
+      await client.query("SELECT set_config('lock_timeout', $1, true)", [String(o.lockTimeoutMs ?? LOCK_TIMEOUT_MS)]);
       await client.query(m.sql);
       await client.query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [m.name, m.checksum]);
       await client.query("COMMIT");

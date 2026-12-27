@@ -6,7 +6,7 @@ import { createAdmission } from "../src/admission/handler.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database } from "../src/db/index.js";
-import { createPortServer, type PortServer } from "../src/entries/http.js";
+import { createPortServer, readBody, type PortServer } from "../src/entries/http.js";
 import { createInternalApi } from "../src/entries/internal.js";
 import { createMetrics } from "../src/entries/metrics.js";
 import { createO2Entry } from "../src/entries/o2.js";
@@ -45,7 +45,8 @@ describe("without the database", () => {
     const metrics = new AdmissionMetrics();
     const internal = createInternalApi({
       keys: cfg.secrets.jobKeys!,
-      jobs: { runJob: () => Promise.reject(new Error("no runs here")) },
+      // Stands for any internal route that needs the database once it has read the request.
+      jobs: { runJob: () => database.transaction(async () => { throw new Error("unreachable"); }) },
       log,
       admission: { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics, log }) },
     });
@@ -53,7 +54,11 @@ describe("without the database", () => {
       routes: {
         "/o2_agent/": createO2Entry({ cfg: cfg.o2Gateway, key: cfg.secrets.o2AgentKey!, runs, log }).route,
         "/internal/": internal.route,
-        "/webhook/": async () => database.transaction(async () => {}),
+        // As a webhook would: the body first, to verify it, then the database.
+        "/webhook/": async (req) => {
+          await readBody(req, 1024);
+          await database.transaction(async () => {});
+        },
       },
       log,
       name: "test",
@@ -68,7 +73,7 @@ describe("without the database", () => {
     await database.close();
   });
 
-  const post = (path: string, headers: Record<string, string>, body: string) => fetch(url + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+  const post = (path: string, headers: Record<string, string>, body: string) => fetch(url + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body, signal: AbortSignal.timeout(3000) });
   const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, import.meta.url), "utf8");
 
   it("admits alerts", async () => {
@@ -84,6 +89,12 @@ describe("without the database", () => {
     const stream = await r.text();
     expect(stream).toContain("Fine.");
     expect(stream).toContain('"type":"complete"');
+  });
+
+  it("answers 503 from the internal API too", async () => {
+    const r = await post("/internal/v1/runs", { authorization: "Bearer job" }, JSON.stringify({ routine: "report", period: "2026-01-01T00:00:00Z", input: {}, outputSchema: { type: "object" } }));
+    expect(r.status).toBe(503);
+    expect(r.headers.get("retry-after")).toBe("5");
   });
 
   it("answers 503 where the database is needed, and shows it on /metrics", async () => {

@@ -90,6 +90,44 @@ export function inboxContract(make: Make<Inbox>) {
       await run((s, tx) => s.complete(tx, second.lease, ids));
     });
 
+    it("keeps a renewed lease from being taken", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      const lease = (await run((s, tx) => s.acquire(tx, session, "a", SHORT)))!;
+      await run((s, tx) => s.renew(tx, lease, TTL));
+      await lapse();
+      expect(await run((s, tx) => s.acquire(tx, session, "b", TTL))).toBeUndefined();
+    });
+
+    // What makes `check` a fence. An implementation with concurrent transactions must lock the lease there.
+    it("lets nobody take a checked session before the transaction ends", async () => {
+      const { db, store: s, run } = await open(make);
+      const session = randomUUID();
+      const lease = (await run((s, tx) => s.acquire(tx, session, "a", SHORT)))!;
+      await run((s, tx) => s.add(tx, event(session)));
+      await lapse();
+      let checked!: () => void;
+      let end!: () => void;
+      const afterCheck = new Promise<void>((r) => (checked = r));
+      const held = db.transaction(async (tx) => {
+        await s.check(tx, lease);
+        checked();
+        await new Promise<void>((r) => (end = r));
+      });
+      await afterCheck;
+      const taken: unknown[] = [];
+      const others = [
+        run((s, tx) => s.acquire(tx, session, "b", TTL)),
+        run((s, tx) => claim(s, tx)),
+      ].map((p) => p.then((r) => void (r && taken.push(r))));
+      await lapse();
+      expect(taken).toEqual([]);
+      end();
+      await held;
+      await Promise.all(others);
+      expect(taken).toHaveLength(1);
+    });
+
     it("hands back released events without counting the claim", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.add(tx, event(randomUUID())));
@@ -199,6 +237,22 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       const claims = (await Promise.all([1, 2, 3].map(() => run((s, tx) => claim(s, tx, TTL, 1))))).flat();
       expect(claims).toHaveLength(2);
       expect(claims.every((c) => !c.maybeSent)).toBe(true);
+    });
+
+    it("renews a claim, and tells a worker that lost it before it posts", async () => {
+      const { run } = await open(make);
+      await run((s, tx) => s.add(tx, reply(randomUUID())));
+      const [first] = await run((s, tx) => claim(s, tx, SHORT));
+      await run((s, tx) => s.renew(tx, first!.lease, SHORT));
+      await lapse();
+      // Expired but not taken: still the holder's.
+      await run((s, tx) => s.renew(tx, first!.lease, TTL));
+      await lapse();
+      expect(await run((s, tx) => claim(s, tx))).toEqual([]);
+      await run((s, tx) => s.renew(tx, first!.lease, SHORT));
+      await lapse();
+      expect(await run((s, tx) => claim(s, tx))).toHaveLength(1);
+      await expect(run((s, tx) => s.renew(tx, first!.lease, TTL))).rejects.toBeInstanceOf(LeaseLost);
     });
 
     it("keeps a decision not to send, and never claims it", async () => {
@@ -321,6 +375,15 @@ export function workspaceJobsContract(make: Make<WorkspaceJobs>) {
       expect(got.every((c) => c.job.kind === "code")).toBe(true);
     });
 
+    it("keeps a job whose runner heartbeats", async () => {
+      const { run } = await open(make);
+      await run((s, tx) => s.enqueue(tx, job(randomUUID())));
+      const { lease } = (await run((s, tx) => claim(s, tx, SHORT)))!;
+      await run((s, tx) => s.heartbeat(tx, lease, TTL));
+      await lapse();
+      expect(await run((s, tx) => claim(s, tx))).toBeUndefined();
+    });
+
     it("accepts the holder's result once and repeats the answer", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.enqueue(tx, job(randomUUID())));
@@ -399,6 +462,20 @@ export function writeControlsContract(make: Make<WriteControls>) {
       await run((s, tx) => s.resume(tx, { stopId: actions, ...who }));
       await expect(run((s, tx) => s.resume(tx, { stopId: actions, ...who }))).rejects.toThrow();
       expect(await allowed({ ...restart, cluster: "c2" })).toBe(false);
+    });
+
+    it("stops what has the scope's value or does not say", async () => {
+      const { db, store, run } = await open(make);
+      const allowed = async (t: Parameters<WriteControls["check"]>[1]) => (await checkWrite(db, store, t)).allowed;
+      await run((s, tx) => s.stop(tx, { level: "actions", scope: { service: "x" }, ...who }));
+      expect(await allowed({ ...restart, service: "x" })).toBe(false);
+      expect(await allowed({ ...restart, service: "y" })).toBe(true);
+      expect(await allowed(restart)).toBe(false);
+      await run((s, tx) => s.stop(tx, { level: "writes", scope: { actionType: "push" }, ...who }));
+      expect(await allowed({ ...restart, service: "y" })).toBe(true);
+      expect(await allowed({ ...restart, service: "y", actionType: "push" })).toBe(false);
+      expect(await allowed({ kind: "write", actionType: "ticket" })).toBe(true);
+      expect(await allowed({ kind: "write" })).toBe(false);
     });
 
     it("voids what was approved before a stop", async () => {

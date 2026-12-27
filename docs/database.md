@@ -13,6 +13,8 @@ Moose keeps its process state in PostgreSQL ([design 019](design/019-state-store
 Create the database, then run [`deploy/postgres/roles.sql`](../deploy/postgres/roles.sql) in it as an administrator and
 set both passwords:
 
+The administrator needs no superuser: the database's owner with `CREATEROLE` will do, as managed servers give.
+
 ```sh
 psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -f deploy/postgres/roles.sql
 psql "$ADMIN_URL" -c '\password moose_owner' -c '\password moose_app'
@@ -29,11 +31,15 @@ databaseMigration: { enabled: true, existingSecret: neotags-db-migration }
 ```
 
 - `DATABASE_URL` (`moose_app`) goes in the bot's Secret (or its AWS Secrets Manager secret). Require TLS with
-  `?sslmode=verify-full` in both URLs.
+  `?sslmode=verify-full` in both URLs. If the server's CA is not a public one (Amazon RDS, Cloud SQL), put it in a
+  ConfigMap, set `databaseCA.configMap`, and add `&sslrootcert=/etc/neotags/database-ca/<key>` to both URLs.
+- With `networkPolicy.egress` set, add the database server and port to it, or the bot cannot reach it (the migration
+  Job is not restricted and still succeeds).
 - `DATABASE_MIGRATION_URL` (`moose_owner`) goes in its own Secret, which only the migration Job reads.
 - The pool is per Pod: allow `replicaCount` (plus the rollout's surge) x `poolSize` connections on the server.
-- Connect directly, or through a pooler in session mode: migrations hold a session advisory lock, and the bot sends
-  `statement_timeout` at connect.
+- Connect directly. A pooler must be in session mode (migrations hold a session advisory lock), and the bot sends
+  `statement_timeout` and `idle_in_transaction_session_timeout` at connect: PgBouncer refuses those unless listed in
+  `ignore_startup_parameters`, which drops them, so then set both on the role (`ALTER ROLE moose_app SET ...`).
 
 ## Migrations
 
@@ -95,5 +101,6 @@ allowing production actions.
 | Date | Where | What |
 |---|---|---|
 | 2026-12-26 | PostgreSQL 17 in local Docker, not staging | dump and `pg_restore` steps 2–4 into a second, new server, with a sample migration and rows |
+| 2026-12-26 | PostgreSQL 17 in local Docker, not staging | roles, dump and restore into a second database as a non-superuser administrator; `migrate` over TLS with a private CA |
 
 Rehearse on staging before production depends on the database. Point-in-time recovery has not been rehearsed.

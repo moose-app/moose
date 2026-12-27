@@ -7,6 +7,9 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'moose_app') THEN CREATE ROLE moose_app LOGIN; END IF;
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO moose_owner, moose_app', current_database());
 END $$;
+-- The administrator's own membership: what follows, backups and restores act on moose_owner's objects, and an
+-- administrator that is no superuser does not get that by creating the role (PostgreSQL 16 on).
+GRANT moose_owner TO CURRENT_USER;
 GRANT USAGE, CREATE ON SCHEMA public TO moose_owner;
 GRANT USAGE ON SCHEMA public TO moose_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE moose_owner IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO moose_app;

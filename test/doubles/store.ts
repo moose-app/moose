@@ -232,6 +232,10 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     });
   }
 
+  async renew(tx: Tx, lease: ReplyLease, ttlMs: number) {
+    this.held(tx, lease).expiresAt = Date.now() + ttlMs;
+  }
+
   async sent(tx: Tx, lease: ReplyLease, receipt: Receipt) {
     Object.assign(this.held(tx, lease), { state: "sent", receipt: { ...receipt } });
   }
@@ -397,7 +401,7 @@ export class MemoryWriteControls implements WriteControls {
     const stop = [...this.stops.values()].find(
       (s) =>
         (s.level === "writes" || target.kind === "action") &&
-        (["cluster", "service", "actionType"] as const).every((f) => s.scope[f] === undefined || s.scope[f] === target[f]) &&
+        (["cluster", "service", "actionType"] as const).every((f) => s.scope[f] === undefined || target[f] === undefined || s.scope[f] === target[f]) &&
         (!s.ended || (since !== undefined && s.at >= since.getTime())),
     );
     return stop ? { allowed: false as const, by: "stop" as const, reason: `stopped (${stop.level})` } : { allowed: true as const };

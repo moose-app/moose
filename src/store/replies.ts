@@ -51,6 +51,11 @@ export interface ReplyOutbox {
    * Concurrent callers get different replies. No order is promised across claims.
    */
   claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number }): Promise<ClaimedReply[]>;
+  /**
+   * Extends the lease; LeaseLost if another has taken the reply. A claim of several shares one ttl: call this just
+   * before posting each.
+   */
+  renew(tx: Tx, lease: ReplyLease, ttlMs: number): Promise<void>;
   /** LeaseLost as for every lease; so are `fail` and `unknown`. */
   sent(tx: Tx, lease: ReplyLease, receipt: Receipt): Promise<void>;
   /** Certainly not posted: pending again from `retryAt`, or `failed` without it. */
