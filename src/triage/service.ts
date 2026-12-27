@@ -86,8 +86,8 @@ export const REPLY_EVENT_TYPE = "neotags_triage";
 
 /** What the service needs of Slack; the Slack entry implements it with the bot's client. */
 export interface TriageSlack {
-  /** Posts a thread reply; returns its ts. */
-  reply(channel: string, threadTs: string, m: Rendered, metadata: { event_type: string; event_payload: Record<string, unknown> }): Promise<string>;
+  /** Posts a thread reply; returns its ts. `claim` tells apart the triages of one firing (TriageState.claimedBy). */
+  reply(channel: string, threadTs: string, m: Rendered, metadata: { event_type: string; event_payload: Record<string, unknown> }, claim?: string): Promise<string>;
   /** Edits a message; `metadata` replaces the message's, when given. */
   update(channel: string, ts: string, m: Rendered, metadata?: { event_type: string; event_payload: Record<string, unknown> }): Promise<void>;
   /** A message as Slack returns it, metadata included (best effort: undefined when it can't be read). */
@@ -374,6 +374,11 @@ export class TriageService {
     void tracked.finally(() => this.inflight.delete(tracked));
   }
 
+  /** Whether the message has had its `o2_alert` event. */
+  isExact(thread: AlertThread): Promise<boolean> {
+    return this.o.state.isExact(thread);
+  }
+
   /** Whether an `o2_alert` event starts or joins a triage; marks its message exact, so that it is never read as text. */
   async expects(e: AlertEvent): Promise<boolean> {
     if (!this.o.cfg.triage.enabled) return false;
@@ -471,6 +476,9 @@ export class TriageService {
   async onCommand(c: TriageCommand): Promise<void> {
     const t = this.o.cfg.triage;
     if (!t.enabled || !t.channels.includes(c.channel)) return;
+    // A mention's inbox run hands the triage to an event of its own, so that the thread isn't held for it.
+    const detach = inboxRun.getStore()?.detach;
+    if (detach) return detach({ command: c });
     const decline = (why: string, text: string) => {
       this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, why }, "triage: request not triaged");
       return this.o.slack.notice(c.channel, c.threadTs, c.user, text).catch((err: unknown) => this.o.log.warn({ err, channel: c.channel }, "triage: notice not posted"));
@@ -562,6 +570,8 @@ export class TriageService {
   async onFollowUp(f: FollowUp): Promise<boolean> {
     const t = this.o.cfg.triage;
     if (!t.enabled || !t.channels.includes(f.channel) || !f.text.trim()) return false;
+    const detach = inboxRun.getStore()?.detach;
+    if (detach) return detach({ followUp: f }).then(() => true);
     const messages = await this.o.slack.thread(f.channel, f.threadTs).catch((err: unknown) => {
       this.o.log.warn({ err, channel: f.channel, ts: f.threadTs }, "triage: thread not read");
       return undefined;
@@ -850,7 +860,7 @@ export class TriageService {
    */
   private async post(firing: string, t: AlertThread, s: Snapshot): Promise<string | undefined> {
     try {
-      const replyTs = await this.o.slack.reply(t.channel, t.ts, s.rendered, replyMetadata(firing, s));
+      const replyTs = await this.o.slack.reply(t.channel, t.ts, s.rendered, replyMetadata(firing, s), await this.o.state.claimedBy(firing));
       await this.o.state.setReply(firing, t, replyTs);
       this.o.log.info({ firing, channel: t.channel, ts: t.ts, replyTs }, "triage: reply posted");
       return replyTs;
@@ -1020,13 +1030,11 @@ export class TriageService {
       }
       // Before the final reply: a follow-up to it finds the memory.
       await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups, ...(unread && { unread }) }));
-      await this.show(firing, own, FINAL_SEQ, final);
-      triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
-
-      const all = await this.o.state.threads(firing);
-      threads = all.length;
       const traceId = spanTraceId(span);
-      await this.save(`${key}/run.json`, {
+      const record = async () => {
+        const all = await this.o.state.threads(firing);
+        threads = all.length;
+        await this.save(`${key}/run.json`, {
         v: 1,
         alert: e,
         firing,
@@ -1039,7 +1047,13 @@ export class TriageService {
         packs,
         phases,
         ...(unreadNames(unread).length > 0 && { unread }),
-      });
+        });
+      };
+      // An inbox event run again past the final snapshot only posts it, so the record is written first too.
+      if (inboxRun.getStore()) await record();
+      await this.show(firing, own, FINAL_SEQ, final);
+      triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
+      await record();
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
     } catch (err) {
       end.error = err instanceof Error ? err.message : String(err);

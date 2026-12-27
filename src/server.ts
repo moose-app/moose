@@ -268,7 +268,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     // Stops claiming at once: what the runs still write, another Pod delivers.
     replies?.stop(DRAIN_TIMEOUT_MS) ?? true,
     // Stored events' runs are triages and agent routes: they get as long as those.
-    durable?.worker.drain(cfg.agent.drainSec * 1000) ?? true,
+    durable?.worker.drain(runs ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS) ?? true,
     timers?.stop(),
   ]);
   if (!tasksDone) {

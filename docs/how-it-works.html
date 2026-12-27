@@ -307,6 +307,7 @@ html { scroll-padding-top: 64px; }
 <ul>
           <li><b>Two modes.</b> <code>events-http</code> (default): Slack POSTs to <code>/slack/events</code>, and each request's signature is checked with <code>SLACK_SIGNING_SECRET</code>; needs a public HTTPS URL. <code>socket</code>: Moose opens an outbound WebSocket with <code>SLACK_APP_TOKEN</code>, so nothing is exposed but <code>/healthz</code>. Replies always use <code>SLACK_BOT_TOKEN</code>.</li>
           <li><b>Duplicates.</b> Slack resends an event with the same <code>event_id</code> when it misses the ack. Moose drops a seen ID, shared through Redis across replicas, and uses it as the task ID.</li>
+          <li><b>Through the inbox.</b> With <code>inbox.slack</code> (mentions, DMs) or <code>inbox.triage</code> (alert posts) on, an event is stored in PostgreSQL before the ack, run from there under a session lease, and its replies go through the reply outbox, so that a killed Pod neither loses the request nor posts twice. Both are off by default; <code>stop</code> and <code>resume</code> never wait for the inbox (<code>docs/database.md</code>).</li>
           <li><b>Who may ask.</b> <code>slack.allowedChannels</code> and <code>slack.allowedUsers</code>; empty means no limit. DMs skip the channel list. A denied mention gets only a 🚫 reaction.</li>
           <li><b>What starts work.</b> A mention by bot user ID (never by name) or a DM. Plain channel messages start nothing, except other bots' alert posts in triage channels.</li>
           <li><b>Who is asking.</b> With <code>config.database</code>, <code>identity whoami</code>, <code>identity link</code> and <code>identity unlink</code> tie accounts to a company email: the one Slack returns, a one-time code, or an identity admin (<code>identity.admins</code>), never a name. Code answers them, to the sender only; the links grant no access, and a link made by a code authorizes nothing. Guests and external accounts are refused.</li>
@@ -318,9 +319,9 @@ html { scroll-padding-top: 64px; }
       <h3 id="sessions-h"><a class="anchor" href="#sessions">Conversations and isolation</a></h3>
 <ul>
           <li><b>The thread is the memory.</b> Moose stores no Slack chat history. Each mention reads the thread again: the router sees the latest 10 messages (2,000 characters), an agent route the latest 20 (8,000 characters), redacted. Moose's own earlier replies become its own turns.</li>
-          <li><b>One run per session.</b> A second mention in a busy thread waits for the first run; a Redis lock keeps this true across replicas. Different threads run side by side.</li>
+          <li><b>One run per session.</b> A second mention in a busy thread waits for the first run; a Redis lock keeps this true across replicas (with <code>inbox.slack</code>, a PostgreSQL lease, and every mention of the thread waits, code skills too). Different threads run side by side.</li>
           <li><b>Shared limits.</b> Up to 4 agent runs at once per replica (<code>agent.concurrency.total</code>), 20 runs per user per hour (<code>perUserPerHour</code>). Triage and routines use their own sessions, so they never queue behind a person's question.</li>
-          <li><b>Code skills are not queued by session.</b> Two kb-collect requests in one thread can run at the same time.</li>
+          <li><b>Code skills are not queued by session</b> without the inbox: two kb-collect requests in one thread can run at the same time.</li>
         </ul>
         <p class="src">Code: <code>src/router/index.ts</code>, <code>src/router/agent.ts</code>, <code>src/runs/manager.ts</code>.</p>
     </section>

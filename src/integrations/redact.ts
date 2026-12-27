@@ -140,7 +140,11 @@ function replaceUrlsAndTokens(text: string, replace: (match: string, isUrl: bool
   }
 }
 
-export function redact(input: string): RedactResult {
+/**
+ * `keepUrls` leaves http(s) URLs out of the random-token scan, for text whose links must still open (encoded queries,
+ * document ids). The patterns of known secrets apply to them all the same.
+ */
+export function redact(input: string, o: { keepUrls?: boolean } = {}): RedactResult {
   let count = 0;
   let text = input;
   for (const p of PATTERNS) {
@@ -162,6 +166,11 @@ export function redact(input: string): RedactResult {
   // ends at `,` or `;` (a CSV row goes on with other fields), and its query is judged like any other text.
   text = replaceUrlsAndTokens(text, (m, isUrl) => {
     if (!isUrl) return random(m);
+    if (o.keepUrls && /^https?:/i.test(m)) {
+      // Slack's `<url|label>`: the label is ordinary text.
+      const bar = m.indexOf("|");
+      return bar < 0 ? m : m.slice(0, bar) + m.slice(bar).replace(/[A-Za-z0-9+/_=-]{32,}/g, random);
+    }
     const q = m.search(/[?#]/);
     const [path, rest] = q < 0 ? [m, ""] : [m.slice(0, q), m.slice(q)];
     return path.replace(/[A-Za-z0-9+_=-]{32,}/g, random) + rest.replace(/[A-Za-z0-9+/_=-]{32,}/g, random);

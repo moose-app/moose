@@ -104,6 +104,8 @@ export interface TriageRouteHooks {
   onFollowUp(f: FollowUp): Promise<boolean>;
 }
 
+export const FOLLOW_UP_MISSING = "I couldn't find this thread's triage to follow up on. `triage again` runs a new one.";
+
 /**
  * `triage` (triage this thread now) and `triage-followup` (a question about the thread's triage). Both only in a thread
  * of a triage channel, with triage running; the follow-up only once the thread is bound to a triage, where it takes
@@ -147,7 +149,7 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
           text: task.text,
           botUserId: task.botUserId,
         });
-        if (!taken) await notifier.reply(task.reply, "I couldn't find this thread's triage to follow up on. `triage again` runs a new one.");
+        if (!taken) await notifier.reply(task.reply, FOLLOW_UP_MISSING);
       },
     },
   ];

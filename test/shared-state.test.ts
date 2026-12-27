@@ -6,7 +6,7 @@ import { sharedStateErrors } from "../src/entries/metrics.js";
 import { RunManager, type RunHandle, type RunManagerOptions, type SessionLock } from "../src/runs/manager.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
 import { createRedis, RedisDedupe, RedisSessionLock, SESSION_LOCK_RENEW_MS, SESSION_LOCK_TTL_MS } from "../src/state/redis.js";
-import { RedisTriageState, POSTING_INBOX } from "../src/triage/state.js";
+import { MemoryTriageState, RedisTriageState, POSTING_INBOX } from "../src/triage/state.js";
 
 // Against a real Redis or Valkey: NEOTAGS_TEST_REDIS_URL (CI runs one as a service), e.g.
 // docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:8.1-alpine; NEOTAGS_TEST_REDIS_URL=redis://127.0.0.1:6379
@@ -252,9 +252,18 @@ describe.runIf(url)("shared state on Redis", () => {
     expect(await pod2.claimedBy("f")).toBe("Ev1");
     await pod1.join("f", t);
     expect([await pod1.claimReply("f", t, POSTING_INBOX), await pod2.claimReply("f", t, POSTING_INBOX), await pod2.claimReply("f", t)]).toEqual([true, true, false]);
+    // A poster that gives up leaves the ts another has stored.
+    await pod1.setReply("f", t, "1.5");
+    await pod2.releaseReply("f", t);
+    expect((await pod1.threads("f"))[0]!.reply).toBe("1.5");
+    await pod1.claim("g");
+    await pod1.claim("h");
+    expect(await pod2.claimedBy("g")).not.toBe(await pod2.claimedBy("h"));
+    await pod1.join("g", t);
+    await pod1.claimReply("g", t, POSTING_INBOX);
     // A direct post stays its poster's.
-    await pod1.releaseReply("f", t);
-    expect([await pod1.claimReply("f", t), await pod2.claimReply("f", t, POSTING_INBOX)]).toEqual([true, false]);
+    await pod1.releaseReply("g", t);
+    expect([await pod1.claimReply("g", t), await pod2.claimReply("g", t, POSTING_INBOX)]).toEqual([true, false]);
   });
 
   it("shares exact marks and a text alert's first post across Pods, and opens a new window after it", async () => {
@@ -387,5 +396,15 @@ describe("RunManager with a shared session lock", () => {
     await until(() => pending.length === 1);
     expect(m.stats()).toEqual({ running: 1, queued: 0 });
     pending[0]!.finish(done);
+  });
+});
+
+describe("exact marks", () => {
+  it("outlast a long wait in the inbox", async () => {
+    let now = 0;
+    const state = new MemoryTriageState(undefined, () => now);
+    await state.markExact({ channel: "C1", ts: "1.1" });
+    now = 3600_000;
+    expect(await state.isExact({ channel: "C1", ts: "1.1" })).toBe(true);
   });
 });

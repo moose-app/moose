@@ -1,6 +1,7 @@
 // One Pod of the Slack paths through the inbox, against a Slack kept in a table, for test/inbox-entries.test.ts: run
 // directly it is a process the test kills.
 import { webApi } from "@slack/bolt";
+import type { ArtifactStore } from "../../src/artifacts/index.js";
 import { pino } from "pino";
 import { loadConfig } from "../../src/config/index.js";
 import { Database, pgTx } from "../../src/db/index.js";
@@ -12,6 +13,7 @@ import { PgInbox } from "../../src/inbox/index.js";
 import { startDelivery } from "../../src/replies/delivery.js";
 import { slackReplySender, type ReplySlackApi } from "../../src/replies/slack.js";
 import { PgReplyOutbox } from "../../src/replies/store.js";
+import type { ReplyOutbox } from "../../src/store/replies.js";
 import type { RunHandle, SubmitResult } from "../../src/runs/manager.js";
 import type { RunInput, RunResult } from "../../src/runs/types.js";
 import { PgSessions } from "../../src/sessions/pg.js";
@@ -54,6 +56,12 @@ export interface PodOptions {
   dedupe?: EventDedupe;
   said?: (line: string) => void;
   command?: CommandHandler;
+  /** Stands in for the reply outbox, to make it fail. */
+  outbox?: ReplyOutbox;
+  concurrency?: number;
+  store?: ArtifactStore;
+  /** Edits of a triage's final answer never end. */
+  stuckAtFinal?: boolean;
 }
 
 export function pod(o: PodOptions) {
@@ -76,6 +84,7 @@ export function pod(o: PodOptions) {
         return { ts: row!.ts };
       },
       async update(a: { channel: string; ts: string; text: string; blocks?: unknown[]; metadata?: unknown }) {
+        if (o.stuckAtFinal && a.text.includes("summary from full")) return new Promise<void>(() => {});
         await q("UPDATE fake_slack SET text = $3, blocks = $4, metadata = coalesce($5, metadata), edits = edits + 1 WHERE channel = $1 AND ts = $2", [a.channel, a.ts, a.text, JSON.stringify(a.blocks ?? null), a.metadata ? JSON.stringify(a.metadata) : null]);
       },
       async postEphemeral() {},
@@ -121,7 +130,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
 
   const delivery = startDelivery({ db, outbox: new PgReplyOutbox(), senders: { slack: slackReplySender(api as unknown as ReplySlackApi, silent) }, sessions: new PgSessions(), holder: o.name, log: silent, leaseMs: 1500, laneGapMs: 0 });
   let triage: TriageService | undefined;
-  const durable = createDurableEntries({ db, inbox: new PgInbox(), outbox: new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50] });
+  const durable = createDurableEntries({ db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
   const routed: Task[] = [];
   let notifier: Notifier;
   const slackEntry = createSlack(
@@ -132,14 +141,19 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
       return {
         async handle(task: Task) {
           routed.push(task);
-          if (task.text === "triage") {
-            await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: false });
+          if (task.text === "triage" || task.text === "triage again") {
+            await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: task.text.endsWith("again") });
             return;
           }
           if (task.text === "why?") {
             await triage!.onFollowUp({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, text: task.text, botUserId: BOT });
             return;
           }
+          if (task.text === "look into this") {
+            await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: false });
+            return;
+          }
+          if (task.text === "slow") await new Promise(() => {});
           await notifier.reply(task.reply, `re: ${task.text}`);
           if (mode === "hang") {
             said("running");
@@ -156,7 +170,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);
   (slackEntry.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: BOT, botId: "B1", botToken: "xoxb-1", teamId: "T1" });
-  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), log: silent });
+  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.store && { store: o.store }), log: silent });
   durable.worker.start();
 
   const send = async (eventId: string, event: Record<string, unknown>) => {

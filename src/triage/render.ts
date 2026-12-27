@@ -368,7 +368,7 @@ export function renderNoFirstLook(lang: Lang): Rendered {
 
 /** The alert can't be triaged now (the database is down, or its runs kept dying). */
 export function renderUnavailable(lang: Lang): Rendered {
-  const t = lang === "zh" ? ":warning: 分诊暂时不可用,这条告警未分诊。稍后可 @ 我发送 `triage` 重试。" : ":warning: Triage is temporarily unavailable; this alert was not triaged. Mention me with `triage` later to run it.";
+  const t = lang === "zh" ? ":warning: 分诊暂时不可用,这条告警未分诊。稍后可 @ 我发送 `triage again` 重试。" : ":warning: Triage is temporarily unavailable; this alert was not triaged. Mention me with `triage again` later to run it.";
   return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
 }
 

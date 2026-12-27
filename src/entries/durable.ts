@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
-import { inboxRun, type InboxRun } from "../inbox/context.js";
+import { inboxRun, type Detached, type InboxRun } from "../inbox/context.js";
 import { InboxWorker, type Batch, type Handler } from "../inbox/worker.js";
 import type { SlackBody, SlackTarget } from "../replies/slack.js";
 import { attach } from "../sessions/attach.js";
@@ -10,7 +10,7 @@ import type { Reply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { Notifier, Task } from "../task.js";
 import { firingKey, type AlertEvent } from "../triage/event.js";
-import { TRIAGE_COMMAND, type EventVia, type TriageService, type TriageSlack } from "../triage/service.js";
+import { type EventVia, type TriageService, type TriageSlack } from "../triage/service.js";
 import type { AlertMessage } from "../triage/text.js";
 
 // Slack mentions, DMs and alert posts through the event inbox (docs/design/019 §1): stored before Slack is answered,
@@ -20,8 +20,10 @@ import type { AlertMessage } from "../triage/text.js";
 const TASK = "slack.task";
 const ALERT = "triage.alert";
 const TEXT = "triage.message";
+/** A triage or follow-up a mention asked for, run apart from its thread. */
+const DETACHED = "triage.detached";
 const FAILED = "Something went wrong handling that. It has been logged.";
-/** Runs are bounded by the RunManager; this only bounds sessions held at once. */
+/** Sessions held at once, by users' requests and by alerts each; the RunManager bounds the runs. */
 const CONCURRENCY = 100;
 /** Longest wait for a triage reply to be posted, so that it can be edited. */
 const POSTED_WAIT_MS = 5 * 60_000;
@@ -41,11 +43,13 @@ export interface DurableOptions {
   pollMs?: number;
   leaseMs?: number;
   backoffMs?: number[];
+  concurrency?: number;
 }
 
 type TaskPayload = { task: Task; team: string };
 type AlertPayload = { alert: AlertEvent; via: EventVia; team: string };
 type TextPayload = { message: AlertMessage; via: EventVia; team: string };
+type DetachedPayload = { work: Detached; reply: Task["reply"]; team: string };
 
 const json = (v: unknown) => v as Json;
 
@@ -57,7 +61,9 @@ export function createDurableEntries(o: DurableOptions) {
     log: o.log,
     // A reply must not wait for a merge window.
     settleMs: 0,
-    concurrency: CONCURRENCY,
+    concurrency: o.concurrency ?? CONCURRENCY,
+    // Each event is completed as its run ends: a later one's failure neither repeats it nor is charged to the rest.
+    maxEvents: 1,
     ...(o.pollMs !== undefined && { pollMs: o.pollMs }),
     ...(o.leaseMs !== undefined && { leaseMs: o.leaseMs }),
     ...(o.backoffMs && { backoffMs: o.backoffMs }),
@@ -69,7 +75,8 @@ export function createDurableEntries(o: DurableOptions) {
     // A top-level post has no thread yet: its session is the reply's own.
     const { sessionId } = await o.sessions.resolve(tx, threadKey(team, channel, threadTs ?? key));
     const target: SlackTarget = { kind: "slack", team, channel, ...(threadTs && { threadTs }) };
-    const added = await o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: json(body) });
+    // The links in these replies were built by code or came with the answer: redaction leaves them openable.
+    const added = await o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: json({ ...body, keepLinks: true }) });
     return { ...added, sessionId };
   }
 
@@ -104,7 +111,11 @@ export function createDurableEntries(o: DurableOptions) {
       o.wake();
       await delay(wait);
       if (run.signal.aborted) throw (run.failed = new LeaseLost(`reply ${key}`));
-      const r: Reply | undefined = await written(run, () => o.db.transaction(async (tx) => (await o.outbox.list(tx, sessionId)).find((x) => x.idempotencyKey === key)));
+      if (run.failed !== undefined) throw run.failed;
+      // A read that fails is tried again: the reply is queued whatever this sees.
+      const r: Reply | undefined = await o.db
+        .transaction(async (tx) => (await o.outbox.list(tx, sessionId)).find((x) => x.idempotencyKey === key))
+        .catch((err: unknown) => void o.log.warn({ err: (err as Error).message, key }, "inbox: reply state not read"));
       if (r?.state === "sent" && r.receipt?.ts) return r.receipt.ts;
       if (r?.state === "failed" || r?.state === "unknown") throw new Error(`reply ${r.state}: ${r.error}`);
       if (Date.now() > deadline) throw (run.failed = new Error(`reply ${key} not posted in time`));
@@ -115,16 +126,16 @@ export function createDurableEntries(o: DurableOptions) {
   function triageSlack(direct: TriageSlack): TriageSlack {
     return {
       ...direct,
-      async reply(channel, threadTs, m, metadata) {
+      async reply(channel, threadTs, m, metadata, claim) {
         const run = inboxRun.getStore();
-        if (!run) return direct.reply(channel, threadTs, m, metadata);
+        if (!run) return direct.reply(channel, threadTs, m, metadata, claim);
         const p = metadata.event_payload as { firing?: string; followup?: boolean };
-        const key = p.followup ? `followup:${run.owner}:${channel}/${threadTs}` : `triage:${p.firing}:${channel}/${threadTs}`;
+        const key = p.followup ? `followup:${run.owner}:${channel}/${threadTs}` : `triage:${p.firing}:${channel}/${threadTs}:${claim}`;
         const body: SlackBody = { text: m.text, blocks: m.blocks as Json[], metadata: metadata as NonNullable<SlackBody["metadata"]> };
         const added = await written(run, () => run.write((tx) => addReply(tx, key, run.team, channel, threadTs, body)));
         const ts = await posted(run, added.sessionId, key);
-        // Written by an earlier run: bring it to what this one shows.
-        if (added.duplicate) await direct.update(channel, ts, m, metadata);
+        // Added before: bring it to what is shown now. A follow-up's pending text would undo its answer.
+        if (added.duplicate && !p.followup) await direct.update(channel, ts, m, metadata);
         return ts;
       },
       async update(channel, ts, m, metadata) {
@@ -136,7 +147,7 @@ export function createDurableEntries(o: DurableOptions) {
   }
 
   /** Runs each event with its own InboxRun and waits for what it started. */
-  const handler = (run: (e: InboxEvent) => Promise<void>, dead: (tx: Tx, e: InboxEvent) => Promise<unknown>): Handler => ({
+  const handler = (run: (e: InboxEvent) => Promise<void>, dead: (tx: Tx, e: InboxEvent) => Promise<unknown>, detaches = false): Handler => ({
     async run(batch: Batch) {
       for (const e of batch.events) {
         const ctx: InboxRun = {
@@ -147,6 +158,7 @@ export function createDurableEntries(o: DurableOptions) {
           replies: 0,
           pending: new Set(),
         };
+        if (detaches) ctx.detach = (work) => written(ctx, () => ctx.write((tx) => addDetached(tx, e, work)));
         await inboxRun.run(ctx, async () => {
           await run(e);
           // More may be added while waiting.
@@ -163,6 +175,12 @@ export function createDurableEntries(o: DurableOptions) {
       for (const e of events) await dead(tx, e);
     },
   });
+
+  async function addDetached(tx: Tx, e: InboxEvent, work: Detached): Promise<void> {
+    const key = `${"command" in work ? "command" : "followup"}:${e.dedupeKey}`;
+    const { task, team } = e.payload as unknown as TaskPayload;
+    await o.inbox.add(tx, { source: "slack", dedupeKey: key, sessionId: key, kind: DETACHED, payload: json({ work, reply: task.reply, team }) });
+  }
 
   const unavailableReply = (tx: Tx, e: InboxEvent, channel: string, ts: string) => {
     const t = o.triage();
@@ -183,12 +201,15 @@ export function createDurableEntries(o: DurableOptions) {
     expects: async (e: AlertEvent) => (await o.triage()?.expects(e)) ?? false,
     expectsText: (m: AlertMessage) => o.triage()?.expectsText(m) ?? false,
     unavailable: (channel: string) => o.triage()?.unavailable(channel),
+    isExact: async (thread: { channel: string; ts: string }) => (await o.triage()?.isExact(thread)) ?? false,
     notifier,
     triageSlack,
     /**
-     * Registers what runs stored events; `task` routes a mention or DM. Call before `worker.start`.
+     * Registers what runs stored events; `task` routes a mention or DM, `detached` runs what a mention handed on.
+     * Call before `worker.start`. Users' requests and alerts have sessions of their own to hold, so that neither
+     * waits for the other.
      */
-    handle(task: (t: Task) => Promise<void>): void {
+    handle(task: (t: Task) => Promise<void>, detached: (work: Detached, reply: Task["reply"]) => Promise<void>): void {
       worker.handle(
         TASK,
         handler(
@@ -196,6 +217,20 @@ export function createDurableEntries(o: DurableOptions) {
           (tx, e) => {
             const { task: t, team } = e.payload as unknown as TaskPayload;
             return addReply(tx, `dead:${e.dedupeKey}`, team, t.reply.channel, t.reply.threadTs, { text: FAILED });
+          },
+          true,
+        ),
+      );
+      worker.handle(
+        DETACHED,
+        handler(
+          async (e) => {
+            const { work, reply } = e.payload as unknown as DetachedPayload;
+            await detached(work, reply);
+          },
+          (tx, e) => {
+            const { reply, team } = e.payload as unknown as DetachedPayload;
+            return addReply(tx, `dead:${e.dedupeKey}`, team, reply.channel, reply.threadTs, { text: FAILED });
           },
         ),
       );
@@ -211,6 +246,7 @@ export function createDurableEntries(o: DurableOptions) {
             return unavailableReply(tx, e, alert.channel, alert.ts);
           },
         ),
+        "alerts",
       );
       worker.handle(
         TEXT,
@@ -224,14 +260,13 @@ export function createDurableEntries(o: DurableOptions) {
             return unavailableReply(tx, e, message.channel, message.ts);
           },
         ),
+        "alerts",
       );
     },
     /** Stores a mention or DM. A thread's messages run one at a time. */
     storeTask(task: Task, team: string): Promise<void> {
       const key = threadKey(team, task.reply.channel, task.reply.threadTs ?? task.id);
-      // A triage asked for runs for minutes; the thread's next message must not wait for it.
-      const lease = TRIAGE_COMMAND.test(task.text) ? `command:${task.id}` : "";
-      return add(TASK, task.id, lease, [key], { task, team });
+      return add(TASK, task.id, "", [key], { task, team });
     },
     /** Stores an alert event under a lease of its own, so that questions in its thread don't wait for its triage. */
     storeAlert(alert: AlertEvent, via: EventVia, team: string): Promise<void> {

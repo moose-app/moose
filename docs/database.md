@@ -68,6 +68,9 @@ config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
 ```
 
+Neither setting applies to Slack events: they run at once, up to 100 sessions per Pod for users' requests and 100 for
+alerts.
+
 A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`. A run that was cut off by a
 lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
 `neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
@@ -89,7 +92,8 @@ triage's claim and threads stay in Redis or the Pod (`src/triage/state.ts`), sha
 lets a switch be turned on or off: events already stored are still run with it off, and an alert the other path took is
 not triaged again. Without Redis, a Pod that restarts has no claim to share, so switch with Redis configured.
 
-- A thread's mentions run one at a time; a `triage` command and each alert post do not hold the thread up.
+- A thread's mentions run one at a time. A triage or follow-up one of them asks for runs apart from the thread, and so
+  does each alert post's triage.
 - A repeated run repeats its LLM calls, and may repeat an ephemeral reply.
 - A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
 - Replies to one channel go out about one a second, so several at once queue.

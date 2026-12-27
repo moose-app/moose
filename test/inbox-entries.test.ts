@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { loadConfig } from "../src/config/index.js";
 import { migrate } from "../src/db/migrate.js";
 import { Dedupe } from "../src/entries/dedupe.js";
+import { MemoryArtifactStore } from "../src/artifacts/index.js";
+import { PgReplyOutbox } from "../src/replies/store.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import { FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
 
@@ -42,6 +44,8 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
   const posts = () => sql(url, "SELECT thread_ts, text, metadata, edits, blocks::text AS blocks FROM fake_slack ORDER BY seq");
   const events = () => sql(url, "SELECT kind, state FROM inbox_events ORDER BY seq");
   const idle = () => expect.poll(async () => (await events()).filter((e) => e.state !== "done").length, { timeout: 15_000, interval: 50 }).toBe(0);
+  /** Every event done or dead. */
+  const idle2 = () => expect.poll(async () => (await events()).filter((e) => e.state === "queued" || e.state === "claimed").length, { timeout: 15_000, interval: 50 }).toBe(0);
   const start = (o: Partial<PodOptions> = {}) => {
     const p = pod({ url, name: `p${pods.length}`, ...o });
     pods.push(p);
@@ -194,6 +198,139 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
       await receiver.stop();
       await p.stop();
     }
+  });
+
+  /** The real outbox, whose `add` fails while `fails` says so. */
+  const failing = (fails: (body: string, key: string) => boolean) => {
+    const real = new PgReplyOutbox();
+    const outbox = new PgReplyOutbox();
+    outbox.add = (tx, r) => (fails(JSON.stringify(r.body), r.idempotencyKey) ? Promise.reject(new Error("outbox down")) : real.add(tx, r));
+    return outbox;
+  };
+  const attempts = () => sql(url, "SELECT dedupe_key, state, attempts FROM inbox_events ORDER BY seq");
+
+  it("answers a DM, and keeps the links in its replies openable", async () => {
+    const p = start();
+    const o2 = `https://o2.example.com/web/logs?org_identifier=default&stream=k8s_events&query=${Buffer.from('SELECT reason, count(*) FROM "k8s_events" WHERE pod = \'Collector-7f9\' GROUP BY 1').toString("base64")}`;
+    const drive = "https://docs.example.com/document/d/1aB3dE5gH7jK9mN1pQ3sT5vW7xY9zA2bC4eF6hI8/edit";
+    // Put together here, so no scanner takes the source for a key.
+    const secret = ["Zq8Rk2Lm9Xv4", "Tn7Yb3Wc6Pd1", "Fg5Hj0Ks8Lq2Mz4"].join("");
+    await p.send("Ev1", { type: "message", channel_type: "im", user: "U7", channel: "D1", ts: "1796549775.000020", text: `${o2} <${drive}|doc> ${secret} xoxb-1234567890-abcdefghij` });
+    await idle();
+    await expect.poll(async () => (await posts()).length).toBe(1);
+    const [reply] = await posts();
+    expect(reply!.text).toContain(o2);
+    expect(reply!.text).toContain(`<${drive}|doc>`);
+    expect(reply!.text).not.toContain(secret);
+    expect(reply!.text).not.toContain("xoxb-");
+  });
+
+  it("runs a mention again after its reply could not be written, without repeating the one before it", async () => {
+    let failures = 1;
+    const p = start({ outbox: failing((body) => body.includes("re: two") && failures-- > 0) });
+    await p.mention("Ev1", "1796549776.000001", "one", "1796549775.000030");
+    await p.mention("Ev2", "1796549776.000002", "two", "1796549775.000030");
+    await idle();
+    await expect.poll(async () => (await posts()).map((m) => m.text)).toEqual(["re: one", "re: two"]);
+    expect((await attempts()).map((e) => e.attempts)).toEqual([1, 2]);
+    expect(p.routed.map((t) => t.text)).toEqual(["one", "two", "two"]);
+  });
+
+  it("gives up a mention once, and answers the next one in the thread", async () => {
+    const p = start({ outbox: failing((body) => body.includes("re: one")) });
+    await p.mention("Ev1", "1796549776.000001", "one", "1796549775.000030");
+    await p.mention("Ev2", "1796549776.000002", "two", "1796549775.000030");
+    await expect.poll(async () => (await posts()).map((m) => m.text).sort(), { timeout: 15_000 }).toEqual(["Something went wrong handling that. It has been logged.", "re: two"]);
+    expect((await attempts()).map((e) => [e.state, e.attempts])).toEqual([["dead", 4], ["done", 1]]);
+  });
+
+  for (const kind of ["alert", "text"] as const) {
+    it(`says once that a dead ${kind} was not triaged, and \`triage again\` then runs`, async () => {
+      const ts = "1796549775.000040";
+      let down = true;
+      const p = start({ outbox: failing((_, key) => down && key.startsWith("triage:")) });
+      await (kind === "alert" ? p.alert("Ev1", ts) : p.text("Ev1", ts));
+      await expect.poll(async () => (await posts()).map((m) => m.text), { timeout: 15_000 }).toEqual([expect.stringContaining("`triage again`")]);
+      down = false;
+      await p.mention("Ev2", "1796549900.000001", "triage again", ts);
+      await idle2();
+      const all = await posts();
+      expect(all).toHaveLength(2);
+      expect(all[1]!.text).toContain("summary from full");
+    });
+  }
+
+  it("retries a failed read of a reply's state without running the event again", async () => {
+    const real = new PgReplyOutbox();
+    const outbox = new PgReplyOutbox();
+    let failures = 2;
+    outbox.list = (tx, id) => (failures-- > 0 ? Promise.reject(new Error("stall")) : real.list(tx, id));
+    const p = start({ outbox });
+    await p.alert("Ev1", ALERT_TS);
+    await idle();
+    expect((await attempts()).map((e) => e.attempts)).toEqual([1]);
+    expect((await posts()).map((m) => m.text)).toEqual([expect.stringContaining("summary from full")]);
+  });
+
+  it("posts a new reply for a later triage of a thread, and leaves the old one", async () => {
+    const thread = "1796549700.000001";
+    const a = start();
+    await a.mention("Ev1", "1796549900.000001", "triage", thread);
+    await idle();
+    await pods.pop()!.stop();
+    // The triage state has forgotten the firing, as after its TTL.
+    start();
+    await pods[0]!.mention("Ev2", "1796549901.000001", "triage", thread);
+    await idle();
+    expect((await posts()).map((m) => [m.thread_ts, m.edits > 0])).toEqual([[thread, true], [thread, true]]);
+  });
+
+  it("answers a thread while a triage a mention asked for is still running", async () => {
+    const thread = "1796549700.000002";
+    const p = start({ mode: "hang" });
+    await p.mention("Ev1", "1796549900.000001", "look into this", thread);
+    await expect.poll(async () => (await posts()).length).toBe(1);
+    await p.mention("Ev2", "1796549901.000001", "hello", thread);
+    await expect.poll(async () => (await posts()).map((m) => m.text)).toContain("re: hello");
+  });
+
+  it("does not make mentions wait for alerts that hold every alert session", async () => {
+    const p = start({ mode: "hang", concurrency: 1 });
+    await p.alert("Ev1", ALERT_TS);
+    await expect.poll(async () => (await posts()).length).toBe(1);
+    await p.mention("Ev3", "1796549901.000002", "hello");
+    await expect.poll(async () => (await posts()).some((m) => m.thread_ts === "1796549901.000002")).toBe(true);
+  });
+
+  it("has the run record written before the final reply goes out", async () => {
+    const store = new MemoryArtifactStore();
+    const p = start({ store, stuckAtFinal: true });
+    await p.alert("Ev1", ALERT_TS);
+    await expect.poll(async () => JSON.stringify(await store.list("triage/"))).toContain("run.json");
+  });
+
+  for (const [metadata, says] of [[true, 0], [false, 1]] as const) {
+    it(`${metadata ? "keeps quiet" : "says triage is unavailable"} when a post's text event is not stored and its metadata event ${metadata ? "is" : "never comes"}`, async () => {
+      await sql(url, "CREATE FUNCTION no_text() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no'; END $$");
+      await sql(url, "CREATE TRIGGER no_text BEFORE INSERT ON inbox_events FOR EACH ROW WHEN (NEW.kind = 'triage.message') EXECUTE FUNCTION no_text()");
+      try {
+        const p = start();
+        const ts = "1796549775.000050";
+        expect(await p.text("Ev1", ts)).toBe(true);
+        if (metadata) await p.alert("Ev2", ts);
+        await sleep(1500);
+        expect((await posts()).filter((m) => m.text.includes("temporarily unavailable"))).toHaveLength(says);
+      } finally {
+        await sql(url, "DROP FUNCTION no_text CASCADE");
+      }
+    });
+  }
+
+  it("answers `stop` at once, and stores no event for it", async () => {
+    const p = start({ command: async (text) => (text.startsWith("stop") ? "stopped" : undefined) });
+    await p.mention("Ev1", "1796549901.000001", "stop");
+    await expect.poll(async () => (await posts()).map((m) => m.text)).toEqual(["stopped"]);
+    expect(await events()).toEqual([]);
   });
 
   it("says triage is unavailable, once, when the database is down, and leaves a mention for Slack to resend", async () => {

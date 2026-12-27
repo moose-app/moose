@@ -50,3 +50,17 @@ describe("redact on long input", () => {
     expect(redact(`=${random}.https://o2.example.com/a/${random}?q=${random} ${random}`).text).toBe("[REDACTED].https://o2.example.com/a/[REDACTED]?[REDACTED] [REDACTED]");
   });
 });
+
+describe("redact with keepUrls", () => {
+  const random = "9f3kQ2mZ8xLpR4tVbN7cY1wD6sHjU5aE0gIoP";
+  const link = `https://docs.example.com/d/${random}/edit?query=${random}`;
+
+  it("leaves links whole, and not their Slack labels or the text around them", () => {
+    expect(redact(`${link} <${link}|${random}> ${random}`, { keepUrls: true }).text).toBe(`${link} <${link}|[REDACTED]> [REDACTED]`);
+  });
+
+  it("still redacts known secrets inside a link", () => {
+    const { text } = redact("https://u:hunter2hunter@o2.example.com/a?token=abcdef123456&t=xoxb-1234567890-abcdefghij", { keepUrls: true });
+    expect(text).not.toMatch(/hunter2|abcdef123456|xoxb-/);
+  });
+});

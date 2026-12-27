@@ -9,7 +9,9 @@ import type { FollowUp } from "../triage/followup.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
+import { FOLLOW_UP_MISSING } from "../router/routes.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
 import type { DurableEntries } from "./durable.js";
 import { isDmMessage, type MaybeDm } from "./dm.js";
@@ -280,12 +282,21 @@ export function createSlack(
    * Stores an alert event. When the inbox can't, the thread is told that triage is off, and the event is acked: a
    * redelivery would add a triage under that notice.
    */
-  const storeAlert = async (eventId: string, body: object, channel: string, ts: string, add: () => Promise<void>) => {
+  const storeAlert = async (eventId: string, body: object, channel: string, ts: string, add: () => Promise<void>, graceMs = 0) => {
     if (await store(eventId, body, add)) return;
     unstored.delete(body);
-    const m = durable?.unavailable(channel);
-    if (!m || (await dedupe.isDuplicate(`triage-unavailable:${channel}:${ts}`))) return;
-    await safely("triage", () => app.client.chat.postMessage({ channel, thread_ts: ts, text: m.text, blocks: m.blocks as never }).then(() => {}), { eventId });
+    const notice = async () => {
+      if (graceMs) {
+        await delay(graceMs);
+        if (await durable?.isExact({ channel, ts })) return;
+      }
+      const m = durable?.unavailable(channel);
+      if (!m || (await dedupe.isDuplicate(`triage-unavailable:${channel}:${ts}`))) return;
+      await safely("triage", () => app.client.chat.postMessage({ channel, thread_ts: ts, text: m.text, blocks: m.blocks as never }).then(() => {}), { eventId });
+    };
+    // Not awaited past the grace: the ack must not wait for it.
+    if (graceMs) void inflight.track(notice());
+    else await notice();
   };
 
   // An event for the inbox is acked once stored (docs/design/019 §1); Bolt itself acks before its listeners run.
@@ -324,7 +335,8 @@ export function createSlack(
       const inTriage = cfg.triage.channels.includes(alert.channel);
       if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts, botId: alert.botId }, "triage: slack event");
       if (durable?.on.triage && durable.expectsText(alert)) {
-        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context)));
+        // The post's metadata event may still arrive, and triage it: wait for it as onMessage does before saying not.
+        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context)), cfg.triage.textAlerts.graceSec * 1000);
         return;
       }
       if (await dedupe.isDuplicate(eventId)) {
@@ -430,7 +442,12 @@ export function createSlack(
     );
   });
 
-  durable?.handle(handleTask);
+  durable?.handle(handleTask, async (work, reply) => {
+    const hooks = triage();
+    if (!hooks) return;
+    if ("command" in work) return hooks.onCommand(work.command);
+    if (!(await hooks.onFollowUp(work.followUp))) await notifier.reply(reply, FOLLOW_UP_MISSING);
+  });
 
   return {
     app,
