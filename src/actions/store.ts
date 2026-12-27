@@ -1,0 +1,180 @@
+import { pgTx } from "../db/index.js";
+import type { Json, Tx } from "../store/index.js";
+import type { Params } from "./targets.js";
+
+export type ActionState = "pending" | "approved" | "rejected" | "expired" | "void" | "executing" | "succeeded" | "failed" | "unknown";
+
+export interface Action extends Params {
+  id: string;
+  paramsHash: string;
+  service: string;
+  environment: string;
+  requester: string;
+  reason: string;
+  evidence: Json;
+  channel: string;
+  threadTs: string | null;
+  createdAt: Date;
+  expiresAt: Date;
+  /** By the database's clock, when this was read. */
+  expired: boolean;
+  state: ActionState;
+  cardTs: string | null;
+  approver: string | null;
+  decidedAt: Date | null;
+  executor: string | null;
+}
+
+export type AuditEvent =
+  | "proposed"
+  | "approved"
+  | "rejected"
+  | "refused"
+  | "expired"
+  | "voided"
+  | "exempted"
+  | "claimed"
+  | "succeeded"
+  | "failed"
+  | "unknown"
+  | "resolved";
+
+export interface AuditEntry {
+  at: Date;
+  actionId: string;
+  event: AuditEvent;
+  actor: string;
+  requester: string;
+  approver: string | null;
+  selfApproved: boolean | null;
+  type: string;
+  cluster: string;
+  service: string;
+  namespace: string;
+  name: string;
+  paramsHash: string;
+  evidence: Json;
+  detail: string | null;
+}
+
+export interface AuditFilter {
+  actionId?: string;
+  /** As actor, requester or approver. */
+  user?: string;
+  cluster?: string;
+  service?: string;
+  limit: number;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const COLUMNS = `id, type, cluster, namespace, name, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
+  thread_ts AS "threadTs", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
+  card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor`;
+
+export type NewAction = Pick<Action, keyof Params | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs">;
+
+export class PgActions {
+  async insert(tx: Tx, a: NewAction, ttlMinutes: number): Promise<Action> {
+    const { rows } = await pgTx(tx).query<Action>(
+      `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp() + make_interval(mins => $13)) RETURNING ${COLUMNS}`,
+      [a.type, a.cluster, a.namespace, a.name, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, ttlMinutes],
+    );
+    return rows[0]!;
+  }
+
+  /** `lock`: the row is this transaction's until it ends. */
+  async get(tx: Tx, id: string, lock = false): Promise<Action | undefined> {
+    // Checked here: a failed cast would abort the caller's transaction.
+    if (!UUID.test(id)) return undefined;
+    return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE id = $1${lock ? " FOR UPDATE" : ""}`, [id])).rows[0];
+  }
+
+  /** The other actions on the same resource that are not over, oldest first. */
+  async sameTarget(tx: Tx, a: Action): Promise<Action[]> {
+    const { rows } = await pgTx(tx).query<Action>(
+      `SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND namespace = $2 AND name = $3 AND id <> $4
+         AND (state IN ('executing', 'unknown') OR (state IN ('pending', 'approved') AND expires_at > clock_timestamp())) ORDER BY created_at`,
+      [a.cluster, a.namespace, a.name, a.id],
+    );
+    return rows;
+  }
+
+  /** One proposal of these parameters in a channel at a time, so two cannot both find none pending. */
+  async lockProposal(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel">): Promise<void> {
+    await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.actions.propose:' || $1 || ':' || $2, 0))", [a.paramsHash, a.channel]);
+  }
+
+  /** A pending proposal of the same parameters in the same thread. */
+  async pending(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel" | "threadTs">): Promise<Action | undefined> {
+    const { rows } = await pgTx(tx).query<Action>(
+      `SELECT ${COLUMNS} FROM actions WHERE state = 'pending' AND expires_at > clock_timestamp() AND params_hash = $1 AND channel = $2 AND thread_ts IS NOT DISTINCT FROM $3 LIMIT 1`,
+      [a.paramsHash, a.channel, a.threadTs],
+    );
+    return rows[0];
+  }
+
+  /** Claims of one cluster take turns, so two cannot both find a target free. */
+  async lockCluster(tx: Tx, cluster: string): Promise<void> {
+    await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.actions.claim:' || $1, 0))", [cluster]);
+  }
+
+  /** The cluster's approved actions, first approved first. */
+  async approved(tx: Tx, cluster: string): Promise<Action[]> {
+    return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND state = 'approved' ORDER BY decided_at FOR UPDATE`, [cluster])).rows;
+  }
+
+  async set(tx: Tx, id: string, state: ActionState, more: { approver?: string; executor?: string } = {}): Promise<void> {
+    await pgTx(tx).query(
+      `UPDATE actions SET state = $2, approver = COALESCE($3, approver), executor = COALESCE($4, executor),
+         decided_at = CASE WHEN $2 IN ('approved', 'rejected') THEN clock_timestamp() ELSE decided_at END WHERE id = $1`,
+      [id, state, more.approver ?? null, more.executor ?? null],
+    );
+  }
+
+  /** True when this caller may post the card: none is posted, nor being posted (a minute covers one that died). */
+  async claimCard(tx: Tx, id: string): Promise<boolean> {
+    const { rowCount } = await pgTx(tx).query(
+      `UPDATE actions SET card_claimed_at = clock_timestamp() WHERE id = $1 AND card_ts IS NULL
+         AND (card_claimed_at IS NULL OR card_claimed_at < clock_timestamp() - interval '1 minute')`,
+      [id],
+    );
+    return rowCount === 1;
+  }
+
+  /** Pending and approved actions past their expiry, locked; another replica's are skipped. */
+  async lapsed(tx: Tx): Promise<Action[]> {
+    return (
+      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE state IN ('pending', 'approved') AND expires_at <= clock_timestamp() LIMIT 50 FOR UPDATE SKIP LOCKED`)
+    ).rows;
+  }
+
+  async setCard(tx: Tx, id: string, ts: string): Promise<void> {
+    await pgTx(tx).query("UPDATE actions SET card_ts = $2 WHERE id = $1", [id, ts]);
+  }
+
+  /** `a` as it was read; `approver` when this step gives or changes it. */
+  async audit(tx: Tx, a: Action, event: AuditEvent, actor: string, detail?: string, approver = a.approver): Promise<void> {
+    await pgTx(tx).query(
+      `INSERT INTO action_audit (action_id, event, actor, requester, approver, self_approved, type, cluster, service, namespace, name, params_hash, evidence, detail)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [a.id, event, actor, a.requester, approver, approver === null ? null : approver === a.requester, a.type, a.cluster, a.service, a.namespace, a.name, a.paramsHash, JSON.stringify(a.evidence), detail ?? null],
+    );
+  }
+
+  /** The newest `limit` entries that match, oldest first. */
+  async log(tx: Tx, f: AuditFilter): Promise<AuditEntry[]> {
+    if (f.actionId !== undefined && !UUID.test(f.actionId)) return [];
+    const { rows } = await pgTx(tx).query<AuditEntry>(
+      `SELECT * FROM (
+         SELECT seq, at, action_id AS "actionId", event, actor, requester, approver, self_approved AS "selfApproved", type, cluster, service, namespace, name,
+           params_hash AS "paramsHash", evidence, detail FROM action_audit
+         WHERE ($1::uuid IS NULL OR action_id = $1) AND ($2::text IS NULL OR $2 IN (actor, requester, approver))
+           AND ($3::text IS NULL OR cluster = $3) AND ($4::text IS NULL OR service = $4)
+         ORDER BY seq DESC LIMIT $5) t ORDER BY seq`,
+      [f.actionId ?? null, f.user ?? null, f.cluster ?? null, f.service ?? null, f.limit],
+    );
+    return rows;
+  }
+}

@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
 import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
+import { actionsIssues, actionsSchema } from "./actions.js";
 import { gitlabSchema } from "./gitlab.js";
 import { identitySchema } from "./identity.js";
 import { catalogSchema } from "./catalog.js";
@@ -25,7 +26,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create", "service-owner", "identity", "tasks", "code-change"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create", "service-owner", "identity", "tasks", "code-change", "action"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -648,6 +649,7 @@ const fileSchema = z.object({
     })
     .optional(),
   writeControls: writeControlsSchema,
+  actions: actionsSchema,
   inbox: inboxSchema,
   identity: identitySchema,
   // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
@@ -859,7 +861,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...actionsIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();

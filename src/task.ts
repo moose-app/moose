@@ -20,10 +20,10 @@ export interface Task {
   thread?: { ts: string };
   /** Number of files uploaded with the triggering message; lets the router see an attachment the text only alludes to. */
   files?: number;
+  /** Posted through an app, under a person's name or not: it may be a program's. */
+  viaApp?: boolean;
   /** True when the task came from a 1:1 DM with the bot: no mention, and no channel thread to record. */
   dm?: boolean;
-  /** Posted by an app, under a person's name or not: it may not ask for code changes. */
-  viaApp?: boolean;
   /** The bot's own Slack user id: only its messages bind a thread to a triage. */
   botUserId?: string;
 }

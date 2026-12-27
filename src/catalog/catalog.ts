@@ -171,6 +171,13 @@ export class Catalog {
     return this.answer([...byCluster.values()].flatMap(mostSpecific));
   }
 
+  /** The cluster patterns that run `namespace`: those of the service called `name`, when it has any, else everyone's. */
+  runtimeClusters(namespace: string, name: string): string[] {
+    const all = this.runtimes.filter((r) => matchesGlob(r.on.namespace!, namespace));
+    const own = all.filter((r) => r.service.name === name);
+    return [...new Set((own.length ? own : all).map((r) => r.on.cluster!))];
+  }
+
   private missing(): Lookup {
     return { matched: false, reason: "not_found", owner: this.fallback };
   }
