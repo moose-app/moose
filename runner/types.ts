@@ -105,7 +105,7 @@ export interface HarnessJob {
   sessionId?: string;
   /** W3C `traceparent` of the delegating run. */
   traceparent?: string;
-  /** Root of a clean, disposable checkout of `baseCommit`. */
+  /** Root of a clean, disposable checkout of `baseCommit`. Checks do not run here: a new one holds only the patch. */
   workspace: string;
   /** Full commit id the patch is made against. */
   baseCommit: string;
@@ -167,7 +167,7 @@ export interface HarnessResult {
   patch?: Patch;
   /** Hidden names the run wrote to. Those changes are not in the patch. */
   droppedPaths: string[];
-  /** Run by the runner, only after a finished harness. */
+  /** Run by the runner, only after a finished harness, on a clean checkout of the base plus `patch`. */
   checks: CheckResult[];
   /** Every declared check passed; undefined when none was declared or they did not run. */
   checksPassed?: boolean;

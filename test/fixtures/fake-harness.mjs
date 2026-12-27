@@ -1,6 +1,6 @@
 // A stand-in for a coding harness: `fake-harness.mjs <dialect> <args the adapter built>`. It speaks the dialect's
 // output format and does what the scenario in the prompt says: {"scenario": "...", "out": "<directory for evidence>"}.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -47,7 +47,7 @@ if (args.includes("--version")) {
 }
 
 const prompt = args.find((a) => a.includes('{"scenario"'));
-const { scenario, out } = JSON.parse(prompt.slice(prompt.indexOf('{"scenario"')));
+const { scenario, out, script } = JSON.parse(prompt.slice(prompt.indexOf('{"scenario"')));
 const evidence = (name, text) => writeFileSync(join(out, name), text);
 const forever = () => new Promise(() => setInterval(() => {}, 1000));
 
@@ -109,6 +109,8 @@ const SCENARIOS = {
   "model-error": () => (h.turn(), h.reply("", { stopReason: "error", errorMessage: "503 upstream" }), h.end()),
   // A summary's tokens count against the limits too.
   compaction: () => (h.turn(), h.reply("half"), h.compaction(900_000), h.end()),
+  // Whatever a test wants done to the checkout.
+  sh: () => work(() => execFileSync("bash", ["-euc", script], { stdio: "ignore", env: { ...process.env, OUT: out } })),
   retry: () => (h.turn(), h.reply("", { stopReason: "error", errorMessage: "503 upstream" }), h.end(), work()),
   "hanging-command": async () => {
     h.turn();

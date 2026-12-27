@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 
-/** Marks every process of a run: inherited through setsid and reparenting, which leave the group and the tree. */
+/** Marks the processes of a run: inherited through setsid and reparenting, which leave the group and the tree. */
 const TAG = "NEOTAGS_HARNESS_RUN";
 /** How long SIGKILL may take, and then the pipes of dead processes to drain. */
 const REAP_MS = 5_000;
@@ -150,8 +150,9 @@ export interface Exit {
 
 /**
  * One child process in its own process group, with a time limit, cancel, and bounded output. When it is over, however
- * it ended, no process it started is left: agents start servers in the background, and a shell tool may put each
- * command in its own session, out of reach of a kill of the group.
+ * it ended, the processes it started are killed: agents start servers in the background, and a shell tool may put each
+ * command in its own session, out of reach of a kill of the group. One that drops the run's variable and its parent
+ * link as well (`env -i setsid`) is missed; only a container per run stops that.
  */
 export class Supervised {
   readonly done: Promise<Exit>;

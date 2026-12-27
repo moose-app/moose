@@ -113,15 +113,18 @@ class Run {
       r.reason = e.reason;
       r.message = this.scrub.text(e.message);
     }
-    if (dir) {
-      // It holds the token. The agent may have left directories in it that cannot be entered.
-      await rm(dir, { recursive: true, force: true }).catch((err: Error) =>
-        this.record({ type: "error", message: `could not remove the run directory: ${err.message}` }),
-      );
-    }
+    // It holds the token.
+    if (dir) await this.remove(dir);
     r.durationMs = Date.now() - this.started;
     this.trace.end(r);
     return r;
+  }
+
+  /** The agent may have left directories that cannot be entered. */
+  private async remove(path: string): Promise<void> {
+    await rm(path, { recursive: true, force: true }).catch((err: Error) =>
+      this.record({ type: "error", message: `could not remove a directory of the run: ${err.message}` }),
+    );
   }
 
   private async execute(workspace: string, dir: string): Promise<void> {
@@ -132,9 +135,8 @@ class Run {
     r.harness.version = await this.version(home);
     this.checkCancelled();
 
-    const scratch = join(dir, "git");
-    await mkdir(scratch, { mode: 0o700 });
-    const tree = await BaseTree.open({ workspace, base: job.baseCommit, scratch, path: this.path });
+    // The runner's repositories go next to the run's directory, not in it: the agent knows that one from HOME.
+    const tree = await BaseTree.open({ workspace, base: job.baseCommit, root: dirname(dir), path: this.path });
     await tree.assertClean();
 
     let launch: HarnessLaunch;
@@ -172,8 +174,8 @@ class Run {
     if (failure?.reason !== "survivors") {
       try {
         r.droppedPaths = await tree.restore(launch.hide);
-        const patch = await tree.diff(job.limits.maxPatchBytes);
-        if (this.scrub.in(patch.diff) || patch.files.some((f) => this.scrub.in(Buffer.from(f.path)))) {
+        const { patch, content } = await tree.diff(job.limits.maxPatchBytes);
+        if (this.scrub.in(patch.diff) || this.scrub.in(content) || patch.files.some((f) => this.scrub.in(Buffer.from(f.path)))) {
           throw new HarnessError("patch", "the patch contains a secret of the runner");
         }
         r.patch = patch;
@@ -184,7 +186,7 @@ class Run {
       }
     }
     if (failure) throw failure;
-    await this.runChecks(workspace, dir);
+    await this.runChecks(tree, dirname(dir));
   }
 
   private async supervise(launch: HarnessLaunch, workspace: string, home: string): Promise<Exit> {
@@ -313,15 +315,29 @@ class Run {
     }
   }
 
-  private async runChecks(workspace: string, dir: string): Promise<void> {
+  /**
+   * In a new repository holding the base plus the patch, so that what passes is what the caller gets: nothing the patch
+   * leaves out is there. Made after the harness's processes are gone, under names it could not guess.
+   */
+  private async runChecks(tree: BaseTree, root: string): Promise<void> {
+    if (!this.job.checks?.length) return;
+    const checkout = await tree.checkout(this.result.patch!);
+    let home: string | undefined;
+    try {
+      home = await mkdtemp(join(root, "checks-"));
+      await mkdir(join(home, "tmp"), { mode: 0o700 });
+      await this.check(checkout.workTree, home);
+    } finally {
+      for (const path of [checkout.dir, home]) if (path) await this.remove(path);
+    }
+  }
+
+  private async check(cwd: string, home: string): Promise<void> {
     const { job, result: r } = this;
-    if (!job.checks?.length) return;
-    // Not the harness's home: a dotfile there could change what a check does.
-    const home = await this.newHome(dir, "checks");
-    for (const c of job.checks) {
+    for (const c of job.checks!) {
       const exit = await new Supervised({
         argv: c.argv,
-        cwd: workspace,
+        cwd,
         env: this.env(home),
         timeoutMs: c.timeoutMs,
         killGraceMs: job.limits.killGraceMs,

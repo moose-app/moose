@@ -140,7 +140,7 @@ export function harnessContract(name: string, o: { dialect: string; adapter: (co
     it("runs the checks itself, whatever the harness claims", async () => {
       const { r } = await run("ok", {
         checks: [
-          { name: "unit", argv: ["sh", "-c", 'basename "$HOME"; test -f logo.bin'], timeoutMs: 5000 },
+          { name: "unit", argv: ["sh", "-c", 'basename "$HOME" | cut -d- -f1; test -f logo.bin'], timeoutMs: 5000 },
           { name: "lint", argv: ["sh", "-c", "echo bad style >&2; exit 4"], timeoutMs: 5000 },
           { name: "slow", argv: ["sleep", "60"], timeoutMs: 200 },
           { name: "missing", argv: ["no-such-tool"], timeoutMs: 5000 },
@@ -230,7 +230,7 @@ export function harnessContract(name: string, o: { dialect: string; adapter: (co
     }, 15_000);
 
     // Elsewhere a process in its own session whose parent is gone cannot be told from any other (docs/design/021 §4).
-    it.skipIf(process.platform !== "linux")("leaves no process behind, not even one in its own session", async () => {
+    it.skipIf(process.platform !== "linux")("kills a process left in its own session, which carries the run's variable", async () => {
       const { r, pids } = await run("leftover");
       expect(pids).toHaveLength(1);
       expect(r.status).toBe("finished");

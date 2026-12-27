@@ -62,12 +62,23 @@ the check results from the runner.
    nothing of the runner's own environment.
 5. Restore the hidden names and take the patch, also after a failure. Changes under hidden names are dropped and
    listed in `droppedPaths`.
-6. After a finished harness only, run the checks, with a fresh home. `checksPassed` is the runner's verdict; `claim`
-   is what the harness said.
+6. After a finished harness only, run the checks on a clean checkout (below), with a fresh home. `checksPassed` is the
+   runner's verdict; `claim` is what the harness said.
 
-**Patch.** git reads the checkout's files and objects but never its `.git/config`, hooks, index or excludes, all of
-which the agent can write: each comparison starts from a new repository of the runner's own. A nested repository, a
-patch over `maxPatchBytes` or one holding a secret fails the run.
+**Patch.** The agent can write everything in the checkout, including `.git`, so the comparison trusts none of it:
+
+- Before the harness starts, the base commit's files are packed into the runner's memory. After it, the checkout's
+  `.git` is not read: a forged commit-graph or pack index there cannot change what the patch is compared with. Each
+  comparison starts from a new repository under a random name, built from that pack.
+- Ignore and attribute rules are the base commit's. A `.gitignore` the run wrote, even one that ignores itself, drops
+  nothing, and new `.gitattributes` convert nothing; both are part of the patch. So caches that only ignore themselves
+  (some tools write such a `.gitignore`) are in the patch too unless the base ignores them.
+- The run fails when the patch could not hold what it did: a changed submodule, a nested repository, a file name that
+  is not UTF-8, a patch over `maxPatchBytes`, or a secret in the patch or in a changed file.
+
+**Checks** run in a new repository holding the base commit (without history) with the patch applied, not in the
+harness's checkout. What passes is what the patch gives: ignored files, installed dependencies and submodule contents
+are not there, so a check installs or fetches what it needs.
 
 **Records.** Events are scrubbed of the run token, the runner's secret-looking variables and known secret formats
 before they are stored or traced. A run is one `invoke_agent coding` span over a `chat` span per reply or summary and
@@ -97,9 +108,11 @@ A tool call has two guards. The harness is told to end a shell command at the li
 inside the harness), the whole run. The second guard matches processes by age, so an unrelated process of the run
 started at the same moment can die with them.
 
-When the harness or a check ends, every process it started is killed. On Linux they are found by an inherited
-environment variable, so a new session or a lost parent does not hide them. Elsewhere (macOS, for development) a
-process that left both the process group and the tree is missed. Run coding tasks on Linux.
+When the harness or a check ends, the runner kills the processes of its process group and tree and, on Linux, those
+that inherited the run's environment variable, which covers a new session or a lost parent. It is **not** all of them:
+a process that also dropped the variable (`env -i setsid ...`) survives, unnoticed, as the runner's user. It can spend
+resources, and change the checks' checkout while they run. Elsewhere (macOS, for development) a new session and a lost
+parent are enough. Only a container or cgroup per run, destroyed afterwards, ends everything.
 
 ## 5. The Pi adapter
 
@@ -138,16 +151,21 @@ does not install Pi, so it is skipped there: run it before raising the supported
 
 ## 6. What this does not protect
 
-The runner limits what it hands to the harness, not what the harness can reach. The deployment has to:
+The runner limits what it hands to the harness, not what the harness can reach. **It does not change users:** the
+harness and the checks run as the runner's own user, and can read and write whatever that user can, including the
+runner's memory and environment where the system allows it. The deployment has to:
 
-- **Run the harness as another user than the runner**, in a disposable directory. As one user, commands can read the
-  runner's files and environment.
+- **Give each run its own container** (or VM), destroyed afterwards. The patch and check results are sound against a
+  hostile agent only as far as this holds (§4).
+- **Keep nothing worth taking there.** The process that calls `runHarness` holds no credential but the run's token;
+  whatever does (the model proxy, the queue, a git token) runs as another user or elsewhere. The programs in the
+  job's `PATH` must not be writable by the user.
 - **Restrict the network.** The harness is given only the proxy, but nothing here stops a command from connecting
   elsewhere.
 - **Expire the token.** The agent can read it from `models.json`; the proxy must accept it for this run only.
 
-A patch can change what the checks run (a test, a Makefile), and checks see files that `.gitignore` keeps out of the
-patch. A person reviews the diff; a passing check is not approval.
+The secret scan finds the token as bytes, not encoded. A patch can change what the checks run (a test, a Makefile). A
+person reviews the diff; a passing check is not approval.
 
 ## 7. Tests
 
