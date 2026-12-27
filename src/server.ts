@@ -74,6 +74,7 @@ import { PgInbox } from "./inbox/pg.js";
 import { createTasksApi, TASKS_PATH } from "./tasks/api.js";
 import { TaskCommands } from "./tasks/commands.js";
 import { PgTasks } from "./tasks/store.js";
+import { HandoverCommands } from "./handover/commands.js";
 import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
@@ -179,6 +180,22 @@ const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.wor
 const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(), timers: new PgTimers(), inbox: new PgInbox() });
 const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log, emailDomains: cfg.identity.emailDomains });
 
+const handover =
+  cfg.handover.enabled && database
+    ? new HandoverCommands({
+        db: database,
+        tasks: tasks!,
+        outbox: new PgReplyOutbox(),
+        wake: () => replies!.wake(),
+        ...(llm && { llm }),
+        memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId),
+        allowedUsers: cfg.slack.allowedUsers,
+        emailDomains: cfg.identity.emailDomains,
+        log,
+      })
+    : undefined;
+let reminders: Poller | undefined;
+
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
@@ -222,6 +239,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       admission: () => admissionCommands,
       identity: () => identity,
       tasks: () => taskCommands,
+      ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
       actions: () => actions,
       runs: () => runs,
       slack,
@@ -292,6 +310,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   tasksApi?.stop();
   relayPort?.drain();
   gitlabPort?.drain();
+  void reminders?.stop();
   // Not awaited: a pass can take long, and the next Pod's covers what it leaves.
   void gitlabReconciler?.stop();
   try {
@@ -581,5 +600,6 @@ inbox?.worker.start();
 durable?.worker.start();
 actions?.start();
 timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
+reminders = handover?.startReminders();
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");

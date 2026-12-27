@@ -434,6 +434,28 @@ export class PgTasks {
     };
   }
 
+  /** The task of the session standing for `sessionId`. */
+  async forSession(tx: Tx, sessionId: string): Promise<string | undefined> {
+    return this.ofSession(tx, await this.sessions.current(tx, sessionId));
+  }
+
+  /** The task, held against other writes until the transaction ends; undefined for an unknown one. */
+  async locked(tx: Tx, id: string): Promise<Task | undefined> {
+    if (!(await this.row(tx, id, "FOR UPDATE"))) return undefined;
+    return (await this.list(tx, { id }))[0];
+  }
+
+  /** An accepted handover's new owner. */
+  async handOver(tx: Tx, id: string, o: { owner: string; team: string | null }): Promise<void> {
+    await pgTx(tx).query("UPDATE tasks SET owner = $2, team = $3, updated_at = now() WHERE id = $1", [id, o.owner, o.team]);
+  }
+
+  /** A step of a handover in the task's timeline, which the whole company reads: no note, no reason. */
+  async recordHandover(tx: Tx, id: string, actor: string, after: { [key: string]: Json }, before: Json = null): Promise<void> {
+    await this.touch(tx, id);
+    await this.audit(tx, id, actor, "handover", before, after);
+  }
+
   /** The task of a session, or of one merged with it. */
   private async ofSession(tx: Tx, root: string): Promise<string | undefined> {
     const { rows } = await pgTx(tx).query<{ id: string }>(

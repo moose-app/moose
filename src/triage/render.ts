@@ -173,7 +173,7 @@ const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", te
 const context = (...texts: string[]) => ({ type: "context", elements: texts.slice(0, 10).map((t) => ({ type: "mrkdwn", text: cut(t, CONTEXT_CHARS) })) });
 
 // A citation group the model writes: [E3], [E3, E5], (E3), （E3、E5）.
-const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*[\])）]/g;
+export const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*[\])）]/g;
 
 /**
  * Numbers the cited evidence in order of first citation, then any listed but not cited: [E5] becomes [1], a link to

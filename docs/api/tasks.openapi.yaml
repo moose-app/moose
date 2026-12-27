@@ -185,7 +185,7 @@ components:
                   type: { const: change }
                   at: { $ref: "#/components/schemas/Time" }
                   actor: { type: string }
-                  action: { type: string, enum: [create, note, next_step, suggest, cancel, retry, reopen] }
+                  action: { type: string, enum: [create, note, next_step, suggest, cancel, retry, reopen, handover] }
                   before: {}
                   after: {}
               - type: object
