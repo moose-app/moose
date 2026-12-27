@@ -1,7 +1,7 @@
 {{- /* `default dict`: an upgrade with --reuse-values from before these keys has neither. */}}
 {{- if (default dict .Values.databaseMigration).enabled }}
-# Applies the database migrations before the new Pods start (docs/database.md). Replicas and retries are safe: whoever
-# holds the database's advisory lock migrates. A hook Job, not an init container: a Pod that restarts while the database
+# Applies the database migrations before the new Pods start (docs/database.md). Retries are safe: a run that finds the
+# database's advisory lock taken fails and is tried again. A hook Job, not an init container: a Pod that restarts while the database
 # is down must still come up (alert admission and the O2 panel do not need it).
 apiVersion: batch/v1
 kind: Job

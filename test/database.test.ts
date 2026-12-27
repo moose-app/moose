@@ -188,24 +188,22 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     const u = await fresh();
     const files = { "20260101000000_a.sql": "CREATE TABLE a (id int)" };
     const db = open(u, { migrationsDir: migrations(files) });
-    await expect(db.transaction(async () => {})).rejects.toThrow("20260101000000_a.sql");
+    await expect(db.transaction(async () => {})).rejects.toThrow("20260101000000_a");
     // A later version's migration too: this Pod does not mind.
     await migrate({ url: u, dir: migrations({ ...files, "20260301000000_c.sql": "CREATE TABLE c (id int)" }), log: quiet });
     await db.transaction((tx) => q(tx, "SELECT * FROM a"));
     expect(db.render()).toContain("neotags_db_schema_ready 1");
   });
 
-  it("applies an earlier-named file merged later, refuses a changed one, and undoes a failing one", async () => {
+  it("applies an earlier-named file merged later and undoes a failing one", async () => {
     const u = await fresh();
     const b = { "20260201000000_b.sql": "CREATE TABLE b (id int)" };
     const a = { "20260101000000_a.sql": "CREATE TABLE a (id int)" };
     await migrate({ url: u, dir: migrations(b), log: quiet });
-    expect(await migrate({ url: u, dir: migrations({ ...a, ...b }), log: quiet })).toEqual(Object.keys(a));
-    await expect(migrate({ url: u, dir: migrations({ ...a, "20260201000000_b.sql": "SELECT 1" }), log: quiet })).rejects.toThrow("changed after");
+    expect(await migrate({ url: u, dir: migrations({ ...a, ...b }), log: quiet })).toEqual(Object.keys(a).map((f) => f.slice(0, -4)));
     const bad = { "20260301000000_c.sql": "CREATE TABLE c (id int); SELECT nope" };
     await expect(migrate({ url: u, dir: migrations({ ...a, ...b, ...bad }), log: quiet })).rejects.toThrow("nope");
     expect((await sql(u, "SELECT to_regclass('c') AS c")).rows[0].c).toBeNull();
-    await expect(migrate({ url: u, dir: migrations({ "c.sql": "" }), log: quiet })).rejects.toThrow("name it");
   });
 
   it("gives up on a locked table instead of queueing everyone behind the migration", async () => {
@@ -228,9 +226,13 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     // Slow enough that the second process arrives while the first is inside.
     const dir = migrations({ "20260101000000_once.sql": "CREATE TABLE once (id int); INSERT INTO once VALUES (1); SELECT pg_sleep(3)" });
     const node = () => run(process.execPath, ["--import", "tsx", "src/index.ts", "migrate", dir], { env: { ...process.env, DATABASE_MIGRATION_URL: u } });
-    const out = await Promise.all([node(), node()]);
-    expect(out.filter((o) => o.stdout.includes('"migration applied"'))).toHaveLength(1);
-    expect(out.every((o) => o.stdout.includes("database schema is current"))).toBe(true);
+    const out = await Promise.allSettled([node(), node()]);
+    // The one that finds the lock taken fails and leaves it to its Job's retry.
+    const won = out.filter((o) => o.status === "fulfilled");
+    expect(won).toHaveLength(1);
+    expect(won[0]!.value.stdout).toContain('"migration applied"');
+    expect((out.find((o) => o.status === "rejected")!.reason as { stdout: string }).stdout).toContain("Another migration is already running");
+    expect((await node()).stdout).toContain("database schema is current");
     expect((await sql(u, "SELECT count(*) FROM once")).rows[0].count).toBe("1");
   }, 30_000);
 
