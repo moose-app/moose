@@ -13,6 +13,9 @@ export class CatalogMetrics {
   /** The files hold a version that was refused, so the one in use is older. */
   private stale = false;
 
+  /** `loadFailed`: the process runs without the catalog it was configured with. */
+  constructor(private readonly loadFailed = false) {}
+
   lookup(by: LookupBy, outcome: LookupOutcome): void {
     const k = `by="${by}",outcome="${outcome}"`;
     this.lookups.set(k, this.lookups.get(k)! + 1);
@@ -37,6 +40,9 @@ export class CatalogMetrics {
       "# HELP neotags_catalog_stale 1 while the catalog files hold a version that was refused.",
       "# TYPE neotags_catalog_stale gauge",
       `neotags_catalog_stale ${this.stale ? 1 : 0}`,
+      "# HELP neotags_catalog_load_failed 1 while the process runs without its catalog; only a restart loads it.",
+      "# TYPE neotags_catalog_load_failed gauge",
+      `neotags_catalog_load_failed ${this.loadFailed ? 1 : 0}`,
     ];
   }
 }

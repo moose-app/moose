@@ -8,6 +8,7 @@ import { createRouter } from "../src/admission/route.js";
 import { AdmissionResponse, Reason, Source, Verdict } from "../src/admission/schema.js";
 import { CatalogStore, createCatalog } from "../src/catalog/store.js";
 import { loadConfig } from "../src/config/index.js";
+import { skillsFor } from "../src/skills/registry.js";
 
 const CATALOG = `
 default: { team: sre, channels: [C000SRE], oncall: { name: SRE, slack: S000SRE } }
@@ -108,6 +109,24 @@ describe("admission route", () => {
     const results = [{ group_key: "g0", id: "i", verdict: "admit" as const, reason: "none" as const, source: "default" as const }];
     createRouter({ catalog, log })(request("A", [{}]), results, performance.now() - 1);
     expect(results[0]).not.toHaveProperty("route");
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ unrouted: 1 }), "admission routes cut off");
+  });
+
+  it("routes a request cut off by its deadline, within a small slice", async () => {
+    const slow = vi.fn(async () => new Promise<never>(() => {}));
+    const real = createRouter({ catalog: setup().catalog, log: fakeLog() });
+    let slice = Number.NaN;
+    const { ask } = setup({ decide: slow, route: (req, results, until) => ((slice = until - performance.now()), real(req, results, until)) });
+    const res = await ask(request("A", [{}], { deadline_ms: cfg.marginMs + 20 }));
+    expect(res[0]).toMatchObject({ reason: "busy", route: { ...SRE, basis: "not_found" } });
+    expect(slice).toBeLessThanOrEqual(50);
+  });
+
+  it("does no route work when the pool is full", async () => {
+    const route = vi.fn();
+    const { ask } = setup({ cfg: { ...cfg, concurrency: 0 }, route });
+    expect((await ask(request("A", [{}])))[0]).toMatchObject({ reason: "busy" });
+    expect(route).not.toHaveBeenCalled();
   });
 
   it("has no route without time for the request", async () => {
@@ -130,6 +149,10 @@ describe("admission route", () => {
     const bad = { path: "/no/such/catalog", reloadSec: 30 };
     expect(() => createCatalog(bad, log)).toThrow();
     expect(createCatalog(bad, log, true)).toBeUndefined();
+    // Nor is service-owner offered, or its triggers would take "who owns this" from the router.
+    const names = (loaded: boolean) => skillsFor({ skills: { disabled: [] }, jira: {}, catalog: bad } as unknown as Parameters<typeof skillsFor>[0], loaded).map((s) => s.name);
+    expect(names(false)).not.toContain("service-owner");
+    expect(names(true)).toContain("service-owner");
     const { ask } = setup({ route: undefined });
     expect((await ask(request("A", [{}])))[0]).toEqual({ group_key: "g0", id: expect.any(String), verdict: "admit", reason: "none", source: "default" });
   });

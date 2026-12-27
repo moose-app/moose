@@ -88,10 +88,11 @@ Metrics, on `GET /metrics` (served with the agent port, so only with agent runs;
 ## 5. Loading, reloading, checking
 
 - **Startup** fails on a catalog that is unreadable or not valid, with every problem in the message. With
-  `admission.enabled` it is logged instead, and the bot runs without a catalog until restarted (013 §11).
+  `admission.enabled` it is logged instead, and the bot runs without a catalog until restarted, with
+  `neotags_catalog_load_failed` 1 (013 §11).
 - **Reload:** the files are read every `reloadSec`. A changed, valid version replaces the one in use at once; a bad or
   unreadable one is logged and counted once, and the last good version keeps answering. A Pod restarted while the
-  files are bad does not start, which is why the check belongs in CI. In a ConfigMap mount all files are read from one
+  files are bad does not start, or with `admission.enabled` runs without them, which is why the check belongs in CI. In a ConfigMap mount all files are read from one
   version of it.
 - **CI:** `node dist/index.js catalog-check <file or directory>` runs the same code, reads only those files (no bot
   configuration, secrets or network) and exits 0 or 1. With the published image, mount the files and run that command.

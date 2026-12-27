@@ -18,6 +18,7 @@ import { createLiveQueries } from "./admission/live.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
 import { createRouter } from "./admission/route.js";
 import { RedisAdmissionState } from "./admission/state.js";
+import { CatalogMetrics } from "./catalog/metrics.js";
 import { createCatalog } from "./catalog/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
@@ -108,7 +109,7 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
-const skills = skillsFor(cfg);
+const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
@@ -397,7 +398,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(jobSlots && { jobSlots }),
       ...(admissionMetrics && { admission: admissionMetrics }),
       ...(peerMetrics && { peers: peerMetrics }),
-      ...(catalog && { catalog: catalog.metrics }),
+      ...(cfg.catalog.path && { catalog: catalog?.metrics ?? new CatalogMetrics(true) }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });

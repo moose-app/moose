@@ -44,7 +44,7 @@
 {{- end -}}
 {{- end -}}
 {{- if and (default dict .Values.config.catalog).path (not .Values.catalog.configMap) -}}
-{{- fail "config.catalog.path is set but catalog.configMap is not: the catalog would not be mounted, and the bot would not start" -}}
+{{- fail "config.catalog.path is set but catalog.configMap is not: the catalog would not be mounted, and the bot would not start (or, with admission, would run without it)" -}}
 {{- end -}}
 {{- if $exec.enabled -}}
 {{- range $exec.env -}}

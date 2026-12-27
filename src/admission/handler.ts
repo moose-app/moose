@@ -31,7 +31,7 @@ export interface AdmissionOptions {
   route?: Router;
 }
 
-/** The most one request spends on routes. */
+/** The most one request spends on routes, which hold the event loop. */
 const ROUTE_MS = 50;
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
@@ -126,8 +126,10 @@ export function createAdmission(o: AdmissionOptions) {
           }
         }
         // Past the verdicts and never cached with them: each request's own labels and the catalog in use. Takes a little
-        // of the margin at most, so a request cut off by its deadline has routes too.
-        if (o.route && budgetMs > 0) o.route(req, results, started + budgetMs + Math.min(ROUTE_MS, cfg.marginMs / 2));
+        // of the margin at most, so a request cut off by its deadline has routes too. A full pool sheds the work.
+        if (o.route && budgetMs > 0 && shed !== "busy") {
+          o.route(req, results, Math.min(performance.now() + ROUTE_MS, started + budgetMs + Math.min(ROUTE_MS, cfg.marginMs / 2)));
+        }
         const startedAt = new Map(req.groups.map((g) => [g.group_key, g.firing_started_at]));
         for (const r of results) {
           const at = startedAt.get(r.group_key);

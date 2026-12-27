@@ -30,7 +30,11 @@ export function createRouter({ catalog, log, now = Date.now }: RouterOptions): R
     }
     let failed: unknown;
     for (const [i, group] of req.groups.entries()) {
-      if (performance.now() >= until) break;
+      if (performance.now() >= until) {
+        // Or the weekly list would read as complete.
+        log.warn({ org: req.org, alertId: req.alert.id, unrouted: req.groups.length - i }, "admission routes cut off");
+        break;
+      }
       try {
         const labels = { ...group.labels, alertname: req.alert.name };
         const { lookup, by } = catalog.route(labels);
