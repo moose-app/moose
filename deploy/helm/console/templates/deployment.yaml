@@ -1,0 +1,65 @@
+{{- if not (or .Values.allowedEmailDomains .Values.allowedGroups) -}}
+{{- fail "set allowedEmailDomains or allowedGroups: not every account of the SSO may read tasks" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "console.fullname" . }}
+  labels: {{- include "console.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels: {{- include "console.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "console.selectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: console
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: CONSOLE_PUBLIC_URL, value: {{ required "publicUrl is required" .Values.publicUrl | quote }} }
+            - { name: MOOSE_API_URL, value: {{ required "apiUrl is required" .Values.apiUrl | quote }} }
+            - { name: CONSOLE_OIDC_ISSUER, value: {{ required "oidc.issuer is required" .Values.oidc.issuer | quote }} }
+            - { name: CONSOLE_OIDC_CLIENT_ID, value: {{ required "oidc.clientId is required" .Values.oidc.clientId | quote }} }
+            - { name: CONSOLE_OIDC_SCOPES, value: {{ .Values.oidc.scopes | quote }} }
+            - { name: CONSOLE_GROUPS_CLAIM, value: {{ .Values.oidc.groupsClaim | quote }} }
+            - { name: CONSOLE_ALLOWED_EMAIL_DOMAINS, value: {{ join "," .Values.allowedEmailDomains | quote }} }
+            - { name: CONSOLE_ALLOWED_GROUPS, value: {{ join "," .Values.allowedGroups | quote }} }
+            - { name: CONSOLE_NOTES, value: {{ .Values.notes | quote }} }
+            - { name: CONSOLE_TRACE_URL, value: {{ .Values.traceUrl | quote }} }
+          {{- $secret := required "existingSecret is required" .Values.existingSecret }}
+          {{- range list "MOOSE_API_KEY" "CONSOLE_OIDC_CLIENT_SECRET" "CONSOLE_SESSION_SECRET" }}
+            - { name: {{ . }}, valueFrom: { secretKeyRef: { name: {{ $secret }}, key: {{ . }} } } }
+          {{- end }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

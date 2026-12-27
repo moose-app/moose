@@ -15,7 +15,7 @@
     "build:bot": "tsc -p tsconfig.build.json",
     "build:runner": "tsc -p tsconfig.runner.json && node dist-runner/runner/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --exclude 'console/**' --exclude '**/node_modules/**'"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1197.0",

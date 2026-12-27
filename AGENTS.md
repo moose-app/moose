@@ -66,6 +66,7 @@ runner/                 coding harness runs (docs/design/021), the only TypeScri
 test/                   vitest; database.test.ts needs NEOTAGS_TEST_DATABASE_URL (a PostgreSQL superuser; skipped without)
 deploy/postgres/        roles.sql: the migration and runtime accounts
 deploy/helm/neotags/    Helm chart; deploy/helm/cluster-reader/: chart of a cluster's reader (its RBAC is pinned by test/cluster-reader-chart.test.ts); deploy/slack-app-manifest.yaml
+console/                read-only web console of the task API (its own package, image and gates: `cd console && npm ci && npm run typecheck && npm test && npm run build`): server/ (company SSO, forwards reads with the console's key; the browser never gets it), web/ (React); chart deploy/helm/console/; see console/README.md
 executor/               executor sidecar image (Python stdlib + bubblewrap): sandboxed /v1/exec over a unix socket, own unittest suite; see executor/README.md
 .github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR neotags-executor)
 ```
