@@ -3,7 +3,8 @@ import { pgTx } from "../db/index.js";
 import type { Tx } from "../store/index.js";
 
 // Identities: one person's accounts across platforms, keyed by company email. An account is linked only by an email its
-// platform returned, by a one-time code or by an admin; never by a name.
+// platform returned, by a one-time code or by an admin; never by a name. A `self` link is a record only: nothing may
+// be authorized by it (`source`).
 
 export const PLATFORMS = ["slack", "gitlab", "jira", "o2"] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -88,6 +89,10 @@ export class PgIdentities {
       [a.platform, a.account, email.toLowerCase(), by],
     );
     return rowCount ? a : undefined;
+  }
+
+  async burnCode(tx: Tx, code: string): Promise<void> {
+    await pgTx(tx).query("DELETE FROM identity_link_codes WHERE code_hash = $1", [hash(code)]);
   }
 
   private async person(tx: Tx, email: string): Promise<void> {

@@ -149,14 +149,81 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     expect(await session(threadA)).toBe(a);
   });
 
+  it("refuses an entry whose key an undone merge took away, and follows a merged id", async () => {
+    const [a, b] = [await session(threadA), await session(threadB)];
+    const { mergeId } = await tx((t) => sessions.merge(t, { from: b, into: a, confirmedBy: "u" }));
+    // Written under the held id of the merged session, with a key of the survivor: it stays with the survivor.
+    await say(b, "a's", org, threadA);
+    expect(await tx((t) => sessions.keys(t, b))).toEqual([threadB, threadA].sort());
+    await tx((t) => sessions.bind(t, b, mr));
+    await tx((t) => sessions.unbind(t, b, mr));
+    expect(await tx((t) => sessions.find(t, mr))).toBeUndefined();
+    await tx((t) => sessions.unmerge(t, { mergeId, actor: "u" }));
+    await expect(say(a, "b's", org, threadB)).rejects.toThrow("not this session's");
+    expect(await read(a, org)).toEqual(["a's"]);
+    expect(await read(b, org)).toEqual([]);
+  });
+
+  /** A transaction left open after `first`, until `end(last)`. */
+  async function held(first: (t: Tx) => Promise<unknown>) {
+    let ready!: () => void;
+    let end!: (last: (t: Tx) => Promise<unknown>) => void;
+    const started = new Promise<void>((r) => (ready = r));
+    const done = tx(async (t) => {
+      await first(t);
+      ready();
+      await (await new Promise<(t: Tx) => Promise<unknown>>((r) => (end = r)))(t);
+    });
+    await started;
+    return (last: (t: Tx) => Promise<unknown> = async () => {}) => {
+      end(last);
+      return done;
+    };
+  }
+
+  it("takes back an entry written after a merge by a transaction older than it", async () => {
+    const [a, b] = [await session(threadA), await session(threadB)];
+    const end = await held((t) => pgTx(t).query("SELECT now()"));
+    const { mergeId } = await tx((t) => sessions.merge(t, { from: b, into: a, confirmedBy: "u" }));
+    await end((t) => sessions.append(t, { sessionId: a, key: threadB, kind: "message", body: "late", visibility: org }));
+    await tx((t) => sessions.unmerge(t, { mergeId, actor: "u" }));
+    expect(await read(b, org)).toEqual(["late"]);
+    expect(await read(a, org)).toEqual([]);
+  });
+
+  it("erases what an append under way writes", async () => {
+    const a = await session(threadA);
+    const end = await held((t) => sessions.append(t, { sessionId: a, kind: "message", body: "pending", visibility: org }));
+    let erased: number | undefined;
+    const erase = tx((t) => sessions.erase(t, a)).then((n) => (erased = n));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(erased).toBeUndefined();
+    await end();
+    expect(await erase).toBe(1);
+    expect(await read(a, org)).toEqual([]);
+  });
+
+  it("purges at most a batch at a time", async () => {
+    const a = await session(threadA);
+    for (const text of ["1", "2", "3"]) await say(a, text, org);
+    await tx((t) => pgTx(t).query("UPDATE session_entries SET created_at = now() - make_interval(days => $1)", [RETENTION_DAYS + 1]));
+    expect(await tx((t) => sessions.purge(t, 2))).toBe(2);
+    expect(await tx((t) => sessions.purge(t, 2))).toBe(1);
+  });
+
   describe("identity commands", () => {
-    // Slack returns an email for UKNOWN and UOTHER only.
+    // Slack returns an email for UKNOWN and UOTHER only; `flags` change what it says of one user.
+    const flags: Record<string, { guest?: boolean; down?: boolean }> = {};
     const emails: Record<string, string> = { UKNOWN: "Kim@Example.com", UOTHER: "lee@example.com" };
     const slack: SlackIdentityReader = {
-      userIdentity: async (id) => ({ bot: false, deleted: false, guest: false, stranger: false, ...(emails[id] && { email: emails[id] }) }),
+      userIdentity: async (id) => {
+        if (flags[id]?.down) throw new Error("slack is down");
+        return { bot: false, deleted: false, guest: !!flags[id]?.guest, stranger: false, ...(emails[id] && { email: emails[id] }) };
+      },
     };
     const commands = () => new IdentityCommands({ db, cfg: { admins: ["UADMIN"], emailDomains: ["example.com"] }, log: quiet });
-    const send = (text: string, user: string) => commands().run(parseIdentityCommand(text), user, slack);
+    const send = (text: string, user: string, dm = true) => commands().run(parseIdentityCommand(text), user, slack, dm);
+    beforeEach(() => Object.keys(flags).forEach((k) => delete flags[k]));
     const emailOf = (account: string, platform: "slack" | "gitlab" = "slack") => tx(async (t) => (await identities.find(t, { platform, account }))?.email);
     const codeIn = (reply: string) => /`([A-Z2-9]{10})`/.exec(reply)![1]!;
 
@@ -164,7 +231,7 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
       expect(await send("identity whoami", "UKNOWN")).toContain("kim@example.com");
       const hint = await send("identity whoami", "UNOMAIL");
       expect(hint).toContain("identity link");
-      expect(hint).toContain("<@UNOMAIL>");
+      expect(hint).toContain("identity link slack UNOMAIL");
       expect(await emailOf("UNOMAIL")).toBeUndefined();
     });
 
@@ -175,6 +242,39 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
       expect(await emailOf("UNOMAIL")).toBe("kim@example.com");
       expect(await send(`identity link ${code}`, "UOTHER")).toContain("wrong, used or expired");
       expect(await send("identity whoami", "UNOMAIL")).toContain("kim@example.com");
+    });
+
+    it("lets a binding made by a code authorize nothing", async () => {
+      await send("identity link gitlab kim kim@example.com", "UADMIN");
+      await send(`identity link ${codeIn(await send("identity link", "UNOMAIL"))}`, "UKNOWN");
+      const whoami = await send("identity whoami", "UNOMAIL");
+      expect(whoami).not.toContain("gitlab");
+      expect(await send("identity unlink gitlab kim", "UNOMAIL")).toContain("not linked to you");
+      const code = codeIn(await send("identity link", "UNOMAIL2"));
+      await send(`identity link ${code}`, "UNOMAIL");
+      expect(await emailOf("UNOMAIL2")).toBeUndefined();
+      expect(await emailOf("kim", "gitlab")).toBe("kim@example.com");
+    });
+
+    it("never falls back to a stored link when Slack refuses the account or cannot say", async () => {
+      await send("identity whoami", "UKNOWN");
+      await send("identity link gitlab kim kim@example.com", "UADMIN");
+      await send("identity link <@UNOMAIL> kim@example.com", "UADMIN");
+      expect(await send("identity whoami", "UNOMAIL")).toContain("gitlab");
+      for (const [flag, answer] of [["guest", "can't be bound"], ["down", "couldn't ask Slack"]] as const) {
+        for (const user of ["UKNOWN", "UNOMAIL"]) {
+          flags[user] = { [flag]: true };
+          for (const text of ["identity whoami", "identity link", "identity link ABCDEFGHJK"]) expect(await send(text, user), text).toContain(answer);
+          expect(await send("identity unlink gitlab kim", user)).toContain("not linked to you");
+        }
+      }
+      expect(await emailOf("kim", "gitlab")).toBe("kim@example.com");
+    });
+
+    it("cancels a code sent in a channel", async () => {
+      const code = codeIn(await send("identity link", "UNOMAIL"));
+      expect(await send(`identity link ${code}`, "UKNOWN", false)).toContain("direct message");
+      expect(await send(`identity link ${code}`, "UKNOWN")).toContain("wrong, used or expired");
     });
 
     it("refuses an expired or replaced code", async () => {

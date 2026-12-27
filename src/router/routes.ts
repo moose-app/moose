@@ -182,7 +182,7 @@ export function identityRoute(hooks: () => Pick<IdentityCommands, "run"> | undef
     offered: () => false,
     async run(task) {
       const h = hooks();
-      if (h) await replyToSender(notifier, task, await h.run(parseIdentityCommand(task.text), task.actor.id, slack));
+      if (h) await replyToSender(notifier, task, await h.run(parseIdentityCommand(task.text), task.actor.id, slack, !!task.dm));
     },
   };
 }

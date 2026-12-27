@@ -1,4 +1,9 @@
+import type { Logger } from "pino";
 import { describe, expect, it } from "vitest";
+import { Router } from "../src/router/index.js";
+import { buildRoutes } from "../src/router/registry.js";
+import { PURGE_BATCH } from "../src/sessions/pg.js";
+import { startRetention } from "../src/sessions/retention.js";
 import { IdentityCommands, parseIdentityCommand } from "../src/identity/commands.js";
 import { DEFAULT_TRIGGERS, identityRoute, trigger, type RouteContext } from "../src/router/routes.js";
 import { mayQuote, type Audience } from "../src/sessions/visibility.js";
@@ -7,6 +12,32 @@ import { MemoryDatabase } from "./doubles/store.js";
 
 const context: RouteContext = { channel: "C1", dm: false, user: "U1", messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
 const notifier = { reply: async () => {}, react: async () => {} };
+
+const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as unknown as Logger;
+
+it("routes a command through the registry to the hooks, and purges in batches until done", async () => {
+  const seen: unknown[] = [];
+  const router = new Router({
+    botName: "bot",
+    notifier: { ...notifier, reply: async (_t, text) => void seen.push(text) },
+    log,
+    routes: buildRoutes({
+      cfg: { routes: {} },
+      skills: [],
+      context: () => undefined,
+      notifier: { ...notifier, reply: async (_t, text) => void seen.push(text) },
+      log,
+      identity: () => ({ run: async (cmd, user, _slack, dm) => `${cmd?.kind} ${user} ${dm}` }),
+    }),
+  });
+  await router.handle({ id: "e", source: "slack", actor: { id: "U1" }, text: "identity whoami", dm: true, reply: { kind: "slack", channel: "D1" } });
+  expect(seen).toEqual(["whoami U1 true"]);
+
+  const batches = [PURGE_BATCH, PURGE_BATCH, 3];
+  const retention = startRetention(new MemoryDatabase(), log, { purge: async () => batches.shift() ?? 0 });
+  await expect.poll(() => batches.length).toBe(0);
+  retention.stop();
+});
 
 describe("identity route", () => {
   it("exists only with the commands, and is never the model's choice", () => {
@@ -33,6 +64,12 @@ describe("identity route", () => {
     expect(sent).toEqual([[{ kind: "slack", channel: "C1" }, "U1", "secret"]]);
   });
 
+  it("takes only a Slack user id for a Slack account", () => {
+    expect(parseIdentityCommand("identity link slack u0123abc kim@example.com")).toMatchObject({ account: { account: "U0123ABC" } });
+    expect(parseIdentityCommand("identity link slack kim kim@example.com")).toBeUndefined();
+    expect(parseIdentityCommand("identity unlink slack &lt;@U12&gt;")).toBeUndefined();
+  });
+
   it("reads the commands as Slack writes them", () => {
     expect(parseIdentityCommand("identity link <@U12|kim> <mailto:Kim@example.com|Kim@example.com>")).toEqual({ kind: "admin-link", account: { platform: "slack", account: "U12" }, email: "kim@example.com" });
     expect(parseIdentityCommand("identity unlink gitlab <http://git.example.com/kim|git.example.com/kim>.")).toEqual({ kind: "unlink", account: { platform: "gitlab", account: "git.example.com/kim" } });
@@ -43,7 +80,8 @@ describe("identity route", () => {
     const db = new MemoryDatabase();
     db.down = true;
     const commands = new IdentityCommands({ db, cfg: { admins: [], emailDomains: [] }, log: { info: () => {}, error: () => {} } });
-    expect(await commands.run({ kind: "whoami" }, "U1", undefined)).toContain("can't reach the database");
+    const slack = { userIdentity: async () => ({ bot: false, deleted: false, guest: false, stranger: false }) };
+    expect(await commands.run({ kind: "whoami" }, "U1", slack, true)).toContain("can't reach the database");
   });
 });
 

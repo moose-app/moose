@@ -23,7 +23,7 @@ export interface RegistryDeps {
   /** The Slack admission commands, once admission runs; the route is available only then. */
   admission?: () => AdmissionCommands | undefined;
   /** The `identity` commands; configured only with a database. */
-  identity?: () => IdentityCommands | undefined;
+  identity?: () => Pick<IdentityCommands, "run"> | undefined;
   /** The run manager, once agent runs are started; agent routes need it. */
   runs?: () => RunManager | undefined;
   log: Logger;

@@ -7,6 +7,8 @@ import { mayQuote, type Audience } from "./visibility.js";
 // Sessions in PostgreSQL (docs/design/019 §2): the store contract, plus merging and the session body.
 
 export const RETENTION_DAYS = 180;
+/** Entries one purge deletes, so that a backlog stays within the statement timeout. */
+export const PURGE_BATCH = 1000;
 
 export interface NewEntry {
   sessionId: string;
@@ -28,6 +30,11 @@ const TREE = `WITH RECURSIVE tree AS (
   SELECT id FROM sessions WHERE id = $1
   UNION SELECT s.id FROM sessions s JOIN tree t ON s.merged_into = t.id
 )`;
+
+function known(id: string | undefined, asked: string): string {
+  if (!id) throw new Error(`unknown session ${asked}`);
+  return id;
+}
 
 export class PgSessions implements Sessions {
   async resolve(tx: Tx, key: string) {
@@ -56,17 +63,20 @@ export class PgSessions implements Sessions {
   }
 
   async unbind(tx: Tx, sessionId: string, key: string) {
-    await pgTx(tx).query("DELETE FROM session_keys WHERE key = $1 AND session_id = $2", [key, sessionId]);
+    const id = await this.follow(tx, sessionId, "FOR SHARE");
+    if (id) await pgTx(tx).query("DELETE FROM session_keys WHERE key = $1 AND session_id = $2", [key, id]);
   }
 
   async keys(tx: Tx, sessionId: string) {
-    const { rows } = await pgTx(tx).query<{ key: string }>("SELECT key FROM session_keys WHERE session_id = $1 ORDER BY key", [sessionId]);
+    const id = await this.follow(tx, sessionId, "");
+    if (!id) return [];
+    const { rows } = await pgTx(tx).query<{ key: string }>("SELECT key FROM session_keys WHERE session_id = $1 ORDER BY key", [id]);
     return rows.map((r) => r.key);
   }
 
   /** The session that now stands for this one: itself unless merged. Unknown session: an error. */
   async current(tx: Tx, sessionId: string): Promise<string> {
-    return this.follow(tx, sessionId, "");
+    return known(await this.follow(tx, sessionId, ""), sessionId);
   }
 
   /** Moves `from`'s keys, and with them its content, to `into`. A person must have confirmed it. */
@@ -78,7 +88,8 @@ export class PgSessions implements Sessions {
     const mergeId = randomUUID();
     const moved = await pgTx(tx).query<{ key: string }>("UPDATE session_keys SET session_id = $2 WHERE session_id = $1 RETURNING key", [o.from, o.into]);
     await pgTx(tx).query("UPDATE sessions SET merged_into = $2 WHERE id = $1", [o.from, o.into]);
-    await pgTx(tx).query("INSERT INTO session_merges (id, from_id, into_id, keys, confirmed_by) VALUES ($1, $2, $3, $4, $5)", [
+    // Entries written after this merge get a higher seq: the locks keep these sessions' appends before or after it.
+    await pgTx(tx).query("INSERT INTO session_merges (id, from_id, into_id, keys, confirmed_by, after_seq) SELECT $1, $2, $3, $4, $5, coalesce(max(seq), 0) FROM session_entries", [
       mergeId, o.from, o.into, moved.rows.map((r) => r.key), o.confirmedBy,
     ]);
     return { mergeId };
@@ -90,8 +101,8 @@ export class PgSessions implements Sessions {
    */
   async unmerge(tx: Tx, o: { mergeId: string; actor: string }): Promise<void> {
     const found = UUID.test(o.mergeId)
-      ? await pgTx(tx).query<{ from_id: string; into_id: string; keys: string[]; merged_at: Date; undone_at: Date | null }>(
-          "SELECT from_id, into_id, keys, merged_at, undone_at FROM session_merges WHERE id = $1 FOR UPDATE",
+      ? await pgTx(tx).query<{ from_id: string; into_id: string; keys: string[]; after_seq: string; undone_at: Date | null }>(
+          "SELECT from_id, into_id, keys, after_seq, undone_at FROM session_merges WHERE id = $1 FOR UPDATE",
           [o.mergeId],
         )
       : undefined;
@@ -103,17 +114,20 @@ export class PgSessions implements Sessions {
       "UPDATE session_keys SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) RETURNING key",
       [m.from_id, m.into_id, m.keys],
     );
-    await pgTx(tx).query("UPDATE session_entries SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) AND created_at >= $4", [
-      m.from_id, m.into_id, back.rows.map((r) => r.key), m.merged_at,
+    await pgTx(tx).query("UPDATE session_entries SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) AND seq > $4", [
+      m.from_id, m.into_id, back.rows.map((r) => r.key), m.after_seq,
     ]);
     await pgTx(tx).query("UPDATE sessions SET merged_into = NULL WHERE id = $1", [m.from_id]);
     await pgTx(tx).query("UPDATE session_merges SET undone_by = $2, undone_at = now() WHERE id = $1", [o.mergeId, o.actor]);
   }
 
+  /** A `key` must still be the session's: an undone merge may have taken it away since the caller looked it up. */
   async append(tx: Tx, e: NewEntry): Promise<void> {
-    await this.lockCurrent(tx, e.sessionId);
+    const current = await this.lockCurrent(tx, e.sessionId);
+    if (e.key !== undefined && (await this.find(tx, e.key)) !== current) throw new Error(`session key is not this session's: ${e.key}`);
     await pgTx(tx).query("INSERT INTO session_entries (session_id, key, kind, body, visibility) VALUES ($1, $2, $3, $4, $5)", [
-      e.sessionId, e.key ?? null, e.kind, JSON.stringify(e.body), JSON.stringify(e.visibility),
+      // With its key, so that undoing a merge finds it.
+      e.key === undefined ? e.sessionId : current, e.key ?? null, e.kind, JSON.stringify(e.body), JSON.stringify(e.visibility),
     ]);
   }
 
@@ -135,29 +149,34 @@ export class PgSessions implements Sessions {
 
   /** A user's request to delete the body: of this session and of all merged with it. Returns how many entries. */
   async erase(tx: Tx, sessionId: string): Promise<number> {
-    const root = await this.current(tx, sessionId);
+    // Waits for appends and merges under way, and holds off new ones.
+    const root = known(await this.follow(tx, sessionId, "FOR UPDATE"), sessionId);
     const { rowCount } = await pgTx(tx).query(`${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree)`, [root]);
     return rowCount ?? 0;
   }
 
-  /** Deletes the entries past RETENTION_DAYS. */
-  async purge(tx: Tx): Promise<number> {
-    const { rowCount } = await pgTx(tx).query("DELETE FROM session_entries WHERE created_at <= now() - make_interval(days => $1)", [RETENTION_DAYS]);
+  /** Deletes up to `limit` entries past RETENTION_DAYS. */
+  async purge(tx: Tx, limit = PURGE_BATCH): Promise<number> {
+    const { rowCount } = await pgTx(tx).query(
+      "DELETE FROM session_entries WHERE seq IN (SELECT seq FROM session_entries WHERE created_at <= now() - make_interval(days => $1) LIMIT $2)",
+      [RETENTION_DAYS, limit],
+    );
     return rowCount ?? 0;
   }
 
   /** `current`, holding off a merge of the sessions on the way until this transaction ends. */
-  private lockCurrent(tx: Tx, sessionId: string): Promise<string> {
-    return this.follow(tx, sessionId, "FOR SHARE");
+  private async lockCurrent(tx: Tx, sessionId: string): Promise<string> {
+    return known(await this.follow(tx, sessionId, "FOR SHARE"), sessionId);
   }
 
-  private async follow(tx: Tx, sessionId: string, lock: "" | "FOR SHARE"): Promise<string> {
+  /** The session standing for `sessionId`, each row on the way locked; undefined for an unknown one. */
+  private async follow(tx: Tx, sessionId: string, lock: "" | "FOR SHARE" | "FOR UPDATE"): Promise<string | undefined> {
     for (let id = sessionId; ; ) {
       // Checked here: a malformed id would fail the statement and abort the transaction.
       const row = UUID.test(id)
         ? (await pgTx(tx).query<{ merged_into: string | null }>(`SELECT merged_into FROM sessions WHERE id = $1 ${lock}`, [id])).rows[0]
         : undefined;
-      if (!row) throw new Error(`unknown session ${id}`);
+      if (!row) return undefined;
       if (!row.merged_into) return id;
       id = row.merged_into;
     }

@@ -64,12 +64,14 @@ config:
 |---|---|
 | `identity whoami` | the email Slack returns for you (needs `users:read.email`), else your binding, else how to bind |
 | `identity link` | without an email: a one-time code, valid 10 minutes |
-| `identity link <code>` | binds the account that got the code to your email |
+| `identity link <code>` | in a DM: binds the account that got the code to your email; one sent in a channel is cancelled |
 | `identity link <@user> <email>`, `identity link <platform> <account> <email>` | admins only |
 | `identity unlink <@user>`, `identity unlink <platform> <account>` | admins, or the person whose email it is |
 
 `identity resolved` log lines (`via`: `platform`, `link` or `none`) give the share recognized without a binding. The
-links grant no access.
+links grant no access yet. Only an email Slack verifies at the time of the command, or an admin's binding of an account
+Slack has no email for, lets the sender list, link or unlink accounts; a binding made by a code is a record that
+authorizes nothing. Guests, external, deactivated and app accounts and other domains are refused.
 
 Session content is deleted 180 days after it was written; each replica purges hourly.
 

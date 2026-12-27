@@ -42,6 +42,8 @@ CREATE TABLE session_merges (
   from_id uuid NOT NULL REFERENCES sessions,
   into_id uuid NOT NULL REFERENCES sessions,
   keys text[] NOT NULL,
+  -- The last entry before the merge: an undo moves back only later ones.
+  after_seq bigint NOT NULL,
   confirmed_by text NOT NULL,
   merged_at timestamptz NOT NULL DEFAULT now(),
   undone_by text,
