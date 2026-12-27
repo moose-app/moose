@@ -154,6 +154,13 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     expect(await service.reject(a.id, a.paramsHash, OTHER, "C1")).toMatchObject({ ok: true });
   });
 
+  it("proposes on the cluster a person typed, where the catalog lists several", async () => {
+    const { service } = make();
+    const web = { namespace: "web", name: "web", requester: OTHER, reason: "", channel: "C1", threadTs: "1.0" };
+    expect(await service.propose(web)).toMatchObject({ ok: false });
+    expect(await service.propose({ ...web, cluster: "stage-1" })).toMatchObject({ ok: true, action: { cluster: "stage-1", environment: "staging" } });
+  });
+
   it("refuses other parameters, a replay, a double click and an expired proposal", async () => {
     const { service } = make();
     const a = await propose(service);

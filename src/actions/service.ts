@@ -85,7 +85,7 @@ export class ActionService {
   /** Records a proposal and posts its card. Nothing runs. */
   async propose(p: Proposal): Promise<Proposed> {
     if (!NAMESPACE.test(p.namespace) || !DEPLOYMENT.test(p.name)) return { ok: false, message: "That is not a namespace and Deployment name." };
-    const t = resolveTarget({ actions: this.o.cfg, catalog: this.o.catalog }, p);
+    const t = resolveTarget({ actions: this.o.cfg, catalog: this.o.catalog }, { namespace: p.namespace, name: p.name, chosen: p.cluster, labelled: p.labelled });
     if (!t.ok) {
       const choose = t.clusters.length ? ` Say which: \`restart cluster=<${t.clusters.join("|")}> namespace=${p.namespace} deployment=${p.name}\`.` : "";
       return { ok: false, message: `No proposal for \`${p.namespace}/${p.name}\`: ${t.why}.${choose}` };
