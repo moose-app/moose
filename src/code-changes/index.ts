@@ -153,7 +153,8 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const found = await db.transaction((tx) => findChange(tx, "id = $1", [changeId]));
     if (!found?.mrIid) return "";
     const mr = await api.mergeRequest(found.project, found.mrIid);
-    if (mr.state !== "opened") return zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.";
+    // A change closed here stays closed, also when its merge request is reopened: the thread may have a newer one.
+    if (mr.state !== "opened" || found.state === "closed") return zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.";
     const head = (await api.branch(found.project, found.branch))?.commit.id;
     if (!head || head !== found.headSha) {
       return zh ? "分支上有别人的提交，为免覆盖，我不再修改它。" : "Someone else committed to the branch, so I won't write to it.";
