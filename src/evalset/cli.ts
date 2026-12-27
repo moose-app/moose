@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { pino } from "pino";
 import { S3ArtifactStore } from "../artifacts/index.js";
+import { redact } from "../integrations/redact.js";
 import { outcomeDir } from "../triage/service.js";
 import { exportCases, OUTCOME_KINDS, type EvalCase, type OutcomeKind } from "./cases.js";
 import { compare, replayAll, type Results } from "./replay.js";
@@ -62,7 +63,7 @@ export async function evalsetMain(argv: string[]): Promise<number> {
     }
     return 0;
   } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(redact(err instanceof Error ? err.message : String(err)).text);
     return 1;
   }
 }
