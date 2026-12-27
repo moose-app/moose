@@ -10,14 +10,22 @@ export type ServiceOf = (e: AlertEvent) => string | undefined;
 
 const label = (e: AlertEvent, ...names: string[]) => names.map((n) => e.groupLabels[n]).find((v) => !!v);
 const differ = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && a !== b;
+const cluster = (x: AlertEvent) => label(x, "cluster", "k8s_cluster_name");
+const namespace = (x: AlertEvent) => label(x, "namespace", "k8s_namespace_name");
+
+/** Whether the alert names anything it could be grouped by. */
+export const groupable = (e: AlertEvent, g: Grouping) =>
+  !!(label(e, "host", "node") || cluster(e) || label(e, "dc") || g.parents.some((r) => e.groupLabels[r.on]));
 
 /**
- * Whether `e` belongs to the incident `primary` leads: same O2 platform and org, onset within the window of the
- * primary's, and either a configured parent rule, or the first identity both have (host, then cluster, then dc with
- * service) is the same. A shared cluster is not enough when the two name different services or namespaces.
+ * Whether `e` belongs to the incident `primary` leads: same channel, O2 platform and org, onset within the window of
+ * the primary's, and either a configured parent rule, or the first identity both have (host, then cluster, then dc with
+ * service) is the same. A host name repeats across clusters and datacentres, so those must not differ. In a shared
+ * cluster, `e` may name no service or namespace but the primary's: members, compared with the primary only, then never
+ * conflict with one another.
  */
 export function related(primary: AlertEvent, e: AlertEvent, g: Grouping, serviceOf: ServiceOf = () => undefined): boolean {
-  if (primary.identity !== "o2" || e.identity !== "o2" || primary.baseUrl !== e.baseUrl || primary.org !== e.org) return false;
+  if (primary.identity !== "o2" || e.identity !== "o2" || primary.channel !== e.channel || primary.baseUrl !== e.baseUrl || primary.org !== e.org) return false;
   if (Math.abs(primary.firingStartedAt - e.firingStartedAt) > g.windowSec * 1_000_000) return false;
   const is = (globs: string[], x: AlertEvent) => globs.some((p) => matchesGlob(p, x.alertName));
   for (const r of g.parents) {
@@ -27,10 +35,10 @@ export function related(primary: AlertEvent, e: AlertEvent, g: Grouping, service
   }
   const service = (x: AlertEvent) => label(x, "service", "service_name") ?? serviceOf(x);
   const host = (x: AlertEvent) => label(x, "host", "node");
-  if (host(primary) && host(e)) return host(primary) === host(e);
-  const cluster = (x: AlertEvent) => label(x, "cluster", "k8s_cluster_name");
+  if (host(primary) && host(e)) return host(primary) === host(e) && !differ(cluster(primary), cluster(e)) && !differ(label(primary, "dc"), label(e, "dc"));
   if (cluster(primary) && cluster(e)) {
-    return cluster(primary) === cluster(e) && !differ(service(primary), service(e)) && !differ(label(primary, "namespace", "k8s_namespace_name"), label(e, "namespace", "k8s_namespace_name"));
+    const covers = (of: (x: AlertEvent) => string | undefined) => of(e) === undefined || of(e) === of(primary);
+    return cluster(primary) === cluster(e) && covers(service) && covers(namespace);
   }
   const dc = label(primary, "dc");
   return !!dc && dc === label(e, "dc") && !!service(primary) && service(primary) === service(e);

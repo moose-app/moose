@@ -426,6 +426,7 @@ export function createSlack(
       if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.split" });
     } catch (err) {
       log.error({ err }, "triage split failed");
+      await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: "The split didn't work. It has been logged." }).then(() => {}), { action: "triage.split" });
     }
   });
 

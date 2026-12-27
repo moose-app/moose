@@ -382,19 +382,24 @@ What step 1 implements, and where it differs from §2 to §7:
   after a rate limit; the pacing is per Pod, and edits aren't paced (`chat.update` has no per-channel limit). Bursts
   group firings of one alert only; incident groups across alerts are below.
 - **Incidents** (§3, `triage.grouping`, off by default, needs `database`): different alerts share one triage. Code
-  alone decides membership (`src/triage/group.ts`): O2 posts with metadata, one platform and org, the same channel packs,
-  onset within `windowSec` of the primary's, and a `parents` rule or the first identity both have: `host` (or `node`),
-  else `cluster` (only when neither `service`, the catalog's included, nor `namespace` differ), else `dc` with
-  `service`. Anything else is not grouped. The first alert triaged is the primary (the earliest onset when several
-  match). A member's thread gets one line and a split button; the primary's reply lists the members with split
-  buttons, and, when the alerts differ from those its conclusion covers, one full run replaces the conclusion in the
-  same reply (at most `maxUpdates` per incident; after that only the list changes). A member of O2 priority
-  `urgentPriority` or more urgent is also announced in the primary's thread. A burst is grouped as its leader. `@bot
-  split` and `@bot merge <thread link>` do by hand what code didn't; a rule split from an incident never joins it
-  again. When the primary gets no answer, or its Pod dies, the members are triaged alone. Incidents are in PostgreSQL
-  (`src/triage/incidents.ts`), one session each, holding the members' alert keys, and kept 30 days; the threads stay
-  in the triage state, so a split or merge works for 24 hours. Differs from §3: PostgreSQL, not Redis (019); resolved
-  events aren't read, so a group closes by its window alone; a later alert with an earlier onset doesn't take over.
+  alone decides membership (`src/triage/group.ts`): O2 posts with metadata, one channel (another's readers may differ),
+  platform and org, onset within `windowSec` of the primary's, and a `parents` rule or the first identity both have:
+  `host` (or `node`; `cluster` and `dc`, when both name them, must not differ), else `cluster` (the alert may name no
+  `service`, the catalog's included, or `namespace` but the primary's), else `dc` with `service`. Anything else is not
+  grouped. The first alert triaged is the primary (the earliest onset when several match). A member's thread gets one
+  line and a split button; the primary's reply lists the members with split buttons, and, when the alerts differ from
+  those its conclusion covers, one full run replaces the conclusion in the same reply (at most `maxUpdates` per
+  incident) and joins the run record. Members the shown conclusion never saw are marked so: after a first look only,
+  a failed update or the last allowed one. A member of O2 priority `urgentPriority` or more urgent is also announced in
+  the primary's thread. A burst of several firings never joins another's incident, only leads one; a firing alone in
+  its burst ends the burst when it can be grouped. `@bot split` and `@bot merge <thread link>` do by hand what code
+  didn't; a rule split from an incident never joins it again, nor the one that takes it over. When the primary gets no
+  answer, its members are triaged alone; when its Pod dies, its triage goes with it, as a burst's does (a split button
+  or `triage again` recovers one; with `inbox.triage` the event runs again). One caller at a time edits a finished
+  reply, under a claim in the incident's row. Incidents are in PostgreSQL (`src/triage/incidents.ts`), one session
+  each, holding the members' alert keys, and kept 30 days; the threads stay in the triage state, so a split or merge
+  works for 24 hours. Differs from §3: PostgreSQL, not Redis (019); resolved events aren't read, so a group closes by
+  its window alone; a later alert with an earlier onset doesn't take over.
 - **First look**: a short agent run (`triage.firstLook`, default 10 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
   deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.

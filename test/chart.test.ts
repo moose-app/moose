@@ -312,6 +312,6 @@ describe.skipIf(!helm)("chart: task API", () => {
   });
 
   it("takes a built-in route's triggers as no agent route", () => {
-    for (const name of BUILTIN_ROUTES) expect(grace(docs(`config.routes.${name}.triggers[0]=x`, "terminationGracePeriodSeconds=60")), name).toBe(60);
+    for (const name of BUILTIN_ROUTES.filter((n) => n !== "triage-group")) expect(grace(docs(`config.routes.${name}.triggers[0]=x`, "terminationGracePeriodSeconds=60")), name).toBe(60);
   });
 });

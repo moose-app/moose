@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
@@ -12,10 +13,10 @@ import { attach } from "../src/sessions/attach.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { AlertEvent } from "../src/triage/event.js";
 import { related } from "../src/triage/group.js";
-import { PgIncidents } from "../src/triage/incidents.js";
+import { PgIncidents, type Incidents } from "../src/triage/incidents.js";
 import type { TriageOutput } from "../src/triage/output.js";
 import type { Rendered } from "../src/triage/render.js";
-import { MERGE_COMMAND, SPLIT_COMMAND, TriageService, type TriageSlack } from "../src/triage/service.js";
+import { MERGE_COMMAND, recordKey, SPLIT_COMMAND, TriageService, type TriageSlack } from "../src/triage/service.js";
 import type { SlackMessageLike } from "../src/triage/slack.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 
@@ -51,6 +52,20 @@ describe("related", () => {
     expect(related(a, event("B", { pod: "p" }), g)).toBe(false);
     expect(related(event("A", {}), event("B", {}), g)).toBe(false);
     expect(related(a, event("B", { cluster: "c1" }, 0, { identity: "text" }), g)).toBe(false);
+    expect(related(a, event("B", { cluster: "c1" }, 0, { channel: "C2" }), g)).toBe(false);
+  });
+
+  it("does not take one host name in two clusters or datacentres for one host", () => {
+    for (const where of ["cluster", "dc"]) {
+      expect(related(event("A", { node: "n1", [where]: "x" }), event("B", { node: "n1", [where]: "y" }), g)).toBe(false);
+      expect(related(event("A", { node: "n1", [where]: "x" }), event("B", { node: "n1" }), g)).toBe(true);
+    }
+  });
+
+  it("keeps a service or namespace out of a cluster incident whose primary names none", () => {
+    const wide = event("Capacity", { cluster: "c1" });
+    expect(related(wide, event("B", { cluster: "c1", service: "payment-api" }), g)).toBe(false);
+    expect(related(wide, event("B", { cluster: "c1", namespace: "pay" }), g)).toBe(false);
   });
 
   it("does not merge a shared cluster whose services or namespaces differ, and asks the catalog for the service", () => {
@@ -90,7 +105,7 @@ it("reads split and merge commands, and nothing longer", () => {
 const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
-const cfgYaml = (grouping: string) => `
+const cfgYaml = (grouping: string, burst: string) => `
 mcp: { servers: [ { name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] } ] }
 skillPacks: { packs: [p] }
 o2Gateway: { enabled: true }
@@ -100,11 +115,11 @@ triage:
   enabled: true
   channels: [C1]
   platforms: [ { baseUrl: https://o2.example.com, orgs: { default: o2 } } ]
-  burst: { quietSec: 0 }
+  burst: ${burst}
   grouping: ${grouping}
 `;
 const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f", DATABASE_URL: "postgres://x" };
-const config = (grouping = "{ enabled: true }") => loadConfig(env, () => cfgYaml(grouping));
+const config = (grouping = "{ enabled: true }", burst = "{ quietSec: 0 }") => loadConfig(env, () => cfgYaml(grouping, burst));
 
 const out: TriageOutput = { verdict: "real", confidence: "high", urgency: "watch", state: "s", summary: "[E1]", problem: "p", cause: "c", impact: "i", actions: [], evidence: [], revision: "kept" };
 
@@ -124,6 +139,33 @@ function fakeRuns(fail: (input: RunInput) => boolean = () => false) {
 }
 
 const BOT = "UBOT1";
+const ctx = (i: RunInput) => i.context as { alert: { name: string }; groups?: unknown[]; incident?: unknown[]; previous_conclusion?: unknown };
+/** Holds run number `n` (from 1) until released. */
+function hold(runs: ReturnType<typeof fakeRuns>, n: number) {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const submit = runs.submit.bind(runs);
+  runs.submit = (input, observer) => {
+    const r = submit(input, observer);
+    if (r.ok && runs.inputs.length === n) {
+      const result = r.run.result;
+      (r.run as { result: Promise<RunResult> }).result = held.then(() => result);
+    }
+    return r;
+  };
+  return () => release();
+}
+
+/** One read of an incident fails, by id or by firing: the next, after `skip` good ones. */
+function failNextRead(incidents: PgIncidents, skip = 0) {
+  let left = skip;
+  let down = true;
+  for (const name of ["get", "find"] as const) {
+    const read = incidents[name].bind(incidents);
+    incidents[name] = (key) => (down && left-- <= 0 ? ((down = false), Promise.reject(new Error("down"))) : read(key));
+  }
+}
+
 function fakeSlack() {
   const posts: (Omit<SlackMessageLike, "blocks"> & { channel: string; blocks: unknown[] })[] = [];
   const notices: string[] = [];
@@ -183,9 +225,11 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
   });
   beforeEach(() => sql(url(), "DELETE FROM alert_incidents"));
 
-  function service(runs = fakeRuns(), cfg = config()) {
+  function service(runs = fakeRuns(), cfg = config(), o: { state?: MemoryTriageState; incidents?: Incidents; store?: MemoryArtifactStore } = {}) {
     const slack = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack: slack.slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), log: pino({ level: "silent" }) });
+    const state = o.state ?? new MemoryTriageState();
+    const incidents = o.incidents ?? new PgIncidents(db, new PgSessions());
+    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), log: pino({ level: "silent" }) });
     const fire = async (e: AlertEvent) => {
       await t.onAlert(e);
       expect(await t.drain(5000)).toBe(true);
@@ -194,7 +238,7 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
       await t.onCommand({ channel: "C1", threadTs: e.ts, ts: "1796560000.000000", user: "U1", again: false, botUserId: BOT, group });
       expect(await t.drain(5000)).toBe(true);
     };
-    return { t, runs, ...slack, fire, command };
+    return { t, runs, ...slack, fire, command, state, incidents };
   }
   const incidents = async () => (await sql(url(), "SELECT count(*)::int AS n FROM alert_incidents")).rows[0].n as number;
 
@@ -299,6 +343,169 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     release();
     expect(await s.t.drain(5000)).toBe(true);
     expect(s.thread(b)[0]).toContain("triage.rate.up");
+  });
+
+  it("never groups a burst of several: each of its groups is in its runs", async () => {
+    const s = service(fakeRuns(), config("{ enabled: true }", "{ quietSec: 0.2 }"));
+    await s.fire(event("Lead", { host: "h9" }));
+    const [x, y] = [event("Multi", { host: "h9" }, 30), event("Multi", { host: "h10" }, 30)];
+    await s.t.onAlert(x);
+    await s.t.onAlert(y);
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(s.thread(x)[0]).not.toContain("Grouped with");
+    expect(ctx(s.runs.inputs.at(-1)!).groups).toHaveLength(2);
+  });
+
+  it("updates a conclusion that only a first look reached", async () => {
+    // The first alert's full run fails: its first look stays.
+    const runs = fakeRuns((i) => i.phase === "full" && !ctx(i).previous_conclusion);
+    const release = hold(runs, 1);
+    const s = service(runs);
+    const [a, b] = [event("A7", { host: "h11" }), event("B7", { host: "h11" }, 30)];
+    await s.t.onAlert(a);
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(b);
+    await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+    release();
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full", "full"]);
+    expect(ctx(runs.inputs[2]!).incident).toHaveLength(1);
+  });
+
+  it("says what the conclusion doesn't cover when an update gets no answer, and tries again at the next change", async () => {
+    let failing = true;
+    const s = service(fakeRuns((i) => failing && !!ctx(i).previous_conclusion));
+    const [a, b] = [event("A8", { host: "h12" }), event("B8", { host: "h12" }, 30)];
+    await s.fire(a);
+    await s.fire(b);
+    expect(s.thread(a)[0]).toContain("not covered by the conclusion above");
+    expect(s.runs.inputs).toHaveLength(3);
+    failing = false;
+    await s.fire(event("C8", { host: "h12" }, 60));
+    expect(s.thread(a)[0]).not.toContain("not covered");
+  });
+
+  it("refuses a merge while an update is under way, so the update never overwrites it", async () => {
+    const runs = fakeRuns();
+    const release = hold(runs, 5);
+    const s = service(runs);
+    const [a, b] = [event("A9", { host: "h13" }), event("B9", { host: "h14" })];
+    await s.fire(a);
+    await s.fire(b);
+    await s.t.onAlert(event("C9", { host: "h13" }, 30));
+    await expect.poll(() => runs.inputs.length).toBe(5);
+    await s.t.onCommand({ channel: "C1", threadTs: a.ts, ts: "1796560000.000000", user: "U1", again: false, botUserId: BOT, group: { op: "merge", channel: "C1", threadTs: b.ts } });
+    expect(s.notices.at(-1)).toContain("being updated");
+    expect(await incidents()).toBe(2);
+    release();
+    expect(await s.t.drain(5000)).toBe(true);
+  });
+
+  it("keeps a claim for its owner alone until that owner releases it", async () => {
+    const store = new PgIncidents(db, new PgSessions());
+    const e = event("Claim", { host: "h15" });
+    const { member } = await store.join({ firing: "claim/1", alert: e }, () => false, 1);
+    const id = member.incidentId;
+    expect(await store.claim(id, "one", 60_000)).toBe(true);
+    expect(await store.claim(id, "two", 60_000)).toBe(false);
+    expect(await store.claim(id, "one", 60_000)).toBe(true);
+    await store.release(id, "two");
+    expect(await store.claim(id, "two", 60_000)).toBe(false);
+    await store.release(id, "one");
+    expect(await store.claim(id, "two", 60_000)).toBe(true);
+  });
+
+  it("looks again when the primary finished while it held the claim", async () => {
+    const runs = fakeRuns();
+    const release = hold(runs, 2);
+    const state = new MemoryTriageState();
+    const s = service(runs, config(), { state });
+    const [a, b] = [event("A10", { host: "h16" }), event("B10", { host: "h16" }, 30)];
+    await s.t.onAlert(a);
+    await expect.poll(() => runs.inputs.length).toBe(2);
+    // B's refresh reads A's reply just before A publishes its final one, and A's own refresh finds the claim taken.
+    const snapshot = state.snapshot.bind(state);
+    let armed = false;
+    state.snapshot = async (firing) => {
+      const got = await snapshot(firing);
+      if (!armed || !firing.includes("id-A10") || got!.seq >= 3) return got;
+      armed = false;
+      release();
+      await new Promise((r) => setTimeout(r, 200));
+      return got;
+    };
+    const claim = s.incidents.claim.bind(s.incidents);
+    s.incidents.claim = (...args) => ((armed = !runsDone), claim(...args));
+    let runsDone = false;
+    await s.t.onAlert(b);
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(s.thread(a)[0]).not.toContain("not covered");
+    expect(runs.inputs.filter((i) => ctx(i).previous_conclusion)).toHaveLength(1);
+  });
+
+  it("adds an update to the triage's record instead of replacing it", async () => {
+    const store = new MemoryArtifactStore();
+    const s = service(fakeRuns(), config(), { store });
+    const a = event("A11", { host: "h17" });
+    await s.fire(a);
+    await s.fire(event("B11", { host: "h17" }, 30));
+    const record = JSON.parse((await store.get(`${recordKey(a)}/run.json`))!.body.toString()) as Record<string, unknown> & { phases: object };
+    expect(record).toMatchObject({ threads: [expect.anything()], startedAt: expect.any(String), incident: [expect.any(String)], superseded: [expect.anything()] });
+    expect(Object.keys(record.phases)).toEqual(["firstLook", "full"]);
+  });
+
+  it("keeps a member grouped when the incident can't be read after the join", async () => {
+    const incidents = new PgIncidents(db, new PgSessions());
+    const s = service(fakeRuns(), config(), { incidents });
+    const [a, b] = [event("A12", { host: "h18" }), event("B12", { host: "h18" }, 30)];
+    await s.fire(a);
+    failNextRead(incidents);
+    await s.t.onAlert(b);
+    await s.t.drain(5000);
+    expect(s.thread(b)[0]).toContain("Grouped with");
+    expect(s.runs.inputs.filter((i) => ctx(i).alert.name === "B12")).toEqual([]);
+  });
+
+  it("still brings the conclusion up to date when the incident couldn't be read for the full run", async () => {
+    const runs = fakeRuns();
+    const release = hold(runs, 1);
+    const incidents = new PgIncidents(db, new PgSessions());
+    const s = service(runs, config(), { incidents });
+    const [a, b] = [event("A15", { host: "h22" }), event("B15", { host: "h22" }, 30)];
+    await s.t.onAlert(a);
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(b);
+    await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+    await new Promise((r) => setTimeout(r, 200));
+    // The first look's list reads it; the read after that is the full run's.
+    failNextRead(incidents, 1);
+    release();
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(runs.inputs.filter((i) => ctx(i).previous_conclusion)).toHaveLength(1);
+  });
+
+  it("keeps a rule split from an incident apart from the one that takes it over", async () => {
+    const s = service();
+    const [a, b, c] = [event("A13", { host: "h19" }), event("B13", { host: "h19" }, 30), event("C13", { host: "h20" })];
+    await s.fire(a);
+    await s.fire(b);
+    await s.fire(c);
+    await s.command(b, { op: "split" });
+    await s.command(a, { op: "merge", channel: "C1", threadTs: c.ts });
+    const again = event("B13", { host: "h20" }, 60);
+    await s.fire(again);
+    expect(s.thread(again)[0]).not.toContain("Grouped with C13");
+  });
+
+  it("refuses a split once the incident's replies are no longer known", async () => {
+    const s = service();
+    const [a, b] = [event("A14", { host: "h21" }), event("B14", { host: "h21" }, 30)];
+    await s.fire(a);
+    await s.fire(b);
+    const [id] = buttons(s.thread(b)[0]!);
+    const later = service(fakeRuns(), config(), { incidents: s.incidents });
+    expect(await later.t.onSplit(id!, "U1", { channel: "C1" })).toContain("too old to split");
+    expect(later.runs.inputs).toEqual([]);
   });
 
   it("triages each alert alone with grouping off", async () => {

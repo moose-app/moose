@@ -8,7 +8,8 @@ CREATE TABLE alert_incidents (
   concluded jsonb NOT NULL DEFAULT '[]',
   updates integer NOT NULL DEFAULT 0,
   closed boolean NOT NULL DEFAULT false,
-  -- One Pod at a time edits the finished reply.
+  -- One caller at a time edits the finished reply.
+  claimed_by text,
   claimed_until timestamptz,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );

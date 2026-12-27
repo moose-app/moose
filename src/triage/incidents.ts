@@ -40,12 +40,14 @@ export interface NewMember {
 export interface Incidents {
   /**
    * The firing's place: where it is already, else a member of the open incident whose primary `matches` (the earliest
-   * onset; never one an alert of the same rule was split from), else the primary of its own. Concurrent joins of one
-   * platform and org are serialized.
+   * onset of those within `windowUs` of its own; never one an alert of the same rule was split from), else the primary
+   * of its own. `alerts` counts the incident's. Concurrent joins of one platform and org are serialized.
    */
-  join(m: NewMember, matches: (primary: AlertEvent) => boolean): Promise<{ member: Member; primary: Member }>;
+  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number): Promise<{ member: Member; primary: Member; alerts: number }>;
   get(incidentId: string): Promise<Incident | undefined>;
   find(firing: string): Promise<Incident | undefined>;
+  /** The incident a member id is in. */
+  of(memberId: string): Promise<Incident | undefined>;
   /** Moves a member into an incident of its own; undefined for a primary or an unknown id. */
   split(memberId: string): Promise<{ member: Member; from: string } | undefined>;
   /** Moves all of `from`'s alerts into `into`, as members. */
@@ -54,9 +56,9 @@ export interface Incidents {
   conclude(incidentId: string, firings: string[], update?: boolean): Promise<void>;
   /** No alert joins it anymore. */
   close(incidentId: string): Promise<void>;
-  /** True for the one caller that may edit the finished reply, until `release` or `ms` pass. */
-  claim(incidentId: string, ms: number): Promise<boolean>;
-  release(incidentId: string): Promise<void>;
+  /** True when `owner` may edit the finished reply for `ms`; the holder calls it again to keep it. */
+  claim(incidentId: string, owner: string, ms: number): Promise<boolean>;
+  release(incidentId: string, owner: string): Promise<void>;
 }
 
 interface Row {
@@ -79,19 +81,23 @@ export class PgIncidents implements Incidents {
     private sessions: Sessions,
   ) {}
 
-  join(m: NewMember, matches: (primary: AlertEvent) => boolean) {
+  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number) {
     return this.db.transaction(async (tx) => {
       const scope = scopeOf(m.alert);
       await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`incident:${scope}`]);
       await pgTx(tx).query("DELETE FROM alert_incidents WHERE created_at < now() - make_interval(days => $1)", [KEEP_DAYS]);
       const known = await this.memberOf(tx, m.firing);
-      if (known) return { member: known, primary: known.primary ? known : (await this.read(tx, known.incidentId))!.primary };
+      if (known) {
+        const at = (await this.read(tx, known.incidentId))!;
+        return { member: known, primary: at.primary, alerts: at.members.length + 1 };
+      }
       const { rows } = await pgTx(tx).query<Row>(
         `SELECT ${COLUMNS} FROM alert_incident_members m JOIN alert_incidents i ON i.id = m.incident_id
          WHERE i.scope = $1 AND NOT i.closed AND m.is_primary
+           AND abs((m.alert->>'firingStartedAt')::bigint - $3::bigint) <= $4::bigint
            AND NOT EXISTS (SELECT 1 FROM alert_incident_members s WHERE s.split_from = i.id AND s.alert->>'alertId' = $2)
          ORDER BY (m.alert->>'firingStartedAt')::bigint, m.alert->>'alertId'`,
-        [scope, m.alert.alertId],
+        [scope, m.alert.alertId, m.alert.firingStartedAt, Math.round(windowUs)],
       );
       const primary = rows.map(member).find((p) => matches(p.alert));
       const key = sessionKey.alert(m.alert.org, m.firing);
@@ -103,7 +109,8 @@ export class PgIncidents implements Incidents {
         [incidentId, m.firing, JSON.stringify(m.alert), m.link ?? null, !primary],
       );
       const me = member(added.rows[0]!);
-      return { member: me, primary: primary ?? me };
+      const alerts = (await this.read(tx, incidentId))!.members.length + 1;
+      return { member: me, primary: primary ?? me, alerts };
     });
   }
 
@@ -115,6 +122,14 @@ export class PgIncidents implements Incidents {
     return this.db.transaction(async (tx) => {
       const m = await this.memberOf(tx, firing);
       return m && this.read(tx, m.incidentId);
+    });
+  }
+
+  async of(memberId: string) {
+    if (!UUID.test(memberId)) return undefined;
+    return this.db.transaction(async (tx) => {
+      const { rows } = await pgTx(tx).query<{ incident_id: string }>("SELECT incident_id FROM alert_incident_members WHERE id = $1", [memberId]);
+      return rows[0] && this.read(tx, rows[0].incident_id);
     });
   }
 
@@ -141,6 +156,8 @@ export class PgIncidents implements Incidents {
       for (const m of [moved.primary, ...moved.members]) await this.move(tx, sessionKey.alert(m.alert.org, m.firing), into);
       // A person's merge overrules an earlier split from this incident.
       await pgTx(tx).query("UPDATE alert_incident_members SET incident_id = $2, is_primary = false, split_from = NULL WHERE incident_id = $1", [from, into]);
+      // What was split from the old incident stays apart from the one that took it over.
+      await pgTx(tx).query("UPDATE alert_incident_members SET split_from = $2 WHERE split_from = $1 AND incident_id <> $2", [from, into]);
       await pgTx(tx).query("DELETE FROM alert_incidents WHERE id = $1", [from]);
     });
   }
@@ -155,18 +172,19 @@ export class PgIncidents implements Incidents {
     await this.db.transaction((tx) => pgTx(tx).query("UPDATE alert_incidents SET closed = true WHERE id = $1", [incidentId]));
   }
 
-  claim(incidentId: string, ms: number) {
+  claim(incidentId: string, owner: string, ms: number) {
     return this.db.transaction(async (tx) => {
       const r = await pgTx(tx).query(
-        "UPDATE alert_incidents SET claimed_until = now() + make_interval(secs => $2) WHERE id = $1 AND (claimed_until IS NULL OR claimed_until < now())",
-        [incidentId, ms / 1000],
+        `UPDATE alert_incidents SET claimed_by = $2, claimed_until = now() + make_interval(secs => $3)
+         WHERE id = $1 AND (claimed_until IS NULL OR claimed_until < now() OR claimed_by = $2)`,
+        [incidentId, owner, ms / 1000],
       );
       return !!r.rowCount;
     });
   }
 
-  async release(incidentId: string) {
-    await this.db.transaction((tx) => pgTx(tx).query("UPDATE alert_incidents SET claimed_until = NULL WHERE id = $1", [incidentId]));
+  async release(incidentId: string, owner: string) {
+    await this.db.transaction((tx) => pgTx(tx).query("UPDATE alert_incidents SET claimed_by = NULL, claimed_until = NULL WHERE id = $1 AND claimed_by = $2", [incidentId, owner]));
   }
 
   /**
