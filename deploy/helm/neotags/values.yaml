@@ -80,6 +80,9 @@ config:
   # gateway off. Each caller's key comes from the Secret (keyFromEnv). The chart adds the ports and lets the Pods
   # labelled app.kubernetes.io/component: <bot name>-job in (networkPolicy).
   # jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
+  # The task API (docs/api/tasks.openapi.yaml), on o2Gateway.port; needs config.database. A caller's key opens it,
+  # from the Secret; name its Pods in networkPolicy.tasksApi.
+  # tasksApi: { callers: { console: { keyFromEnv: MOOSE_TASKS_CONSOLE_KEY } } }
   # Alert admission (docs/design/013-alert-admission.md): POST /internal/v1/admissions on the jobsApi port, with its
   # own key (O2_ADMISSION_KEY in the Secret, different from every other key). Needs jobsApi.enabled; the alert engine's
   # Pods go in networkPolicy.jobsApi.
@@ -279,6 +282,8 @@ networkPolicy:
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).
   jobsApi: []
+  # Callers of the task API (config.tasksApi), e.g. the console's Pods. Required while it has callers.
+  tasksApi: []
   # Peers that scrape GET /metrics on the agent port, e.g. the metrics agent's namespace and Pods. Empty: none. A
   # NetworkPolicy cannot tell paths apart, so they also reach the O2 entry and internal API, which check their keys.
   metrics: []

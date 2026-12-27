@@ -26,20 +26,25 @@ export const jobQueueSchema = z
 
 type Runners = z.infer<typeof jobQueueSchema>["runners"];
 
+/** Reads one caller's key from `env`; a key is long, and no other caller's or one of `others`. */
+export function keyReader(env: NodeJS.ProcessEnv, section: string, others: (string | undefined)[]) {
+  const seen = new Set(others.filter((k) => !!k));
+  return (caller: string, name: string): string => {
+    const key = env[name];
+    if (!key) throw new Error(`${section}.${caller}: missing required env var ${name}`);
+    if (key.length < KEY_MIN_CHARS) throw new Error(`${section}.${caller}: the key in ${name} must be at least ${KEY_MIN_CHARS} characters`);
+    if (seen.has(key)) throw new Error(`${section}.${caller}: the key in ${name} is also another runner's or another caller's; give each its own`);
+    seen.add(key);
+    return key;
+  };
+}
+
 /**
  * Each runner's keys (the current one, then the next one when its env var is set) and kinds. A key names one runner,
  * so it must differ from every other runner's and from `others`, the keys of the relay port's and the bot's callers.
  */
 export function runnerAccess(env: NodeJS.ProcessEnv, runners: Runners, others: (string | undefined)[]) {
-  const seen = new Set(others.filter((k) => !!k));
-  const read = (runner: string, name: string): string => {
-    const key = env[name];
-    if (!key) throw new Error(`jobQueue.runners.${runner}: missing required env var ${name}`);
-    if (key.length < KEY_MIN_CHARS) throw new Error(`jobQueue.runners.${runner}: the key in ${name} must be at least ${KEY_MIN_CHARS} characters`);
-    if (seen.has(key)) throw new Error(`jobQueue.runners.${runner}: the key in ${name} is also another runner's or another caller's; give each its own`);
-    seen.add(key);
-    return key;
-  };
+  const read = keyReader(env, "jobQueue.runners", others);
   return Object.fromEntries(
     Object.entries(runners).map(([name, r]) => [
       name,

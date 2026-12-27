@@ -10,6 +10,7 @@ import { inboxSchema } from "./inbox.js";
 import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
 import { codingSchema } from "./harness.js";
 import { jobQueueSchema, runnerAccess } from "./job-queue.js";
+import { tasksApiKeys, tasksApiSchema } from "./tasks.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
 import { writeControlsIssues, writeControlsSchema } from "./write-controls.js";
 
@@ -23,7 +24,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create", "service-owner", "identity"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create", "service-owner", "identity", "tasks"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -664,6 +665,7 @@ const fileSchema = z.object({
   // Clusters whose read-only component dials out to the relay port, for the k8s_read tool (docs/design/020-cluster-reader.md).
   clusterReaders: clusterReadersSchema(RUN_SOURCES),
   jobQueue: jobQueueSchema,
+  tasksApi: tasksApiSchema,
   gitlab: gitlabSchema.optional(),
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
   // metadata `o2_alert`; the bot answers in its thread, a first look and then the full triage in one reply.
@@ -930,6 +932,11 @@ const fileSchema = z.object({
   }
   const runners = Object.keys(cfg.jobQueue.runners).length > 0;
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
+  if (Object.keys(cfg.tasksApi.callers).length > 0) {
+    if (!cfg.database) ctx.addIssue({ code: "custom", path: ["tasksApi", "callers"], message: "needs database: tasks are in PostgreSQL" });
+    // It is served on the in-cluster port.
+    if (cfg.o2Gateway.port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["o2Gateway", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
+  }
   // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or a runner uses it.
   if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners) {
     const port = cfg.peerRelay.port;
@@ -963,6 +970,8 @@ export interface Secrets {
   clusterKeys?: Record<string, string[]>;
   /** Keys and job kinds of each job queue runner (jobQueue.runners). */
   runners?: ReturnType<typeof runnerAccess>;
+  /** Keys of the task API's callers (tasksApi.callers). */
+  tasksApiKeys?: Record<string, string[]>;
   /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
   peerSigning?: { key: string; nextKey?: string };
   /** MCP requester JWT signing key as PKCS#8 PEM (and its next rotation), from MCP_REQUESTER_SIGNING_KEY(_NEXT); set when a server has auth "requester". */
@@ -1192,6 +1201,14 @@ export function loadConfig(
       peerSigning: peerSigningKeys,
       clusterKeys: clusterKeyMap,
       runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat()]),
+      tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
+        o2AgentKey,
+        ...Object.values(jobKeyMap ?? {}),
+        admissionKeyValue,
+        ...Object.values(peerKeyMap ?? {}).flat(),
+        ...Object.values(clusterKeyMap).flat(),
+        ...Object.values(file.jobQueue.runners).flatMap((r) => [env[r.keyFromEnv], r.nextKeyFromEnv ? env[r.nextKeyFromEnv] : undefined]),
+      ]),
       requesterSigning: requesterSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),

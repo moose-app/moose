@@ -29,6 +29,7 @@ const RUNNERS = {
   "code-a": { keys: [KEYS.codeA], kinds: ["code" as const] },
   "code-b": { keys: [KEYS.codeB], kinds: ["code" as const] },
 };
+const TASKS_KEY = "tasks-key-".padEnd(40, "t");
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until<T>(get: () => T | Promise<T>, ms = 8000): Promise<NonNullable<T>> {
   for (const end = Date.now() + ms; ; await wait(20)) {
@@ -101,7 +102,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     await migrate({ url, log: quiet });
     db = new Database({ url, poolSize: 8, queryTimeoutMs: 2000, log: quiet });
   });
-  const reset = () => db.transaction(async (tx) => void (await pgTx(tx).query("TRUNCATE workspace_jobs, inbox_events, session_leases")));
+  const reset = () => db.transaction(async (tx) => void (await pgTx(tx).query("TRUNCATE workspace_jobs, inbox_events, session_leases, runner_seen")));
   beforeEach(async () => {
     testInbox.broken = false;
     await reset();
@@ -171,15 +172,32 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
   it("is wired up by the server: a finished job's event lands in the inbox", async () => {
     const config = join(mkdtempSync(join(tmpdir(), "jobs-")), "config.yaml");
     const relay = await freePort();
-    writeFileSync(config, `slack: { port: ${await freePort()} }\npeerRelay: { port: ${relay} }\ndatabase: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }`);
-    const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, A: KEYS.codeA };
+    const api = await freePort();
+    writeFileSync(config, `slack: { port: ${await freePort()} }\npeerRelay: { port: ${relay} }\ndatabase: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }\no2Gateway: { port: ${api} }\ntasksApi: { callers: { console: { keyFromEnv: T } } }`);
+    const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, A: KEYS.codeA, T: TASKS_KEY };
     const server = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     cleanups.push(() => server.kill("SIGKILL"));
     const id = await enqueue();
     runner(`http://127.0.0.1:${relay}`, KEYS.codeA, async () => ({ state: "succeeded", result: {} }));
     await until(async () => (await job(id)).state === "succeeded", 40_000);
     expect(await events()).toEqual([{ source: "job", dedupe_key: id, kind: "job_done", payload: { jobId: id } }]);
+    // Without agent runs the task API has the port to itself, and knows the runner that just called.
+    const res = await fetch(`http://127.0.0.1:${api}/api/v1/runners`, { headers: { authorization: `Bearer ${TASKS_KEY}` } });
+    expect(await res.json()).toMatchObject({ runners: [{ name: "a", online: true }] });
   }, 60_000);
+
+  it("claims and heartbeats when the runner cannot be recorded", async () => {
+    const broken = Object.assign(new PgWorkspaceJobs(), { seen: async () => Promise.reject(new Error("locked")) });
+    const m = await moose({ jobs: broken });
+    const id = await enqueue();
+    const post = async (path: string, body: unknown) => {
+      const res = await fetch(`${m.url}/runners/v1/${path}`, { method: "POST", headers: { authorization: `Bearer ${KEYS.codeA}` }, body: JSON.stringify(body) });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const claimed = await post("claim", { kind: "code" });
+    expect(claimed.body.job.id).toBe(id);
+    expect((await post(`jobs/${id}/heartbeat`, { epoch: claimed.body.lease.epoch })).status).toBe(200);
+  });
 
   it("gives concurrent runners different jobs", async () => {
     const m = await moose();

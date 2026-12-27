@@ -67,6 +67,10 @@ import { TriageService } from "./triage/service.js";
 import { o2Shortener } from "./triage/links.js";
 import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
+import { PgInbox } from "./inbox/pg.js";
+import { createTasksApi, TASKS_PATH } from "./tasks/api.js";
+import { TaskCommands } from "./tasks/commands.js";
+import { PgTasks } from "./tasks/store.js";
 import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
@@ -151,6 +155,10 @@ let gitlabReconciler: Poller | undefined;
 // Started once the handlers are registered; declared here for a shutdown that arrives first.
 let timers: Poller | undefined;
 
+// The task center: the Slack command, and the API the console and other callers read.
+const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(), timers: new PgTimers(), inbox: new PgInbox() });
+const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log, emailDomains: cfg.identity.emailDomains });
+
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
@@ -192,6 +200,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       triage: () => triage,
       admission: () => admissionCommands,
       identity: () => identity,
+      tasks: () => taskCommands,
       runs: () => runs,
       slack,
       log,
@@ -237,6 +246,15 @@ let jobQueue: ReturnType<typeof createJobQueue> | undefined;
 let peerMetrics: PeerMetrics | undefined;
 let triageConsult: TriageConsult | undefined;
 
+// Config validation has made sure callers come with the database.
+const tasksApi =
+  Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, log }) : undefined;
+// The in-cluster port's APIs that need no agent run.
+const apiRoutes: Record<string, Route> = {
+  ...(writeControls?.api && { [API_PREFIX]: writeControls.api }),
+  ...(tasksApi && { [TASKS_PATH]: tasksApi.route }),
+};
+
 let shuttingDown = false;
 async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   if (shuttingDown) return;
@@ -247,6 +265,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   jobQueue?.stop();
   retention?.stop();
   port?.drain();
+  tasksApi?.stop();
   relayPort?.drain();
   gitlabPort?.drain();
   // Not awaited: a pass can take long, and the next Pod's covers what it leaves.
@@ -385,11 +404,6 @@ if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cf
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   if (!llmModels) {
     log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
-    // Stopping writes needs no model.
-    if (writeControls?.api) {
-      port = createPortServer({ routes: { [API_PREFIX]: writeControls.api }, log, name: "write controls api" });
-      await port.listen(cfg.o2Gateway.port);
-    }
   } else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
@@ -400,8 +414,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
     runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }) });
-    const routes: Record<string, Route> = {};
-    if (writeControls?.api) routes[API_PREFIX] = writeControls.api;
+    const routes: Record<string, Route> = { ...apiRoutes };
     let jobSlots: Slots | undefined;
     let admissionMetrics: AdmissionMetrics | undefined;
     let admission: { key: string; handle: ReturnType<typeof createAdmission> } | undefined;
@@ -513,6 +526,14 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   }
 }
 
+// Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
+if (!port && Object.keys(apiRoutes).length > 0) {
+  const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inbox.worker }), ...(gitlab && { gitlab }), draining: () => shuttingDown });
+  port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
+  await port.listen(cfg.o2Gateway.port);
+  log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");
+}
+if (tasksApi) log.info({ port: cfg.o2Gateway.port, callers: Object.keys(cfg.tasksApi.callers) }, "task api enabled");
 if (gitlab) {
   gitlabPort = createPortServer({ routes: { "/gitlab/": gitlab.route }, log, name: "gitlab webhook" });
   await gitlabPort.listen(cfg.gitlab!.port);

@@ -8,6 +8,8 @@ import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobKind, type JobLease, typ
 export interface JobStore extends WorkspaceJobs {
   /** Gives every running job's lease at least `ms` more, so that its runner can reach Moose again before losing it. */
   deferExpired(tx: Tx, ms: number): Promise<void>;
+  /** Records that a runner reached the queue, for the task center. */
+  seen(tx: Tx, runnerId: string): Promise<void>;
 }
 
 const COLUMNS = "id, idempotency_key, session_id, kind, spec, state, attempts, runner_id, result, result IS NOT NULL AS has_result, created_at";
@@ -137,6 +139,15 @@ export class PgWorkspaceJobs implements JobStore {
       [MAX_JOB_ATTEMPTS, limit],
     );
     return rows.map(jobOf);
+  }
+
+  async seen(tx: Tx, runnerId: string) {
+    // At most one write in 10 s: a claim asks every second.
+    await pgTx(tx).query(
+      `INSERT INTO runner_seen (name, seen_at) VALUES ($1, now())
+       ON CONFLICT (name) DO UPDATE SET seen_at = EXCLUDED.seen_at WHERE runner_seen.seen_at < EXCLUDED.seen_at - interval '10 seconds'`,
+      [runnerId],
+    );
   }
 
   async deferExpired(tx: Tx, ms: number) {

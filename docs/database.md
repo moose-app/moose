@@ -119,6 +119,37 @@ SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('u
 A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
 marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
 
+## Tasks
+
+With the database, what is followed to completion is a task: at most one per session, its state derived by code from
+the session's jobs, inbox events, lease, unsent replies and pending timers. `tasks add [title]` in a Slack thread makes
+one; `tasks` lists the open ones, to the sender alone. The console and other callers read
+[the task API](api/tasks.openapi.yaml):
+
+```yaml
+config:
+  tasksApi: { callers: { console: { keyFromEnv: MOOSE_TASKS_CONSOLE_KEY } } }   # served on o2Gateway.port
+networkPolicy:
+  tasksApi: [...]                                                               # who may reach it
+```
+
+A key is at least 32 characters. Everyone behind a caller sees every task's title, owner and next step; content that
+not everyone in the company may read is never returned. The Slack command refuses guests, external and app accounts.
+`tasks` is now a built-in route name: an agent route or peer of that name stops startup.
+
+| State | When (the first that holds) |
+|---|---|
+| `cancelled` | a person cancelled it |
+| `running` | a run holds the session, or a job runs |
+| `queued` | a job, event or unsent reply waits |
+| `waiting_external` | a timer is pending |
+| `failed` | the last job failed, or an event died since and none was done after it |
+| `done` | the last job succeeded |
+| `waiting_human` | otherwise |
+
+Cancelling leaves queued events and unsent replies in place, so a handler of queued events must check that the task is
+not cancelled before it acts.
+
 ## When the database fails
 
 | | |

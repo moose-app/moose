@@ -82,7 +82,8 @@ export function createPortServer(o: {
   drainAnswers503?: boolean;
 }) {
   const { log } = o;
-  const routes = Object.entries(o.routes);
+  // The longest prefix first: `/api/v1/write-controls` is not the task API's `/api/v1/`.
+  const routes = Object.entries(o.routes).sort(([a], [b]) => b.length - a.length);
   let draining = false;
   const server: Server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0]!;
