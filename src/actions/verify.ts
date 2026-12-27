@@ -1,7 +1,8 @@
 import type { Logger } from "pino";
-import { createLiveQueries, pastExpr } from "../admission/live.js";
+import { code, createLiveQueries, pastExpr } from "../admission/live.js";
 import { querySchema, type ClusterQuery } from "../cluster-reader/schema.js";
 import type { ClusterReader } from "../cluster-reader/tool.js";
+import { duration } from "../guardrails/tools.js";
 import type { McpHub } from "../mcp/index.js";
 import { ToolSpans } from "../telemetry/spans.js";
 
@@ -61,8 +62,9 @@ export async function checkCluster(reader: Pick<ClusterReader, "read"> | undefin
     if (got?.ok) {
       pods = ((got.data.items ?? []) as Obj[])
         .filter((p) => selector.every(([k, v]) => p.labels?.[k] === v))
-        // A Pod on its way out is not the restart's result.
-        .filter((p) => p.ready !== true && p.phase !== "Succeeded" && !p.deleting)
+        // A Pod on its way out is not the restart's result, nor is an evicted one left behind or a Job's under the same labels.
+        // What the rollout still misses, its status says.
+        .filter((p) => p.ready !== true && p.phase !== "Succeeded" && p.phase !== "Failed" && !p.deleting && p.owner?.kind !== "Job")
         .map(podLine)
         .slice(0, SHOWN_PODS);
     }
@@ -71,6 +73,8 @@ export async function checkCluster(reader: Pick<ClusterReader, "read"> | undefin
   return pods ? { status: "ok", detail: rollout.detail, pods: [] } : unknown(`${rollout.detail}, but its Pods were not read`);
 }
 
+const REDACTED = "[REDACTED]";
+const LABEL = /^[A-Za-z_]\w*$/;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const OPERATORS: Record<string, string> = { ">": ">", ">=": ">=", "<": "<", "<=": "<=", "=": "==", "==": "==", "!=": "!=" };
 const compare = (n: number, op: string, t: number) => ({ ">": n > t, ">=": n >= t, "<": n < t, "<=": n <= t, "==": n === t, "!=": n !== t })[op]!;
@@ -110,30 +114,70 @@ async function call(o: AlertCheckOptions, tool: string, args: object): Promise<O
   }
 }
 
+/** Minutes the expression reads back: its ranges and offsets, summed, which is never too little. Undefined when unsure. */
+export function lookbackMinutes(promql: string): number | undefined {
+  const text = code(promql);
+  if (text.includes("@")) return undefined;
+  const spans = [...[...text.matchAll(/\[([^\]]*)\]/g)].map((m) => m[1]!.split(":")[0]!), ...[...text.matchAll(/\boffset\s+([^\s()[\]{}]+)/gi)].map((m) => m[1]!)];
+  let sec = 0;
+  for (const span of spans) {
+    const d = duration(span.trim());
+    if (d === undefined) return undefined;
+    sec += d;
+  }
+  return Math.ceil(sec / 60);
+}
+
+export interface Target {
+  cluster: string;
+  namespace: string;
+  name: string;
+}
+
+/** The groups that may be the restarted Deployment's: a burst's can belong to other services. */
+function groupsFor(groups: Record<string, string>[], t: Target): Record<string, string>[] {
+  // The alert's cluster names need not be ours: they tell groups apart only when one of them matches.
+  const byCluster = groups.some((g) => g.cluster === t.cluster);
+  return groups.filter(
+    (g) => !(g.namespace && g.namespace !== t.namespace) && !(g.deployment && g.deployment !== t.name) && !(byCluster && g.cluster && g.cluster !== t.cluster),
+  );
+}
+
 /**
  * The alert's rule, run again over what has passed since the restart, at most the rule's own window. `clear` only
  * once the whole window lies after the restart: before that, old data may be all that is missing.
  */
-export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restartedAt: number): Promise<AlertCheck> {
+export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restartedAt: number, target: Target): Promise<AlertCheck> {
   const unknown = (detail: string): AlertCheck => ({ status: "unknown", detail });
   if (!SAFE_ID.test(alert.alertId)) return unknown("its rule cannot be named");
+  const groups = alert.groups.length ? groupsFor(alert.groups, target) : [{}];
+  if (!groups.length) return unknown("none of its firing groups is this Deployment's");
   const rule = await call(o, "tools_call", { tool: "GetAlert", args: { alert_id: alert.alertId }, detail: "full" });
   const q = rule?.query_condition as Obj | undefined;
   const trigger = rule?.trigger_condition as Obj | undefined;
   if (!q || !trigger) return unknown("its rule was not read");
+  // The guard redacts what a tool answers, so a rewritten query is not the alert's rule.
+  if (JSON.stringify([q, trigger]).includes(REDACTED)) return unknown("part of its rule is redacted, so Moose cannot repeat it");
   if (q.vrl_function) return unknown("its rule runs a function Moose cannot repeat");
   const now = (o.now ?? Date.now)();
   const period = Math.min(60, Math.max(1, Math.ceil(Number(trigger.period) || 1)));
   const passed = Math.floor((now - restartedAt) / 60_000);
   if (passed < 1) return unknown("too early to tell");
-  const minutes = Math.min(period, passed);
-  const groups = alert.groups.length ? alert.groups : [{}];
+  let minutes = Math.min(period, passed);
 
   let states: (boolean | undefined)[];
   if (q.type === "promql" && typeof q.promql === "string") {
     const op = OPERATORS[String(q.promql_condition?.operator)];
     const value = Number(q.promql_condition?.value ?? NaN);
     if (!op || !Number.isFinite(value)) return unknown("its threshold is not one Moose can compare");
+    // O2 also compares the number of matching results: judged only where one series is enough to fire.
+    const count = OPERATORS[String(trigger.operator ?? ">=")];
+    if ((count !== ">" && count !== ">=") || !compare(1, count, Number(trigger.threshold ?? 1))) return unknown("it fires on a number of series, which Moose does not count");
+    // A range or offset reads back past the step it is evaluated at: only steps whose data is all after the restart.
+    const back = lookbackMinutes(q.promql);
+    if (back === undefined) return unknown("Moose cannot tell how far back its query reads");
+    if (passed - back < 1) return unknown(`too early to tell: its query reads ${back} min back`);
+    minutes = Math.min(period, passed - back);
     const live = createLiveQueries({ hub: o.hub, serverFor: () => o.server, captureContent: o.captureContent, log: o.log });
     const queries = groups.map((labels, i) => {
       const past = pastExpr(q.promql as string, labels, op, value);
@@ -148,30 +192,42 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
     const op = OPERATORS[String(trigger.operator)];
     const threshold = Number(trigger.threshold ?? NaN);
     if (!op || !Number.isFinite(threshold)) return unknown("its threshold is not one Moose can compare");
-    // A group of a grouped rule is firing while the query still returns it: no threshold on the rows then.
+    const atLeast = op === ">" || op === ">=";
     const grouped = groups.some((g) => Object.keys(g).length);
-    if (grouped && op !== ">" && op !== ">=") return unknown("Moose cannot judge one group of this rule");
-    // Ungrouped, only the number of rows matters, and the rows themselves could be too large to read.
+    if (grouped && !atLeast) return unknown("Moose cannot judge one group of this rule");
+    // Part of the window is a lower bound of the count, which says nothing against any other operator.
+    if (minutes < period && !atLeast) return unknown(`it looks back ${period} min, not all of it after the restart`);
+    // Only the number of rows is asked for: the rows themselves could be too large to read.
     const inner = q.sql.trim().replace(/;+$/, "");
-    const sql = grouped ? inner : `SELECT count(*) AS n FROM (${inner}\n) AS rule_rows`;
-    const answer = await call(o, "SearchSQL", { request_body: { query: { sql, start_time: (now - minutes * 60_000) * 1000, end_time: now * 1000 } } });
-    const hits = answer?.hits as Obj[] | undefined;
-    if (!Array.isArray(hits)) return unknown("its query did not answer");
-    if (!grouped) {
-      const n = Number(hits[0]?.n ?? NaN);
-      states = [Number.isFinite(n) ? compare(n, op, threshold) : undefined];
-    } else {
-      states = groups.map((labels) => {
-        const keys = Object.keys(labels);
-        if (hits.some((h) => keys.every((k) => !(k in h) || String(h[k]) === labels[k]))) return true;
-        // The guard's LIMIT may hide the group's row.
-        return hits.length >= 100 ? undefined : false;
-      });
-    }
+    // The rule's own LIMIT may hide a group's row.
+    const limited = /\blimit\s+\d/i.test(inner);
+    states = await Promise.all(
+      groups.map(async (labels) => {
+        const where = Object.entries(labels);
+        if (!where.every(([k]) => LABEL.test(k))) return undefined;
+        const filter = where.map(([k, v]) => `"${k}" = '${v.replaceAll("'", "''")}'`).join(" AND ");
+        const sql = `SELECT count(*) AS n FROM (${inner}\n) AS rule_rows${filter && ` WHERE ${filter}`}`;
+        const answer = await call(o, "SearchSQL", { request_body: { query: { sql, start_time: (now - minutes * 60_000) * 1000, end_time: now * 1000 } } });
+        const n = Number((answer?.hits as Obj[] | undefined)?.[0]?.n ?? NaN);
+        if (!Number.isFinite(n)) return undefined;
+        if (!filter) return compare(n, op, threshold);
+        // A group fires if its own rows pass the threshold, and not if there are none. Between the two, O2 may count
+        // the rows of all groups together, or one row per group.
+        if (n > 0 && compare(n, op, threshold)) return true;
+        return n === 0 && !limited ? false : undefined;
+      }),
+    );
   } else return unknown("Moose can only repeat PromQL and logs SQL rules");
 
-  if (states.includes(true)) return { status: "firing", detail: `past its threshold in the last ${minutes} min` };
-  if (states.includes(undefined)) return unknown("no data for the rule");
+  const firing = groups.filter((_, i) => states[i] === true);
+  if (firing.length) {
+    // Of several groups that do not all fire, the firing ones may be another service's.
+    const ours = groups.length === 1 || firing.length === groups.length || firing.some((g) => g.deployment === target.name);
+    if (ours) return { status: "firing", detail: `past its threshold in the last ${minutes} min` };
+    const named = firing.map((g) => Object.entries(g).map(([k, v]) => `${k}=${v}`).join(",")).join("; ");
+    return unknown(`still past its threshold for ${named}, which may not be this Deployment's`);
+  }
+  if (states.includes(undefined)) return unknown("its results do not settle it");
   if (minutes < period) return unknown(`not past its threshold yet, but it looks back ${period} min, not all of it after the restart`);
   return { status: "clear", detail: `not past its threshold in the last ${minutes} min` };
 }

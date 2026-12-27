@@ -24,6 +24,8 @@ const MAX_TRIES = 5;
 export interface Seen {
   cluster: ClusterCheck["status"];
   alert: AlertCheck["status"];
+  /** Its message could not be posted: the next check tells, changed or not. */
+  untold?: true;
 }
 
 export interface FollowUpOptions {
@@ -31,7 +33,7 @@ export interface FollowUpOptions {
   service: Pick<ActionService, "onCall">;
   cards: Pick<Cards, "post">;
   cluster: (a: Action) => Promise<ClusterCheck>;
-  alert: (alert: AlertRef, restartedAt: number) => Promise<AlertCheck>;
+  alert: (alert: AlertRef, restartedAt: number, a: Action) => Promise<AlertCheck>;
   settleMinutes: number;
   recheckMinutes: number;
   log: Pick<Logger, "info" | "warn" | "error">;
@@ -48,16 +50,25 @@ interface Due {
   finishedAt: Date;
 }
 
-/** A change for the worse: the cluster or the alert turned bad. Losing sight of either is a change, not this. */
-export const worse = (was: Seen, now: Seen): boolean => (now.cluster === "bad" && was.cluster !== "bad") || (now.alert === "firing" && was.alert !== "firing");
+const bad = (s: Seen) => s.cluster === "bad" || s.alert === "firing";
+
+/**
+ * A change for the worse: the cluster or the alert turned bad. Losing sight of either is a change, not this; nor is
+ * seeing what was unknown turn out bad when the last check already said "Not recovered".
+ */
+export const worse = (was: Seen, now: Seen): boolean => {
+  const turned = (from: string, to: string, badly: string) => to === badly && from !== badly && !(from === "unknown" && bad(was));
+  return turned(was.cluster, now.cluster, "bad") || turned(was.alert, now.alert, "firing");
+};
 
 const CLUSTER_TEXT = { ok: "rolled out, Pods ready", bad: "not healthy", unknown: "not checked" };
 const ALERT_TEXT = { clear: "no longer firing", firing: "still firing", unknown: "cannot tell" };
 
-const headline = (s: Seen) => (s.cluster === "ok" && s.alert === "clear" ? "*Recovered.*" : s.cluster === "bad" || s.alert === "firing" ? "*Not recovered.*" : "*Cannot tell whether it recovered.*");
+const headline = (s: Seen) => (s.cluster === "ok" && s.alert === "clear" ? "*Recovered.*" : bad(s) ? "*Not recovered.*" : "*Cannot tell whether it recovered.*");
 
 function next(d: Due, a: Action, s: Seen): string | undefined {
-  if (d.event === "unknown") return `The executor's result is unknown: check the Deployment, then \`action resolve ${a.id} succeeded|failed reason=<what you saw>\`.`;
+  // A person may have resolved it since the executor reported.
+  if (d.event === "unknown" && a.state === "unknown") return `The executor's result is unknown: check the Deployment, then \`action resolve ${a.id} succeeded|failed reason=<what you saw>\`.`;
   if (s.cluster === "bad") return "Look at the Pods' events and previous logs: another restart will not fix an image, configuration or capacity fault. Rolling back is up to you.";
   if (s.alert === "firing") return "The restart did not clear the alert, so the cause is likely elsewhere: look again before proposing another restart.";
   if (s.cluster === "unknown" || s.alert === "unknown") return "Check what could not be read by hand.";
@@ -78,21 +89,25 @@ export class FollowUps {
   /** Takes one due check and runs it; false when none is due. */
   async runOne(): Promise<boolean> {
     const d = await this.o.db.transaction((tx) => this.claim(tx));
-    if (!d) return false;
+    if (!d) {
+      await this.o.db.transaction((tx) => this.retire(tx));
+      return false;
+    }
     const a = (await this.o.db.transaction((tx) => this.store.get(tx, d.id)))!;
-    // Refused before any write: there is nothing to check.
-    if (d.event === "failed" && !d.detail?.startsWith(RESTARTED)) {
+    // Refused before any write: there is nothing to check. An executor not yet upgraded does not say it restarted
+    // when the rollout passed its progress deadline.
+    if (d.event === "failed" && !d.detail?.startsWith(RESTARTED) && d.detail !== "the rollout passed its progress deadline") {
       await this.o.db.transaction((tx) => this.done(tx, d, 2, null));
       return true;
     }
     const first = d.checks === 0;
     const [cluster, alert] = await Promise.all([
       this.o.cluster(a),
-      d.alert ? this.o.alert(d.alert, d.finishedAt.getTime()) : Promise.resolve<AlertCheck>({ status: "unknown", detail: "no alert is tied to this restart" }),
+      d.alert ? this.o.alert(d.alert, d.finishedAt.getTime(), a) : Promise.resolve<AlertCheck>({ status: "unknown", detail: "no alert is tied to this restart" }),
     ]);
     const seen: Seen = { cluster: cluster.status, alert: alert.status };
     const was = d.state;
-    const changed = !was || was.cluster !== seen.cluster || was.alert !== seen.alert;
+    const changed = !was || was.untold || was.cluster !== seen.cluster || was.alert !== seen.alert;
     const got = was && worse(was, seen);
     let told = "";
     if (first || changed) {
@@ -107,7 +122,7 @@ export class FollowUps {
     const detail = `cluster=${cluster.status} (${cluster.detail}); alert=${alert.status} (${alert.detail})${cluster.pods.length ? `; not ready: ${cluster.pods.join(" | ")}` : ""}`;
     await this.o.db.transaction(async (tx) => {
       // Another replica may have taken over a claim that ran out.
-      if (!(await this.done(tx, d, d.checks + 1, seen))) return;
+      if (!(await this.done(tx, d, d.checks + 1, told ? { ...seen, untold: true } : seen))) return;
       await this.store.audit(tx, a, first ? "verified" : "rechecked", "moose", redact(`${detail}${changed ? "" : "; unchanged"}${told}`).text.slice(0, 1000));
     });
     this.o.log.info({ actionId: a.id, check: d.checks + 1, ...seen, changed }, "action checked");
@@ -121,7 +136,6 @@ export class FollowUps {
       headline(seen),
       ...(d.event === "failed" ? [`• The executor: ${quoted(d.detail ?? "failed", 300)}`] : []),
       `• Cluster: ${CLUSTER_TEXT[seen.cluster]} — ${quoted(cluster.detail, 300)}`,
-      ...(cluster.pods.length ? ["• Pods not ready:", ...cluster.pods.map((p) => `    – ${quoted(p, 250)}`)] : []),
       `• Alert${d.alert ? ` ${quoted(d.alert.name, 150)}` : ""}: ${ALERT_TEXT[seen.alert]} — ${quoted(alert.detail, 300)}`,
     ];
     const todo = next(d, a, seen);
@@ -131,8 +145,21 @@ export class FollowUps {
       const at = new Date(Math.max(Date.now(), d.finishedAt.getTime() + this.o.recheckMinutes * 60_000)).toISOString().slice(11, 16);
       lines.push(`${a.approver ? `${who(a.approver)} ` : ""}I check again at ${at} UTC.`);
     }
-    const text = lines.join("\n").slice(0, 3000);
+    // Last, so that a long list cannot push out the next step or the on-call.
+    if (cluster.pods.length) lines.push("• Pods not ready:", ...cluster.pods.map((p) => `    – ${quoted(p, 250)}`));
+    while (lines.join("\n").length > 3000) lines.pop();
+    const text = lines.join("\n");
     return { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }] };
+  }
+
+  /** Ends the rows that can never be due: actions that ended without running, and results left too long. */
+  private async retire(tx: Tx): Promise<void> {
+    await pgTx(tx).query(
+      `UPDATE action_follow_ups f SET checks = 2 FROM actions a WHERE a.id = f.action_id AND f.checks < 2 AND (
+         a.state IN ('rejected', 'expired', 'void') OR EXISTS (SELECT 1 FROM action_audit e WHERE e.action_id = f.action_id
+           AND e.event IN ('succeeded', 'failed', 'unknown') AND e.at <= clock_timestamp() - make_interval(hours => $1)))`,
+      [STALE_HOURS],
+    );
   }
 
   private async claim(tx: Tx): Promise<Due | undefined> {

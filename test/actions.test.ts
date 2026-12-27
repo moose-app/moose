@@ -136,6 +136,14 @@ describe("the action route", () => {
     expect(fake!.propose).toHaveBeenCalledWith(expect.objectContaining({ requester: OWNER, channel: "C1", threadTs: "1.0" }));
   });
 
+  it("ties a restart typed in an alert thread to that alert", async () => {
+    const { route, fake } = routed();
+    const payload = { v: 1, org: "default", alert_id: "a1", alert_name: "Errors", group_key: "service=api", group_labels: { service: "api" }, firing_started_at: 1, status: "firing", priority: 2, refire_count: 0, base_url: "https://o2.example.com" };
+    const root = { ts: "1.0", metadata: { event_type: "o2_alert", event_payload: payload } };
+    await route.run(task("restart namespace=pay deployment=payment-api"), { messages: [root], alertRoot: true } as never);
+    expect(fake!.propose).toHaveBeenCalledWith(expect.objectContaining({ alert: { org: "default", baseUrl: "https://o2.example.com", alertId: "a1", name: "Errors", groups: [{ service: "api" }] } }));
+  });
+
   it("takes exempt and resolve from a person only", async () => {
     const { route, fake, said } = routed();
     for (const text of ["action exempt a1 reason=x", "action resolve a1 failed reason=x"]) await route.run(task(text, { viaApp: true }), context);
@@ -189,6 +197,14 @@ describe("propose_restart", () => {
     expect(propose).not.toHaveBeenCalled();
     expect((await call(["E2", "E1"])).isError).toBeUndefined();
     expect(propose).toHaveBeenCalledWith(expect.objectContaining({ requester: "triage", labelled: ["prod-1"], channel: "C1", threadTs: "1.0" }));
+  });
+
+  it("passes the alert under triage with the proposal", async () => {
+    const propose = vi.fn(async (_p: unknown) => ({ ok: true, existing: false, action: { id: "a1", cluster: "prod-1" } }));
+    const alert = { org: "default", baseUrl: "https://o2.example.com", alertId: "a1", name: "Errors", groups: [{}] };
+    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: [], alert, ledger: { get: () => observed } as never });
+    await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] });
+    expect(propose).toHaveBeenCalledWith(expect.objectContaining({ alert }));
   });
 
   it("runs one call at a time, twice a run at most", async () => {

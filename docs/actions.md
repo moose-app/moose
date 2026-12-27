@@ -119,19 +119,30 @@ no model is asked, and nothing is proposed or run again.
 - The first check is `settleMinutes` after the executor's result, or at once for a rollout that failed. It names the
   approver and says when the next one is.
 - The second is `recheckMinutes` after the result. A message is posted only when the cluster or the alert changed; one
-  that turned bad names the service's on-call (else its owners). Both checks are in the audit log (`verified`,
+  that turned bad names the service's on-call (else its owners), unless the first already said "Not recovered" and only
+  learned what it could not tell then. Both checks are in the audit log (`verified`,
   `rechecked`, by `moose`), so `action log <id>` shows the whole timeline.
 - A restart that was refused before any write is not checked. One with an `unknown` result is, and still needs
   `action resolve`. A result more than a day old is not checked.
 
 | Checked | From | Bad when |
 |---|---|---|
-| Cluster | the cluster's [reader](design/020-cluster-reader.md) (`clusterReaders.clusters.<name>`, the same name as in `actions.clusters`): the rollout and the Deployment's Pods | the rollout is not complete or a Pod is not ready; those Pods are listed |
+| Cluster | the cluster's [reader](design/020-cluster-reader.md) (`clusterReaders.clusters.<name>`, the same name as in `actions.clusters`): the rollout and the Deployment's Pods | the rollout is not complete or a Pod is not ready (evicted and Job Pods aside); those Pods are listed |
 | Alert | the O2 MCP server of the alert's org (`triage.platforms`): `GetAlert`, then the rule's PromQL (`PrometheusRangeQuery`) or logs SQL (`SearchSQL`), over what passed since the restart, at most the rule's period (60 min) | the rule is past its threshold |
 
 Recovered means both are good. Whatever cannot be read or judged is "cannot tell", never healthy: no reader, no alert
 (a typed `restart` outside an O2 alert's thread, a text alert, a triaged request), a rule with custom conditions, VRL or
-a non-logs SQL, no data, or a rule that looks back further than the time since the restart. The server needs
+a non-logs SQL, no data, or a rule that looks back further than the time since the restart (a PromQL rule's ranges and
+offsets count: only steps that read nothing from before the restart are judged). So are:
+
+- a rule the tool guard redacted;
+- a PromQL rule that needs more than one series to fire (its trigger threshold), since Moose does not count them;
+- one group of a SQL rule with some rows of its own, but not enough to pass the threshold, or none under the rule's own
+  `LIMIT`;
+- a burst where only some groups still fire and none names the Deployment (a `deployment` label). Groups whose
+  `namespace`, `cluster` or `deployment` label names something else are left out.
+
+The server needs
 `tools_call` and `PrometheusRangeQuery` / `SearchSQL` in `allowTools`, and `GetAlert` in `innerAllow`.
 
 The alert is re-evaluated, not read from O2's alert state: O2 writes no evaluation while an alert is silenced.

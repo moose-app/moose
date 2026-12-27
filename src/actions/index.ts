@@ -79,12 +79,12 @@ export function createActions(o: {
     service,
     cards,
     cluster: (a) => checkCluster(o.verify.reader(), a),
-    alert: async (alert, restartedAt) => {
+    alert: async (alert, restartedAt, a) => {
       const hub = o.verify.hub();
       const platform = o.cfg.triage.platforms.find((p) => p.baseUrl === alert.baseUrl);
       const server = platform && Object.hasOwn(platform.orgs, alert.org) ? platform.orgs[alert.org] : undefined;
       if (!hub || !server) return { status: "unknown", detail: "no MCP server for the alert's O2 org (triage.platforms)" };
-      return checkAlert({ hub, server, captureContent: o.cfg.telemetry.captureContent, log: o.log }, alert, restartedAt);
+      return checkAlert({ hub, server, captureContent: o.cfg.telemetry.captureContent, log: o.log }, alert, restartedAt, a);
     },
     settleMinutes: verify.settleMinutes,
     recheckMinutes: verify.recheckMinutes,

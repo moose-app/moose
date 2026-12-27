@@ -148,7 +148,7 @@ export function selectors(q: string): Selector[] {
 }
 
 /** The expression with its strings and comments blanked. */
-function code(q: string): string {
+export function code(q: string): string {
   let out = "";
   for (let i = 0; i < q.length; ) {
     const c = q[i]!;
