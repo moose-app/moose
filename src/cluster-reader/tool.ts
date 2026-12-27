@@ -159,10 +159,11 @@ function k8sTool(o: {
       const { cluster, query } = c;
       let r = await ask(cluster, query, signal);
       if (r.ok) {
+        const { note } = r.data;
         const shown = renderData(cluster, query, r.data, o.maxChars);
         if (shown) return reply(shown.text, false, { cluster, query, ...(shown.truncated && { truncated: true }) });
         // Cut to nothing, the run saw no data at all.
-        r = { ok: false, code: "too_large", message: "not one item or line of the result fits in a tool reply" };
+        r = { ok: false, code: "too_large", message: ["no item or line of the result came through; narrow the query (name, labels, lines)", ...(note ? [note] : [])].join(". ") };
       }
       const why = fence(cluster, r.message);
       // An answer, but no data: neither a gap nor a read that covers one.

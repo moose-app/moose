@@ -33,13 +33,24 @@ export function stillUnread(u: Unread, reads: readonly ClusterReadData[]): Unrea
   return { gaps: uncovered(u.gaps, reads), offline: u.offline.filter((c) => !reads.some((r) => r.cluster === c)) };
 }
 
-/** Unread gaps a memory keeps and a follow-up is told at most, the latest ones. */
+/** Unread gaps a memory keeps and a follow-up is told at most, the latest ones, plus one per other cluster. */
 const MEMORY_GAPS = 20;
 
 /** `gaps` with `more` added, each missed query once. */
 function addGaps(gaps: readonly ClusterReadData[], more: readonly ClusterReadData[]): ClusterReadData[] {
-  const byQuery = new Map([...gaps, ...more].map((g) => [JSON.stringify([g.cluster, g.query]), g]));
-  return [...byQuery.values()].slice(-MEMORY_GAPS);
+  const byQuery = new Map<string, ClusterReadData>();
+  for (const g of [...gaps, ...more]) {
+    const key = JSON.stringify([g.cluster, g.query]);
+    // Set again, a query counts as the latest.
+    byQuery.delete(key);
+    byQuery.set(key, g);
+  }
+  const all = [...byQuery.values()];
+  const latest = all.slice(-MEMORY_GAPS);
+  const named = new Set(latest.map((g) => g.cluster));
+  // A cluster the cap would drop keeps its last gap: nothing read it.
+  const others = new Map(all.filter((g) => !named.has(g.cluster)).map((g) => [g.cluster, g]));
+  return [...others.values(), ...latest];
 }
 
 /**

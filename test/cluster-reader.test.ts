@@ -560,5 +560,9 @@ describe("what a read tells the ledger", () => {
     const none = await answer({ items: [{ message: "x ".repeat(20_000) }] });
     expect(none).toMatchObject({ isError: true, details: { neotagsResultData: { noData: "too_large" } } });
     expect(toolOutput(none)).toMatch(/^unavailable: no data from cluster "cluster-a" \(too_large.*not a healthy result/);
+    expect(toolOutput(none)).toContain("narrow the query");
+    // The reader's own cut to nothing: its note says why.
+    const cut = await answer({ log: "", note: "ask for fewer lines", truncated: true });
+    expect(toolOutput(cut)).toContain("ask for fewer lines");
   });
 });

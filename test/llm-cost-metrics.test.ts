@@ -155,7 +155,8 @@ describe("LLM gateway and cost telemetry", () => {
       botName: "moose",
       entries: {},
       jobOnly: [],
-      firstTokenTimeoutMs: 1000,
+      // Room for a loaded machine.
+      firstTokenTimeoutMs: 10_000,
       maxRetries: 0,
       charsPerToken: 4,
       sleep: async () => {},

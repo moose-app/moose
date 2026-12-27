@@ -654,9 +654,9 @@ export class TriageService {
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
     const run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, prior, { refused: (why) => (refused = why) });
     const answered = run && (run.record.state === "done" || run.record.state === "budget_exhausted") && run.answer.trim() ? run : undefined;
+    // The memory as it is now: a follow-up that finished meanwhile may have added to it.
+    const latest = answered ? ((await this.o.state.memory(o.firing)) ?? memory) : memory;
     if (answered) {
-      // Merged into the memory as it is now: a follow-up that finished meanwhile may have added to it.
-      const latest = (await this.o.state.memory(o.firing)) ?? memory;
       // Only its own entries: the ones before them are the memory it started from.
       await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap(), answered.ledger.clusterReads()));
     }
@@ -666,7 +666,7 @@ export class TriageService {
           refs: await this.refs(citedIn(answered.answer), answered.ledger, e.baseUrl),
           labels: new Map((memory.answer?.evidence ?? []).map((x) => [x.id, x.label])),
           lang,
-          unreadClusters: unreadNames(this.followUpUnread(memory, answered.ledger)),
+          unreadClusters: unreadNames(this.followUpUnread(latest, answered.ledger)),
           footer: { queries: answered.record.toolCalls, seconds: Math.round(answered.record.durationMs / 1000) },
         })
       : renderFollowUpFailed(run?.record.reason ?? (run ? "the model gave no answer" : (refused ?? "the run didn't start")), lang);
