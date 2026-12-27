@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { BaseTree } from "./patch.js";
 import { Supervised, type Exit } from "./process.js";
@@ -36,6 +36,14 @@ const SECRET_ENV_NAME = new RegExp(SECRET_NAME.source, "i");
 const RESERVED_ENV = new Set(["PATH", "HOME", "TMPDIR", "LANG"]);
 
 /** Every job sets these; `maxCostUsd` is optional. */
+/** Give back the owner's rights on every directory under `dir`, so it can be removed. */
+async function writable(dir: string): Promise<void> {
+  await chmod(dir, 0o700).catch(() => {});
+  for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    if (e.isDirectory()) await writable(join(dir, e.name));
+  }
+}
+
 const LIMITS = ["wallClockMs", "maxTurns", "maxTokens", "commandTimeoutMs", "maxPatchBytes", "killGraceMs"] as const;
 
 const STATUS: Partial<Record<HarnessReason, HarnessStatus>> = {
@@ -127,10 +135,18 @@ class Run {
   }
 
   /** The agent may have left directories that cannot be entered. */
-  private async remove(path: string): Promise<void> {
-    await rm(path, { recursive: true, force: true }).catch((err: Error) =>
-      this.record({ type: "error", message: `could not remove a directory of the run: ${err.message}` }),
-    );
+  private async remove(path: string): Promise<boolean> {
+    const rmAll = () => rm(path, { recursive: true, force: true });
+    try {
+      await rmAll().catch(async () => {
+        await writable(path);
+        await rmAll();
+      });
+      return true;
+    } catch (err) {
+      this.record({ type: "error", message: `could not remove a directory of the run: ${(err as Error).message}` });
+      return false;
+    }
   }
 
   private async execute(workspace: string, dir: string): Promise<void> {
@@ -161,7 +177,7 @@ class Run {
     for (const name of launch.hide) {
       if (!name || name === "." || name === ".." || name === ".git" || name.includes("/")) throw new HarnessError("internal", `adapter hides an invalid name: ${name}`);
     }
-    tree.assertHideable(launch.hide);
+    await tree.assertHideable(launch.hide);
     for (const f of launch.files) {
       const path = join(home, f.path);
       if (!inside(home, path)) throw new HarnessError("internal", "adapter writes outside the home directory");
@@ -194,7 +210,7 @@ class Run {
     }
     if (failure) throw failure;
     // It holds the token and what the agent left there: no check may reach it.
-    await this.remove(dir);
+    if (!(await this.remove(dir))) throw new HarnessError("internal", "the harness home could not be removed, so no check ran");
     await this.runChecks(tree, dirname(dir));
   }
 
@@ -238,6 +254,8 @@ class Run {
     // The end repeats the whole transcript and can pass the line limit; the last reply says how it went.
     if (line === undefined && this.o.adapter.isEnd(head)) {
       const ok = this.lastStop === "stop";
+      // Its closing words are lost: an earlier attempt's would mislead.
+      delete this.result.claim;
       return this.count({ type: "end", ok, ...(!ok && { error: `stopped: ${this.lastStop ?? "no reply"}` }) });
     }
     let e: HarnessEvent | undefined;

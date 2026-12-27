@@ -175,13 +175,18 @@ export class BaseTree {
       if (paths.length) throw new HarnessError("invalid_job", `the checkout differs from baseCommit: ${some(paths)}`);
     }).catch((err: Error) => {
       // Nothing has run yet: whatever is wrong came with the checkout.
-      throw err instanceof HarnessError && err.reason === "patch" ? new HarnessError("invalid_job", `the checkout cannot be used: ${err.message}`) : err;
+      // A git command that failed is not the checkout's fault; it carries its exit code.
+      throw err instanceof HarnessError && err.reason === "patch" && !("exitCode" in err) ? new HarnessError("invalid_job", `the checkout cannot be used: ${err.message}`) : err;
     });
   }
 
   /** A submodule under a hidden name could not be put back. Asked before `hide`, so nothing is removed. */
-  assertHideable(tops: readonly string[]): void {
-    const lost = this.submodules.map((s) => s.path).filter((p) => tops.includes(p.split("/")[0]!));
+  async assertHideable(tops: readonly string[]): Promise<void> {
+    const lost: string[] = [];
+    for (const { path } of this.submodules) {
+      // An uninitialized one is an empty directory.
+      if (tops.includes(path.split("/")[0]!) && (await readdir(join(this.workspace, path)).catch(() => [])).length) lost.push(path);
+    }
     if (lost.length) throw new HarnessError("invalid_job", `a run removes ${tops.join(" and ")}, which would lose a submodule: ${some(lost)}`);
   }
 

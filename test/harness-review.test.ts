@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { PiAdapter, runHarness, type HarnessJob, type HarnessLimits, type RunOptions } from "../runner/index.js";
@@ -69,11 +69,30 @@ describe("the patch a person reads", () => {
   });
 });
 
+describe("the harness home", () => {
+  it("is gone before the checks and after the run, though the run made it read-only", async () => {
+    const { r, state } = await attack('mkdir -p "$HOME/ro/x"; chmod 500 "$HOME/ro" "$PI_CODING_AGENT_DIR"', { check: 'ls -d "$HOME"/../harness-* && exit 1; true' });
+    expect(r).toMatchObject({ status: "finished", checksPassed: true });
+    expect(readdirSync(state)).toEqual([]);
+  });
+});
+
 describe("the checkout as given", () => {
   it("is refused, and left whole, with a submodule under a hidden name", async () => {
     const { r, workspace } = await attack("echo more >> README.md", { setup: submodule(".agents/skills") });
     expect(r).toMatchObject({ status: "failed", reason: "invalid_job", message: expect.stringContaining("submodule") });
     expect(readFileSync(join(workspace, ".agents/skills/f"), "utf8")).toBe("f\n");
+  });
+
+  it("runs with an uninitialized submodule under a hidden name: there is nothing to lose", async () => {
+    const empty = (workspace: string, root: string) => {
+      submodule(".agents/skills")(workspace, root);
+      // As a clone without submodules leaves it.
+      rmSync(join(workspace, ".agents/skills"), { recursive: true });
+      mkdirSync(join(workspace, ".agents/skills"));
+    };
+    const { r } = await attack("echo more >> README.md", { setup: empty });
+    expect(r).toMatchObject({ status: "finished" });
   });
 
   it("is an invalid job, not a failed patch, with a repository inside it", async () => {
