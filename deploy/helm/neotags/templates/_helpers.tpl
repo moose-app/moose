@@ -23,7 +23,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else -}}{{ default "default" .Values.serviceAccount.name }}{{- end -}}
 {{- end }}
 
-{{/* The neotags config file: .Values.config and .Values.routines, plus what the chart owns (the skill pack dir, the sandbox backend and slots). */}}
+{{/* The neotags config file: .Values.config and .Values.routines, plus what the chart owns (the skill pack dir, the catalog path, the sandbox backend and slots). */}}
 {{- define "neotags.config" -}}
 {{- $cfg := deepCopy .Values.config -}}
 {{- with .Values.routines -}}
@@ -33,6 +33,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $sp := default dict $cfg.skillPacks -}}
 {{- $_ := set $sp "dir" "/etc/neotags/skills" -}}
 {{- $_ := set $cfg "skillPacks" $sp -}}
+{{- end -}}
+{{- if .Values.catalog.configMap -}}
+{{- $cat := default dict $cfg.catalog -}}
+{{- $_ := set $cat "path" "/etc/neotags/catalog" -}}
+{{- $_ := set $cfg "catalog" $cat -}}
 {{- end -}}
 {{- if .Values.executor.enabled -}}
 {{- /* Merged over config.sandbox (keeps e.g. queueTimeoutSec); the client's slots follow the executor's limit. */}}

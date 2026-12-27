@@ -9,7 +9,7 @@ slack:
   allowPrivateChannels: false  # true: also record private-channel threads (bot invited; groups:read + groups:history).
   #                            # KB entries are visible to everyone who can search the KB. DMs are never recorded.
 skills:
-  disabled: []           # leave skills out: kb-collect, kb-files, kb-ask, ticket-create (e.g. [kb-ask] while answers are not good enough)
+  disabled: []           # leave skills out: kb-collect, kb-files, kb-ask, ticket-create, service-owner (e.g. [kb-ask] while answers are not good enough)
   #                      # or env NEOTAGS_DISABLED_SKILLS=kb-ask,kb-files. Unknown names fail at startup.
 # routes:                         # Slack routes beyond the built-in ones (README "Routing")
 #   ops-check:                    # an agent route: answered by an agent run
@@ -40,6 +40,9 @@ jira:                    # ticket-create: draft a Jira ticket from a thread, cre
   labels: {}             # category label -> when to use it; the draft picks at most one. e.g. { platform: "changes to the platform itself", onboarding: "onboarding a new target" }
   createdBy: requester   # requester: only who asked may click Create | channel: anyone in the channel
   maxDuplicates: 3       # open tickets shown as possible duplicates (0 skips the check)
+# catalog:                        # who owns which service, for "who owns payment-api" (docs/design/022-service-catalog.md)
+#   path: /etc/neotags/catalog    # a YAML file or a directory of them, see catalog.example.yaml; unset: off
+#   reloadSec: 30                 # checked for changes this often; a bad change keeps the last good version
 attachments:             # Slack files (PDF, DOCX, XLSX, PPTX, text, HTML) read into the KB
   enabled: true          # false: files are never downloaded (kb-files is disabled; kb-collect ignores them)
   maxFileMb: 25

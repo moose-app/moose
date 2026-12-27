@@ -1,8 +1,15 @@
 // `node dist/index.js fire <routine> ...` is a routine's CronJob: it only calls the bot's internal API and never
-// reads the bot's configuration, so nothing of the bot is loaded for it. `cluster-reader` is a cluster's read-only
-// component (docs/design/020-cluster-reader.md), just as separate. Without arguments: the bot.
+// reads the bot's configuration, so nothing of the bot is loaded for it. `catalog-check <path>` validates a service
+// catalog in CI and reads only its files. `cluster-reader` is a cluster's read-only component
+// (docs/design/020-cluster-reader.md), just as separate. Without arguments: the bot.
 import { pino } from "pino";
 import { loadAwsSecretsEnv } from "./config/aws-secrets.js";
+
+// Before the secrets: a CI job has none, and must not fetch any.
+if (process.argv[2] === "catalog-check") {
+  const { catalogCheckMain } = await import("./catalog/check.js");
+  process.exit(catalogCheckMain(process.argv.slice(3)));
+}
 
 // Secrets Manager values merge under env vars before either path reads them; mutate process.env so direct readers
 // (config, MCP header env, telemetry) all see the same merged values.

@@ -17,6 +17,7 @@ import { createHistory } from "./admission/history.js";
 import { createLiveQueries } from "./admission/live.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
 import { RedisAdmissionState } from "./admission/state.js";
+import { createCatalog } from "./catalog/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
@@ -103,6 +104,8 @@ const pod = process.env.POD_NAME || hostname();
 const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
 const sessionLock = redis && new RedisSessionLock(redis, log);
 
+// Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here.
+const catalog = createCatalog(cfg.catalog, log);
 const skills = skillsFor(cfg);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -149,6 +152,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
           llm,
           onyx,
           tickets,
+          catalog,
           log,
           botName: cfg.bot.name,
           allowPrivateChannels: cfg.slack.allowPrivateChannels,
@@ -391,6 +395,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(jobSlots && { jobSlots }),
       ...(admissionMetrics && { admission: admissionMetrics }),
       ...(peerMetrics && { peers: peerMetrics }),
+      ...(catalog && { catalog: catalog.metrics }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });

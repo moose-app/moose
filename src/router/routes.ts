@@ -4,6 +4,7 @@ import type { Notifier, Task } from "../task.js";
 import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
 import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
+import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
 /**
@@ -38,6 +39,8 @@ export interface Route {
   description: string;
   /** Checked against the whole request before the LLM, in registry order; a match skips the LLM. */
   triggers: RegExp[];
+  /** False: a matching trigger does not take this request. */
+  claims?(match: RegExpExecArray): boolean;
   /** Whether the route can be chosen here at all; one that can't is neither offered nor matched. */
   available(c: RouteContext): boolean;
   /** Whether the LLM may choose it here, when available; default yes. False keeps it to its triggers. */
@@ -59,6 +62,7 @@ export function trigger(source: string): RegExp {
 export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   admission: ADMISSION_TRIGGERS,
   "ticket-create": ["(?:create|file|open|draft)(?: a| the)?(?: jira)?(?: ticket| task| issue)(?: for this| from this| from this thread)?", "建单", "提单", "建(?:个|一个)?(?:jira|工单|任务)(?:单)?"],
+  "service-owner": OWNER_QUESTIONS,
   "kb-collect": ["record(?: this| it| this thread| the thread)?", "save (?:this|it|this thread) to (?:the )?kb"],
 };
 
@@ -69,6 +73,12 @@ export function codeRoute(skill: CodeSkill, context: () => SkillContext | undefi
     kind: "code",
     description: skill.description,
     triggers,
+    ...(skill.claims && {
+      claims: (match: RegExpExecArray) => {
+        const ctx = context();
+        return !ctx || skill.claims!(match, ctx);
+      },
+    }),
     available: () => true,
     ...(skill.defaultForQuestions && { defaultFor: (c: RouteContext) => !c.boundTriage }),
     async run(task) {

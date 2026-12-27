@@ -161,6 +161,23 @@ describe.skipIf(!helm)("chart: peers", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: service catalog", () => {
+  it("mounts the ConfigMap as a directory and points the config at it", () => {
+    const docs = render("config.catalog.reloadSec=60");
+    const pod = docs.find((d) => d.kind === "Deployment")!.spec.template.spec;
+    expect(pod.volumes).toContainEqual({ name: "catalog", configMap: { name: "neotags-catalog" } });
+    expect(pod.containers[0].volumeMounts).toContainEqual({ name: "catalog", mountPath: "/etc/neotags/catalog", readOnly: true });
+    const config = docs.find((d) => d.kind === "ConfigMap")!.data["neotags.yaml"];
+    expect(parseAllDocuments(config)[0]!.toJS().catalog).toEqual({ path: "/etc/neotags/catalog", reloadSec: 60 });
+  });
+
+  it("mounts nothing without one, and refuses a path that nothing is mounted at", () => {
+    const pod = render("catalog.configMap=").find((d) => d.kind === "Deployment")!.spec.template.spec;
+    expect(pod.volumes.map((v: { name: string }) => v.name)).not.toContain("catalog");
+    expect(renderError("catalog.configMap=", "config.catalog.path=/x")).toMatch(/catalog\.configMap is not/);
+  });
+});
+
 describe.skipIf(!helm)("chart: replicas", () => {
   const two = ["replicaCount=2", "config.redis.urlFromEnv=REDIS_URL"];
   const metricsPeer = "networkPolicy.metrics[0].namespaceSelector.matchLabels.team=metrics";
