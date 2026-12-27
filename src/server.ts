@@ -21,6 +21,7 @@ import { RedisAdmissionState } from "./admission/state.js";
 import { CatalogMetrics } from "./catalog/metrics.js";
 import { createCatalog } from "./catalog/store.js";
 import { Database } from "./db/index.js";
+import { createInbox } from "./inbox/index.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
@@ -110,6 +111,7 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 // Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
 const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
 void database?.start();
+const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -212,11 +214,12 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
-  const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
+  const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone] = await Promise.all([
     slackEntry.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,
+    inbox?.worker.drain(DRAIN_TIMEOUT_MS) ?? true,
   ]);
   if (!tasksDone) {
     log.warn("timed out waiting for in-flight tasks");
@@ -228,6 +231,10 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   }
   if (!runsDone) {
     log.warn("agent runs still going after agent.drainSec were aborted");
+    code = 1;
+  }
+  if (!inboxDone) {
+    log.warn("inbox runs still going after the drain timeout were handed back");
     code = 1;
   }
   if (!triagesDone) {
@@ -406,6 +413,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(peerMetrics && { peers: peerMetrics }),
       ...(cfg.catalog.path && { catalog: catalog?.metrics ?? new CatalogMetrics(true) }),
       ...(database && { database }),
+      ...(inbox && { inbox: inbox.worker }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
@@ -414,5 +422,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   }
 }
 
+// After the handlers are registered (none yet: nothing is claimed).
+inbox?.worker.start();
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");

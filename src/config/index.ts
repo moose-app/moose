@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
 import { catalogSchema } from "./catalog.js";
+import { inboxSchema } from "./inbox.js";
 import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
 import { codingSchema } from "./harness.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
@@ -640,6 +641,7 @@ const fileSchema = z.object({
       queryTimeoutMs: z.number().int().min(100).max(60_000).default(2000),
     })
     .optional(),
+  inbox: inboxSchema,
   // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
   peers: z.record(z.string().regex(PEER_NAME), peerSchema).default({}),
   // The relay's own port and signing key (015 §8). JWT iss defaults to bot.name. pullWaitSec stays under the proxy timeout.

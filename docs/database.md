@@ -51,6 +51,23 @@ migration: [migrations/README.md](../migrations/README.md).
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
 database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
 
+## Event inbox
+
+Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
+lease with a rising number (`session_leases`). No entry stores to it yet, and the worker claims nothing until a handler
+is registered.
+
+```yaml
+config:
+  inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
+```
+
+A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`. A run that was cut off by a
+lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
+`neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
+`neotags_inbox_dead_total`; alert on `neotags_inbox_events{state="dead"}`. Done and dead events are kept: their keys
+are what stops a redelivery.
+
 ## When the database fails
 
 | | |
