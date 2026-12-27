@@ -488,9 +488,11 @@ describe("service-owner", () => {
     for (const t of ["who owns payment-api", "Who owns the payment-api service?", "who's on call for `billing`?", "payment-api归谁", "payment-api 服务归谁管", "payment-api 的负责人是谁", "谁负责payment-api服务？", "who owns `ledger-api`."]) {
       expect(claims(t), t).toBe(true);
     }
-    for (const t of ["who owns this", "who owns the follow-up?", "post-mortem 归谁", "who owns ledger-api", "who is on call for today?", "这个归谁"]) expect(claims(t), t).toBe(false);
-    // A configured trigger captures no word, even over a text the built-in ones also match.
-    expect(claimsMatch(trigger("who is on call for (?:today|tonight)").exec("who is on call for tonight")!, () => false)).toBe(true);
+    for (const t of ["who owns this", "who owns the follow-up?", "post-mortem 归谁", "who owns ledger-api", "who is on call for today?", "这个归谁", "who owns the `ticket`?", "谁负责 `SRE-194`"]) expect(claims(t), t).toBe(false);
+    // A configured trigger is not judged, even one that captures a word or matches a built-in question.
+    for (const configured of ["who is on call for (?:today|tonight)", "who is on call for (today|tonight)", "who is on call for (?<service>today|tonight)"]) {
+      expect(claimsMatch(trigger(configured).exec("who is on call for tonight")!, () => false), configured).toBe(true);
+    }
   });
 
   it("leaves an uncertain fixed question to the router", async () => {
