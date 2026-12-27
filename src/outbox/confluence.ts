@@ -120,6 +120,17 @@ export class ConfluenceApi {
     return page;
   }
 
+  async updatePage(id: string, p: { title: string; body: string }): Promise<void> {
+    const path = `/api/v2/pages/${encodeURIComponent(id)}`;
+    const now = (await this.req<{ version: { number: number } }>("GET", path))!;
+    await this.req("PUT", path, { body: { id, status: "current", title: p.title, body: { representation: "storage", value: p.body }, version: { number: now.version.number + 1 } } });
+  }
+
+  /** To the trash; one already gone is fine. */
+  async deletePage(id: string): Promise<void> {
+    await this.req("DELETE", `/api/v2/pages/${encodeURIComponent(id)}`, { quiet404: true });
+  }
+
   async fullWidth(pageId: string, signal?: AbortSignal): Promise<void> {
     for (const key of ["content-appearance-published", "content-appearance-draft"]) {
       await this.req("POST", `/api/v2/pages/${encodeURIComponent(pageId)}/properties`, { body: { key, value: "full-width" }, signal });

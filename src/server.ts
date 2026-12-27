@@ -76,6 +76,7 @@ import { createTasksApi, TASKS_PATH } from "./tasks/api.js";
 import { TaskCommands } from "./tasks/commands.js";
 import { PgTasks } from "./tasks/store.js";
 import { HandoverCommands } from "./handover/commands.js";
+import { createIncidentRecords } from "./incident-record/index.js";
 import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
@@ -196,6 +197,7 @@ const handover =
       })
     : undefined;
 let reminders: Poller | undefined;
+const incidentRecords = createIncidentRecords({ cfg, db: database, llm, onyx: () => onyx, gate: writeControls?.gate, memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId), log });
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -243,6 +245,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       identity: () => identity,
       tasks: () => taskCommands,
       ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
+      ...(incidentRecords && { incidentRecord: () => ({ run: (t) => incidentRecords.run(t, slack) }) }),
       actions: () => actions,
       runs: () => runs,
       slack,

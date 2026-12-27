@@ -209,6 +209,32 @@ code, answered to the sender alone, and work in a channel or a DM:
   or the reason.
 
 `handover` is a built-in route name too.
+
+### Incident records
+
+`config.incidentRecord.enabled: true` drafts the record of an incident from a thread and, once its requester confirms
+it, writes it to Confluence and the knowledge base. It needs `database`, `onyx`, `outbox.confluence` (its Secret
+variables too) and the page's `confluence: { space, parent }`. Commands go in a thread of a **public channel**, are read
+by code and answered to the sender alone:
+
+| Command (mention) | Does |
+|---|---|
+| `write this up` (or `写复盘`) | Drafts impact, timeline, cause, handling and follow-ups. Again: updates the same draft, leaving sections a person changed |
+| `writeup show`, `writeup evidence` | The draft; the evidence ids |
+| `writeup edit <section> <n> <text>`, `writeup edit title <text>`, `writeup add <section> <text> [M2]`, `writeup remove <section> <n>` | Changes it. Sections: `impact`, `timeline`, `cause`, `handling`, `followups` |
+| `writeup cause confirmed` | Drops the cause's "to be confirmed" |
+| `writeup publish <revision>` | Writes the page and the knowledge entry. A later revision rewrites both |
+| `writeup discard` | Drops the draft |
+
+- Every statement cites evidence with a link: `M<n>`, a message of the session's public threads, or `E<n>`, a query the
+  thread's triage cited. Code drops a model's statement without one and takes each event's time from its evidence.
+  A person's statement cites the ids in brackets, else (not in the timeline) the message that made it.
+- At most 3 threads are read. Threads that are not public are neither read nor kept; the draft says how many.
+- Only who last asked for the draft may change, publish or discard it, and publishing names the revision shown.
+  Nothing is written outside Slack before that. A stop holds the writes; `publish` again finishes a failed one, and
+  `discard` removes what a failed first publication wrote.
+- One record per session, kept 180 days after its last change.
+- `incident-record` is a built-in route name.
 ## When the database fails
 
 | | |

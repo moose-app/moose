@@ -441,7 +441,7 @@
       "id": "confluence",
       "type": "external",
       "label": "Confluence",
-      "sublabel": "REST · page per period",
+      "sublabel": "REST · report and incident pages",
       "pos": [
         1340,
         150
