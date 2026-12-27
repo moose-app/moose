@@ -58,10 +58,12 @@ Moose pushes through GitLab's API to a branch `<bot name>/<id>` and refuses a pa
 ### What counts as a secret
 
 The added lines go through the redaction patterns Moose uses on everything it stores or posts: token shapes, private
-keys, `Bearer …`, URL passwords, secret-named assignments, and long random strings. A quoted value of 6 or more
+keys, `Bearer …` and `Basic …`, cookie headers, URL passwords, secret-named assignments (also with Chinese
+names), `--password`-like flags, `-p…` after a MySQL tool, `<password>…</password>`-like elements, and long random
+strings. A quoted value of 6 or more
 characters shortly after a secret-like word counts too. A file's name is checked for token shapes only.
 
-Not secrets: a variable or environment lookup with no fallback after it, `secretName`-like references, `…File` /
+Not secrets: a variable, placeholder or environment lookup with no fallback after it, `secretName`-like references, `…File` /
 `…Path` paths, numeric limits such as `max_tokens`, and lockfile and `go.sum` hashes.
 
 The check fails closed: it prefers refusing a harmless change to pushing a secret. **Known false refusals**, to be made

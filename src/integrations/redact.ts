@@ -21,14 +21,37 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
   { name: "gitlab-token", re: /\bgl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g },
   { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)?/g, needs: 1 },
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
-  { name: "basic-auth", re: /\b(authorization\W{1,4}basic[ \t]+)[A-Za-z0-9+/_-]{6,}={0,2}/gi, replace: `$1${MARK}` },
-  // The whole header: any of its pairs may be the session. A name has no `:`, which keeps repeats linear.
-  { name: "cookie", re: /\b(cookie["']?[ \t]*:[ \t]*["']?)[^\s=;:"']+=[^\r\n"']*/gi, replace: `$1${MARK}` },
-  { name: "password-flag", re: /(--(?:password|passwd|token|secret|api-key)[ \t]+["']?)(?!-)[^\s"'`]{6,}/gi, replace: `$1${MARK}` },
-  // `-p<password>` means a password to the MySQL tools only.
-  { name: "mysql-password", re: /\b((?:mysql|mariadb|mysqldump|mysqladmin)\b[^\r\n]{0,200}?[ \t]-p)[^\s"'`-][^\s"'`]{3,}/g, replace: `$1${MARK}` },
-  { name: "assignment-zh", re: /((?:密码|口令|密钥|令牌)[ \t]*(?:[:：=]|是|为)[ \t]*)[!-~]{6,}/g, replace: `$1${MARK}` },
-  { name: "xml-element", re: /(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)[^<\r\n]+(?=<\/\2>)/gi, replace: `$1${MARK}` },
+  // The next few skip a value that only names a variable or a placeholder: the publish check reads them too.
+  { name: "basic-auth", re: /\b(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/_-]{6,}={0,2}/gi, replace: `$1${MARK}` },
+  // The whole header: any of its pairs may be the session. A name has no `:`, which keeps repeats linear, and
+  // no closing quote is required, so no start is ever scanned twice for nothing.
+  { name: "cookie", re: /\b((?:set-)?cookie[ \t]*:[ \t]*)[^\s=;:"'[\\]+=(?!\$[{(])[^\r\n]*/gi, replace: `$1${MARK}` },
+  // Quoted, as JSON and inspected objects print it; `set-cookie` is an array there.
+  {
+    name: "cookie",
+    re: /\b((?:set-)?cookie["']?[ \t]*:[ \t]*(?:\[[ \t]*)?(["']))[^\s=;:"'\\]+=(?:\\.|(?!\2)[^\\\r\n])*(?:\2[ \t]*,[ \t]*\2(?:\\.|(?!\2)[^\\\r\n])*)*/gi,
+    replace: `$1${MARK}`,
+  },
+  // Inside an escaped JSON string.
+  { name: "cookie", re: /\b((?:set-)?cookie\\["'][ \t]*:[ \t]*(?:\[[ \t]*)?\\["'])[^\s=;:"'\\]+=[^"'\\\r\n]*/gi, replace: `$1${MARK}` },
+  {
+    // A quoted value runs to its quote; `","` is the next item of an argv array.
+    name: "password-flag",
+    re: /(--(?:password|passwd|token|secret|api-key)(?:[ \t]+|["'][ \t]*,[ \t]*)["']?)(?!\$[{(]|\$\w+(?![^\s"'`,;|&<>)\]}])|<|\{\{|id=)(?:(?<=")[^"\r\n]{6,}|(?<=')[^'\r\n]{6,}|(?<!["'])(?!-)[^\s"'`]{6,})/gi,
+    replace: `$1${MARK}`,
+  },
+  {
+    // `-p<password>` means a password to the MySQL tools only; `-p3306:3306` publishes a port.
+    name: "mysql-password",
+    re: /\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\b[^\r\n]{0,200}?[ \t]-p["']?)(?!\$[{(]|\$\w+(?![^\s"'`,;|&<>)\]}])|<|\{\{|\d+:\d)(?:(?<=")[^"\r\n]{3,}|(?<=')[^'\r\n]{3,}|(?<!["'])(?!-)[^\s"'`]{4,})/g,
+    replace: `$1${MARK}`,
+  },
+  {
+    name: "assignment-zh",
+    re: /((?:密码|口令|密钥|秘钥|令牌)["']?[ \t]*(?:[:：=]|是|为)[ \t]*["']?)(?!\$[{(]|https?:)(?:(?!["'`,;<>])[!-~]){6,}/g,
+    replace: `$1${MARK}`,
+  },
+  { name: "xml-element", re: /(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!\$[{(]|\{\{)[^<\r\n]+(?=<\/\2>)/gi, replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
@@ -37,7 +60,7 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
     needs: 2,
   },
   // The scheme is checked backwards from each `://`, not scanned for from every word.
-  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"'<>|?#&,;]*)*(@)/gi, replace: `$1${MARK}$2` },
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"'<>|]*)*(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {
