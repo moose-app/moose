@@ -3,7 +3,7 @@
 // Words and ticket ids about the thread or its work: "who owns this", "PR 归谁", "ABC-12 归谁".
 const NOT_SERVICE = /^(?:this|that|it|these|those|bug|pr|mr|issue|ticket|task|alert|incident|today|tonight|now|weekend|[a-z]{2,10}-\d+|\d+)$/;
 // Named, so that a group in a configured trigger is not taken for a service.
-const SERVICE = "`?(?<service>[a-z0-9][a-z0-9._-]{0,99})`?";
+const SERVICE = "`?(?<askedService>[a-z0-9][a-z0-9._-]{0,99})`?";
 
 /** Regex sources over the whole request (see `trigger` in src/router/routes.ts); the one group is the service. */
 export const OWNER_QUESTIONS: string[] = [
@@ -27,10 +27,10 @@ const bare = (word: string) => word.toLowerCase().replace(/[._-]+$/, "");
 
 /**
  * Whether a trigger's match takes the request without the router: only when it is certain, for a listed service or
- * a `quoted` word. "who owns the follow-up?" is the router's to judge. A configured trigger has no `service` group.
+ * a `quoted` word that is no stopword, number or ticket id. "who owns the follow-up?" is the router's to judge. A configured trigger has no `askedService` group.
  */
 export function claimsMatch(match: RegExpExecArray, listed: (name: string) => boolean): boolean {
-  const word = match.groups?.service && bare(match.groups.service);
+  const word = match.groups?.askedService && bare(match.groups.askedService);
   return !word || listed(word) || (!NOT_SERVICE.test(word) && match.input.toLowerCase().includes(`\`${word}\``));
 }
 
