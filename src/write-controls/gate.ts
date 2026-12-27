@@ -1,0 +1,65 @@
+import type { Logger } from "pino";
+import type { JiraClient } from "../integrations/jira.js";
+import type { OnyxClient } from "../integrations/onyx.js";
+import type { Transactor } from "../store/index.js";
+import type { Tx } from "../store/index.js";
+import { checkWrite, covers, type Freeze, type WriteControls, type WriteTarget } from "../store/write-controls.js";
+
+// The writes Moose does today, behind the `writes` level: each asks right before it happens.
+
+/** A write that did not happen; its message is for the person who asked. */
+export class WriteRefused extends Error {
+  constructor(
+    readonly reason: string,
+    message = `I did not write that: ${reason}.`,
+  ) {
+    super(message);
+    this.name = "WriteRefused";
+  }
+}
+
+/** Throws WriteRefused unless a write of this kind may happen now. */
+export type WriteGate = (actionType: "kb" | "ticket" | "page") => Promise<void>;
+
+export function createGate(db: Transactor, controls: WriteControls, log: Pick<Logger, "warn">): WriteGate {
+  return async (actionType) => {
+    const d = await checkWrite(db, controls, { kind: "write", actionType });
+    if (d.allowed) return;
+    log.warn({ actionType, by: d.by, reason: d.reason }, "write refused");
+    // The database's own error text stays in the log.
+    throw new WriteRefused(d.by === "unavailable" ? "I cannot check whether writes are stopped" : d.reason);
+  };
+}
+
+const JOB: WriteTarget = { kind: "write", actionType: "code" };
+
+/**
+ * Whether a runner may be handed a job, of either kind: each ends in code or a review comment. A `writes` stop holds
+ * it, and so does a freeze, unlike other writes. Ask in the claim's transaction, so a stop waits for it.
+ */
+export const createJobGate =
+  (controls: WriteControls, freezes: readonly Freeze[]) =>
+  async (tx: Tx): Promise<boolean> => {
+    if (!(await controls.check(tx, JOB)).allowed) return false;
+    const now = new Date();
+    return !freezes.some((f) => f.start <= now && now < f.end && covers(f.scope, JOB));
+  };
+
+export const gateOnyx = (c: OnyxClient, gate: WriteGate): OnyxClient => ({
+  upsert: async (doc) => (await gate("kb"), c.upsert(doc)),
+  delete: async (id) => (await gate("kb"), c.delete(id)),
+  search: (...args) => c.search(...args),
+});
+
+export const gateJira = (c: JiraClient, gate: WriteGate): JiraClient => ({
+  findOpen: (...args) => c.findOpen(...args),
+  create: async (issue) => (await gate("ticket"), c.create(issue)),
+});
+
+/** For an HTTP client that takes its `fetch`: reads pass, anything else is a write. */
+export const gateFetch =
+  (gate: WriteGate, actionType: Parameters<WriteGate>[0], next: typeof fetch = fetch): typeof fetch =>
+  async (input, init) => {
+    if ((init?.method ?? "GET").toUpperCase() !== "GET") await gate(actionType);
+    return next(input, init);
+  };

@@ -40,7 +40,7 @@ import { RedisPeerTaskStore } from "./peers/redis-store.js";
 import { MemoryPeerTaskStore } from "./peers/store.js";
 import type { PeerTaskStore } from "./peers/types.js";
 import { startPeerSweeper } from "./peers/sweeper.js";
-import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
+import { createConfluence, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
 import { createClusterReader } from "./cluster-reader/tool.js";
@@ -66,6 +66,9 @@ import { triageSlack, type TriageWebApi } from "./triage/slack.js";
 import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
+import { API_PREFIX } from "./write-controls/api.js";
+import { gateJira, gateOnyx } from "./write-controls/gate.js";
+import { createWriteControls } from "./write-controls/index.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
 const DRAIN_TIMEOUT_MS = 20_000;
@@ -120,6 +123,9 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 // Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
 const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
 void database?.start();
+// Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
+const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log });
+if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
 const retention = database && startRetention(database, log);
@@ -140,7 +146,7 @@ let triage: TriageService | undefined;
 let admissionCommands: AdmissionCommands | undefined;
 // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
 let runs: RunManager | undefined;
-const tickets: SkillContext["tickets"] =
+let tickets: SkillContext["tickets"] =
   cfg.jira.baseUrl && cfg.secrets.jira
     ? {
         jira: new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token }),
@@ -152,6 +158,7 @@ const tickets: SkillContext["tickets"] =
         maxDuplicates: cfg.jira.maxDuplicates,
       }
     : undefined;
+if (writeControls && tickets) tickets = { ...tickets, jira: gateJira(tickets.jira, writeControls.gate) };
 const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   new Router({
     botName: cfg.bot.name,
@@ -196,6 +203,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   }),
   redis && new RedisDedupe(redis, pod, log),
   () => triage,
+  writeControls?.command,
 );
 // Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal
 // API share the in-cluster port (o2Gateway.port), routed by path.
@@ -294,7 +302,7 @@ const clusterRoutes: Record<string, Route> = clusterReader ? { "/clusters/v1/": 
 const runnerNames = Object.keys(cfg.jobQueue.runners);
 // Config validation has made sure runners come with the database.
 if (runnerNames.length > 0) {
-  jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, isDraining: () => shuttingDown, log });
+  jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, log });
 }
 const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
 const dialInRoutes = { ...clusterRoutes, ...jobRoutes };
@@ -338,8 +346,14 @@ if (jobQueue) {
 if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
-  if (!llmModels) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
-  else {
+  if (!llmModels) {
+    log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
+    // Stopping writes needs no model.
+    if (writeControls?.api) {
+      port = createPortServer({ routes: { [API_PREFIX]: writeControls.api }, log, name: "write controls api" });
+      await port.listen(cfg.o2Gateway.port);
+    }
+  } else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
     if (packIssues.length) throw new Error(`invalid routines: ${packIssues.join("; ")}`);
@@ -350,6 +364,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     const executor = createSkillExecutor(cfg, index, log);
     runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }) });
     const routes: Record<string, Route> = {};
+    if (writeControls?.api) routes[API_PREFIX] = writeControls.api;
     let jobSlots: Slots | undefined;
     let admissionMetrics: AdmissionMetrics | undefined;
     let admission: { key: string; handle: ReturnType<typeof createAdmission> } | undefined;
@@ -376,7 +391,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           cfg,
           // Its own client: a bounded retry, since a post retried after Slack got it shows up twice.
           slack: new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 2 }, timeout: 30_000, logger: boltLogger(log) }) as unknown as SlackApi,
-          ...(cfg.outbox.confluence && cfg.secrets.confluence && { confluence: new ConfluenceApi({ baseUrl: cfg.outbox.confluence.baseUrl, ...cfg.secrets.confluence }) }),
+          ...(cfg.outbox.confluence && cfg.secrets.confluence && { confluence: createConfluence({ baseUrl: cfg.outbox.confluence.baseUrl, ...cfg.secrets.confluence }, writeControls?.gate) }),
           log,
         });
         routines = createRoutines({

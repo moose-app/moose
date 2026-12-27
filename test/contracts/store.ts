@@ -6,7 +6,7 @@ import { JobActive, MAX_JOB_ATTEMPTS, type JobLease, type NewJob, type Workspace
 import type { NewReply, ReplyOutbox } from "../../src/store/replies.js";
 import { KeyTaken, sessionKey, type Sessions } from "../../src/store/sessions.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timers } from "../../src/store/timers.js";
-import { checkWrite, type WriteControls } from "../../src/store/write-controls.js";
+import { checkWrite, NoActiveStop, type Freeze, type WriteControls } from "../../src/store/write-controls.js";
 
 // The suite every implementation of a store contract runs. Each `make` returns an empty store on its database; session
 // ids are UUIDs. Leases are expired by really waiting, so no implementation needs a clock of its own.
@@ -526,7 +526,7 @@ export function compositionContract(make: () => Promise<{ db: Transactor; jobs: 
   });
 }
 
-export function writeControlsContract(make: Make<WriteControls>) {
+export function writeControlsContract(make: (freezes?: Freeze[]) => ReturnType<Make<WriteControls>>) {
   describe("WriteControls contract", () => {
     const restart = { kind: "action" as const, cluster: "c1", actionType: "restart" };
     const who = { actor: "u1", reason: "r" };
@@ -568,6 +568,78 @@ export function writeControlsContract(make: Make<WriteControls>) {
       expect(await run((s, tx) => s.check(tx, restart, approved))).toMatchObject({ allowed: false, by: "stop" });
       await lapse();
       expect((await run((s, tx) => s.check(tx, restart, ago(1)))).allowed).toBe(true);
+    });
+
+    it("lists active stops with the latest request to resume them", async () => {
+      const { db, store: s, run } = await open(make);
+      const id = await run((s, tx) => s.stop(tx, { level: "writes", scope: { cluster: "c1", actionType: "push" }, ...who }));
+      expect(await run((s, tx) => s.active(tx))).toMatchObject([{ id, level: "writes", scope: { cluster: "c1", actionType: "push" }, actor: "u1", reason: "r" }]);
+      await run((s, tx) => s.requestResume(tx, { stopId: id, actor: "u1", reason: "first" }));
+      await run((s, tx) => s.requestResume(tx, { stopId: id, actor: "u2", reason: "second" }));
+      expect((await run((s, tx) => s.active(tx)))[0]!.resumeRequest).toEqual({ actor: "u2", reason: "second", at: expect.any(Date) });
+      await run((s, tx) => s.resume(tx, { stopId: id, ...who }));
+      expect(await run((s, tx) => s.active(tx))).toEqual([]);
+      // Refusals leave the transaction usable.
+      await db.transaction(async (tx) => {
+        for (const stopId of [id, randomUUID(), "nonsense"]) {
+          await expect(s.requestResume(tx, { stopId, ...who })).rejects.toThrow("no active stop");
+          await expect(s.resume(tx, { stopId, ...who })).rejects.toThrow("no active stop");
+        }
+        await s.stop(tx, { level: "actions", scope: {}, ...who });
+      });
+      expect(await run((s, tx) => s.active(tx))).toHaveLength(1);
+    });
+
+    it("lets one of two concurrent resumes end a stop and tells the other so", async () => {
+      const { run } = await open(make);
+      const id = await run((s, tx) => s.stop(tx, { level: "actions", scope: {}, ...who }));
+      const both = await Promise.allSettled([1, 2].map(() => run((s, tx) => s.resume(tx, { stopId: id, ...who }))));
+      expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(both.find((r) => r.status === "rejected")!.reason).toBeInstanceOf(NoActiveStop);
+    });
+
+    it("makes a stop wait for a transaction that has checked", async () => {
+      const { db, store: s, run } = await open(make);
+      let checked!: () => void;
+      let end!: () => void;
+      const afterCheck = new Promise<void>((r) => (checked = r));
+      const held = db.transaction(async (tx) => {
+        await s.check(tx, restart);
+        checked();
+        await new Promise<void>((r) => (end = r));
+      });
+      await afterCheck;
+      let stopped = false;
+      const stop = run((s, tx) => s.stop(tx, { level: "actions", scope: {}, ...who })).then(() => (stopped = true));
+      await lapse();
+      expect(stopped).toBe(false);
+      end();
+      await Promise.all([held, stop]);
+    });
+
+    it("holds actions, not other writes, during a freeze that covers them", async () => {
+      const window = (name: string, from: number, to: number, scope: Freeze["scope"]): Freeze => ({ name, start: new Date(Date.now() + from), end: new Date(Date.now() + to), scope });
+      const { run } = await open(() => make([window("release", -TTL, TTL, { cluster: "c1" }), window("over", -TTL, -1000, {}), window("later", TTL, 2 * TTL, {})]));
+      const check = (t: Parameters<WriteControls["check"]>[1]) => run((s, tx) => s.check(tx, t));
+      expect(await check(restart)).toMatchObject({ allowed: false, by: "freeze", reason: expect.stringContaining("release") });
+      expect((await check({ ...restart, cluster: "c2" })).allowed).toBe(true);
+      expect((await check({ kind: "write", cluster: "c1" })).allowed).toBe(true);
+    });
+
+    it("exempts one action from freezes, never from a stop, and never by its requester", async () => {
+      const freeze = { name: "f", start: ago(TTL), end: new Date(Date.now() + TTL), scope: {} };
+      const { db, store: s, run } = await open(() => make([freeze]));
+      const one = { ...restart, actionId: "a1" };
+      await db.transaction(async (tx) => {
+        await expect(s.exempt(tx, { actionId: "a1", requester: "u1", approver: "u1", reason: "r" })).rejects.toThrow("requester");
+        expect((await s.check(tx, one)).allowed).toBe(false);
+        await s.exempt(tx, { actionId: "a1", requester: "u1", approver: "u2", reason: "r" });
+      });
+      expect((await run((s, tx) => s.check(tx, one))).allowed).toBe(true);
+      expect((await run((s, tx) => s.check(tx, { ...restart, actionId: "a2" }))).allowed).toBe(false);
+      expect((await run((s, tx) => s.check(tx, restart))).allowed).toBe(false);
+      await run((s, tx) => s.stop(tx, { level: "actions", scope: {}, ...who }));
+      expect(await run((s, tx) => s.check(tx, one))).toMatchObject({ allowed: false, by: "stop" });
     });
   });
 }
