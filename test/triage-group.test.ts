@@ -8,6 +8,7 @@ import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
+import { attach } from "../src/sessions/attach.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { AlertEvent } from "../src/triage/event.js";
 import { related } from "../src/triage/group.js";
@@ -214,6 +215,20 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     expect(s.runs.inputs[2]!.context).toMatchObject({ incident: [{ name: "DiskFull" }], previous_conclusion: { verdict: "real" } });
     const { rows } = await sql(url(), "SELECT count(DISTINCT session_id)::int AS sessions, count(*)::int AS keys FROM session_keys WHERE key LIKE 'alert:default:default/id-%'");
     expect(rows[0]).toEqual({ sessions: 1, keys: 2 });
+  });
+
+  it("takes a firing's key from the session its inbox event made, and leaves that session's other keys", async () => {
+    const s = service();
+    const [a, b] = [event("A1", { host: "h8" }), event("B1", { host: "h8" }, 30)];
+    const key = (e: AlertEvent) => `alert:default:default/${e.alertId}/${e.groupKey}/${e.firingStartedAt}`;
+    const sessions = new PgSessions();
+    for (const e of [a, b]) await db.transaction((tx) => attach(tx, sessions, [key(e), `slack:T:C1:${e.ts}`]));
+    await s.fire(a);
+    await s.fire(b);
+    expect(s.thread(b)[0]).toContain("Grouped with");
+    const at = (k: string) => db.transaction((tx) => sessions.find(tx, k));
+    expect(await at(key(b))).toBe(await at(key(a)));
+    expect(await at(`slack:T:C1:${b.ts}`)).not.toBe(await at(key(a)));
   });
 
   it("splits a member into a triage of its own, restores the primary's, and does not group that rule there again", async () => {

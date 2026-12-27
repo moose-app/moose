@@ -96,7 +96,7 @@ export class PgIncidents implements Incidents {
       const primary = rows.map(member).find((p) => matches(p.alert));
       const key = sessionKey.alert(m.alert.org, m.firing);
       const incidentId = primary?.incidentId ?? (await attach(tx, this.sessions, [key])).sessionId;
-      if (primary) await this.sessions.bind(tx, incidentId, key);
+      if (primary) await this.move(tx, key, incidentId);
       else await this.create(tx, incidentId, scope);
       const added = await pgTx(tx).query<Row>(
         `INSERT INTO alert_incident_members AS m (incident_id, firing, alert, link, is_primary) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
@@ -138,11 +138,7 @@ export class PgIncidents implements Incidents {
     await this.db.transaction(async (tx) => {
       const moved = await this.read(tx, from);
       if (!moved) return;
-      for (const m of [moved.primary, ...moved.members]) {
-        const key = sessionKey.alert(m.alert.org, m.firing);
-        await this.sessions.unbind(tx, from, key);
-        await this.sessions.bind(tx, into, key);
-      }
+      for (const m of [moved.primary, ...moved.members]) await this.move(tx, sessionKey.alert(m.alert.org, m.firing), into);
       // A person's merge overrules an earlier split from this incident.
       await pgTx(tx).query("UPDATE alert_incident_members SET incident_id = $2, is_primary = false, split_from = NULL WHERE incident_id = $1", [from, into]);
       await pgTx(tx).query("DELETE FROM alert_incidents WHERE id = $1", [from]);
@@ -171,6 +167,17 @@ export class PgIncidents implements Incidents {
 
   async release(incidentId: string) {
     await this.db.transaction((tx) => pgTx(tx).query("UPDATE alert_incidents SET claimed_until = NULL WHERE id = $1", [incidentId]));
+  }
+
+  /**
+   * The firing's key, into the incident's session. Only this key: an inbox event already gave the firing a session,
+   * whose thread key and content stay there, since merging sessions is a person's act (019 §2).
+   */
+  private async move(tx: Tx, key: string, to: string) {
+    const at = await this.sessions.find(tx, key);
+    if (at === to) return;
+    if (at) await this.sessions.unbind(tx, at, key);
+    await this.sessions.bind(tx, to, key);
   }
 
   private async create(tx: Tx, id: string, scope: string) {

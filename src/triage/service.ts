@@ -1155,12 +1155,10 @@ export class TriageService {
   private async joinIncident(e: AlertEvent, firing: string, server: string, burst: boolean): Promise<boolean> {
     if (!this.grouping) return false;
     const g = this.o.cfg.triage.grouping;
-    // A channel with packs of its own keeps its alerts: another channel's answer must not come from them.
-    const packs = (channel: string) => JSON.stringify(this.packsOf(channel));
     let at: { member: Member; primary: Member };
     try {
       const link = await this.permalink(e.channel, e.ts, firing);
-      at = await this.o.incidents!.join({ firing, alert: e, ...(link && { link }) }, (p) => packs(p.channel) === packs(e.channel) && related(p, e, g, this.o.serviceOf));
+      at = await this.o.incidents!.join({ firing, alert: e, ...(link && { link }) }, (p) => this.packsKey(p.channel) === this.packsKey(e.channel) && related(p, e, g, this.o.serviceOf));
     } catch (err) {
       this.o.log.warn({ err, firing }, "triage: incident not joined; triaging the alert alone");
       return false;
@@ -1381,6 +1379,7 @@ export class TriageService {
     const primary = theirs.incident.primary;
     if (primary.alert.baseUrl !== mine.member.alert.baseUrl || primary.alert.org !== mine.member.alert.org) return say("Alerts of different O2 platforms or orgs can't be one incident.");
     const moved = [mine.incident.primary, ...mine.incident.members];
+    if (moved.some((m) => this.packsKey(m.alert.channel) !== this.packsKey(primary.alert.channel))) return say("Those channels have skill packs of their own: their alerts stay apart.");
     for (const m of [...moved, primary]) {
       if (((await this.o.state.snapshot(m.firing))?.seq ?? 0) < FINAL_SEQ) return say("One of these is still being triaged, or too old to merge: try again when its triage is up.");
     }
@@ -1401,6 +1400,11 @@ export class TriageService {
   /** The packs a triage run in `channel` gets: the triage entry's plus that channel's own, once each. */
   private packsOf(channel: string): string[] {
     return [...new Set([...(this.o.cfg.agent.entries.triage ?? []), ...(this.o.cfg.triage.channelPacks[channel] ?? [])])];
+  }
+
+  /** A channel with packs of its own keeps its alerts: another channel's answer must not come from them. */
+  private packsKey(channel: string): string {
+    return JSON.stringify(this.packsOf(channel));
   }
 
   /**
