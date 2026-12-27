@@ -1,228 +1,209 @@
 # neotags — Design 023: Human approvals
 
-Status: **proposed**, nothing built · Date: 2026-12-26 · Builds on: 014 §10 (the approval step), 017 §4 (identity checks), 019 (PostgreSQL; PR open), 020 (dial-out keys; not on main yet) · First user: 024 (API operations)
+Status: **proposed**; the base is built for one action, restarting a Deployment ([actions.md](../actions.md)) · Date: 2026-12-27 · Builds on: 014 §10 (the approval step), 017 §4 (identity checks), 019 §1 (PostgreSQL, inbox), 022 (service catalog) · First new user: 024 (API operations)
 
-Moose is about to change things: accounts, workloads, records in other systems. Each of those needs a person to say yes first. This design is the **one** place where Moose waits for a person. A feature describes what it wants to ask or do; the module handles the asking, who may answer, and making sure a change runs once. No feature builds its own approval.
+Moose can already propose restarting a Deployment, get it approved on a Slack card, have an executor run it once and record every step. More features need a person's yes: changes through a service's API, publishing a record, choosing between two clusters. This design makes the built module the **one** place where Moose waits for a person. A feature registers an action type; no feature builds its own approval.
 
 The module knows no team, channel or person. Who may approve is configuration, and how to handle a request is a skill pack.
 
-## 1. Decisions
+## 1. What is built, and what changes
+
+| Part | Today | Change |
+|---|---|---|
+| Record, states, audit log (`src/actions/`) | PostgreSQL, one row per action, parameters fixed by a trigger, append-only audit in the step's own transaction | A type's own parameters instead of one Deployment's columns (§3) |
+| What can be proposed | `restart_deployment` only | Any registered type |
+| Approvers | A service's owners and on-call, from the catalog | Also a named group, the requester, or one person (§4) |
+| Answering | Approve and Reject buttons | Also 👍 or ✅, options other than yes and no, and Cancel (§5) |
+| Running | An executor per Kubernetes cluster | Also an executor per API, the bot itself, or nothing when only the answer matters (§6) |
+| Result | Outcome and a line of text | Also a result per step, and a key for one person (§7) |
+| Stop switch, freezes, exemption, expiry, `unknown` until a person resolves it | Built | The same for every type an executor runs (§8) |
+
+## 2. Decisions
 
 | # | Decision |
 |---|---|
-| H1 | One module for every route, entry and feature. A new kind of approval is a registration, not a new flow. |
-| H2 | Two layers. An **approval** gets a verified answer from a person. An **action** is a change that runs once after its approval. Features that only need an answer use the first layer alone. |
-| H3 | A model may propose. It can never approve, choose the approvers, write the card's facts or run the change. |
-| H4 | What is approved is frozen, including every fact the card shows. If one of them is no longer true when the change is about to run, it does not run. |
-| H5 | State is in PostgreSQL (019 §1). Without a database, features that need approval stay off. |
-| H6 | Changes to systems outside Moose run in an **executor** that holds the write credential. The bot's process never has it, except for the writes it can already do today (§3). |
-| H7 | If a check cannot be made (database, stop switch, approver list), nothing runs. |
+| H1 | One module, `src/actions/`, for every route, entry and feature. A new kind of approval is a registered type, not a new flow, table or card handler. |
+| H2 | A model may propose. It can never approve, choose the approvers, write the card's facts or run the change. |
+| H3 | What is approved is frozen, including every fact the card shows. If one of them is no longer true when the change is about to run, it does not run. |
+| H4 | Changes to systems outside Moose run in an **executor** that holds the write credential. The bot runs only writes it already has credentials for, such as a Jira issue. |
+| H5 | If a check cannot be made (database, stop switch, approver list), nothing runs. |
+| H6 | Restarting a Deployment becomes the first type. Its hash, its messages to the executor and its rules stay as they are, so an executor of an older version keeps working. |
 
-## 2. Layer 1: approvals
-
-An approval is a question that only certain people may answer. The default options are Approve and Reject; a kind may have others.
+## 3. Action types
 
 ```ts
-interface ApprovalKind<P> {
-  name: string;                              // "action", "handover", "choose-cluster"
-  payload: z.ZodType<P>;
-  options?(p: P): ApprovalOption[];          // default: approve, reject; an option may require a reason
-  approvers(p: P): ApproverRule;             // §4
-  card(p: P): Card;                          // facts, written by code from the payload (§5)
-  reactions?(p: P): boolean;                 // 👍 and ✅ count as Approve; default false
-  expiresInSec?: number;                     // default 4 h
-  remindAfterSec?: number;                   // one reminder; default none
-  settled(a: SettledApproval<P>): Promise<void>;   // may be called again after a crash, so it must be idempotent
+interface ActionType<P> {
+  name: string;                          // "restart_deployment", "api_change"
+  params: z.ZodType<P>;                  // the change and every fact the card shows; frozen
+  change(p: P): Json;                    // the change and who gets a key, without those facts: the same one is the same proposal
+  targets(p: P): string[];               // locks: one running or unknown action per target
+  scope(p: P): { environment: string; production: boolean; cluster?: string; service?: string };
+  approvers(p: P): ApproverRule;         // §4
+  card(p: P): { title: string; facts: Fact[]; warnings: Warning[] };   // §5
+  run:
+    | { by: "executor"; executor(p: P): string }                      // §6
+    | { by: "bot"; do(p: P, o: { deadline: Date }): Promise<Result> }
+    | { by: "nobody"; options(p: P): Option[] };                      // only the answer matters
+  deletes?(p: P): boolean;               // needs the button and a confirmation
+  reactions?(p: P): boolean;             // 👍 and ✅ count as Approve; default false
+  secret?(p: P): { label: string; to: SlackUserId } | undefined;      // §7
+  ttlMinutes?: number;                   // default actions.ttlMinutes
+  startWithinMinutes?: number;           // default: until it expires
+  remindAfterMinutes?: number;           // one reminder in the thread; default none
+  perRequester?: { open: number; replaceInThread: boolean };
+  settled?(a: Settled<P>): Promise<void>;
 }
-
-approvals.open(kind, payload, { requester, session, place }): Promise<ApprovalId>
-approvals.decide(id, option, { by, via, reason? }): Promise<DecideResult>
-approvals.withdraw(id, { by, reason }): Promise<void>
 ```
 
-- Kinds are registered by name at startup. A record stores the name, never a function, so any Pod can finish it after a restart.
-- An agent run does not wait. It ends after proposing; `settled` continues the work, if needed with a new run in the same session.
-- `decide` is the only way to answer, for every surface. Slack is the first; a web console calls the same function.
+- Types are registered by name at startup. The record stores the name, so any Pod can finish an action after a restart. An action whose type is not registered cannot be approved or claimed; if it is `unknown`, `writeControls.sre` may resolve it.
+- The module is on when a cluster or an API with an executor is configured, or a type run by the bot or nobody is registered. It needs the database, and the catalog only for types that use `service`.
+- **`by: "nobody"`** is a question that only certain people may answer: which cluster, or whether a text may be shared. The answer ends it as `succeeded` with its `choice`, in one transaction.
+- **`by: "bot"`** has the queue `bot`, which a worker in every Pod claims from, so it also runs once. `do` checks the facts again before it writes and ends before its deadline, the lease. A Pod that dies while running it leaves `unknown`.
+- **Several targets.** Claims of a queue take turns, as they do today for a cluster, and a claim is skipped while another running or unknown action shares a target. Targets start with the queue's name.
+- **Replacing.** With `replaceInThread`, a new proposal voids the same requester's open one in that thread. It takes a lock per requester and thread, then the old row's, and voids only what is pending or approved, never what is running.
 
-```mermaid
-stateDiagram-v2
-  [*] --> open
-  open --> answered: an allowed person picks an option
-  open --> expired: time is up
-  open --> withdrawn: requester cancels, or a newer proposal replaces it
-```
+**After it ends.** An agent run does not wait; it ends after proposing. The end of an action and an inbox event are one transaction, and the worker then calls `settled`, which may start a new run. The event has a session of its own, `action:<id>`, as alert events do, so nothing waiting in the thread's session holds it back. Its key is the action's id and state, so `unknown` and the later resolution are two events. `settled` may be called twice. What it posts goes through the reply outbox, which posts once.
 
-The change from `open` is one conditional update that also checks the expiry time, so of two clicks, two Pods or two surfaces exactly one wins. The others are told who answered.
+**The record.**
 
-## 3. Layer 2: actions
+| Column | Note |
+|---|---|
+| `queue`, `targets`, `params`, `change_hash`, `production` | Frozen by the trigger, like today's |
+| `choice`, `via` (button, reaction, console), `step_results` | Written as the action moves |
+| `team` | Slack's workspace, for replies and the session |
+| `reminded_at`, `reproposed_from` | So a reminder and a second attempt (024 §7) happen once |
+| `secret_claimed_at`, `secret_channel`, `secret_ts`, `secret_state` | Where the key's DM is (§7), never the key |
+| `action_reactions` (a table) | Reactions already refused (§5) |
 
-```ts
-interface ActionKind<P> {
-  name: string;                              // "api.change", "k8s.restart"
-  payload: z.ZodType<P>;                     // the change, and the state it was judged against
-  target(p: P): { environment: string; name: string; service?: string };   // for the card, freezes and audit
-  approvers(p: P): ApproverRule;
-  card(p: P): Card;
-  reactions?: boolean;                       // these three as in an ApprovalKind
-  expiresInSec?: number;
-  remindAfterSec?: number;
-  deletes(p: P): boolean;                    // true: no reactions, and a confirmation dialog
-  secret?(p: P): { label: string; to: SlackUserId } | undefined;   // §7
-  locks(p: P): string[];                     // one running or unknown action per lock
-  recheck(p: P): Promise<Recheck>;           // just before it runs: is every fact on the card still true?
-  startWithinSec?: number;                   // default 15 min after the approval
-  run: { in: "bot"; do(p: P): Promise<Outcome> } | { in: "executor"; executor(p: P): string };
-  settled(a: SettledAction<P>): Promise<void>;
-}
-// Outcome: succeeded, failed or unknown, with a result per step
-```
-
-`actions.propose` stores the payload and opens an approval of kind `action`, which takes its settings from the action's kind. After Approve:
-
-```mermaid
-stateDiagram-v2
-  [*] --> proposed
-  proposed --> approved
-  proposed --> closed: rejected, expired or withdrawn
-  approved --> running: claimed once
-  approved --> void: stopped, cancelled, a fact changed, or not started in time
-  running --> succeeded
-  running --> failed
-  running --> unknown: no result in time
-  unknown --> succeeded: late result, or an approver confirms it ran
-  unknown --> failed: late result, or an approver confirms it did not
-```
-
-- **Runs once.** Claiming is one conditional update. A claimed action is never handed out again, and nothing is retried automatically.
-- **Checks at the claim:** the stop switch and freezes, the lock, `recheck`, and `startWithinSec`, so an executor that was down does not run yesterday's approval.
-- **Cancel.** The requester or an approver can cancel until the claim.
-- **Locks.** A second action on the same target waits, and its thread says why. `unknown` keeps the lock.
-- **`in: "bot"`** is only for writes the bot already has credentials for (a Jira issue, a wiki page). Everything else uses an executor.
+- `namespace` and `name` become nullable here and in the audit log, and the check on `type` goes. New columns are nullable or have a default for one release, because Pods of the old version write rows during a rollout.
+- `cluster` and `service` may be empty. They are still what stops, freezes and the log filter by.
+- **Restarts from before, and from an old Pod.** The migration fills the new columns of existing rows, and an insert trigger fills them for a restart that an old Pod writes. The unique index on cluster, namespace and name stays, and claims of a cluster keep the lock key they use now, so old and new Pods still take turns.
+- **A restart keeps its hash formula.** For new types the hash covers the type, queue, scope and parameters.
+- A restart is `production` when its cluster's `environment` is `production`, as on today's card.
 
 ## 4. Who may answer
 
 ```yaml
-approvals:
-  groups:
-    platform-admins: [U0123456789, U0987654321]   # Slack user ids
 actions:
-  enabled: false                                  # default; false refuses every action
+  approvers:                                        # new: named groups
+    platform-admins: [U0123456789, S0123456789]     # Slack users, or a user group
+  clusters: { ... }                                 # as today
 ```
 
 | Rule | Means |
 |---|---|
-| `group: <name>` | People listed in the configuration |
-| `requester: true` | The person who asked (confirming their own draft) |
-| `user: <id>` | One person, set by code (the new owner in a handover) |
-| `service: <name>` | The service's owners and on-call in the catalog (022) who are listed by user id |
-| `except: requester` | A second person is needed |
+| `service: <name>` | The service's owners and on-call in the catalog, as today |
+| `group: <name>` | The people of a named group |
+| `requester: true` | The person who asked, confirming their own draft |
+| `user: <id>` | One person, chosen by code |
+| `except: requester` | Added to a rule: a second person is needed |
 
-- The rule is evaluated when someone answers, so removing a person takes effect on open cards.
-- The answer's author is the user in Slack's authenticated event. A name in a message proves nothing.
-- The **requester** is the author of the message that started the run, as in 017. They must pass the identity checks of 017 §4 to propose an action or receive a key, so guests and outside users cannot. Startup therefore requires `mcp.requester.emailDomains` when a route has `actions`.
-- By default a person who may approve may also approve their own request; the audit log marks it. Kinds that need a second person use `except: requester`.
-- If the rule matches nobody, the proposal is refused. So is a `service` rule when the catalog answers `not_found` or `conflict`.
-- One answer settles an approval. No planned feature needs two approvers.
+- The rule is evaluated when someone answers, so removing a person takes effect on open cards. A group that cannot be read gives nobody the right. If a rule names nobody, there is no proposal.
+- An approver may approve their own request, unless `except: requester` is set. The audit log marks it.
+- **The requester or an approver may reject a pending action and cancel an approved one**, until it is claimed.
+- The answer's author is the user of Slack's authenticated event. A name in a message proves nothing. `slack.allowedUsers` and `slack.allowedChannels` apply, but a card in a DM is exempt from the channel list, as a message there is.
+- The **requester** is the author of the message that started the run. They, and whoever is to **receive a key**, must pass the identity checks of 017 §4, so guests, outside users and bots cannot. The recipient is checked at the proposal and again at the approval. Startup requires `mcp.requester.emailDomains` for a route with `actions`. A typed `restart` and triage's proposals keep their own rules.
 
 ## 5. The card
 
-- **Facts come from code**, built from the frozen payload: environment, target, the exact change, who asked, who may answer, when it expires. The model's explanation is a separate field labeled as Moose's note.
-- **What is not shown cannot be approved.** Fact sections are always expanded. Long text such as a diff or a record is attached as a file by code, with its size and SHA-256 on the card. A change that fits neither way is refused.
-- Values are shown as preformatted text, with invisible and control characters escaped, so text from a request cannot imitate the card's own lines.
-- Code sets the warnings: deletes data, grants access, creates a key, production.
-- After the answer the card loses its buttons and shows who answered, when and how, then the result.
-- Cards are visible to everyone in the thread. A route with `ephemeral: true` (017 §5) cannot propose actions; startup refuses it.
+What stays: code writes every word, the header names the environment, the reason and other people's text are quoted on one line, and the card is rewritten from the record as it moves.
 
-**Slack answers.** Buttons always work. An option that needs a reason opens a dialog. Where the kind allows it, 👍 or ✅ on the card also means Approve, in any skin tone. A reaction counts only on the card itself, from an allowed person, while the approval is open. Removing it later changes nothing. Changes that delete data need the button and its confirmation dialog.
+What is new:
 
-Reactions need the `reactions:read` scope and the `reaction_added` event, so the app must be reinstalled. An event can be lost, so a sweep also reads the reactions of open cards every 5 minutes. It is best effort, and it ignores a reaction that was already refused.
+- **Facts come from the frozen parameters**, through the type's `card`. The model's explanation is a separate field labeled as Moose's note.
+- **What is not shown cannot be approved.** A change that does not fit is refused, and fact sections are always expanded, so nothing is behind "See more". For a type whose subject is a text, such as a diff, code attaches it as a file and puts its size and SHA-256 on the card.
+- **Values cannot disguise themselves.** Invisible, control and text-direction characters are shown escaped.
+- **Warnings** set by code: deletes data, grants access, returns a key, production.
+- **A type with `deletes`** has a confirmation dialog on Approve and takes no reactions.
+- **An approved action keeps a Cancel button** until it is claimed.
+- **Options.** A type `by: "nobody"` may list up to five, made by code. A model's text never becomes a button.
+- A card is visible to everyone in its thread, so a route with `ephemeral: true` cannot propose actions. Startup refuses it.
 
-A card that was posted but whose message id was not saved is found again by its message metadata, not posted twice.
+**Reactions.** Where the type allows it, 👍 or ✅ on the card means Approve, in any skin tone, with the same checks as a click. It counts only on the card itself, while the action is pending. Removing it changes nothing. **A reaction that was refused is recorded once and never counts later**, for example after its author joined the group; that person uses the button.
+
+Reactions need the `reactions:read` scope and the `reaction_added` event, so the app must be reinstalled. An event can be lost, so the sweep also reads the reactions of pending cards every 5 minutes. Buttons always work.
 
 ## 6. Executors
 
-An executor is a small process next to the system it changes, from the bot's image with its own command, like the cluster reader (020). It opens no port. It dials out to the relay port:
+The built executor is the pattern: a small process beside the system it changes, from the bot's image with its own command. It opens no port, has no model and no shell, dials out to `/executors/v1/` with its own key, takes one action at a time and refuses by its own configuration, which Moose cannot change. 024 adds `api-executor`, one per API, on the same loop and routes.
 
-| Operation | Does |
-|---|---|
-| `POST /actions/v1/claim` | Long poll. Returns one approved action for this executor, with its payload and deadline |
-| `POST /actions/v1/results/{id}` | The outcome. Repeated until Moose acknowledges it; a repeat changes nothing |
-
-- One key per executor. The key decides the executor, so staging's cannot see production's actions. Both sides are configured with the environment and whether it is production, which is the default. The executor refuses an action whose values differ from its own.
-- **It sends no request after its deadline**, checked before every step on its own clock, counted from when it sent the claim. Moose waits longer than that, by more than one request timeout, before it says `unknown`. An executor that wakes up late therefore cannot run a change that someone has already repeated.
-- It has no model and no shell. It runs the action kinds built into it.
-- It applies **its own rules**, which are deployed with it from Git. Moose cannot change them, and an approval cannot override them.
+- **The key names the queue**: `cluster:<name>` or `api:<name>`, so a cluster and an API of the same name do not meet. A cluster's executor keeps the name its results are recorded under.
+- **Messages are per type.** A restart's stay as they are. An `api_change` carries `params`, `environment` and `production` instead of a cluster, namespace and name, and `api-executor` refuses one whose hash or either value differs from its own. The bot reads new result fields before any executor sends them.
+- **Facts are checked again by the executor**, just before the first write. It reads what the card showed and compares only that. If something changed, the outcome is `failed` with the code `changed`, and nothing was changed. No call to another system is made inside the claim's transaction.
+- **It starts no step that could not finish inside its lease**, on its own clock counted from when it sent the claim. An executor that wakes up late therefore changes nothing that a person has already sorted out. This is new, and a restart gets it too.
+- A result may say what happened to each step. While it is stopping, an executor finishes the request it has sent, starts no other step, and keeps reporting for its grace period.
 - Executors and readers never share a credential.
 
 **Accepted risk.** An executor trusts Moose that a person approved. Someone who controls the bot's process or its database could forge that. The executor's own rules and the permissions of its account limit the damage.
 
 ## 7. Secrets
 
-A payload may not contain a secret. A kind refuses secret fields by name, and any value redaction would change. A path is judged one segment at a time, and a valid resource name is kept, as in 020 §3, because redaction takes long paths for keys. Redaction works by pattern, so a short key in free text can pass.
+Parameters may not contain a secret. A type refuses secret fields by name, and any value redaction would change. A path is judged one segment at a time, and a valid resource name is kept, because redaction takes long paths for keys. Redaction works by pattern, so a short key in free text can pass.
 
 A result may carry one, such as a new key:
 
-1. The payload says who receives it, and the card shows that.
-2. After the other checks of the claim pass, and before the action counts as running, Moose tells the recipient by DM that a key is coming. This happens once. If it fails, the action is void.
-3. The executor sends the key in a separate field. It repeats the result until Moose acknowledges it, and keeps the key only in memory, for at most 10 minutes.
-4. Moose sends the DM, saves its message id, and only then acknowledges. One Pod at a time delivers a key, and a repeated result waits for it. After a crash Moose looks for the message by its metadata before sending again.
-5. Delivery is recorded apart from the outcome. A key from a finished step is delivered even if a later step fails. If it is not delivered within 10 minutes, for whatever reason, the thread says the key was created but not delivered and must be replaced.
-6. Moose deletes the DM after 24 hours, and the DM says so.
+1. The parameters say who receives it, and the card shows that.
+2. Before the card is posted, and again when it is approved, Moose tells that person by DM that a key will come here. If the DM fails, there is no proposal, or no approval.
+3. The executor sends the key in a separate field of the result, keeps it only in memory, and repeats the result until Moose answers or the lease ends.
+4. One Pod at a time takes a result with a key, by the same kind of marker that posts a card; another answers 503. The marker already names the DM's channel. The Pod sends the DM with a client that never retries by itself, saves its timestamp whatever state the action is in by then, records the outcome and only then answers. After a crash the repeated result finds the DM by its message metadata and does not send it again. The reply outbox is not used, because it stores what it sends.
+5. A key from a finished step is delivered even if a later step failed. If a result is too long, its details are cut, never the key.
+6. The sweep deletes the DM after 24 hours and tries again until Slack confirms. The DM says so. If it cannot be deleted, the recipient is told.
 
-The key is never written to the database, a log, a trace or a channel. It must not reach a model either, and a reply under the DM would do that, because Moose reads the thread it is answering. So the key message is marked with metadata, and **every reader of Slack messages drops marked ones** before a model, a ticket or the knowledge base sees them.
+**When the key does not arrive.** The card says that a key may exist that nobody received, and that a person must replace it, whenever the step that makes the key was sent and not refused with a 4xx, and Moose has no delivered DM on record. That covers a failed DM, a result without the key, and no result at all.
 
-## 8. Stopping, and the audit log
+**The key is never written** to the database, a log, a trace or a channel. Two things in the built code change for that: both sides log only a result's id and outcome, and the result route takes the key out before anything else reads the body.
 
-- `WriteControls` holds the stop switch and the freezes. They get their own design; this module only asks it.
-- **A stop** refuses proposing, approving and claiming **actions**, and voids approved ones. Other approvals still work, such as the one that lifts the stop.
-- **A freeze** refuses only the claim, so an action can be proposed, approved and then exempted by an approval that names it. While only a freeze holds it back, `startWithinSec` counts from the exemption, and the action is void when its own approval would have expired.
-- Production actions in an executor are refused while no stop switch exists. Staging needs only `actions.enabled`. Writes in the bot are allowed, as creating a ticket is today, and follow the switch once it exists.
-- `approval_events` is append-only: the bot's database account may insert and read, not update or delete. Each state change and its event are one transaction, so an unrecorded action cannot run.
-- An event holds who, when, through which surface, self-approved or not, the payload's SHA-256, the evidence and the outcome. It can be searched by person, environment, target and service.
+**It must not reach a model**, and Moose reads the thread it answers in. The record keeps the DM's channel and timestamp, also after the DM is deleted. The Slack entry checks every DM reply against it **before storing or routing the message**. In that thread Moose answers with a fixed text that asks to continue in the original thread, and it does the same if it cannot check. While a marker has no timestamp, every threaded reply in that DM counts as one it cannot check, and the sweep looks for the message by its metadata. Every reader of Slack messages also drops marked messages and their threads. This covers a recipient who quotes the key in a reply. It does not cover one who pastes it somewhere else; there only redaction applies.
+
+## 8. Stops, freezes and the audit log
+
+For actions an executor runs, [write-controls.md](../write-controls.md) stays as it is: the stop switch is asked at proposal, approval and claim, a stop voids what was approved before it, and a freeze holds the claim until it ends or someone on call exempts the action. Each type is its own action type for scopes, so `stop action=api_change` stops only those. A target may leave out its cluster; a stop scoped to a cluster then covers it too, which is the existing rule.
+
+- **Actions run by the bot** ask at the claim as the writes they are today (`kind: "write"`): a `writes` stop halts them, an `actions` stop and a freeze do not.
+- **Questions** write nothing and ask nothing.
+- **A freeze does not use up `startWithinMinutes`.** It counts from the approval, the end of the freeze or the exemption, whichever is last. The action's own expiry still applies.
+
+`action log` also filters by target. Entries gain `via` and `choice`.
 
 ## 9. Does it fit what is planned?
 
-Each planned feature that waits for a person, checked against the two layers:
-
-| Feature | Layer | Who answers | Uses |
+| Feature | Run by | Who answers | Uses |
 |---|---|---|---|
-| Changes through a service's API (024) | action, executor | `group` | secrets, reactions |
-| Restart a Deployment | action, executor | `service` | locks |
-| Maintenance tasks with parameters | action, executor | `service` or `group` | |
-| "Which cluster do you mean?" | approval | `requester` | options from code |
-| Task handover | approval | `user` | Accept / Decline, reminder |
-| Publish an incident record; save to the knowledge base | action, bot | `requester` | the text as a file |
-| Publish a coding job's diff to a public repository (019 §4) | action, bot | `group` | the diff as a file |
-| Release a job's text that drew on a narrower source (019 §2) | approval | `requester` | the text as a file |
-| Lift a production stop | approval | `group`, `except: requester` | a required reason |
-| Exempt an action from a freeze | approval | `group`, `except: requester` | names the action |
-| Approve in a web console | both | same rules | `decide`; needs a verified link from the web account to a Slack id |
+| Restart a Deployment (built) | executor | `service` | |
+| Changes through a service's API (024) | executor | `group` | steps, secrets, reactions |
+| Maintenance tasks with parameters | executor | `service` or `group` | |
+| "Which cluster do you mean?" | nobody | `requester` | options |
+| Release a job's text that drew on a narrower source (019 §2) | nobody | `requester` | the text as a file |
+| Publish an incident record; save to the knowledge base | bot | `requester` | the text as a file |
+| Publish a coding job's diff to a public repository (019 §4) | bot | `group` | the diff as a file |
+| `ticket-create`'s Create and Cancel | bot | `requester` | moves here once a deployment without a database need not create tickets |
+| Approve in the web console | | the same rules | the same decision call; needs a verified link from the web account to a Slack user |
 
-One limit comes from the catalog. It may list on-call only as a schedule link or a Slack group; those people cannot approve until their user ids can be looked up.
-
-Three things stay outside. A merge request is approved in GitLab or GitHub. Rating buttons and Undo ask nobody for permission. Free-text questions are ordinary conversation.
-
-`ticket-create` has its own draft, Create and Cancel (`src/skills/ticket-create/drafts.ts`). It works without a database, so it stays until the database is required, then moves here. Until then no new feature copies that pattern.
+**What stays outside.** Resuming after a stop, exempting from a freeze and handing over a task are commands a person types. They are built, code reads them, and no model can send them, so they stay. A merge request is approved in GitLab or GitHub. Rating buttons and Undo ask nobody for permission. Free-text questions are ordinary conversation.
 
 ## 10. Phases
 
 | Phase | Contents | Needs |
 |---|---|---|
-| 1 | `src/approvals/`, `src/actions/`: both layers, Slack cards, audit log, actions in the bot | the database layer of 019 |
-| 2 | Executor protocol and process, secrets | 1, the relay port |
-| 3 | Production actions | 2, the stop switch's design and code |
-| 4 | Web console as a second surface; `ticket-create` moves | 1, linked identities |
+| 1 | Types, the migration, restart as the first type; `approvers` groups, reactions, options, Cancel; actions run by the bot or by nobody; `settled` | nothing: the base is built |
+| 2 | The shared executor loop, results per step, keys by DM; `api-executor` with 024 | 1 |
+| 3 | The console as a second surface; `ticket-create` moves | 1, linked identities |
 
-Phase 1 changes the Slack entry: card clicks get their own handler, since today's goes through the router and drops an action id that is not a route's; a card in a DM is exempt from `slack.allowedChannels`; and posting a card returns its `ts`, which `Notifier.reply` does not. Key DMs use a Slack client without background retries, so one cannot arrive after Moose has reported a failure.
+**Tests for phase 1.** What the tests say about a restart today still holds, also with an executor and a Pod of the version before. Besides those:
 
-**Tests that must pass before phase 2 ends:**
+- A second type, made up for the test, goes from proposal to result with no change in `src/actions/` outside its registration.
+- These run nothing, or run it once: a reaction from someone not on the list, also after they join it; a reaction and a click at once; a reaction on a type that deletes; a person removed from the group after the card was posted; two Pods with one action run by the bot; a replacement and a claim at once.
+- Two actions that share one of several targets do not run together.
+- An action held by a freeze runs when the freeze ends.
 
-- These run nothing, or run it once: a replayed click, an expired card, a person not on the list, a double click, Slack and web at once, two Pods with one approval, a fact on the card that changed, a failed audit write.
-- A killed executor ends in `unknown` and nothing runs again. One paused past its deadline sends no request.
-- A crash before or after the key DM delivers the key once.
-- A key is absent from the database, logs, spans and model input, also after the recipient replies under the DM.
+**Tests for phase 2:**
+
+- An executor cannot claim another queue's action, also when a cluster and an API share a name.
+- A fact on the card that changed after the approval: nothing is written.
+- An executor paused past its lease sends no request.
+- A crash before or after the key DM delivers the key once. A step that may have made a key without delivering it says so on the card.
+- A key is absent from the database, logs, spans and model input, also after the recipient quotes it in the DM's thread, after the DM is deleted, and when Slack refuses to read the thread.
 
 ## 11. Open
 
-- How long approval records are kept: for the team that owns audit.
-- Slack user groups as an approver rule need `usergroups:read`. Left out until a group's membership is what a deployment wants.
+- How long action records are kept: for the team that owns audit.

@@ -1,6 +1,6 @@
 # neotags — Design 024: API operations
 
-Status: **proposed**, nothing built · Date: 2026-12-26 · Builds on: 023 (human approvals), 017 (requester identity), 019 (PostgreSQL; PR open) · Amends: none
+Status: **proposed**, nothing built · Date: 2026-12-27 · Builds on: 023 (human approvals, an extension of the built [actions](../actions.md)), 017 (requester identity) · Amends: none
 
 Teams ask in Slack for things a service's API can do: look something up, grant access, create a key. With this design Moose can use the API of any service that publishes an **OpenAPI 3 document** and takes JSON. It reads at once. For a change, it works out the exact calls, asks an approver, and has them run.
 
@@ -13,7 +13,7 @@ This repository is public and knows no particular service, channel or person.
 | Part | Where | Holds |
 |---|---|---|
 | The gate: finding operations, checks, cards, approval, executor | this repository | nothing about a deployment |
-| Which APIs, channels and approvers | the deployment's configuration | addresses, channel and user ids |
+| Which APIs, channels and approvers | the deployment's configuration | addresses, channel and user ids, the names of the variables with credentials |
 | What is refused for an API | a **rules file** per API, deployed with the configuration | operation names, protected accounts |
 | How to handle requests: what to ask, which group fits, naming, tone, when to write a ticket | a **skill pack**, in a private repository if it names internal things | the team's knowledge |
 
@@ -28,7 +28,7 @@ The examples below use an invented library service.
 | A1 | The OpenAPI document is the catalog. The model searches it; code checks every call against it. |
 | A2 | Reads run at once, with a read-only credential. |
 | A3 | Everything not known to be a read is a change, and needs an approval (023) for the exact calls. |
-| A4 | Changes run only in an executor (023 §6), which holds the write credential. |
+| A4 | Changes run only in an executor (023 §6), which holds the write credential. They are one action type, `api_change`. |
 | A5 | The rules file says what is refused even with an approval. |
 | A6 | MCP servers keep their list of allowed tools. A route with `actions` may use only servers configured `readOnly: true`, by which the deployment states that every tool in `allowTools` and `innerAllow` only reads. Startup refuses others. |
 
@@ -44,10 +44,10 @@ apis:
     headersFromEnv: { Authorization: LIBRARY_TEST_READ_AUTH }    # read-only
     readHint: /x-library/readOnly        # optional: where the document marks an operation as a read
     rules: /etc/neotags/api-rules/library.yaml
-    executor: library-test
-    approvers: { group: librarians }
-    expiresInSec: 86400
-    remindAfterSec: 14400
+    executor: { keyFromEnv: LIBRARY_TEST_EXECUTOR_KEY }          # as for a cluster's; absent: proposals only
+    approvers: { group: librarians }     # of actions.approvers (023 §4)
+    ttlMinutes: 1440
+    remindAfterMinutes: 240
 
 routes:
   library-help:
@@ -55,25 +55,31 @@ routes:
     packs: [library-help]
     mcp: [library]
     apis: [library-test]                 # new: the only APIs its runs may use
-    actions: [api.change]                # new: the action kinds (023) its runs may propose
+    actions: [api_change]                # new: the action types (023) its runs may propose
     allowedChannels: [C0123456789]
     listen: { quietFor: librarians }     # new, see below
     quoteToolText: false                 # new, see below
 ```
 
-The executor has its own `environment` and `production`. It refuses an action whose values differ from its own, so a wrong entry in the bot cannot put "test" on a card for production.
+**The bot's account for an API is fixed.** The deployment creates it once, and every read of every request uses it. The same holds for the executor's account. A request never creates an account for Moose itself; it may ask for one that the requester needs.
+
+**A wrong `environment`** would put "test" on a card for production. The card therefore also shows the host of `baseUrl`, so a person can see which system it is, in phase 1 too. The executor has its own `environment` and `production` and refuses to run an action whose values differ. That is after the approval, so a wrong label can still mislead the approver; it cannot make the change run.
 
 **`listen`** lets a route serve a channel without being mentioned:
 
 - It covers people's new top-level posts, with or without files, and replies by a thread's first author while Moose is handling it. Everyone else mentions Moose.
 - Code sends these posts straight to the route. The router's LLM does not see them, so ordinary talk cannot start another skill.
 - Bots, edits and channel notices are ignored, and so is a message that mentions Moose, because Slack also delivers it as a mention.
-- `quietFor` names a group of people who also handle requests there. Their posts are ignored unless they mention Moose. Once one of them replies in a thread, Moose posts nothing more there until it is mentioned, except the results of an approved change.
+- `quietFor` names a group of `actions.approvers`: people who also handle requests there. Their posts are ignored unless they mention Moose. Once one of them replies in a thread, Moose posts nothing more there until it is mentioned, reminders included, except the results of an approved change.
 - It requires `allowedChannels`, and a channel has at most one listening route.
 
-**`quoteToolText`** must be set on a route with `apis`. `false` is for channels with a wider audience than the data: in every text the model writes there, including a card's note, any stretch of 40 or more characters copied from an API or MCP result is replaced with "[text removed]". Links and skill pack text stay. Shorter pieces and paraphrases can still pass, so the skill pack must also say what may be posted.
+**`quoteToolText`** must be set on a route with `apis`. `false` is for channels with a wider audience than the data: in every text the model writes there, including a card's note, any stretch of 40 or more characters copied from an API or MCP result is replaced with "[text removed]". Links and skill pack text stay. Shorter pieces and paraphrases can still pass, so the skill pack must also say what may be posted. Text that code takes from the API is limited too:
 
-**Requester.** The author of the message that started the run (023 §4). If an approver starts it in someone else's thread, the card says "Requested by A for B", and a key goes to B, the thread's first author. Nobody else's request can send a key to another person.
+- The current state on a card has only the fields the rules file names in `show`. For any other field the request sets, the card says that its present value is not shown here.
+- A delete whose operation has no `show` is refused, because the approver could not see what is lost.
+- An error gives its status, not the API's message. The model still gets the message.
+
+**Requester.** The author of the message that started the run (023 §4). If an approver starts it in someone else's thread, the card says "Requested by A for B", and a key goes to B, the thread's first author, who must pass the same identity checks. If B does not, a change that returns a key is refused. Nobody else's request can send a key to another person.
 
 A proposal that a group must approve is not made in a DM, where the group could not see it.
 
@@ -116,18 +122,18 @@ Code checks the proposal and returns every problem to the model, which may corre
 5. No rule refuses it (§6), and it contains no secret (023 §7).
 6. It fits on one card.
 
-A step cannot use a result of an earlier step. A change that needs one is proposed after the first has run. From phase 2, a new proposal replaces the same requester's open one in that thread, and a requester has at most 3 open.
+A step cannot use a result of an earlier step. A change that needs one is proposed after the first has run. From phase 2, a new proposal replaces the same requester's open one in that thread (023 §3), and a requester has at most 3 open. The same steps, `deliver` and recipient asked again are the same proposal, whatever the current state shown.
 
-**The frozen payload** holds the API's environment, the steps and everything the card shows: each step's method, path and summary, the current state, and the warnings.
+**The frozen parameters** (023 §3) hold the API and its environment, the steps and everything the card shows: each step's method, path and summary, the current state, and the warnings.
 
 **The card** (023 §5) shows, per step, the document's own summary of the operation, method, path, headers and body. Code adds:
 
-- **The current state**, read with the read-only credential when the API has a read of that one object on the same path and §4 allows it. It is cleaned as in §4 before it is stored or shown. It has the fields the request can set, which of them the body leaves out, and the fields named in `show`. For a delete it is the whole object without its `volatile` fields. If there is no such read, the card says the current state is not available.
+- **The current state**, read with the read-only credential when the API has a read of that one object on the same path and §4 allows it. It is cleaned as in §4 before it is stored or shown. It has the fields the request can set, which of them the body leaves out, and the fields named in `show`. For a delete it is the whole object without its `volatile` fields. With `quoteToolText: false` it is only what §3 allows. If there is no such read, the card says the current state is not available.
 - **Warnings:** deletes data, grants access, returns a key, production. A DELETE deletes data. A response schema with a credential-named field returns a key. The rules file adds the rest.
 - A notice when the document does not describe the body, which then cannot be checked, or the response, in which a key would be lost.
 
 ```text
-TEST · library-test                                 Requested by @requester
+TEST · library-test · library.test.example.com      Requested by @requester
 1. Create a reader card        POST /v1/branches/east/cards
      holder: sam@example.com
 2. Update a shelf              PATCH /v1/branches/east/shelves/archive
@@ -149,6 +155,7 @@ refuse:                                # changes
   - { tags: [Catalog], reason: edited elsewhere }
   - { tags: [Branches], except: [RenameBranch], reason: too wide }
   - { operations: [UpdateShelf], fields: [permissions], reason: set by a person }
+  - { operations: [LendShelf], unless: { shelf: [archive] }, reason: only the archive is lent }
   - { paths: ["*/batch"], reason: too wide for one approval }
 refuse_reads:
   - { operations: [GetResetLink], reason: returns a credential }
@@ -163,27 +170,29 @@ volatile: [updated_at, last_seen]      # left out of a delete's current state
 ```
 
 - **Refuse by tag, with named exceptions.** A list of paths is easy to leave incomplete. A tag also covers operations added later.
+- `fields` refuses a step that sets one of them. `unless` refuses a step unless every parameter it names has one of the listed values, so one operation can be allowed for a single object. A parameter that is missing does not match.
 - New operations need no change here: they are allowed with an approval, or refused with their tag.
 - **A rename in the API must not lift a refusal.** CI writes the operations that the file refuses or flags, reads included, into a lock file beside it. If one of them is missing from the document or no longer covered, or a name in the rules no longer exists, the executor runs no change and the bot runs no read on that API until someone reviews the file.
-- An unknown key or an unknown value of `as` stops startup. `deletes` blocks reactions and asks for confirmation (023 §3).
+- An unknown key or an unknown value of `as` stops startup. `deletes` blocks reactions and asks for confirmation (023 §5).
 - If a field named in `show` cannot be read, the change is refused.
 - `protected` lists at least the accounts the bot and the executor use for this API, by name and by id, to stop a change that would widen or remove them. It is matched against every value in a step and, for a delete, against the current state.
 - A refused change is not a dead end: the model gets the reason and can explain it.
 
 ## 7. Running it
 
-One executor per API, beside it. It checks that the action is for its own API, repeats checks 1 to 5 of §5 against that API's document, except for the route's list, and works out the warnings again. It refuses the action if the method, path, environment or warnings differ from the approved ones.
+One executor per API, beside it: the `api-executor` command, with the loop and protocol of the built one. It checks that the action is for its own API, repeats checks 1 to 5 of §5 against that API's document, except for the route's list, and works out the warnings again. It refuses the action if the method, path, environment or warnings differ from the approved ones. Then it reads the current state again and compares what the card showed. An approved change must be claimed within 15 minutes (`startWithinMinutes`).
 
 | Situation | Result |
 |---|---|
-| A fact on the card has changed | Nothing runs. The action is void, and Moose proposes again once, for the same requester and recipient. If that happens again, it asks the approvers |
+| A fact on the card has changed | Nothing runs, and the action is `failed` with the code `changed`. Only that code makes Moose propose again, once, for the same requester and recipient. If it happens again, Moose asks the approvers |
 | A step answers 2xx | Next step |
-| A step answers 3xx or 4xx | Stops. No redirect is followed. The thread gets the API's error message, redacted, and which steps ran. Going on needs a new approval |
-| A step answers 5xx, or not at all | `unknown`, because the change may have happened. Not repeated; an approver checks |
+| A step answers 3xx or 4xx | Stops. No redirect is followed. The thread gets the API's error message, redacted and within §3's limits, and which steps ran. Going on needs a new approval |
+| A step answers 5xx, or not at all | `unknown`, because the change may have happened. Not repeated; an approver checks and types `action resolve` |
+| The lease ends or the executor stops between two steps | Stops. `failed`, with the steps that ran. Going on needs a new approval |
 
 - **The response of a change never reaches the model.** It gets the status, and the API's message only for an error. For a step that returns a key, it gets the status alone. The fields named in `deliver` go to the recipient's DM (023 §7). A key nobody asked to deliver is dropped, and the card says so beforehand.
-- After success a new run reads the result back with the read-only credential and reports in the thread.
-- Locks: one per API and path.
+- After success a new run, started by the action's inbox event (023 §3), reads the result back with the read-only credential and reports in the thread.
+- Locks: one per API and path, for every step of the change (`targets`, 023 §3).
 
 **The write credential.** To run any operation, the executor's account needs broad permission. The approval and the rules file are then the main protection, more than the API's own permissions. It is not a root account, nothing else uses it, and its key exists only in the executor.
 
@@ -202,14 +211,14 @@ One executor per API, beside it. It checks that the action is for its own API, r
 
 | Phase | Moose can | Needs | Done when |
 |---|---|---|---|
-| 1 | Read; post proposals **without** an Approve button, which people run by hand | `apis`, `listen`, the checks, the rules file. No database | Approvers would have run 5 proposals in a row unchanged |
-| 2 | Run approved changes outside production | 023 phase 2 | One access change and one key completed end to end, and 023's tests pass |
-| 3 | Run approved changes on production | 023 phase 3 | |
+| 1 | Read; post proposals that people run by hand. Such a proposal is an ordinary reply in the thread, with the card's text but no buttons. It is not an action, has no record and cannot be answered | `apis`, `listen`, the checks, the rules file. No database | Approvers would have run 5 proposals in a row unchanged |
+| 2 | Run approved changes outside production | 023 phase 2, the database | One access change and one key completed end to end, and 023's tests pass |
+| 3 | Run approved changes on production | 2; the stop switch and approvers are configured there | |
 
-Tests for phase 2, besides 023's: a path value that leads to another operation, two scope values that differ, an undescribed parameter, a fact that changed after the card was posted, an API the route does not list, and a renamed or retagged operation all change nothing. A 502 ends in `unknown`.
+Tests for phase 2, besides 023's: a path value that leads to another operation, two scope values that differ, an undescribed parameter, an operation its `unless` does not allow, an API the route does not list, and a renamed or retagged operation all change nothing. A 502 ends in `unknown`. On a `quoteToolText: false` route, no text of the API reaches the thread through a card or an error.
 
 ## 10. Open
 
-- The bot needs a network path to each API, for reads and for the checks before and after a change. The executor dials out, but those checks run in the bot.
+- The bot needs a network path to each API, for reads, the current state on a card and the read-back. Only the change itself and the check before it run in the executor.
 - Reading as the requester instead of a shared credential would let a DM include what a channel may not. The API would have to accept the bot's requester token (017).
 - Changes to things kept in Git: a merge request through the coding jobs of 019.
