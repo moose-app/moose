@@ -14,7 +14,7 @@ config:
       prod-1: { environment: production, namespaces: [payments], executor: { keyFromEnv: PROD_1_EXECUTOR_KEY } }
       stage-1: { environment: staging, namespaces: [payments] }
     ttlMinutes: 240        # how long a proposal and its approval last
-    verify: { enabled: true, settleMinutes: 5, recheckMinutes: 30 }   # off by default; see "After a restart"
+    verify: { enabled: true, settleMinutes: 10, recheckMinutes: 30 }   # off by default; see "After a restart"
 ```
 
 - A cluster and namespace not listed here takes no proposal.
@@ -132,15 +132,17 @@ no model is asked, and nothing is proposed or run again.
 
 Recovered means both are good. Whatever cannot be read or judged is "cannot tell", never healthy: no reader, no alert
 (a typed `restart` outside an O2 alert's thread, a text alert, a triaged request), a rule with custom conditions, VRL or
-a non-logs SQL, no data, or a rule that looks back further than the time since the restart (a PromQL rule's ranges and
-offsets count: only steps that read nothing from before the restart are judged). So are:
+a non-logs SQL, no data, or a rule that looks back further than the time since the restart. A PromQL rule also reads
+back by its ranges, offsets and the engine's lookback delta (5 min, Prometheus's default): only steps that read nothing
+from before the restart are judged, so keep `settleMinutes` above 5 for PromQL. So are:
 
 - a rule the tool guard redacted;
 - a PromQL rule that needs more than one series to fire (its trigger threshold), since Moose does not count them;
 - one group of a SQL rule with some rows of its own, but not enough to pass the threshold, or none under the rule's own
   `LIMIT`;
-- a burst where only some groups still fire and none names the Deployment (a `deployment` label). Groups whose
-  `namespace`, `cluster` or `deployment` label names something else are left out.
+- groups of a SQL rule beyond the first 10 of a burst, unless one of those 10 fires;
+- a burst where only some groups still fire and none names the Deployment. Groups whose `namespace`, `cluster` or
+  `deployment` label (or its `k8s_…_name` form) names something else are left out, unless every group does.
 
 The server needs
 `tools_call` and `PrometheusRangeQuery` / `SearchSQL` in `allowTools`, and `GetAlert` in `innerAllow`.

@@ -26,7 +26,7 @@ export const actionsSchema = z
       .strictObject({
         enabled: z.boolean().default(false),
         // The first check's delay after the executor's result (a failed rollout is checked at once), and the second's.
-        settleMinutes: z.number().int().min(1).max(25).default(5),
+        settleMinutes: z.number().int().min(1).max(25).default(10),
         recheckMinutes: z.number().int().min(10).max(240).default(30),
       })
       .refine((v) => v.recheckMinutes > v.settleMinutes, "recheckMinutes must be more than settleMinutes")

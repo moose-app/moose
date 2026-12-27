@@ -87,12 +87,12 @@ describe("the alert's rule after a restart", () => {
   const count = (n: number) => ({ hits: [{ n }] });
 
   it("runs a PromQL rule again over its window, per group", async () => {
-    const clear = await check(promql, 0, 6, { ...alert, groups: [{ pod: "x" }] });
+    const clear = await check(promql, 0, 10, { ...alert, groups: [{ pod: "x" }] });
     expect(clear.status).toBe("clear");
     expect(clear.asked[0]!.args).toMatchObject({ tool: "GetAlert", args: { alert_id: "a1" } });
     expect(clear.asked[1]!.args.query).toBe('max(max_over_time(((((up\n) and on (pod) label_replace(vector(1), "pod", "x", "", "")) >= -Inf) < bool 1)[5m:1m]))');
-    expect((await check(promql, 1)).status).toBe("firing");
-    expect((await check(promql, { data: { result: [] } })).status).toBe("unknown");
+    expect((await check(promql, 1, 10)).status).toBe("firing");
+    expect((await check(promql, { data: { result: [] } }, 10)).status).toBe("unknown");
   });
 
   it("counts a SQL rule's rows, and one group's rows", async () => {
@@ -143,17 +143,24 @@ describe("the alert's rule after a restart", () => {
 
   it("evaluates a PromQL rule only where its ranges read nothing from before the restart", async () => {
     const rate = { ...promql, query_condition: { type: "promql", promql: "sum(rate(errors_total[5m]))", promql_condition: { operator: ">", value: 1 } } };
-    const early = await check(rate, 1, 5);
-    expect(early).toMatchObject({ status: "unknown", detail: expect.stringContaining("reads 5 min back") });
+    const early = await check(rate, 1, 10);
+    expect(early).toMatchObject({ status: "unknown", detail: expect.stringContaining("reads 10 min back") });
     expect(early.asked).toHaveLength(1);
-    const later = await check(rate, 1, 7);
+    const later = await check(rate, 1, 12);
     expect(later.status).toBe("firing");
     expect(later.asked[1]!.args.query).toContain("[2m:1m]");
-    expect((await check(rate, 0, 7)).status).toBe("unknown");
-    expect((await check(rate, 0, 10)).status).toBe("clear");
+    expect((await check(rate, 0, 12)).status).toBe("unknown");
+    expect((await check(rate, 0, 15)).status).toBe("clear");
     expect(lookbackMinutes('max_over_time(rate(x[5m])[30m:1m]) > 0 and y{a="[1h]"} offset 90s')).toBe(37);
     expect(lookbackMinutes("x @ 1700000000")).toBeUndefined();
     expect(lookbackMinutes("rate(x[$__interval])")).toBeUndefined();
+  });
+
+  it("reads nothing from before the restart through a selector without a range", async () => {
+    const early = await check(promql, 1, 5);
+    expect(early).toMatchObject({ status: "unknown", detail: expect.stringContaining("reads 5 min back") });
+    expect(early.asked).toHaveLength(1);
+    expect((await check(promql, 1, 7)).asked[1]!.args.query).toContain("[2m:1m]");
   });
 
   it("does not judge a PromQL rule that needs several series", async () => {
@@ -171,13 +178,53 @@ describe("the alert's rule after a restart", () => {
     expect((await check(sql, only("api"), 6, burst([{ deployment: "api", service: "api" }, { service: "worker" }]))).status).toBe("firing");
     // A group that names another Deployment or namespace is left out.
     expect((await check(sql, only("worker"), 6, burst([{ service: "api" }, { service: "worker", deployment: "worker" }]))).status).toBe("clear");
-    expect((await check(sql, only("worker"), 6, burst([{ service: "worker", namespace: "other" }]))).status).toBe("unknown");
+    expect((await check(sql, only("worker"), 6, burst([{ service: "api" }, { service: "worker", k8s_namespace_name: "other" }]))).status).toBe("clear");
     expect((await check(sql, only("api"), 6, burst([{ service: "api", cluster: "prod-1" }, { service: "worker", cluster: "prod-2" }]))).status).toBe("firing");
   });
 
+  it("reads the k8s_ label names too", async () => {
+    const burst = (groups: Record<string, string>[]) => ({ ...alert, groups });
+    const only = (name: string) => (q: string) => count(q.includes(`'${name}'`) ? 3 : 0);
+    expect((await check(sql, only("api"), 6, burst([{ k8s_deployment_name: "api" }, { k8s_deployment_name: "worker" }]))).status).toBe("firing");
+    expect((await check(sql, only("api"), 6, burst([{ k8s_deployment_name: "api" }, { service: "x" }]))).status).toBe("firing");
+    const clusters = burst([{ service: "api", k8s_cluster_name: "prod-1" }, { service: "worker", k8s_cluster_name: "prod-2" }]);
+    expect((await check(sql, only("worker"), 6, clusters)).status).toBe("clear");
+  });
+
+  it("still judges the alert after a restart of something its groups do not name", async () => {
+    const elsewhere = { ...alert, groups: [{ namespace: "web", deployment: "front" }] };
+    expect((await check(sql, count(3), 6, elsewhere)).status).toBe("firing");
+    expect((await check(sql, count(0), 6, elsewhere)).status).toBe("clear");
+  });
+
+  it("asks about a few groups of a burst at a time, and only the first ten", async () => {
+    let running = 0;
+    let most = 0;
+    let asked = 0;
+    const slow = {
+      tools: () => [
+        { name: "o2__tools_call", execute: async () => ({ content: [{ type: "text", text: JSON.stringify(sql) }] }) },
+        {
+          name: "o2__SearchSQL",
+          execute: async () => {
+            asked++;
+            most = Math.max(most, ++running);
+            await new Promise((r) => setTimeout(r, 5));
+            running--;
+            return { content: [{ type: "text", text: JSON.stringify(count(0)) }] };
+          },
+        },
+      ],
+      guard: { prepare: (_n: string, a: unknown) => a, check: () => ({ ok: true }) },
+    } as never;
+    const sixty = { ...alert, groups: Array.from({ length: 60 }, (_, i) => ({ service: `s${i}` })) };
+    const got = await checkAlert({ hub: slow, server: "o2", captureContent: false, log: quiet as never, now: () => NOW }, sixty, NOW - 6 * 60_000, TARGET);
+    expect({ asked, most, status: got.status }).toEqual({ asked: 10, most: 5, status: "unknown" });
+  });
+
   it("does not call it clear before the rule's whole window has passed since the restart", async () => {
-    expect(await check(promql, 0, 3)).toMatchObject({ status: "unknown", detail: expect.stringContaining("looks back 5 min") });
-    expect((await check(promql, 1, 3)).status).toBe("firing");
+    expect(await check(promql, 0, 8)).toMatchObject({ status: "unknown", detail: expect.stringContaining("looks back 5 min") });
+    expect((await check(promql, 1, 8)).status).toBe("firing");
     expect((await check(promql, 0, 0)).status).toBe("unknown");
   });
 
@@ -446,7 +493,7 @@ services:
     })!;
     await ran(made.service);
     expect(await sql("SELECT alert->>'alertId' AS id FROM action_follow_ups")).toEqual([{ id: "a1" }]);
-    await later(5);
+    await later(10);
     await made.followUps!.runOne();
     expect(h).toEqual([{ name: "o2__tools_call", args: expect.objectContaining({ tool: "GetAlert", args: { alert_id: "a1" } }) }]);
   });

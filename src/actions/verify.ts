@@ -33,6 +33,10 @@ export interface AlertCheck {
 }
 
 const SHOWN_PODS = 10;
+/** Prometheus's default, which a selector without a range reads back. */
+const LOOKBACK_DELTA_MIN = 5;
+const MAX_SQL_GROUPS = 10;
+const SQL_AT_ONCE = 5;
 
 type Obj = Record<string, any>;
 
@@ -134,13 +138,20 @@ export interface Target {
   name: string;
 }
 
-/** The groups that may be the restarted Deployment's: a burst's can belong to other services. */
-function groupsFor(groups: Record<string, string>[], t: Target): Record<string, string>[] {
+/** A group's `namespace`, `cluster` or `deployment`, under either name. */
+const identity = (g: Record<string, string>, of: "namespace" | "cluster" | "deployment") => g[of] ?? g[`k8s_${of}_name`];
+
+/**
+ * The groups that may be the restarted Deployment's: a burst's can belong to other services. All of them when none may
+ * be, as when the restart is of a dependency.
+ */
+function groupsFor(groups: Record<string, string>[], t: Target): { judged: Record<string, string>[]; own: (g: Record<string, string>) => boolean } {
   // The alert's cluster names need not be ours: they tell groups apart only when one of them matches.
-  const byCluster = groups.some((g) => g.cluster === t.cluster);
-  return groups.filter(
-    (g) => !(g.namespace && g.namespace !== t.namespace) && !(g.deployment && g.deployment !== t.name) && !(byCluster && g.cluster && g.cluster !== t.cluster),
-  );
+  const byCluster = groups.some((g) => identity(g, "cluster") === t.cluster);
+  const other = (g: Record<string, string>) =>
+    (identity(g, "namespace") ?? t.namespace) !== t.namespace || (identity(g, "deployment") ?? t.name) !== t.name || (byCluster && (identity(g, "cluster") ?? t.cluster) !== t.cluster);
+  const may = groups.filter((g) => !other(g));
+  return { judged: may.length ? may : groups, own: (g) => !other(g) && identity(g, "deployment") === t.name };
 }
 
 /**
@@ -150,8 +161,7 @@ function groupsFor(groups: Record<string, string>[], t: Target): Record<string, 
 export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restartedAt: number, target: Target): Promise<AlertCheck> {
   const unknown = (detail: string): AlertCheck => ({ status: "unknown", detail });
   if (!SAFE_ID.test(alert.alertId)) return unknown("its rule cannot be named");
-  const groups = alert.groups.length ? groupsFor(alert.groups, target) : [{}];
-  if (!groups.length) return unknown("none of its firing groups is this Deployment's");
+  const { judged: groups, own } = groupsFor(alert.groups.length ? alert.groups : [{}], target);
   const rule = await call(o, "tools_call", { tool: "GetAlert", args: { alert_id: alert.alertId }, detail: "full" });
   const q = rule?.query_condition as Obj | undefined;
   const trigger = rule?.trigger_condition as Obj | undefined;
@@ -174,8 +184,10 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
     const count = OPERATORS[String(trigger.operator ?? ">=")];
     if ((count !== ">" && count !== ">=") || !compare(1, count, Number(trigger.threshold ?? 1))) return unknown("it fires on a number of series, which Moose does not count");
     // A range or offset reads back past the step it is evaluated at: only steps whose data is all after the restart.
-    const back = lookbackMinutes(q.promql);
-    if (back === undefined) return unknown("Moose cannot tell how far back its query reads");
+    const lookback = lookbackMinutes(q.promql);
+    if (lookback === undefined) return unknown("Moose cannot tell how far back its query reads");
+    // A selector without a range still reads the latest sample of the engine's lookback delta.
+    const back = lookback + LOOKBACK_DELTA_MIN;
     if (passed - back < 1) return unknown(`too early to tell: its query reads ${back} min back`);
     minutes = Math.min(period, passed - back);
     const live = createLiveQueries({ hub: o.hub, serverFor: () => o.server, captureContent: o.captureContent, log: o.log });
@@ -201,28 +213,32 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
     const inner = q.sql.trim().replace(/;+$/, "");
     // The rule's own LIMIT may hide a group's row.
     const limited = /\blimit\s+\d/i.test(inner);
-    states = await Promise.all(
-      groups.map(async (labels) => {
-        const where = Object.entries(labels);
-        if (!where.every(([k]) => LABEL.test(k))) return undefined;
-        const filter = where.map(([k, v]) => `"${k}" = '${v.replaceAll("'", "''")}'`).join(" AND ");
-        const sql = `SELECT count(*) AS n FROM (${inner}\n) AS rule_rows${filter && ` WHERE ${filter}`}`;
-        const answer = await call(o, "SearchSQL", { request_body: { query: { sql, start_time: (now - minutes * 60_000) * 1000, end_time: now * 1000 } } });
-        const n = Number((answer?.hits as Obj[] | undefined)?.[0]?.n ?? NaN);
-        if (!Number.isFinite(n)) return undefined;
-        if (!filter) return compare(n, op, threshold);
-        // A group fires if its own rows pass the threshold, and not if there are none. Between the two, O2 may count
-        // the rows of all groups together, or one row per group.
-        if (n > 0 && compare(n, op, threshold)) return true;
-        return n === 0 && !limited ? false : undefined;
-      }),
-    );
+    const count = async (labels: Record<string, string>) => {
+      const where = Object.entries(labels);
+      if (!where.every(([k]) => LABEL.test(k))) return undefined;
+      const filter = where.map(([k, v]) => `"${k}" = '${v.replaceAll("'", "''")}'`).join(" AND ");
+      const sql = `SELECT count(*) AS n FROM (${inner}\n) AS rule_rows${filter && ` WHERE ${filter}`}`;
+      const answer = await call(o, "SearchSQL", { request_body: { query: { sql, start_time: (now - minutes * 60_000) * 1000, end_time: now * 1000 } } });
+      const n = Number((answer?.hits as Obj[] | undefined)?.[0]?.n ?? NaN);
+      if (!Number.isFinite(n)) return undefined;
+      if (!filter) return compare(n, op, threshold);
+      // A group fires if its own rows pass the threshold, and not if there are none. Between the two, O2 may count
+      // the rows of all groups together, or one row per group.
+      if (n > 0 && compare(n, op, threshold)) return true;
+      return n === 0 && !limited ? false : undefined;
+    };
+    // A few at a time, and not every group of a burst: each is a search of the whole rule, and the claim has a limit.
+    states = groups.map(() => undefined);
+    for (let i = 0; i < Math.min(groups.length, MAX_SQL_GROUPS); i += SQL_AT_ONCE) {
+      const batch = groups.slice(i, Math.min(i + SQL_AT_ONCE, MAX_SQL_GROUPS));
+      states.splice(i, batch.length, ...(await Promise.all(batch.map(count))));
+    }
   } else return unknown("Moose can only repeat PromQL and logs SQL rules");
 
   const firing = groups.filter((_, i) => states[i] === true);
   if (firing.length) {
     // Of several groups that do not all fire, the firing ones may be another service's.
-    const ours = groups.length === 1 || firing.length === groups.length || firing.some((g) => g.deployment === target.name);
+    const ours = groups.length === 1 || firing.length === groups.length || firing.some(own);
     if (ours) return { status: "firing", detail: `past its threshold in the last ${minutes} min` };
     const named = firing.map((g) => Object.entries(g).map(([k, v]) => `${k}=${v}`).join(",")).join("; ");
     return unknown(`still past its threshold for ${named}, which may not be this Deployment's`);
