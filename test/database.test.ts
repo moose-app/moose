@@ -206,6 +206,10 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     expect((await sql(u, "SELECT to_regclass('c') AS c")).rows[0].c).toBeNull();
   });
 
+  it("runs the shipped migrations directory, whose README is not a migration", async () => {
+    await expect(migrate({ url: await fresh(), log: quiet })).resolves.toBeDefined();
+  });
+
   it("gives up on a locked table instead of queueing everyone behind the migration", async () => {
     const u = await fresh();
     const a = { "20260101000000_a.sql": "CREATE TABLE a (id int)" };

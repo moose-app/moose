@@ -45,7 +45,7 @@ databaseMigration: { enabled: true, existingSecret: neotags-db-migration }
 
 With `databaseMigration.enabled`, a Helm `pre-install,pre-upgrade` hook Job runs `migrate`; a failed migration fails the
 release and the running Pods stay. Without Helm, run `node dist/index.js migrate` with `DATABASE_MIGRATION_URL` before
-the new version. Processes that start at once take turns on an advisory lock, so each file is applied once. Writing a
+the new version. A run that starts while another migrates fails at once: run it again. Each file is applied once. Writing a
 migration: [migrations/README.md](../migrations/README.md).
 
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
