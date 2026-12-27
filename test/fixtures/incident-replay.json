@@ -1,0 +1,24 @@
+{
+  "comment": "A replay for incident grouping: each alert has the incident a person would put it in (`incident`). Made up, in the shape of real outages.",
+  "parents": [{ "parent": "*MetricsPipelineStale", "children": ["*Stale", "*NoData"], "on": "cluster" }],
+  "alerts": [
+    { "at": 0, "name": "NodeNotReady", "incident": "node-down", "labels": { "host": "n1", "cluster": "c1" } },
+    { "at": 40, "name": "DiskPressure", "incident": "node-down", "labels": { "host": "n1", "cluster": "c1" } },
+    { "at": 90, "name": "GpuXidErrors", "incident": "node-down", "labels": { "host": "n1", "cluster": "c1" } },
+    { "at": 120, "name": "NodeNotReady", "incident": "other-node", "labels": { "host": "n7", "cluster": "c1" } },
+    { "at": 2000, "name": "PaymentErrorRate", "incident": "payments", "labels": { "cluster": "c2", "namespace": "pay", "service": "payment-api" } },
+    { "at": 2030, "name": "PaymentLatency", "incident": "payments", "labels": { "cluster": "c2", "namespace": "pay", "service": "payment-api" } },
+    { "at": 2060, "name": "SearchLatency", "incident": "search", "labels": { "cluster": "c2", "namespace": "search", "service": "search-api" } },
+    { "at": 2100, "name": "PaymentPodRestarts", "incident": "payments", "labels": { "cluster": "c2", "namespace": "pay" } },
+    { "at": 5000, "name": "MetricsPipelineStale", "incident": "pipeline", "labels": { "cluster": "c3" } },
+    { "at": 5060, "name": "GpuMetricsStale", "incident": "pipeline", "labels": { "cluster": "c3", "host": "g1" } },
+    { "at": 5090, "name": "NodeExporterNoData", "incident": "pipeline", "labels": { "cluster": "c3", "namespace": "monitoring" } },
+    { "at": 5100, "name": "GpuMetricsStale", "incident": "pipeline-c4", "labels": { "cluster": "c4" } },
+    { "at": 9000, "name": "NodeNotReady", "incident": "node-down-again", "labels": { "host": "n1", "cluster": "c1" } },
+    { "at": 9500, "name": "QueueBacklog", "incident": "queue", "labels": { "dc": "d1", "service": "worker" } },
+    { "at": 9520, "name": "WorkerErrors", "incident": "queue", "labels": { "dc": "d1", "service": "worker" } },
+    { "at": 9530, "name": "DbErrors", "incident": "db", "labels": { "dc": "d1", "service": "db" } },
+    { "at": 12000, "name": "CertExpiring", "incident": "cert", "labels": {} },
+    { "at": 12010, "name": "BackupFailed", "incident": "backup", "labels": {} }
+  ]
+}

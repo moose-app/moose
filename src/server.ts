@@ -68,6 +68,7 @@ import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import { TriageService } from "./triage/service.js";
+import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
 import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
@@ -579,6 +580,14 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         shorten: o2Shortener(cfg.mcp.servers, process.env),
         ...(triageConsult && { peers: triageConsult }),
         ...(clusterReader && { clusters: clusterReader }),
+        ...(cfg.triage.grouping.enabled && database && { incidents: new PgIncidents(database, new PgSessions()) }),
+        // Only counts in the catalog's metrics, as admission's routing does.
+        ...(catalog && {
+          serviceOf: (e) => {
+            const { lookup } = catalog.route({ ...e.groupLabels, alertname: e.alertName });
+            return lookup.matched ? lookup.service.name : undefined;
+          },
+        }),
         ...(actions && { proposals: actions }),
         log,
       });

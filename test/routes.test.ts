@@ -105,6 +105,24 @@ function setup(
 }
 
 describe("route triggers", () => {
+  it("reads `merge <link>` by the link's thread, a reply's link naming its root", async () => {
+    const s = setup({ messages: [alertRoot, triageReply()] });
+    const commands: unknown[] = [];
+    Object.assign(s.hooks, { grouping: true, onCommand: async (c: { group?: unknown }) => void commands.push(c.group) });
+    await s.router.handle(s.task("merge <https://x.slack.com/archives/C123/p1796549000000100>"));
+    await s.router.handle(s.task("merge <https://x.slack.com/archives/C123/p1796549000000200?thread_ts=1796549000.000100&amp;cid=C123>"));
+    await s.router.handle(s.task("split"));
+    const thread = { op: "merge", channel: "C123", threadTs: "1796549000.000100" };
+    expect(commands).toEqual([thread, thread, { op: "split" }]);
+    expect(s.chat).not.toHaveBeenCalled();
+  });
+
+  it("takes no configured triggers for triage-group, and no agent route of that name", () => {
+    const load = (yaml: string) => () => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => yaml);
+    expect(load("routes:\n  triage-group: { triggers: ['^a$'] }\n")).toThrow(/triage-group takes no triggers/);
+    expect(load("routes:\n  triage-group: { description: d, packs: [p] }\nskillPacks: { packs: [p] }\n")).toThrow(/a built-in route takes only triggers/);
+  });
+
   it("route a fixed command without the LLM: triage (with again) and record this", async () => {
     const s = setup({ messages: [alertRoot] });
     await s.router.handle(s.task("triage again"));

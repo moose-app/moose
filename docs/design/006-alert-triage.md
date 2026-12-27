@@ -1,6 +1,6 @@
 # neotags — Design 006: Alert triage in the alert's Slack thread
 
-Status: **step 1 built** (§11), step 2's alert bursts built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09
+Status: **step 1 built** (§11), step 2's alert bursts and incident groups built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09
 
 When an OpenObserve (O2) alert fires, the bot posts a first look in the alert's Slack thread within minutes and
 replaces it with a full triage when the investigation ends. It groups related alerts deterministically, remembers
@@ -380,7 +380,29 @@ What step 1 implements, and where it differs from §2 to §7:
   with the firing (Redis across Pods). The bot's posts are spaced a second apart per channel
   (`src/triage/slack.ts`), Slack's rate for `chat.postMessage`, so a burst's replies queue instead of being retried
   after a rate limit; the pacing is per Pod, and edits aren't paced (`chat.update` has no per-channel limit). Bursts
-  group firings of one alert only; incident groups across alerts (§3) are still to come.
+  group firings of one alert only; incident groups across alerts are below.
+- **Incidents** (§3, `triage.grouping`, off by default, needs `database`): different alerts share one triage. Code
+  alone decides membership (`src/triage/group.ts`): O2 posts with metadata, one channel (another's readers may differ),
+  platform and org, onset within `windowSec` of the primary's, and a `parents` rule or the first identity both have:
+  `host` (or `node`; `cluster` and `dc`, when both name them, must not differ), else `cluster` (the alert may name no
+  `service`, the catalog's included, or `namespace` but the primary's), else `dc` with `service`. Anything else is not
+  grouped. The first alert triaged is the primary (the earliest onset when several match). A member's thread gets one
+  line and a split button; the primary's reply lists the members with split buttons, and, when the alerts differ from
+  those its conclusion covers, one full run replaces the conclusion in the same reply (at most `maxUpdates` per
+  incident) and joins the run record. Members the shown conclusion never saw are marked so: after a first look only,
+  a failed update or the last allowed one. A member of O2 priority `urgentPriority` or more urgent is also announced in
+  the primary's thread. A burst of several firings never joins another's incident, only leads one; a firing alone in
+  its burst ends the burst as it joins one. `@bot split` and `@bot merge <thread link>` do by hand what code
+  didn't; a rule split from an incident never joins it again, nor the one that takes it over. When the primary gets no
+  answer, its members are triaged alone. While its triage runs the primary renews a claim on the incident's row; an
+  incident with no conclusion and no live claim, or whose primary's reply state is gone, takes no more alerts, and each Pod looks every minute for one, of the last day, with
+  members and triages them alone (the dead primary's own triage is lost, as a burst's is, unless `inbox.triage` runs
+  its event again). The same claim lets one caller at a time edit a finished reply, and one that ran out tells the
+  others to finish the edit. Incidents are in PostgreSQL (`src/triage/incidents.ts`), one session
+  each, holding the members' alert keys, and kept 30 days; the threads stay in the triage state, so a split or merge
+  works for 24 hours (without Redis a restart loses that state: a split still triages the member, the primary's reply
+  stays as it was). Differs from §3: PostgreSQL, not Redis (019); resolved events aren't read, so a group closes by
+  its window alone; a later alert with an earlier onset doesn't take over.
 - **First look**: a short agent run (`triage.firstLook`, default 10 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
   deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.
