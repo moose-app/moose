@@ -84,7 +84,7 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 | **ephemeral reply** | A route reply visible only to the asker in a channel thread (`postEphemeral`); a DM replies normally (`ephemeral: true` on a route, docs/design/017) | |
 | **session** | One durable investigation or conversation, the work object of docs/design/014 §4: its keys (Slack threads, alerts, merge requests), runs and evidence (docs/design/019; not built) | the RunManager's `sessionId` string, which will map to one of its keys |
 | **task** | Something followed to completion, with a state, owner and next step; at most one per session, derived by code (019; not built) | `Task` in `src/task.ts`, which is one incoming request |
-| **job** | One coding or review execution, queued in PostgreSQL and claimed by a runner outside the bot's process (019; not built) | a routine's run (`runJob`, `src/runs/job.ts`, `POST /internal/v1/runs`) |
+| **job** | One coding or review execution, queued in PostgreSQL and claimed by a runner outside the bot's process (019; the queue is built, `src/job-queue/`; no runner is) | a routine's run (`runJob`, `src/runs/job.ts`, `POST /internal/v1/runs`) |
 
 Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`, `llm.chains.gate`, `agent.entries`) even where the vocabulary differs.
 

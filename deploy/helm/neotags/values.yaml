@@ -238,6 +238,8 @@ service:
 # rendered when any config.peers entry's state is not off, or config.clusterReaders.clusters or config.jobQueue.runners is set). The edge needs a proxy read timeout of at least 30 s (a pull
 # holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post answers.
 # Cluster readers (docs/design/020) and job runners (docs/design/019) use it too: their sources belong on the allowlist.
+# With job runners the edge must take request bodies of 16 MB on /runners/v1/ (ingress-nginx, 1 MB by default:
+# nginx.ingress.kubernetes.io/proxy-body-size: 16m).
 peerRelay:
   service:
     port: 80

@@ -13,7 +13,7 @@ export const HEARTBEAT_SEC = 30;
 export const POLL_WAIT_MS = 20_000;
 /** After an outage: how long a runner has to reach Moose before its expired lease can be taken. */
 export const GRACE_MS = 2 * 60_000;
-/** A patch is at most 5 MB (coding.limits.maxPatchBytes); JSON escapes can double it. */
+/** Holds a patch of the default coding.limits.maxPatchBytes (5 MB), which JSON escapes can double. A proxy in between must take as much. */
 export const MAX_RESULT_BYTES = 16 * 1024 * 1024;
 
 export const jobKindSchema = z.enum(["code", "review"]);

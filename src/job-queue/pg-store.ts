@@ -28,6 +28,16 @@ interface Row {
   created_at: Date;
 }
 
+/** jsonb takes no NUL and no lone surrogate: the statement would fail and abort the caller's transaction. */
+function storable(v: Json): Json {
+  // With the u flag a surrogate pair is one code point, so only lone ones match.
+  if (typeof v === "string") return v.replace(/[\0\uD800-\uDFFF]/gu, "\uFFFD");
+  if (Array.isArray(v)) return v.map(storable);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [storable(k) as string, storable(x)]));
+  return v;
+}
+const jsonb = (v: Json) => JSON.stringify(storable(v));
+
 const jobOf = (r: Row): Job => ({
   id: r.id,
   idempotencyKey: r.idempotency_key,
@@ -50,7 +60,7 @@ export class PgWorkspaceJobs implements JobStore {
       // ON CONFLICT covers the key and the active job alike, also against a transaction not yet committed.
       const added = await db.query<{ id: string }>(
         "INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
-        [job.idempotencyKey, job.sessionId, job.kind, JSON.stringify(job.spec)],
+        [job.idempotencyKey, job.sessionId, job.kind, jsonb(job.spec)],
       );
       if (added.rows[0]) return { id: added.rows[0].id, duplicate: false };
       const same = await db.query<{ id: string }>("SELECT id FROM workspace_jobs WHERE idempotency_key = $1", [job.idempotencyKey]);
@@ -105,7 +115,7 @@ export class PgWorkspaceJobs implements JobStore {
       : { rows: [] };
     if (!rows[0]) throw new LeaseLost(`job ${lease.jobId}`);
     if (rows[0].state !== "running") return jobOf(rows[0]);
-    const done = await db.query<Row>(`UPDATE workspace_jobs SET state = $2, result = $3 WHERE id = $1 RETURNING ${COLUMNS}`, [lease.jobId, o.state, JSON.stringify(o.result)]);
+    const done = await db.query<Row>(`UPDATE workspace_jobs SET state = $2, result = $3 WHERE id = $1 RETURNING ${COLUMNS}`, [lease.jobId, o.state, jsonb(o.result)]);
     return jobOf(done.rows[0]!);
   }
 

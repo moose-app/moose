@@ -15,6 +15,8 @@ const COMPLETE_TIMEOUT_MS = 60_000;
 const BACKOFF_MIN_MS = 1_000;
 /** Well under the grace period Moose gives after an outage. */
 const BACKOFF_MAX_MS = 30_000;
+/** How long a result may be refused by a Moose that is otherwise answering, before the runner lets the job go. */
+const GIVE_UP_MS = 10 * 60_000;
 
 export interface JobOutcome {
   state: "succeeded" | "failed";
@@ -38,6 +40,8 @@ export interface QueueRunnerOptions {
   log: Pick<Logger, "info" | "warn" | "error">;
   /** http URLs, for a runner inside Moose's cluster. */
   allowHttp?: boolean;
+  /** Tests only. */
+  giveUpMs?: number;
   fetch?: typeof fetch;
   sleep?: (ms: number, signal: AbortSignal) => Promise<unknown>;
 }
@@ -56,12 +60,13 @@ export async function runQueueRunner(o: QueueRunnerOptions): Promise<void> {
     doFetch(`${base}${path}`, { method: "POST", redirect: "error", headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal });
 
   /** Extends the lease until `done`; aborts `lost` when Moose says to stop. An unreachable Moose is not a reason to. */
-  async function heartbeats(id: string, epoch: number, everyMs: number, done: AbortSignal, lost: AbortController): Promise<void> {
+  async function heartbeats(id: string, epoch: number, everyMs: number, done: AbortSignal, lost: AbortController, health: { up: boolean }): Promise<void> {
     for (;;) {
       await pause(everyMs, done);
       if (done.aborted) return;
       try {
         const res = await post(`/jobs/${id}/heartbeat`, { epoch }, AbortSignal.any([done, AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS)]));
+        health.up = res.ok;
         if (res.ok) {
           if (heartbeatReplySchema.parse(await res.json()).cancelled) return lost.abort(new Error("the job was cancelled"));
           continue;
@@ -70,23 +75,31 @@ export async function runQueueRunner(o: QueueRunnerOptions): Promise<void> {
         if (res.status === 409) return lost.abort(new Error("the lease was lost"));
         o.log.warn({ jobId: id, status: res.status }, "heartbeat refused");
       } catch (err) {
+        health.up = false;
         if (!done.aborted) o.log.warn({ jobId: id, error: reason(err) }, "heartbeat failed");
       }
     }
   }
 
-  /** Keeps the result until Moose has answered for it, through restarts of Moose. */
-  async function submit(id: string, epoch: number, outcome: JobOutcome): Promise<void> {
+  /**
+   * Keeps the result until Moose has answered for it, through restarts of Moose. It lets the job go, to run again once
+   * the lease expires, only when the result stays refused while heartbeats get through or the lease is gone, or the
+   * route refuses the runner itself.
+   */
+  async function submit(id: string, epoch: number, outcome: JobOutcome, lost: AbortSignal, health: { up: boolean }): Promise<void> {
     let body = { epoch, ...outcome };
     let replaced = false;
+    let stuckSince: number | undefined;
     for (let backoff = BACKOFF_MIN_MS; ; backoff = Math.min(backoff * 2, BACKOFF_MAX_MS)) {
+      let status: number | undefined;
       try {
         const res = await post(`/jobs/${id}/complete`, body, AbortSignal.timeout(COMPLETE_TIMEOUT_MS));
-        await res.body?.cancel();
+        status = res.status;
+        const code = await errorCode(res);
         if (res.ok) return o.log.info({ jobId: id, state: body.state }, "result delivered");
         if (res.status === 409) return o.log.warn({ jobId: id }, "result not used: the job is not this runner's any more");
-        // The same body would be refused for ever.
-        if (res.status === 400 || res.status === 413) {
+        // Moose itself would refuse the same body for ever. A proxy's 400 or 413 says nothing about the job.
+        if (code === "bad_request" || code === "too_large") {
           if (replaced) return o.log.error({ jobId: id, status: res.status }, "result not delivered");
           replaced = true;
           body = { epoch, state: "failed", result: { error: `Moose refused the result: HTTP ${res.status}` } };
@@ -95,6 +108,11 @@ export async function runQueueRunner(o: QueueRunnerOptions): Promise<void> {
         o.log.warn({ jobId: id, status: res.status }, "result not delivered yet");
       } catch (err) {
         o.log.warn({ jobId: id, error: reason(err) }, "result not delivered yet");
+      }
+      if (health.up || lost.aborted || status === 401 || status === 403 || status === 404) stuckSince ??= Date.now();
+      else stuckSince = undefined;
+      if (stuckSince !== undefined && Date.now() - stuckSince >= (o.giveUpMs ?? GIVE_UP_MS)) {
+        return o.log.error({ jobId: id, status }, "giving up on the result: the job runs again once its lease expires");
       }
       // Stopping: the job runs again once its lease expires.
       if (o.signal.aborted) return o.log.warn({ jobId: id }, "stopping with a result not delivered");
@@ -106,7 +124,8 @@ export async function runQueueRunner(o: QueueRunnerOptions): Promise<void> {
     o.log.info({ jobId: job.id, kind: job.kind, attempt: job.attempt }, "job started");
     const lost = new AbortController();
     const done = new AbortController();
-    const beating = heartbeats(job.id, epoch, heartbeatMs, done.signal, lost);
+    const health = { up: false };
+    const beating = heartbeats(job.id, epoch, heartbeatMs, done.signal, lost, health);
     try {
       const signal = AbortSignal.any([o.signal, lost.signal]);
       let outcome: JobOutcome;
@@ -117,7 +136,7 @@ export async function runQueueRunner(o: QueueRunnerOptions): Promise<void> {
       }
       // Not sent when stopped: a runner going away must leave the job to run again, not fail it.
       if (signal.aborted) return o.log.warn({ jobId: job.id, why: reason(signal.reason) }, "job stopped");
-      await submit(job.id, epoch, outcome);
+      await submit(job.id, epoch, outcome, lost.signal, health);
     } finally {
       done.abort();
       await beating;
@@ -143,6 +162,12 @@ export async function runQueueRunner(o: QueueRunnerOptions): Promise<void> {
       backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
     }
   }
+}
+
+/** Moose's `detail.code`; undefined for a success and for what a proxy answers. Reads the body either way. */
+async function errorCode(res: Response): Promise<unknown> {
+  const body = (await res.json().catch(() => undefined)) as { detail?: { code?: unknown } } | undefined;
+  return body?.detail?.code;
 }
 
 /** fetch hides the reason (ECONNREFUSED, a certificate) in `cause`. */

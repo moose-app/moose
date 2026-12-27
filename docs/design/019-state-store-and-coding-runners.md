@@ -58,8 +58,9 @@ Runners `POST` under `/runners/v1/` with their key (`jobQueue.runners`: a name, 
 - 409 `lease_lost`: the job is another's or cancelled, and the result is not used.
 - A job runs at most twice, and only a lost lease runs it again: a `failed` result is final. A job lost twice is failed by a sweep.
 - A finished job, failed by a sweep too, and its `job` inbox event are one transaction.
-- On startup, and after the database was unreachable, every running job's lease gets at least 2 more minutes before anything can take it.
-- The runner keeps a result until Moose answers for it, so a restart of Moose loses neither the job nor its result. The client is `runner/queue-client.ts`.
+- On startup, and after 2 minutes without the database (not after one failed request), every running job's lease gets at least 2 more minutes before anything can take it.
+- The runner keeps a result until Moose answers for it, so a restart of Moose loses neither the job nor its result. After 10 minutes of refusals while heartbeats get through (or 401, 403, 404, or a lost lease), it gives up and the lease runs out.
+- At most 4 claims of one runner wait at once on a Pod (429). The client is `runner/queue-client.ts`.
 
 ## 3. What this replaces in 014
 

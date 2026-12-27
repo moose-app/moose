@@ -15,6 +15,8 @@ import { claimRequestSchema, completeRequestSchema, GRACE_MS, HEARTBEAT_SEC, hea
 const SWEEP_MS = 30_000;
 const TICK_MS = 1_000;
 const REAP_LIMIT = 20;
+/** Claims waiting at once per runner and Pod: each one queries the database every second. */
+const MAX_POLLS = 4;
 const MAX_REQUEST_BYTES = 1024;
 const JOB_PATH = new RegExp(`^${RUNNER_PATH}/jobs/([0-9a-f-]{36})/(heartbeat|complete)$`);
 
@@ -35,37 +37,36 @@ export interface JobQueueOptions {
   /** Tests only, as are the other times. */
   leaseMs?: number;
   graceMs?: number;
+  outageMs?: number;
   heartbeatSec?: number;
   pollWaitMs?: number;
   sweepMs?: number;
 }
 
-/** PostgreSQL takes no NUL and no lone surrogate in jsonb: refused, the runner would send the same result for ever. */
-function storable(v: Json): Json {
-  // With the u flag a surrogate pair is one code point, so only lone ones match.
-  if (typeof v === "string") return v.replace(/[\0\uD800-\uDFFF]/gu, "\uFFFD");
-  if (Array.isArray(v)) return v.map(storable);
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [storable(k) as string, storable(x)]));
-  return v;
-}
-
 export function createJobQueue(o: JobQueueOptions) {
-  const { jobs, log, leaseMs = LEASE_MS, graceMs = GRACE_MS } = o;
+  const { jobs, log, leaseMs = LEASE_MS, graceMs = GRACE_MS, outageMs = GRACE_MS } = o;
   /** Cleared by an outage: leases that ran out while no runner could heartbeat get the grace period first. */
   let graced = false;
+  let lastOk = Date.now();
+  const polls = new Map<string, number>();
   let timer: NodeJS.Timeout | undefined;
 
+  /** No transaction for `outageMs` is an outage; a single failed one is not. The sweep keeps an idle Pod's clock. */
+  const noticeOutage = () => {
+    if (Date.now() - lastOk > outageMs) graced = false;
+  };
+
   async function transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
-    try {
-      return await o.db.transaction(fn);
-    } catch (err) {
-      if (err instanceof DatabaseUnavailable) graced = false;
-      throw err;
-    }
+    const result = await o.db.transaction(fn);
+    // Before the clock moves: a heartbeat that gets through first must not hide the outage from the next claim.
+    noticeOutage();
+    lastOk = Date.now();
+    return result;
   }
 
   /** For what takes a job from its runner: claim and reap. */
   async function takeover<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+    noticeOutage();
     const result = await transaction(async (tx) => {
       if (!graced) await jobs.deferExpired(tx, graceMs);
       return fn(tx);
@@ -101,6 +102,17 @@ export function createJobQueue(o: JobQueueOptions) {
 
   async function claim(runner: string, kind: JobKind, closed: () => boolean): Promise<unknown> {
     if (!o.runners[runner]!.kinds.includes(kind)) throw new HttpError(403, "kind_not_allowed", `this key may not claim ${kind} jobs`);
+    const active = polls.get(runner) ?? 0;
+    if (active >= MAX_POLLS) throw new HttpError(429, "too_many_polls", `at most ${MAX_POLLS} claims at once per runner`, 1);
+    polls.set(runner, active + 1);
+    try {
+      return await poll(runner, kind, closed);
+    } finally {
+      polls.set(runner, polls.get(runner)! - 1);
+    }
+  }
+
+  async function poll(runner: string, kind: JobKind, closed: () => boolean): Promise<unknown> {
     const until = Date.now() + (o.pollWaitMs ?? POLL_WAIT_MS);
     for (;;) {
       // Checked before each claim: a job handed to a closed connection would sit out its lease.
@@ -155,7 +167,7 @@ export function createJobQueue(o: JobQueueOptions) {
       const { epoch, state, result } = parse(completeRequestSchema, await readBody(req, MAX_RESULT_BYTES, 413));
       const done = await transaction(async (tx) => {
         await own(tx, name, id);
-        const job = await jobs.complete(tx, { jobId: id, epoch }, { state, result: storable(result) });
+        const job = await jobs.complete(tx, { jobId: id, epoch }, { state, result });
         await wake(tx, job);
         return job;
       });

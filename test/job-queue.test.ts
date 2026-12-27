@@ -1,4 +1,9 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runQueueRunner, type QueueRunnerOptions } from "../runner/queue-client.js";
@@ -131,7 +136,8 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
       const res = await fetch(`${url}/runners/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, connection: "close" }, body: JSON.stringify(body) });
       return { status: res.status, body: (await res.json()) as any };
     };
-    return { url, port: address.port, queue, close, post };
+    const drain = () => void (draining = true);
+    return { url, port: address.port, queue, close, post, drain };
   }
 
   function runner(url: string, key: string, execute: QueueRunnerOptions["execute"], o: Partial<QueueRunnerOptions> = {}) {
@@ -264,15 +270,101 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
   it("gives the grace period again after the database was unreachable", async () => {
     let down = false;
     const flaky = { transaction: <T>(fn: (tx: Tx) => Promise<T>) => (down ? Promise.reject(new DatabaseUnavailable("down")) : db.transaction(fn)) };
-    const m = await moose({ db: flaky, leaseMs: 100, graceMs: 60_000 });
+    const m = await moose({ db: flaky, leaseMs: 100, graceMs: 500, outageMs: 500 });
     const id = await enqueue();
+    const other = await enqueue();
     const { body } = await m.post(KEYS.codeA, "/claim", { kind: "code" });
+    await m.post(KEYS.codeB, "/claim", { kind: "code" });
     down = true;
     expect(await m.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).toMatchObject({ status: 503, body: { detail: { code: "unavailable" } } });
-    await wait(200);
+    await wait(600);
     down = false;
+    // One holder's heartbeat gets through first, and must not hide the outage from the other's lease.
+    expect((await m.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).status).toBe(200);
     expect((await m.post(KEYS.codeB, "/claim", { kind: "code" })).body).toEqual({ job: null });
-    expect((await job(id)).attempts).toBe(1);
+    expect((await job(other)).attempts).toBe(1);
+  });
+
+  it("does not restart the grace period for one failed transaction", async () => {
+    let fail = false;
+    const flaky = { transaction: <T>(fn: (tx: Tx) => Promise<T>) => (fail ? Promise.reject(new DatabaseUnavailable("timeout")) : db.transaction(fn)) };
+    const m = await moose({ db: flaky, leaseMs: 100 });
+    const id = await enqueue();
+    const { body } = await m.post(KEYS.codeA, "/claim", { kind: "code" });
+    await wait(200);
+    fail = true;
+    expect((await m.post(KEYS.codeA, `/jobs/${id}/heartbeat`, { epoch: body.lease.epoch })).status).toBe(503);
+    fail = false;
+    expect((await m.post(KEYS.codeB, "/claim", { kind: "code" })).body.job).toMatchObject({ id, attempt: 2 });
+  });
+
+  it("claims nothing for a runner that stopped waiting", async () => {
+    const m = await moose({ pollWaitMs: 4000 });
+    const gone = new AbortController();
+    const claim = fetch(`${m.url}/runners/v1/claim`, { method: "POST", headers: { authorization: `Bearer ${KEYS.codeA}` }, body: JSON.stringify({ kind: "code" }), signal: gone.signal });
+    await wait(200);
+    gone.abort();
+    await expect(claim).rejects.toThrow();
+    await wait(100);
+    const id = await enqueue();
+    // Past the poll's next look at the queue.
+    await wait(1500);
+    expect(await job(id)).toMatchObject({ state: "queued", attempts: 0 });
+  });
+
+  it("answers a waiting claim 503 once it drains", async () => {
+    const m = await moose({ pollWaitMs: 4000 });
+    const claim = m.post(KEYS.codeA, "/claim", { kind: "code" });
+    await wait(200);
+    m.drain();
+    expect(await claim).toMatchObject({ status: 503, body: { detail: { code: "shutting_down" } } });
+  });
+
+  it("limits the claims one runner may have waiting", async () => {
+    const m = await moose({ pollWaitMs: 500 });
+    const claim = (key = KEYS.codeA) => m.post(key, "/claim", { kind: "code" });
+    const replies = await Promise.all([1, 2, 3, 4, 5].map(() => claim()));
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 200, 200, 200, 429]);
+    expect((await claim(KEYS.codeB)).status).toBe(200);
+    expect((await claim()).status).toBe(200);
+  });
+
+  /** `fetch`, except where `answer` gives a response of its own. */
+  const answering = (answer: (path: string) => Response | undefined): typeof fetch => async (input, init) => answer(new URL(String(input)).pathname) ?? fetch(input, init);
+
+  it("keeps a result that a proxy refuses as too large", async () => {
+    const m = await moose();
+    const id = await enqueue();
+    let refusals = 2;
+    runner(m.url, KEYS.codeA, async () => ({ state: "succeeded", result: { patch: "p" } }), {
+      fetch: answering((path) => (path.endsWith("/complete") && refusals-- > 0 ? new Response("<html>413 Request Entity Too Large</html>", { status: 413 }) : undefined)),
+    });
+    // Two reads could straddle the claim.
+    await until(async () => ["succeeded", "failed"].includes((await job(id)).state));
+    expect(await job(id)).toMatchObject({ state: "succeeded", result: { patch: "p" } });
+  });
+
+  it.each([
+    ["fails while heartbeats get through", 503, /\/complete$/],
+    ["is not served to this runner", 404, /\/(complete|heartbeat)$/],
+  ])("lets a job go when its result %s", async (_name, status, refused) => {
+    const m = await moose();
+    const first = await enqueue();
+    const second = await enqueue();
+    const ran: string[] = [];
+    runner(
+      m.url,
+      KEYS.codeA,
+      async (claimed) => {
+        ran.push(claimed.id);
+        await wait(150);
+        return { state: "succeeded", result: {} };
+      },
+      { giveUpMs: 300, fetch: answering((path) => (path.includes(first) && refused.test(path) ? new Response("no", { status }) : undefined)) },
+    );
+    await until(async () => (await job(second)).state === "succeeded");
+    expect(ran).toEqual([first, second]);
+    expect((await job(first)).state).toBe("running");
   });
 
   it("keeps the result through a restart of Moose and delivers it", async () => {
@@ -289,7 +381,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
         await new Promise<void>((r) => (release = r));
         return { state: "succeeded", result: { kept: true } };
       },
-      { log: { ...quiet, warn: (_: unknown, msg?: string) => void warnings.push(msg ?? "") } },
+      { giveUpMs: 300, log: { ...quiet, warn: (_: unknown, msg?: string) => void warnings.push(msg ?? "") } },
     );
     await until(() => release);
     await before.close();
@@ -353,6 +445,16 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     expect((await job(huge)).result).toEqual({ error: "Moose refused the result: HTTP 413" });
   });
 });
+
+it("does not start with runners while there is no event inbox", async () => {
+  const config = join(mkdtempSync(join(tmpdir(), "jobs-")), "config.yaml");
+  writeFileSync(config, "database: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }");
+  const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://127.0.0.1:1/none", A: KEYS.codeA };
+  await expect(promisify(execFile)(process.execPath, ["--import", "tsx", "src/index.ts"], { env, timeout: 50_000 })).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("needs the event inbox"),
+  });
+}, 60_000);
 
 it("refuses to send the key over http unless allowed", async () => {
   await expect(runQueueRunner({ url: "http://moose.example.com", key: "k", kind: "code", execute: async () => ({ state: "failed", result: null }), signal: AbortSignal.abort(), log: quiet })).rejects.toThrow("https");
