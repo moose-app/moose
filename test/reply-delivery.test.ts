@@ -270,9 +270,9 @@ describe("reply delivery", () => {
     const at: number[] = [];
     const post = s.slack.api.chat.postMessage;
     s.slack.api.chat.postMessage = async (a) => (at.push(Date.now()), post(a));
-    const run = s.worker({ laneGapMs: 50, laneBurst: 1, leaseMs: 5000 });
-    await run();
-    await run();
+    const running = startDelivery(s.options({ laneGapMs: 50, laneBurst: 1, leaseMs: 5000 }));
+    await vi.waitFor(() => expect(at).toHaveLength(2), { interval: 10 });
+    await running.stop(1000);
     expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(45);
   });
 
@@ -298,29 +298,67 @@ describe("reply delivery", () => {
     expect(s.at[13]! - start).toBeLessThan(900);
   });
 
-  it("stops those waiting for their turn on a 429, and resumes without a burst", async () => {
+  it("stops a channel on a 429, and resumes without a burst", async () => {
     const s = await burstOf(6, { laneGapMs: 100, laneBurst: 2 });
     const post = s.slack.api.chat.postMessage;
     let tries = 0;
     let limitedAt = 0;
-    // The third is refused while the fourth waits for its token.
     s.slack.api.chat.postMessage = async (a) => {
       if (++tries !== 3) return post(a);
       limitedAt = Date.now();
       throw slackError("slack_webapi_rate_limited_error", { retryAfter: 0.5 });
     };
-    const delivery = replyDelivery(s.options());
-    // Claims often, so that the bucket has no time to refill after the hold.
-    const ticking = setInterval(() => void delivery.tick(), 10);
-    try {
-      await vi.waitFor(() => expect(s.at).toHaveLength(6), { timeout: 3000, interval: 10 });
-    } finally {
-      clearInterval(ticking);
-    }
-    await delivery.idle();
+    const running = startDelivery(s.options());
+    await vi.waitFor(() => expect(s.at).toHaveLength(6), { timeout: 3000, interval: 10 });
+    await running.stop(1000);
     const after = s.at.slice(2);
     expect(after[0]! - limitedAt).toBeGreaterThanOrEqual(495);
     for (let i = 1; i < 4; i++) expect(after[i]! - after[i - 1]!).toBeGreaterThanOrEqual(90);
+  });
+
+  it("claims only what the channel can post now", async () => {
+    const s = await burstOf(5, { laneGapMs: 10_000, laneBurst: 2 });
+    const delivery = replyDelivery(s.options());
+    await (await delivery.tick()).done;
+    await delivery.tick();
+    // None is leased to wait: after a Pod dies, a leased reply is searched for.
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["sent", 1], ["sent", 1], ["pending", 0], ["pending", 0], ["pending", 0]]);
+  });
+
+  it("leaves a held channel's backlog alone", async () => {
+    const s = await burstOf(30);
+    s.slack.api.chat.postMessage = async () => {
+      throw slackError("slack_webapi_rate_limited_error", { retryAfter: 30 });
+    };
+    const release = vi.spyOn(s.outbox, "release");
+    const running = startDelivery(s.options());
+    await new Promise((r) => setTimeout(r, 200));
+    await running.stop(1000);
+    expect(release).toHaveBeenCalledTimes(10);
+  });
+
+  it("posts to a quiet channel at once while five others are backed up", async () => {
+    const s = await setup({ leaseMs: 5000, laneGapMs: 1000 });
+    const to = (channel: string, threadTs: string) => s.add({ target: { kind: "slack", team: "T1", channel, threadTs } });
+    for (let c = 1; c <= 5; c++) for (let i = 0; i < 30; i++) await to(`C${c}`, `${i}.0`);
+    const running = startDelivery(s.options());
+    await vi.waitFor(() => expect(s.slack.posted).toHaveLength(50), { interval: 10 });
+    await to("C6", "1.0");
+    running.wake();
+    await vi.waitFor(() => expect(s.slack.posted.map((m) => m.channel)).toContain("C6"), { timeout: 500, interval: 10 });
+    await running.stop(1000);
+  });
+
+  it("asks for no wake-up while every slot is taken", async () => {
+    const s = await setup({ leaseMs: 5000, laneGapMs: 1000, laneBurst: 1 });
+    for (let c = 0; c < 60; c++) await s.add({ target: { kind: "slack", team: "T1", channel: `C${c}`, threadTs: "1.0" } });
+    s.slack.api.chat.postMessage = () => new Promise(() => {});
+    const delivery = replyDelivery(s.options());
+    await delivery.tick();
+    expect(delivery.nextToken()).toBeDefined();
+    // A time left standing would pass, and fire again and again.
+    await delivery.tick();
+    expect(delivery.nextToken()).toBeUndefined();
   });
 
   it("posts a thread's replies one at a time, in order", async () => {
@@ -498,7 +536,7 @@ describe("reply delivery", () => {
     expect((await s.replies())[0]).toMatchObject({ state: "pending", attempts: 1 });
   });
 
-  it("does not post a reply another worker took while it waited for its turn", async () => {
+  it("leaves a reply that has no token yet to another worker", async () => {
     const s = await setup();
     await s.add();
     await s.add();

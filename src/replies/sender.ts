@@ -2,7 +2,7 @@ import type { Receipt, Reply } from "../store/replies.js";
 
 /** A platform the delivery worker posts to, chosen by `target.kind`. */
 export interface ReplySender {
-  /** The channel the reply is paced by; throws SendError for a reply that can never be posted. */
+  /** The reply's channel, as `target.kind` and `target.channel` pace it; throws SendError for one never postable. */
   lane(reply: Reply): string;
   /**
    * The earlier post carrying the reply's marker; undefined when it certainly is not there, `unsure` when the search

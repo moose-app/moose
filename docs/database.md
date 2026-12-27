@@ -131,7 +131,7 @@ Session content is deleted 180 days after it was written; each replica purges ho
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
 thread and at most ten at once per channel, counted across Pods. A channel may get ten posts in a burst, then one a
-second. That pacing is each Pod's own: with several Pods a channel can get more, and Slack's 429 then holds it back. A
+second; a reply is claimed only when its channel may take it. That pacing is each Pod's own: with several Pods a channel can get more, and Slack's 429 then holds it back. A
 429 stops the channel for its `Retry-After`, after which it gets one a second again. A decision not to send is a row in
 state `skipped`, with the reason in `skip`.
 
