@@ -1651,7 +1651,7 @@ describe("parseAlertMessage", () => {
   });
 
   it("cleans a title of links, emoji codes and status tags, keeping underscores", () => {
-    expect(cleanTitle("<https://o2.example.com/short/x|*[sg-globalswitch]_PostgresDown*> :rotating_light: [FIRING]")).toBe("[sg-globalswitch]_PostgresDown");
+    expect(cleanTitle("<https://o2.example.com/short/x|*[site-a]_PostgresDown*> :rotating_light: [FIRING]")).toBe("[site-a]_PostgresDown");
   });
 });
 
