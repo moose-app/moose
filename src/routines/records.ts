@@ -61,7 +61,7 @@ export interface RunRecord {
   holders: { holder: string; token: string; startedAt: string; traceId?: string }[];
   degraded: boolean;
   reason?: string;
-  /** Failed only because a stop or freeze refused the delivery. */
+  /** Failed only because a write stop refused the delivery. */
   refused?: boolean;
 }
 

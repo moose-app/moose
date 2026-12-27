@@ -32,7 +32,7 @@ export class Stop extends Error {
 export class PeriodFailed extends Error {
   constructor(
     message: string,
-    /** Only a stop or freeze kept the report back. */
+    /** Only a write stop kept the report back. */
     readonly refused = false,
   ) {
     super(message);

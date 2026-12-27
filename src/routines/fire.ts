@@ -168,7 +168,7 @@ export async function fire(o: FireOptions, d: FireDeps): Promise<number> {
         case "delivered":
           return EXIT_DELIVERED;
         case "failed":
-          // A stop or freeze is deliberate; the exit code still says nothing was delivered.
+          // A stop is deliberate; the exit code still says nothing was delivered.
           d.log[s.refused ? "warn" : "error"]({ ...fields, reason: s.reason }, "period failed");
           return EXIT_FAILED;
         case "orphaned":
