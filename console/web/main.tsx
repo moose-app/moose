@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { request, STATES, usePolled, type Item, type Runners, type Schedules, type Task } from "./api.js";
+import { noteFailure, request, STATES, usePolled, type Item, type Runners, type Schedules, type Task } from "./api.js";
 
 interface Me {
   email: string;
@@ -51,11 +51,12 @@ function Link({ to, children, className }: { to: string; children: ReactNode; cl
 }
 
 /** Says when what the page shows may be old. */
-function Unavailable({ error, readAt }: { error?: string; readAt?: Date }) {
+function Unavailable({ what, error, refused, readAt }: { what?: string; error?: string; refused?: boolean; readAt?: Date }) {
   if (!error) return null;
+  if (refused) return <div className="alert" role="alert">Moose will not show {what ?? "this"}: {error}.</div>;
   return (
     <div className="alert" role="alert">
-      Cannot read from Moose: {error}. {readAt ? <>Shown as last read at <Time at={readAt.toISOString()} />.</> : "Nothing to show yet."} Trying again.
+      Cannot read {what && `${what} `}from Moose: {error}. {readAt ? <>Shown as last read at <Time at={readAt.toISOString()} />.</> : "Nothing to show yet."} Trying again.
     </div>
   );
 }
@@ -80,18 +81,22 @@ function Tasks({ query, me }: { query: URLSearchParams; me: Me }) {
     change(next);
     return `/${next.size ? `?${next}` : ""}`;
   };
+  /** The text boxes as they are now, so that a tick does not throw away what was typed. */
+  const typed = (element: HTMLFormElement, q: URLSearchParams) => {
+    const form = new FormData(element);
+    for (const name of ["owner", "team", "source"]) {
+      const value = String(form.get(name) ?? "").trim();
+      if (value) q.set(name, value);
+      else q.delete(name);
+    }
+  };
   const apply = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    navigate(to((q) => {
-      for (const name of ["owner", "team", "source"]) {
-        const value = String(form.get(name) ?? "").trim();
-        if (value) q.set(name, value);
-        else q.delete(name);
-      }
-    }));
+    const form = e.currentTarget;
+    navigate(to((q) => typed(form, q)));
   };
-  const toggle = (state: string, on: boolean) => navigate(to((q) => {
+  const toggle = (state: string, on: boolean, form: HTMLFormElement) => navigate(to((q) => {
+    typed(form, q);
     q.delete("state");
     for (const s of STATES) if (s === state ? on : states.includes(s)) q.append("state", s);
   }));
@@ -101,7 +106,7 @@ function Tasks({ query, me }: { query: URLSearchParams; me: Me }) {
       <form className="filters" onSubmit={apply} key={filtered}>
         <fieldset aria-label="State">
           {STATES.map((s) => (
-            <label key={s}><input type="checkbox" name="state" value={s} checked={states.includes(s)} onChange={(e) => toggle(s, e.target.checked)} /> {words(s)}</label>
+            <label key={s}><input type="checkbox" name="state" value={s} checked={states.includes(s)} onChange={(e) => toggle(s, e.target.checked, e.target.form!)} /> {words(s)}</label>
           ))}
         </fieldset>
         {(["team", "owner", "source"] as const).map((name) => (
@@ -114,6 +119,7 @@ function Tasks({ query, me }: { query: URLSearchParams; me: Me }) {
         ))}
         <button type="submit">Filter</button>
         <Link to={to((q) => q.set("owner", me.email))}>My tasks</Link>
+        <span className="muted">(tasks owned by your email)</span>
         {filtered && <Link to="/">Clear</Link>}
       </form>
       <Unavailable error={error} readAt={readAt} />
@@ -147,11 +153,11 @@ function Tasks({ query, me }: { query: URLSearchParams; me: Me }) {
 function Key({ value, traceUrl }: { value: string; traceUrl: string | null }) {
   const slack = /^slack:([A-Z0-9]+):([A-Z0-9]+):(\d+\.\d+)$/.exec(value);
   if (!slack) return <li><code>{value}</code></li>;
-  const [, team, channel, ts] = slack;
+  const [, , channel, ts] = slack;
   return (
     <li>
       <code>{value}</code>{" "}
-      <a href={`https://slack.com/app_redirect?team=${team}&channel=${channel}&message_ts=${ts}`} target="_blank" rel="noreferrer">Slack thread</a>
+      <a href={`https://slack.com/archives/${channel}/p${ts!.replace(".", "")}`} target="_blank" rel="noreferrer">Slack thread</a>
       {traceUrl && <>{" "}<a href={traceUrl.replaceAll("{conversation}", encodeURIComponent(`${channel}:${ts}`))} target="_blank" rel="noreferrer">Trace</a></>}
     </li>
   );
@@ -177,8 +183,15 @@ function Record({ item }: { item: Item }) {
   }
 }
 
-function NoteForm({ id, saved }: { id: string; saved: () => void }) {
-  const [note, setNote] = useState("");
+/** The draft is kept for this tab: a session that ends while it is written takes the page to the SSO and back. */
+function NoteForm({ id, email, reload }: { id: string; email: string; reload: () => void }) {
+  const draft = `note:${email}:${id}`;
+  const [note, setNote] = useState(() => sessionStorage.getItem(draft) ?? "");
+  const write = (text: string) => {
+    setNote(text);
+    if (text) sessionStorage.setItem(draft, text);
+    else sessionStorage.removeItem(draft);
+  };
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
   const submit = async (e: FormEvent) => {
@@ -187,19 +200,20 @@ function NoteForm({ id, saved }: { id: string; saved: () => void }) {
     setError(undefined);
     try {
       await request(`/api/v1/tasks/${id}/notes`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note }) });
-      setNote("");
-      saved();
+      write("");
     } catch (err) {
-      setError((err as Error).message);
+      setError(noteFailure(err));
     } finally {
+      // Either way the record says what happened.
+      reload();
       setSending(false);
     }
   };
   return (
     <form onSubmit={submit}>
       <h3>Add a note</h3>
-      {error && <div className="alert" role="alert">Not saved: {error}.</div>}
-      <textarea aria-label="Note" value={note} maxLength={4000} rows={3} onChange={(e) => setNote(e.target.value)} />
+      {error && <div className="alert" role="alert">{error}</div>}
+      <textarea aria-label="Note" value={note} maxLength={4000} rows={3} onChange={(e) => write(e.target.value)} />
       <div><button type="submit" disabled={sending || !note.trim()}>Add note</button></div>
     </form>
   );
@@ -211,7 +225,9 @@ function Detail({ id, me }: { id: string; me: Me }) {
   const t = task.data;
   return (
     <>
-      <Unavailable error={task.error ?? timeline.error} readAt={task.readAt} />
+      <Unavailable what="the task" error={task.error} refused={task.refused} readAt={task.readAt} />
+      {/* A task that cannot be read has no record to say anything about. */}
+      {t && <Unavailable what="the record" error={timeline.error} refused={timeline.refused} readAt={timeline.readAt} />}
       {!t ? (!task.error && <p>Loading…</p>) : (
         <>
           <h2>{t.title}</h2>
@@ -229,13 +245,15 @@ function Detail({ id, me }: { id: string; me: Me }) {
             </tbody>
           </table>
           <ul>{t.keys?.map((k) => <Key key={k} value={k} traceUrl={me.traceUrl} />)}</ul>
-          {me.notes && <NoteForm id={id} saved={() => (task.reload(), timeline.reload())} />}
+          {me.notes && <NoteForm id={id} email={me.email} reload={() => (task.reload(), timeline.reload())} />}
           <h3>Record</h3>
-          <table>
-            <tbody>
-              {timeline.data?.items.map((item, i) => <tr key={i}><td><Time at={item.at} /></td><td>{item.type}</td><td><Record item={item} /></td></tr>)}
-            </tbody>
-          </table>
+          {!timeline.data ? <p className="muted">The record has not been read.</p> : (
+            <table>
+              <tbody>
+                {timeline.data.items.map((item, i) => <tr key={i}><td><Time at={item.at} /></td><td>{item.type}</td><td><Record item={item} /></td></tr>)}
+              </tbody>
+            </table>
+          )}
         </>
       )}
     </>

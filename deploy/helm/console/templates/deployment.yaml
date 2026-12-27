@@ -43,6 +43,7 @@ spec:
             - { name: CONSOLE_GROUPS_CLAIM, value: {{ .Values.oidc.groupsClaim | quote }} }
             - { name: CONSOLE_ALLOWED_EMAIL_DOMAINS, value: {{ join "," .Values.allowedEmailDomains | quote }} }
             - { name: CONSOLE_ALLOWED_GROUPS, value: {{ join "," .Values.allowedGroups | quote }} }
+            - { name: CONSOLE_SESSION_HOURS, value: {{ .Values.sessionHours | quote }} }
             - { name: CONSOLE_NOTES, value: {{ .Values.notes | quote }} }
             - { name: CONSOLE_TRACE_URL, value: {{ .Values.traceUrl | quote }} }
           {{- $secret := required "existingSecret is required" .Values.existingSecret }}

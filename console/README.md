@@ -7,10 +7,13 @@ bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the 
 - **Sign-in** is the company's SSO over OpenID Connect (authorization code with PKCE; redirect URI
   `<public URL>/auth/callback`). The ID token needs `email` and `email_verified: true`, and the account must pass
   `CONSOLE_ALLOWED_EMAIL_DOMAINS` and `CONSOLE_ALLOWED_GROUPS` (each one that is set; set at least one). The session is
-  a signed cookie that lasts `CONSOLE_SESSION_HOURS`: a removed account keeps reading until then.
+  a signed cookie that lasts `CONSOLE_SESSION_HOURS`: a removed account keeps its access (reading, and adding notes
+  when they are on) until then.
 - **The task API key stays in the server.** The browser reaches only the reads listed in `server/app.ts`.
 - **Writes:** none, except a note with `CONSOLE_NOTES=true`, recorded as `<caller>:<signed-in email>`.
-- Pages read again every 3 seconds. Times show in the viewer's time zone.
+- **My tasks** lists tasks whose owner is your email. `tasks add` records it when Slack gives one; tasks made before,
+  or by an account without one, are owned as `slack:<user id>` and do not show there.
+- Pages read again every 4 seconds. Times show in the viewer's time zone.
 
 ## Settings
 

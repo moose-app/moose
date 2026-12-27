@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.js";
 import { loadConfig } from "../server/config.js";
 
@@ -50,13 +50,16 @@ const env = (over: Record<string, string> = {}) => ({
   ...over,
 });
 
-async function console_(over: Record<string, string> = {}): Promise<string> {
-  const port = await new Promise<number>((r) => {
+const free = () =>
+  new Promise<number>((r) => {
     const s = createServer().listen(0, "127.0.0.1", () => {
       const { port } = s.address() as AddressInfo;
       s.close(() => r(port));
     });
   });
+
+async function console_(over: Record<string, string> = {}): Promise<string> {
+  const port = await free();
   const cfg = loadConfig(env({ CONSOLE_PUBLIC_URL: `http://127.0.0.1:${port}`, MOOSE_API_URL: api, ...over }));
   const server = createApp(cfg, web, { info: () => {}, warn: () => {} });
   servers.push(server);
@@ -92,13 +95,14 @@ afterAll(() => {
 });
 
 const get = (url: string, cookie = "", init: RequestInit = {}) => fetch(url, { redirect: "manual", ...init, headers: { cookie, ...(init.headers as Record<string, string>) } });
-const cookieOf = (res: Response, name: string) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`))?.split(";")[0] ?? "";
+/** The cookie whose name starts with `prefix` and that the answer sets, not clears. */
+const cookieOf = (res: Response, prefix: string) => res.headers.getSetCookie().map((c) => c.split(";")[0]!).find((c) => c.startsWith(prefix) && !c.endsWith("=")) ?? "";
 
 async function signIn(base = app, next = "/") {
   const started = await get(`${base}/auth/login?next=${encodeURIComponent(next)}`);
   const to = new URL(started.headers.get("location")!);
   nonce = to.searchParams.get("nonce")!;
-  const done = await get(`${base}/auth/callback?code=c&state=${to.searchParams.get("state")}`, cookieOf(started, "moose_console_login"));
+  const done = await get(`${base}/auth/callback?code=c&state=${to.searchParams.get("state")}`, cookieOf(started, "moose_console_login_"));
   return { res: done, session: cookieOf(done, "moose_console_session") };
 }
 
@@ -126,7 +130,7 @@ describe("sign-in", () => {
 
   it("takes no login cookie for a session, and no session cookie that was altered", async () => {
     const started = await get(`${app}/auth/login`);
-    const login = cookieOf(started, "moose_console_login").split("=")[1]!;
+    const login = cookieOf(started, "moose_console_login_").split("=")[1]!;
     expect((await get(`${app}/api/me`, `moose_console_session=${login}`)).status).toBe(401);
     const { session } = await signIn();
     const [head, sig] = session.split(".");
@@ -150,6 +154,74 @@ describe("sign-in", () => {
     signer = other.privateKey;
     expect((await signIn()).res.status).toBe(502);
     expect((await get(`${app}/auth/callback?code=c&state=s`)).status).toBe(403);
+  });
+
+  it("signs in two sign-ins started side by side, in either order", async () => {
+    const start = async () => {
+      const res = await get(`${app}/auth/login`);
+      const to = new URL(res.headers.get("location")!);
+      return { cookie: cookieOf(res, "moose_console_login_"), state: to.searchParams.get("state")!, nonce: to.searchParams.get("nonce")! };
+    };
+    const [first, second] = [await start(), await start()];
+    const jar = `${first.cookie}; ${second.cookie}`;
+    for (const one of [first, second]) {
+      nonce = one.nonce;
+      expect((await get(`${app}/auth/callback?code=c&state=${one.state}`, jar)).status).toBe(302);
+    }
+  });
+
+  it("keeps only the latest few unfinished sign-ins", async () => {
+    let jar: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      const res = await get(`${app}/auth/login`, jar.join("; "));
+      for (const set of res.headers.getSetCookie()) {
+        const pair = set.split(";")[0]!;
+        jar = jar.filter((c) => c.split("=")[0] !== pair.split("=")[0]);
+        if (!pair.endsWith("=")) jar.push(pair);
+      }
+    }
+    expect(jar).toHaveLength(5);
+  });
+
+  it("names the SSO's refusal, logs its description and offers a way back", async () => {
+    const logged: object[] = [];
+    const port = await free();
+    const base = `http://127.0.0.1:${port}`;
+    const server = createApp(loadConfig(env({ CONSOLE_PUBLIC_URL: base })), web, { info: () => {}, warn: (o) => logged.push(o) });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(port, "127.0.0.1", r));
+    const started = await get(`${base}/auth/login`);
+    const state = new URL(started.headers.get("location")!).searchParams.get("state");
+    const res = await get(`${base}/auth/callback?error=access_denied&error_description=not+assigned&state=${state}`, cookieOf(started, "moose_console_login_"));
+    const shown = await res.text();
+    expect([res.status, shown]).toEqual([403, expect.stringContaining("the SSO answered access_denied")]);
+    expect(shown).toContain('<a href="/">');
+    expect(JSON.stringify(logged)).toContain("access_denied: not assigned");
+    const markup = await get(`${base}/auth/callback?error=%3Cscript%3E&state=${state}`, cookieOf(started, "moose_console_login_"));
+    expect(await markup.text()).not.toContain("<script>");
+  });
+
+  it("ends a session when its hours are over", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const base = await console_({ CONSOLE_SESSION_HOURS: "1" });
+      const { session } = await signIn(base);
+      vi.advanceTimersByTime(3599_000);
+      expect((await get(`${base}/api/me`, session)).status).toBe(200);
+      vi.advanceTimersByTime(2000);
+      expect((await get(`${base}/api/me`, session)).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("signs in an address with an apostrophe, and records its note under a name the API takes", async () => {
+    claims = { email: "o'brien@example.com" };
+    const base = await console_({ CONSOLE_NOTES: "true" });
+    const { session } = await signIn(base);
+    expect(((await (await get(`${base}/api/me`, session)).json()) as { email: string }).email).toBe("o'brien@example.com");
+    await get(`${base}/api/v1/tasks/${TASK}/notes`, session, { method: "POST", body: '{"note":"hi"}', headers: { origin: base } });
+    expect(apiCalls.at(-1)!.headers["x-moose-actor"]).toBe("o:27brien@example.com");
   });
 
   it("requires a listed group when groups are configured", async () => {

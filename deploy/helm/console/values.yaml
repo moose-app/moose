@@ -15,6 +15,7 @@ oidc:
 # Who may sign in: set at least one.
 allowedEmailDomains: []
 allowedGroups: []
+sessionHours: 8      # 1 to 24: how long a sign-in lasts, and so how long a removed account keeps access
 notes: false         # true: signed-in users may add notes
 traceUrl: ""         # optional; see console/README.md
 

@@ -38,30 +38,50 @@ export interface Runners {
   queues: { kind: string; queued: number; oldestQueuedAt: string | null }[];
 }
 
-/** How often a page reads again: with the request's time, a change shows within 5 s. */
-const POLL_MS = 3000;
+/**
+ * How often a page reads again: with the request's time, a change shows within 5 s. Each read makes the bot derive
+ * every task's state, so no more often than that needs.
+ */
+const POLL_MS = 4000;
 /** Over the server's own limit on the API. */
 const TIMEOUT_MS = 6000;
+
+/** `status` is absent when no answer came. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+  /** Asked and turned down: nothing was done, and asking again says the same. */
+  get refused(): boolean {
+    return this.status !== undefined && this.status >= 400 && this.status < 500;
+  }
+}
+
+/** What to tell the writer of a note that was not answered with success. Only a refusal says it was not saved. */
+export const noteFailure = (err: unknown) =>
+  err instanceof ApiError && err.refused
+    ? `Not saved: ${err.message}.`
+    : `The note may or may not have been saved (${(err as Error).message}). Check the record before adding it again.`;
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
-    throw new Error("the console server cannot be reached");
+    throw new ApiError("the console server cannot be reached");
   }
   if (res.status === 401) {
     location.assign(`/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`);
-    throw new Error("sign in");
+    throw new ApiError("sign in", 401);
   }
   const body = (await res.json().catch(() => undefined)) as { detail?: { message?: string } } | undefined;
-  if (!res.ok || !body) throw new Error(body?.detail?.message ?? `the console answered ${res.status}`);
+  if (!res.ok || !body) throw new ApiError(body?.detail?.message ?? `the console answered ${res.status}`, res.status);
   return body as T;
 }
 
 /** The answer of `path`, read again every POLL_MS while the tab is shown; `error` while the last read failed. */
 export function usePolled<T>(path: string) {
-  const [state, setState] = useState<{ path: string; data?: T; error?: string; readAt?: Date }>({ path });
+  const [state, setState] = useState<{ path: string; data?: T; error?: string; refused?: boolean; readAt?: Date }>({ path });
   const reload = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -77,7 +97,7 @@ export function usePolled<T>(path: string) {
         next = () => ({ path, data, readAt: new Date() });
       } catch (err) {
         // The last answer stays, marked as old.
-        next = (old) => ({ ...(old.path === path ? old : { path }), error: (err as Error).message });
+        next = (old) => ({ ...(old.path === path ? old : { path }), error: (err as Error).message, refused: err instanceof ApiError && err.refused });
       }
       if (stopped || mine !== turn) return;
       setState(next);

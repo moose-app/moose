@@ -22,6 +22,11 @@ const HEADERS = {
   "cache-control": "no-store",
 };
 
+const page = (body: string) => `<!doctype html><meta charset="utf-8"><title>Moose console</title><p>${body}</p>`;
+const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+/** The task API's actor takes fewer characters than an email: each other one becomes `:` and its hex code. */
+const actorOf = (email: string) => email.replace(/[^A-Za-z0-9_.@+-]/g, (c) => `:${c.charCodeAt(0).toString(16)}`);
+
 export interface Log {
   info(obj: object, msg: string): void;
   warn(obj: object, msg: string): void;
@@ -86,15 +91,16 @@ export function createApp(cfg: Config, webDir: string, log: Log) {
     // A browser sends Origin with every POST: another site's page cannot write as the user.
     const sameOrigin = req.headers.origin === cfg.publicUrl.origin;
 
-    if (path === "/auth/login" && get) return auth.login(res, url.searchParams.get("next") ?? "/");
+    if (path === "/auth/login" && get) return auth.login(req, res, url.searchParams.get("next") ?? "/");
     if (path === "/auth/callback" && get) {
       try {
         const who = await auth.callback(req, res, url.searchParams);
         log.info({ user: who.email }, "signed in");
       } catch (err) {
-        log.warn({ err: (err as Error).message }, "sign-in failed");
         const refused = err instanceof Refused;
-        text(res, refused ? 403 : 502, refused ? `Sign-in refused: ${err.message}.` : "Sign-in failed: the SSO did not answer as expected. Try again.");
+        log.warn({ err: (err as Error).message, ...(refused && err.detail && { detail: err.detail }) }, "sign-in failed");
+        const why = refused ? `Sign-in refused: ${err.message}.` : "Sign-in failed: the SSO did not answer as expected.";
+        send(res, refused ? 403 : 502, "text/html; charset=utf-8", page(`${escape(why)} <a href="/">Try again</a>`));
       }
       return;
     }
@@ -103,7 +109,7 @@ export function createApp(cfg: Config, webDir: string, log: Log) {
       res.setHeader("set-cookie", auth.logoutCookie());
       return void res.writeHead(303, { location: "/signed-out" }).end();
     }
-    if (path === "/signed-out" && get) return void send(res, 200, "text/html; charset=utf-8", '<!doctype html><title>Moose console</title><p>Signed out. <a href="/">Sign in</a></p>');
+    if (path === "/signed-out" && get) return void send(res, 200, "text/html; charset=utf-8", page('Signed out. <a href="/">Sign in</a>'));
 
     const user: User | undefined = auth.session(req);
     if (!user) {
@@ -118,8 +124,10 @@ export function createApp(cfg: Config, webDir: string, log: Log) {
         if (!sameOrigin) return void fail(res, 403, "forbidden", "cross-site request");
         const note = await readNote(req);
         if (note === undefined) return void fail(res, 400, "bad_request", "send { note }");
+        const actor = actorOf(user.email);
+        if (actor.length > 128) return void fail(res, 400, "bad_request", "this email is too long to record");
         log.info({ user: user.email, path }, "note");
-        return forward(res, path, { actor: user.email, note });
+        return forward(res, path, { actor, note });
       }
       return void fail(res, 404, "not_found", "not found");
     }

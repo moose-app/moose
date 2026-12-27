@@ -7,6 +7,7 @@ import { isLoopback, type Config } from "./config.js";
 // reads it; it lasts until it expires, so a removed account keeps reading for at most CONSOLE_SESSION_HOURS.
 
 const LOGIN_SECONDS = 600;
+const MAX_LOGINS = 5;
 const OIDC_MS = 5000;
 
 export interface User {
@@ -16,12 +17,20 @@ export interface User {
 const random = () => randomBytes(32).toString("base64url");
 const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
-export class Refused extends Error {}
+export class Refused extends Error {
+  /** `detail` is for the log only. */
+  constructor(message: string, readonly detail?: string) {
+    super(message);
+  }
+}
 
 export function createAuth(cfg: Config) {
   const https = cfg.publicUrl.protocol === "https:";
   // `__Host-` needs Secure, which only HTTPS gives.
-  const name = (kind: "session" | "login") => `${https ? "__Host-" : ""}moose_console_${kind}`;
+  const name = (kind: string) => `${https ? "__Host-" : ""}moose_console_${kind}`;
+  /** Each sign-in started has its own cookie, so that two tabs do not spoil each other's. */
+  const loginName = (state: string) => `login_${state.slice(0, 16).replace(/[^A-Za-z0-9_-]/g, "")}`;
+  const cookies = (req: IncomingMessage) => (req.headers.cookie ?? "").split(";").map((c) => c.trim());
   const redirectUri = new URL("/auth/callback", cfg.publicUrl).href;
 
   const mac = (text: string) => createHmac("sha256", cfg.sessionSecret).update(text).digest();
@@ -30,9 +39,9 @@ export function createAuth(cfg: Config) {
     const body = Buffer.from(JSON.stringify({ ...value, exp: Math.floor(Date.now() / 1000) + seconds })).toString("base64url");
     return `${body}.${mac(`${kind}.${body}`).toString("base64url")}`;
   }
-  function open(kind: "session" | "login", req: IncomingMessage): Record<string, unknown> | undefined {
-    const prefix = `${name(kind)}=`;
-    const cookie = (req.headers.cookie ?? "").split(";").map((c) => c.trim()).find((c) => c.startsWith(prefix));
+  function open(kind: "session" | "login", req: IncomingMessage, at: string = kind): Record<string, unknown> | undefined {
+    const prefix = `${name(at)}=`;
+    const cookie = cookies(req).find((c) => c.startsWith(prefix));
     const [body, signature] = cookie?.slice(prefix.length).split(".") ?? [];
     if (!body || !signature) return undefined;
     const given = Buffer.from(signature, "base64url");
@@ -41,7 +50,7 @@ export function createAuth(cfg: Config) {
     const value = JSON.parse(Buffer.from(body, "base64url").toString()) as Record<string, unknown>;
     return Number(value.exp) * 1000 > Date.now() ? value : undefined;
   }
-  const cookie = (kind: "session" | "login", value: string, seconds: number) =>
+  const cookie = (kind: string, value: string, seconds: number) =>
     `${name(kind)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${https ? "; Secure" : ""}`;
 
   interface Provider {
@@ -72,7 +81,7 @@ export function createAuth(cfg: Config) {
 
   function user(claims: JWTPayload): User {
     const email = claims.email;
-    if (!str(email) || !/^[A-Za-z0-9_.+-]+@[A-Za-z0-9.-]+$/.test(email) || email.length > 100) throw new Refused("the account has no usable email");
+    if (!str(email) || !/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9.-]+$/.test(email) || email.length > 100) throw new Refused("the account has no usable email");
     if (claims.email_verified !== true) throw new Refused("the account's email is not verified");
     const lower = email.toLowerCase();
     if (cfg.allowedDomains.length && !cfg.allowedDomains.includes(lower.slice(lower.lastIndexOf("@") + 1))) throw new Refused("this email domain is not allowed");
@@ -91,7 +100,7 @@ export function createAuth(cfg: Config) {
     },
 
     /** Sends the browser to the SSO, to come back to `next`. */
-    async login(res: ServerResponse, next: string): Promise<void> {
+    async login(req: IncomingMessage, res: ServerResponse, next: string): Promise<void> {
       const { authorization } = await discover();
       const state = random();
       const nonce = random();
@@ -104,14 +113,26 @@ export function createAuth(cfg: Config) {
         response_type: "code", client_id: cfg.clientId, redirect_uri: redirectUri, scope: cfg.scopes, state, nonce,
         code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
       })) url.searchParams.set(k, v);
-      res.writeHead(302, { location: url.href, "set-cookie": cookie("login", seal("login", { state, nonce, verifier, next: path }, LOGIN_SECONDS), LOGIN_SECONDS) }).end();
+      // Only the latest few are kept: the browser's header must stay small.
+      const prefix = name("login_");
+      const old = cookies(req).filter((c) => c.startsWith(prefix)).map((c) => c.slice(prefix.length - "login_".length, c.indexOf("="))).slice(0, -(MAX_LOGINS - 1));
+      const set = cookie(loginName(state), seal("login", { state, nonce, verifier, next: path }, LOGIN_SECONDS), LOGIN_SECONDS);
+      res.writeHead(302, { location: url.href, "set-cookie": [set, ...old.map((kind) => cookie(kind.replace(/^.*?(?=login_)/, ""), "", 0))] }).end();
     },
 
     /** The SSO's answer: signs the user in, or throws Refused. */
     async callback(req: IncomingMessage, res: ServerResponse, query: URLSearchParams): Promise<User> {
-      const pending = open("login", req);
+      const state = query.get("state") ?? "";
+      const pending = open("login", req, loginName(state));
+      const stale = () => new Refused("this sign-in is stale or was not started here; try again");
+      if (!pending || state !== pending.state) throw stale();
+      const error = query.get("error");
+      if (error) {
+        const shown = /^[A-Za-z0-9_.-]{1,64}$/.test(error) ? error : "an error";
+        throw new Refused(`the SSO answered ${shown}`, `${error}: ${query.get("error_description") ?? ""}`.slice(0, 300));
+      }
       const code = query.get("code");
-      if (!pending || !code || query.get("state") !== pending.state) throw new Refused("this sign-in is stale or was not started here; try again");
+      if (!code) throw stale();
       const { token, keys } = await discover();
       const basic = Buffer.from(`${encodeURIComponent(cfg.clientId)}:${encodeURIComponent(cfg.clientSecret)}`).toString("base64");
       const answer = await fetch(token, {
@@ -129,7 +150,7 @@ export function createAuth(cfg: Config) {
       const who = user(payload);
       res.writeHead(302, {
         location: String(pending.next),
-        "set-cookie": [cookie("session", seal("session", who, cfg.sessionSeconds), cfg.sessionSeconds), cookie("login", "", 0)],
+        "set-cookie": [cookie("session", seal("session", who, cfg.sessionSeconds), cfg.sessionSeconds), cookie(loginName(state), "", 0)],
       }).end();
       return who;
     },

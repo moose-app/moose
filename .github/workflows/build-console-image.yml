@@ -83,11 +83,12 @@ jobs:
 
       # Post-push scan: the multi-arch build-push-action publishes in one step, so the image is
       # briefly available before the scan completes. Only fixed vulnerabilities fail the job;
-      # unfixable noise is left to the GHCR/GitHub advisory views.
-      # No platform pinning: Trivy scans the variant matching the runner's arch, which is also
-      # the arch running in production (Graviton/arm64).
+      # unfixable noise is left to the GHCR/GitHub advisory views. The runner is amd64, so the
+      # scan names arm64, the arch running in production (Graviton).
       - name: Scan image for fixed vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
         with:
           image-ref: ${{ steps.meta.outputs.image }}
           severity: CRITICAL,HIGH
