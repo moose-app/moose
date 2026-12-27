@@ -720,6 +720,9 @@ const fileSchema = z.object({
           graceSec: z.number().nonnegative().default(5),
         })
         .prefault({}),
+      // Reason buttons (real issue, expected behaviour, wrong conclusion) with an optional note, in place of 👍/👎; the
+      // records then keep what `evalset export` needs to make eval cases (src/evalset/).
+      feedback: z.strictObject({ enabled: z.boolean().default(false) }).prefault({}),
       // The first look: a short run, posted as soon as it ends; the full run then replaces it in the same reply.
       firstLook: z
         .object({
@@ -909,6 +912,8 @@ const fileSchema = z.object({
   if (t.enabled && !ro && t.platforms[0] && Object.keys(t.platforms[0].orgs).length > 1) {
     ctx.addIssue({ code: "custom", path: ["triage", "requestOrg"], message: `the first platform (${t.platforms[0].baseUrl}) has several orgs: set triage.requestOrg` });
   }
+  // Nothing else keeps labels and notes.
+  if (t.enabled && t.feedback.enabled && !cfg.artifacts.s3) ctx.addIssue({ code: "custom", path: ["triage", "feedback", "enabled"], message: "needs artifacts.s3.bucket: labels and notes are kept there" });
   if (t.enabled) {
     if (!t.channels.length) ctx.addIssue({ code: "custom", path: ["triage", "channels"], message: "triage.enabled needs at least one channel" });
     if (!t.platforms.length) ctx.addIssue({ code: "custom", path: ["triage", "platforms"], message: "triage.enabled needs at least one O2 platform" });

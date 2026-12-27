@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type { ActionService } from "../actions/service.js";
 import { PROPOSE_NOTE, proposeTool } from "../actions/tool.js";
-import type { ArtifactStore } from "../artifacts/index.js";
+import { PreconditionError, type ArtifactStore } from "../artifacts/index.js";
 import type { Config } from "../config/index.js";
 import type { RunManager } from "../runs/index.js";
 import type { RunInput, RunResult } from "../runs/types.js";
@@ -44,6 +44,8 @@ import {
   renderGrouped,
   renderIncidentMember,
   renderNoFirstLook,
+  renderNoteView,
+  type Rating,
   renderPending,
   renderTriage,
   renderUnavailable,
@@ -55,6 +57,7 @@ import {
   type Rendered,
 } from "./render.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
+import { redact } from "../integrations/redact.js";
 import { cleanTitle, linksOf, parseAlertMessage, type AlertMessage } from "./text.js";
 
 /** A reply in the thread before a request, for a triage of a thread that doesn't start with an alert. */
@@ -272,9 +275,15 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref()
 
 /** A run record's key, as recordKey() writes it. */
 const RECORD_KEY = String.raw`triage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-]+-[0-9a-f]{16}`;
-// `<record key>|up|down`, then the triage's traceparent on buttons that carry it.
-const RATING = new RegExp(String.raw`^(${RECORD_KEY})\|(up|down)(?:\|(00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]))?$`);
+// `<record key>|<rating>[:<verdict>]`, then the triage's traceparent on buttons that carry it.
+const RATING = new RegExp(String.raw`^(${RECORD_KEY})\|(up|down|real|normal|wrong)(?::(real|false_positive|duplicate|unconfirmed))?(?:\|(00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]))?$`);
 const RECORD = new RegExp(`^${RECORD_KEY}$`);
+
+/**
+ * Where a record's outcomes live: apart from the records' directories, so that a recovery of a firing without a
+ * record costs the triage digest no read.
+ */
+export const outcomeDir = (record: string): string => record.replace(/^triage\//, "triage/outcomes/");
 
 /** The snapshot of a triage's final reply: the first look is 2, the pending reply 1. */
 const FINAL_SEQ = 3;
@@ -450,8 +459,21 @@ export class TriageService {
   async onAlert(e: AlertEvent, via: EventVia = {}): Promise<void> {
     if (!this.o.cfg.triage.enabled) return;
     await this.o.state.markExact({ channel: e.channel, ts: e.ts });
+    await this.recovered(e);
     const server = this.serverFor(e, via);
     if (server) await this.start(e, server, { burst: true });
+  }
+
+  /** Records that a firing recovered, whether or not its run record is written yet. */
+  private async recovered(e: AlertEvent): Promise<void> {
+    const t = this.o.cfg.triage;
+    if (!t.feedback.enabled || !this.o.store || e.status !== "resolved" || !t.channels.includes(e.channel) || typeof this.serverOf(e) !== "string") return;
+    try {
+      await this.o.store.put(`${outcomeDir(recordKey(e))}/alert_resolved.json`, JSON.stringify({ kind: "alert_resolved", at: this.now().toISOString() }), { ifNoneMatch: "*" });
+    } catch (err) {
+      // O2 edits its post again: the first time counts.
+      if (!(err instanceof PreconditionError)) this.o.log.warn({ err, channel: e.channel, ts: e.ts }, "triage: outcome not saved");
+    }
   }
 
   /**
@@ -1122,7 +1144,7 @@ export class TriageService {
         triageEvent(span, "consult.agent_only", { "neotags.triage.confidence": "low" });
       }
       const done = this.now();
-      const rating = { ratingKey: key, ...(traceparent && { ratingTrace: traceparent }) };
+      const rating = { ratingKey: key, labels: this.o.cfg.triage.feedback.enabled, ...(traceparent && { ratingTrace: traceparent }) };
       const onset = { onsetUs: e.firingStartedAt, identity: e.identity };
       end.groupKeys = groups.map((g) => g.groupKey);
       const shownGroups = groups.map((g) => g.labels);
@@ -1164,6 +1186,11 @@ export class TriageService {
         ...(this.o.version && { version: this.o.version }),
         ...(traceId && { traceId }),
         packs,
+        // What an eval case is made of (src/evalset/): the post the runs read, and whether they got more than a case
+        // holds (an incident's alerts, a request's thread), so that export leaves the firing out.
+        ...(this.o.cfg.triage.feedback.enabled && grouped.length > 0 && { incident: grouped.map((m) => m.firing) }),
+        ...(this.o.cfg.triage.feedback.enabled && run.thread?.length && { thread: true }),
+        ...(this.o.cfg.triage.feedback.enabled && { requested: run.requested ?? false, ...(message && { message: redact(message.slice(0, MESSAGE_CHARS), { keepUrls: true }).text }) }),
         phases,
         ...(unreadNames(unread).length > 0 && { unread }),
         });
@@ -1409,6 +1436,7 @@ export class TriageService {
       unreadClusters: unreadNames(unread),
       phase: { kind: "full", at: this.now() },
       ratingKey: key,
+      labels: this.o.cfg.triage.feedback.enabled,
       footer: { onsetUs: e.firingStartedAt, identity: e.identity, queries: run.record.toolCalls, seconds: Math.round(run.record.durationMs / 1000) },
       groups,
     });
@@ -1632,21 +1660,43 @@ export class TriageService {
   }
 
   /**
-   * A rating button: `value` is `<record key>|up` or `|down`, the same in every thread of a firing, then the triage's
-   * traceparent. Stored next to the run record, one object per click with the thread it came from (the last one per
-   * user counts), logged, and traced as `triage.rate` in the triage's trace. Returns what the clicker is told, or
-   * undefined for a value that isn't a triage rating.
+   * A rating button: `value` is `<record key>|<rating>`, the same in every thread of a firing, then the triage's
+   * traceparent. Stored next to the run record, one object per click with the thread it came from, logged, and traced
+   * as `triage.rate` in the triage's trace. A 👍/👎 counts the last one per user; a reason label (triage.feedback) the
+   * last one of all, earlier ones being its history. Returns what the clicker is told, or undefined for a value that
+   * isn't a triage rating.
    */
   async onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined> {
     const m = RATING.exec(value);
     if (!m) return undefined;
-    const [, key, rating, traceparent] = m as unknown as [string, string, "up" | "down", string | undefined];
+    const [, key, rating, verdict, traceparent] = m as unknown as [string, string, Rating, string | undefined, string | undefined];
     const at = this.now();
-    const fb = { v: 1, rating, user, at: at.toISOString(), channel: where.channel, ...(where.messageTs && { messageTs: where.messageTs }) };
+    const fb = { v: 1, ...(rating === "up" || rating === "down" ? { rating } : { label: rating, ...(verdict && { verdict }) }), user, at: at.toISOString(), channel: where.channel, ...(where.messageTs && { messageTs: where.messageTs }) };
     this.o.log.info({ record: key, rating, user, channel: where.channel }, "triage rated");
     recordTriageRating({ record: key, sessionId: `triage:${key.slice("triage/".length)}`, rating, user, channel: where.channel, ...(traceparent && { traceparent }) });
     await this.save(`${key}/feedback/${at.getTime()}-${user}.json`, fb);
     return ratingThanks(rating, this.langOf(where.channel));
+  }
+
+  /** The modal offering one sentence on a reason label; undefined for 👍/👎 or with triage.feedback off. */
+  noteView(value: string, channel: string): ReturnType<typeof renderNoteView> | undefined {
+    const rating = RATING.exec(value)?.[2];
+    if (!this.o.cfg.triage.feedback.enabled || !rating || rating === "up" || rating === "down") return undefined;
+    return renderNoteView(this.langOf(channel), JSON.stringify({ value, channel }));
+  }
+
+  /** The modal's sentence, kept apart from the labels so that it never changes which one is last. */
+  async onNote(metadata: string, user: string, note: string): Promise<void> {
+    let meta: { value?: unknown; channel?: unknown };
+    try {
+      meta = JSON.parse(metadata) as typeof meta;
+    } catch {
+      return;
+    }
+    const m = typeof meta.value === "string" ? RATING.exec(meta.value) : null;
+    if (!m || typeof meta.channel !== "string" || !this.o.cfg.triage.channels.includes(meta.channel) || !note.trim()) return;
+    const at = this.now();
+    await this.save(`${m[1]}/notes/${at.getTime()}-${user}.json`, { v: 1, label: m[2], user, at: at.toISOString(), note: redact(note.trim()).text });
   }
 
   /** Waits for the triages under way (each ends when its runs do: the RunManager drains them). Called at shutdown. */

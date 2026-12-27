@@ -1,6 +1,16 @@
 import { SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "./output.js";
 
-/** Button action of a rating; its value is `<record key>|up` or `<record key>|down`. Not `<skill>:<action>`. */
+/** Reasons a person gives for a conclusion (triage.feedback), in place of 👍/👎. */
+export const FEEDBACK_LABELS = ["real", "normal", "wrong"] as const;
+export type FeedbackLabel = (typeof FEEDBACK_LABELS)[number];
+export type Rating = "up" | "down" | FeedbackLabel;
+/** callback_id of the note's modal. */
+export const NOTE_VIEW = "triage.note";
+
+/**
+ * Button action of a rating; its value is `<record key>|<rating>`, a reason label with `:<verdict>`, the one it was
+ * clicked on (an incident update may change the record's). Not `<skill>:<action>`.
+ */
 export const RATE_ACTION = "triage.rate";
 /** Button action that splits an alert out of its incident; its value is the incident member's id. */
 export const SPLIT_ACTION = "triage.split";
@@ -33,6 +43,8 @@ interface Labels {
   unfinished: (reason: string) => string;
   helpful: string;
   notHelpful: string;
+  feedback: Record<FeedbackLabel, string>;
+  note: { title: string; label: string; submit: string; close: string };
   groups: (n: number) => string;
   grouped: (others: number | undefined, link?: string) => string;
   followUpPending: string;
@@ -77,6 +89,8 @@ const LABELS: Record<Lang, Labels> = {
     unfinished: (why) => `the full triage didn't finish (${why}): this is the first look`,
     helpful: "👍 Helpful",
     notHelpful: "👎 Not helpful",
+    feedback: { real: "Real issue", normal: "Expected behaviour", wrong: "Wrong conclusion" },
+    note: { title: "Feedback recorded", label: "Add a sentence (optional)", submit: "Add", close: "Skip" },
     groups: (n) => `*Groups (${n}):*`,
     grouped: (n, link) =>
       `:link: *Triage* · ${n === undefined ? "triaged with the other groups of this alert" : n === 0 ? "this group fired again within the alert's burst" : `triaged with ${n} other ${n === 1 ? "group" : "groups"} of this alert`}${link ? `: <${link}|see the triage>` : ", in the thread of its first post"}`,
@@ -114,6 +128,8 @@ const LABELS: Record<Lang, Labels> = {
     unfinished: (why) => `完整分析未完成（${why}），以上为初步结论`,
     helpful: "👍 有帮助",
     notHelpful: "👎 没帮助",
+    feedback: { real: "确有问题", normal: "正常现象", wrong: "结论错误" },
+    note: { title: "反馈已记录", label: "补充一句（可选）", submit: "提交", close: "跳过" },
     groups: (n) => `*分组（${n}）：*`,
     grouped: (n, link) =>
       `:link: *Triage* · ${n === undefined ? "与本告警的其他分组一起分析" : n === 0 ? "该分组在本告警的这一批中再次触发" : `与本告警的其他 ${n} 个分组一起分析`}${link ? `：<${link}|查看分析>` : "，见其首条告警的线程"}`,
@@ -260,6 +276,8 @@ export function renderTriage(o: {
   phase: Phase;
   ratingKey?: string;
   ratingTrace?: string;
+  /** Reason buttons instead of 👍/👎 (triage.feedback). */
+  labels?: boolean;
   footer?: TriageFooter;
   groups?: Record<string, string>[];
   /** Clusters the run got no data from (Ledger.unreadClusters): said by code, whatever the model wrote. */
@@ -312,13 +330,11 @@ export function renderTriage(o: {
 
   if (o.footer) blocks.push(context(footerText(L, o.footer)));
   if (o.ratingKey && full) {
-    const value = (r: "up" | "down") => `${o.ratingKey}|${r}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
+    const value = (r: Rating) => `${o.ratingKey}|${r}${o.labels ? `:${out.verdict}` : ""}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
+    const button = (r: Rating, text: string) => ({ type: "button", action_id: `${RATE_ACTION}.${r}`, text: { type: "plain_text", text }, value: value(r) });
     blocks.push({
       type: "actions",
-      elements: [
-        { type: "button", action_id: `${RATE_ACTION}.up`, text: { type: "plain_text", text: L.helpful }, value: value("up") },
-        { type: "button", action_id: `${RATE_ACTION}.down`, text: { type: "plain_text", text: L.notHelpful }, value: value("down") },
-      ],
+      elements: o.labels ? FEEDBACK_LABELS.map((r) => button(r, L.feedback[r])) : [button("up", L.helpful), button("down", L.notHelpful)],
     });
   }
   const verdict = L.verdict[out.verdict].replace(/^:[a-z_]+: /, "").replace(/\*/g, "");
@@ -446,7 +462,8 @@ export function renderFollowUpFailed(reason: string, lang: Lang): Rendered {
 }
 
 /** What a rating's clicker is told. */
-export function ratingThanks(rating: "up" | "down", lang: Lang): string {
+export function ratingThanks(rating: Rating, lang: Lang): string {
+  if (rating !== "up" && rating !== "down") return lang === "zh" ? `已记录：${LABELS.zh.feedback[rating]}，谢谢` : `Thanks, recorded: ${LABELS.en.feedback[rating]}`;
   if (lang === "zh") return rating === "up" ? "已记录 👍，谢谢" : "已记录 👎，谢谢。在线程里回复哪里不对最有帮助。";
   return rating === "up" ? "Thanks, recorded 👍" : "Thanks, recorded 👎. A reply in the thread saying what was wrong helps most.";
 }
@@ -514,4 +531,19 @@ export function renderIncidentMember(me: IncidentAlert, primary: { name: string;
 export function renderUrgentJoin(a: { name: string; priority: number; link?: string }, lang: Lang): Rendered {
   const t = LABELS[lang].urgentJoined(a.priority, alertLink(a));
   return { text: t.replace(/^:rotating_light: /, "").replace(/\*/g, "").replace(/<([^|>]+)\|([^>]+)>/, "$2"), blocks: [context(t)] };
+}
+
+/** The modal for one optional sentence on a label; `metadata` comes back with its submit. */
+export function renderNoteView(lang: Lang, metadata: string) {
+  const L = LABELS[lang].note;
+  const text = (t: string) => ({ type: "plain_text" as const, text: t });
+  return {
+    type: "modal" as const,
+    callback_id: NOTE_VIEW,
+    private_metadata: metadata,
+    title: text(L.title),
+    submit: text(L.submit),
+    close: text(L.close),
+    blocks: [{ type: "input" as const, block_id: "note", label: text(L.label), element: { type: "plain_text_input" as const, action_id: "text", max_length: 500 } }],
+  };
 }

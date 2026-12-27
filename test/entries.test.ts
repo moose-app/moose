@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { Dedupe } from "../src/entries/dedupe.js";
 import { isDmMessage } from "../src/entries/dm.js";
@@ -206,7 +206,7 @@ describe("createSlack app_mention in a triage channel's thread", () => {
       onMessage: async () => {},
       onCommand: async () => void triaged.push("command"),
       onFollowUp: async () => (triaged.push("follow-up"), true),
-      onRate: async () => undefined, onSplit: async () => undefined,
+      onRate: async () => undefined, onSplit: async () => undefined, noteView: () => undefined, onNote: async () => {},
     };
     const g = createSlack(cfg, pino({ level: "silent" }), () => ({ handle: async (t: (typeof routed)[number]) => void routed.push(t) }) as never, new Dedupe(), () => hooks);
     (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
@@ -252,5 +252,46 @@ describe("createSlack's triage split button", () => {
     expect(await click("U8", async (v) => (split.push(v), "done"))).toEqual([expect.stringContaining("Sorry")]);
     expect(split).toEqual([]);
     expect(await click("U7", async () => Promise.reject(new Error("database down")))).toEqual(["The split didn't work. It has been logged."]);
+  });
+});
+
+describe("createSlack's reason labels", () => {
+  const cfg = loadConfig(
+    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+    () => "slack:\n  port: 0\ntriage:\n  channels: [C1]\n",
+  );
+
+  it("records a click without waiting for the note modal, and hands the modal's sentence on", async () => {
+    const got: unknown[][] = [];
+    let opened: () => void = () => {};
+    const hooks = {
+      noteView: () => ({ type: "modal", callback_id: "triage.note" }),
+      onRate: async (value: string, user: string) => (got.push(["rate", value, user]), opened(), "Thanks"),
+      onNote: async (meta: string, user: string, note: string) => void got.push(["note", meta, user, note]),
+    };
+    const real = globalThis.fetch;
+    // The response_url post, and the client's own calls while the app is built.
+    globalThis.fetch = async () => new Response('{"ok":true}', { headers: { "content-type": "application/json" } });
+    try {
+      const g = createSlack(cfg, pino({ level: "silent" }), () => ({}) as never, new Dedupe(), () => hooks as never);
+      (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
+      // Open only once the label is in: a click that waited for the modal would never end.
+      const open = vi.fn(() => new Promise<object>((r) => (opened = () => r({ ok: true }))));
+      (g.app.client.views as unknown as { open: unknown }).open = open;
+      const base = { user: { id: "U7" }, team: { id: "T1" } };
+      await g.app.processEvent({
+        body: { ...base, type: "block_actions", channel: { id: "C1" }, trigger_id: "tr1", response_url: "https://hooks.example.com/r", actions: [{ type: "button", action_id: "triage.rate.wrong", block_id: "b", value: "k|wrong:real", action_ts: "1.0" }] },
+        ack: async () => {},
+      } as never);
+      await g.app.processEvent({
+        body: { ...base, type: "view_submission", view: { id: "V1", type: "modal", callback_id: "triage.note", private_metadata: "meta", state: { values: { note: { text: { type: "plain_text_input", value: "made up" } } } } } },
+        ack: async () => {},
+      } as never);
+      await g.drain(1000);
+      expect(open).toHaveBeenCalledWith({ trigger_id: "tr1", view: hooks.noteView() });
+    } finally {
+      globalThis.fetch = real;
+    }
+    expect(got).toEqual([["rate", "k|wrong:real", "U7"], ["note", "meta", "U7", "made up"]]);
   });
 });

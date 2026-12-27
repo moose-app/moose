@@ -26,7 +26,8 @@ Before finishing a change: typecheck, test, build (and `helm lint` if `deploy/` 
 ## Layout
 
 ```
-src/index.ts            entrypoint: `migrate` (database migrations), `fire <routine>` (a routine's CronJob), `cluster-reader` (a cluster's read-only component), `action-executor` (a cluster's one writer), `catalog-check <path>` (CI of a service catalog) or the bot (src/server.ts)
+src/index.ts            entrypoint: `migrate` (database migrations), `fire <routine>` (a routine's CronJob), `cluster-reader` (a cluster's read-only component), `action-executor` (a cluster's one writer), `catalog-check <path>` (CI of a service catalog), `evalset` or the bot (src/server.ts)
+src/evalset/            `evalset` command: eval cases from triage records and reason labels, outside any git checkout, dev and holdout apart; replay and comparison (docs/design/006 §12)
 src/routines/           schedule.ts: CronJob schedules, time zones, periods (cron-parser); fire.ts: the `fire` command (submit a period, poll to its outcome); period.ts: the fire endpoint's side (lease, run.json, the period in the background, status); lease.ts, records.ts (S3 records, conditional writes); delivery.ts (the Outbox contract: targets, contexts, DeliveryError); engine.ts: pipeline engine (step packs' steps in the sandbox around one classify run); triage-context.ts: the classify run's triage digest read from triage records (context: [triage]); types.ts: routine types and their startup checks (docs/design/003 §7)
 src/replies/            the reply outbox (docs/design/019 §1): PostgreSQL store, delivery worker (each reply posted at most once, found by its marker after a lost outcome), Slack sender. Not src/outbox/
 src/timers/             timers (019 §1): PostgreSQL store, the 5 min to 14 day rule, the worker that turns due timers into inbox events
