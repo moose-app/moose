@@ -81,7 +81,7 @@ export class IncidentRecordCommands {
       return pieces(await this.dispatch(task, slack));
     } catch (err) {
       if (!(err instanceof DatabaseUnavailable)) throw err;
-      this.o.log.error({ err: err.message }, "incident record command failed");
+      this.o.log.error({ err: errorText(err) }, "incident record command failed");
       return ["I can't reach the database right now; try again shortly."];
     }
   }
