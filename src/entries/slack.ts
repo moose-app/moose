@@ -188,7 +188,9 @@ export function createSlack(
     } catch (err) {
       const run = inboxRun.getStore();
       if (run && (run.failed !== undefined || run.signal.aborted)) throw err;
-      log.error({ err, taskId: task.id }, "task failed");
+      // A refusal is deliberate: keep it out of error alerts.
+      if (err instanceof WriteRefused) log.info({ taskId: task.id, reason: err.reason }, "task refused");
+      else log.error({ err, taskId: task.id }, "task failed");
       // Let a retry of this event run again instead of dropping it as a duplicate.
       if (!run) await dedupe.forget(task.id);
       await safely(
@@ -434,7 +436,8 @@ export function createSlack(
           const text = await router.handleAction(actionId, value, { id: user }, channel);
           if (text) await safely("respond", () => respond({ replace_original: true, text }).then(() => {}), { actionId });
         } catch (err) {
-          log.error({ err, actionId }, "action failed");
+          if (err instanceof WriteRefused) log.info({ actionId, reason: err.reason }, "action refused");
+          else log.error({ err, actionId }, "action failed");
           const failed = err instanceof WriteRefused ? err.message : "That didn't work. It has been logged.";
           await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: failed }).then(() => {}), { actionId });
         }
