@@ -3,7 +3,7 @@ import { DatabaseUnavailable, inTransaction, Tx, type Transactor } from "../../s
 import { LeaseLost, type Json } from "../../src/store/index.js";
 import type { Inbox, InboxEvent, NewEvent, SessionLease } from "../../src/store/inbox.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobKind, type JobLease, type NewJob, type WorkspaceJobs } from "../../src/store/jobs.js";
-import type { NewReply, Reply, ReplyLease, ReplyOutbox, Receipt } from "../../src/store/replies.js";
+import type { ChannelRoom, NewReply, Reply, ReplyLease, ReplyOutbox, Receipt } from "../../src/store/replies.js";
 import { KeyTaken, type Sessions } from "../../src/store/sessions.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timer, type Timers } from "../../src/store/timers.js";
 import { decide, NoActiveStop, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls, type WriteTarget } from "../../src/store/write-controls.js";
@@ -228,15 +228,29 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     return { id, duplicate: false };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; onePerChannel?: boolean }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; limit: number; perChannel?: number; room?: ChannelRoom[] }) {
     this.db.use(tx);
     const now = Date.now();
-    const channel = (r: ReplyRow) => `${r.target.kind}:${String(r.target.channel)}`;
-    const taken = new Set(o.onePerChannel ? [...this.rows.values()].filter((r) => r.state === "sending" && r.expiresAt > now).map(channel) : []);
+    const channel = (r: ReplyRow) => JSON.stringify([r.target.kind, r.target.channel]);
+    const thread = (r: ReplyRow) => JSON.stringify([r.target.kind, r.target.channel, r.target.threadTs]);
     let due = [...this.rows.values()].filter((r) => (r.state === "pending" && r.retryAt <= now) || (r.state === "sending" && r.expiresAt <= now));
-    if (o.onePerChannel) {
-      const first = new Set([...due].sort((a, b) => a.attempts - b.attempts).filter((r) => !taken.has(channel(r)) && !!taken.add(channel(r))));
-      due = due.filter((r) => first.has(r));
+    if (o.perChannel !== undefined) {
+      const live = [...this.rows.values()].filter((r) => r.state === "sending" && r.expiresAt > now);
+      const taken = new Set(live.map(thread));
+      const inChannel = new Map<string, number>();
+      for (const r of live) inChannel.set(channel(r), (inChannel.get(channel(r)) ?? 0) + 1);
+      const picked = new Set<ReplyRow>();
+      const left = new Map((o.room ?? []).map((f) => [JSON.stringify([f.kind, f.channel]), f.max]));
+      for (const r of [...due].sort((a, b) => a.attempts - b.attempts)) {
+        const n = inChannel.get(channel(r)) ?? 0;
+        const room = left.get(channel(r));
+        if (taken.has(thread(r)) || n >= o.perChannel || (room !== undefined && room <= 0)) continue;
+        if (room !== undefined) left.set(channel(r), room - 1);
+        taken.add(thread(r));
+        inChannel.set(channel(r), n + 1);
+        picked.add(r);
+      }
+      due = due.filter((r) => picked.has(r));
     }
     return due.slice(0, o.limit).map((r) => {
       r.maybeSent ||= r.state === "sending";

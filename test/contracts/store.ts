@@ -326,7 +326,7 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       const session = randomUUID();
       const to = (channel: string, key: string) => ({ ...reply(session, `${session}-${key}`), target: { kind: "slack", channel } });
       for (const r of [to("A", "1"), to("A", "2"), to("B", "3")]) await run((s, tx) => s.add(tx, r));
-      const one = (s: ReplyOutbox, tx: Tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 10, onePerChannel: true });
+      const one = (s: ReplyOutbox, tx: Tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 10, perChannel: 1 });
       const got = (await Promise.all([1, 2].map(() => run(one)))).flat();
       expect(got.map((c) => c.reply.idempotencyKey).sort()).toEqual([`${session}-1`, `${session}-3`]);
       expect(await run(one)).toEqual([]);
@@ -334,11 +334,40 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(await run(one)).toMatchObject([{ maybeSent: false, reply: { idempotencyKey: `${session}-2` } }]);
     });
 
+    it("claims one reply of a thread, and `perChannel` of a channel, live at once", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      const to = (key: string, threadTs?: string) => ({ ...reply(session, `${session}-${key}`), target: { kind: "slack", channel: "A", ...(threadTs && { threadTs }) } });
+      for (const r of [to("1", "t1"), to("2", "t1"), to("3"), to("4"), to("5", "t2"), to("6", "t3")]) await run((s, tx) => s.add(tx, r));
+      const three = (s: ReplyOutbox, tx: Tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 10, perChannel: 3 });
+      const keys = (claimed: { reply: { idempotencyKey: string } }[]) => claimed.map((c) => c.reply.idempotencyKey.slice(session.length + 1));
+      const got = await run(three);
+      // "3" and "4" are both the channel's own.
+      expect(keys(got)).toEqual(["1", "3", "5"]);
+      expect(await run(three)).toEqual([]);
+      await run((s, tx) => s.sent(tx, got[0]!.lease, {}));
+      expect(keys(await run(three))).toEqual(["2"]);
+    });
+
+    it("claims no more of a channel than `room` leaves it", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      const to = (channel: string, key: string) => ({ ...reply(session, `${session}-${key}`), target: { kind: "slack", channel, threadTs: key } });
+      for (const r of [to("A", "1"), to("B", "2"), to("A", "3"), to("B", "4"), to("A", "5"), to("C", "6")]) await run((s, tx) => s.add(tx, r));
+      const room = [{ kind: "slack", channel: "A", max: 2 }, { kind: "slack", channel: "B", max: 0 }, { kind: "gitlab", channel: "C", max: 0 }];
+      const claim = () => run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 3, perChannel: 10, room }));
+      const keys = async () => (await claim()).map((c) => c.reply.idempotencyKey.slice(session.length + 1));
+      // "B" takes none of the limit.
+      expect(await keys()).toEqual(["1", "3", "6"]);
+      // Of this claim, whatever is already live.
+      expect(await keys()).toEqual(["5"]);
+    });
+
     it("lets a channel's untried replies go before one that was claimed", async () => {
       const { run } = await open(make);
       const session = randomUUID();
       await run((s, tx) => s.add(tx, reply(session, `${session}-1`)));
-      const one = (s: ReplyOutbox, tx: Tx, ttlMs = TTL) => s.claim(tx, { holder: "w", ttlMs, limit: 10, onePerChannel: true });
+      const one = (s: ReplyOutbox, tx: Tx, ttlMs = TTL) => s.claim(tx, { holder: "w", ttlMs, limit: 10, perChannel: 1 });
       await run((s, tx) => one(s, tx, SHORT));
       await run((s, tx) => s.add(tx, reply(session, `${session}-2`)));
       await lapse();

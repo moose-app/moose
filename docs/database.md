@@ -98,7 +98,7 @@ not triaged again. Without Redis, a Pod that restarts has no claim to share, so 
   does each alert post's triage.
 - A repeated run repeats its LLM calls, and may repeat an ephemeral reply.
 - A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
-- Replies to one channel go out about one a second, so several at once queue.
+- A channel's replies go out up to ten at once, then about one a second (below).
 - When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
   is told that triage is unavailable.
 - Inbox payloads hold the message text and are kept with the event.
@@ -130,8 +130,10 @@ Session content is deleted 180 days after it was written; each replica purges ho
 ## Reply outbox and timers
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
-channel. The pacing of one a second per channel is each Pod's own: with several Pods a channel can get more, and Slack's
-429 then holds it back. A decision not to send is a row in state `skipped`, with the reason in `skip`.
+thread and at most ten at once per channel, counted across Pods. A channel may get ten posts in a burst, then one a
+second; a reply is claimed only when its channel may take it. That pacing is each Pod's own: with several Pods a channel can get more, and Slack's 429 then holds it back. A
+429 stops the channel for its `Retry-After`, after which it gets one a second again. A decision not to send is a row in
+state `skipped`, with the reason in `skip`.
 
 A rate limit is logged (`reply rate limited`) and retried without counting as an attempt; a reply still rate limited a
 day after it was written ends as `failed`, or `unknown` when it was the marker search that was limited.
