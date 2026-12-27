@@ -43,7 +43,7 @@ export class TaskCommands {
       if (!who.ok && who.reason !== "email_missing") {
         return who.reason === "lookup_failed" || who.reason === "lookup_unavailable" ? "I couldn't ask Slack about your account; try again shortly." : REFUSED;
       }
-      if (add) return await this.add(task, slackText(add[1]!).replace(/^[\s.!?]+$/, "").trim(), slack);
+      if (add) return await this.add(task, slackText(add[1]!).replace(/^[\s.!?]+$/, "").trim(), slack, who.ok ? who.email : undefined);
       // Anything else a configured trigger brought here asks for the list.
       return await this.list();
     } catch (err) {
@@ -66,7 +66,7 @@ export class TaskCommands {
     return lines.join("\n");
   }
 
-  private async add(task: Task, title: string, slack: TaskSlackReader | undefined): Promise<string> {
+  private async add(task: Task, title: string, slack: TaskSlackReader | undefined, email: string | undefined): Promise<string> {
     if (!task.thread) return "Send `tasks add [title]` in the thread to follow up.";
     const team = (await slack?.botWorkspace?.().catch(() => undefined))?.teamId;
     if (!team) return "I couldn't ask Slack which workspace this is; try again shortly.";
@@ -75,9 +75,11 @@ export class TaskCommands {
     const user = task.actor.id;
     const made = await this.o.db.transaction(async (tx) => {
       const { sessionId } = await this.sessions.resolve(tx, key);
-      // A link a code made authorizes nothing and names no one for sure.
-      const link = await this.identities.find(tx, { platform: "slack", account: user });
-      const owner = link && link.source !== "self" ? link.email : `slack:${user}`;
+      const account = { platform: "slack", account: user } as const;
+      // The email Slack verifies now is recorded, so that the owner can be found by it; an admin's link stands.
+      // Without one: a link a code made authorizes nothing and names no one for sure.
+      const link = email ? undefined : await this.identities.find(tx, account);
+      const owner = email ? await this.identities.recognize(tx, account, email) : link && link.source !== "self" ? link.email : `slack:${user}`;
       // Never from the thread's text: the channel may be private.
       return this.o.tasks.create(tx, { sessionId, title: title || `Slack thread in channel ${channel}`, source: "slack", owner, actor: `slack:${user}` });
     });

@@ -1,3 +1,4 @@
+import { PgIdentities } from "../src/identity/store.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
@@ -150,7 +151,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
   const sql = (text: string, values?: unknown[]) => tx((t) => pgTx(t).query(text, values));
   beforeEach(async () => {
     await sql(
-      "TRUNCATE tasks, task_events, runner_seen, sessions, session_keys, session_merges, session_entries, inbox_events, session_leases, reply_outbox, timers, workspace_jobs",
+      "TRUNCATE identity_accounts, identity_link_codes, identities, tasks, task_events, runner_seen, sessions, session_keys, session_merges, session_entries, inbox_events, session_leases, reply_outbox, timers, workspace_jobs",
     );
   });
 
@@ -374,6 +375,17 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     expect((await tx((t) => tasks.list(t)))[0]).toMatchObject({ source: "slack", owner: "slack:U1" });
     // A configured trigger brings other words here.
     expect(await say("todo list")).toContain("quota");
+  });
+
+  it("records the email Slack returns, so that the task is found by its owner", async () => {
+    const say = commander({ email: "Kim@example.com" }, ["example.com"]);
+    await say("tasks add quota", "1.1");
+    expect((await tx((t) => tasks.list(t, { owner: "kim@example.com" }))).map((t) => t.title)).toEqual(["quota"]);
+    expect(await tx((t) => new PgIdentities().find(t, { platform: "slack", account: "U1" }))).toMatchObject({ email: "kim@example.com", source: "platform" });
+    // An admin's binding stands over Slack's address.
+    await tx((t) => new PgIdentities().link(t, { platform: "slack", account: "U1" }, "kim.lee@example.com", "admin"));
+    await say("tasks add disk", "2.2");
+    expect((await tx((t) => tasks.list(t, { owner: "kim.lee@example.com" }))).map((t) => t.title)).toEqual(["disk"]);
   });
 
   it("stores a title as typed, not as Slack sends it", async () => {

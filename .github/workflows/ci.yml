@@ -58,6 +58,8 @@ jobs:
       - run: helm template neotags deploy/helm/neotags -f deploy/helm/neotags/ci/full-values.yaml > /dev/null
       - run: helm lint deploy/helm/cluster-reader -f deploy/helm/cluster-reader/ci/full-values.yaml
       - run: helm template reader deploy/helm/cluster-reader -f deploy/helm/cluster-reader/ci/full-values.yaml > /dev/null
+      - run: helm lint deploy/helm/console -f deploy/helm/console/ci/full-values.yaml
+      - run: helm template console deploy/helm/console -f deploy/helm/console/ci/full-values.yaml > /dev/null
       - name: agent routes raise the grace period to the agent drain
         run: |
           helm template neotags deploy/helm/neotags --set image.repository=ghcr.io/neotags/neotags --set image.tag=ci \
@@ -88,6 +90,37 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: neotags:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+  # The web console is its own package and image (console/).
+  console:
+    name: console
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - run: npm ci && npm run typecheck && npm test && npm run build
+        working-directory: console
+      - name: Debian archive state
+        id: debian
+        run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: console
+          load: true
+          tags: neotags-console:ci
+          build-args: DEBIAN_ARCHIVE=${{ steps.debian.outputs.state }}
+      - name: Scan image for fixed vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: neotags-console:ci
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
