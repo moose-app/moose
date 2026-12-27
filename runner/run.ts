@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { BaseTree } from "./patch.js";
-import { Supervised, type Exit } from "./process.js";
+import { sameUser, type Executor, type Exit, type Running } from "./process.js";
 import { envSecrets, Scrubber, SECRET_NAME } from "./scrub.js";
 import { HarnessTrace } from "./trace.js";
 import {
@@ -59,6 +59,10 @@ export interface RunOptions {
   /** Where the run's private files go while it runs: a directory outside the checkout, writable by the runner. */
   stateDir: string;
   signal?: AbortSignal;
+  /** The harness process is gone, and with it the need for its token: called before any check runs. */
+  onHarnessExit?: () => void;
+  /** Who runs the harness and the checks; default this process's user. */
+  executor?: Executor;
   /** Each event as recorded (secrets removed), also those past the recording limit. */
   onEvent?: (e: HarnessEvent) => void;
   captureContent?: boolean;
@@ -81,7 +85,8 @@ class Run {
   private readonly path: string;
   private eventChars = 0;
   private badLines = 0;
-  private proc: Supervised | undefined;
+  private proc: Running | undefined;
+  private readonly executor: Executor;
   /** Why the runner stopped the harness. */
   private halted: { reason: HarnessReason; message: string } | undefined;
   /** Why the last reply ended. */
@@ -94,6 +99,7 @@ class Run {
     private readonly o: RunOptions,
   ) {
     this.path = job.path ?? DEFAULT_PATH;
+    this.executor = o.executor ?? sameUser;
     this.scrub = new Scrubber([job.proxy.token, ...envSecrets(process.env)]);
     this.trace = new HarnessTrace(job, { harness: o.adapter.name, captureContent: o.captureContent ?? false });
     this.result = {
@@ -154,6 +160,7 @@ class Run {
     const { adapter } = o;
     this.checkCancelled();
     const home = await this.newHome(dir, "home");
+    await this.executor.share(dir);
     r.harness.version = await this.version(home);
     this.checkCancelled();
 
@@ -184,6 +191,7 @@ class Run {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
       await writeFile(path, f.content, { mode: 0o600 });
     }
+    await this.executor.share(dir);
 
     let failure: HarnessError | undefined;
     try {
@@ -193,6 +201,7 @@ class Run {
     } catch (err) {
       failure = err as HarnessError;
     }
+    o.onHarnessExit?.();
     // Also after a failure: what was done so far is worth a look, and the checkout must be whole again.
     if (failure?.reason !== "survivors") {
       try {
@@ -216,7 +225,7 @@ class Run {
 
   private async supervise(launch: HarnessLaunch, workspace: string, home: string): Promise<Exit> {
     const { limits } = this.job;
-    const proc = new Supervised({
+    const proc = this.executor.start({
       argv: launch.argv,
       cwd: workspace,
       env: { ...this.env(home), ...launch.env },
@@ -297,7 +306,7 @@ class Run {
         r.toolCalls++;
         // The harness ends the command at the limit; this backstop waits a grace period more.
         const after = limits.commandTimeoutMs + limits.killGraceMs;
-        this.calls.set(e.id, setTimeout(() => this.overdue(e.id, e.name, after), after));
+        this.calls.set(e.id, setTimeout(() => void this.overdue(e.id, e.name, after), after));
       }
     } else if (e.type === "end") {
       this.end = e;
@@ -310,14 +319,14 @@ class Run {
    * A call past the per-command limit. Its processes are killed, which the harness sees as a failed command and can go
    * on from; a call that still does not end (it hangs inside the harness) ends the run.
    */
-  private overdue(id: string, name: string, ageMs: number): void {
+  private async overdue(id: string, name: string, ageMs: number): Promise<void> {
     const { commandTimeoutMs, killGraceMs } = this.job.limits;
     const proc = this.proc!;
     if (proc.ending) return;
     const message = `${name} did not end within ${commandTimeoutMs} ms`;
     this.calls.set(id, setTimeout(() => this.halt("command_timeout", message), 2 * killGraceMs + 1_000));
     try {
-      const killed = proc.killCommands(ageMs);
+      const killed = await proc.killCommands(ageMs);
       this.result.commandsKilled += killed;
       this.record({ type: "error", message: `${message}; ${killed ? "its processes were killed" : "it has no process to kill"}` });
     } catch (err) {
@@ -359,6 +368,7 @@ class Run {
     try {
       home = await mkdtemp(join(root, "checks-"));
       await mkdir(join(home, "tmp"), { mode: 0o700 });
+      for (const path of [checkout.dir, home]) await this.executor.share(path);
       await this.check(checkout.workTree, home);
     } finally {
       for (const path of [checkout.dir, home]) if (path) await this.remove(path);
@@ -368,7 +378,7 @@ class Run {
   private async check(cwd: string, home: string): Promise<void> {
     const { job, result: r } = this;
     for (const c of job.checks!) {
-      const exit = await new Supervised({
+      const exit = await this.executor.start({
         argv: c.argv,
         cwd,
         env: this.env(home),
@@ -386,7 +396,8 @@ class Run {
 
   private checkResult(name: string, exit: Exit): CheckResult {
     // Each stream keeps its own end: a noisy one does not push the other out.
-    const output = [exit.startError, ...[exit.stdout, exit.stderr].map((s) => this.scrub.tail(s, TAIL_CHARS / 2))].filter(Boolean).join("\n");
+    const lost = exit.lost && "the connection to the agent side was lost before the check ended";
+    const output = [lost, exit.startError, ...[exit.stdout, exit.stderr].map((s) => this.scrub.tail(s, TAIL_CHARS / 2))].filter(Boolean).join("\n");
     return {
       name,
       status: exit.stopped === "cancelled" ? "cancelled" : exit.stopped ? "timed_out" : exit.code === 0 ? "passed" : "failed",
@@ -399,7 +410,7 @@ class Run {
   private async version(home: string): Promise<string> {
     const { adapter, signal } = this.o;
     // Not in the checkout, where the harness could load something before it prints its version.
-    const exit = await new Supervised({
+    const exit = await this.executor.start({
       argv: [adapter.command, ...adapter.versionArgs],
       cwd: home,
       env: this.env(home),
@@ -409,6 +420,7 @@ class Run {
       tailChars: 1_000,
     }).done;
     if (exit.stopped === "cancelled") throw new HarnessError("cancelled", "cancelled");
+    if (exit.lost) throw new HarnessError("harness_start", "the connection to the agent side was lost before the harness said its version");
     if (exit.startError !== undefined) throw new HarnessError("harness_start", exit.startError);
     const { min, below } = adapter.supported;
     const needs = `${adapter.name} >=${min} <${below} is required`;

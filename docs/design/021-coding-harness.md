@@ -1,6 +1,6 @@
 # neotags — Design 021: Coding harness interface and the Pi adapter
 
-Status: **built as a library; nothing calls it yet** · Date: 2026-12-26 · Amends: none
+Status: **called by the coding host's runner; nothing enqueues a `code` job yet** · Date: 2026-12-26 · Amends: none
 
 A coding task runs a coding agent (a **harness**) on a checkout and returns a patch. neotags is not tied to one: an
 adapter builds the harness's launch command and config, and reads its output as unified events. Everything else is
@@ -13,8 +13,8 @@ caller ── HarnessJob ──> runHarness ── launch ──> harness (in th
                             └── limits, spans, patch (git), checks ──> HarnessResult
 ```
 
-Not here: the caller (job queue, checkout, model proxy, its short-lived tokens), the host the runner works on and its
-isolation (§6), and a second adapter.
+The caller is the coding host's runner (§6). Not here: provisioning that host, what enqueues jobs and publishes their
+patches, and a second adapter.
 
 ## 1. Code
 
@@ -30,6 +30,10 @@ builds both (`dist/` the bot, `dist-runner/` the runner and what it imports); th
 | `runner/process.ts` | one child process: time limit, cancel, bounded output, no process left behind |
 | `runner/patch.ts` | the patch |
 | `runner/trace.ts`, `scrub.ts` | spans from the events; secret removal |
+| `runner/main.ts` | the coding host's programs: `run`, `agent-exec`, `egress-proxy` |
+| `runner/coding-host.ts` | a `code` job: mirror, checkout, `runHarness`, report, cleanup |
+| `runner/isolation.ts` | the harness and the checks as a second user, over a socket |
+| `runner/proxies.ts` | egress allowlist, model proxy, the loopback bridge |
 | `src/config/harness.ts` | the `coding` config section |
 
 ## 2. Adapter and events
@@ -155,25 +159,29 @@ does not install Pi, so it is skipped there: run it before raising the supported
 
 ## 6. What this does not protect
 
-The runner limits what it hands to the harness, not what the harness can reach. **It does not change users:** the
-harness and the checks run as the runner's own user, and can read and write whatever that user can, including the
-runner's memory and environment where the system allows it. The deployment has to:
+`runHarness` limits what it hands to the harness, not what the harness can reach. By itself it does not change users:
+the harness and the checks run as the caller's own user. `RunOptions.executor` changes that, and the coding host uses
+it (design 019 §4; [deploy/coding-runner](../../deploy/coding-runner/README.md)):
 
-- **Give each run its own container** (or VM), destroyed afterwards. The patch and check results are sound against a
-  hostile agent only as far as this holds (§4).
-- **Keep nothing worth taking there.** The process that calls `runHarness` holds no credential but the run's token;
-  whatever does (the model proxy, the queue, a git token) runs as another user or elsewhere. The programs in the
-  job's `PATH` must not be writable by the user.
-- **Restrict the network.** The harness is given only the proxy, but nothing here stops a command from connecting
-  elsewhere.
-- **Expire the token.** The agent can read it from `models.json`; the proxy must accept it for this run only.
+- **A second user without privilege in the runner.** Each command (version probe, harness, each check) is a connection
+  to a socket only the runner may open; the service manager answers it with a process of `moose-agent`. Before it
+  reports the end, that process kills every other process of its user (`kill -1`, so also one that left its session
+  and dropped the run's variable, §4) and opens what the command made to the shared group. The checkout, the harness's
+  home and the checks' checkout are shared through that group; the mirrors and the keys are not.
+- **No network.** Each command has a network namespace with only loopback. Two ports there lead, over unix sockets, to
+  the allowlisting egress proxy and to the model proxy. The model proxy holds the gateway key, accepts the job's token
+  for the job's model until the harness exits, forwards only what the harness sends (no server-side tool, no URL to
+  fetch), and bounds the number of requests.
+- **Nothing kept.** The unit gives each command new temporary and shared memory and a read-only system; the runner
+  deletes the job's directory.
+
+Still the deployer's: the host, its firewall, no cloud role or instance metadata, and rebuilding it on a schedule. Two
+users on one kernel are weaker than a sandbox per job (design 019, accepted risk). A caller without this has to give
+each run its own container. The token is readable by the agent in `models.json`, so a model proxy must accept it for
+this run only.
 
 The secret scan finds the token as bytes, not encoded. A patch can change what the checks run (a test, a Makefile). A
 person reviews the diff; a passing check is not approval.
-
-Design 019 §4 runs the harness as a second OS user on a long-lived host. Nothing here does that: the runner that
-calls this adapter (not built) has to start the harness and the checks as that user before it holds any credential
-of its own in the same process.
 
 ## 7. Tests
 
@@ -181,3 +189,5 @@ of its own in the same process.
 harness's output format: normal end, time limit, cancel, turn, token and cost limits, unreadable output, crashes, a
 hanging command, leftover processes, repository code, the token. It tests adapter and runner together and says
 nothing about the real binary (§5 does). The test for processes that left their session runs on Linux only.
+`test/coding-host.test.ts` runs the same contract over the agent socket, within one user: it does not show the
+separation, which needs a Linux host with the units.

@@ -81,7 +81,7 @@ function signalAll(pids: Iterable<number>, sig: NodeJS.Signals): void {
 }
 
 /** Last `limit` characters of a stream. */
-class Tail {
+export class Tail {
   text = "";
   constructor(private limit: number) {}
   push(s: string): void {
@@ -93,7 +93,7 @@ class Tail {
 const HEAD_CHARS = 64;
 
 /** Splits on \n only (JSON may hold other line separators); a line over `max` is dropped and reported, not buffered. */
-class Lines {
+export class Lines {
   private parts: string[] = [];
   private size = 0;
   private head = "";
@@ -138,11 +138,15 @@ export interface SuperviseOptions {
   /** Each line of stdout; undefined, with its `head`, for one longer than `maxLineChars`. */
   onLine?: (line: string | undefined, head?: string) => void;
   maxLineChars?: number;
+  /** Each piece of stdout and stderr as it arrives. A promise holds that stream back until it resolves. */
+  onOutput?: (stream: "out" | "err", text: string) => void | Promise<void>;
 }
 
 export interface Exit {
   code: number | null;
   signal: string | null;
+  /** Whoever ran it went away without saying how it ended. */
+  lost?: true;
   /** The process could not be started. */
   startError?: string;
   /** Why it was stopped, when it did not exit by itself. */
@@ -154,13 +158,31 @@ export interface Exit {
   durationMs: number;
 }
 
+/** A process under way, here or as another user (isolation.ts). */
+export interface Running {
+  readonly done: Promise<Exit>;
+  readonly stopping: boolean;
+  readonly ending: boolean;
+  stop(reason?: NonNullable<Exit["stopped"]>): void;
+  killCommands(ageMs: number): number | Promise<number>;
+}
+
+/** Starts the harness and the checks, and lets whoever runs them use a directory of the run. */
+export interface Executor {
+  start(o: SuperviseOptions): Running;
+  share(dir: string): Promise<void>;
+}
+
+/** As this process's own user. */
+export const sameUser: Executor = { start: (o) => new Supervised(o), share: async () => {} };
+
 /**
  * One child process in its own process group, with a time limit, cancel, and bounded output. When it is over, however
  * it ended, the processes it started are killed: agents start servers in the background, and a shell tool may put each
  * command in its own session, out of reach of a kill of the group. One that drops the run's variable and its parent
  * link as well (`env -i setsid`) is missed; only a container per run stops that.
  */
-export class Supervised {
+export class Supervised implements Running {
   readonly done: Promise<Exit>;
   private readonly tag = randomUUID();
   private pid: number | undefined;
@@ -285,14 +307,24 @@ export class Supervised {
     }
     this.pid = child.pid;
     const lines = new Lines(o.maxLineChars ?? Infinity, o.onLine ?? (() => {}));
+    const hold = (from: NodeJS.ReadableStream, until: void | Promise<void>) => {
+      if (!until) return;
+      from.pause();
+      void until.then(() => from.resume());
+    };
     const out = new StringDecoder("utf8");
     const err = new StringDecoder("utf8");
     child.stdout.on("data", (b: Buffer) => {
       const s = out.write(b);
       stdout.push(s);
       if (o.onLine) lines.push(s);
+      hold(child.stdout, o.onOutput?.("out", s));
     });
-    child.stderr.on("data", (b: Buffer) => stderr.push(err.write(b)));
+    child.stderr.on("data", (b: Buffer) => {
+      const s = err.write(b);
+      stderr.push(s);
+      hold(child.stderr, o.onOutput?.("err", s));
+    });
     const closed = new Promise<void>((r) => child.once("close", () => r()));
     const exited = new Promise<Partial<Exit>>((r) => {
       child.once("error", (e) => r({ startError: e.message }));

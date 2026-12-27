@@ -33,4 +33,15 @@ export const claimReplySchema = z.union([
 ]);
 export const heartbeatReplySchema = z.object({ cancelled: z.boolean() });
 
+/** The `spec` of a `code` job. `repo` is a name in the coding runner's own configuration, never a URL. */
+export const codeJobSpecSchema = z.strictObject({
+  repo: z.string().min(1),
+  baseCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  /** The goal and its evidence. */
+  prompt: z.string().min(1),
+  sessionId: z.string().optional(),
+  traceparent: z.string().optional(),
+});
+export type CodeJobSpec = z.infer<typeof codeJobSpecSchema>;
+
 export type ClaimedJob = NonNullable<z.infer<typeof claimReplySchema>["job"]>;
