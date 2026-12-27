@@ -16,6 +16,8 @@ import type { AlertCheck, AlertRef, ClusterCheck } from "./verify.js";
 const POLL_MS = 5_000;
 /** A check that another replica may take over after this. */
 const CLAIM_SEC = 120;
+/** A result older than this is left unchecked: the checks were off, or Moose was. */
+const STALE_HOURS = 24;
 /** Tries to check and tell before the check is only recorded. */
 const MAX_TRIES = 5;
 
@@ -140,12 +142,13 @@ export class FollowUps {
          CROSS JOIN LATERAL (SELECT event, detail, at FROM action_audit WHERE action_id = f.action_id AND event IN ('succeeded', 'failed', 'unknown') ORDER BY seq LIMIT 1) e
          WHERE f.checks < 2 AND (f.next_try_at IS NULL OR f.next_try_at <= clock_timestamp())
            AND e.at + make_interval(mins => CASE WHEN f.checks = 1 THEN $2::int WHEN e.event = 'failed' THEN 0 ELSE $1::int END) <= clock_timestamp()
+           AND e.at > clock_timestamp() - make_interval(hours => $4)
          ORDER BY e.at LIMIT 1 FOR UPDATE OF f SKIP LOCKED
        )
        UPDATE action_follow_ups f SET next_try_at = clock_timestamp() + make_interval(secs => $3), tries = f.tries + 1
        FROM due WHERE f.action_id = due.action_id
        RETURNING f.action_id AS id, f.alert, f.checks, f.state, f.tries, due.event, due.detail, due.at AS "finishedAt"`,
-      [this.o.settleMinutes, this.o.recheckMinutes, CLAIM_SEC],
+      [this.o.settleMinutes, this.o.recheckMinutes, CLAIM_SEC, STALE_HOURS],
     );
     return rows[0];
   }

@@ -122,7 +122,7 @@ no model is asked, and nothing is proposed or run again.
   that turned bad names the service's on-call (else its owners). Both checks are in the audit log (`verified`,
   `rechecked`, by `moose`), so `action log <id>` shows the whole timeline.
 - A restart that was refused before any write is not checked. One with an `unknown` result is, and still needs
-  `action resolve`.
+  `action resolve`. A result more than a day old is not checked.
 
 | Checked | From | Bad when |
 |---|---|---|

@@ -209,6 +209,13 @@ services:
     expect(await followUps.runOne()).toBe(false);
   });
 
+  it("leaves a day-old result unchecked", async () => {
+    const { service, followUps } = make();
+    await ran(service);
+    await later(25 * 60);
+    expect(await followUps.runOne()).toBe(false);
+  });
+
   it("tells the on-call when it got worse, and proposes nothing", async () => {
     const { service, followUps } = make();
     await ran(service);
