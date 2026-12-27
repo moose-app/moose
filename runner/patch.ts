@@ -185,7 +185,10 @@ export class BaseTree {
     const lost: string[] = [];
     for (const { path } of this.submodules) {
       // An uninitialized one is an empty directory.
-      if (tops.includes(path.split("/")[0]!) && (await readdir(join(this.workspace, path)).catch(() => [])).length) lost.push(path);
+      if (!tops.includes(path.split("/")[0]!)) continue;
+      // Only an absent directory counts as empty: any other doubt refuses the run.
+      const found = await readdir(at(this.workspace, path)).catch((err: NodeJS.ErrnoException) => (err.code === "ENOENT" ? [] : [err.code]));
+      if (found.length) lost.push(path);
     }
     if (lost.length) throw new HarnessError("invalid_job", `a run removes ${tops.join(" and ")}, which would lose a submodule: ${some(lost)}`);
   }

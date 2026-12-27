@@ -84,6 +84,12 @@ describe("the checkout as given", () => {
     expect(readFileSync(join(workspace, ".agents/skills/f"), "utf8")).toBe("f\n");
   });
 
+  it("is refused, and left whole, with such a submodule under a non-ASCII path", async () => {
+    const { r, workspace } = await attack("echo more >> README.md", { setup: submodule(".agents/skills/équipe") });
+    expect(r).toMatchObject({ status: "failed", reason: "invalid_job", message: expect.stringContaining("submodule") });
+    expect(readFileSync(join(workspace, ".agents/skills/équipe/f"), "utf8")).toBe("f\n");
+  });
+
   it("runs with an uninitialized submodule under a hidden name: there is nothing to lose", async () => {
     const empty = (workspace: string, root: string) => {
       submodule(".agents/skills")(workspace, root);
