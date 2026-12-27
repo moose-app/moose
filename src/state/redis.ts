@@ -43,6 +43,20 @@ export function createRedis(url: string, bot: string, log: Log): Redis {
   return client;
 }
 
+/** Waits for the first connection, at most the connect timeout: without an offline queue an earlier command fails. */
+export function redisReady(client: Pick<Redis, "status" | "once" | "off">, ms = CONNECT_TIMEOUT_MS): Promise<void> {
+  if (client.status === "ready") return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      client.off("ready", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    client.once("ready", done);
+  });
+}
+
 function fellBack(log: Log, op: SharedStateOp, err: unknown, what: string): void {
   sharedStateErrors[op]++;
   log.warn({ err: (err as Error)?.message ?? String(err), op }, `redis ${what} failed; using this pod's own state`);
