@@ -99,9 +99,20 @@ config:
   skillPacks:
     packs: []                     # whole packs mounted from skillPacks.configMap (each needs <pack>/SKILL.md)
     refs: {}                      # single reference files of other packs
+  # PostgreSQL for process state (docs/database.md). The URL, of the runtime account, comes from the Secret.
+  # database: { urlFromEnv: DATABASE_URL, poolSize: 10 }
   telemetry:
     captureContent: false   # true: prompts/replies on trace spans (see config example)
   logLevel: info
+
+# `migrate` as a Helm hook Job, before each install and upgrade (docs/database.md). Its Secret holds only
+# DATABASE_MIGRATION_URL, the account that owns the tables; the bot never gets it.
+databaseMigration:
+  enabled: false
+  existingSecret: ""   # required with enabled; create it before the release
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits: { memory: 256Mi }
 
 # Routines by name (config.routines; config/neotags.example.yaml has the fields): rendered into the config file next
 # to config, and each one into a CronJob of the same name that runs `fire <name>` on trigger.schedule in

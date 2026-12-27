@@ -631,6 +631,15 @@ const fileSchema = z.object({
   // Slack event dedupe and the one-run-per-session lock across replicas (docs/design/004-shared-state.md). The URL
   // (rediss:// for TLS, with the password) comes from the env var named here. Unset: both stay in this Pod's memory.
   redis: z.object({ urlFromEnv: z.string().min(1) }).optional(),
+  // PostgreSQL for process state (docs/design/019 §1, docs/database.md). The URL comes from the env var named here
+  // only. Unset: what needs the database stays off.
+  database: z
+    .object({
+      urlFromEnv: z.string().min(1),
+      poolSize: z.number().int().min(1).max(100).default(10),
+      queryTimeoutMs: z.number().int().min(100).max(60_000).default(2000),
+    })
+    .optional(),
   // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
   peers: z.record(z.string().regex(PEER_NAME), peerSchema).default({}),
   // The relay's own port and signing key (015 §8). JWT iss defaults to bot.name. pullWaitSec stays under the proxy timeout.
@@ -942,6 +951,8 @@ export interface Secrets {
   confluence?: { email: string; token: string };
   /** From redis.urlFromEnv; set when redis is configured. */
   redisUrl?: string;
+  /** From database.urlFromEnv; set when the database is configured. */
+  databaseUrl?: string;
 }
 
 export type Config = z.infer<typeof fileSchema> & { secrets: Secrets };
@@ -1155,6 +1166,7 @@ export function loadConfig(
       requesterSigning: requesterSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
+      ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
     },
   };
 }

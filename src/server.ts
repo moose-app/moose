@@ -18,6 +18,7 @@ import { createLiveQueries } from "./admission/live.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
 import { RedisAdmissionState } from "./admission/state.js";
 import { createCatalog } from "./catalog/store.js";
+import { Database } from "./db/index.js";
 import { createMetrics } from "./entries/metrics.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
@@ -103,6 +104,10 @@ if (cfg.onyx.baseUrl) {
 const pod = process.env.POD_NAME || hostname();
 const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
 const sessionLock = redis && new RedisSessionLock(redis, log);
+
+// Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
+const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
+void database?.start();
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here.
 const catalog = createCatalog(cfg.catalog, log);
@@ -230,6 +235,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   await relayPort?.close();
   await sessionLock?.releaseAll();
   redis?.disconnect();
+  await database?.close().catch((err: unknown) => log.warn({ err }, "failed to close the database pool"));
   await mcp?.close().catch((err: unknown) => log.warn({ err }, "failed to close MCP clients"));
   if (telemetry) {
     const timeout = new Promise<"timeout">((r) => setTimeout(r, TRACE_FLUSH_TIMEOUT_MS, "timeout").unref());
@@ -396,6 +402,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(admissionMetrics && { admission: admissionMetrics }),
       ...(peerMetrics && { peers: peerMetrics }),
       ...(catalog && { catalog: catalog.metrics }),
+      ...(database && { database }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
