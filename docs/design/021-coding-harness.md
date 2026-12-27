@@ -167,6 +167,10 @@ runner's memory and environment where the system allows it. The deployment has t
 The secret scan finds the token as bytes, not encoded. A patch can change what the checks run (a test, a Makefile). A
 person reviews the diff; a passing check is not approval.
 
+Design 019 §4 runs the harness as a second OS user on a long-lived host. Nothing here does that: the runner that
+calls this adapter (not built) has to start the harness and the checks as that user before it holds any credential
+of its own in the same process.
+
 ## 7. Tests
 
 `test/harness-contract.ts` is what every adapter passes against `test/fixtures/fake-harness.mjs`, which speaks the
