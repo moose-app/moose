@@ -66,7 +66,7 @@ import { skillsFor } from "./skills/registry.js";
 import type { SkillContext } from "./skills/types.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
-import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
+import { createRedis, redisReady, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import { TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
@@ -134,6 +134,7 @@ if (cfg.onyx.baseUrl) {
 // Shared across replicas when configured; otherwise dedupe and session locks stay in this Pod.
 const pod = process.env.POD_NAME || hostname();
 const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
+if (redis) await redisReady(redis);
 const sessionLock = redis && new RedisSessionLock(redis, log);
 
 // Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
