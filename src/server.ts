@@ -188,6 +188,7 @@ const codeChanges =
     sre: cfg.writeControls.sre,
     gitlabUrl: cfg.gitlab!.baseUrl,
     api: new GitlabApi({ baseUrl: cfg.gitlab!.baseUrl, token: cfg.secrets.gitlabPublishToken! }),
+    commentBot: () => gitlabApi!.me(),
     db: database!,
     jobs: new PgWorkspaceJobs(),
     sessions: new PgSessions(),

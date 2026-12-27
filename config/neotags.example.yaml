@@ -245,8 +245,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #                                 #   description: production, payments and checkout   # what the model reads to pick a cluster
 #                                 #   keyFromEnv: CLUSTER_A_KEY   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
 # jobQueue:                       # coding and review job runners (docs/design/019 §2), dialing out to peerRelay.port; needs database.
-#   runners: {}                   # Off while empty (nothing enqueues jobs yet). One entry per runner, for example:
-#                                 # review-pod: { keyFromEnv: REVIEW_RUNNER_KEY, kinds: [review] }   # >= 32 chars, its own
+#   runners: {}                   # Off while empty; codeChanges enqueues `code` jobs. One entry per runner, for example:
+#                                 # coder-1: { keyFromEnv: CODE_RUNNER_KEY, kinds: [code] }   # >= 32 chars, its own
 #                                 #   nextKeyFromEnv: optional, for rotation; kinds: code | review
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:

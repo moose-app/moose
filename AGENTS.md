@@ -73,7 +73,7 @@ executor/               executor sidecar image (Python stdlib + bubblewrap): san
 .github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR neotags-executor)
 ```
 
-Planned (don't pre-build): triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); the other entries recording into sessions, and tasks in PostgreSQL (the pool, migrations, the contracts in `src/store/`, the session store and the job queue are built), and publishing a coding job's patch and the review runner (docs/design/019).
+Planned (don't pre-build): triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); the other entries recording into sessions, and tasks in PostgreSQL (the pool, migrations, the contracts in `src/store/`, the session store and the job queue are built), and the review runner (docs/design/019).
 
 ## Vocabulary
 

@@ -87,6 +87,31 @@ describe("a patch", () => {
     expect(() => check({}, { "conf.yaml": content })).toThrow("secret");
   });
 
+  it.each([
+    ["a GitLab token", `t: ${"glpat"}-abcdefghij1234567890\n`],
+    ["a random key under no telling name", `x = "${"q7Rk2mZp9LwX4tVb8NcJ"}${"6yHd3sFg5aQe1uOi0PzY"}"\n`],
+    ["a password in a reference-like key", `password_file: ${"Sup3rS3cret"}Value\n`],
+    ["a numeric password", `password: ${"12345678"}\n`],
+    ["a token after a harmless line", `secretName: app-tls\napi_key: "${"abc123def456"}"\n`],
+    ["a token named like a reference", `secretName: ${"xoxb"}-1234567890-abcdefghij\n`],
+    ["a passphrase as a file", `secret_file: ${"correcthorse"}battery\n`],
+    ["URL credentials", `u: postgres://app:${"s3cretpw"}@db/x\n`],
+  ])("may not add %s", (_, content) => {
+    expect(() => check({}, { "conf.yaml": content })).toThrow(/secret in conf\.yaml \(/);
+  });
+
+  it.each([
+    ["a secret's name", "conf.yaml", "tls:\n  - secretName: my-app-tls\n  - secretName: grafana\n  - secretName: app-tls-v2\n"],
+    ["a token limit", "conf.yaml", "max_tokens: 100000\ntoken_ttl_seconds: 3600\n"],
+    ["a nested YAML key", "conf.yaml", "secret:\n  secretName: app-tls\n"],
+    ["a variable and a lookup", "app.py", 'token = os.environ["TOKEN"]\npassword = $DB_PASSWORD\n'],
+    ["a token file", "conf.yaml", "tokenFile: /var/run/secrets/token\n"],
+    ["a go.sum", "go.sum", "golang.org/x/net v0.1.0 h1:hFmQ3nwq5ZmsmyUlKYAlKmnJXcPJkOxTr8Qo0yqVeCE=\n"],
+    ["a lockfile", "package-lock.json", `  "integrity": "sha512-${"9Zr3bQk1XyTmP7aLcVd2".repeat(4)}abcdef=="\n`],
+  ])("may add %s", (_, path, content) => {
+    expect(() => check({}, { [path]: content })).not.toThrow();
+  });
+
   it("may not be binary, a link, too big, or name an unsafe path", () => {
     expect(() => check({}, { "a.bin": Buffer.from([0, 1, 2]) })).toThrow("binary");
     expect(() => check({}, { a: "1\n", b: "2\n" }, { maxFiles: 1 })).toThrow("at most 1");
@@ -109,7 +134,7 @@ describe("publishing", () => {
   const cfg = codeChangesSchema.parse({ repos: { app: { project: "group/app", denyPaths: ["terraform/**"] } } });
   const change = { id: "c1", repo: "app", project: "group/app", branch: "moose/c1", targetBranch: "main", requester: "sre", instruction: "raise it", headSha: null } as CodeChange;
   const base = "a".repeat(40);
-  const run = (path: string, o: { visibility?: string; level?: number; ci?: Record<string, string> } = {}) => {
+  const run = (path: string, o: { visibility?: string; level?: number; ci?: Record<string, string>; bot?: number } = {}) => {
     const written: unknown[] = [];
     const api = {
       me: async () => ({ id: 1, username: "bot" }),
@@ -118,12 +143,15 @@ describe("publishing", () => {
       branch: async () => undefined,
       file: async (_p: string, file: string) => (o.ci?.[file] === undefined ? undefined : { content: Buffer.from(o.ci[file]).toString("base64"), last_commit_id: base }),
       commit: async (_p: string, c: unknown) => (written.push(c), { id: "b".repeat(40) }),
+      mergeRequest: async () => undefined,
       mergeRequestFrom: async () => undefined,
       createMergeRequest: async (_p: string, m: unknown) => (written.push(m), { iid: 1, web_url: "u", state: "opened" }),
       describeMergeRequest: async () => {},
-    } as PublishApi;
+    } as unknown as PublishApi;
     const patch = { base, diff: diffOf({}, { [path]: "x\n" }).toString("base64") };
-    return { written, done: createPublisher({ cfg, api }).publish(change, { id: "j1", base }, { status: "finished", checks: [], patch, claim: "/merge\n@all done" }) };
+    const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: o.bot ?? 2 }) });
+    const hooks = { gate: async () => undefined, committed: async () => {} };
+    return { written, done: publisher.publish(change, { id: "j1", base }, { status: "finished", checks: [], patch, claim: "/merge\n@all ![](https://x.example/?d=1) ``` done" }, hooks) };
   };
 
   it("commits to the change's branch and opens a draft that says no check ran", async () => {
@@ -133,21 +161,34 @@ describe("publishing", () => {
     const mr = written[1] as { title: string; description: string };
     expect(mr.title).toBe("Draft: raise it");
     expect(mr.description).toContain("No checks were run");
-    expect(mr.description).toContain("> \\/merge");
-    expect(mr.description).not.toContain("@all");
+    // The agent's words are one code block: nothing in them is live.
+    expect(mr.description).toContain("````text\n/merge\n@all ![](https://x.example/?d=1) ``` done\n````");
   });
 
   it.each([
     ["a public project", "a", { visibility: "public" }, "public"],
     ["an account above Developer", "a", { level: 40 }, "Developer"],
     ["a denied path of the repository", "terraform/main.tf", {}, "CI or protected"],
-    ["a file the CI includes", "build/steps.yml", { ci: { ".gitlab-ci.yml": "include:\n  - local: /build/*.yml\n" } }, "CI or protected"],
+    ["a file the CI includes", "build/steps.yml", { ci: { ".gitlab-ci.yml": "include:\n  - local: /build/steps.yml\n" } }, "CI or protected"],
     ["a file an included file includes", "x/y.yml", { ci: { ".gitlab-ci.yml": "include: a.yml\n", "a.yml": "job:\n  trigger:\n    include:\n      - local: x/y.yml\n" } }, "CI or protected"],
+    ["the comment account as publisher", "a", { bot: 1 }, "second one"],
+    ["a glob include", "a", { ci: { ".gitlab-ci.yml": "include:\n  - local: ci-config/*.yml\n" } }, "cannot resolve"],
+    ["an include with a variable", "a", { ci: { ".gitlab-ci.yml": "include: /jobs/$STAGE.yml\n" } }, "cannot resolve"],
+    ["a file included through this project's name", "jobs/d.yml", { ci: { ".gitlab-ci.yml": "include:\n  - project: Group/App\n    file: [/jobs/d.yml]\n" } }, "CI or protected"],
+    ["a file included after a spec header", "jobs/d.yml", { ci: { ".gitlab-ci.yml": "spec:\n  inputs: {}\n---\ninclude: jobs/d.yml\n" } }, "CI or protected"],
   ])("refuses %s", async (_, path, o, why) => {
     const { written, done } = run(path, o);
     await expect(done).rejects.toThrow(why);
     expect(written).toEqual([]);
   });
+});
+
+it("does not take a question about a change as a request", () => {
+  for (const text of ["修改了哪些文件？", "修复了吗", "修改了什么"]) {
+    expect(parseMention(`@moose ${text}`, "moose"), text).toBe("question");
+    expect(CHANGE_TRIGGERS.map(trigger).some((t) => t.test(text)), text).toBe(false);
+  }
+  for (const text of ["请帮忙修改副本数", "修改一下阈值"]) expect(parseMention(`@moose ${text}`, "moose"), text).toBe("fix");
 });
 
 it("takes `@bot fix` as a request to change the code", () => {

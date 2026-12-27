@@ -31,7 +31,7 @@ export interface RegistryDeps {
   /** The `tasks` commands; configured only with a database. */
   tasks?: () => Pick<TaskCommands, "run"> | undefined;
   /** Code changes; configured only with `codeChanges`. */
-  codeChanges?: () => Pick<CodeChanges, "request"> | undefined;
+  codeChanges?: () => Pick<CodeChanges, "request" | "mayAsk"> | undefined;
   /** Production actions; configured only with `actions.clusters`. */
   actions?: () => ActionService | undefined;
   /** The run manager, once agent runs are started; agent routes need it. */

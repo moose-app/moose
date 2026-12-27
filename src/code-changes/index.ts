@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type { CodeChangesConfig } from "../config/code-changes.js";
 import { poll, type Poller } from "../db/poll.js";
 import { PermanentError, type Handler } from "../inbox/worker.js";
-import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
+import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabMergeRequest, type GitlabNote } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import { slackText, type SlackMessage, type SlackReader } from "../integrations/slack.js";
 import type { CodeJobSpec } from "../job-queue/protocol.js";
@@ -15,13 +15,13 @@ import { KeyTaken, sessionKey, type Sessions } from "../store/sessions.js";
 import type { Task } from "../task.js";
 import { Refused } from "./patch.js";
 import { checksText, createPublisher, jobResultSchema, type PublishApi } from "./publisher.js";
-import { addChange, findChange, setChange, watched, type CodeChange } from "./store.js";
+import { addChange, cancelled, findChange, setChange, watched, type CodeChange } from "./store.js";
 
 // Change code on request (docs/code-changes.md): an SRE asks in Slack or a merge request comment, a `code` job runs on
 // a coding host, and Moose publishes its patch as a draft merge request. Code decides who, where and whether; the
 // model only writes the patch, in the job.
 
-export const CHANGE_TRIGGERS = ["(?:fix|帮忙修一下|修一下|帮忙修改|修改一下)(?![a-z])[\\s\\S]*"];
+export const CHANGE_TRIGGERS = ["(?:fix|请?(?:帮忙修改|(?:帮忙)?(?:修一下|修改一下)))(?![a-z])[\\s\\S]*"];
 export const JOB_DONE = "job_done";
 
 const MAX_CI_FIXES = 2;
@@ -38,7 +38,9 @@ export interface CodeChangesOptions {
   sre: readonly string[];
   gitlabUrl: string;
   /** The publishing account's client (GITLAB_PUBLISH_TOKEN). */
-  api: PublishApi & Pick<GitlabApi, "mergeRequest" | "pipelineJobs" | "jobTrace">;
+  api: PublishApi & Pick<GitlabApi, "commitParents" | "pipelineJobs" | "jobTrace">;
+  /** The account that posts Moose's comments (GITLAB_TOKEN), which must not be the publishing one. */
+  commentBot: () => Promise<{ id: number }>;
   db: Transactor;
   jobs: WorkspaceJobs;
   sessions: Pick<Sessions, "resolve" | "bind">;
@@ -55,7 +57,7 @@ const clip = (text: string, max: number) => redact(text.replaceAll("\0", "")).te
 export function createCodeChanges(o: CodeChangesOptions) {
   const { cfg, api, db, jobs, log } = o;
   const host = new URL(o.gitlabUrl).host;
-  const publisher = createPublisher({ cfg, api });
+  const publisher = createPublisher({ cfg, api, commentBot: o.commentBot });
   const slug = o.botName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "moose";
 
   const say = (tx: Tx, key: string, sessionId: string, target: CodeChange["replyTo"], text: string) =>
@@ -75,11 +77,26 @@ export function createCodeChanges(o: CodeChangesOptions) {
     return named.length === 1 ? named[0] : !named.length && names.length === 1 ? names[0] : undefined;
   }
 
+  const mayAsk = (user: string) => o.sre.includes(user);
+
+  const needsPerson = (zh: boolean, url: string | null) => (zh ? `请人工处理：${url}` : `A person needs to take this: ${url}`);
+
+  const working = (zh: boolean) => (zh ? "开始按意见修改，完成后我会更新这个 MR。" : "Working on it; I'll update this merge request.");
+
+  /** A run that published nothing. An automatic fix has no asker waiting, so a person is told where the request came from. */
+  async function end(tx: Tx, job: Job, change: CodeChange, text: string): Promise<void> {
+    const ci = job.idempotencyKey.startsWith("ci:");
+    const message = ci ? `${text}\n${needsPerson(change.replyTo.lang === "zh", change.mrUrl)}` : text;
+    await setChange(tx, change.id, { state: change.mrIid ? "open" : "failed" });
+    await say(tx, `code:${job.id}`, change.sessionId, change.replyTo, message);
+    if (ci && change.origin.kind === "slack") await say(tx, `code:${job.id}:origin`, change.sessionId, change.origin, message);
+  }
+
   /** A Slack request; the returned text answers it at once. */
   async function request(task: Task, messages: SlackMessage[], slack: SlackSide | undefined): Promise<string> {
     const zh = answerLang(task.text) === "zh";
     const user = task.actor.id;
-    if (task.viaApp || !o.sre.includes(user)) {
+    if (task.viaApp || !mayAsk(user)) {
       log.warn({ user }, "code change refused: not an SRE");
       return zh ? "只有 SRE（writeControls.sre 中配置的人）可以让我改代码。" : "Only the SREs configured in writeControls.sre can ask me to change code.";
     }
@@ -101,11 +118,12 @@ export function createCodeChanges(o: CodeChangesOptions) {
     });
     const { change, sessionId } = earlier;
     if (change?.mrIid) {
-      const mr = await api.mergeRequest(project, change.mrIid);
-      if (mr.state === "opened" || earlier.busy) {
+      // The change's own project: the configured one may have changed since.
+      const mr = await api.mergeRequest(change.project, change.mrIid);
+      if (mr?.state === "opened" || earlier.busy) {
         return zh
-          ? `本话题已经有一个 MR：${mr.web_url}。要继续修改，请在 MR 上评论 \`@${o.botName} fix …\`。`
-          : `This thread has a merge request already: ${mr.web_url}. To change it further, comment \`@${o.botName} fix …\` on it.`;
+          ? `本话题已经有一个 MR：${change.mrUrl}。要继续修改，请在 MR 上评论 \`@${o.botName} fix …\`。`
+          : `This thread has a merge request already: ${change.mrUrl}. To change it further, comment \`@${o.botName} fix …\` on it.`;
       }
     } else if (earlier.busy) {
       return zh ? "本话题的修改还在进行中，完成后我会在这里回复。" : "I'm still working on this thread's change; I'll answer here when it is done.";
@@ -117,7 +135,8 @@ export function createCodeChanges(o: CodeChangesOptions) {
     // The merge request reaches everyone who reads the repository: a private channel's or DM's other messages stay out.
     const quotable = !task.dm && (await slack.channel(channel)).kind === "public";
     const context = quotable
-      ? clip(messages.filter((m) => m.ts !== task.triggerTs).map((m) => `${m.bot ? "[bot] " : ""}${m.userName}: ${slackText(m.text)}`).join("\n").slice(-MAX_CONTEXT), MAX_CONTEXT)
+      ? // Redacted whole, then cut: a cut through `password=` would leave the bare value. Already decoded by the reader.
+        redact(messages.filter((m) => m.ts !== task.triggerTs).map((m) => `${m.bot ? "[bot] " : ""}${m.userName}: ${m.text}`).join("\n").replaceAll("\0", "")).text.slice(-MAX_CONTEXT)
       : "";
     const instruction = clip(slackText(task.text), MAX_INSTRUCTION);
     const requester = `${(await slack.userName(user)).replace(/[^\p{L}\p{N} ._-]/gu, "")} (Slack ${user})`;
@@ -150,11 +169,16 @@ export function createCodeChanges(o: CodeChangesOptions) {
 
   /** Queues another run on a published change's branch; the returned text says what happened. */
   async function revise(changeId: string, r: { key: string; why: string; replyTo?: CodeChange["replyTo"]; ci?: number }, zh: boolean): Promise<string> {
-    const found = await db.transaction((tx) => findChange(tx, "id = $1", [changeId]));
+    const { found, queued } = await db.transaction(async (tx) => {
+      const found = await findChange(tx, "id = $1", [changeId]);
+      return { found, queued: found?.jobId ? await jobs.get(tx, found.jobId) : undefined };
+    });
     if (!found?.mrIid) return "";
+    // The same comment or pipeline delivered again.
+    if (queued?.idempotencyKey === r.key) return working(zh);
     const mr = await api.mergeRequest(found.project, found.mrIid);
     // A change closed here stays closed, also when its merge request is reopened: the thread may have a newer one.
-    if (mr.state !== "opened" || found.state === "closed") return zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.";
+    if (mr?.state !== "opened" || found.state === "closed") return zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.";
     const head = (await api.branch(found.project, found.branch))?.commit.id;
     if (!head || head !== found.headSha) {
       return zh ? "分支上有别人的提交，为免覆盖，我不再修改它。" : "Someone else committed to the branch, so I won't write to it.";
@@ -176,7 +200,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
           });
           log.info({ change: change.id, ...(r.ci !== undefined && { pipeline: r.ci }) }, "code change revision queued");
         }
-        return zh ? "开始按意见修改，完成后我会更新这个 MR。" : "Working on it; I'll update this merge request.";
+        return working(zh);
       });
     } catch (err) {
       if (!(err instanceof JobActive)) throw err;
@@ -194,7 +218,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
     }
     const change = await db.transaction((tx) => findChange(tx, "project = $1 AND mr_iid = $2", [c.project, c.iid]));
     if (!change) return zh ? "我只修改自己创建的 MR。" : "I only change merge requests I opened.";
-    const bot = await api.me();
+    const bot = await o.commentBot();
     // Others' comments in the discussion are not instructions.
     const earlier = discussion.notes.filter((n) => n.id < note.id && !n.system && (n.author.id === bot.id || cfg.gitlabUsers.includes(n.author.id)));
     const at = note.position?.new_path ? `On ${note.position.new_path}${note.position.new_line ? `:${note.position.new_line}` : ""}. ` : "";
@@ -211,21 +235,23 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const key = `code:${job.id}`;
     // The language of whoever asked for this run.
     const zh = change.replyTo.lang === "zh";
-    const ended = (text: string) => async (tx: Tx) => {
-      await setChange(tx, change.id, { state: change.mrIid ? "open" : "failed" });
-      await say(tx, key, change.sessionId, change.replyTo, text);
-    };
+    const ended = (text: string) => (tx: Tx) => end(tx, job, change, text);
     const report = jobResultSchema.safeParse(job.result);
     if (job.state !== "succeeded" || !report.success) {
       const why = report.success ? (report.data.reason ?? report.data.status) : "the runner gave no usable report";
       return ended(zh ? `代码修改没有完成（${why}），没有发布任何内容。` : `The coding run did not finish (${why}), so nothing was published.`);
     }
-    if (!(await db.transaction((tx) => o.mayWrite(tx)))) {
-      return ended(zh ? "写操作目前已停止（stop 或变更冻结），这次修改没有发布。" : "Writes are stopped or frozen, so this change was not published.");
-    }
+    const gate = () =>
+      db.transaction(async (tx) => {
+        if (!(await o.mayWrite(tx))) return "writes are stopped or frozen";
+        return (await cancelled(tx, change.sessionId, job.createdAt)) ? "the task was cancelled" : undefined;
+      });
     let published;
     try {
-      published = await publisher.publish(change, { id: job.id, base: (job.spec as CodeJobSpec).baseCommit }, report.data);
+      published = await publisher.publish(change, { id: job.id, base: (job.spec as CodeJobSpec).baseCommit }, report.data, {
+        gate,
+        committed: (sha) => db.transaction((tx) => setChange(tx, change.id, { headSha: sha })),
+      });
     } catch (err) {
       if (!(err instanceof Refused)) throw err;
       log.warn({ change: change.id, reason: err.message }, "code change not published");
@@ -269,14 +295,30 @@ export function createCodeChanges(o: CodeChangesOptions) {
     async dead(tx, events, error) {
       for (const e of events) {
         const jobId = String((e.payload as { jobId?: unknown }).jobId);
-        const change = await changeOfJob(tx, jobId);
-        if (!change) continue;
+        const job = await jobs.get(tx, jobId);
+        const change = job && (await changeOfJob(tx, jobId));
+        if (!job || !change) continue;
         log.error({ change: change.id, err: error }, "code change given up");
-        await setChange(tx, change.id, { state: change.mrIid ? "open" : "failed" });
-        await say(tx, `code:${jobId}`, change.sessionId, change.replyTo, "I couldn't publish the change: GitLab kept failing. Ask again later.");
+        const zh = change.replyTo.lang === "zh";
+        const status = /^GitLab: HTTP (\d{3})/.exec(error)?.[1];
+        const code = status ? ` (HTTP ${status})` : "";
+        // As GitlabError.permanent: another attempt meets the same answer.
+        const why = ["400", "403", "422"].includes(status ?? "")
+          ? zh ? `GitLab 拒绝了发布${code}，修复原因之前再试也没有用` : `GitLab refused it${code}; asking again will not help until the cause is fixed`
+          : error.startsWith("GitLab")
+            ? zh ? `GitLab 持续失败${code}，请稍后再试` : `GitLab kept failing${code}; ask again later`
+            : zh ? "Moose 内部出错，请运维查看日志" : "something failed inside Moose; an operator can check its logs";
+        await end(tx, job, change, zh ? `无法发布这次修改：${why}。` : `I couldn't publish the change: ${why}.`);
       }
     },
   };
+
+  /** Whether a failed pipeline ran the commit Moose published; another's failure is theirs to fix. */
+  async function ofHead(change: CodeChange, mr: GitlabMergeRequest, sha: string): Promise<boolean> {
+    if (sha === change.headSha) return true;
+    // A merged-results pipeline runs on a temporary commit that merges the branch's head.
+    return mr.sha === change.headSha && (await api.commitParents(change.project, sha)).includes(change.headSha!);
+  }
 
   async function failedJobs(project: string, pipeline: number): Promise<string> {
     const failed = (await api.pipelineJobs(project, pipeline)).filter((j) => j.status === "failed" && !j.allow_failure).slice(0, 3);
@@ -289,14 +331,23 @@ export function createCodeChanges(o: CodeChangesOptions) {
   }
 
   async function check(change: CodeChange): Promise<void> {
+    // Its job was cancelled, which sends no job_done.
+    if (change.state === "working") {
+      await db.transaction(async (tx) => {
+        const now = await findChange(tx, "id = $1", [change.id]);
+        if (now?.state === "working" && !(await busy(tx, now))) await setChange(tx, now.id, { state: now.mrIid ? "open" : "failed" });
+      });
+      return;
+    }
     const mr = await api.mergeRequest(change.project, change.mrIid!);
-    if (mr.state !== "opened") {
+    if (mr?.state !== "opened") {
       await db.transaction((tx) => setChange(tx, change.id, { state: "closed" }));
       return;
     }
     const p = mr.head_pipeline;
-    // Only a failure of the commit Moose published; another's is theirs to fix.
-    if (!p || p.status !== "failed" || p.sha !== change.headSha || p.id === change.ciPipeline) return;
+    if (!p || p.status !== "failed" || p.id === change.ciPipeline || !(await ofHead(change, mr, p.sha))) return;
+    // A cancelled task gets no automatic run.
+    if (await db.transaction((tx) => cancelled(tx, change.sessionId))) return;
     const zh = change.origin.lang === "zh";
     const at = { kind: "gitlab", project: change.project, iid: change.mrIid!, channel: `${change.project}!${change.mrIid}`, lang: change.origin.lang! };
     const key = `ci:${change.id}:${p.id}`;
@@ -322,6 +373,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
   }
 
   return {
+    mayAsk,
     request,
     fix,
     handler,

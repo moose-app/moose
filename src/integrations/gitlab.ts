@@ -134,8 +134,12 @@ export class GitlabApi {
     return (await this.call<{ id: string }>(`${path(project)}/repository/commits`, commit)).body;
   }
 
-  async mergeRequest(project: string, iid: number): Promise<GitlabMergeRequest> {
-    return (await this.call<GitlabMergeRequest>(`${path(project)}/merge_requests/${iid}`)).body;
+  async mergeRequest(project: string, iid: number): Promise<GitlabMergeRequest | undefined> {
+    return this.found(`${path(project)}/merge_requests/${iid}`);
+  }
+
+  async commitParents(project: string, sha: string): Promise<string[]> {
+    return (await this.found<{ parent_ids?: string[] }>(`${path(project)}/repository/commits/${encodeURIComponent(sha)}`))?.parent_ids ?? [];
   }
 
   async mergeRequestFrom(project: string, branch: string): Promise<GitlabMergeRequest | undefined> {

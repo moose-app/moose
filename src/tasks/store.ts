@@ -376,6 +376,11 @@ export class PgTasks {
       [members],
     );
     const last = rows[0];
+    // A code change's result belongs to its change (src/code-changes/): run or revived here, it would reach nobody.
+    const change = last && (await pgTx(tx).query("SELECT 1 FROM code_changes WHERE job_id = $1", [last.id])).rowCount;
+    if (change && (last!.state !== "succeeded" || task!.state === "failed")) {
+      throw new TaskRefused("conflict", "a code change cannot be retried here; ask again in its thread or on its merge request");
+    }
     // A dead event is the failure to run again only if it is newer than the last job's outcome.
     const event = await this.d.inbox.revive(tx, members, last?.changed_at);
     let again: { job?: string; event?: string } = event ? { event } : {};

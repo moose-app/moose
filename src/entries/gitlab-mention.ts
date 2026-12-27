@@ -86,7 +86,7 @@ export function parseMention(text: string, username: string): GitlabCommand | un
   const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const mention = new RegExp(`(?<![\\w.@/-])@${name}(?![\\w-]|\\.\\w)`, "gi");
   const review = /[^\S\n]*(?:[,:][^\S\n]*)?review\b/iy;
-  const fix = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(?:please[^\S\n]+)?fix\b|(?:请|帮忙)?修)/iy;
+  const fix = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(?:please[^\S\n]+)?fix\b|请?(?:帮忙修改|(?:帮忙)?(?:修一下|修改一下)))/iy;
   let found: GitlabCommand | undefined;
   for (const m of own.matchAll(mention)) {
     found ??= "question";

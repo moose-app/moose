@@ -114,8 +114,40 @@ export function checkPatch(files: FileChange[], o: { bytes: number; maxBytes: nu
   if (files.length > o.maxFiles) throw new Refused(`the patch changes ${files.length} files; at most ${o.maxFiles} are published`);
   const denied = files.find((f) => o.denied.some((p) => pathMatches(p, f.path)));
   if (denied) throw new Refused(`the patch changes ${denied.path}, a CI or protected file`);
-  const added = files.map((f) => [f.path, ...f.hunks.flatMap((h) => h.lines.filter((l) => l.startsWith("+")).map((l) => l.slice(1)))].join("\n")).join("\n");
-  if (redact(added).count > 0) throw new Refused("the patch adds what looks like a secret");
+  for (const f of files) {
+    const added = f.hunks.flatMap((h) => h.lines.filter((l) => l.startsWith("+")).map((l) => l.slice(1))).join("");
+    const found = secretsIn(f.path, `${f.path}\n${added}`);
+    if (found.length) throw new Refused(`the patch adds what looks like a secret in ${f.path} (${found.join(", ")})`);
+  }
+}
+
+// redact() over-matches by design. A publish refused costs a run, so these known non-secrets are set aside first; the
+// value of an assignment is still scanned for token shapes and randomness.
+const ASSIGNMENT = /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?=(["']?\s*[:=]\s*["']?)([^\s"'`,;]{6,}))/gi;
+
+function harmless(key: string, separator: string, value: string): boolean {
+  // The next line's YAML key.
+  if (separator.includes("\n") && value.endsWith(":")) return true;
+  // A variable or a lookup, not the value itself.
+  if (/^(?:\$\{?[A-Za-z_]\w*\}?$|<[\w .-]+>$|(?:os\.environ|os\.getenv|os\.Getenv|process\.env)\b)/.test(value)) return true;
+  // A limit: max_tokens: 100000.
+  if (/^\d+$/.test(value) && /(?:tokens|ttl|limit|length|len|count|size|timeout|seconds|sec|ms|days|hours|minutes|expiry|expiration)$/i.test(key)) return true;
+  // A reference: secretName: app-tls, tokenFile: /var/run/token.
+  // A word, or words and numbers joined by - or . ; a path for a file.
+  const resource = /^(?:[a-z]+|[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+)$/.test(value);
+  return /(?:name|ref)s?$/i.test(key) ? resource : /(?:file|path)$/i.test(key) && /^[a-z0-9_.-]*[./][a-z0-9_./-]*$/.test(value);
+}
+
+/** The redact() patterns that match in what a file gains. */
+export function secretsIn(path: string, added: string): string[] {
+  // Lockfile integrity hashes.
+  let text = added.replace(/\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{27,}={0,2}/g, "hash");
+  if (/(?:^|\/)go\.sum$/.test(path)) text = text.replace(/\bh1:[A-Za-z0-9+/]{43}=/g, "hash");
+  // Renaming the key stops the assignment pattern alone; the value stays.
+  text = text.replace(ASSIGNMENT, (key: string, _: string, separator: string, value: string) => (harmless(key, separator, value) ? "x" : key));
+  const found = new Set<string>();
+  redact(text, { onMatch: (name) => found.add(name) });
+  return [...found];
 }
 
 /** The file after the change; every context and removed line must be where the patch says. */

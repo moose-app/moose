@@ -210,13 +210,14 @@ export function tasksRoute(hooks: () => Pick<TaskCommands, "run"> | undefined, s
 }
 
 /** Change code and open a draft merge request (src/code-changes/), answered in the thread, never chosen by the model. */
-export function codeChangeRoute(hooks: () => Pick<CodeChanges, "request"> | undefined, slack: Parameters<CodeChanges["request"]>[2], notifier: Notifier): Route {
+export function codeChangeRoute(hooks: () => Pick<CodeChanges, "request" | "mayAsk"> | undefined, slack: Parameters<CodeChanges["request"]>[2], notifier: Notifier): Route {
   return {
     name: "code-change",
     kind: "code",
     description: "Change code in an allowed repository and open a draft merge request (SREs only): `fix <what>`.",
     triggers: [],
-    available: () => !!hooks(),
+    // Others' "fix …" goes to the routes that had it before.
+    available: (c) => !!hooks()?.mayAsk(c.user),
     offered: () => false,
     async run(task, c) {
       const h = hooks();

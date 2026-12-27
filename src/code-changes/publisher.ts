@@ -1,4 +1,4 @@
-import { parse as parseYaml } from "yaml";
+import { parseAllDocuments } from "yaml";
 import { z } from "zod";
 import type { CodeChangesConfig } from "../config/code-changes.js";
 import type { GitlabApi, GitlabCommitAction, GitlabMergeRequest } from "../integrations/gitlab.js";
@@ -27,7 +27,7 @@ export type CodeJobReport = z.infer<typeof jobResultSchema>;
 
 export type PublishApi = Pick<
   GitlabApi,
-  "me" | "member" | "project" | "branch" | "file" | "commit" | "mergeRequestFrom" | "createMergeRequest" | "describeMergeRequest"
+  "me" | "member" | "project" | "branch" | "file" | "commit" | "mergeRequest" | "mergeRequestFrom" | "createMergeRequest" | "describeMergeRequest"
 >;
 
 export interface Published {
@@ -42,6 +42,13 @@ const quoted = (text: string, max: number) =>
     .map((l) => `> ${l}`)
     .join("\n");
 
+/** Untrusted text shown as it is: no link, image, mention or quick action is live in a code block. */
+const fenced = (text: string, max: number) => {
+  const body = redact(text).text.slice(0, max).replace(/\r\n|[\r\u2028\u2029]/g, "\n");
+  const fence = "`".repeat(Math.max(2, ...(body.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+  return `${fence}text\n${body}\n${fence}`;
+};
+
 export const checksText = (checks: CodeJobReport["checks"]): string =>
   checks.length
     ? checks.map((c) => `- ${c.name.replace(/[^\w .:-]/g, "?")}: ${c.status.replace(/[^\w]/g, "?")}`).join("\n")
@@ -52,34 +59,74 @@ function description(change: CodeChange, report: CodeJobReport): string {
     `Requested by: ${inert(change.requester)}`,
     `Request:\n${quoted(change.instruction, 4000)}`,
     `Checks run by the runner on this patch:\n${checksText(report.checks)}`,
-    ...(report.claim ? [`The coding agent's own summary (not verified):\n${quoted(report.claim, 4000)}`] : []),
+    ...(report.claim ? [`The coding agent's own summary (not verified):\n${fenced(report.claim, 4000)}`] : []),
     ...(report.costUsd !== undefined ? [`Model cost of the last run: $${report.costUsd.toFixed(2)}`] : []),
     "A person reviews and merges this. The requester's approval alone is not enough: someone else must approve too.",
     `Change \`${change.id}\`.`,
   ].join("\n\n");
 }
 
-/** Local paths and globs named by `include` anywhere in a CI file. */
-function includesOf(doc: unknown, out: string[] = [], depth = 0): string[] {
+function unresolved(value: unknown): never {
+  throw new Refused(`the CI configuration includes ${JSON.stringify(value)}, which I cannot resolve to one file, so I cannot tell which files to protect`);
+}
+
+/** A path of this repository that an include names. A glob or variable may name any file, so it is refused. */
+function localPath(value: unknown): string {
+  if (typeof value !== "string" || /[*$]/.test(value)) unresolved(value);
+  return value.replace(/^(?:\.?\/)+/, "");
+}
+
+/** Whether `name` is this project, as a CI file may write it. */
+const isProject = (name: string, project: string) => name.toLowerCase() === project.toLowerCase() || /^\$\{?CI_PROJECT_PATH\}?$/.test(name);
+
+/** This repository's files named by `include` anywhere in a CI file. */
+function includesOf(doc: unknown, project: string, out: string[] = [], depth = 0): string[] {
   if (depth > 20 || doc === null || typeof doc !== "object") return out;
   for (const [key, value] of Object.entries(doc)) {
     if (key === "include") {
       for (const item of [value].flat()) {
-        const local = typeof item === "string" ? item : (item as { local?: unknown } | null)?.local;
-        if (typeof local === "string" && !local.includes("://")) out.push(local.replace(/\$\{?\w+\}?/g, "*"));
+        if (typeof item === "string") {
+          if (!item.includes("://")) out.push(localPath(item));
+          continue;
+        }
+        const { local, project: from, file, component, remote } = (item ?? {}) as Record<string, unknown>;
+        if (local !== undefined) out.push(localPath(local));
+        if (from !== undefined) {
+          if (typeof from === "string" && isProject(from, project)) out.push(...[file].flat().map(localPath));
+          else if (typeof from !== "string" || from.includes("$")) unresolved(from);
+        }
+        // This project named through a URL or a component: which file that is, I cannot tell.
+        for (const via of [component, remote]) {
+          if (typeof via === "string" && (via.toLowerCase().includes(project.toLowerCase()) || /\$\{?CI_PROJECT_/.test(via))) unresolved(via);
+        }
       }
     }
-    includesOf(value, out, depth + 1);
+    includesOf(value, project, out, depth + 1);
   }
   return out;
 }
 
-export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi }) {
+/** The CI file of the project's own repository; undefined when it lives elsewhere. */
+function ciPath(configured: string, project: string): string | undefined {
+  const [path, from] = (configured || ".gitlab-ci.yml").split("@");
+  if (path!.includes("://") || (from !== undefined && !isProject(from.split(":")[0]!, project))) return undefined;
+  return path!.replace(/^(?:\.?\/)+/, "");
+}
+
+export interface PublishHooks {
+  /** Why nothing may be written now; asked right before each write. */
+  gate: () => Promise<string | undefined>;
+  /** The change's commit is on its branch. */
+  committed: (sha: string) => Promise<void>;
+}
+
+export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi; commentBot: () => Promise<{ id: number }> }) {
   const { cfg, api } = o;
 
   /** The publishing account must not be able to merge into or push to a protected branch. */
   async function checkAccount(project: string): Promise<void> {
     const me = await api.me();
+    if (me.id === (await o.commentBot()).id) throw new Refused("the publishing account is the comment account; it must be a second one");
     const member = await api.member(project, me.id);
     if (!member || member.access_level !== DEVELOPER) throw new Refused("the publishing account must be a Developer of the project, no more and no less");
   }
@@ -96,21 +143,25 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi }) 
     }
   }
 
-  /** The project's CI file and every local file it includes. */
+  /** The project's CI file and every file of this repository it includes. */
   async function ciFiles(project: string, root: string, ref: string): Promise<string[]> {
     const paths = [root];
     for (let i = 0; i < paths.length && i < MAX_CI_FILES; i++) {
-      // A glob names no single file to read; it is refused as it stands.
-      if (paths[i]!.includes("*")) continue;
-      const file = await api.file(project, paths[i]!.replace(/^\//, ""), ref);
+      const file = await api.file(project, paths[i]!, ref);
+      // A missing include stays listed: creating it would change the CI configuration.
       if (!file) continue;
-      let doc: unknown;
+      let docs: unknown[];
       try {
-        doc = parseYaml(Buffer.from(file.content, "base64").toString("utf8"), { logLevel: "error", merge: true });
+        // A `spec:` header makes a second document.
+        const parsed = parseAllDocuments(Buffer.from(file.content, "base64").toString("utf8"), { logLevel: "error", merge: true });
+        docs = [parsed].flat().map((d) => {
+          if (d.errors.length) throw d.errors[0];
+          return d.toJS();
+        });
       } catch {
         throw new Refused(`I cannot read the CI file ${paths[i]}, so I cannot tell which files it includes`);
       }
-      for (const p of includesOf(doc)) if (!paths.includes(p)) paths.push(p);
+      for (const p of includesOf(docs, project)) if (!paths.includes(p)) paths.push(p);
     }
     if (paths.length > MAX_CI_FILES) throw new Refused("the CI configuration includes too many files to check");
     return paths;
@@ -135,7 +186,7 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi }) 
    * Commits the report's patch on `base` to the change's branch and opens or updates its merge request. Safe to run
    * again for the same job: a commit or merge request already there is found, not made twice.
    */
-  async function publish(change: CodeChange, job: { id: string; base: string }, report: CodeJobReport): Promise<Published> {
+  async function publish(change: CodeChange, job: { id: string; base: string }, report: CodeJobReport, hooks: PublishHooks): Promise<Published> {
     const { project, branch } = change;
     const repo = cfg.repos[change.repo];
     if (!repo || repo.project !== project) throw new Refused("that repository is not allowed any more");
@@ -154,22 +205,29 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi }) 
       if (head ? head.id !== change.headSha || head.id !== job.base : change.headSha !== null) {
         throw new Refused(`someone else changed or removed \`${branch}\`, so I did not write to it`);
       }
+      // The branch outlives a closed merge request: nothing goes onto a rejected change.
+      if (change.mrIid && (await api.mergeRequest(project, change.mrIid))?.state !== "opened") throw new Refused("the merge request is merged or closed");
       const diff = Buffer.from(report.patch.diff, "base64");
       const files = parsePatch(diff);
-      const ci = info.ci_config_path || ".gitlab-ci.yml";
-      const denied = [...DENIED_PATHS, ...repo.denyPaths, ...(ci.includes("@") || ci.includes("://") ? [] : await ciFiles(project, ci, job.base))];
+      const ci = ciPath(info.ci_config_path ?? "", project);
+      const denied = [...DENIED_PATHS, ...repo.denyPaths, ...(ci ? await ciFiles(project, ci, job.base) : [])];
       checkPatch(files, { bytes: diff.length, maxBytes: cfg.maxPatchBytes, maxFiles: cfg.maxFiles, denied });
-      sha = (
-        await api.commit(project, {
-          branch,
-          ...(!head && { start_sha: job.base }),
-          commit_message: `Change requested through Moose\n\nChange: ${change.id}\n${marker}`,
-          actions: await actions(project, files, job.base),
-        })
-      ).id;
+      const commit = {
+        branch,
+        ...(!head && { start_sha: job.base }),
+        commit_message: `Change requested through Moose\n\nChange: ${change.id}\n${marker}`,
+        actions: await actions(project, files, job.base),
+      };
+      const held = await hooks.gate();
+      if (held) throw new Refused(held);
+      sha = (await api.commit(project, commit)).id;
     }
+    // Known before the merge request: a failure from here on must not make the branch look like someone else's.
+    await hooks.committed(sha);
     const text = description(change, report);
     const existing = await api.mergeRequestFrom(project, branch);
+    const held = await hooks.gate();
+    if (held) throw new Refused(`${held}; the commit is on \`${branch}\`, and I did not ${existing ? "update" : "open"} a merge request`);
     if (existing) {
       await api.describeMergeRequest(project, existing.iid, text);
       return { sha, mr: existing };

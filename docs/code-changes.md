@@ -8,15 +8,18 @@ request. Moose never merges or approves. Off without the block.
 
 | From | How | Who may |
 |---|---|---|
-| Slack | `@bot fix <what>` (also `修一下…`). Name the repository when several are configured | users in `writeControls.sre`; not a message an app posted |
+| Slack | `@bot fix <what>` (also `修一下…`, `帮忙修改…`, `修改一下…`). Name the repository when several are configured | users in `writeControls.sre`; not a message an app posted. Others' `fix …` is routed as without `codeChanges` |
 | A merge request Moose opened | a comment `@bot fix <what>` | project members (`gitlab.minAccessLevel`) whose GitLab user id is in `codeChanges.gitlabUsers` |
 
 - One thread has one merge request per repository: a second request gets its link. Once it is merged or closed, a
   new request opens another.
 - A comment revises the branch and the same merge request, and is refused when anyone else has committed to the branch.
 - A failed pipeline on Moose's commit starts a fix with the failed jobs' logs, at most twice; then Moose asks for a
-  person, on the merge request and in the Slack thread.
-- A `writes` stop or change freeze ([write controls](write-controls.md)) starts nothing and publishes nothing.
+  person, on the merge request and in the Slack thread. An automatic fix that publishes nothing says the same.
+- A `writes` stop or change freeze ([write controls](write-controls.md)) is asked before the job is queued and again
+  before the commit and before the merge request.
+- Cancelling the task stops publishing and automatic fixes. A code change cannot be retried from the task center: ask
+  again.
 
 The merge request reaches everyone who reads the repository, so only the thread of a **public** channel is given to the
 job (design 019 §2). From a private channel or a DM, the job gets the request's own message only.
@@ -35,20 +38,25 @@ config:
 - `repos` keys are the names in the coding runner's own `repos`; `project` is one of `gitlab.projects`.
 - It needs `database`, `gitlab`, a `jobQueue` runner of kind `code` and `writeControls.sre`.
 - `GITLAB_PUBLISH_TOKEN` (`api` scope) is a **second** bot account, a **Developer** of each project, neither more nor
-  less: Moose refuses to publish otherwise, and refuses the same token as `GITLAB_TOKEN`.
+  less: Moose refuses to publish otherwise, and refuses the same token or the same account as `GITLAB_TOKEN`.
 
 ## What is published
 
 Moose pushes through GitLab's API to a branch `<bot name>/<id>` and refuses a patch that:
 
 - changes CI configuration (`.gitlab-ci*.yml`, `*.gitlab-ci.yml`, `.gitlab/`, `.github/`, `ci/`, `.ci/`,
-  `Jenkinsfile`, the project's CI file and every local file it includes), `CODEOWNERS`, `.gitmodules` or `denyPaths`;
-- adds what looks like a secret;
+  `Jenkinsfile`, the project's CI file and every file of the repository it includes), `CODEOWNERS`, `.gitmodules` or
+  `denyPaths`. **Every publish is refused** while the CI configuration has an include Moose cannot resolve to one file:
+  a glob, a variable, or this project named by a `remote` URL or a `component`;
+- adds what looks like a secret; the answer names the file and the pattern. References such as `secretName: app-tls`,
+  token limits, variable lookups and lockfile or `go.sum` hashes are not secrets;
 - holds a binary file, a link, a submodule, a mode change, a new executable or a file name that needs quoting;
 - is over `maxFiles` or `maxPatchBytes`;
+- is for a merge request that is merged or closed;
 - targets a public project (no step yet for a person to approve the diff first).
 
-The description names the requester and lists the runner's checks, or says that none ran.
+The description names the requester and lists the runner's checks, or says that none ran. The coding agent's summary is
+in a code block, so that nothing in it is a live link or image.
 
 ## Set in GitLab
 

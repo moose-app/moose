@@ -45,7 +45,30 @@ export async function findChange(tx: Tx, where: string, values: unknown[]): Prom
 }
 
 export async function watched(tx: Tx): Promise<CodeChange[]> {
-  return (await pgTx(tx).query<CodeChange>(`SELECT ${COLUMNS} FROM code_changes WHERE state = 'open' AND mr_iid IS NOT NULL ORDER BY created_at`)).rows;
+  return (
+    await pgTx(tx).query<CodeChange>(
+      `SELECT ${COLUMNS} FROM code_changes WHERE state = 'open' AND mr_iid IS NOT NULL
+         OR state = 'working' AND EXISTS (SELECT 1 FROM workspace_jobs j WHERE j.id = code_changes.job_id AND j.state = 'cancelled')
+       ORDER BY created_at`,
+    )
+  ).rows;
+}
+
+/** Whether a person cancelled the task of the session, or of one merged with it; after `since` if given. */
+export async function cancelled(tx: Tx, sessionId: string, since?: Date): Promise<boolean> {
+  const { rows } = await pgTx(tx).query(
+    `WITH RECURSIVE up AS (
+       SELECT id, merged_into FROM sessions WHERE id = $1
+       UNION SELECT s.id, s.merged_into FROM sessions s JOIN up ON s.id = up.merged_into
+     ), tree AS (
+       SELECT id FROM up WHERE merged_into IS NULL
+       UNION SELECT s.id FROM sessions s JOIN tree t ON s.merged_into = t.id
+     )
+     SELECT 1 FROM tasks WHERE session_id IN (SELECT id FROM tree) AND cancelled_at IS NOT NULL
+       AND ($2::timestamptz IS NULL OR cancelled_at > $2)`,
+    [sessionId, since ?? null],
+  );
+  return rows.length > 0;
 }
 
 export async function addChange(tx: Tx, c: Pick<CodeChange, "id" | "sessionId" | "repo" | "project" | "branch" | "targetBranch" | "requester" | "instruction" | "jobId" | "origin">): Promise<void> {
