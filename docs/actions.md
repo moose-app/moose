@@ -140,7 +140,7 @@ from before the restart are judged, so keep `settleMinutes` above 5 for PromQL. 
 - a PromQL rule that needs more than one series to fire (its trigger threshold), since Moose does not count them;
 - one group of a SQL rule with some rows of its own, but not enough to pass the threshold, or none under the rule's own
   `LIMIT`;
-- groups of a SQL rule beyond the first 10 of a burst, unless one of those 10 fires;
+- groups of a SQL rule beyond the first 10 of a burst, unless all 10 fire or a firing one names the Deployment;
 - a burst where only some groups still fire and none names the Deployment. Groups whose `namespace`, `cluster` or
   `deployment` label (or its `k8s_…_name` form) names something else are left out, unless every group does.
 

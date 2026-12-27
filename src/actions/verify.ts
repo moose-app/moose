@@ -176,6 +176,7 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
   let minutes = Math.min(period, passed);
 
   let states: (boolean | undefined)[];
+  let asked = groups.length;
   if (q.type === "promql" && typeof q.promql === "string") {
     const op = OPERATORS[String(q.promql_condition?.operator)];
     const value = Number(q.promql_condition?.value ?? NaN);
@@ -229,8 +230,9 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
     };
     // A few at a time, and not every group of a burst: each is a search of the whole rule, and the claim has a limit.
     states = groups.map(() => undefined);
-    for (let i = 0; i < Math.min(groups.length, MAX_SQL_GROUPS); i += SQL_AT_ONCE) {
-      const batch = groups.slice(i, Math.min(i + SQL_AT_ONCE, MAX_SQL_GROUPS));
+    asked = Math.min(groups.length, MAX_SQL_GROUPS);
+    for (let i = 0; i < asked; i += SQL_AT_ONCE) {
+      const batch = groups.slice(i, Math.min(i + SQL_AT_ONCE, asked));
       states.splice(i, batch.length, ...(await Promise.all(batch.map(count))));
     }
   } else return unknown("Moose can only repeat PromQL and logs SQL rules");
@@ -238,7 +240,7 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
   const firing = groups.filter((_, i) => states[i] === true);
   if (firing.length) {
     // Of several groups that do not all fire, the firing ones may be another service's.
-    const ours = groups.length === 1 || firing.length === groups.length || firing.some(own);
+    const ours = groups.length === 1 || firing.length === asked || firing.some(own);
     if (ours) return { status: "firing", detail: `past its threshold in the last ${minutes} min` };
     const named = firing.map((g) => Object.entries(g).map(([k, v]) => `${k}=${v}`).join(",")).join("; ");
     return unknown(`still past its threshold for ${named}, which may not be this Deployment's`);

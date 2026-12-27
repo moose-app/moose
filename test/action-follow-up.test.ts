@@ -222,6 +222,11 @@ describe("the alert's rule after a restart", () => {
     expect({ asked, most, status: got.status }).toEqual({ asked: 10, most: 5, status: "unknown" });
   });
 
+  it("reads still firing when every group it asked about fires, however many there are", async () => {
+    const pods = { ...alert, groups: Array.from({ length: 15 }, (_, i) => ({ pod: `p${i}` })) };
+    expect((await check(sql, count(60), 6, pods)).status).toBe("firing");
+  });
+
   it("does not call it clear before the rule's whole window has passed since the restart", async () => {
     expect(await check(promql, 0, 8)).toMatchObject({ status: "unknown", detail: expect.stringContaining("looks back 5 min") });
     expect((await check(promql, 1, 8)).status).toBe("firing");
