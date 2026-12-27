@@ -59,7 +59,7 @@ executor/               executor sidecar image (Python stdlib + bubblewrap): san
 .github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR neotags-executor)
 ```
 
-Planned (don't pre-build): review skills (pi `Agent` + tools through the tool guard); triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2).
+Planned (don't pre-build): triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); PostgreSQL for workflow state (`src/db/`: pool, migrations) with sessions, tasks and jobs, and coding jobs on EC2 and review jobs, each claimed by its runner (docs/design/019).
 
 ## Vocabulary
 
@@ -78,6 +78,9 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 | **peer agent** | Another team's AI agent reached over the relay (`src/peers/`, docs/design/015): a team's `qa`, `path`, `topology`, `versions` skills, consulted from triage through `ask_peer`. Not a route in phase 1 (delegation in Slack is phase 2) | "agent route", "MCP server" |
 | **requester** | The Slack user an agent run acts for: identified from the Slack event's user via `users.info` (never from model text) and named per call in a signed JWT to MCP servers with `auth: requester` (`src/mcp/requester.ts`, docs/design/017) | "user" (the run's Slack actor can be a service caller), "peer" |
 | **ephemeral reply** | A route reply visible only to the asker in a channel thread (`postEphemeral`); a DM replies normally (`ephemeral: true` on a route, docs/design/017) | |
+| **session** | One durable investigation or conversation, the work object of docs/design/014 §4: its keys (Slack threads, alerts, merge requests), runs and evidence (docs/design/019; not built) | the RunManager's `sessionId` string, which will map to one of its keys |
+| **task** | Something followed to completion, with a state, owner and next step; at most one per session, derived by code (019; not built) | `Task` in `src/task.ts`, which is one incoming request |
+| **job** | One coding or review execution, queued in PostgreSQL and claimed by a runner outside the bot's process (019; not built) | a routine's run (`runJob`, `src/runs/job.ts`, `POST /internal/v1/runs`) |
 
 Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`, `llm.chains.gate`, `agent.entries`) even where the vocabulary differs.
 
