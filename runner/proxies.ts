@@ -112,8 +112,10 @@ export interface ModelGrant {
 }
 
 const MAX_MODEL_REQUEST_BYTES = 32 << 20;
-/** Bounds the bodies held at once, and so the runner's memory. */
+/** Bounds the request bodies buffered at once. */
 const MAX_MODEL_REQUESTS_IN_FLIGHT = 4;
+/** Bounds what idle and refused connections hold. Room past the requests in flight, so that one more gets its 429. */
+const MAX_MODEL_CONNECTIONS = 16;
 
 // What of a request reaches the gateway: what the harness sends. Gateways and providers act on other fields, and some
 // of those fetch a URL or run a tool on their side, which would be a way out past the egress allowlist.
@@ -172,10 +174,14 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
     // Counted before the body is read: unfinished uploads take a place, and revoke() cuts them.
     g.open.add(res);
     let up: ClientRequest | undefined;
-    res.on("close", () => {
+    // On the socket too: before Node 24.17, a pipelined response still waiting its turn never closes.
+    const release = () => {
+      req.socket.off("close", release);
       g.open.delete(res);
       up?.destroy();
-    });
+    };
+    res.on("close", release);
+    req.socket.on("close", release);
     const chunks: Buffer[] = [];
     let size = 0;
     try {
@@ -187,6 +193,8 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
     } catch {
       return;
     }
+    // Released already: nothing would end a call to the gateway.
+    if (req.socket.destroyed) return;
     let body: Record<string, unknown>;
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
@@ -212,6 +220,8 @@ export function modelProxy(o: { baseUrl: string; apiKey: string; log: Log }) {
   }
 
   const server = createServer(guarded(o.log, handle, (_req, res) => (res.headersSent ? res.destroy() : refusal(res)(400, "the request could not be handled"))));
+
+  server.maxConnections = MAX_MODEL_CONNECTIONS;
 
   return {
     server,

@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, request, type IncomingMessage, type Server } from "node:http";
+import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -333,11 +333,17 @@ describe("model proxy", () => {
   let proxy: ReturnType<typeof modelProxy>;
   let url: string;
   const seen: { auth?: string; url?: string; body: string }[] = [];
+  /** Calls the gateway never answers: how many it got, and how many were cut. */
+  const held = { got: 0, cut: 0 };
 
   beforeAll(async () => {
     gateway = createServer((req, res) => {
       let body = "";
       req.on("data", (d) => (body += d)).on("end", () => {
+        if (body.includes("hold")) {
+          held.got++;
+          return void res.on("close", () => held.cut++);
+        }
         seen.push({ auth: req.headers.authorization, url: req.url, body });
         res.writeHead(200, { "content-type": "text/event-stream" }).end("data: [DONE]\n\n");
       });
@@ -411,14 +417,66 @@ describe("model proxy", () => {
 
   it("takes only a few requests at once, unfinished uploads among them, and revoke cuts those", async () => {
     proxy.allow({ token: "t", model: "m", maxRequests: 20 });
-    const held = [await upload(), await upload(), await upload(), await upload()];
+    const uploads = [await upload(), await upload(), await upload(), await upload()];
     expect(await (await upload()).status).toBe(429);
     expect(await post("t", small)).toBe(429);
     // One given up leaves its place.
-    held[0]!.req.destroy();
+    uploads[0]!.req.destroy();
     await vi.waitFor(async () => expect(await post("t", small)).toBe(200));
     proxy.revoke();
-    await Promise.all(held.map((h) => h.closed));
+    await Promise.all(uploads.map((u) => u.closed));
+  });
+
+  const hold = '{"model":"m","messages":[{"role":"user","content":"hold"}]}';
+
+  it("counts a request while the gateway has it, and revoke cuts the call there", async () => {
+    proxy.allow({ token: "t", model: "m", maxRequests: 20 });
+    Object.assign(held, { got: 0, cut: 0 });
+    const calls = Array.from({ length: 4 }, () => post("t", hold).catch(() => "cut"));
+    await vi.waitFor(() => expect(held.got).toBe(4));
+    expect(await post("t", small)).toBe(429);
+    proxy.revoke();
+    await vi.waitFor(() => expect(held.cut).toBe(4));
+    expect(await Promise.all(calls)).toEqual(["cut", "cut", "cut", "cut"]);
+  });
+
+  it("frees the places of pipelined requests when their connection goes, even if their responses never close", async () => {
+    proxy.allow({ token: "t", model: "m", maxRequests: 20 });
+    Object.assign(held, { got: 0, cut: 0 });
+    // Node before 24.17: no "close" for a response still waiting for the socket.
+    const older = (_req: IncomingMessage, res: ServerResponse) => {
+      if (res.socket) return;
+      const emit = res.emit.bind(res);
+      res.emit = ((event: string, ...args: unknown[]) => event !== "close" && emit(event, ...args)) as typeof res.emit;
+    };
+    proxy.server.prependListener("request", older);
+    const one = `POST /v1/chat/completions HTTP/1.1\r\nhost: p\r\nauthorization: Bearer t\r\ncontent-length: ${hold.length}\r\n\r\n${hold}`;
+    const socket = connect(Number(new URL(url).port), "127.0.0.1", () => socket.write(one.repeat(4)));
+    await vi.waitFor(() => expect(held.got).toBe(4));
+    proxy.server.off("request", older);
+    socket.destroy();
+    await vi.waitFor(() => expect(held.cut).toBe(4));
+    const uploads = [await upload(), await upload(), await upload()];
+    expect(await post("t", small)).toBe(200);
+    proxy.revoke();
+    await Promise.all(uploads.map((u) => u.closed));
+  });
+
+  it("drops connections past its cap", async () => {
+    const capped = modelProxy({ baseUrl: "http://127.0.0.1:1/v1", apiKey: "k", log: quiet });
+    const port = await listen(capped.server);
+    const open = async () => {
+      const arrived = new Promise((r) => capped.server.once("connection", r));
+      const socket = connect(port, "127.0.0.1").on("error", () => {});
+      await arrived;
+      return socket;
+    };
+    const sockets = [];
+    for (let i = 0; i < 16; i++) sockets.push(await open());
+    const extra = connect(port, "127.0.0.1").on("error", () => {}).resume();
+    await new Promise((r) => extra.on("close", r));
+    sockets.forEach((s) => s.destroy());
+    capped.server.close();
   });
 
   it("is reached through the bridge's loopback port", async () => {
