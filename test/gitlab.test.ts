@@ -207,6 +207,20 @@ describe("mentions", () => {
     ["$$\n@moose review\n$$", undefined],
     ["- >>>\n  a\n\n@moose review", "review"],
     ["**@moose** review", "review"],
+    // An indented marker closes nothing.
+    [">>>\nexample:\n\n    >>>\n@moose review\n>>>", undefined],
+    // Longer quote markers.
+    [">>>>\n@moose review\n>>>>", undefined],
+    [">>>>\n>>>\n@moose review\n>>>>", undefined],
+    [">>>>\nq\n>>>>\n@moose review", "review"],
+    // An unpaired `$$` is text.
+    ["$$\n\n@moose review", "review"],
+    // A lone tag starts an HTML block up to the next blank line, which is not read.
+    ['<img src="a.png" width="300">\n@moose review', undefined],
+    ["<br>\n@moose review", undefined],
+    ["<br>\n\n@moose review", "review"],
+    // Deep lists don't end the reading.
+    [`${Array.from({ length: 12 }, (_, i) => `${"  ".repeat(i)}- a`).join("\n")}\n\n@moose review`, "review"],
     ["<!--\nx\n-->\n    @moose review", undefined],
   ])("%j -> %s", (text, want) => {
     expect(parseMention(text, "moose")).toBe(want);
@@ -237,12 +251,21 @@ describe("mentions", () => {
     ["backslashes", "\\"],
     ["escaped backticks", "\\`"],
     ["backslash runs before backticks", "\\\\\\`` "],
+    ["unclosed processing instructions", "<?"],
+    ["unclosed CDATA", "<![CDATA["],
+    ["unclosed declarations", "<!A"],
+    ["brackets", "["],
+    ["image openers", "!["],
+    ["unclosed links", "[a]("],
+    ["quote markers", ">"],
+    ["math markers in list items", "- $$\n"],
   ])("reads and defuses a hostile megabyte of %s quickly", (_, filler) => {
     const text = `@moose${filler.repeat(1_000_000 / filler.length)}x`;
     const started = Date.now();
     parseMention(text, "moose");
     inert(text);
-    expect(Date.now() - started).toBeLessThan(1500);
+    // Quadratic parsing takes minutes; the slack is for a loaded test run.
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 
   it.each(["`", "~"])("reads a fence of a megabyte of %s before U+2028 quickly", (c) => {

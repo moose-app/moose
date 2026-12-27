@@ -5,7 +5,8 @@ import markdownit from "markdown-it";
 
 export type GitlabCommand = "review" | "question";
 
-const markdown = markdownit("commonmark").enable("table");
+// At the preset's 20 levels, a list nested ten deep drops the rest of the comment; `![` costs time per level.
+const markdown = markdownit("commonmark", { maxNesting: 40 }).enable("table");
 
 /** GitLab's `>>>` quote and `$$` math: from a marker on its own line to the next one. The parser emits nothing. */
 markdown.block.ruler.before(
@@ -13,18 +14,23 @@ markdown.block.ruler.before(
   "gitlab_block",
   (state, start, end, silent) => {
     const at = (n: number) => state.src.slice(state.bMarks[n]! + state.tShift[n]!, state.eMarks[n]).trimEnd();
+    const indented = (n: number) => state.sCount[n]! - state.blkIndent >= 4;
     const marker = at(start);
-    if ((marker !== ">>>" && marker !== "$$") || state.sCount[start]! - state.blkIndent >= 4) return false;
-    if (silent) return true;
-    for (state.line = start + 1; state.line < end; state.line++) {
-      const line = at(state.line);
-      if (line === marker) {
-        state.line++;
-        break;
-      }
+    const math = marker === "$$";
+    if ((!math && !/^>{3,}$/.test(marker)) || indented(start)) return false;
+    // A longer quote marker closes a shorter one, so that `>>>>` can hold `>>>`.
+    const closes = (line: string) => (math ? line === marker : line.startsWith(marker) && /^>+$/.test(line));
+    let n = start + 1;
+    let closed = false;
+    for (; n < end && !closed; n++) {
+      const line = at(n);
       // The enclosing list item ends here.
-      if (line && state.sCount[state.line]! < state.blkIndent) break;
+      if (line && state.sCount[n]! < state.blkIndent) break;
+      closed = !indented(n) && closes(line);
     }
+    // An unpaired `$$` is text. An unclosed quote runs on.
+    if (math && !closed) return false;
+    if (!silent) state.line = n;
     return true;
   },
   { alt: ["paragraph", "reference", "blockquote", "list"] },
