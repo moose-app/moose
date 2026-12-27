@@ -1122,6 +1122,7 @@ export class TriageService {
           requester: run.requestedBy ?? "triage",
           clusters: groups.flatMap((g) => (g.labels.cluster ? [g.labels.cluster] : [])),
           ledger: fullLedger,
+          ...(e.identity === "o2" && { alert: { org: e.org, baseUrl: e.baseUrl, alertId: e.alertId, name: e.alertName, groups: groups.slice(0, MODEL_GROUPS).map((g) => g.labels) } }),
         });
       const peerTools = consult?.tools;
       const runTools: RunInput["runTools"] = propose ? (r) => [...(peerTools?.(r) ?? []), propose] : peerTools;

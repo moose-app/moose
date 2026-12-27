@@ -8,6 +8,7 @@ import { Refused, type WriteControlService } from "../write-controls/service.js"
 import { renderCard, who, type Card } from "./card.js";
 import { PgActions, type Action, type AuditEntry, type AuditFilter } from "./store.js";
 import { DEPLOYMENT, NAMESPACE, paramsHash, resolveTarget, RESTART, type Catalogued, type Params } from "./targets.js";
+import type { AlertRef } from "./verify.js";
 
 // Action proposals and approvals (docs/actions.md). Code checks everything; a model can only reach `propose`. Every
 // step writes its audit row in its own transaction: without the row, the step does not happen.
@@ -51,6 +52,8 @@ export interface Proposal {
   evidence?: { id: string; label: string; query?: string }[];
   channel: string;
   threadTs?: string | undefined;
+  /** The alert the restart is for, checked after it. */
+  alert?: AlertRef | undefined;
 }
 
 export type Proposed = { ok: true; action: Action; existing: boolean; posting?: boolean } | { ok: false; message: string };
@@ -150,6 +153,7 @@ export class ActionService {
       }
       const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes);
       await this.store.audit(tx, action, "proposed", p.requester, fields.reason);
+      if (this.o.cfg.verify.enabled) await this.store.followUp(tx, action.id, (p.alert ?? null) as Json | null);
       return { action, existing: false, voided };
     });
     if ("refused" in made) return { ok: false, message: `No proposal: ${made.refused}.` };
@@ -305,6 +309,12 @@ export class ActionService {
   private async end(tx: Tx, a: Action, state: Action["state"], event: Parameters<PgActions["audit"]>[2], actor: string, detail?: string): Promise<void> {
     await this.store.set(tx, a.id, state);
     await this.store.audit(tx, a, event, actor, detail);
+  }
+
+  /** Whom to tell that a service got worse: its on-call, else its owners. */
+  onCall(service: string): string[] {
+    const found = this.o.catalog.byService(service);
+    return found.matched && found.owner.oncall.slack ? [found.owner.oncall.slack] : this.approvers(service);
   }
 
   /** The Slack users and user groups the catalog names for a service. */

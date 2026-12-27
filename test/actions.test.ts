@@ -166,7 +166,7 @@ describe("the action route", () => {
 
     const error = vi.fn();
     const config = { actions: cfg, writeControls: { sre: [] } } as never;
-    expect(createActions({ cfg: config, db: {} as never, writeControls: {} as never, catalog: undefined, slack: () => undefined as never, log: { error } as never })).toBeUndefined();
+    expect(createActions({ cfg: config, db: {} as never, writeControls: {} as never, catalog: undefined, slack: () => undefined as never, log: { error } as never, verify: { reader: () => undefined, hub: () => undefined } })).toBeUndefined();
     expect(error).toHaveBeenCalledWith(expect.objectContaining({ catalog: false }), expect.stringContaining("off"));
   });
 });

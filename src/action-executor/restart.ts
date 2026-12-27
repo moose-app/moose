@@ -1,10 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { isProtected } from "./checks.js";
 import { KubeError, type Deployment, type Kube } from "./kube.js";
-import type { ClaimedAction, Result } from "./protocol.js";
+import { RESTARTED, type ClaimedAction, type Result } from "./protocol.js";
 
 // Restarting a Deployment as `kubectl rollout restart` does, after a look at its state, then watching the rollout.
-// `unknown` whenever it cannot tell whether the cluster did it.
+// `unknown` whenever it cannot tell whether the cluster did it, or whether the rollout finished.
 
 export const RESTARTED_AT = "kubectl.kubernetes.io/restartedAt";
 const POLL_MS = 2_000;
@@ -29,7 +29,7 @@ function unfit(d: Deployment, approvedAt: string): string | undefined {
 function rollout(d: Deployment, generation: number): Result | undefined {
   const s = d.status ?? {};
   if ((s.observedGeneration ?? 0) < generation) return undefined;
-  if (s.conditions?.some((c) => c.type === "Progressing" && c.reason === "ProgressDeadlineExceeded")) return failed("the rollout passed its progress deadline");
+  if (s.conditions?.some((c) => c.type === "Progressing" && c.reason === "ProgressDeadlineExceeded")) return failed(`${RESTARTED}, but the rollout passed its progress deadline`);
   const want = d.spec?.replicas ?? 1;
   const updated = s.updatedReplicas ?? 0;
   return updated >= want && (s.replicas ?? 0) === updated && (s.availableReplicas ?? 0) >= updated ? { outcome: "succeeded", detail: "rollout complete" } : undefined;
@@ -61,11 +61,14 @@ export async function restart(a: ClaimedAction, o: { kube: Kube; rolloutMs: numb
   for (;;) {
     const done = rollout(d, patched.metadata?.generation ?? 0);
     if (done) return done;
-    if (Date.now() >= until) return unknown(`restarted, but the rollout was not seen to finish${lost && ` (last read: ${lost})`}`);
+    if (Date.now() >= until) {
+      // Seen unfinished at the end is a failure; a cluster that stopped answering leaves it unknown.
+      return lost ? unknown(`${RESTARTED}, but the rollout was not seen to finish (last read: ${lost})`) : failed(`${RESTARTED}, but the rollout did not finish within ${Math.round(o.rolloutMs / 1000)} s`);
+    }
     try {
       await sleep(o.pollMs ?? POLL_MS, undefined, { signal: o.signal });
     } catch {
-      return unknown("restarted; the executor stopped before the rollout finished");
+      return unknown(`${RESTARTED}; the executor stopped before the rollout finished`);
     }
     try {
       d = await o.kube.get(a.namespace, a.name);

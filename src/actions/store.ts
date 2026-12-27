@@ -37,7 +37,9 @@ export type AuditEvent =
   | "succeeded"
   | "failed"
   | "unknown"
-  | "resolved";
+  | "resolved"
+  | "verified"
+  | "rechecked";
 
 export interface AuditEntry {
   at: Date;
@@ -82,6 +84,11 @@ export class PgActions {
       [a.type, a.cluster, a.namespace, a.name, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, ttlMinutes],
     );
     return rows[0]!;
+  }
+
+  /** Has the checks after it run (actions.verify). */
+  async followUp(tx: Tx, id: string, alert: Json | null): Promise<void> {
+    await pgTx(tx).query("INSERT INTO action_follow_ups (action_id, alert) VALUES ($1, $2) ON CONFLICT DO NOTHING", [id, alert === null ? null : JSON.stringify(alert)]);
   }
 
   /** `lock`: the row is this transaction's until it ends. */

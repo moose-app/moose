@@ -1,6 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Evidence } from "../triage/ledger.js";
 import type { ActionService } from "./service.js";
+import type { AlertRef } from "./verify.js";
 
 // `propose_restart`: the one thing a model can do about an action. It names a Deployment and why; code picks the
 // cluster, posts the card and waits for a person.
@@ -19,6 +20,8 @@ export interface ProposalRun {
   /** The `cluster` labels of the alert's groups. */
   clusters: readonly string[];
   ledger: { get(id: string): Evidence | undefined };
+  /** The alert under triage, checked after a restart; absent when the thread has none. */
+  alert?: AlertRef | undefined;
 }
 
 export function proposeTool(service: ActionService, run: ProposalRun): AgentTool<any> {
@@ -53,7 +56,7 @@ export function proposeTool(service: ActionService, run: ProposalRun): AgentTool
       // A peer agent's answer is a claim: it cannot carry a proposal alone.
       if (evidence.every((e) => run.ledger.get(e.id)!.trust === "agent")) return reply("Cite at least one result you observed yourself, not only a peer agent's answer.", true);
       made++;
-      const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs });
+      const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert });
       if (!p.ok) return reply(p.message, true);
       const at = p.action.state === "executing" ? "running now." : `${p.action.state === "approved" ? "approved" : "awaiting approval"}. Nothing has run.`;
       return reply(`${p.existing ? "Already proposed" : "Proposed"}: action ${p.action.id} on cluster ${p.action.cluster}, ${at}`);

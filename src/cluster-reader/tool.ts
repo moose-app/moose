@@ -40,6 +40,8 @@ export interface ClusterReader {
   tools: (input: Pick<RunInput, "source">) => AgentTool<any>[];
   /** Refuses a `k8s_read` call for an unknown cluster or outside the query set before it runs. */
   guard: ToolGuard;
+  /** One query of the fixed set, for code that judges by the answer itself. */
+  read: (cluster: string, query: ClusterQuery) => Promise<Outcome>;
   /** Those of `names` that are configured clusters, readable by triage, whose reader is down. */
   offline: (names: readonly (string | undefined)[]) => Promise<string[]>;
 }
@@ -60,8 +62,10 @@ export function createClusterReader(o: {
   const queue = createClusterQueue({ keys: o.cfg.secrets.clusterKeys ?? {}, store, pollWaitSec: o.cfg.peerRelay.pullWaitSec, isDraining: o.isDraining, log: o.log });
   const check = (args: unknown) => checkCall(args, Object.keys(clusters));
   const tool = k8sTool({ clusters, check, store, log: o.log, maxChars: o.cfg.agent.toolOutputChars, timeoutMs: o.timeoutMs ?? QUERY_TIMEOUT_MS });
+  const ask = asker({ store, timeoutMs: o.timeoutMs ?? QUERY_TIMEOUT_MS });
   return {
     route: queue.route,
+    read: async (cluster, query) => (Object.hasOwn(clusters, cluster) ? ask(cluster, query) : { ok: false, code: "unavailable", message: "no reader is configured for that cluster (clusterReaders)" }),
     offline: async (names) => {
       if (!entries.includes("triage")) return [];
       const known = [...new Set(names)].filter((n): n is string => !!n && Object.hasOwn(clusters, n));
@@ -87,15 +91,9 @@ function checkCall(args: unknown, clusters: readonly string[]): Checked {
 
 type Outcome = ClusterResult | { ok: false; code: "unavailable"; message: string };
 
-function k8sTool(o: {
-  clusters: Config["clusterReaders"]["clusters"];
-  check: (args: unknown) => Checked;
-  store: ClusterStore;
-  log: Pick<Logger, "warn">;
-  maxChars: number;
-  timeoutMs: number;
-}): AgentTool<any> {
-  async function ask(cluster: string, query: ClusterQuery, signal: AbortSignal | undefined): Promise<Outcome> {
+/** Submits a query and waits for its result, at most `timeoutMs`. */
+function asker(o: { store: ClusterStore; timeoutMs: number }) {
+  async function ask(cluster: string, query: ClusterQuery, signal?: AbortSignal): Promise<Outcome> {
     const none = (message: string): Outcome => ({ ok: false, code: "unavailable", message });
     const until = Date.now() + o.timeoutMs;
     let id: string | undefined;
@@ -120,6 +118,18 @@ function k8sTool(o: {
       void o.store.forget(cluster, id).catch(() => {});
     }
   }
+  return ask;
+}
+
+function k8sTool(o: {
+  clusters: Config["clusterReaders"]["clusters"];
+  check: (args: unknown) => Checked;
+  store: ClusterStore;
+  log: Pick<Logger, "warn">;
+  maxChars: number;
+  timeoutMs: number;
+}): AgentTool<any> {
+  const ask = asker(o);
 
   return {
     name: K8S_TOOL,
