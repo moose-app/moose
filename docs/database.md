@@ -51,6 +51,30 @@ migration: [migrations/README.md](../migrations/README.md).
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
 database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
 
+## Identities and sessions
+
+With the database, Slack users link their accounts to their company email (`src/identity/`):
+
+```yaml
+config:
+  identity: { admins: [U0123456789], emailDomains: [example.com] }
+```
+
+| Command (mention or DM) | Does |
+|---|---|
+| `identity whoami` | the email Slack returns for you (needs `users:read.email`), else your binding, else how to bind |
+| `identity link` | without an email: a one-time code, valid 10 minutes; an account a code already recorded gets no new one |
+| `identity link <code>` | in a DM: binds the account that got the code to your email. One in an `identity` command the bot takes in a channel is cancelled; a message it refuses or does not take as a command leaves the code valid until it expires |
+| `identity link <@user> <email>`, `identity link <platform> <account> <email>` | admins only |
+| `identity unlink <@user>`, `identity unlink <platform> <account>` | admins, or the person whose email it is |
+
+`identity resolved` log lines (`via`: `platform`, `link` or `none`) give the share recognized without a binding. The
+links grant no access yet. Only an email Slack verifies at the time of the command, or an admin's binding of an account
+Slack has no email for, lets the sender list, link or unlink accounts; a binding made by a code is a record that
+authorizes nothing. Guests, external, deactivated and app accounts and other domains are refused.
+
+Session content is deleted 180 days after it was written; each replica purges hourly.
+
 ## When the database fails
 
 | | |

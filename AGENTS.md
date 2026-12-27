@@ -51,6 +51,8 @@ src/admission/         alert admission (docs/design/013): schema.ts (zod schemas
 src/guardrails/         channel/user allowlist policy; MCP tool guard (tools.ts: allowlists, tools_call inner names, argAllow, query limits, output redaction); sandbox guard (sandbox.ts: only a pack's declared `sandbox` tools, its declaration as the constraints); enforced in code, not prompts
 src/sandbox/            Sandbox interface; backend local (executor sidecar over a unix socket, FIFO slots so calls queue instead of getting 429 busy) or none (refuse all); SkillExecutor = sandbox guard + audit; run_skill_command tool
 src/mcp/                MCP clients (Streamable HTTP): allowlisted tools as pi AgentTools named <server>__<tool>, background reconnect, unavailable servers named in the system prompt; forRun: per-run clients that call as the O2 user (o2Gateway.auth user) or, with auth: requester, sign a fresh EdDSA JWT per request naming the Slack asker (requester.ts, docs/design/017)
+src/identity/           one person's accounts by company email (PostgreSQL): store.ts (links, one-time codes), commands.ts (Slack `identity whoami|link|unlink`)
+src/sessions/           sessions in PostgreSQL (docs/design/019 §2): pg.ts (keys, confirmed and undoable merges, content filtered by audience, 180-day retention), attach.ts (one session for an alert and its threads), visibility.ts (who may be quoted what); no entry records into sessions yet
 src/task.ts             Task / Notifier: origin-agnostic interfaces; skills never see the transport
 src/lang.ts             answer language rule (D13), shared by every entry: answerLang() for code-written text, LANGUAGE_RULE for prompts
 src/version.ts          neotags' version (package.json): the agent version of an entry without skill packs
@@ -62,7 +64,7 @@ executor/               executor sidecar image (Python stdlib + bubblewrap): san
 .github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR neotags-executor)
 ```
 
-Planned (don't pre-build): triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); sessions, tasks and jobs in PostgreSQL (the pool, migrations and the contracts in `src/store/` are built), and coding jobs on EC2 and review jobs, each claimed by its runner (docs/design/019).
+Planned (don't pre-build): triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); entries recording into sessions, and tasks and jobs in PostgreSQL (the pool, migrations, the contracts in `src/store/` and the session store are built), and coding jobs on EC2 and review jobs, each claimed by its runner (docs/design/019).
 
 ## Vocabulary
 
@@ -81,7 +83,7 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 | **peer agent** | Another team's AI agent reached over the relay (`src/peers/`, docs/design/015): a team's `qa`, `path`, `topology`, `versions` skills, consulted from triage through `ask_peer`. Not a route in phase 1 (delegation in Slack is phase 2) | "agent route", "MCP server" |
 | **requester** | The Slack user an agent run acts for: identified from the Slack event's user via `users.info` (never from model text) and named per call in a signed JWT to MCP servers with `auth: requester` (`src/mcp/requester.ts`, docs/design/017) | "user" (the run's Slack actor can be a service caller), "peer" |
 | **ephemeral reply** | A route reply visible only to the asker in a channel thread (`postEphemeral`); a DM replies normally (`ephemeral: true` on a route, docs/design/017) | |
-| **session** | One durable investigation or conversation, the work object of docs/design/014 §4: its keys (Slack threads, alerts, merge requests), runs and evidence (docs/design/019; not built) | the RunManager's `sessionId` string, which will map to one of its keys |
+| **session** | One durable investigation or conversation, the work object of docs/design/014 §4: its keys (Slack threads, alerts, merge requests), runs and evidence (docs/design/019; keys and content in `src/sessions/`, no entry uses them yet) | the RunManager's `sessionId` string, which will map to one of its keys |
 | **task** | Something followed to completion, with a state, owner and next step; at most one per session, derived by code (019; not built) | `Task` in `src/task.ts`, which is one incoming request |
 | **job** | One coding or review execution, queued in PostgreSQL and claimed by a runner outside the bot's process (019; not built) | a routine's run (`runJob`, `src/runs/job.ts`, `POST /internal/v1/runs`) |
 

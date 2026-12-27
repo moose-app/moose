@@ -4,6 +4,7 @@ import type { Notifier, Task } from "../task.js";
 import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
 import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
+import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type SlackIdentityReader } from "../identity/commands.js";
 import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
@@ -61,6 +62,7 @@ export function trigger(source: string): RegExp {
 /** Built-in triggers, before the configured ones (routes.<name>.triggers). */
 export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   admission: ADMISSION_TRIGGERS,
+  identity: IDENTITY_TRIGGERS,
   "ticket-create": ["(?:create|file|open|draft)(?: a| the)?(?: jira)?(?: ticket| task| issue)(?: for this| from this| from this thread)?", "建单", "提单", "建(?:个|一个)?(?:jira|工单|任务)(?:单)?"],
   "service-owner": OWNER_QUESTIONS,
   "kb-collect": ["record(?: this| it| this thread| the thread)?", "save (?:this|it|this thread) to (?:the )?kb"],
@@ -164,11 +166,30 @@ export function admissionRoute(hooks: () => { run(c: AdmissionCommand | { error:
       const h = hooks();
       if (!h) return;
       // A request that only matched a configured trigger is answered with the usage, after the permission check.
-      const text = await h.run(parseAdmissionCommand(task.text) ?? { error: ADMISSION_USAGE }, task.actor.id);
-      if (task.dm) return notifier.reply(task.reply, text);
-      // Slack drops an ephemeral posted to a thread that has no replies, and still returns ok.
-      const { threadTs, ...channel } = task.reply;
-      await notifier.ephemeral?.(task.thread ? task.reply : channel, task.actor.id, text);
+      await replyToSender(notifier, task, await h.run(parseAdmissionCommand(task.text) ?? { error: ADMISSION_USAGE }, task.actor.id));
     },
   };
+}
+
+/** `identity whoami|link|unlink` (src/identity/commands.ts), answered to the sender alone, never chosen by the model. */
+export function identityRoute(hooks: () => Pick<IdentityCommands, "run"> | undefined, slack: SlackIdentityReader | undefined, notifier: Notifier): Route {
+  return {
+    name: "identity",
+    kind: "code",
+    description: `Link your accounts to your company email: ${IDENTITY_USAGE}`,
+    triggers: [],
+    available: () => !!hooks(),
+    offered: () => false,
+    async run(task) {
+      const h = hooks();
+      if (h) await replyToSender(notifier, task, await h.run(task.text, task.actor.id, slack, !!task.dm));
+    },
+  };
+}
+
+async function replyToSender(notifier: Notifier, task: Task, text: string): Promise<void> {
+  if (task.dm) return notifier.reply(task.reply, text);
+  // Slack drops an ephemeral posted to a thread that has no replies, and still returns ok.
+  const { threadTs, ...channel } = task.reply;
+  await notifier.ephemeral?.(task.thread ? task.reply : channel, task.actor.id, text);
 }
