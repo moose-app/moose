@@ -170,7 +170,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     const relay = await freePort();
     writeFileSync(config, `slack: { port: ${await freePort()} }\npeerRelay: { port: ${relay} }\ndatabase: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }`);
     const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, A: KEYS.codeA };
-    const server = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], { env, stdio: "ignore" });
+    const server = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     cleanups.push(() => server.kill("SIGKILL"));
     const id = await enqueue();
     runner(`http://127.0.0.1:${relay}`, KEYS.codeA, async () => ({ state: "succeeded", result: {} }));
