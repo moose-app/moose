@@ -21,6 +21,10 @@ function Time({ at }: { at: string | null }) {
 
 const words = (s: string) => s.replaceAll("_", " ");
 
+/** Code's next step for a task that waits names the time in UTC: the viewer's zone is shown instead. */
+const NextStep = ({ task }: { task: Task }) =>
+  !task.nextStep ? "—" : task.nextStep.by === "code" && task.nextCheckAt ? <>Moose checks again at <Time at={task.nextCheckAt} /></> : task.nextStep.text;
+
 function navigate(to: string, replace = false) {
   history[replace ? "replaceState" : "pushState"](null, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
@@ -124,7 +128,7 @@ function Tasks({ query, me }: { query: URLSearchParams; me: Me }) {
                 <td>{t.owner ?? "—"}</td>
                 <td>{t.team ?? "—"}</td>
                 <td>{t.source}</td>
-                <td>{t.nextStep?.text ?? "—"}</td>
+                <td><NextStep task={t} /></td>
                 <td><Time at={t.updatedAt} /></td>
               </tr>
             ))}
@@ -217,7 +221,7 @@ function Detail({ id, me }: { id: string; me: Me }) {
               <tr><th>Owner</th><td>{t.owner ?? "—"}</td></tr>
               <tr><th>Team</th><td>{t.team ?? "—"}</td></tr>
               <tr><th>Source</th><td>{t.source}</td></tr>
-              <tr><th>Next step</th><td>{t.nextStep ? <>{t.nextStep.text} <span className="muted">({t.nextStep.by})</span></> : "—"}</td></tr>
+              <tr><th>Next step</th><td><NextStep task={t} />{t.nextStep && <span className="muted"> ({t.nextStep.by})</span>}</td></tr>
               {t.suggestedNextStep && <tr><th>Suggested</th><td>{t.suggestedNextStep}</td></tr>}
               {t.nextCheckAt && <tr><th>Next check</th><td><Time at={t.nextCheckAt} /></td></tr>}
               <tr><th>Created</th><td><Time at={t.createdAt} /></td></tr>
