@@ -15,11 +15,30 @@ export interface GitlabNote {
   system: boolean;
   author: GitlabUser;
   created_at: string;
+  /** Of a comment on a diff line. */
+  position?: { new_path?: string; new_line?: number | null } | null;
 }
 
 export interface GitlabDiscussion {
   id: string;
   notes: GitlabNote[];
+}
+
+export interface GitlabMergeRequest {
+  iid: number;
+  web_url: string;
+  state: string;
+  sha?: string;
+  head_pipeline?: { id: number; status: string; sha: string } | null;
+}
+
+export interface GitlabCommitAction {
+  action: "create" | "update" | "delete";
+  file_path: string;
+  content?: string;
+  encoding?: "base64";
+  /** GitLab refuses the commit when the file has changed since. */
+  last_commit_id?: string;
 }
 
 export class GitlabError extends Error {
@@ -97,6 +116,57 @@ export class GitlabApi {
     return (await this.call<GitlabNote>(at, { body })).body;
   }
 
+  // For publishing code changes. There is deliberately no call that merges or approves.
+
+  async project(project: string): Promise<{ default_branch: string; visibility: string; ci_config_path?: string | null }> {
+    return (await this.call<{ default_branch: string; visibility: string; ci_config_path?: string | null }>(path(project))).body;
+  }
+
+  async branch(project: string, name: string): Promise<{ commit: { id: string; message: string } } | undefined> {
+    return this.found(`${path(project)}/repository/branches/${encodeURIComponent(name)}`);
+  }
+
+  async file(project: string, file: string, ref: string): Promise<{ content: string; last_commit_id: string } | undefined> {
+    return this.found(`${path(project)}/repository/files/${encodeURIComponent(file)}?ref=${encodeURIComponent(ref)}`);
+  }
+
+  async commit(project: string, commit: { branch: string; start_sha?: string; commit_message: string; actions: GitlabCommitAction[] }): Promise<{ id: string }> {
+    return (await this.call<{ id: string }>(`${path(project)}/repository/commits`, commit)).body;
+  }
+
+  async mergeRequest(project: string, iid: number): Promise<GitlabMergeRequest> {
+    return (await this.call<GitlabMergeRequest>(`${path(project)}/merge_requests/${iid}`)).body;
+  }
+
+  async mergeRequestFrom(project: string, branch: string): Promise<GitlabMergeRequest | undefined> {
+    return (await this.call<GitlabMergeRequest[]>(`${path(project)}/merge_requests?scope=all&state=all&source_branch=${encodeURIComponent(branch)}`)).body[0];
+  }
+
+  async createMergeRequest(project: string, mr: { source_branch: string; target_branch: string; title: string; description: string; remove_source_branch: boolean }): Promise<GitlabMergeRequest> {
+    return (await this.call<GitlabMergeRequest>(`${path(project)}/merge_requests`, mr)).body;
+  }
+
+  async describeMergeRequest(project: string, iid: number, description: string): Promise<void> {
+    await this.call(`${path(project)}/merge_requests/${iid}`, { description }, "PUT");
+  }
+
+  async pipelineJobs(project: string, pipelineId: number): Promise<{ id: number; name: string; status: string; allow_failure?: boolean }[]> {
+    return (await this.call<{ id: number; name: string; status: string }[]>(`${path(project)}/pipelines/${pipelineId}/jobs?per_page=${PER_PAGE}`)).body;
+  }
+
+  async jobTrace(project: string, jobId: number): Promise<string> {
+    return (await this.call<string>(`${path(project)}/jobs/${jobId}/trace`, undefined, "GET", "text")).body;
+  }
+
+  private async found<T>(url: string): Promise<T | undefined> {
+    try {
+      return (await this.call<T>(url)).body;
+    } catch (err) {
+      if (err instanceof GitlabError && err.status === 404) return undefined;
+      throw err;
+    }
+  }
+
   private async *pages<T>(url: string): AsyncGenerator<T[]> {
     for (let page = "1", n = 0; page; n++) {
       if (n >= MAX_PAGES) throw new GitlabError(`GitLab: more than ${MAX_PAGES} pages`, undefined, undefined, true);
@@ -106,18 +176,18 @@ export class GitlabApi {
     }
   }
 
-  private async call<T>(url: string, post?: unknown): Promise<{ body: T; nextPage: string }> {
+  private async call<T>(url: string, post?: unknown, method = post === undefined ? "GET" : "POST", as: "json" | "text" = "json"): Promise<{ body: T; nextPage: string }> {
     let res: Response;
     try {
       res = await (this.o.fetch ?? fetch)(`${this.o.baseUrl}/api/v4${url}`, {
-        method: post === undefined ? "GET" : "POST",
+        method,
         headers: { "private-token": this.o.token, ...(post !== undefined && { "content-type": "application/json" }) },
         ...(post !== undefined && { body: JSON.stringify(post) }),
         // The token must not follow a redirect elsewhere.
         redirect: "error",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      if (res.ok) return { body: (await res.json()) as T, nextPage: res.headers.get("x-next-page") ?? "" };
+      if (res.ok) return { body: (await res[as]()) as T, nextPage: res.headers.get("x-next-page") ?? "" };
     } catch (err) {
       throw new GitlabError(`GitLab: ${(err as Error).message}`);
     }

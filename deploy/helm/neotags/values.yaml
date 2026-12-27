@@ -107,6 +107,8 @@ config:
   # GitLab merge request comments (README "GitLab"). Needs database; Secret: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET. Set
   # networkPolicy.gitlab with it, and add GitLab to networkPolicy.egress when that is set.
   # gitlab: { baseUrl: "https://gitlab.example.com", projects: [group/project] }
+  # Change code on request (docs/code-changes.md); Secret: GITLAB_PUBLISH_TOKEN, a second bot account.
+  # codeChanges: { repos: { app: { project: group/project } }, gitlabUsers: [1234] }
   telemetry:
     captureContent: false   # true: prompts/replies on trace spans (see config example)
   logLevel: info
@@ -169,7 +171,8 @@ routinesJob:
 # while rotating; a different Ed25519 PKCS#8 PEM from the peer relay's), and with config.peers the peers' keys (keyFromEnv, and
 # nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
 # and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating), and with config.jobQueue
-# each runner's (keyFromEnv, and nextKeyFromEnv while rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET.
+# each runner's (keyFromEnv, and nextKeyFromEnv while rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET,
+# and with config.codeChanges GITLAB_PUBLISH_TOKEN.
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
 # Empty: no Secret is mounted (neotags then needs awsSecretsManager or extraEnv for its credentials).
 existingSecret: neotags-secrets

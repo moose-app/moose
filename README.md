@@ -83,6 +83,10 @@ config:
 
 Only listed projects are answered, and only for active members with `minAccessLevel`; others get silence and a log line. The webhook says only which comment to read: its author and text come from GitLab's API. Every `reconcileSec`, Moose also reads recently updated merge requests for comments whose webhook never arrived (up to 24 hours back after an outage). A comment is handled once; editing it does not run it again. `/metrics` has `neotags_gitlab_events_total{via}` (`reconcile` counts missed webhooks), `neotags_gitlab_denied_total`, `neotags_gitlab_dead_total` and `neotags_gitlab_reconcile_failures_total`; the time from arrival to handling is `neotags_inbox_wait_seconds`. `/metrics` is on the agent port only, which exists with `o2Gateway`, `jobsApi` or an agent route and an LLM; without them these counts are only in the log. A comment whose handling fails (GitLab down or rate limiting) is retried for about two hours, then given up without a reply (at once if GitLab answers 400, 403 or 422); later comments on that merge request wait behind it.
 
+### Code changes
+
+With `codeChanges`, an SRE asks `@bot fix …` in Slack, or on a merge request Moose opened, and gets a draft merge request made by a coding job. It needs a second bot account (`GITLAB_PUBLISH_TOKEN`) and settings in GitLab: [docs/code-changes.md](docs/code-changes.md).
+
 ### Routines: internal run API
 
 With `jobsApi.enabled`, the same port also serves `POST /internal/v1/runs` (even with the O2 entry off): one agent run for a routine in `routines`, with a structured result. The contract is [docs/design/003-internal-run-api.md](docs/design/003-internal-run-api.md). Each caller in `jobsApi.callers` has its own Bearer key from the env (`keyFromEnv`), and the caller is the run's source; O2's key is never accepted there. The run may use only the routine's `packs`, gets the request's `input` as untrusted data, and delivers its result through a `submit_output` tool whose parameters are the request's `outputSchema`. Routine runs wait for `jobsApi.concurrency` (default 1) instead of `agent.concurrency.total`, are not rate limited, and take their model from the `job` chain.

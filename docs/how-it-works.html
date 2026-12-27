@@ -322,6 +322,7 @@ html { scroll-padding-top: 64px; }
           <li><b>What starts work.</b> With <code>config.gitlab</code>, a comment on a merge request of a listed project that mentions the bot's GitLab user. The webhook's secret token is checked first; the event is stored before it is answered.</li>
           <li><b>Who may ask.</b> Active members with <code>minAccessLevel</code> (default developer). The author and text are read from GitLab's API, not from the webhook.</li>
           <li><b>Missed webhooks.</b> A scheduled pass over recently updated merge requests queues what did not arrive; a comment is handled once.</li>
+          <li><b>Code changes.</b> With <code>config.codeChanges</code>, an SRE's <code>@bot fix …</code> in Slack starts a coding job whose patch Moose publishes as a draft merge request on its own branch; on that merge request <code>@bot fix …</code> revises it, and a failed pipeline is fixed at most twice. Moose never merges (<code>docs/code-changes.md</code>).</li>
           <li><b>Not built yet.</b> Reviews and answers about code: the reply, in the same discussion, says so.</li>
         </ul>
         <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>.</p>
