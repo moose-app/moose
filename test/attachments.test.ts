@@ -718,6 +718,14 @@ describe("a refused write partway", () => {
     expect(f.onyx!.upsert).toHaveBeenCalledTimes(2);
   });
 
+  it("kb-collect still warns that a private channel's files are visible", async () => {
+    const f = make(2);
+    f.ctx.allowPrivateChannels = true;
+    vi.mocked(f.ctx.slack.channel).mockResolvedValue({ id: "C1", name: "ops", kind: "private" });
+    await createKbCollect().run(task({ text: "record" }), f.ctx);
+    expect(f.sent[0]!.blocks![0].text.text).toContain("visible to everyone who can search");
+  });
+
   it("kb-collect offers Undo for the files when the summary is refused", async () => {
     const f = make(2);
     await createKbCollect().run(task({ text: "record" }), f.ctx);
@@ -744,7 +752,13 @@ describe("a refused write partway", () => {
     vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(refused());
     await expect(click()).rejects.toThrow("I removed 1 of 3 entries");
     vi.mocked(f.onyx!.delete).mockRejectedValueOnce(new OnyxError("gone", 404));
-    expect(await click()).toContain("Removed 3 files");
+    const second = await click();
+    expect(second).toContain("Removed 2 files");
+    expect(second).toContain("1 could not be found");
+    // Nothing removed: a wrong route also answers 404, so no success and the button stays.
+    vi.mocked(f.onyx!.delete).mockRejectedValue(new OnyxError("no route", 404));
+    await expect(click()).rejects.toThrow("no route");
+    vi.mocked(f.onyx!.delete).mockReset();
     vi.mocked(f.onyx!.delete).mockRejectedValueOnce(refused());
     await expect(click()).rejects.toThrow("I did not write that");
   });

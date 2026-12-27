@@ -10,24 +10,40 @@ const NAME = "kb-files";
 /** Undo button value: the KB entries to remove, comma-separated (Slack caps a value at 2000 chars). */
 export const undoValue = (ids: string[]) => ids.join(",");
 
-/** Remove the KB entries named by an Undo value. Shared with kb-collect, whose button can carry files too. */
-export async function undoEntries(value: string, ctx: SkillContext): Promise<number> {
+/**
+ * Remove the KB entries named by an Undo value. Shared with kb-collect, whose button can carry files too. `missing`
+ * counts 404s, as after an earlier click that stopped partway; a 404 can also be a wrong route, so callers do not call
+ * them removed, and when nothing else was removed the error stands and the button stays.
+ */
+export async function undoEntries(value: string, ctx: SkillContext): Promise<{ removed: number; missing: number }> {
   const ids = value.split(",").filter(Boolean);
-  for (const [i, id] of ids.entries()) {
+  let removed = 0;
+  let notFound: OnyxError | undefined;
+  let missing = 0;
+  for (const id of ids) {
     try {
       await ctx.onyx!.delete(id);
+      removed++;
     } catch (err) {
-      // Gone already, as after an earlier click that stopped partway.
-      if (err instanceof OnyxError && err.status === 404) continue;
+      if (err instanceof OnyxError && err.status === 404) {
+        ctx.log.warn({ docId: id }, "undo: knowledge base entry not found");
+        notFound = err;
+        missing++;
+        continue;
+      }
       // Thrown, so the button stays for another click.
-      if (err instanceof WriteRefused && i > 0) {
-        throw new WriteRefused(err.reason, `I removed ${i} of ${ids.length} entries, then stopped: ${err.reason}. Click Undo again later for the rest.`);
+      if (err instanceof WriteRefused && removed > 0) {
+        throw new WriteRefused(err.reason, `I removed ${removed} of ${ids.length} entries, then stopped: ${err.reason}. Click Undo again later for the rest.`);
       }
       throw err;
     }
   }
-  return ids.length;
+  if (notFound && !removed) throw notFound;
+  return { removed, missing };
 }
+
+/** What an Undo's reply says about the entries it did not find. */
+export const notFoundNote = (missing: number) => (missing ? ` ${missing} could not be found: already removed, or still there.` : "");
 
 export function createKbFiles(): CodeSkill {
   return {
@@ -93,9 +109,9 @@ export function createKbFiles(): CodeSkill {
     async onAction(action: SkillAction, ctx: SkillContext) {
       if (action.id !== "undo") return "Unknown action.";
       if (!ctx.onyx) return "The knowledge base (Onyx) is not configured.";
-      const n = await undoEntries(action.value, ctx);
+      const { removed: n, missing } = await undoEntries(action.value, ctx);
       ctx.log.info({ docIds: action.value, by: action.actor.id }, "file entries undone");
-      return `↩️ Removed ${n} file${n === 1 ? "" : "s"} from the knowledge base (undone by <@${action.actor.id}>).`;
+      return `↩️ Removed ${n} file${n === 1 ? "" : "s"} from the knowledge base (undone by <@${action.actor.id}>).${notFoundNote(missing)}`;
     },
   };
 }

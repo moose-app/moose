@@ -3,6 +3,7 @@ import { pino } from "pino";
 import { loadConfig } from "../src/config/index.js";
 import { instants } from "../src/config/write-controls.js";
 import { createPortServer } from "../src/entries/http.js";
+import { createConfluence } from "../src/outbox/index.js";
 import type { JiraClient } from "../src/integrations/jira.js";
 import type { OnyxClient } from "../src/integrations/onyx.js";
 import { checkWrite } from "../src/store/write-controls.js";
@@ -217,6 +218,30 @@ describe("messages that are not Moose's to answer", () => {
 
   it("do not include a domain Slack linked", () => {
     expect(parseCommand("stop writes cluster=<http://prod.example.com|prod.example.com>")).toMatchObject({ level: "writes", scope: { cluster: "prod.example.com" } });
+  });
+});
+
+describe("links Slack made", () => {
+  it("keep their URL in a reason", () => {
+    const reason = (t: string) => (parseCommand(`stop writes reason=${t}`) as { reason: string }).reason;
+    expect(reason("see <https://status.example.com/INC-1>")).toBe("see https://status.example.com/INC-1");
+    expect(reason("see <https://status.example.com/INC-1|the incident>")).toBe("see the incident (https://status.example.com/INC-1)");
+    expect(reason("ask <mailto:a@example.com|a@example.com> about <http://db.example.com|db.example.com>")).toBe("ask a@example.com about db.example.com");
+  });
+});
+
+describe("the bot's Confluence client", () => {
+  it("asks the gate before each write, and not before a read", async () => {
+    const fetched = vi.fn(async () => new Response("{}"));
+    const gate = vi.fn(async () => {
+      throw new WriteRefused("stopped");
+    });
+    const api = createConfluence({ baseUrl: "https://wiki.example.com", email: "e", token: "t", fetch: fetched as unknown as typeof fetch }, gate);
+    await expect(api.createPage({ spaceId: "1", parentId: "2", title: "t", body: "b" })).rejects.toBeInstanceOf(WriteRefused);
+    expect(fetched).not.toHaveBeenCalled();
+    await api.spaceIds(["OPS"]);
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(gate).toHaveBeenCalledWith("page");
   });
 });
 

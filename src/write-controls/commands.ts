@@ -14,11 +14,20 @@ export const USAGE =
 
 const SCOPE_KEYS = { cluster: "cluster", service: "service", action: "actionType" } as const;
 
+/**
+ * Slack's `<url>` and `<url|label>` as typed: an auto-linked domain or address is its label; any other link keeps its
+ * URL, which a reason may need.
+ */
+const unlinked = (text: string): string =>
+  text.replace(/<((?:https?|mailto|tel):[^|>]*)(?:\|([^>]*))?>/g, (_, url: string, label?: string) => {
+    const to = url.replace(/^(mailto|tel):/, "");
+    if (label === undefined) return to;
+    return label === to || label === to.replace(/^https?:\/\//, "").replace(/\/$/, "") ? label : `${label} (${to})`;
+  });
+
 /** undefined: not a stop or resume at all; "unreadable": starts like one and is not. */
 export function parseCommand(text: string): Command | "unreadable" | undefined {
-  // Slack turns a domain or an address into `<url|as typed>`.
-  const typed = text.replace(/<(?:https?|mailto|tel):([^|>]*)(?:\|([^>]*))?>/g, (_, url: string, label?: string) => label ?? url);
-  const m = /^\s*(stop|resume)(?![\w-])([\s\S]*)$/i.exec(typed);
+  const m = /^\s*(stop|resume)(?![\w-])([\s\S]*)$/i.exec(unlinked(text));
   if (!m) return undefined;
   const verb = m[1]!.toLowerCase();
   // The reason is the rest of the message; before it, words and `key=value`.

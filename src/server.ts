@@ -32,7 +32,7 @@ import { RedisPeerTaskStore } from "./peers/redis-store.js";
 import { MemoryPeerTaskStore } from "./peers/store.js";
 import type { PeerTaskStore } from "./peers/types.js";
 import { startPeerSweeper } from "./peers/sweeper.js";
-import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
+import { createConfluence, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
 import { createClusterReader } from "./cluster-reader/tool.js";
@@ -57,7 +57,7 @@ import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
 import { API_PREFIX } from "./write-controls/api.js";
-import { gateFetch, gateJira, gateOnyx } from "./write-controls/gate.js";
+import { gateJira, gateOnyx } from "./write-controls/gate.js";
 import { createWriteControls } from "./write-controls/index.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
@@ -346,7 +346,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           cfg,
           // Its own client: a bounded retry, since a post retried after Slack got it shows up twice.
           slack: new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 2 }, timeout: 30_000, logger: boltLogger(log) }) as unknown as SlackApi,
-          ...(cfg.outbox.confluence && cfg.secrets.confluence && { confluence: new ConfluenceApi({ baseUrl: cfg.outbox.confluence.baseUrl, ...cfg.secrets.confluence, ...(writeControls && { fetch: gateFetch(writeControls.gate, "page") }) }) }),
+          ...(cfg.outbox.confluence && cfg.secrets.confluence && { confluence: createConfluence({ baseUrl: cfg.outbox.confluence.baseUrl, ...cfg.secrets.confluence }, writeControls?.gate) }),
           log,
         });
         routines = createRoutines({

@@ -6,7 +6,7 @@ import { loadBundle } from "./bundle.js";
 import { deliverConfluence, type ConfluenceApi } from "./confluence.js";
 import { deliverSlack, slackChannel, type SlackApi } from "./slack.js";
 
-export { ConfluenceApi } from "./confluence.js";
+export { ConfluenceApi, createConfluence } from "./confluence.js";
 export type { SlackApi } from "./slack.js";
 
 // The Outbox (S-D10): delivers one target of a period from the period's bundle, through its sink (Slack, Confluence),
