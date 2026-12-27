@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { Handler } from "../inbox/worker.js";
+import { PermanentError, type Handler } from "../inbox/worker.js";
 import type { Transactor } from "../store/index.js";
 import type { JobKind, WorkspaceJobs } from "../store/jobs.js";
 
@@ -14,17 +14,23 @@ export function jobDoneHandler(o: { db: Transactor; jobs: Pick<WorkspaceJobs, "g
   return {
     ...(backoffMs?.length && { backoffMs }),
     async run(batch) {
+      const unhandled = [];
       for (const e of batch.events) {
         if (batch.signal.aborted) return;
         const kind = await kindOf(jobId(e));
         const handler = kind && o.byKind[kind];
         if (handler) {
-          await handler.run({ ...batch, events: [e] });
+          const commit = await handler.run({ ...batch, events: [e] });
+          if (commit) await batch.complete([e], commit);
+        } else if (kind) {
+          unhandled.push({ jobId: jobId(e), kind });
         } else {
-          o.log.warn({ jobId: jobId(e), kind }, "a finished job nothing handles");
+          o.log.warn({ jobId: jobId(e) }, "a finished job that is gone");
           await batch.complete([e]);
         }
       }
+      // Its feature is off: a dead letter keeps the result, to be revived once it is on again.
+      if (unhandled.length) throw new PermanentError(`nothing handles ${unhandled.map((u) => `${u.kind} job ${u.jobId}`).join(", ")}`);
     },
     async dead(tx, events, error) {
       for (const e of events) {

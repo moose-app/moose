@@ -8,8 +8,8 @@ CREATE TABLE merge_reviews (
   job_id uuid NOT NULL,
   -- False for a shadow run: nothing of it is posted.
   post boolean NOT NULL,
-  -- The discussion of the `@bot review` that asked; NULL for an automatic run.
-  discussion_id text,
+  -- Who asked with `@bot review` and is not answered yet: [{discussionId, lang}].
+  askers jsonb NOT NULL,
   lang text NOT NULL,
   -- What Moose lists in the summary: affected services, related incidents and tickets.
   refs jsonb NOT NULL,
@@ -30,7 +30,7 @@ CREATE TABLE review_findings (
   -- The lines commented on: how a later review knows the same opinion, and that they are gone.
   code text NOT NULL,
   confidence real NOT NULL,
-  state text NOT NULL CHECK (state IN ('shadow', 'posted', 'resolved')),
+  state text NOT NULL CHECK (state IN ('shadow', 'posted', 'resolved', 'fixed', 'undelivered')),
   verdict text CHECK (verdict IN ('useful', 'false_positive')),
   verdict_by bigint,
   created_at timestamptz NOT NULL DEFAULT now()

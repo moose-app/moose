@@ -1,7 +1,7 @@
 # Review runner
 
 Claims Moose's `review` jobs and runs the headless review engine once per job ([code review](../../docs/code-review.md)).
-One job at a time; scale with replicas.
+One job at a time; scale with replicas. The image runs as user 65532.
 
 Environment:
 

@@ -39,7 +39,9 @@ describe("a diff", () => {
     // Past the diff, and a change that changes nothing.
     expect(suggestion(file, { ...at, end: 9 })).toBeUndefined();
     expect(suggestion(file, { ...at, improved: at.existing })).toBeUndefined();
-    expect(suggestion(file, { ...at, improved: "```\n@all\n/merge" })).toMatch(/^````suggestion:-0\+1\n/);
+    // Neither a fence that could end the block early, nor a line GitLab might take for a quick action.
+    for (const improved of ["```\n/approve\n```", "x = 1\n~~~", "b = compute(a)\n  /merge"]) expect(suggestion(file, { ...at, improved }), improved).toBeUndefined();
+    expect(suggestion(file, { ...at, improved: "// b = compute(a)\nc = b" })).toBeDefined();
   });
 
   it("finds a block whatever its indentation", () => {
@@ -50,14 +52,23 @@ describe("a diff", () => {
 
 describe("findings", () => {
   const old: StoredFinding = { id: "1", path: "app.py", line: 3, header: "Division by zero", content: "", code: "result = total / 0", confidence: 9, state: "posted", verdict: null };
-  it("are one opinion by their code, or by header nearby", () => {
-    expect(sameOpinion({ path: "app.py", header: "Crash", line: 40, code: "  result = total / 0" }, old)).toBe(true);
+  it("are one opinion by their code and header, or by header once the lines are gone", () => {
+    expect(sameOpinion({ path: "app.py", header: "division by zero", line: 40, code: "  result = total / 0" }, old)).toBe("repeat");
+    expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "result = total / 0" }, old)).toBe("covered");
     const reworded = { path: "app.py", header: "division by zero", line: 8, code: "result = total / zero" };
-    expect(sameOpinion(reworded, old, true)).toBe(true);
+    expect(sameOpinion(reworded, old, true)).toBe("repeat");
     // The old line is still there: another line with the same header is another finding.
-    expect(sameOpinion(reworded, old)).toBe(false);
-    expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "other_value = load()" }, old)).toBe(false);
-    expect(sameOpinion({ path: "b.py", header: "Division by zero", line: 3, code: "result = total / 0" }, old)).toBe(false);
+    expect(sameOpinion(reworded, old)).toBeUndefined();
+    expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "other_value = load()" }, old)).toBeUndefined();
+    expect(sameOpinion({ path: "b.py", header: "Division by zero", line: 3, code: "result = total / 0" }, old)).toBeUndefined();
+    // Outside the diff there is no code to compare: the same header on another line is another finding.
+    expect(sameOpinion({ path: "app.py", header: "Division by zero", line: 4, code: "" }, { ...old, code: "" })).toBeUndefined();
+  });
+
+  it("keep generics in code, and no HTML where backticks do not pair", () => {
+    expect(safe("Use `Vec<u8>` not <b>")).toBe("Use `Vec<u8>` not &lt;b>");
+    for (const text of ["a ` b\n`<img src=x>`", "\\`<img src=x>`", "a ` b `<img src=x>` c", "| `a | <img src=x>` |"]) expect(safe(text), text).not.toContain("`<img");
+    expect(safe("x".repeat(99) + "😀", 100)).toBe("x".repeat(99) + "\uFFFD");
   });
 
   it("are made harmless", () => {
@@ -102,23 +113,40 @@ it("posts a diff comment, and keeps one summary comment up to date", async () =>
   expect(notes[0]!.body).toContain("@decorator\n// x");
   expect(notes[0]!.body).not.toContain("@all");
   expect(notes[1]!.body).toBe(`two\n\n${marker("s2")}\n\n${marker("sum")}`);
+  // An older summary that was retried does not replace a newer one.
+  await sender.send(reply("s4", { upsert: "sum", version: 4 }, { text: "four" }));
+  await sender.send(reply("s3", { upsert: "sum", version: 3 }, { text: "three" }));
+  expect(notes[1]!.body).toContain("four");
+  expect(sender.sessionKeys(reply("f1", { detached: true }, { text: "" }), { ts: "1" })).toEqual([]);
 });
 
 it("hands each finished job to the handler of its kind", async () => {
   const seen: string[] = [];
-  const handler = (name: string, backoffMs: number[]) => ({ backoffMs, run: async (b: { events: { payload: unknown }[] }) => void seen.push(`${name}:${(b.events[0]!.payload as { jobId: string }).jobId}`) });
-  const done = jobDoneHandler({
-    db: { transaction: async (fn) => fn({} as never) },
-    jobs: { get: async (_tx, id) => (id === "gone" ? undefined : ({ kind: id.startsWith("r") ? "review" : "code" } as never)) },
-    byKind: { code: handler("code", [1]), review: handler("review", [1, 2]) },
-    log: { warn: () => {} },
-  });
-  const completed: unknown[] = [];
-  const events = ["r1", "c1", "gone"].map((jobId) => ({ payload: { jobId } }));
-  await done.run({ events, signal: new AbortController().signal, complete: async (e: unknown) => void completed.push(e) } as never);
-  expect(seen).toEqual(["review:r1", "code:c1"]);
-  expect(completed).toHaveLength(1);
-  expect(done.backoffMs).toEqual([1, 2]);
+  const written: string[] = [];
+  const handler = (name: string, backoffMs: number[]) => ({ backoffMs, run: async (b: { events: { payload: unknown }[] }) => async () => void written.push(`${name}:${(b.events[0]!.payload as { jobId: string }).jobId}`) });
+  const done = (byKind: object) =>
+    jobDoneHandler({
+      db: { transaction: async (fn) => fn({} as never) },
+      jobs: { get: async (_tx, id) => (id === "gone" ? undefined : ({ kind: id.startsWith("r") ? "review" : "code" } as never)) },
+      byKind,
+      log: { warn: () => {} },
+    });
+  const run = (h: ReturnType<typeof done>, ids: string[]) =>
+    h.run({
+      events: ids.map((jobId) => ({ payload: { jobId } })),
+      signal: new AbortController().signal,
+      complete: async (e: { payload: { jobId: string } }[], commit?: () => Promise<void>) => (await commit?.(), void seen.push(e[0]!.payload.jobId)),
+    } as never);
+  const both = done({ code: handler("code", [1]), review: handler("review", [1, 2]) });
+  await run(both, ["r1", "c1", "gone"]);
+  // What a handler returns to write is written as its event completes.
+  expect(written).toEqual(["review:r1", "code:c1"]);
+  expect(seen).toEqual(["r1", "c1", "gone"]);
+  expect(both.backoffMs).toEqual([1, 2]);
+  // Its feature is off: the event is kept as a dead letter, not completed.
+  seen.length = 0;
+  await expect(run(done({ review: handler("review", [1]) }), ["c2", "r2"])).rejects.toThrow("nothing handles code job c2");
+  expect(seen).toEqual(["r2"]);
 });
 
 describe("the review runner", () => {
@@ -151,6 +179,12 @@ describe("the review runner", () => {
     expect(r.env.GITLAB__URL).toBe("https://gitlab.example.com");
     expect(r.context).toBe(spec.context);
     expect(() => readFileSync(r.env.PR_AGENT_ARTIFACT_PATH!)).toThrow();
+  });
+
+  it("sends its token over https only, unless told", () => {
+    const at = (gitlab: object) => reviewHostSchema.safeParse({ moose: { url: "https://relay.example.com" }, gitlab, projects: ["a/b"] }).success;
+    expect(at({ url: "http://gitlab.example.com" })).toBe(false);
+    expect(at({ url: "http://gitlab.example.com", allowHttp: true })).toBe(true);
   });
 
   it("reports an engine error as a failed job, and refuses other projects", async () => {

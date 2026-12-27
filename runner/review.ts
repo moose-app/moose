@@ -14,7 +14,9 @@ import type { JobOutcome } from "./queue-client.js";
 export const reviewHostSchema = z.strictObject({
   moose: z.strictObject({ url: z.url(), allowHttp: z.boolean().default(false) }),
   // The engine reads from here alone, with GITLAB__PERSONAL_ACCESS_TOKEN (read_api, read_repository).
-  gitlab: z.strictObject({ url: z.url().transform((u) => u.replace(/\/+$/, "")) }),
+  gitlab: z
+    .strictObject({ url: z.url().transform((u) => u.replace(/\/+$/, "")), allowHttp: z.boolean().default(false) })
+    .refine((g) => g.allowHttp || g.url.startsWith("https://"), { path: ["url"], message: "must be https: every request carries the token" }),
   // A job may name these projects only.
   projects: z.array(z.string().min(1)).min(1),
   engine: z

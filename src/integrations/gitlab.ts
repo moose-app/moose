@@ -18,6 +18,7 @@ export interface GitlabNote {
   /** Of a comment on a diff line. */
   position?: { new_path?: string; new_line?: number | null } | null;
   resolved?: boolean;
+  resolved_by?: { id: number } | null;
 }
 
 export interface GitlabDiscussion {

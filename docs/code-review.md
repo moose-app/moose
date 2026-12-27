@@ -24,22 +24,28 @@ good enough. **Before `manual`, turn off any other review bot on these projects*
   own). Lower ones are dropped.
 - One summary comment per merge request, edited by each review: what was found, the rest of the findings, the services
   touched (service catalog), past incidents and tickets. With nothing to raise, only the summary.
-- A one-click suggestion only when the code the engine quoted is exactly the lines it would replace.
-- A later review does not comment again on the same lines. Where the commented code is gone and the finding is not
-  raised again, Moose resolves its discussion. A discussion a person resolved stays as it is.
+- A one-click suggestion only when the code the engine quoted is exactly the lines it would replace, and the
+  replacement holds no code fence and no line starting with `/` and a letter (a quick action, to GitLab).
+- A later review does not comment again under the same header on mostly the same lines. Nearly the same lines under
+  another header get no comment either, and are listed in the summary. A comment GitLab refused is listed too.
+- Where most of the commented lines are gone and the finding is not raised again, Moose resolves its discussion; raised
+  again later, it is commented anew. A discussion a person resolved stays as it is. A file that is missing (renamed, or
+  deleted) resolves nothing.
 - Nothing, when the head has moved since the review started (the job is cancelled), when writes are
   [stopped or frozen](write-controls.md), or when Moose's account could merge the merge request.
-- A failed run blocks nothing: whoever asked is told; an automatic one is only logged.
+- Whoever asked is told when nothing is posted, and why. A failed run blocks nothing; an automatic one is only logged.
+- Not built yet: the check for internal names that design 019 §4 asks for. Comments are redacted for secrets only.
 
 To rate a comment, reply in its thread with a mention and `useful` or `false-positive` (`有用`, `误报`).
 `review_findings` holds each finding with its state and rating; `GET /metrics` counts them
 (`neotags_review_findings_total`, `neotags_review_verdicts_total`, `neotags_review_runs_dropped_total`). In the table,
-the false-positive rate is `verdict = 'false_positive'` over the rated ones, and `state = 'resolved'` counts the
-findings acted on. Rows are deleted after 180 days. Shadow findings have `state = 'shadow'`: read them there to judge the stage.
+the false-positive rate is `verdict = 'false_positive'` over the rated ones, and `state` `fixed` (by Moose) or
+`resolved` (by a person) counts the findings acted on. Rows are deleted after 180 days. Shadow findings have `state = 'shadow'`: read them there to judge the stage.
 
 ## What the engine is told
 
-The diff, and: the logs of the head pipeline's `planJobs` that have ended (redacted), the services of the changed paths
+The diff, and: the logs of the head pipeline's `planJobs` that have ended (redacted; an automatic review waits up to
+15 minutes for those still to end), the services of the changed paths
 from the [service catalog](design/022-service-catalog.md), and, when turned on, published incident records naming them
 (`context.incidents`) and open Jira tickets (`context.jiraProjects`). A comment may quote any of it, so turn these on
 only where whoever reads the repository may read them. A public project gets none of the internal sources.

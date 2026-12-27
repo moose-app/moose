@@ -88,7 +88,7 @@ export function parseMention(text: string, username: string): GitlabCommand | un
   const review = /[^\S\n]*(?:[,:][^\S\n]*)?review\b/iy;
   const fix = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(?:please[^\S\n]+)?fix\b|请?(?:帮忙修改|(?:帮忙)?(?:修一下|修改一下)))/iy;
   // A rating of the comment replied to: nothing else on the line.
-  const rating = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(useful|有用)|(false[- ]?positive|误报))[^\S\n]*[.!。！]?[^\S\n]*$/imy;
+  const rating = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(useful|有用)|(false[- ]?positive|误报))[^\S\n]*(?:[.!。！][^\S\n]*)?$/imy;
   let found: GitlabCommand | undefined;
   for (const m of own.matchAll(mention)) {
     found ??= "question";

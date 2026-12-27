@@ -76,12 +76,21 @@ export function suggestion(file: FileDiff, o: { line: number; start: number; end
   if (lines.some((l) => l === undefined) || lines.join("\n") !== trimmed(o.existing)) return undefined;
   const improved = trimmed(o.improved);
   if (!improved.trim() || improved === trimmed(o.existing) || /[\r\u2028\u2029\0]/.test(improved)) return undefined;
-  const fence = "`".repeat(Math.max(2, ...(improved.match(/`+/g) ?? []).map((run) => run.length)) + 1);
-  return `${fence}suggestion:-${line - start}+${end - line}\n${improved}\n${fence}`;
+  // The block is posted as it is: nothing in it may end it early, or start a line as a quick action does.
+  if (/```|~~~/.test(improved) || /^\s*\/[a-z_]/im.test(improved)) return undefined;
+  return "```" + `suggestion:-${line - start}+${end - line}\n${improved}\n` + "```";
 }
 
 /** The lines that tell one opinion from another: blank and punctuation-only lines say nothing. */
 export const significant = (code: string): string[] => code.split("\n").map((l) => l.trim()).filter((l) => l.length >= 8);
+
+/** Whether most of what `code` says has left the file, indentation aside; one edited neighbouring line is not it. */
+export function gone(content: string, code: string): boolean {
+  const told = significant(code);
+  if (!told.length) return !!code.trim() && !contains(content, code);
+  const all = new Set(content.split("\n").map((l) => l.trim()));
+  return told.filter((l) => all.has(l)).length * 2 <= told.length;
+}
 
 /** Whether the block `code` is still in the file, indentation aside. */
 export function contains(content: string, code: string): boolean {

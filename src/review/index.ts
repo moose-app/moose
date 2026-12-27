@@ -11,9 +11,9 @@ import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
-import { gather, type ContextApi, type ContextSources } from "./context.js";
-import { anchor, contains, parseDiffs, position, significant, suggestion, type Anchor, type FileDiff } from "./diff.js";
-import { engineOutputSchema, findingsDropped, type EngineFinding, type EngineOutput } from "./output.js";
+import { gather, planPending, type ContextApi, type ContextSources } from "./context.js";
+import { anchor, gone, parseDiffs, position, significant, suggestion, type Anchor, type FileDiff } from "./diff.js";
+import { engineOutputSchema, findingsDropped, wellFormed, type EngineFinding, type EngineOutput } from "./output.js";
 import { addFinding, findings, getReview, putReview, reviewOfJob, setFinding, setVerdict, type Review, type StoredFinding } from "./store.js";
 
 // Merge request review (docs/code-review.md): a `review` job runs the engine, and code decides what of its result is
@@ -26,6 +26,8 @@ const MAX_LISTED = 20;
 const MAX_CONTENT = 2000;
 const ACTIVE_LOOKBACK_MS = 3_600_000;
 const BACKOFF_MS = [10_000, 60_000, 300_000, 900_000, 1_800_000, 3_600_000];
+/** How long an automatic review waits for the CI plan. */
+export const PLAN_WAIT_MS = 900_000;
 
 export type Verdict = NonNullable<StoredFinding["verdict"]>;
 
@@ -36,7 +38,7 @@ export interface ReviewOptions {
   db: Transactor;
   jobs: WorkspaceJobs;
   sessions: Pick<Sessions, "resolve">;
-  outbox: Pick<ReplyOutbox, "add">;
+  outbox: Pick<ReplyOutbox, "add" | "list">;
   /** False under a `writes` stop or a change freeze. */
   mayWrite: (tx: Tx) => Promise<boolean>;
   catalog?: ContextSources["catalog"];
@@ -59,22 +61,47 @@ interface Candidate {
   at: Anchor | undefined;
 }
 
-/** A model's text for a comment: no secret, raw HTML, image that would load from elsewhere, or code fence. */
-export const safe = (text: string, max = MAX_CONTENT): string =>
-  redact(text.replaceAll("\0", ""))
-    .text.slice(0, max)
-    .replace(/<(?=[A-Za-z!/?])/g, "&lt;")
-    .replace(/!\[/g, "!\u200B[")
-    .replace(/`{3,}|~{3,}/g, "''")
-    .trim();
-const oneLine = (text: string, max = 100) => safe(text, max).replace(/\s+/g, " ");
+/** A code span of one line, which shows entities and raw HTML as written. */
+const CODE_SPAN = /(?<![\\`])(`{1,2})(?!`)(?:(?!\1(?!`))[^\n|])+?(?<!`)\1(?!`)/g;
 
-/** The same opinion as an earlier one: about the same lines, or, when those were `edited` away, the same header nearby. */
-export function sameOpinion(c: { path: string; header: string; line: number; code: string }, old: StoredFinding, edited = false): boolean {
-  if (c.path !== old.path) return false;
+/**
+ * A model's text for a comment: no secret, and outside code spans no raw HTML or image that would load from elsewhere;
+ * no code fence. A backtick without its pair could shift what a renderer takes for code, so then none is kept.
+ */
+export function safe(text: string, max = MAX_CONTENT): string {
+  const cut = wellFormed(redact(text.replaceAll("\0", "")).text.slice(0, max)).replace(/`{3,}|~{3,}/g, "''");
+  const escape = (t: string) => t.replace(/<(?=[A-Za-z!/?])/g, "&lt;").replace(/!\[/g, "!\u200B[");
+  if (cut.replace(CODE_SPAN, "").includes("`")) return escape(cut.replaceAll("`", "'")).trim();
+  let out = "";
+  let from = 0;
+  for (const span of cut.matchAll(CODE_SPAN)) {
+    out += escape(cut.slice(from, span.index)) + span[0];
+    from = span.index + span[0].length;
+  }
+  return (out + escape(cut.slice(from))).trim();
+}
+// On one line first: joining lines afterwards would pair backticks anew.
+const oneLine = (text: string, max = 100) => safe(text.replace(/\s+/g, " "), max);
+
+const norm = (header: string) => header.trim().toLowerCase();
+
+/**
+ * How an earlier comment covers a finding. `repeat`: the same opinion again. `covered`: about nearly the same lines under
+ * another header, so it gets no comment but stays listed. `edited`: the earlier lines are gone.
+ */
+export function sameOpinion(c: { path: string; header: string; line: number; code: string }, old: StoredFinding, edited = false): "repeat" | "covered" | undefined {
+  if (c.path !== old.path) return undefined;
+  const header = norm(c.header) === norm(old.header);
+  const near = Math.abs(c.line - old.line) <= 10;
   const [a, b] = [significant(c.code), significant(old.code)];
-  if (a.length && b.length ? a.some((l) => b.includes(l)) : c.code.trim() === old.code.trim()) return true;
-  return edited && c.header.trim().toLowerCase() === old.header.trim().toLowerCase() && Math.abs(c.line - old.line) <= 10;
+  if (a.length && b.length) {
+    const shared = a.filter((l) => b.includes(l)).length / Math.max(a.length, b.length);
+    if (header && shared >= 0.5) return "repeat";
+    if (shared >= 0.8) return "covered";
+  } else if (header && c.code.trim() === old.code.trim() && (c.code.trim() ? near : c.line === old.line)) {
+    return "repeat";
+  }
+  return edited && header && near ? "repeat" : undefined;
 }
 
 export function createReview(o: ReviewOptions) {
@@ -94,6 +121,7 @@ export function createReview(o: ReviewOptions) {
     project: r.project,
     iid: r.mrIid,
     channel: `${r.project}!${r.mrIid}`,
+    detached: true,
     ...at,
   });
 
@@ -113,15 +141,20 @@ export function createReview(o: ReviewOptions) {
     const context = await gather(o, req, paths);
     const spec: ReviewJobSpec = reviewJobSpecSchema.parse({ project, iid, headSha: sha, context: context.text, minConfidence: cfg.minConfidence });
     return db.transaction(async (tx) => {
-      const { sessionId } = await o.sessions.resolve(tx, sessionKey.gitlabMr(host, project, iid));
+      // A session of the review's own: one job per session and kind must not mean one review per thread.
+      const { sessionId } = await o.sessions.resolve(tx, `${sessionKey.gitlabMr(host, project, iid)}:review`);
       const earlier = await getReview(tx, project, iid);
       const going = await active(tx, earlier);
       // Another Pod got here first, or a shadow run already saw this head.
       if (!req.ask && earlier?.headSha === sha) return "running";
-      if (going && earlier!.headSha === sha && earlier!.post) return "running";
+      // Everyone not answered yet, whichever run answers.
+      const asking = req.ask && { discussionId: req.ask.discussionId, lang: req.ask.lang };
+      const askers = [...new Map([...(earlier?.askers ?? []), ...(asking ? [asking] : [])].map((a) => [a.discussionId, a])).values()];
+      if (going && earlier!.headSha === sha && earlier!.post) {
+        if (asking) await putReview(tx, { ...earlier!, askers });
+        return "running";
+      }
       if (going) await jobs.cancel(tx, going.id);
-      // Whoever asked for the run this one replaces is answered by this one.
-      const ask = req.ask ?? (going && earlier!.discussionId ? { discussionId: earlier!.discussionId, lang: earlier!.lang } : undefined);
       // Automatic runs are told apart by the run they follow: a head pushed again is reviewed again.
       const key = `review:${host}:${project}!${iid}:${sha}:${req.ask ? `note:${req.ask.noteId}` : `auto:${earlier?.jobId ?? ""}`}`;
       const job = await jobs.enqueue(tx, { idempotencyKey: key, sessionId, kind: "review", spec });
@@ -134,8 +167,8 @@ export function createReview(o: ReviewOptions) {
         headSha: sha,
         jobId: job.id,
         post: posting,
-        discussionId: ask?.discussionId ?? null,
-        lang: ask?.lang ?? answerLang(req.title),
+        askers,
+        lang: req.ask?.lang ?? askers[0]?.lang ?? answerLang(req.title),
         refs: context.refs,
       });
       log.info({ project, iid, sha, jobId: job.id, mode: cfg.mode }, "review queued");
@@ -186,28 +219,42 @@ export function createReview(o: ReviewOptions) {
       .sort((a, b) => (b.finding.confidence ?? 0) - (a.finding.confidence ?? 0));
   }
 
-  const opinion = (c: Candidate) => ({ path: c.path, header: c.finding.issue_header, line: c.at?.line ?? c.finding.start_line, code: c.at?.code ?? "" });
+  /** As it is stored and compared: redacted. */
+  const opinion = (c: Candidate) => ({
+    path: c.path,
+    header: wellFormed(redact(c.finding.issue_header).text.slice(0, 200)),
+    line: c.at?.line ?? c.finding.start_line,
+    code: redact(c.at?.code ?? "").text,
+  });
 
-  /** The confident findings no earlier comment covers, each once. */
-  function fresh(all: Candidate[], earlier: StoredFinding[], edited: ReadonlySet<string> = new Set()): { inline: (Candidate & { at: Anchor })[]; listed: Candidate[] } {
-    const taken: StoredFinding[] = [...earlier];
+  /**
+   * The confident findings, each once: `inline` to comment on, `listed` for the summary only, and `also` for those an
+   * earlier comment about the same lines, under another header, leaves to the summary. `refused` comments GitLab would not take.
+   */
+  function fresh(all: Candidate[], earlier: StoredFinding[], edited: ReadonlySet<string> = new Set(), refused: StoredFinding[] = []) {
     const inline: (Candidate & { at: Anchor })[] = [];
     const listed: Candidate[] = [];
+    const also: Candidate[] = [];
+    const seen = new Set<string>();
     for (const c of all) {
       // No confidence, no comment.
       if ((c.finding.confidence ?? 0) < cfg.minConfidence) continue;
       const it = opinion(c);
-      if (taken.some((t) => sameOpinion(it, t, edited.has(t.id)))) continue;
-      taken.push({ ...it, id: "", content: "", confidence: 0, state: "posted", verdict: null });
-      if (c.at && inline.length < MAX_INLINE) inline.push(c as Candidate & { at: Anchor });
+      const key = JSON.stringify([c.path, c.finding.start_line, c.finding.end_line, norm(it.header)]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const covered = earlier.map((t) => sameOpinion(it, t, edited.has(t.id)));
+      if (covered.includes("repeat")) continue;
+      if (covered.includes("covered")) also.push(c);
+      else if (c.at && inline.length < MAX_INLINE && !refused.some((t) => sameOpinion(it, t))) inline.push(c as Candidate & { at: Anchor });
       else listed.push(c);
     }
-    return { inline, listed };
+    return { inline, listed, also };
   }
 
   const stored = (c: Candidate, state: StoredFinding["state"]) => ({
     ...opinion(c),
-    content: redact(c.finding.issue_content).text.slice(0, MAX_CONTENT),
+    content: wellFormed(redact(c.finding.issue_content).text.slice(0, MAX_CONTENT)),
     confidence: c.finding.confidence!,
     state,
   });
@@ -251,9 +298,20 @@ export function createReview(o: ReviewOptions) {
       .join("\n\n");
   }
 
-  /** Why a run posted nothing, told to whoever asked. */
+  /** Answers everyone waiting for this run, once. */
   const tell = (r: Review, job: Job, en: string, zh: string) => async (tx: Tx) => {
-    if (r.post && posting && r.discussionId) await say(tx, `review-end:${job.id}`, r, { text: r.lang === "zh" ? zh : en }, { discussionId: r.discussionId });
+    const now = await getReview(tx, r.project, r.mrIid);
+    // A later run has taken them over otherwise.
+    if (now?.jobId !== job.id || !now.askers.length) return;
+    if (posting) {
+      for (const a of now.askers) await say(tx, `review-end:${job.id}:${a.discussionId}`, now, { text: a.lang === "zh" ? zh : en }, { discussionId: a.discussionId });
+    }
+    await putReview(tx, { ...now, askers: [] });
+  };
+
+  const unfinished = (r: Review, job: Job, why: string) => {
+    const reason = oneLine(why, 40);
+    return tell(r, job, `The review did not finish (${reason}). It does not block the merge request.`, `评审没有完成（${reason}），不影响合并。`);
   };
 
   type Commit = ((tx: Tx) => Promise<void>) | undefined;
@@ -268,18 +326,25 @@ export function createReview(o: ReviewOptions) {
       counts.failed++;
       const why = unreadable ? "unreadable_findings" : (output?.error?.type ?? (output ? job.state : "no usable result"));
       log.warn({ ...mine, why }, "review failed");
-      const reason = oneLine(why, 40);
-      return tell(r, job, `The review did not finish (${reason}). It does not block the merge request.`, `评审没有完成（${reason}），不影响合并。`);
+      return unfinished(r, job, why);
     }
     if (output.status === "skipped") return tell(r, job, "There is nothing to review here.", "这次改动没有需要评审的内容。");
     if (output.reviewed_commit !== spec.headSha) {
       counts.discarded++;
       log.warn({ ...mine, reviewed: output.reviewed_commit }, "review discarded: the engine reviewed another commit");
-      return undefined;
+      return tell(r, job, "The review looked at another commit, so I did not post it. Please ask again.", "评审看的不是这个提交，结果没有发布。请重新发起。");
     }
     const post = r.post && posting && projects.has(r.project.toLowerCase());
     if (!post) {
-      const all = fresh(candidates(output, parseDiffs(await api.diffs(r.project, r.mrIid))), []);
+      const files = parseDiffs(await api.diffs(r.project, r.mrIid));
+      // Lines of a later head would be recorded under this one.
+      if ((await api.mergeRequest(r.project, r.mrIid))?.sha !== spec.headSha) {
+        counts.discarded++;
+        log.info(mine, "shadow review discarded: the merge request moved on");
+        return undefined;
+      }
+      const recorded = (await db.transaction((tx) => findings(tx, r.project, r.mrIid))).filter((f) => f.state === "shadow");
+      const all = fresh(candidates(output, files), recorded);
       const found = [...all.inline, ...all.listed];
       counts.shadow += found.length;
       log.info({ ...mine, findings: found.length }, "shadow review recorded");
@@ -290,7 +355,7 @@ export function createReview(o: ReviewOptions) {
     if (!(await db.transaction((tx) => o.mayWrite(tx)))) {
       counts.discarded++;
       log.warn(mine, "review not posted: writes are stopped or frozen");
-      return undefined;
+      return tell(r, job, "Writes are stopped or frozen, so I posted no review. Ask again afterwards.", "当前写操作已停止或冻结，评审没有发布。解除后请重新发起。");
     }
 
     const files = parseDiffs(await api.diffs(r.project, r.mrIid));
@@ -310,12 +375,12 @@ export function createReview(o: ReviewOptions) {
     if (mr?.state !== "opened" || mr.sha !== spec.headSha || mr.diff_refs?.head_sha !== spec.headSha) {
       counts.discarded++;
       log.info(mine, "review discarded: the merge request moved on or closed");
-      return undefined;
+      return tell(r, job, "The merge request got new commits or was closed, so I did not post that review. Ask again for the new ones.", "MR 有新提交或已关闭，这次评审没有发布。需要的话请重新发起。");
     }
     if (mr.user?.can_merge !== false) {
       counts.discarded++;
       log.error(mine, "review not posted: Moose's account could merge this; protect the branch or lower its role");
-      return undefined;
+      return tell(r, job, "I did not post the review: my GitLab account could merge this merge request, which it must not. An operator has to change that.", "评审没有发布：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。");
     }
 
     // A renamed file takes its comments' records along.
@@ -328,7 +393,14 @@ export function createReview(o: ReviewOptions) {
       const c = output.coverage;
       return !c || (!c.failed_chunks && !c.files_not_reviewed.includes(path) && !c.files_partially_reviewed.includes(path));
     };
-    const updates: { id: string; state?: "resolved"; path?: string; line?: number; code?: string }[] = [];
+    const updates: { id: string; state?: StoredFinding["state"]; path?: string; line?: number; code?: string }[] = [];
+    const move = (e: StoredFinding, state: StoredFinding["state"]) => {
+      e.state = state;
+      updates.push({ id: e.id, state });
+    };
+    const refusedKeys = new Set(
+      (await db.transaction((tx) => o.outbox.list(tx, r.sessionId))).filter((x) => x.state === "failed" || x.state === "unknown").map((x) => x.idempotencyKey),
+    );
     let open = 0;
     let resolved = 0;
     /** Open comments whose lines are no longer in their file. */
@@ -337,32 +409,39 @@ export function createReview(o: ReviewOptions) {
     const read = async (path: string) => {
       if (!contents.has(path)) {
         const file = await api.file(r.project, path, spec.headSha);
-        contents.set(path, file && Buffer.from(file.content, "base64").toString("utf8"));
+        contents.set(path, file && redact(Buffer.from(file.content, "base64").toString("utf8")).text);
       }
       return contents.get(path);
     };
     for (const e of earlier) {
-      // One not delivered has no discussion.
-      const d = discussions.get(e.id);
       if (e.state !== "posted") continue;
-      // A person resolved it: theirs to reopen.
-      if (d?.notes[0]?.resolved) {
-        updates.push({ id: e.id, state: "resolved", path: e.path });
+      const d = discussions.get(e.id);
+      if (!d && refusedKeys.has(`review:${e.id}`)) {
+        move(e, "undelivered");
         continue;
       }
+      const first = d?.notes[0];
+      if (first?.resolved) {
+        // A person's resolving stands; Moose's own may be undone by a finding raised again.
+        move(e, first.resolved_by?.id === bot.id ? "fixed" : "resolved");
+        continue;
+      }
+      // A missing file may be renamed: left open.
       const content = e.code.trim() ? await read(e.path) : undefined;
-      const gone = !!e.code.trim() && (content === undefined || !contains(content, e.code));
-      if (gone) edited.add(e.id);
-      const again = all.find((c) => sameOpinion(opinion(c), e, gone));
-      if (again?.at) updates.push({ id: e.id, path: e.path, line: again.at.line, code: again.at.code });
+      const left = content !== undefined && gone(content, e.code);
+      if (left) edited.add(e.id);
+      const again = all.find((c) => sameOpinion(opinion(c), e, left));
+      if (again?.at) updates.push({ id: e.id, path: e.path, line: again.at.line, code: opinion(again).code });
+      // Still on its way, or deleted by a person.
       if (!d) continue;
-      if (again || !gone || !covered(e.path)) {
+      if (again || !left || !covered(e.path)) {
         open++;
         continue;
       }
       try {
         await api.resolveDiscussion(r.project, r.mrIid, d.id);
-        updates.push({ id: e.id, state: "resolved", path: e.path });
+        move(e, "fixed");
+        first!.resolved = true;
         resolved++;
       } catch (err) {
         if (!(err instanceof GitlabError && err.permanent)) throw err;
@@ -371,7 +450,9 @@ export function createReview(o: ReviewOptions) {
       }
     }
 
-    const { inline, listed } = fresh(all, earlier, edited);
+    const covering = earlier.filter((e) => e.state === "posted" || e.state === "resolved" || (e.state === "fixed" && discussions.get(e.id)?.notes[0]?.resolved === false));
+    const { inline, listed: rest, also } = fresh(all, covering, edited, earlier.filter((e) => e.state === "undelivered"));
+    const listed = [...rest, ...also];
     return async (tx) => {
       for (const u of updates) await setFinding(tx, u.id, u);
       for (const c of inline) {
@@ -379,8 +460,9 @@ export function createReview(o: ReviewOptions) {
         await say(tx, `review:${id}`, r, comment(c, files.get(c.path)!), { position: position(files.get(c.path)!, c.at.line, mr.diff_refs!) });
       }
       // Overflow and lines outside the diff are listed only: a later review may still comment on them.
-      await say(tx, `review-summary:${job.id}`, r, { text: summary(r, output, { inline: inline.length, open, resolved, listed }) }, { upsert: `review-summary:${host}:${r.project}!${r.mrIid}` });
-      if (r.discussionId) await tell(r, job, "Done: see the summary comment.", "评审完成，结果见汇总评论。")(tx);
+      const upsert = `review-summary:${host}:${r.project}!${r.mrIid}`;
+      await say(tx, `review-summary:${job.id}`, r, { text: summary(r, output, { inline: inline.length, open, resolved, listed }) }, { upsert, version: Date.now() });
+      await tell(r, job, "Done: see the summary comment.", "评审完成，结果见汇总评论。")(tx);
       counts.posted += inline.length;
       counts.resolved += resolved;
       log.info({ ...mine, comments: inline.length, listed: listed.length, resolved }, "review posted");
@@ -408,27 +490,48 @@ export function createReview(o: ReviewOptions) {
       }
     },
     // A review that cannot be posted blocks nothing: the log tells an operator.
-    async dead(_tx, events, error) {
+    async dead(tx, events, error) {
       counts.failed += events.length;
       log.error({ jobs: events.map((e) => (e.payload as { jobId?: unknown }).jobId), err: error }, "review given up");
+      for (const e of events) {
+        const job = await jobs.get(tx, String((e.payload as { jobId?: unknown }).jobId));
+        const review = job && (await reviewOfJob(tx, job.id));
+        if (job && review) await unfinished(review, job, "could not post it")(tx);
+      }
     },
   };
 
+  /** Since when each head waits for its CI plan; per Pod, so a restart waits again. */
+  const waiting = new Map<string, { sha: string; since: number }>();
+  async function waitsForPlan(project: string, mr: { iid: number; sha: string }, now: number): Promise<boolean> {
+    const key = `${project}!${mr.iid}`;
+    // A pipeline that cannot be read holds nothing back.
+    if (await planPending(o, { project, ...mr }).catch(() => false)) {
+      const found = waiting.get(key);
+      const since = found?.sha === mr.sha ? found.since : now;
+      waiting.set(key, { sha: mr.sha, since });
+      if (now - since < PLAN_WAIT_MS) return true;
+    }
+    waiting.delete(key);
+    return false;
+  }
+
   /** Notices new commits: cancels the review they make stale and, when automatic, asks for the next. */
-  async function check(project: string, mr: { iid: number; sha: string; draft?: boolean; title: string }): Promise<void> {
+  async function check(project: string, mr: { iid: number; sha: string; draft?: boolean; title: string }, now: number): Promise<void> {
     const { review, going } = await db.transaction(async (tx) => {
       const review = await getReview(tx, project, mr.iid);
       return { review, going: await active(tx, review) };
     });
     if (review?.headSha === mr.sha) return;
     if ((cfg.mode === "auto" || cfg.mode === "shadow") && !mr.draft) {
+      if (await waitsForPlan(project, mr, now)) return;
       await enqueue({ project, iid: mr.iid, sha: mr.sha, title: mr.title });
     } else if (going) {
       await db.transaction(async (tx) => {
-        const now = await getReview(tx, project, mr.iid);
-        if (now?.jobId !== going.id) return;
+        const current = await getReview(tx, project, mr.iid);
+        if (current?.jobId !== going.id) return;
         await jobs.cancel(tx, going.id);
-        await tell(now, going, "New commits arrived, so I cancelled that review. Ask again for the new ones.", "有新的提交，原评审已取消。需要的话请重新发起。")(tx);
+        await tell(current, going, "New commits arrived, so I cancelled that review. Ask again for the new ones.", "有新的提交，原评审已取消。需要的话请重新发起。")(tx);
       });
     }
   }
@@ -440,7 +543,7 @@ export function createReview(o: ReviewOptions) {
         for (const mr of await api.openMergeRequests(project, new Date(now - ACTIVE_LOOKBACK_MS))) {
           if (!mr.sha) continue;
           // One merge request that cannot be read must not hide those after it.
-          await check(project, mr).catch((err: unknown) => log.warn({ project, iid: mr.iid, err: (err as Error).message }, "could not check for new commits; the next pass does"));
+          await check(project, { ...mr, sha: mr.sha, title: mr.title ?? "" }, now).catch((err: unknown) => log.warn({ project, iid: mr.iid, err: (err as Error).message }, "could not check for new commits; the next pass does"));
         }
       } catch (err) {
         log.warn({ project, err: (err as Error).message }, "could not list merge requests; the next pass does");

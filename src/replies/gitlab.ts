@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { GitlabError, type GitlabApi, type GitlabPosition } from "../integrations/gitlab.js";
+import { GitlabError, type GitlabApi, type GitlabPosition, type GitlabNote } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import type { Receipt, Reply } from "../store/replies.js";
 import { sessionKey } from "../store/sessions.js";
@@ -17,6 +17,10 @@ export type GitlabTarget = {
   position?: GitlabPosition;
   /** One comment kept up to date: the bot's comment with this key is edited, or posted if there is none. */
   upsert?: string;
+  /** Of an upsert: a later text is not replaced by an earlier one that was retried. */
+  version?: number;
+  /** The reply's session is not the merge request's: bind no key to it. */
+  detached?: boolean;
 };
 /** `suggestion`: a suggestion block, appended as it is; its maker checks it, since `inert` would change the code. */
 export type GitlabBody = { text: string; suggestion?: string };
@@ -60,15 +64,20 @@ export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "a
     ...(t.discussionId && { discussionId: t.discussionId }),
   });
 
-  async function find(target: GitlabTarget, wanted: string, onPage?: () => Promise<unknown>): Promise<Receipt | undefined> {
+  async function findNote(target: GitlabTarget, wanted: string, onPage?: () => Promise<unknown>): Promise<GitlabNote | undefined> {
     const bot = await api.me();
     for await (const page of api.discussions(target.project, target.iid)) {
       // Only the bot's own note counts: anyone can type a marker.
       const found = page.flatMap((d) => d.notes).find((n) => n.author.id === bot.id && n.body.includes(wanted));
-      if (found) return receipt(target, found.id);
+      if (found) return found;
       await onPage?.();
     }
     return undefined;
+  }
+
+  async function find(target: GitlabTarget, wanted: string, onPage?: () => Promise<unknown>): Promise<Receipt | undefined> {
+    const note = await findNote(target, wanted, onPage);
+    return note && receipt(target, note.id);
   }
 
   return {
@@ -86,15 +95,18 @@ export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "a
     async send(reply) {
       const { target, text, suggestion } = parse(reply);
       const clean = inert(redact(text).text);
-      const parts = [clean.length > MAX_TEXT_CHARS ? `${clean.slice(0, MAX_TEXT_CHARS)}\n…` : clean, suggestion, marker(reply.idempotencyKey), target.upsert && marker(target.upsert)];
+      const version = target.version !== undefined && `<!-- moose_version:${target.version} -->`;
+      const parts = [clean.length > MAX_TEXT_CHARS ? `${clean.slice(0, MAX_TEXT_CHARS)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version, target.upsert && marker(target.upsert)];
       const body = parts.filter(Boolean).join("\n\n");
       try {
         const { project, iid } = target;
         if (target.position) return receipt(target, (await api.addDiffNote(project, iid, target.position, body)).notes[0]!.id);
-        const existing = target.upsert ? await find(target, marker(target.upsert)) : undefined;
+        const existing = target.upsert ? await findNote(target, marker(target.upsert)) : undefined;
         if (existing) {
-          await api.editNote(project, iid, Number(existing.ts), body);
-          return existing;
+          // Moose's own marker is the last: a model's text comes before it.
+          const shown = Number([...existing.body.matchAll(/<!-- moose_version:(\d+) -->/g)].at(-1)?.[1] ?? 0);
+          if (target.version === undefined || shown <= target.version) await api.editNote(project, iid, existing.id, body);
+          return receipt(target, existing.id);
         }
         return receipt(target, (await api.addNote(project, iid, target.discussionId, body)).id);
       } catch (err) {
@@ -104,7 +116,7 @@ export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "a
 
     sessionKeys: (reply) => {
       const { target } = parse(reply);
-      return [sessionKey.gitlabMr(host, target.project, target.iid)];
+      return target.detached ? [] : [sessionKey.gitlabMr(host, target.project, target.iid)];
     },
   };
 }

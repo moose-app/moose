@@ -18,7 +18,8 @@ export interface Review {
   headSha: string;
   jobId: string;
   post: boolean;
-  discussionId: string | null;
+  /** Who is waiting for an answer. */
+  askers: { discussionId: string; lang: "en" | "zh" }[];
   lang: "en" | "zh";
   refs: Refs;
 }
@@ -31,12 +32,13 @@ export interface StoredFinding {
   content: string;
   code: string;
   confidence: number;
-  state: "shadow" | "posted" | "resolved";
+  /** resolved: by a person; fixed: by Moose; undelivered: GitLab refused its comment. */
+  state: "shadow" | "posted" | "resolved" | "fixed" | "undelivered";
   verdict: "useful" | "false_positive" | null;
 }
 
 const COLUMNS = `project, mr_iid AS "mrIid", session_id AS "sessionId", head_sha AS "headSha", job_id AS "jobId", post,
-  discussion_id AS "discussionId", lang, refs`;
+  askers, lang, refs`;
 
 /** The merge request's review, locked until the transaction ends. */
 export async function getReview(tx: Tx, project: string, iid: number): Promise<Review | undefined> {
@@ -49,10 +51,10 @@ export async function reviewOfJob(tx: Tx, jobId: string): Promise<Review | undef
 
 export async function putReview(tx: Tx, r: Review): Promise<void> {
   await pgTx(tx).query(
-    `INSERT INTO merge_reviews (project, mr_iid, session_id, head_sha, job_id, post, discussion_id, lang, refs)
+    `INSERT INTO merge_reviews (project, mr_iid, session_id, head_sha, job_id, post, askers, lang, refs)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     ON CONFLICT (project, mr_iid) DO UPDATE SET session_id = $3, head_sha = $4, job_id = $5, post = $6, discussion_id = $7, lang = $8, refs = $9, updated_at = now()`,
-    [r.project, r.mrIid, r.sessionId, r.headSha, r.jobId, r.post, r.discussionId, r.lang, JSON.stringify(r.refs)],
+     ON CONFLICT (project, mr_iid) DO UPDATE SET session_id = $3, head_sha = $4, job_id = $5, post = $6, askers = $7, lang = $8, refs = $9, updated_at = now()`,
+    [r.project, r.mrIid, r.sessionId, r.headSha, r.jobId, r.post, JSON.stringify(r.askers), r.lang, JSON.stringify(r.refs)],
   );
 }
 

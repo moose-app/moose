@@ -16,4 +16,7 @@ COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /app/package.json /opt/moose/
 COPY --from=build /app/node_modules /opt/moose/node_modules
 COPY --from=build /app/dist-runner /opt/moose/dist-runner
+# Not root; git and the engine want a home they can write.
+USER 65532:65532
+ENV HOME=/tmp
 ENTRYPOINT ["node", "/opt/moose/dist-runner/runner/main.js", "review", "/etc/moose-review/config.yaml"]

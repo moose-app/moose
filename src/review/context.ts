@@ -5,6 +5,7 @@ import type { GitlabApi } from "../integrations/gitlab.js";
 import type { JiraClient } from "../integrations/jira.js";
 import { redact } from "../integrations/redact.js";
 import type { Transactor } from "../store/index.js";
+import { wellFormed } from "./output.js";
 import { incidentsNaming, type Refs } from "./store.js";
 
 // What the engine is told besides the diff: the CI plan, the services the change touches and what is known of them.
@@ -25,7 +26,7 @@ const MAX_CONTEXT = 45_000;
 const MAX_PATHS = 50;
 const MAX_PLAN_JOBS = 3;
 
-const line = (s: string) => redact(s).text.replace(/\s+/g, " ").trim().slice(0, 200);
+const line = (s: string) => wellFormed(redact(s).text.replace(/\s+/g, " ").trim().slice(0, 200));
 
 /** Each source that fails is left out: a review without it beats no review. */
 export async function gather(o: ContextSources, mr: { project: string; iid: number; sha: string; title: string }, paths: string[]): Promise<{ text: string; refs: Refs }> {
@@ -74,21 +75,30 @@ export async function gather(o: ContextSources, mr: { project: string; iid: numb
   // The end of a log carries the plan's summary.
   const room = Math.floor((MAX_CONTEXT - text.length - 200 * plan.length) / (plan.length || 1));
   const logs = plan.map((j) => `## CI job ${line(j.name)}\n${j.trace.slice(-room)}`);
-  return { text: [text, ...logs].filter(Boolean).join("\n\n").slice(0, MAX_CONTEXT), refs };
+  return { text: wellFormed([text, ...logs].filter(Boolean).join("\n\n").slice(0, MAX_CONTEXT)), refs };
 }
 
-/** The logs of the head pipeline's plan jobs that have ended. */
-async function planLogs(o: ContextSources, mr: { project: string; iid: number; sha: string }): Promise<{ name: string; trace: string }[]> {
+const ENDED = ["success", "failed", "manual"];
+const COMING = ["created", "waiting_for_resource", "preparing", "pending", "running"];
+
+/** The plan jobs of the head's pipeline. */
+async function headPlanJobs(o: Pick<ContextSources, "cfg" | "api">, mr: { project: string; iid: number; sha: string }) {
   if (!o.cfg.planJobs.length) return [];
   const p = (await o.api.mergeRequest(mr.project, mr.iid))?.head_pipeline;
   if (!p) return [];
   // A merged-results pipeline runs on a temporary commit that merges the head.
   if (p.sha !== mr.sha && !(await o.api.commitParents(mr.project, p.sha)).includes(mr.sha)) return [];
-  const jobs = (await o.api.pipelineJobs(mr.project, p.id))
-    .filter((j) => ["success", "failed", "manual"].includes(j.status) && o.cfg.planJobs.some((g) => pathMatches(g, j.name.replace(/\//g, " "))))
-    .slice(0, MAX_PLAN_JOBS);
+  return (await o.api.pipelineJobs(mr.project, p.id)).filter((j) => o.cfg.planJobs.some((g) => pathMatches(g, j.name.replace(/\//g, " "))));
+}
+
+/** Whether a plan is still to come. */
+export const planPending = async (o: Pick<ContextSources, "cfg" | "api">, mr: { project: string; iid: number; sha: string }): Promise<boolean> =>
+  (await headPlanJobs(o, mr)).some((j) => COMING.includes(j.status));
+
+/** The logs of the head pipeline's plan jobs that have ended. */
+async function planLogs(o: ContextSources, mr: { project: string; iid: number; sha: string }): Promise<{ name: string; trace: string }[]> {
   const out = [];
-  for (const j of jobs) {
+  for (const j of (await headPlanJobs(o, mr)).filter((j) => ENDED.includes(j.status)).slice(0, MAX_PLAN_JOBS)) {
     // eslint-disable-next-line no-control-regex
     const trace = redact((await o.api.jobTrace(mr.project, j.id)).replace(/\x1b\[[0-9;]*[A-Za-z]|\0/g, "")).text;
     if (trace.trim()) out.push({ name: j.name, trace });
