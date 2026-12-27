@@ -52,29 +52,36 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
   }
 
   async function run(a: ClaimedAction): Promise<Result> {
+    // A claim under way when the stop signal came: nobody is left to watch a restart.
+    if (o.signal.aborted) return { outcome: "failed", detail: "nothing was changed: the executor is stopping" };
     const no = seen.has(a.id) ? "it was run here already" : refusal(a, o);
     if (no) return { outcome: "failed", detail: `refused by the executor: ${no}` };
     seen.add(a.id);
     return restart(a, { kube: o.kube, rolloutMs: o.rolloutMs, signal: o.signal, ...(o.rolloutPollMs && { pollMs: o.rolloutPollMs }) });
   }
 
-  /** Sends the result until Moose answers or its lease has ended. Never runs anything again. */
+  /** Sends the result until Moose takes or cannot take it, or its lease has ended. Never runs anything again. */
   async function report(id: string, result: Result, claimedAt: number): Promise<void> {
     for (let wait = 1_000; ; wait = Math.min(wait * 2, BACKOFF_MAX_MS)) {
       let error: string;
+      let after = 0;
       try {
         const res = await post(`/results/${id}`, result);
         await res.body?.cancel();
         if (res.ok) return;
         error = `HTTP ${res.status}`;
-        // 404: Moose no longer holds it as running for this cluster.
-        if (res.status < 500) return o.log.warn({ id, ...result, error }, "result refused");
+        // Only these cannot change: a bad result, or one Moose no longer holds as running. A rate limit (429), a key
+        // being rotated (401) or an edge's own answer can.
+        if (res.status === 400 || res.status === 404) return o.log.warn({ id, ...result, error }, "result refused");
+        after = Number(res.headers.get("retry-after")) * 1000 || 0;
       } catch (err) {
         error = reason(err);
       }
       if (o.signal.aborted || Date.now() - claimedAt > LEASE_MS) return o.log.error({ id, ...result, error }, "result not delivered: Moose will mark the action unknown");
-      o.log.warn({ id, error, retryInMs: wait }, "result not delivered yet");
-      await sleep(wait);
+      // As long as the answer asked, but not past the lease's end.
+      const retryInMs = Math.max(wait, Math.min(after, claimedAt + LEASE_MS - Date.now()));
+      o.log.warn({ id, error, retryInMs }, "result not delivered yet");
+      await sleep(retryInMs);
     }
   }
 

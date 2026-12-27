@@ -10,6 +10,7 @@ import { resolveTarget } from "../src/actions/targets.js";
 import { proposeTool } from "../src/actions/tool.js";
 import { Catalog } from "../src/catalog/catalog.js";
 import { actionsSchema } from "../src/config/actions.js";
+import { loadConfig } from "../src/config/index.js";
 import { writeControlsSchema } from "../src/config/write-controls.js";
 import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
@@ -197,6 +198,33 @@ describe("propose_restart", () => {
     await call(["E1"]);
     expect((await call(["E1"])).isError).toBe(true);
     expect(propose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the executors' keys in the config", () => {
+  const [KEY_A, KEY_B] = ["a".repeat(40), "b".repeat(40)];
+  const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", DB: "postgres://x", A_KEY: KEY_A, A_NEXT: KEY_B, R_KEY: "r".repeat(40) };
+  const yaml = (more = "") => `
+database: { urlFromEnv: DB }
+catalog: { path: c.yaml }
+clusterReaders: { clusters: { cluster-a: { keyFromEnv: R_KEY } } }
+actions: { clusters: { cluster-a: { environment: staging, namespaces: [pay], executor: { keyFromEnv: A_KEY, nextKeyFromEnv: A_NEXT } }, cluster-b: { environment: staging, namespaces: [pay] } } }
+${more}`;
+  const load = (over: Record<string, string> = {}, text = yaml()) => loadConfig({ ...env, ...over }, () => text);
+
+  it("reads the current and next key of each cluster with an executor", () => {
+    expect(load().secrets.executorKeys).toEqual({ "cluster-a": [KEY_A, KEY_B] });
+  });
+
+  it("stops startup on a missing, short or shared key", () => {
+    expect(() => load({ A_KEY: "" })).toThrow("actions.clusters.cluster-a: missing required env var A_KEY");
+    expect(() => load({ A_KEY: "short" })).toThrow("at least 32");
+    expect(() => load({ A_KEY: env.R_KEY })).toThrow("another caller's");
+  });
+
+  it("keeps the relay port off the Slack port with only an executor on it", () => {
+    const alone = yaml(`peerRelay: { port: 3000 }`).replace(/^clusterReaders.*$/m, "");
+    expect(() => load({}, alone)).toThrow("must differ from slack.port");
   });
 });
 

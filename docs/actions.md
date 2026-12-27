@@ -77,16 +77,23 @@ To add one:
 | `POST /executors/v1/claim` | `{action}`, or `{action: null}`: the first approved action of the key's cluster that is not expired, stopped or frozen, has the approved parameters and a free target. It is `executing` from then on and handed out to nobody again. 503, and nothing claimed, when the write controls or the database cannot be read |
 | `POST /executors/v1/results/{id}` | `{outcome: succeeded\|failed\|unknown, detail?}`; 404 when the key's cluster is not running it |
 
+The executor sends a result again until Moose answers 200, 400 or 404, or the lease below ends; a rate limit, a key
+being rotated or a server error is retried, as long as `Retry-After` asks.
+
 The key names the cluster; no request can name another one.
+
+Moose checks the stop switch, change freezes, expiry, the parameter hash and the target lock when the executor claims an
+action. **A `stop` or a freeze that starts after the claim does not cancel that restart**: nothing asks Moose again.
 
 Before writing, the executor checks by its own configuration and refuses (`failed`, nothing changed):
 
 - an action for another cluster, of a type outside `actions`, in a namespace outside `namespaces`, or whose parameters
   do not match the approval's hash, or an expired one;
-- a protected target, listed or not: its own and `protectedNamespaces`, `kube-*` system namespaces, the service mesh,
-  Moose, OpenObserve and ingress gateways, by namespace, Deployment name and `app.kubernetes.io/*` labels
+- a protected target, listed or not: its own and `protectedNamespaces`, `kube-*` system namespaces, the service mesh (Istio,
+  Linkerd, Consul, Kuma), Moose, OpenObserve and ingress gateways, by namespace, Deployment name and `app.kubernetes.io/*` labels
   (`src/action-executor/checks.ts`);
-- a Deployment that is paused, scaled to zero, being deleted, or restarted after the approval.
+- a Deployment that is paused, scaled to zero, being deleted, or restarted after the approval;
+- anything claimed while it is stopping.
 
 Then it sets the annotation `kubectl rollout restart` sets and watches the rollout, `rolloutSeconds` at most:
 

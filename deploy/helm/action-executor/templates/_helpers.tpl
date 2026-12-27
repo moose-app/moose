@@ -25,7 +25,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- define "action-executor.namespaces" -}}
 {{- if not .Values.namespaces }}{{ fail "namespaces needs at least one entry: the executor's Role exists only there" }}{{ end }}
 {{- range .Values.namespaces }}
-{{- if or (eq . $.Release.Namespace) (has . $.Values.protectedNamespaces) (regexMatch "^(kube-system|kube-public|kube-node-lease|istio-system|envoy-gateway-system)$|(^|-)(moose|neotags|openobserve)(-|$)|ingress|^(traefik|kong|envoy|apisix|contour|haproxy)(-|$)" .) }}
+{{- if or (eq . $.Release.Namespace) (has . $.Values.protectedNamespaces) (regexMatch "^(kube-system|kube-public|kube-node-lease|istio-system|envoy-gateway-system)$|(^|-)(moose|neotags|openobserve)(-|$)|ingress|^(traefik|kong|envoy|apisix|contour|haproxy|istio|linkerd|consul|kuma)(-|$)" .) }}
 {{- fail (printf "namespaces: %s is protected: no action runs there" .) }}
 {{- end }}
 {{- end }}

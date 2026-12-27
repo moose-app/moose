@@ -83,7 +83,7 @@ const json = (res: ServerResponse, body: unknown, status = 200) => void res.writ
 const done = (generation: number) => ({ observedGeneration: generation, replicas: 2, updatedReplicas: 2, availableReplicas: 2 });
 
 /** Runs the executor on one claimed action against a fake API server; `patch` and `get` override its answers. */
-async function execute(o: { action?: ClaimedAction; deployment?: object; patch?: Handler; after?: object; results?: number } = {}) {
+async function execute(o: { action?: ClaimedAction; deployment?: object; patch?: Handler; after?: object; results?: number[] } = {}) {
   const calls: { method: string; path: string; type: string | undefined; body: any }[] = [];
   let patched = false;
   const kube = await listen((req, body, res) => {
@@ -97,11 +97,12 @@ async function execute(o: { action?: ClaimedAction; deployment?: object; patch?:
   const reports: { outcome: string; detail?: string }[] = [];
   let claims = 0;
   const stop = new AbortController();
-  let refuse = o.results ?? 0;
+  const answers = [...(o.results ?? [])];
   const moose = await listen((req, body, res) => {
     // Handed out twice: the executor must not run it twice.
     if (req.url === "/executors/v1/claim") return json(res, { action: ++claims <= 2 ? (o.action ?? action()) : null });
-    if (refuse-- > 0) return json(res, {}, 503);
+    const status = answers.shift();
+    if (status) return void res.writeHead(status, { "retry-after": "1" }).end();
     reports.push(body);
     if (reports.length === 2) stop.abort();
     json(res, {});
@@ -159,18 +160,52 @@ describe("the executor against a fake API server", () => {
   });
 
   it("sends a result again until Moose takes it, without running again", async () => {
-    const { result, writes } = await execute({ results: 2 });
+    const { result, writes } = await execute({ results: [503, 429, 401] });
     expect(result.outcome).toBe("succeeded");
     expect(writes).toHaveLength(1);
+  }, 15_000);
+
+  it.each([400, 404])("gives a result up on %s", async (status) => {
+    let claims = 0;
+    let posts = 0;
+    const stop = new AbortController();
+    const moose = await listen((req, _body, res) => {
+      if (req.url === "/executors/v1/claim") {
+        if (++claims > 1) stop.abort();
+        return json(res, { action: claims === 1 ? action({ cluster: "b" }) : null });
+      }
+      posts++;
+      json(res, {}, status);
+    });
+    await runExecutor({ ...allow, url: moose, key: "k", kube: createKube({ server: moose, tokenFile: "unused" }), rolloutMs: 300, pollMs: 20, log: quiet, signal: stop.signal });
+    expect(posts).toBe(1);
+  });
+
+  it("changes nothing for an action claimed while it was stopping", async () => {
+    const stop = new AbortController();
+    const reports: unknown[] = [];
+    const calls: string[] = [];
+    const moose = await listen((req, body, res) => {
+      if (req.url === "/executors/v1/claim") {
+        stop.abort();
+        return json(res, { action: action() });
+      }
+      if (!req.url!.startsWith("/executors/")) calls.push(req.url!);
+      else reports.push(body);
+      json(res, {});
+    });
+    await runExecutor({ ...allow, url: moose, key: "k", kube: createKube({ server: moose, tokenFile: "unused" }), rolloutMs: 300, log: quiet, signal: stop.signal });
+    expect(reports).toEqual([{ outcome: "failed", detail: "nothing was changed: the executor is stopping" }]);
+    expect(calls).toEqual([]);
   });
 });
 
 describe("the action queue", () => {
   const keys = { a: ["a".repeat(32)], b: ["b".repeat(32)] };
-  async function queue(over: { claim?: () => Promise<undefined>; draining?: boolean } = {}) {
+  async function queue(over: { claim?: () => Promise<undefined>; draining?: boolean; log?: typeof quiet } = {}) {
     const claim = vi.fn(over.claim ?? (async () => undefined));
     const finish = vi.fn(async (_id: string, executor: string) => executor === "executor:a");
-    const port = createPortServer({ routes: { "/executors/v1/": createActionQueue({ keys, actions: { claim, finish }, isDraining: () => !!over.draining, log: quiet }).route }, log: quiet, name: "relay" });
+    const port = createPortServer({ routes: { "/executors/v1/": createActionQueue({ keys, actions: { claim, finish }, isDraining: () => !!over.draining, log: over.log ?? quiet }).route }, log: quiet, name: "relay" });
     await port.listen(0, "127.0.0.1");
     servers.push({ close: () => void port.close(0) });
     const url = `http://127.0.0.1:${(port.server.address() as AddressInfo).port}/executors/v1`;
@@ -197,8 +232,10 @@ describe("the action queue", () => {
     const res = await failing.post("/claim", keys.a[0]);
     expect(res.status).toBe(503);
     expect(await res.text()).not.toContain("unreadable");
-    const draining = await queue({ draining: true });
+    const error = vi.fn();
+    const draining = await queue({ draining: true, log: { ...quiet, error } });
     expect((await draining.post("/claim", keys.a[0])).status).toBe(503);
     expect(draining.claim).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
   });
 });

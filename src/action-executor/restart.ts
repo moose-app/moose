@@ -44,6 +44,7 @@ export async function restart(a: ClaimedAction, o: { kube: Kube; rolloutMs: numb
   }
   const no = unfit(before, a.approvedAt);
   if (no) return failed(`nothing was changed: ${no}`);
+  if (o.signal.aborted) return failed("nothing was changed: the executor is stopping");
 
   let patched: Deployment;
   try {

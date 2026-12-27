@@ -65,7 +65,8 @@ export function createActionQueue(o: ActionQueueOptions): { route: Route } {
         : err instanceof DatabaseUnavailable ? new HttpError(503, "unavailable", "the database is unavailable", 5)
         // The write controls could not be read, or the step could not be recorded: nothing was claimed.
         : new HttpError(503, "unavailable", "the action queue is unavailable", 5);
-      if (e.status >= 500) o.log.error({ err, cluster }, "action queue request failed");
+      // A drain is no fault: every rolling deploy has one.
+      if (e.status >= 500 && e.code !== "shutting_down") o.log.error({ err, cluster }, "action queue request failed");
       if (e.retryAfterSec !== undefined) res.setHeader("retry-after", String(e.retryAfterSec));
       sendJson(res, { detail: { code: e.code, message: e.message } }, e.status);
     }

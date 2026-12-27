@@ -10,9 +10,9 @@ export interface Allowed {
   protectedNamespaces: readonly string[];
 }
 
-// Cluster internals, Moose, OpenObserve and the ingress gateways: no allowlist opens them.
+// Cluster internals, the service mesh, Moose, OpenObserve and the ingress gateways: no allowlist opens them.
 const PROTECTED_NAMESPACES = ["kube-system", "kube-public", "kube-node-lease", "istio-system", "envoy-gateway-system"];
-const PROTECTED_NAME = /(^|-)(moose|neotags|openobserve)(-|$)|ingress|^(traefik|kong|envoy|apisix|contour|haproxy)(-|$)/;
+const PROTECTED_NAME = /(^|-)(moose|neotags|openobserve)(-|$)|ingress|^(traefik|kong|envoy|apisix|contour|haproxy|istio|linkerd|consul|kuma)(-|$)/;
 
 export const isProtected = (name: string): boolean => PROTECTED_NAMESPACES.includes(name) || PROTECTED_NAME.test(name);
 
