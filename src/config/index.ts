@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
 import { catalogSchema } from "./catalog.js";
+import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
 
 export { ROUTINE_NAME, type Routine } from "./routines.js";
@@ -640,6 +641,8 @@ const fileSchema = z.object({
       maxQueued: z.number().int().positive().max(100).default(20),
     })
     .prefault({}),
+  // Clusters whose read-only component dials out to the relay port, for the k8s_read tool (docs/design/020-cluster-reader.md).
+  clusterReaders: clusterReadersSchema(RUN_SOURCES),
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
   // metadata `o2_alert`; the bot answers in its thread, a first look and then the full triage in one reply.
   // Runs are source `triage`: packs from agent.entries.triage, wall clock agent.wallClockSec.triage.
@@ -897,8 +900,8 @@ const fileSchema = z.object({
       seenSkills.add(s);
     });
   }
-  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer is active.
-  if (Object.values(cfg.peers).some((p) => p.state !== "off")) {
+  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer or a cluster reader uses it.
+  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
@@ -926,6 +929,8 @@ export interface Secrets {
   admissionKey?: string;
   /** Bearer keys of each active peer (state not off): current key, then the next one when configured. */
   peerKeys?: Record<string, string[]>;
+  /** Bearer keys of each cluster's reader (clusterReaders): current key, then the next one when configured. */
+  clusterKeys?: Record<string, string[]>;
   /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
   peerSigning?: { key: string; nextKey?: string };
   /** MCP requester JWT signing key as PKCS#8 PEM (and its next rotation), from MCP_REQUESTER_SIGNING_KEY(_NEXT); set when a server has auth "requester". */
@@ -1121,6 +1126,7 @@ export function loadConfig(
   const activePeers = Object.entries(file.peers).filter(([, p]) => p.state !== "off");
   const peerKeyMap = activePeers.length ? peerKeys(env, activePeers, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue]) : undefined;
   const peerSigningKeys = activePeers.length ? peerSigning(env, file.peerRelay) : undefined;
+  const clusterKeyMap = clusterKeys(env, file.clusterReaders.clusters, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat()]);
   const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
@@ -1142,6 +1148,7 @@ export function loadConfig(
       admissionKey: admissionKeyValue,
       peerKeys: peerKeyMap,
       peerSigning: peerSigningKeys,
+      clusterKeys: clusterKeyMap,
       requesterSigning: requesterSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),

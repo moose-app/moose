@@ -111,6 +111,21 @@ peerRelay:
 - The peer task store lives in Redis and has no memory fallback: with Redis configured and failing, `ask_peer` answers unavailable and the relay answers 503. Without Redis, it runs in memory on one replica (`docs/design/004-shared-state.md` §6).
 - Metrics: `/metrics` on port 3001 gains `neotags_peer_*` series; the relay port serves no metrics. The example config documents every key under `peers` and `peerRelay` (`config/neotags.example.yaml`).
 
+### Kubernetes clusters (read-only)
+
+With `clusterReaders` configured, triage runs can read a cluster's workloads, Pods, events, nodes, rollouts and logs with `k8s_read` ([docs/design/020-cluster-reader.md](docs/design/020-cluster-reader.md)). Each cluster runs its own reader (`deploy/helm/cluster-reader`, the same image) with a read-only ServiceAccount; it dials out to `peerRelay.port` (3002), so the cluster opens no port and the bot holds no cluster credential.
+
+```yaml
+clusterReaders:
+  entries: [triage]                 # which runs get the tool
+  clusters:
+    cluster-a:
+      description: production, payments and checkout
+      keyFromEnv: CLUSTER_A_KEY     # >= 32 chars; the same value as the reader's MOOSE_CLUSTER_KEY
+```
+
+When a reader is offline, the tool says there is no data and the triage reply names the cluster it could not check.
+
 ### MCP tools (agent runs)
 
 Agent runs get the tools of the MCP servers in `mcp.servers` (Streamable HTTP), named `<server>__<tool>`, for example `o2__SearchSQL`. Each server lists `allowTools`; nothing else is offered to the model. Header values come from env vars (`headersFromEnv: { Authorization: O2_MCP_AUTH }`), never from the file. A server that is down does not stop startup: it is retried in the background, and the system prompt names it until it is back. A call that loses its connection (a network error, a restarted server, a 404 for a session the server no longer knows) reconnects once and retries; any other HTTP error (400, 429, 5xx) is the server's answer and reaches the model as it is, without a retry. A run of the O2 entry in `o2Gateway.auth: user` mode calls its org's server on a client of its own, with the user's bearer token instead of the configured headers, closed when the run ends; a 401 or 403 there is reported to the model as the user's sign-in or access, not retried. That client lists the tools itself when the shared one has none, and the run's tool calls end before the user's token expires (docs/design/002-o2-gateway-contract.md §7). The O2 entry starts it (`startMcp`) and passes it to `createRunManager`.

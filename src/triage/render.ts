@@ -35,6 +35,7 @@ interface Labels {
   grouped: (others: number | undefined, link?: string) => string;
   followUpPending: string;
   followUpFailed: (reason: string) => string;
+  noClusterData: (clusters: string) => string;
 }
 
 const LABELS: Record<Lang, Labels> = {
@@ -67,6 +68,7 @@ const LABELS: Record<Lang, Labels> = {
       `:link: *Triage* · ${n === undefined ? "triaged with the other groups of this alert" : n === 0 ? "this group fired again within the alert's burst" : `triaged with ${n} other ${n === 1 ? "group" : "groups"} of this alert`}${link ? `: <${link}|see the triage>` : ", in the thread of its first post"}`,
     followUpPending: ":mag: looking into it…",
     followUpFailed: (why) => `:warning: I couldn't answer that (${why}). Ask again in a moment.`,
+    noClusterData: (c) => `:warning: *Missing cluster data* · no data, or only part of it, from ${c}: this answer does not fully cover its live state`,
   },
   zh: {
     verdict: { real: ":red_circle: *真实告警*", false_positive: ":white_check_mark: *误报*", duplicate: ":link: *重复告警*", unconfirmed: ":grey_question: *未确认*" },
@@ -97,6 +99,7 @@ const LABELS: Record<Lang, Labels> = {
       `:link: *Triage* · ${n === undefined ? "与本告警的其他分组一起分析" : n === 0 ? "该分组在本告警的这一批中再次触发" : `与本告警的其他 ${n} 个分组一起分析`}${link ? `：<${link}|查看分析>` : "，见其首条告警的线程"}`,
     followUpPending: ":mag: 正在查看…",
     followUpFailed: (why) => `:warning: 未能回答（${why}），请稍后再问。`,
+    noClusterData: (c) => `:warning: *缺少集群数据* · 未能读取或未能完整读取 ${c}，结论未完全覆盖其实时状态`,
   },
 };
 
@@ -107,6 +110,8 @@ const CONTEXT_CHARS = 2000;
 const INLINE_URL_CHARS = 300;
 /** Groups of a burst the reply names at most; the rest are counted. */
 const SHOWN_GROUPS = 20;
+/** The names of the clusters a run got no data from. */
+const SHOWN_CLUSTER_CHARS = 300;
 
 /** mrkdwn control characters in text the model or the alert wrote. */
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -237,6 +242,8 @@ export function renderTriage(o: {
   ratingTrace?: string;
   footer?: TriageFooter;
   groups?: Record<string, string>[];
+  /** Clusters the run got no data from (Ledger.unreadClusters): said by code, whatever the model wrote. */
+  unreadClusters?: readonly string[];
 }): Rendered {
   const { out, phase } = o;
   const L = LABELS[o.lang];
@@ -259,6 +266,7 @@ export function renderTriage(o: {
     const head = L.groups(o.groups.length);
     blocks.push(context(`${head} ${groupsLine(o.groups, CONTEXT_CHARS - head.length - 1)}`));
   }
+  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(esc(cut(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS)))));
   blocks.push(linked(summary));
 
   const lines = (inline: boolean) => {
@@ -386,10 +394,13 @@ export function renderFollowUp(o: {
   labels: ReadonlyMap<string, string>;
   lang: Lang;
   footer: { queries: number; seconds: number };
+  /** As in {@link renderTriage}. */
+  unreadClusters?: readonly string[];
 }): Rendered {
   const L = LABELS[o.lang];
   const c = new Citations(o.refs);
   const blocks: unknown[] = [linked((inline) => mrkdwn(c.text(o.answer.trim(), ANSWER_CHARS, inline)))];
+  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(esc(cut(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS)))));
   const refBlock = references(c, o.refs, o.labels, L);
   if (refBlock) blocks.push(refBlock);
   blocks.push(context(L.queries(o.footer.queries, o.footer.seconds)));

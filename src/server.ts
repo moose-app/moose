@@ -32,6 +32,7 @@ import { startPeerSweeper } from "./peers/sweeper.js";
 import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
+import { createClusterReader } from "./cluster-reader/tool.js";
 import { createSlack } from "./entries/slack.js";
 import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
@@ -244,6 +245,10 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
 // connects) still drains instead of killing runs mid-flight.
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shutdown(sig));
 
+// Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the same port as the peers.
+const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
+const clusterRoutes: Record<string, Route> = clusterReader ? { "/clusters/v1/": clusterReader.route } : {};
+
 const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
 if (relayPeers.length > 0) {
   const store: PeerTaskStore = redis ? new RedisPeerTaskStore(redis, log) : new MemoryPeerTaskStore();
@@ -266,13 +271,17 @@ if (relayPeers.length > 0) {
     log,
   });
   // Shutdown 503s only pulls (the relay's own isDraining check); events, heartbeats and files go on until close.
-  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route }, log, name: "peer relay", drainAnswers503: false });
+  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route, ...clusterRoutes }, log, name: "peer relay", drainAnswers503: false });
   await relayPort.listen(cfg.peerRelay.port);
   peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
   const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
   triageConsult = createTriageConsult({ delegator, botName: cfg.bot.name });
   log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
+} else if (clusterReader) {
+  relayPort = createPortServer({ routes: clusterRoutes, log, name: "cluster relay", drainAnswers503: false });
+  await relayPort.listen(cfg.peerRelay.port);
 }
+if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   if (!llmModels) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
@@ -285,7 +294,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     log.info({ versions }, "agent versions");
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
-    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
+    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }) });
     const routes: Record<string, Route> = {};
     let jobSlots: Slots | undefined;
     let admissionMetrics: AdmissionMetrics | undefined;
@@ -375,6 +384,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         captureContent: cfg.telemetry.captureContent,
         shorten: o2Shortener(cfg.mcp.servers, process.env),
         ...(triageConsult && { peers: triageConsult }),
+        ...(clusterReader && { clusters: clusterReader }),
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");

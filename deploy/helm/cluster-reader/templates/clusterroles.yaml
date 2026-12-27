@@ -1,0 +1,29 @@
+# Everything the reader may do. Explicit resources and verbs, no wildcard: no Secret, no ConfigMap, no exec or
+# port-forward, no write. test/cluster-reader-chart.test.ts holds the whole list; a change here is a change there.
+# No watch either: the reader never watches.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "cluster-reader.clusterName" . }}
+  labels: {{- include "cluster-reader.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [get, list]
+---
+# Apart from the first, so that an allowlist of namespaces can bind that one per namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "cluster-reader.clusterName" . }}-nodes
+  labels: {{- include "cluster-reader.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]

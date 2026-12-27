@@ -1,0 +1,31 @@
+{{- if .Values.networkPolicy.enabled }}
+# No ingress rule: nothing may connect to the reader. Egress: DNS, the API server and the relay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "cluster-reader.fullname" . }}
+  labels: {{- include "cluster-reader.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "cluster-reader.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- /* An empty `to` or `ports` would allow every one. */}}
+    {{- if or (not .Values.networkPolicy.dns) (not .Values.networkPolicy.egressCidrs) (not .Values.networkPolicy.egressPorts) }}{{ fail "networkPolicy.dns, egressCidrs and egressPorts need at least one entry each" }}{{ end }}
+    - to: {{- toYaml .Values.networkPolicy.dns | nindent 8 }}
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        {{- range .Values.networkPolicy.egressCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+            {{- if eq . "0.0.0.0/0" }}
+            except: [169.254.0.0/16]
+            {{- end }}
+        {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.egressPorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+{{- end }}

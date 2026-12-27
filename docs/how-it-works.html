@@ -362,6 +362,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>JIRA_API_TOKEN</code>, <code>JIRA_EMAIL</code> (Cloud)</td><td>Jira tickets (<code>jira.baseUrl</code>)</td><td>Moose to Jira, as a service account</td></tr>
             <tr><td><code>PEER_&lt;NAME&gt;_KEY</code></td><td>Each peer entry's relay calls (<code>keyFromEnv</code>)</td><td>The team's agent to Moose's relay</td></tr>
             <tr><td><code>PEER_RELAY_SIGNING_KEY</code></td><td>Requester JWTs on peer tasks (<code>openssl genpkey -algorithm ed25519</code>)</td><td>Moose to the team's agent, as the requester</td></tr>
+            <tr><td>Cluster keys (<code>clusterReaders.clusters.&lt;name&gt;.keyFromEnv</code>); <code>MOOSE_CLUSTER_KEY</code> in the cluster</td><td>Each cluster reader's polls and results</td><td>One cluster's reader to Moose's relay</td></tr>
           </tbody>
         </table></div>
         <p class="src">They come from the <code>neotags-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/neotags/values.yaml</code>.</p>
@@ -383,7 +384,7 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="builtin" aria-labelledby="builtin-h">
     <h2 id="builtin-h"><a class="anchor" href="#builtin">Built-in flows</a></h2>
     <p class="lede">What Moose does out of the box: how to turn each flow on, what you can change, and what stays in code. To add a capability of your own, see <a href="#extend">Extend Moose</a>. Config keys are in <code>config/neotags.example.yaml</code>; in the Helm chart they go under <code>config:</code>.</p>
-    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-peers">Team agents</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
+    <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-peers">Team agents</a></li><li><a href="#flow-clusters">Cluster reads</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
 
     <section class="sub" id="flows-summary" aria-labelledby="flows-summary-h">
       <h3 id="flows-summary-h"><a class="anchor" href="#flows-summary">At a glance</a></h3>
@@ -396,6 +397,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><b>O2 panel</b></td><td>The OpenObserve assistant panel</td><td><code>o2Gateway.enabled</code>, <code>o2Gateway.orgs</code></td><td>The packs in <code>agent.entries.o2</code>, <code>auth</code>, images</td><td>The stream, chat sessions, history, evidence links</td></tr>
             <tr><td><b>Alert triage</b></td><td>Alert posts in triage channels</td><td><code>triage.enabled</code>, <code>channels</code>, <code>platforms</code></td><td>The packs in <code>agent.entries.triage</code>, <code>firstLook</code>, bursts, language</td><td>One triage per firing, first look then full run, replies in every thread, evidence links, ratings</td></tr>
             <tr><td><b>Team agents</b><br>peers</td><td>Triage full runs (<code>ask_peer</code>), in a team's channels</td><td><code>peers.&lt;name&gt;</code>, <code>peerRelay</code>, a Redis store or one replica, and the team's module dialing out</td><td><code>allowedChannels</code>, <code>skills</code>, <code>mode</code>, <code>state</code>, <code>timeoutSec</code>, <code>queueWaitSec</code>, <code>triage.channelPacks</code></td><td>The relay, leases and deadlines, the signed requester, the read-only check, the ledger entry and verdict cap</td></tr>
+            <tr><td><b>Cluster reads</b></td><td>Triage runs (<code>k8s_read</code>)</td><td><code>clusterReaders.clusters.&lt;name&gt;</code>, and the <code>cluster-reader</code> chart installed in that cluster</td><td><code>clusterReaders.entries</code>, each cluster's <code>description</code>, the chart's <code>namespaces</code></td><td>The fixed query set, read-only RBAC, redaction and size caps, the 10 s limit, the missing-data line</td></tr>
             <tr><td><b>Alert admission</b></td><td>The alert engine, through the internal API</td><td><code>admission.enabled</code> (needs <code>jobsApi</code> and an LLM)</td><td>Scope, checks, known cases, the model step, policy, operators, the deadline cap, cache TTLs</td><td>Fail-open (admit on any problem), how the cache works, the checks' logic, how the policy applies its safety limits (their thresholds are config)</td></tr>
             <tr><td><b>Routines</b></td><td>A CronJob, through the internal API</td><td><code>jobsApi.enabled</code>, <code>artifacts.s3</code>, <code>outbox</code>, <code>routines.&lt;name&gt;</code></td><td>Schedule, packs, MCP servers, instructions, delivery; a pipeline's type and params</td><td>Leases, run records, the pipeline engine, the Outbox, owner notices</td></tr>
           </tbody>
@@ -501,6 +503,18 @@ peerRelay:
   port: 3002
   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY</pre>
       <p class="src">Code: <code>src/peers/</code>, <code>src/entries/peer-relay.ts</code>; design: <code>docs/design/015-peer-agents.md</code>.</p>
+    </section>
+
+    <section class="sub" id="flow-clusters" aria-labelledby="flow-clusters-h">
+      <h3 id="flow-clusters-h"><a class="anchor" href="#flow-clusters">Reading a Kubernetes cluster</a></h3>
+      <p>A triage run can look at a cluster's workloads, Pods, events, nodes, rollouts and logs. Moose holds no cluster credential: each cluster runs its own reader, which dials out to the relay port (3002) and reads the API with its own read-only ServiceAccount.</p>
+      <ul>
+        <li><b>Turn on:</b> a <code>clusterReaders.clusters.&lt;name&gt;</code> entry with its own key (at least 32 characters), then <code>deploy/helm/cluster-reader</code> in that cluster with the same key in <code>MOOSE_CLUSTER_KEY</code>.</li>
+        <li><b><code>k8s_read { cluster, query, … }</code></b> takes only <code>workloads</code>, <code>pods</code>, <code>events</code>, <code>nodes</code>, <code>rollout</code> or <code>logs</code>. No query reaches a Secret or a ConfigMap, runs a command or writes.</li>
+        <li><b>What comes back:</b> picked fields only, redacted in the cluster and again in Moose, at most 64 KB (logs 500 lines, 48 KB), fenced as untrusted data.</li>
+        <li><b>When it fails:</b> a query gets 10 s. An offline or slow reader, a refusal or a store failure is missing data, not a healthy result, and the triage reply names the cluster in a <b>Missing cluster data</b> line written by code. The same line appears when the alert's <code>cluster</code> label is a configured cluster whose reader is down, even if no run asked. Only a later read that includes what was missed removes it, and follow-ups in the thread keep it until then, their own failed reads included.</li>
+      </ul>
+      <p class="src">Code: <code>src/cluster-reader/</code>, <code>src/entries/cluster-queue.ts</code>; design: <code>docs/design/020-cluster-reader.md</code>.</p>
     </section>
 
     <section class="sub" id="flow-admission" aria-labelledby="flow-admission-h">
@@ -749,7 +763,7 @@ const NODES = {
   mcp:    { col: "svc", kind: "ext", name: "MCP tool servers", sub: "OpenObserve logs · metrics · alerts",
             what: "The tools agent runs can use, such as OpenObserve logs, metrics and alerts. Calls run as Moose's read-only service account; in the O2 panel they can run as the asking user instead (<code>o2Gateway.auth: user</code>). Each run gets only the servers its entry or route names." },
   redis:  { col: "svc", kind: "store", name: "Redis", sub: "shared short-term memory",
-            what: "Shared state between Moose replicas: events already seen, conversation locks, which copy owns an alert, the alert admission verdict cache, and peer tasks for the relay. If Redis is down, each copy falls back to its own memory for all of these except peer tasks, which have no fallback: the relay and <code>ask_peer</code> answer unavailable." },
+            what: "Shared state between Moose replicas: events already seen, conversation locks, which copy owns an alert, the alert admission verdict cache, peer tasks and cluster queries for the relay. If Redis is down, each copy falls back to its own memory for all of these except peer tasks and cluster queries, which have no fallback: the relay, <code>ask_peer</code> and <code>k8s_read</code> answer unavailable." },
   s3:     { col: "svc", kind: "store", name: "S3", sub: "run records · leases",
             what: "Durable records: routine leases and results, report bundles, triage runs and ratings." },
   conf:   { col: "svc", kind: "ext", name: "Confluence", sub: "report pages",
