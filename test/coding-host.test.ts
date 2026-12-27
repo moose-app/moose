@@ -210,7 +210,7 @@ describe("egress proxy", () => {
   let proxyPort: number;
 
   beforeAll(async () => {
-    target = createServer((req, res) => res.end(`got ${req.url} host=${req.headers.host}`));
+    target = createServer((req, res) => res.setHeader("content-type", "text/plain").end(`got ${req.url} host=${req.headers.host}`));
     port = await listen(target);
     proxy = egressProxy({
       allow: [`ok.example.com:${port}`, `meta.example.com:${port}`, "web.example.com"],
@@ -515,7 +515,7 @@ describe("coding host", () => {
   });
 
   it("deletes what a job left deeper than a path can name", async () => {
-    execFileSync("sh", ["-c", `cd "$1" && i=0 && while [ $i -lt 30 ]; do mkdir "$2" && cd -P "$2" || exit 1; i=$((i+1)); done && touch leaf`, "sh", workDir, "d".repeat(200)]);
+    execFileSync("sh", ["-c", `i=0 && while [ $i -lt 30 ]; do mkdir "$1" && cd -P "$1" || exit 1; i=$((i+1)); done && touch leaf`, "sh", "d".repeat(200)], { cwd: workDir });
     await host().clean();
     expect(readdirSync(workDir)).toEqual([]);
   });
