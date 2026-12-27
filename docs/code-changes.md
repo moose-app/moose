@@ -57,18 +57,23 @@ Moose pushes through GitLab's API to a branch `<bot name>/<id>` and refuses a pa
 
 ### What counts as a secret
 
-Checked in the added lines:
+The added lines go through the redaction patterns Moose uses on everything it stores or posts: token shapes, private
+keys, `Bearer …`, URL passwords, secret-named assignments, and long random strings. A quoted value of 6 or more
+characters shortly after a secret-like word counts too. A file's name is checked for token shapes only.
 
-- known token shapes (cloud, Git, Slack and O2 tokens, JWTs, `Bearer …`) and private keys;
-- a password inside a URL;
-- a key named like a secret (`password`, `secret`, `token`, `api_key`, `credential`, …) given a literal of 6 or more
-  characters: quoted, or bare where it is not an identifier. A literal fallback counts too (`… || "x"`,
-  `getenv("DB_PASSWORD", "x")`, `${X:-x}`);
-- a random value of 32 or more characters, quoted or after `:` or `=`.
+Not secrets: a variable or environment lookup with no fallback after it, `secretName`-like references, `…File` /
+`…Path` paths, numeric limits such as `max_tokens`, and lockfile and `go.sum` hashes.
 
-Not secrets: identifiers, calls and type names in code files; URLs without credentials; variables and placeholders;
-numeric limits; `secretName`-like references and `…File` / `…Path` paths; lockfile and `go.sum` hashes. In other files
-(YAML, env, shell, …) a bare word is a value. A file's name is checked for token shapes only.
+The check fails closed: it prefers refusing a harmless change to pushing a secret. **Known false refusals**, to be made
+by hand:
+
+- a type annotation, property read or call for a secret-named field: `token: string;`, `this.token = o.token;`,
+  `const token = header(req, "x")`;
+- a URL under a secret-named key (`tokenUrl: https://…`), or a variable password in a URL (`app:${DB_PASSWORD}@db`);
+- a long mixed-case path in the file's content;
+- a quoted word after such a name: `credentials: "include"`.
+
+It matches patterns and is not a secret scanner: review the diff before merging.
 
 The description names the requester and lists the runner's checks, or says that none ran. The coding agent's summary is
 in a code block, so that nothing in it is a live link or image.

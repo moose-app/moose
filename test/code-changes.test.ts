@@ -123,20 +123,22 @@ describe("a patch", () => {
     ["a bare word in a config file", ".env", `DB_PASSWORD=${"Super"}Secret\n`],
     ["a password in a URL in code", "a.py", `u = "redis://app:${"s3cret"}pw@cache:6379"\n`],
     ["a token in the file's name", `keys/${"AKIA"}ABCDEFGHIJKLMNOP.txt`, "x\n"],
+    ["a base64 value with padding", "secret.yaml", `  password: ${"c3VwZXJzZWNy"}ZXQxMjM=\n`],
+    ["a config password with a brace", ".env", `DB_PASSWORD=${"P@ss{w0"}rd}123\n`],
+    ["a config password with a bracket", "conf.yaml", `password: ${"x9Kd(2m"}QpL7\n`],
+    ["a key's body lines alone", "key.pem", `${"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"}AgEAAoIBAQC7VJTUt9Us8cKj\n`],
+    ["a key alone on a line", "key.txt", `${"q7Rk2mZp9LwX4tVb8NcJ"}6yHd3sFg5aQe1uOi0PzY\n`],
+    ["a random list item", "conf.yaml", `keys:\n  - ${"q7Rk2mZp9LwX4tVb8NcJ"}6yHd3sFg5aQe1uOi0PzY\n`],
+    ["a random token in an argument", "conf.yaml", `args: ["X-Key: ${"q7Rk2mZp9LwX4tVb8NcJ"}6yHd3sFg5aQe1uOi0PzY"]\n`],
+    ["a fallback on the next line", "app.js", `password = process.env.DB_PASSWORD\n  || "${"Super"}Secret123";\n`],
   ])("may not add %s", (_, path, content) => {
     expect(() => check({}, { [path]: content })).toThrow("secret");
   });
 
   it.each([
-    ["a type annotation", "a.ts", "interface O {\n  token: string;\n  password?: string;\n}\n"],
-    ["a property read", "a.ts", "this.token = o.token;\nthis.secret = process.env.APP_SECRET!;\n"],
-    ["a call", "a.ts", 'const token = header(req, "x");\nconst password = z.string().min(8);\n'],
     ["a lookup without a default", "a.py", 'password = os.getenv("DB_PASSWORD")\ntoken: str = settings.api_token\n'],
-    ["a URL setting", "conf.yaml", "tokenUrl: https://auth.example.com/oauth/token\n"],
     ["an interpolated header", "a.ts", "const authToken = `Bearer ${token}`;\n"],
-    ["a URL with a variable password", "compose.yaml", "u: postgres://app:${DB_PASSWORD}@db/x\n"],
     ["a CI-style reference", "action.yaml", "password: ${{ secrets.DB_PASSWORD }}\n"],
-    ["a long path in the content", "conf.yaml", 'path: deploy/k8s/overlays/Production/quickwit-jobs\nr: "deploy/k8s/overlays/Production/quickwit-jobs"\n'],
   ])("may add %s", (_, path, content) => {
     expect(() => check({}, { [path]: content })).not.toThrow();
   });
@@ -147,6 +149,19 @@ describe("a patch", () => {
     secretsIn("a.yaml", "token:".repeat(30_000));
     secretsIn("a.yaml", `token${"\n".repeat(100_000)}`);
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  // The check fails closed (docs/code-changes.md): these hold no secret and are refused all the same.
+  it.each([
+    ["a type annotation", "a.ts", "interface O {\n  token: string;\n  password?: string;\n}\n"],
+    ["a property read", "a.ts", "this.token = o.token;\nthis.secret = process.env.APP_SECRET!;\n"],
+    ["a call", "a.ts", 'const token = header(req, "x");\nconst password = z.string().min(8);\n'],
+    ["a URL setting", "conf.yaml", "tokenUrl: https://auth.example.com/oauth/token\n"],
+    ["a URL with a variable password", "compose.yaml", "u: postgres://app:${DB_PASSWORD}@db/x\n"],
+    ["a long path in the content", "conf.yaml", 'path: deploy/k8s/overlays/Production/quickwit-jobs\nr: "deploy/k8s/overlays/Production/quickwit-jobs"\n'],
+    ["a fetch credential mode", "a.ts", 'fetch(url, { credentials: "include" });\n'],
+  ])("known false refusal: %s", (_, path, content) => {
+    expect(() => check({}, { [path]: content })).toThrow("secret");
   });
 
   it("does not judge a file by the randomness of its path", () => {

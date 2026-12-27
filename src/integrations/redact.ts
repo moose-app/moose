@@ -9,7 +9,7 @@ const MARK = "[REDACTED]";
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
 // (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
-export const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[] = [
+const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[] = [
   // O2's per-turn user token (o2ut.<claims>.<mac>), whole: the claims part alone names the user and org. Also a
   // token cut short (no MAC yet), as a capped log line would leave it.
   { name: "o2-user-token", re: /\bo2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g },
@@ -149,13 +149,14 @@ const ESCAPED_URL_REST = /:\/\/(?:&amp;|[^\s"'`<>,;])+/y;
  * `keepUrls` leaves http(s) URLs out of the random-token scan, for text whose links must still open (encoded queries,
  * document ids). The patterns of known secrets apply to them all the same.
  */
-export function redact(input: string, o: { keepUrls?: boolean } = {}): RedactResult {
+export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
   for (const p of PATTERNS) {
     text = text.replace(p.re, (...args) => {
       if (p.needs !== undefined && args[p.needs] === undefined) return String(args[0]);
       count++;
+      o.onMatch?.(p.name);
       if (!p.replace) return MARK;
       // expand $1/$2 manually so the replacement can keep captured prefixes
       return p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? ""));
@@ -164,6 +165,7 @@ export function redact(input: string, o: { keepUrls?: boolean } = {}): RedactRes
   const random = (tok: string) => {
     if (tok === MARK || isAlertKey(tok) || !looksRandom(tok)) return tok;
     count++;
+    o.onMatch?.("random-token");
     return MARK;
   };
   // `/` belongs to base64 keys, but in a URL's path it joins the port and path into one long mixed token
