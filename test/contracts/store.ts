@@ -58,6 +58,43 @@ export function inboxContract(make: Make<Inbox>) {
       expect(await run((s, tx) => s.acquire(tx, a, "panel", TTL))).toBeUndefined();
     });
 
+    it("claims the oldest events of one kind, and counts no attempt on those behind", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      for (const [key, kind] of [["1", "message"], ["2", "message"], ["3", "timer"], ["4", "message"]] as const)
+        await run((s, tx) => s.add(tx, { ...event(session, key), kind }));
+      const taken: [string[], number[]][] = [];
+      for (let i = 0; i < 3; i++) {
+        const c = (await run((s, tx) => claim(s, tx)))!;
+        taken.push([c.events.map((e) => e.dedupeKey), c.events.map((e) => e.attempts)]);
+        await run(async (s, tx) => {
+          await s.complete(tx, c.lease, c.events.map((e) => e.id));
+          await s.release(tx, c.lease);
+        });
+      }
+      expect(taken).toEqual([[["1", "2"], [1, 1]], [["3"], [1]], [["4"], [1]]]);
+    });
+
+    it("leaves a session whose oldest event is of an unwanted kind", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      await run((s, tx) => s.add(tx, { ...event(session), kind: "new" }));
+      await run((s, tx) => s.add(tx, event(session)));
+      const of = (kinds: string[]) => run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, kinds }));
+      expect(await of(["message"])).toBeUndefined();
+      expect((await of(["message", "new"]))!.events.map((e) => [e.kind, e.attempts])).toEqual([["new", 1]]);
+    });
+
+    it("reports how long a claimed event waited, in ms", async () => {
+      const { run } = await open(make);
+      await run((s, tx) => s.add(tx, event(randomUUID())));
+      await lapse();
+      const { waitedMs } = (await run((s, tx) => claim(s, tx)))!.events[0]!;
+      // Some slack below: a timer may fire a shade early.
+      expect(waitedMs).toBeGreaterThan(SHORT);
+      expect(waitedMs).toBeLessThan(5000);
+    });
+
     it("waits for a session's events to settle", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.add(tx, event(randomUUID())));
@@ -255,6 +292,48 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       await lapse();
       expect(await run((s, tx) => claim(s, tx))).toHaveLength(1);
       await expect(run((s, tx) => s.renew(tx, first!.lease, TTL))).rejects.toBeInstanceOf(LeaseLost);
+    });
+
+    it("does not count a released claim, and keeps what it knew", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      await run((s, tx) => s.add(tx, reply(session)));
+      const [first] = await run((s, tx) => claim(s, tx, SHORT));
+      await lapse();
+      const [second] = await run((s, tx) => claim(s, tx));
+      await expect(run((s, tx) => s.release(tx, first!.lease, { retryAt: new Date() }))).rejects.toBeInstanceOf(LeaseLost);
+      await run((s, tx) => s.release(tx, second!.lease, { retryAt: new Date(Date.now() + SHORT), error: "rate limited" }));
+      expect(await run((s, tx) => claim(s, tx))).toEqual([]);
+      await lapse();
+      const [third] = await run((s, tx) => claim(s, tx));
+      expect(third).toMatchObject({ maybeSent: true, reply: { attempts: 2, error: "rate limited" } });
+    });
+
+    it("claims one reply of a channel at a time when asked", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      const to = (channel: string, key: string) => ({ ...reply(session, `${session}-${key}`), target: { kind: "slack", channel } });
+      for (const r of [to("A", "1"), to("A", "2"), to("B", "3")]) await run((s, tx) => s.add(tx, r));
+      const one = (s: ReplyOutbox, tx: Tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 10, onePerChannel: true });
+      const got = (await Promise.all([1, 2].map(() => run(one)))).flat();
+      expect(got.map((c) => c.reply.idempotencyKey).sort()).toEqual([`${session}-1`, `${session}-3`]);
+      expect(await run(one)).toEqual([]);
+      await run((s, tx) => s.sent(tx, got.find((c) => c.reply.target.channel === "A")!.lease, {}));
+      expect(await run(one)).toMatchObject([{ maybeSent: false, reply: { idempotencyKey: `${session}-2` } }]);
+    });
+
+    it("lets a channel's untried replies go before one that was claimed", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      await run((s, tx) => s.add(tx, reply(session, `${session}-1`)));
+      const one = (s: ReplyOutbox, tx: Tx, ttlMs = TTL) => s.claim(tx, { holder: "w", ttlMs, limit: 10, onePerChannel: true });
+      await run((s, tx) => one(s, tx, SHORT));
+      await run((s, tx) => s.add(tx, reply(session, `${session}-2`)));
+      await lapse();
+      const [next] = await run((s, tx) => one(s, tx));
+      expect(next!.reply.idempotencyKey).toBe(`${session}-2`);
+      await run((s, tx) => s.sent(tx, next!.lease, {}));
+      expect(await run((s, tx) => one(s, tx))).toMatchObject([{ maybeSent: true, reply: { idempotencyKey: `${session}-1` } }]);
     });
 
     it("keeps a decision not to send, and never claims it", async () => {

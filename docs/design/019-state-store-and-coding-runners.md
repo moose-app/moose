@@ -1,6 +1,6 @@
 # neotags — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26, nothing built · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer and the job queue (§2) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
@@ -44,6 +44,23 @@ A **job** is one coding or review execution, queued in PostgreSQL and claimed by
 A job gets only text that the whole audience of its repo may read, since what it writes reaches that audience: its goal, evidence and anything else from the session (014 §15.3). When the run that delegates it has read a narrower source, the requester approves that text before the job starts.
 
 Every job, of either kind, has a lease, at most 2 attempts (a lost runner's job is queued again from the same commit), and limits on time, turns and cost; only the current lease holder's result is accepted; a person can stop it; its model calls and tool calls get `chat` and `execute_tool` spans, with content only behind `telemetry.captureContent`, redacted. A session has at most one active job of each kind.
+
+### The runner protocol
+
+Runners `POST` under `/runners/v1/` with their key (`jobQueue.runners`: a name, its key and the kinds it may claim); `src/job-queue/protocol.ts` has the shapes.
+
+| Request | Answer |
+|---|---|
+| `claim {kind}` | a long poll of up to 20 s: `{job, lease, heartbeatSec}` or `{job: null}`; 403 for a kind the key may not claim |
+| `jobs/{id}/heartbeat {epoch}` | `{cancelled}`; every 30 s, the lease lasts 5 min |
+| `jobs/{id}/complete {epoch, state, result}` | `{state, result}`, the same again for the same lease |
+
+- 409 `lease_lost`: the job is another's or cancelled, and the result is not used.
+- A job runs at most twice, and only a lost lease runs it again: a `failed` result is final. A job lost twice is failed by a sweep.
+- A finished job, failed by a sweep too, and its `job` inbox event are one transaction. Nothing handles that event (`job_done`) yet: it waits in the inbox and holds back its session's later events ([database.md](../database.md#event-inbox)).
+- On startup, and after 2 minutes without the database (not after one failed request), every running job's lease gets at least 2 more minutes before anything can take it.
+- The runner keeps a result until Moose answers for it, so a restart of Moose loses neither the job nor its result. After 10 minutes of refusals while heartbeats get through (or 401, 403, 404, or a lost lease), it gives up and the lease runs out.
+- On a Pod, at most 4 claims of one runner wait at once, and 2 of its results are received at once (429). The client is `runner/queue-client.ts`.
 
 ## 3. What this replaces in 014
 

@@ -161,6 +161,17 @@ describe.skipIf(!helm)("chart: peers", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: job runners", () => {
+  it("opens the relay to them, with only their path added", () => {
+    const paths = (docs: Record<string, any>[]) => docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))!.spec.rules[0].http.paths.map((p: any) => p.path);
+    expect(paths(render())).toEqual(["/peers/v1/"]);
+    const runner = "config.jobQueue.runners.example-review";
+    const docs = render("config.peers=null", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
+    expect(paths(docs)).toContain("/runners/v1/");
+    expect(docs.some((d) => d.kind === "Service" && d.metadata.name.endsWith("-relay"))).toBe(true);
+  });
+});
+
 describe.skipIf(!helm)("chart: service catalog", () => {
   it("mounts the ConfigMap as a directory and points the config at it", () => {
     const docs = render("config.catalog.reloadSec=60");

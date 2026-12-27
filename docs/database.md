@@ -51,6 +51,73 @@ migration: [migrations/README.md](../migrations/README.md).
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
 database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
 
+## Event inbox
+
+Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
+lease with a rising number (`session_leases`). No entry stores to it yet. The worker claims only kinds it has a handler
+for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
+
+The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source
+`job`, payload `{jobId}`) with each finished job. Nothing handles that kind yet: the event stays queued, is never
+retried, dead-lettered or deleted, and holds back every later event of its session, timers too.
+`neotags_inbox_oldest_queued_seconds` grows from the first one. The result is kept on the job (`workspace_jobs`). The
+change that adds a handler gets the queued events.
+
+```yaml
+config:
+  inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
+```
+
+A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`. A run that was cut off by a
+lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
+`neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
+`neotags_inbox_dead_total`. Alert on `increase(neotags_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
+dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
+
+## Identities and sessions
+
+With the database, Slack users link their accounts to their company email (`src/identity/`):
+
+```yaml
+config:
+  identity: { admins: [U0123456789], emailDomains: [example.com] }
+```
+
+| Command (mention or DM) | Does |
+|---|---|
+| `identity whoami` | the email Slack returns for you (needs `users:read.email`), else your binding, else how to bind |
+| `identity link` | without an email: a one-time code, valid 10 minutes; an account a code already recorded gets no new one |
+| `identity link <code>` | in a DM: binds the account that got the code to your email. One in an `identity` command the bot takes in a channel is cancelled; a message it refuses or does not take as a command leaves the code valid until it expires |
+| `identity link <@user> <email>`, `identity link <platform> <account> <email>` | admins only |
+| `identity unlink <@user>`, `identity unlink <platform> <account>` | admins, or the person whose email it is |
+
+`identity resolved` log lines (`via`: `platform`, `link` or `none`) give the share recognized without a binding. The
+links grant no access yet. Only an email Slack verifies at the time of the command, or an admin's binding of an account
+Slack has no email for, lets the sender list, link or unlink accounts; a binding made by a code is a record that
+authorizes nothing. Guests, external, deactivated and app accounts and other domains are refused.
+
+Session content is deleted 180 days after it was written; each replica purges hourly.
+
+## Reply outbox and timers
+
+Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
+channel. The pacing of one a second per channel is each Pod's own: with several Pods a channel can get more, and Slack's
+429 then holds it back. A decision not to send is a row in state `skipped`, with the reason in `skip`.
+
+A rate limit is logged (`reply rate limited`) and retried without counting as an attempt; a reply still rate limited a
+day after it was written ends as `failed`, or `unknown` when it was the marker search that was limited.
+
+A reply in state `unknown` may or may not be in the channel: its marker (the message metadata `moose_reply`, naming the
+reply's `idempotency_key`) could not be searched for, and it is not sent again. Check the channel; the error is in
+`error`.
+
+```sql
+SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
+```
+
+A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
+marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
+
 ## When the database fails
 
 | | |
@@ -90,10 +157,16 @@ Restore into a new, empty database, never over the live one.
 4. Check: `migrate` against the new database reports the schema current (or applies what the dump predates); as
    `moose_app`, `SELECT name FROM schema_migrations` lists the migrations and `CREATE TABLE x (id int)` is refused.
    Compare row counts of the main tables with what you expect.
-5. Point both Secrets at the new database, scale the bot up, check `neotags_db_schema_ready` is 1, start the runners.
+5. A reply unsent at the backup may have been sent since. Make the worker look for its marker before posting:
 
-State after the backup is lost, and older state acts again: replies may be sent again (their workers look for the
-marker first), timers may fire again, jobs may run again. Review pending actions and set the stops again before
+   ```sh
+   psql "$NEW_ADMIN_URL" -c "UPDATE reply_outbox SET maybe_sent = true WHERE state IN ('pending', 'sending')"
+   ```
+
+6. Point both Secrets at the new database, scale the bot up, check `neotags_db_schema_ready` is 1, start the runners.
+
+State after the backup is lost, and older state acts again: replies may be sent again (despite step 5, when the marker
+cannot be found), timers may fire again, jobs may run again. Review pending actions and set the stops again before
 allowing production actions.
 
 ### Rehearsals

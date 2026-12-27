@@ -309,6 +309,7 @@ html { scroll-padding-top: 64px; }
           <li><b>Duplicates.</b> Slack resends an event with the same <code>event_id</code> when it misses the ack. Moose drops a seen ID, shared through Redis across replicas, and uses it as the task ID.</li>
           <li><b>Who may ask.</b> <code>slack.allowedChannels</code> and <code>slack.allowedUsers</code>; empty means no limit. DMs skip the channel list. A denied mention gets only a 🚫 reaction.</li>
           <li><b>What starts work.</b> A mention by bot user ID (never by name) or a DM. Plain channel messages start nothing, except other bots' alert posts in triage channels.</li>
+          <li><b>Who is asking.</b> With <code>config.database</code>, <code>identity whoami</code>, <code>identity link</code> and <code>identity unlink</code> tie accounts to a company email: the one Slack returns, a one-time code, or an identity admin (<code>identity.admins</code>), never a name. Code answers them, to the sender only; the links grant no access, and a link made by a code authorizes nothing. Guests and external accounts are refused.</li>
           <li><b>Not checked.</b> Whether the asker can read the thread Moose is asked about. Moose reads whatever its own channel membership allows; private channels are recorded only with <code>slack.allowPrivateChannels</code>.</li>
         </ul>
         <p class="src">Code: <code>src/entries/slack.ts</code>, <code>src/entries/socket.ts</code>, <code>src/guardrails/policy.ts</code>.</p>
@@ -364,6 +365,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>PEER_&lt;NAME&gt;_KEY</code></td><td>Each peer entry's relay calls (<code>keyFromEnv</code>)</td><td>The team's agent to Moose's relay</td></tr>
             <tr><td><code>PEER_RELAY_SIGNING_KEY</code></td><td>Requester JWTs on peer tasks (<code>openssl genpkey -algorithm ed25519</code>)</td><td>Moose to the team's agent, as the requester</td></tr>
             <tr><td>Cluster keys (<code>clusterReaders.clusters.&lt;name&gt;.keyFromEnv</code>); <code>MOOSE_CLUSTER_KEY</code> in the cluster</td><td>Each cluster reader's polls and results</td><td>One cluster's reader to Moose's relay</td></tr>
+            <tr><td>Runner keys (<code>jobQueue.runners.&lt;name&gt;.keyFromEnv</code>, <code>nextKeyFromEnv</code> while rotating)</td><td>Each job runner's claims, heartbeats and results</td><td>One runner to Moose's relay</td></tr>
           </tbody>
         </table></div>
         <p class="src">They come from the <code>neotags-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/neotags/values.yaml</code>.</p>

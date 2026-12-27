@@ -21,9 +21,17 @@ import { RedisAdmissionState } from "./admission/state.js";
 import { CatalogMetrics } from "./catalog/metrics.js";
 import { createCatalog } from "./catalog/store.js";
 import { Database } from "./db/index.js";
+import type { Poller } from "./db/poll.js";
+import { createInbox } from "./inbox/index.js";
 import { createMetrics } from "./entries/metrics.js";
+import { IdentityCommands } from "./identity/commands.js";
+import { PgSessions } from "./sessions/pg.js";
+import { startRetention } from "./sessions/retention.js";
+import { createTimerWorker } from "./timers/index.js";
+import { PgTimers } from "./timers/store.js";
 import { createO2Entry } from "./entries/o2.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
+import { createReplyDelivery } from "./replies/index.js";
 import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
 import { Delegator } from "./peers/delegator.js";
 import { createRequesterSigner } from "./peers/jwt.js";
@@ -36,6 +44,8 @@ import { createConfluence, createOutbox, type SlackApi } from "./outbox/index.js
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
 import { createClusterReader } from "./cluster-reader/tool.js";
+import { PgWorkspaceJobs } from "./job-queue/pg-store.js";
+import { createJobQueue } from "./job-queue/queue.js";
 import { createSlack } from "./entries/slack.js";
 import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
@@ -116,6 +126,12 @@ void database?.start();
 // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
 const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log });
 if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
+const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
+const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
+const retention = database && startRetention(database, log);
+const replies = database && createReplyDelivery({ db: database, slackToken: cfg.secrets.slackBotToken, holder: pod, log, sessions: new PgSessions() });
+// Started once the handlers are registered; declared here for a shutdown that arrives first.
+let timers: Poller | undefined;
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
 // must keep answering without it (docs/design/013 §11).
@@ -157,6 +173,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       notifier,
       triage: () => triage,
       admission: () => admissionCommands,
+      identity: () => identity,
       runs: () => runs,
       slack,
       log,
@@ -198,6 +215,7 @@ let routines: Routines | undefined;
 // transport works without triage. Only triage's full run is offered consult, through triageConsult below.
 let relayPort: PortServer | undefined;
 let peerSweeper: { stop(): void } | undefined;
+let jobQueue: ReturnType<typeof createJobQueue> | undefined;
 let peerMetrics: PeerMetrics | undefined;
 let triageConsult: TriageConsult | undefined;
 
@@ -208,6 +226,8 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
   peerSweeper?.stop();
+  jobQueue?.stop();
+  retention?.stop();
   port?.drain();
   relayPort?.drain();
   try {
@@ -220,11 +240,15 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
-  const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
+  const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone] = await Promise.all([
     slackEntry.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,
+    inbox?.worker.drain(DRAIN_TIMEOUT_MS) ?? true,
+    // Stops claiming at once: what the runs still write, another Pod delivers.
+    replies?.stop(DRAIN_TIMEOUT_MS) ?? true,
+    timers?.stop(),
   ]);
   if (!tasksDone) {
     log.warn("timed out waiting for in-flight tasks");
@@ -238,8 +262,16 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.warn("agent runs still going after agent.drainSec were aborted");
     code = 1;
   }
+  if (!inboxDone) {
+    log.warn("inbox runs still going after the drain timeout were handed back");
+    code = 1;
+  }
   if (!triagesDone) {
     log.warn("alert triages still going after agent.drainSec");
+    code = 1;
+  }
+  if (!repliesDone) {
+    log.warn("replies still being delivered after the drain timeout");
     code = 1;
   }
   await port?.close();
@@ -266,6 +298,15 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shu
 const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
 const clusterRoutes: Record<string, Route> = clusterReader ? { "/clusters/v1/": clusterReader.route } : {};
 
+// The job queue's runners (docs/design/019 §2) dial out to that port too.
+const runnerNames = Object.keys(cfg.jobQueue.runners);
+// Config validation has made sure runners come with the database.
+if (runnerNames.length > 0) {
+  jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, isDraining: () => shuttingDown, log });
+}
+const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
+const dialInRoutes = { ...clusterRoutes, ...jobRoutes };
+
 const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
 if (relayPeers.length > 0) {
   const store: PeerTaskStore = redis ? new RedisPeerTaskStore(redis, log) : new MemoryPeerTaskStore();
@@ -288,15 +329,19 @@ if (relayPeers.length > 0) {
     log,
   });
   // Shutdown 503s only pulls (the relay's own isDraining check); events, heartbeats and files go on until close.
-  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route, ...clusterRoutes }, log, name: "peer relay", drainAnswers503: false });
+  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route, ...dialInRoutes }, log, name: "peer relay", drainAnswers503: false });
   await relayPort.listen(cfg.peerRelay.port);
   peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
   const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
   triageConsult = createTriageConsult({ delegator, botName: cfg.bot.name });
   log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
-} else if (clusterReader) {
-  relayPort = createPortServer({ routes: clusterRoutes, log, name: "cluster relay", drainAnswers503: false });
+} else if (Object.keys(dialInRoutes).length > 0) {
+  relayPort = createPortServer({ routes: dialInRoutes, log, name: "relay", drainAnswers503: false });
   await relayPort.listen(cfg.peerRelay.port);
+}
+if (jobQueue) {
+  jobQueue.start();
+  log.info({ port: cfg.peerRelay.port, runners: runnerNames }, "job runners may connect");
 }
 if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
@@ -421,6 +466,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(peerMetrics && { peers: peerMetrics }),
       ...(cfg.catalog.path && { catalog: catalog?.metrics ?? new CatalogMetrics(true) }),
       ...(database && { database }),
+      ...(inbox && { inbox: inbox.worker }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
@@ -429,5 +475,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   }
 }
 
+// After the handlers are registered (none yet: nothing is claimed).
+inbox?.worker.start();
+timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");
