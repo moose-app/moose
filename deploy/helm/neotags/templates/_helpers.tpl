@@ -67,9 +67,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) -}}true{{- end -}}
 {{- end }}
 
-{{/* The relay port is open while a cluster reader may connect (config.clusterReaders.clusters) or any config.peers entry has a state other than "off" (absent means off). */}}
+{{/* The relay port is open while a cluster reader (config.clusterReaders.clusters) or a job runner (config.jobQueue.runners) may connect, or any config.peers entry has a state other than "off" (absent means off). */}}
 {{- define "neotags.peerRelayEnabled" -}}
 {{- if include "neotags.clusterReadersEnabled" . -}}true{{- end -}}
+{{- if include "neotags.jobRunnersEnabled" . -}}true{{- end -}}
 {{- range $name, $peer := (.Values.config.peers | default dict) -}}
 {{- if kindIs "map" $peer -}}
 {{- $state := get $peer "state" -}}
@@ -83,6 +84,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "neotags.clusterReadersEnabled" -}}
 {{- if (default dict .Values.config.clusterReaders).clusters -}}true{{- end -}}
+{{- end }}
+
+{{- define "neotags.jobRunnersEnabled" -}}
+{{- if (default dict .Values.config.jobQueue).runners -}}true{{- end -}}
 {{- end }}
 
 {{- define "neotags.peerRelayPort" -}}

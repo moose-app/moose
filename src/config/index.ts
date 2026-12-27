@@ -8,6 +8,7 @@ import { catalogSchema } from "./catalog.js";
 import { inboxSchema } from "./inbox.js";
 import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
 import { codingSchema } from "./harness.js";
+import { jobQueueSchema, runnerAccess } from "./job-queue.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
 
 export { ROUTINE_NAME, type Routine } from "./routines.js";
@@ -659,6 +660,7 @@ const fileSchema = z.object({
     .prefault({}),
   // Clusters whose read-only component dials out to the relay port, for the k8s_read tool (docs/design/020-cluster-reader.md).
   clusterReaders: clusterReadersSchema(RUN_SOURCES),
+  jobQueue: jobQueueSchema,
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
   // metadata `o2_alert`; the bot answers in its thread, a first look and then the full triage in one reply.
   // Runs are source `triage`: packs from agent.entries.triage, wall clock agent.wallClockSec.triage.
@@ -916,8 +918,10 @@ const fileSchema = z.object({
       seenSkills.add(s);
     });
   }
-  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer or a cluster reader uses it.
-  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0) {
+  const runners = Object.keys(cfg.jobQueue.runners).length > 0;
+  if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
+  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or a runner uses it.
+  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
@@ -947,6 +951,8 @@ export interface Secrets {
   peerKeys?: Record<string, string[]>;
   /** Bearer keys of each cluster's reader (clusterReaders): current key, then the next one when configured. */
   clusterKeys?: Record<string, string[]>;
+  /** Keys and job kinds of each job queue runner (jobQueue.runners). */
+  runners?: ReturnType<typeof runnerAccess>;
   /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
   peerSigning?: { key: string; nextKey?: string };
   /** MCP requester JWT signing key as PKCS#8 PEM (and its next rotation), from MCP_REQUESTER_SIGNING_KEY(_NEXT); set when a server has auth "requester". */
@@ -1167,6 +1173,7 @@ export function loadConfig(
       peerKeys: peerKeyMap,
       peerSigning: peerSigningKeys,
       clusterKeys: clusterKeyMap,
+      runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat()]),
       requesterSigning: requesterSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),

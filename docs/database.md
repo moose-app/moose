@@ -57,6 +57,12 @@ Asynchronous events are stored in `inbox_events` before they are answered, and w
 lease with a rising number (`session_leases`). No entry stores to it yet. The worker claims only kinds it has a handler
 for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
 
+The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source
+`job`, payload `{jobId}`) with each finished job. Nothing handles that kind yet: the event stays queued, is never
+retried, dead-lettered or deleted, and holds back every later event of its session, timers too.
+`neotags_inbox_oldest_queued_seconds` grows from the first one. The result is kept on the job (`workspace_jobs`). The
+change that adds a handler gets the queued events.
+
 ```yaml
 config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
