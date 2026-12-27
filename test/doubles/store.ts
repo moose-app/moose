@@ -6,7 +6,7 @@ import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobKind, type JobLease, typ
 import type { NewReply, Reply, ReplyLease, ReplyOutbox, Receipt } from "../../src/store/replies.js";
 import { KeyTaken, type Sessions } from "../../src/store/sessions.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timer, type Timers } from "../../src/store/timers.js";
-import type { Scope, StopLevel, WriteControls, WriteTarget } from "../../src/store/write-controls.js";
+import { decide, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls, type WriteTarget } from "../../src/store/write-controls.js";
 
 // In-memory doubles of the store contracts, with their semantics (test/contracts/ checks both). Tests only: the bot
 // has no memory fallback for process state.
@@ -387,37 +387,57 @@ export class MemoryWorkspaceJobs implements WorkspaceJobs {
   }
 }
 
-type StopRow = { level: StopLevel; scope: Scope; at: number; ended: boolean };
+type StopRow = { id: string; level: StopLevel; scope: Scope; actor: string; reason: string; at: Date; ended: boolean; resumeRequest?: { actor: string; reason: string } };
 
 export class MemoryWriteControls implements WriteControls {
   private stops;
+  private exemptions;
 
-  constructor(private db: MemoryDatabase) {
+  constructor(
+    private db: MemoryDatabase,
+    private freezes: Freeze[] = [],
+  ) {
     this.stops = db.table<StopRow>();
+    this.exemptions = db.table<true>();
   }
 
   async check(tx: Tx, target: WriteTarget, since?: Date) {
     this.db.use(tx);
-    const stop = [...this.stops.values()].find(
-      (s) =>
-        (s.level === "writes" || target.kind === "action") &&
-        (["cluster", "service", "actionType"] as const).every((f) => s.scope[f] === undefined || target[f] === undefined || s.scope[f] === target[f]) &&
-        (!s.ended || (since !== undefined && s.at >= since.getTime())),
-    );
-    return stop ? { allowed: false as const, by: "stop" as const, reason: `stopped (${stop.level})` } : { allowed: true as const };
+    const stops = [...this.stops.values()].filter((s) => !s.ended || (since !== undefined && s.at >= since));
+    const exempted = target.kind === "action" && target.actionId !== undefined && this.exemptions.has(target.actionId);
+    return decide(stops, this.freezes, target, exempted);
   }
 
   async stop(tx: Tx, o: { level: StopLevel; scope: Scope; actor: string; reason: string }) {
     this.db.use(tx);
     const id = randomUUID();
-    this.stops.set(id, { level: o.level, scope: { ...o.scope }, at: Date.now(), ended: false });
+    this.stops.set(id, { id, ...o, scope: { ...o.scope }, at: new Date(), ended: false });
     return id;
   }
 
   async resume(tx: Tx, o: { stopId: string; actor: string; reason: string }) {
+    this.open(tx, o.stopId).ended = true;
+  }
+
+  async requestResume(tx: Tx, o: { stopId: string; actor: string; reason: string }) {
+    this.open(tx, o.stopId).resumeRequest = { actor: o.actor, reason: o.reason };
+  }
+
+  async active(tx: Tx): Promise<ActiveStop[]> {
     this.db.use(tx);
-    const s = this.stops.get(o.stopId);
-    if (!s || s.ended) throw new Error(`no active stop ${o.stopId}`);
-    s.ended = true;
+    return [...this.stops.values()].filter((s) => !s.ended).map(({ ended: _e, ...s }) => structuredClone(s));
+  }
+
+  async exempt(tx: Tx, o: { actionId: string; requester: string; approver: string; reason: string }) {
+    this.db.use(tx);
+    if (o.approver === o.requester) throw new Error("the requester cannot approve their own exemption");
+    this.exemptions.set(o.actionId, true);
+  }
+
+  private open(tx: Tx, id: string): StopRow {
+    this.db.use(tx);
+    const s = this.stops.get(id);
+    if (!s || s.ended) throw new Error(`no active stop ${id}`);
+    return s;
   }
 }

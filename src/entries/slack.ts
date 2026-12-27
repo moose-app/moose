@@ -14,6 +14,8 @@ import { isDmMessage, type MaybeDm } from "./dm.js";
 import { Inflight } from "./inflight.js";
 import { stripMention } from "./mention.js";
 import { boltLogger, superviseSocket } from "./socket.js";
+import type { CommandHandler } from "../write-controls/commands.js";
+import { WriteRefused } from "../write-controls/gate.js";
 
 /** Bolt's event types omit `files`, but a mention or DM posted with an upload carries them. */
 const fileCount = (e: object) => (e as { files?: unknown[] }).files?.length ?? 0;
@@ -42,6 +44,8 @@ export function createSlack(
   makeRouter: (d: SlackDeps) => Router,
   dedupe: EventDedupe = new Dedupe(),
   triage: () => TriageHooks | undefined = () => undefined,
+  /** `stop` / `resume` (src/write-controls/): its answer, or undefined for any other message. */
+  command?: CommandHandler,
 ) {
   const health = (_req: unknown, res: { writeHead(c: number): unknown; end(b: string): unknown }) => {
     res.writeHead(200);
@@ -146,6 +150,8 @@ export function createSlack(
     files?: number;
     dm?: boolean;
     botUserId?: string;
+    /** Posted by an app, under a person's name or not. */
+    viaApp?: boolean;
   }
 
   /**
@@ -162,6 +168,12 @@ export function createSlack(
           channel,
           threadTs: input.threadTs ?? ts,
         };
+        // Before the allowlists and the router: an SRE stops from wherever the bot hears them, and no model is asked.
+        const answer = await command?.(input.text, user, !!input.viaApp);
+        if (answer !== undefined) {
+          await safely("reply", () => notifier.reply(reply, answer), { eventId });
+          return;
+        }
         const decision = authorize(
           { allowedChannels: input.dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers },
           channel,
@@ -195,7 +207,7 @@ export function createSlack(
           await dedupe.forget(eventId);
           await safely(
             "reply",
-            () => notifier.reply(reply, "Something went wrong handling that. It has been logged."),
+            () => notifier.reply(reply, err instanceof WriteRefused ? err.message : "Something went wrong handling that. It has been logged."),
             { eventId },
           );
         }
@@ -220,6 +232,7 @@ export function createSlack(
       text,
       files: fileCount(event),
       botUserId: context.botUserId,
+      viaApp: !!event.bot_id,
     });
   });
 
@@ -257,6 +270,7 @@ export function createSlack(
       text: context.botUserId ? stripMention(e.text, context.botUserId) : e.text,
       files: fileCount(e),
       dm: true,
+      viaApp: "bot_id" in event && !!event.bot_id,
       ...(context.botUserId && { botUserId: context.botUserId }),
     });
   });
@@ -327,7 +341,8 @@ export function createSlack(
           if (text) await safely("respond", () => respond({ replace_original: true, text }).then(() => {}), { actionId });
         } catch (err) {
           log.error({ err, actionId }, "action failed");
-          await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: "That didn't work. It has been logged." }).then(() => {}), { actionId });
+          const failed = err instanceof WriteRefused ? err.message : "That didn't work. It has been logged.";
+          await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: failed }).then(() => {}), { actionId });
         }
       })(),
     );
