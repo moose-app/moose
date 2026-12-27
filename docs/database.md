@@ -167,6 +167,30 @@ A key is at least 32 characters. Everyone behind a caller sees every task's titl
 not everyone in the company may read is never returned. The Slack command refuses guests, external and app accounts.
 `tasks` is now a built-in route name: an agent route or peer of that name stops startup.
 
+### Handover
+
+`config.handover.enabled: true` (needs `database`) lets a task's owner pass it to a colleague. Commands are read by
+code, answered to the sender alone, and work in a channel or a DM:
+
+| Command | Does |
+|---|---|
+| `handover @user [team=name]` | In a task's thread (or `handover <task id> @user`, or `handover all @user` for up to 10 open tasks): drafts a note. Nothing is sent |
+| `handover edit <id> <field> <text>` | Changes a draft: `goal`, `conclusion`, `done`, `ruled-out`, `questions`, `next`, `deadline` |
+| `handover send <id\|all>` | The owner confirms; the receiver gets the note in a DM |
+| `handover accept <id>` / `reject <id> [reason]` | The receiver answers. Only accept moves the owner (and the team, with `team=`) |
+| `handover withdraw <id>`, `list`, `show <id>` | |
+
+- The owner stays responsible until the receiver accepts, and is reminded once after 30 minutes without an answer.
+- The note is drafted by one model call with no tools from the task's **public-channel** threads and their triage,
+  citing only that triage's evidence ids. A thread of a private channel or a DM is neither read nor kept: the note
+  says how many are hidden. Without a model, code fills the goal, conclusion, next step and evidence from its records.
+- A follow-up question in a triaged thread answers with the triage's evidence, whoever asks.
+- A handover moves the task's owner only. It grants no approval, stop or write permission.
+- The task's timeline records each step (drafted, offered, reminded, accepted, rejected, withdrawn), without the note
+  or the reason.
+
+`handover` is a built-in route name too.
+
 | State | When (the first that holds) |
 |---|---|
 | `cancelled` | a person cancelled it |

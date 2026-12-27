@@ -6,6 +6,7 @@ import type { FollowUp } from "../triage/followup.js";
 import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
 import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type SlackIdentityReader } from "../identity/commands.js";
 import { TASKS_TRIGGERS, TASKS_USAGE, type TaskCommands } from "../tasks/commands.js";
+import { HANDOVER_TRIGGERS, HANDOVER_USAGE } from "../handover/commands.js";
 import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
@@ -65,6 +66,7 @@ export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   admission: ADMISSION_TRIGGERS,
   identity: IDENTITY_TRIGGERS,
   tasks: TASKS_TRIGGERS,
+  handover: HANDOVER_TRIGGERS,
   "ticket-create": ["(?:create|file|open|draft)(?: a| the)?(?: jira)?(?: ticket| task| issue)(?: for this| from this| from this thread)?", "建单", "提单", "建(?:个|一个)?(?:jira|工单|任务)(?:单)?"],
   "service-owner": OWNER_QUESTIONS,
   "kb-collect": ["record(?: this| it| this thread| the thread)?", "save (?:this|it|this thread) to (?:the )?kb"],
@@ -187,6 +189,22 @@ export function identityRoute(hooks: () => Pick<IdentityCommands, "run"> | undef
     async run(task) {
       const h = hooks();
       if (h) await replyToSender(notifier, task, await h.run(task.text, task.actor.id, slack, !!task.dm));
+    },
+  };
+}
+
+/** `handover` (src/handover/commands.ts), answered to the sender alone, never chosen by the model. */
+export function handoverRoute(hooks: () => { run(task: Task): Promise<string> } | undefined, notifier: Notifier): Route {
+  return {
+    name: "handover",
+    kind: "code",
+    description: `Hand a task over to a colleague: ${HANDOVER_USAGE}`,
+    triggers: [],
+    available: () => !!hooks(),
+    offered: () => false,
+    async run(task) {
+      const h = hooks();
+      if (h) await replyToSender(notifier, task, await h.run(task));
     },
   };
 }
