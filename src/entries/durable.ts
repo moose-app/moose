@@ -1,0 +1,286 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { Logger } from "pino";
+import { inboxRun, type Detached, type InboxRun } from "../inbox/context.js";
+import { InboxWorker, type Batch, type Handler } from "../inbox/worker.js";
+import type { SlackBody, SlackTarget } from "../replies/slack.js";
+import { attach } from "../sessions/attach.js";
+import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
+import type { Inbox, InboxEvent } from "../store/inbox.js";
+import type { Reply, ReplyOutbox } from "../store/replies.js";
+import { sessionKey, type Sessions } from "../store/sessions.js";
+import type { Notifier, Task } from "../task.js";
+import { firingKey, type AlertEvent } from "../triage/event.js";
+import { type EventVia, type TriageService, type TriageSlack } from "../triage/service.js";
+import type { AlertMessage } from "../triage/text.js";
+
+// Slack mentions, DMs and alert posts through the event inbox (docs/design/019 §1): stored before Slack is answered,
+// run from the inbox, replies written to the reply outbox. Switched per entry by config `inbox.slack` and
+// `inbox.triage`; the handlers stay registered when a switch is off, so that stored events are still run.
+
+const TASK = "slack.task";
+const ALERT = "triage.alert";
+const TEXT = "triage.message";
+/** A triage or follow-up a mention asked for, run apart from its thread. */
+const DETACHED = "triage.detached";
+const FAILED = "Something went wrong handling that. It has been logged.";
+/** Sessions held at once, by users' requests and by alerts each; the RunManager bounds the runs. */
+const CONCURRENCY = 100;
+/** Longest wait for a triage reply to be posted, so that it can be edited. */
+const POSTED_WAIT_MS = 5 * 60_000;
+
+export interface DurableOptions {
+  db: Transactor;
+  inbox: Inbox;
+  outbox: ReplyOutbox;
+  sessions: Sessions;
+  /** Delivers what was just written without waiting for the next poll. */
+  wake(): void;
+  holder: string;
+  switches: { slack: boolean; triage: boolean };
+  /** Read on each event: triage starts after the entry. */
+  triage(): TriageService | undefined;
+  log: Pick<Logger, "info" | "warn" | "error">;
+  pollMs?: number;
+  leaseMs?: number;
+  backoffMs?: number[];
+  concurrency?: number;
+}
+
+type TaskPayload = { task: Task; team: string };
+type AlertPayload = { alert: AlertEvent; via: EventVia; team: string };
+type TextPayload = { message: AlertMessage; via: EventVia; team: string };
+type DetachedPayload = { work: Detached; reply: Task["reply"]; team: string };
+
+const json = (v: unknown) => v as Json;
+
+export function createDurableEntries(o: DurableOptions) {
+  const worker = new InboxWorker({
+    db: o.db,
+    inbox: o.inbox,
+    holder: o.holder,
+    log: o.log,
+    // A reply must not wait for a merge window.
+    settleMs: 0,
+    concurrency: o.concurrency ?? CONCURRENCY,
+    // Each event is completed as its run ends: a later one's failure neither repeats it nor is charged to the rest.
+    maxEvents: 1,
+    ...(o.pollMs !== undefined && { pollMs: o.pollMs }),
+    ...(o.leaseMs !== undefined && { leaseMs: o.leaseMs }),
+    ...(o.backoffMs && { backoffMs: o.backoffMs }),
+  });
+
+  const threadKey = (team: string, channel: string, ts: string) => sessionKey.slack(team, channel, ts);
+
+  async function addReply(tx: Tx, key: string, team: string, channel: string, threadTs: string | undefined, body: SlackBody) {
+    // A top-level post has no thread yet: its session is the reply's own.
+    const { sessionId } = await o.sessions.resolve(tx, threadKey(team, channel, threadTs ?? key));
+    const target: SlackTarget = { kind: "slack", team, channel, ...(threadTs && { threadTs }) };
+    // The links in these replies were built by code or came with the answer: redaction leaves them openable.
+    const added = await o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: json({ ...body, keepLinks: true }) });
+    return { ...added, sessionId };
+  }
+
+  /** A write of the run's; after one fails, all do, so that no later reply takes a failed one's place. */
+  async function written<T>(run: InboxRun, fn: () => Promise<T>): Promise<T> {
+    if (run.failed !== undefined) throw run.failed;
+    try {
+      return await fn();
+    } catch (err) {
+      run.failed = err;
+      throw err;
+    }
+  }
+
+  function notifier(direct: Notifier): Notifier {
+    return {
+      ...direct,
+      async reply(t, text, blocks) {
+        const run = inboxRun.getStore();
+        if (!run) return direct.reply(t, text, blocks);
+        const key = `slack:${run.owner}:${run.replies++}`;
+        await written(run, () => run.write((tx) => addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }) })));
+        o.wake();
+      },
+    };
+  }
+
+  /** Waits for a reply to be posted and returns its ts. */
+  async function posted(run: InboxRun, sessionId: string, key: string): Promise<string> {
+    const deadline = Date.now() + POSTED_WAIT_MS;
+    for (let wait = 20; ; wait = Math.min(wait * 2, 500)) {
+      o.wake();
+      await delay(wait);
+      if (run.signal.aborted) throw (run.failed = new LeaseLost(`reply ${key}`));
+      if (run.failed !== undefined) throw run.failed;
+      // A read that fails is tried again: the reply is queued whatever this sees.
+      const r: Reply | undefined = await o.db
+        .transaction(async (tx) => (await o.outbox.list(tx, sessionId)).find((x) => x.idempotencyKey === key))
+        .catch((err: unknown) => void o.log.warn({ err: (err as Error).message, key }, "inbox: reply state not read"));
+      if (r?.state === "sent" && r.receipt?.ts) return r.receipt.ts;
+      if (r?.state === "failed" || r?.state === "unknown") throw new Error(`reply ${r.state}: ${r.error}`);
+      if (Date.now() > deadline) throw (run.failed = new Error(`reply ${key} not posted in time`));
+    }
+  }
+
+  /** Triage's Slack for a run from the inbox: new replies go through the outbox; edits and notices are direct. */
+  function triageSlack(direct: TriageSlack): TriageSlack {
+    return {
+      ...direct,
+      async reply(channel, threadTs, m, metadata, claim) {
+        const run = inboxRun.getStore();
+        if (!run) return direct.reply(channel, threadTs, m, metadata, claim);
+        const p = metadata.event_payload as { firing?: string; followup?: boolean };
+        const key = p.followup ? `followup:${run.owner}:${channel}/${threadTs}` : `triage:${p.firing}:${channel}/${threadTs}:${claim}`;
+        const body: SlackBody = { text: m.text, blocks: m.blocks as Json[], metadata: metadata as NonNullable<SlackBody["metadata"]> };
+        const added = await written(run, () => run.write((tx) => addReply(tx, key, run.team, channel, threadTs, body)));
+        const ts = await posted(run, added.sessionId, key);
+        // Added before: bring it to what is shown now. A follow-up's pending text would undo its answer.
+        if (added.duplicate && !p.followup) await direct.update(channel, ts, m, metadata);
+        return ts;
+      },
+      async update(channel, ts, m, metadata) {
+        // Another Pod has the event: the reply is its to edit.
+        if (inboxRun.getStore()?.signal.aborted) return;
+        await direct.update(channel, ts, m, metadata);
+      },
+    };
+  }
+
+  /** Runs each event with its own InboxRun and waits for what it started. */
+  const handler = (run: (e: InboxEvent) => Promise<void>, dead: (tx: Tx, e: InboxEvent) => Promise<unknown>, detaches = false): Handler => ({
+    async run(batch: Batch) {
+      for (const e of batch.events) {
+        const ctx: InboxRun = {
+          owner: e.dedupeKey,
+          team: (e.payload as { team: string }).team,
+          signal: batch.signal,
+          write: batch.write,
+          replies: 0,
+          pending: new Set(),
+        };
+        if (detaches) ctx.detach = (work) => written(ctx, () => ctx.write((tx) => addDetached(tx, e, work)));
+        await inboxRun.run(ctx, async () => {
+          await run(e);
+          // More may be added while waiting.
+          for (let n = -1; n !== ctx.pending.size; ) {
+            n = ctx.pending.size;
+            await Promise.allSettled([...ctx.pending]);
+          }
+        });
+        if (ctx.failed !== undefined) throw ctx.failed;
+        if (batch.signal.aborted) return;
+      }
+    },
+    async dead(tx, events) {
+      for (const e of events) await dead(tx, e);
+    },
+  });
+
+  async function addDetached(tx: Tx, e: InboxEvent, work: Detached): Promise<void> {
+    const key = `${"command" in work ? "command" : "followup"}:${e.dedupeKey}`;
+    const { task, team } = e.payload as unknown as TaskPayload;
+    await o.inbox.add(tx, { source: "slack", dedupeKey: key, sessionId: key, kind: DETACHED, payload: json({ work, reply: task.reply, team }) });
+  }
+
+  const unavailableReply = (tx: Tx, e: InboxEvent, channel: string, ts: string) => {
+    const t = o.triage();
+    if (!t) return Promise.resolve();
+    const m = t.unavailable(channel);
+    return addReply(tx, `dead:${e.dedupeKey}`, (e.payload as { team: string }).team, channel, ts, { text: m.text, blocks: m.blocks as Json[] });
+  };
+
+  const add = (kind: string, eventId: string, lease: string, keys: [string, ...string[]], payload: unknown) =>
+    o.db.transaction(async (tx) => {
+      const { sessionId } = await attach(tx, o.sessions, keys);
+      await o.inbox.add(tx, { source: "slack", dedupeKey: eventId, sessionId: lease || sessionId, kind, payload: json(payload) });
+    });
+
+  return {
+    on: o.switches,
+    worker,
+    expects: async (e: AlertEvent) => (await o.triage()?.expects(e)) ?? false,
+    expectsText: (m: AlertMessage) => o.triage()?.expectsText(m) ?? false,
+    unavailable: (channel: string) => o.triage()?.unavailable(channel),
+    isExact: async (thread: { channel: string; ts: string }) => (await o.triage()?.isExact(thread)) ?? false,
+    notifier,
+    triageSlack,
+    /**
+     * Registers what runs stored events; `task` routes a mention or DM, `detached` runs what a mention handed on.
+     * Call before `worker.start`. Users' requests and alerts have sessions of their own to hold, so that neither
+     * waits for the other.
+     */
+    handle(task: (t: Task) => Promise<void>, detached: (work: Detached, reply: Task["reply"]) => Promise<void>): void {
+      worker.handle(
+        TASK,
+        handler(
+          (e) => task((e.payload as unknown as TaskPayload).task),
+          (tx, e) => {
+            const { task: t, team } = e.payload as unknown as TaskPayload;
+            return addReply(tx, `dead:${e.dedupeKey}`, team, t.reply.channel, t.reply.threadTs, { text: FAILED });
+          },
+          true,
+        ),
+      );
+      worker.handle(
+        DETACHED,
+        handler(
+          async (e) => {
+            const { work, reply } = e.payload as unknown as DetachedPayload;
+            await detached(work, reply);
+          },
+          (tx, e) => {
+            const { work, reply, team } = e.payload as unknown as DetachedPayload;
+            // A dead triage keeps its claim: only `triage again` runs, and the notice says so.
+            if ("command" in work) return unavailableReply(tx, e, reply.channel, work.command.threadTs);
+            return addReply(tx, `dead:${e.dedupeKey}`, team, reply.channel, reply.threadTs, { text: FAILED });
+          },
+        ),
+      );
+      worker.handle(
+        ALERT,
+        handler(
+          async (e) => {
+            const { alert, via } = e.payload as unknown as AlertPayload;
+            await o.triage()?.onAlert(alert, via);
+          },
+          (tx, e) => {
+            const { alert } = e.payload as unknown as AlertPayload;
+            return unavailableReply(tx, e, alert.channel, alert.ts);
+          },
+        ),
+        "alerts",
+      );
+      worker.handle(
+        TEXT,
+        handler(
+          async (e) => {
+            const { message, via } = e.payload as unknown as TextPayload;
+            await o.triage()?.onMessage(message, via);
+          },
+          (tx, e) => {
+            const { message } = e.payload as unknown as TextPayload;
+            return unavailableReply(tx, e, message.channel, message.ts);
+          },
+        ),
+        "alerts",
+      );
+    },
+    /** Stores a mention or DM. A thread's messages run one at a time. */
+    storeTask(task: Task, team: string): Promise<void> {
+      const key = threadKey(team, task.reply.channel, task.reply.threadTs ?? task.id);
+      return add(TASK, task.id, "", [key], { task, team });
+    },
+    /** Stores an alert event under a lease of its own, so that questions in its thread don't wait for its triage. */
+    storeAlert(alert: AlertEvent, via: EventVia, team: string): Promise<void> {
+      const id = via.eventId ?? `${via.type}:${alert.channel}:${alert.ts}`;
+      return add(ALERT, id, `alert:${alert.channel}:${alert.ts}`, [sessionKey.alert(alert.org, firingKey(alert)), threadKey(team, alert.channel, alert.ts)], { alert, via, team });
+    },
+    storeText(message: AlertMessage, via: EventVia, team: string): Promise<void> {
+      const id = via.eventId ?? `message:${message.channel}:${message.ts}`;
+      // Not the alert's lease: this one waits for the post's metadata event.
+      return add(TEXT, id, `text:${message.channel}:${message.ts}`, [threadKey(team, message.channel, message.ts)], { message, via, team });
+    },
+  };
+}
+
+export type DurableEntries = ReturnType<typeof createDurableEntries>;

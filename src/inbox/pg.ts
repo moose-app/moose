@@ -79,7 +79,7 @@ export class PgInbox implements Inbox {
     return { id: found.rows[0]!.id, duplicate: true };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[] }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[]; limit?: number }) {
     const q = pgTx(tx);
     const due = [o.settleMs ?? 0, o.kinds ?? null];
     const skipped: string[] = [];
@@ -106,9 +106,10 @@ export class PgInbox implements Inbox {
               head AS (SELECT kind FROM waiting ORDER BY seq LIMIT 1)
          UPDATE inbox_events SET state = 'claimed', epoch = $2, attempts = attempts + 1, not_before = NULL
          WHERE id IN (SELECT id FROM waiting
-                      WHERE seq < coalesce((SELECT min(seq) FROM waiting WHERE kind <> (SELECT kind FROM head)), 9223372036854775807))
+                      WHERE seq < coalesce((SELECT min(seq) FROM waiting WHERE kind <> (SELECT kind FROM head)), 9223372036854775807)
+                      ORDER BY seq LIMIT $3)
          RETURNING *, (extract(epoch FROM clock_timestamp() - created_at) * 1000)::float8 AS waited_ms`,
-        [sessionId, lease.epoch],
+        [sessionId, lease.epoch, o.limit ?? null],
       );
       return { lease, events: claimed.rows.sort((a, b) => Number(a.seq) - Number(b.seq)).map(eventOf) };
     }

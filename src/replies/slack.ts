@@ -8,7 +8,9 @@ import { SendError, type ReplySender } from "./sender.js";
 // Slack replies and cards. The marker is message metadata naming the reply's idempotency key.
 
 export type SlackTarget = { kind: "slack"; team: string; channel: string; threadTs?: string };
-export type SlackBody = { text: string; blocks?: Json[] };
+/** `metadata` replaces the marker event's type; the marker's key joins its payload. */
+/** `keepLinks`: redaction leaves URLs openable (redact's keepUrls). */
+export type SlackBody = { text: string; keepLinks?: boolean; blocks?: Json[]; metadata?: { event_type: string; event_payload: { [key: string]: Json } } };
 
 export const MARKER_EVENT = "moose_reply";
 
@@ -31,7 +33,7 @@ interface Page {
 /** What delivery needs of Slack's Web API. Its client must not retry or wait out a rate limit on its own. */
 export interface ReplySlackApi {
   chat: {
-    postMessage(a: { channel: string; thread_ts?: string; text: string; blocks?: unknown[]; metadata: { event_type: string; event_payload: { key: string } }; unfurl_links: false; unfurl_media: false }): Promise<{ ts?: string }>;
+    postMessage(a: { channel: string; thread_ts?: string; text: string; blocks?: unknown[]; metadata: { event_type: string; event_payload: Record<string, unknown> & { key: string } }; unfurl_links: false; unfurl_media: false }): Promise<{ ts?: string }>;
     getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }>;
   };
   conversations: {
@@ -43,11 +45,11 @@ export interface ReplySlackApi {
 /** Block Kit keys that hold identifiers, not text people read; redaction would break a button's. */
 const IDENTIFIERS = new Set(["type", "action_id", "block_id", "value"]);
 
-function redactStrings(v: Json): Json {
-  if (typeof v === "string") return redact(v).text;
-  if (Array.isArray(v)) return v.map(redactStrings);
+function redactStrings(v: Json, keepUrls: boolean): Json {
+  if (typeof v === "string") return redact(v, { keepUrls }).text;
+  if (Array.isArray(v)) return v.map((x) => redactStrings(x, keepUrls));
   if (v === null || typeof v !== "object") return v;
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, IDENTIFIERS.has(k) ? x : redactStrings(x)]));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, IDENTIFIERS.has(k) ? x : redactStrings(x, keepUrls)]));
 }
 
 function parse(reply: Reply): { target: SlackTarget; body: SlackBody } {
@@ -110,7 +112,8 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
     lane: (reply) => `slack:${parse(reply).target.channel}`,
 
     async find(reply, onPage) {
-      const { target } = parse(reply);
+      const { target, body } = parse(reply);
+      const event = body.metadata?.event_type ?? MARKER_EVENT;
       const oldest = ((reply.createdAt.getTime() - CLOCK_SLACK_MS) / 1000).toFixed(6);
       let cursor: string | undefined;
       for (let page = 0; page < MAX_PAGES; page++) {
@@ -122,7 +125,7 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
         } catch (err) {
           throw sendError("marker search", err);
         }
-        const found = r.messages?.find((m) => m.metadata?.event_type === MARKER_EVENT && (m.metadata.event_payload as { key?: unknown } | undefined)?.key === reply.idempotencyKey);
+        const found = r.messages?.find((m) => m.metadata?.event_type === event && (m.metadata.event_payload as { key?: unknown } | undefined)?.key === reply.idempotencyKey);
         if (found?.ts) return receipt(target, found.ts);
         cursor = r.response_metadata?.next_cursor || undefined;
         if (!cursor) return undefined;
@@ -132,12 +135,13 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
 
     async send(reply) {
       const { target, body } = parse(reply);
-      const redacted = redact(body.text).text;
+      const keepUrls = body.keepLinks === true;
+      const redacted = redact(body.text, { keepUrls }).text;
       const message = {
         channel: target.channel,
         ...(target.threadTs && { thread_ts: target.threadTs }),
         text: redacted.length > MAX_TEXT_CHARS ? `${redacted.slice(0, MAX_TEXT_CHARS)}\n…` : redacted,
-        metadata: { event_type: MARKER_EVENT, event_payload: { key: reply.idempotencyKey } },
+        metadata: { event_type: body.metadata?.event_type ?? MARKER_EVENT, event_payload: { ...body.metadata?.event_payload, key: reply.idempotencyKey } },
         unfurl_links: false as const,
         unfurl_media: false as const,
       };
@@ -148,7 +152,7 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
       };
       let ts: string;
       try {
-        ts = await post(body.blocks && (redactStrings(body.blocks) as Json[])).catch((err: unknown) => {
+        ts = await post(body.blocks && (redactStrings(body.blocks, keepUrls) as Json[])).catch((err: unknown) => {
           if (!body.blocks || !BAD_BLOCKS.has(platformError(err) ?? "")) throw err;
           log.warn({ err, channel: target.channel }, "slack rejected blocks; retrying as text");
           return post();

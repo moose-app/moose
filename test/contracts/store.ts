@@ -58,6 +58,18 @@ export function inboxContract(make: Make<Inbox>) {
       expect(await run((s, tx) => s.acquire(tx, a, "panel", TTL))).toBeUndefined();
     });
 
+    it("claims no more than `limit` events, the oldest, and counts no attempt on those behind", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      for (const key of ["1", "2"]) await run((s, tx) => s.add(tx, event(session, key)));
+      const first = (await run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 1 })))!;
+      expect(first.events.map((e) => [e.dedupeKey, e.attempts])).toEqual([["1", 1]]);
+      await run((s, tx) => s.complete(tx, first.lease, [first.events[0]!.id]));
+      await run((s, tx) => s.release(tx, first.lease));
+      const second = (await run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 1 })))!;
+      expect(second.events.map((e) => [e.dedupeKey, e.attempts])).toEqual([["2", 1]]);
+    });
+
     it("claims the oldest events of one kind, and counts no attempt on those behind", async () => {
       const { run } = await open(make);
       const session = randomUUID();

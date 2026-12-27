@@ -181,12 +181,31 @@ export function replyDelivery(o: DeliveryOptions): Delivery {
 }
 
 /** Delivers until stopped. */
-export function startDelivery(o: DeliveryOptions): { stop(timeoutMs: number): Promise<boolean> } {
+export function startDelivery(o: DeliveryOptions): { wake(): void; stop(timeoutMs: number): Promise<boolean> } {
   const delivery = replyDelivery(o);
   const poller = poll("reply delivery", POLL_MS, async (stopped) => void (await delivery.tick(stopped)), o.log);
+  let stopping = false;
+  /** One claim of `wake` at a time, and one more for what was written meanwhile. */
+  let waking = false;
+  let again = false;
+  const wake = async () => {
+    if (waking) return void (again = true);
+    waking = true;
+    do {
+      again = false;
+      // A failure is the poller's to log.
+      await delivery.tick(() => stopping).catch(() => {});
+    } while (again && !stopping);
+    waking = false;
+  };
   return {
+    /** Claims now, for a reply just written: the next poll is up to a second away. */
+    wake() {
+      if (!stopping) void wake();
+    },
     /** False when something is still being delivered after `timeoutMs`: its lease lapses. */
     stop(timeoutMs) {
+      stopping = true;
       const ended = poller.stop().then(() => delivery.idle()).then(() => true);
       return Promise.race([ended, delay(timeoutMs, false, { ref: false })]);
     },

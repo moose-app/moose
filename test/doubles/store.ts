@@ -78,7 +78,7 @@ export class MemoryInbox implements Inbox {
     return { id, duplicate: false };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[] }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[]; limit?: number }) {
     this.db.use(tx);
     const now = Date.now();
     const open = [...this.events.values()].filter((r) => (r.state === "queued" || r.state === "claimed") && !this.live(r.sessionId));
@@ -95,7 +95,7 @@ export class MemoryInbox implements Inbox {
     const lease = this.take(session, o.ttlMs);
     const waiting = open.filter((r) => r.sessionId === session);
     const other = waiting.findIndex((r) => r.kind !== waiting[0]!.kind);
-    const events = other < 0 ? waiting : waiting.slice(0, other);
+    const events = (other < 0 ? waiting : waiting.slice(0, other)).slice(0, o.limit);
     for (const r of events) Object.assign(r, { state: "claimed", epoch: lease.epoch, attempts: r.attempts + 1 });
     return { lease, events: events.map(({ state: _s, notBefore: _n, epoch: _e, ...e }) => ({ ...structuredClone(e), waitedMs: now - e.createdAt.getTime() })) };
   }

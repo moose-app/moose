@@ -1,3 +1,7 @@
+import { pino } from "pino";
+import { markdownToMrkdwn } from "../src/skills/kb-ask/index.js";
+import { slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
+import { answerBlocks } from "../src/router/slack-blocks.js";
 import { describe, expect, it } from "vitest";
 import { redact } from "../src/integrations/redact.js";
 
@@ -48,5 +52,33 @@ describe("redact on long input", () => {
   it("finds URLs among long tokens as one pass would", () => {
     const random = "9f3kQ2mZ8xLpR4tVbN7cY1wD6sHjU5aE0gIoP";
     expect(redact(`=${random}.https://o2.example.com/a/${random}?q=${random} ${random}`).text).toBe("[REDACTED].https://o2.example.com/a/[REDACTED]?[REDACTED] [REDACTED]");
+  });
+});
+
+describe("redact with keepUrls", () => {
+  const random = "9f3kQ2mZ8xLpR4tVbN7cY1wD6sHjU5aE0gIoP";
+  const link = `https://docs.example.com/d/${random}/edit?query=${random}`;
+
+  it("leaves links whole, and not their Slack labels or the text around them", () => {
+    expect(redact(`${link} <${link}|${random}> ${random}`, { keepUrls: true }).text).toBe(`${link} <${link}|[REDACTED]> [REDACTED]`);
+  });
+
+  it("still redacts known secrets inside a link", () => {
+    const { text } = redact("https://u:hunter2hunter@o2.example.com/a?token=abcdef123456&t=xoxb-1234567890-abcdefghij", { keepUrls: true });
+    expect(text).not.toMatch(/hunter2|abcdef123456|xoxb-/);
+  });
+});
+
+describe("an answer's links through the reply sender", () => {
+  it("keeps every query value of an escaped link", async () => {
+    const query = Buffer.from('SELECT reason, count(*) FROM "k8s_events" WHERE pod = \'Collector-7f9\' GROUP BY 1').toString("base64");
+    const link = `https://o2.example.com/web/logs?org_identifier=default&stream=k8s_events&query=${query}`;
+    let sent = "";
+    const api = { chat: { postMessage: async (m: unknown) => ((sent = JSON.stringify(m)), { ok: true, ts: "1.000001" }), getPermalink: async () => ({}) } } as unknown as ReplySlackApi;
+    const answer = `See ${link}`;
+    const body = { text: markdownToMrkdwn(answer), blocks: answerBlocks(answer), keepLinks: true };
+    await slackReplySender(api, pino({ level: "silent" })).send({ idempotencyKey: "k", target: { kind: "slack", team: "T1", channel: "C1" }, body } as never);
+    expect(sent.split(link.replaceAll("&", "&amp;")).length).toBe(3); // text and block
+    expect(sent).not.toContain("[REDACTED]");
   });
 });

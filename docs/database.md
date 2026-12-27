@@ -54,7 +54,8 @@ database is unreachable) its database features refuse, and it checks again every
 ## Event inbox
 
 Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
-lease with a rising number (`session_leases`). The GitLab entry (`gitlab`) stores to it. The worker claims only kinds it has a handler
+lease with a rising number (`session_leases`). The GitLab entry (`gitlab`) stores to it, and so does Slack when switched on
+(below). The worker claims only kinds it has a handler
 for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
 
 The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source
@@ -68,12 +69,39 @@ config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
 ```
 
+Neither setting applies to Slack events: they run at once, up to 100 sessions per Pod for users' requests and 100 for
+alerts.
+
 A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`; a kind may set its own waits (GitLab
 comments: 6 retries over about two hours), and an error's `retryAfterMs` lengthens one, up to an hour. A run that was cut off by a
 lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
 `neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
 `neotags_inbox_dead_total`. Alert on `increase(neotags_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
 dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
+
+## Slack through the inbox
+
+Two switches, both off by default, each needing `database`:
+
+```yaml
+config:
+  inbox: { slack: true, triage: true }   # slack: mentions and DMs; triage: alert posts
+```
+
+An event is stored, then acked; its replies go to the reply outbox, keyed by the event, so a run repeated after a lost
+Pod posts nothing twice. A triage's edits, ephemeral replies, reactions and button clicks still go to Slack directly, and
+triage's claim and threads stay in Redis or the Pod (`src/triage/state.ts`), shared with the direct path. That is what
+lets a switch be turned on or off: events already stored are still run with it off, and an alert the other path took is
+not triaged again. Without Redis, a Pod that restarts has no claim to share, so switch with Redis configured.
+
+- A thread's mentions run one at a time. A triage or follow-up one of them asks for runs apart from the thread, and so
+  does each alert post's triage.
+- A repeated run repeats its LLM calls, and may repeat an ephemeral reply.
+- A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
+- Replies to one channel go out about one a second, so several at once queue.
+- When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
+  is told that triage is unavailable.
+- Inbox payloads hold the message text and are kept with the event.
 
 ## Identities and sessions
 
@@ -155,7 +183,7 @@ not cancelled before it acts.
 | | |
 |---|---|
 | Alert admission, the O2 panel | answer as usual |
-| Asynchronous entries on the database | answer 503; the sender retries, or reconciliation finds the event |
+| Asynchronous entries on the database | answer 503 (Slack: 500, or no ack in socket mode); the sender retries, or reconciliation finds the event |
 | Jobs | none is created, claimed or completed |
 | Production actions and other writes behind the [write controls](write-controls.md) (KB, Jira, Confluence) | refused |
 

@@ -65,6 +65,8 @@ export interface WorkerOptions {
   settleMs: number;
   /** Sessions worked at once on this Pod. */
   concurrency: number;
+  /** Events of a session in one run; all that wait without it. */
+  maxEvents?: number;
   pollMs?: number;
   /** How long a dead Pod keeps its sessions. */
   leaseMs?: number;
@@ -73,6 +75,7 @@ export interface WorkerOptions {
 }
 
 interface Running {
+  pool: string;
   lease: SessionLease;
   abort: AbortController;
   done: Promise<void>;
@@ -82,8 +85,9 @@ interface Running {
 const maxAttempts = (handler: Handler | undefined) => (handler?.backoffMs ? 1 + handler.backoffMs.length : MAX_ATTEMPTS);
 
 export class InboxWorker {
-  private o: Required<WorkerOptions>;
+  private o: Required<Omit<WorkerOptions, "maxEvents">> & Pick<WorkerOptions, "maxEvents">;
   private handlers = new Map<string, Handler>();
+  private pools = new Map<string, string[]>();
   private running = new Set<Running>();
   private stopped = false;
   private poll: NodeJS.Timeout | undefined;
@@ -101,10 +105,11 @@ export class InboxWorker {
     this.o = { pollMs: 200, leaseMs: 30_000, backoffMs: BACKOFF_MS, statsMs: 10_000, ...o };
   }
 
-  /** What runs events of `kind`. Register before `start`. */
-  handle(kind: string, handler: Handler): void {
+  /** What runs events of `kind`. Register before `start`. Each `pool` has `concurrency` sessions of its own. */
+  handle(kind: string, handler: Handler, pool = ""): void {
     if (this.handlers.has(kind)) throw new Error(`inbox kind ${kind} has a handler already`);
     this.handlers.set(kind, handler);
+    this.pools.set(pool, [...(this.pools.get(pool) ?? []), kind]);
   }
 
   /** Claims only registered kinds: others stay queued, for a version that has their handler. */
@@ -140,9 +145,14 @@ export class InboxWorker {
     return finished;
   }
 
-  /** Prometheus lines for GET /metrics; the gauges are as of the last refresh. */
-  render(): string[] {
+  /**
+   * Prometheus lines for GET /metrics; the gauges are as of the last refresh. `others` work the same table: their
+   * counters add to these.
+   */
+  render(others: InboxWorker[] = []): string[] {
     const s = this.stats;
+    const all = [this, ...others];
+    const sum = (of: (w: InboxWorker) => number) => all.reduce((n, w) => n + of(w), 0);
     return [
       ...(s
         ? [
@@ -156,16 +166,16 @@ export class InboxWorker {
         : []),
       "# HELP neotags_inbox_wait_seconds From an event's write to the start of its first run.",
       "# TYPE neotags_inbox_wait_seconds histogram",
-      ...WAIT_BUCKETS.map((le, i) => `neotags_inbox_wait_seconds_bucket{le="${le}"} ${this.waits.buckets[i]}`),
-      `neotags_inbox_wait_seconds_bucket{le="+Inf"} ${this.waits.count}`,
-      `neotags_inbox_wait_seconds_sum ${this.waits.sum}`,
-      `neotags_inbox_wait_seconds_count ${this.waits.count}`,
+      ...WAIT_BUCKETS.map((le, i) => `neotags_inbox_wait_seconds_bucket{le="${le}"} ${sum((w) => w.waits.buckets[i]!)}`),
+      `neotags_inbox_wait_seconds_bucket{le="+Inf"} ${sum((w) => w.waits.count)}`,
+      `neotags_inbox_wait_seconds_sum ${sum((w) => w.waits.sum)}`,
+      `neotags_inbox_wait_seconds_count ${sum((w) => w.waits.count)}`,
       "# HELP neotags_inbox_retries_total Events queued again after a failure.",
       "# TYPE neotags_inbox_retries_total counter",
-      `neotags_inbox_retries_total ${this.retries}`,
+      `neotags_inbox_retries_total ${sum((w) => w.retries)}`,
       "# HELP neotags_inbox_dead_total Events given up on.",
       "# TYPE neotags_inbox_dead_total counter",
-      `neotags_inbox_dead_total ${this.deadLettered}`,
+      `neotags_inbox_dead_total ${sum((w) => w.deadLettered)}`,
     ];
   }
 
@@ -192,14 +202,17 @@ export class InboxWorker {
 
   private async claimAll(): Promise<void> {
     try {
-      while (!this.stopped && this.running.size < this.o.concurrency) {
-        const since = Date.now();
-        const kinds = [...this.handlers.keys()];
-        const claim = await this.o.db.transaction((tx) => this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs, kinds }));
-        this.claimFailing = false;
-        if (!claim) return;
-        if (this.stopped) return await this.release(claim.lease);
-        this.startRun(claim.lease, claim.events, since);
+      for (const [pool, kinds] of this.pools) {
+        while (!this.stopped && [...this.running].filter((r) => r.pool === pool).length < this.o.concurrency) {
+          const since = Date.now();
+          const claim = await this.o.db.transaction((tx) =>
+            this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs, kinds, ...(this.o.maxEvents && { limit: this.o.maxEvents }) }),
+          );
+          this.claimFailing = false;
+          if (!claim) break;
+          if (this.stopped) return await this.release(claim.lease);
+          this.startRun(pool, claim.lease, claim.events, since);
+        }
       }
     } catch (err) {
       // Once per outage, not once per poll.
@@ -208,9 +221,9 @@ export class InboxWorker {
     }
   }
 
-  private startRun(lease: SessionLease, events: InboxEvent[], claimedAt: number): void {
+  private startRun(pool: string, lease: SessionLease, events: InboxEvent[], claimedAt: number): void {
     const abort = new AbortController();
-    const running: Running = { lease, abort, done: Promise.resolve() };
+    const running: Running = { pool, lease, abort, done: Promise.resolve() };
     this.running.add(running);
     running.done = this.work(lease, events, abort, claimedAt)
       .catch((err: unknown) => this.o.log.error({ err, session: lease.sessionId }, "inbox: run failed; the lease will expire"))

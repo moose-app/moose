@@ -1,0 +1,222 @@
+// One Pod of the Slack paths through the inbox, against a Slack kept in a table, for test/inbox-entries.test.ts: run
+// directly it is a process the test kills.
+import { webApi } from "@slack/bolt";
+import type { ArtifactStore } from "../../src/artifacts/index.js";
+import { pino } from "pino";
+import { loadConfig } from "../../src/config/index.js";
+import { Database, pgTx } from "../../src/db/index.js";
+import { Dedupe, type EventDedupe } from "../../src/entries/dedupe.js";
+import { createDurableEntries } from "../../src/entries/durable.js";
+import { createSlack } from "../../src/entries/slack.js";
+import type { CommandHandler } from "../../src/write-controls/commands.js";
+import { PgInbox } from "../../src/inbox/index.js";
+import { startDelivery } from "../../src/replies/delivery.js";
+import { slackReplySender, type ReplySlackApi } from "../../src/replies/slack.js";
+import { PgReplyOutbox } from "../../src/replies/store.js";
+import type { ReplyOutbox } from "../../src/store/replies.js";
+import type { RunHandle, SubmitResult } from "../../src/runs/manager.js";
+import type { RunInput, RunResult } from "../../src/runs/types.js";
+import { PgSessions } from "../../src/sessions/pg.js";
+import type { Notifier, Task } from "../../src/task.js";
+import type { TriageOutput } from "../../src/triage/output.js";
+import { TriageService } from "../../src/triage/service.js";
+import { triageSlack, type TriageWebApi } from "../../src/triage/slack.js";
+import { MemoryTriageState, type TriageState } from "../../src/triage/state.js";
+
+export const BOT = "UBOT1";
+export const BASE = "https://o2.example.com";
+const silent = pino({ level: "silent" });
+
+// Nothing leaves this process: Bolt verifies its token as the app is made.
+webApi.WebClient.prototype.apiCall = async () => ({ ok: true, user_id: BOT, bot_id: "B1", team_id: "T1" });
+
+export const FAKE_SLACK_SQL = "CREATE TABLE fake_slack (seq serial, ts text, channel text, thread_ts text, text text, blocks json, metadata json, edits int NOT NULL DEFAULT 0)";
+
+const out = (summary: string): TriageOutput => ({
+  verdict: "real",
+  confidence: "high",
+  urgency: "watch",
+  state: "firing",
+  summary,
+  problem: "collector restarted [E1]",
+  cause: "OOM [E1]",
+  impact: "none",
+  actions: [],
+  evidence: [{ id: "E1", label: "events" }],
+});
+
+export interface PodOptions {
+  url: string;
+  name: string;
+  /** Which entries use the inbox. */
+  on?: boolean;
+  /** `hang`: runs never end. `die-after-post`: the process exits right after Slack takes a post. */
+  mode?: "ok" | "hang" | "die-after-post";
+  state?: TriageState;
+  dedupe?: EventDedupe;
+  said?: (line: string) => void;
+  command?: CommandHandler;
+  /** Stands in for the reply outbox, to make it fail. */
+  outbox?: ReplyOutbox;
+  concurrency?: number;
+  burst?: { windowSec: number; quietSec: number };
+  store?: ArtifactStore;
+  /** Edits of a triage's final answer never end. */
+  stuckAtFinal?: boolean;
+}
+
+export function pod(o: PodOptions) {
+  const mode = o.mode ?? "ok";
+  const said = o.said ?? (() => {});
+  const on = o.on ?? true;
+  const db = new Database({ url: o.url, poolSize: 8, queryTimeoutMs: 1000, log: silent });
+  const q = <R extends object>(text: string, values?: unknown[]) => db.transaction(async (tx) => (await pgTx(tx).query<R>(text, values)).rows);
+  const messages = (channel: string, threadTs?: string) =>
+    q<{ ts: string; text: string; metadata: unknown; thread_ts: string }>("SELECT ts, text, metadata, thread_ts, $3::text AS \"user\" FROM fake_slack WHERE channel = $1 AND ($2::text IS NULL OR thread_ts = $2) ORDER BY seq", [channel, threadTs ?? null, BOT]);
+  const api = {
+    chat: {
+      async postMessage(a: { channel: string; thread_ts?: string; text: string; blocks?: unknown[]; metadata?: unknown }) {
+        const [row] = await q<{ ts: string }>(
+          "INSERT INTO fake_slack (ts, channel, thread_ts, text, blocks, metadata) VALUES ('1796549800.' || lpad(nextval('fake_slack_seq_seq')::text, 6, '0'), $1, $2, $3, $4, $5) RETURNING ts",
+          [a.channel, a.thread_ts ?? null, a.text, JSON.stringify(a.blocks ?? null), JSON.stringify(a.metadata ?? null)],
+        );
+        said("posted");
+        if (mode === "die-after-post") process.kill(process.pid, "SIGKILL");
+        return { ts: row!.ts };
+      },
+      async update(a: { channel: string; ts: string; text: string; blocks?: unknown[]; metadata?: unknown }) {
+        if (o.stuckAtFinal && a.text.includes("summary from full")) return new Promise<void>(() => {});
+        await q("UPDATE fake_slack SET text = $3, blocks = $4, metadata = coalesce($5, metadata), edits = edits + 1 WHERE channel = $1 AND ts = $2", [a.channel, a.ts, a.text, JSON.stringify(a.blocks ?? null), a.metadata ? JSON.stringify(a.metadata) : null]);
+      },
+      async postEphemeral() {},
+      async getPermalink(a: { channel: string; message_ts: string }) {
+        return { permalink: `https://example.slack.com/archives/${a.channel}/p${a.message_ts}` };
+      },
+    },
+    conversations: {
+      async history() {
+        return { messages: [{ text: "*[obs]_CollectorRestarted* is firing" }] };
+      },
+      async replies(a: { channel: string; ts: string }) {
+        return { messages: await messages(a.channel, a.ts) };
+      },
+    },
+    reactions: { async add() {} },
+    users: { async info() {
+      return { user: { name: "someone" } };
+    } },
+  };
+
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f", DATABASE_URL: o.url }, () => `
+database: { urlFromEnv: DATABASE_URL }
+inbox: { slack: ${on}, triage: ${on} }
+slack: { port: 0 }
+mcp: { servers: [{ name: o2, url: "http://o2.example.com/mcp", allowTools: [SearchSQL] }] }
+skillPacks: { packs: [p] }
+o2Gateway: { enabled: true }
+agent: { entries: { triage: [p] } }
+triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }, channels: [C1], platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }], burst: ${o.burst ? JSON.stringify(o.burst) : "{ enabled: false }"} }
+`);
+
+  let runCount = 0;
+  const runs = {
+    submit(input: RunInput): SubmitResult {
+      const id = `run${++runCount}`;
+      input.annotateTool?.({ id: "q1", name: "o2__SearchSQL", args: { request_body: { query: { sql: 'SELECT 1 FROM "t"', start_time: 1, end_time: 2 } } }, isError: false });
+      const result: RunResult = { id, sessionId: input.sessionId, state: "done", answer: `answer to ${input.question.slice(0, 40)}`, output: out(`summary from ${input.phase}`), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
+      if (mode === "hang") said("running");
+      return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: mode === "hang" ? new Promise(() => {}) : Promise.resolve(result) } as unknown as RunHandle };
+    },
+  };
+
+  const delivery = startDelivery({ db, outbox: new PgReplyOutbox(), senders: { slack: slackReplySender(api as unknown as ReplySlackApi, silent) }, sessions: new PgSessions(), holder: o.name, log: silent, leaseMs: 1500, laneGapMs: 0 });
+  let triage: TriageService | undefined;
+  const durable = createDurableEntries({ db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
+  const routed: Task[] = [];
+  let notifier: Notifier;
+  const slackEntry = createSlack(
+    cfg,
+    silent,
+    (d) => {
+      notifier = d.notifier;
+      return {
+        async handle(task: Task) {
+          routed.push(task);
+          if (task.text === "triage" || task.text === "triage again") {
+            await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: task.text.endsWith("again") });
+            return;
+          }
+          if (task.text === "why?") {
+            await triage!.onFollowUp({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, text: task.text, botUserId: BOT });
+            return;
+          }
+          if (task.text === "look into this") {
+            await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: false });
+            return;
+          }
+          if (task.text === "slow") await new Promise(() => {});
+          await notifier.reply(task.reply, `re: ${task.text}`);
+          if (mode === "hang") {
+            said("running");
+            await new Promise(() => {});
+          }
+        },
+      } as never;
+    },
+    o.dedupe ?? new Dedupe(),
+    () => triage,
+    o.command,
+    durable,
+  );
+  Object.assign(slackEntry.app.client.chat, api.chat);
+  Object.assign(slackEntry.app.client.reactions, api.reactions);
+  (slackEntry.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: BOT, botId: "B1", botToken: "xoxb-1", teamId: "T1" });
+  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.store && { store: o.store }), log: silent });
+  durable.worker.start();
+
+  const send = async (eventId: string, event: Record<string, unknown>) => {
+    let acked = false;
+    await slackEntry.app.processEvent({ body: { type: "event_callback", team_id: "T1", event_id: eventId, event }, ack: async () => void (acked = true) } as never);
+    return acked;
+  };
+
+  return {
+    db,
+    app: slackEntry.app,
+    /** A bot's post that links to the platform, without O2's metadata. */
+    text: (eventId: string, ts: string) => send(eventId, { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts, text: `*[obs]_DiskFull* is firing <${BASE}/web/alerts|view>` }),
+    /** Sees the direct posts instead of the table. */
+    onPost(seen: (a: { thread_ts?: string; text: string }) => void) {
+      Object.assign(slackEntry.app.client.chat, { postMessage: async (a: { thread_ts?: string; text: string }) => (seen(a), { ts: "1.000001" }) });
+    },
+    durable,
+    routed,
+    send,
+    mention: (eventId: string, ts: string, text: string, threadTs?: string) => send(eventId, { type: "app_mention", user: "U7", channel: "C1", ts, ...(threadTs && { thread_ts: threadTs }), text: `<@${BOT}> ${text}` }),
+    alert: (eventId: string, ts: string, over: Record<string, unknown> = {}) =>
+      send(eventId, {
+        type: "message_metadata_posted",
+        channel_id: "C1",
+        message_ts: ts,
+        metadata: {
+          event_type: "o2_alert",
+          event_payload: { v: 1, org: "default", alert_id: "a1", alert_name: "[obs]_CollectorRestarted", group_key: "g", group_labels: {}, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: BASE, ...over },
+        },
+      }),
+    /** Stops at once, handing back what runs, as at the end of a drain timeout. */
+    async stop() {
+      await durable.worker.drain(10);
+      await delivery.stop(1000);
+      await triage!.drain(100);
+      await db.close();
+    },
+  };
+}
+
+if (process.argv[1]?.endsWith("inbox-pod.ts")) {
+  const [mode, kind] = [process.argv[2] as PodOptions["mode"], process.argv[3]];
+  const p = pod({ url: process.env.DATABASE_URL!, name: "killed", mode, said: (l) => process.stdout.write(`${l}\n`) });
+  if (kind === "alert") await p.alert("Ev1", "1796549775.000001");
+  else await p.mention("Ev1", "1796549775.000001", "hello");
+  setInterval(() => {}, 1000);
+}
