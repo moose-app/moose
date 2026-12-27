@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runHarness, type HarnessAdapter, type HarnessEvent, type HarnessJob, type HarnessResult, type RunOptions } from "../runner/index.js";
+import type { Executor } from "../runner/process.js";
 
 // Each case starts git and child processes many times: the default 5 s is too little on a loaded machine.
 vi.setConfig({ testTimeout: 30_000 });
@@ -95,7 +96,7 @@ function tree(dir: string): Record<string, string> {
  * What every adapter must pass, run against a fake that speaks the harness's output format (test/fixtures/
  * fake-harness.mjs). It checks the adapter and the runner together; it says nothing about the real binary.
  */
-export function harnessContract(name: string, o: { dialect: string; adapter: (command: string) => HarnessAdapter; repoCode: string[] }): void {
+export function harnessContract(name: string, o: { dialect: string; adapter: (command: string) => HarnessAdapter; repoCode: string[]; executor?: (root: string) => Executor }): void {
   describe(`${name} harness contract (fake harness)`, () => {
     let bench: Bench;
     let adapter: HarnessAdapter;
@@ -111,7 +112,7 @@ export function harnessContract(name: string, o: { dialect: string; adapter: (co
 
     async function run(scenario: string, over: Partial<HarnessJob> = {}, opts: Partial<RunOptions> = {}, extra: Record<string, string> = {}) {
       const c = bench.checkout(extra);
-      const r = await runHarness(bench.job(scenario, c, over), { adapter, stateDir: c.state, ...opts });
+      const r = await runHarness(bench.job(scenario, c, over), { adapter, stateDir: c.state, ...(o.executor && { executor: o.executor(bench.root) }), ...opts });
       // Whatever happened: no private files are left behind, and what the harness was given is gone with them.
       expect(readdirSync(c.state)).toEqual([]);
       const pids = existsSync(join(c.out, "pids")) ? readFileSync(join(c.out, "pids"), "utf8").trim().split("\n").map(Number) : [];

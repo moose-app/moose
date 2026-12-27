@@ -1,6 +1,6 @@
 # neotags — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer and the job queue (§2) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2) and the coding host's runner (§4, without publishing) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
@@ -87,7 +87,7 @@ Rules:
 
 - The host holds no git write credential, cluster credential or cloud role, and instance metadata is off. The model key, a short-lived, read-only git token and the runner's key belong to the runner's user; the harness gets only the address of a local model proxy and a token for this job.
 - Each job gets its own home and temporary directory, and its user's scheduled tasks are cleared after it.
-- The second user's egress is denied by default, by the host's firewall. The only way out, for the harness and the checks alike, is a local proxy with an allowlist of hosts.
+- The second user's egress is denied by default: its commands have no network interface but loopback, and the host's firewall refuses the user anything else. The only way out, for the harness and the checks alike, is a local proxy with an allowlist of hosts.
 - The model proxy emits the `chat` spans, and the runner reports the harness's tool calls for the `execute_tool` spans.
 - A task has limits on cost, runs and age. A job to fix a failed CI run counts as started by the task's requester, and, like one started by review feedback, starts only while the branch head is the commit Moose published.
 - A job's state is in PostgreSQL, so a Moose restart does not stop a running job.
