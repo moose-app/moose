@@ -122,7 +122,10 @@ export function createJobQueue(o: JobQueueOptions) {
       // Checked before each claim: a job handed to a closed connection would sit out its lease.
       if (closed()) return undefined;
       if (o.isDraining()) throw new HttpError(503, "shutting_down", "shutting down; ask again", 1);
-      const got = await takeover((tx) => jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs }));
+      const got = await takeover(async (tx) => {
+        await jobs.seen(tx, runner);
+        return jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs });
+      });
       if (got) {
         const { job, lease } = got;
         log.info({ jobId: job.id, kind, runner, attempt: job.attempts }, "job claimed");
@@ -185,6 +188,7 @@ export function createJobQueue(o: JobQueueOptions) {
         const { epoch } = parse(heartbeatRequestSchema, await readBody(req, MAX_REQUEST_BYTES, 413));
         const reply = await transaction(async (tx) => {
           await own(tx, name, id);
+          await jobs.seen(tx, name);
           return jobs.heartbeat(tx, { jobId: id, epoch }, leaseMs);
         });
         return sendJson(res, reply);

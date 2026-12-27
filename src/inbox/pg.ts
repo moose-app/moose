@@ -48,6 +48,16 @@ const DUE = `min(created_at) <= clock_timestamp() - ${IN_MS("$1")} AND bool_and(
   AND ($2::text[] IS NULL OR (array_agg(kind ORDER BY seq))[1] = ANY($2::text[]))`;
 
 export class PgInbox implements Inbox {
+  /** A person's retry: the newest dead event of these sessions is queued again, its attempts anew. */
+  async revive(tx: Tx, sessionIds: string[]): Promise<string | undefined> {
+    const { rows } = await pgTx(tx).query<{ id: string }>(
+      `UPDATE inbox_events SET state = 'queued', attempts = 0, not_before = NULL, epoch = NULL
+       WHERE id = (SELECT id FROM inbox_events WHERE session_id = ANY($1) AND state = 'dead' ORDER BY seq DESC LIMIT 1) RETURNING id`,
+      [sessionIds],
+    );
+    return rows[0]?.id;
+  }
+
   async add(tx: Tx, e: NewEvent) {
     const q = pgTx(tx);
     await q.query("INSERT INTO session_leases (session_id) VALUES ($1) ON CONFLICT DO NOTHING", [e.sessionId]);

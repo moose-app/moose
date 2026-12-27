@@ -1,0 +1,361 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import formatsPlugin from "ajv-formats";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { loadConfig } from "../src/config/index.js";
+import { Database, pgTx } from "../src/db/index.js";
+import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
+import { createPortServer, type PortServer } from "../src/entries/http.js";
+import { PgInbox } from "../src/inbox/pg.js";
+import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
+import { PgSessions } from "../src/sessions/pg.js";
+import type { Audience } from "../src/sessions/visibility.js";
+import type { Tx } from "../src/store/index.js";
+import { sessionKey } from "../src/store/sessions.js";
+import { Router } from "../src/router/index.js";
+import { buildRoutes } from "../src/router/registry.js";
+import { createTasksApi } from "../src/tasks/api.js";
+import { TaskCommands } from "../src/tasks/commands.js";
+import { nextFiring, routineSchedules } from "../src/tasks/schedules.js";
+import { PgTasks, type Task } from "../src/tasks/store.js";
+import { PgTimers } from "../src/timers/store.js";
+
+it("gives a routine's next firing in its time zone, over DST changes too", () => {
+  const at = (schedule: string, timeZone: string, now: string) => nextFiring({ schedule, timeZone }, Date.parse(now));
+  expect(at("0 9 * * *", "Asia/Shanghai", "2026-12-26T00:59:00Z")).toBe("2026-12-26T01:00:00Z");
+  expect(at("0 9 * * *", "Asia/Shanghai", "2026-12-26T01:00:00Z")).toBe("2026-12-27T01:00:00Z");
+  expect(at("0 8 * * MON", "Europe/Berlin", "2026-12-26T00:00:00Z")).toBe("2026-12-28T07:00:00Z");
+  // 02:30 does not exist on 2026-03-08 in New York: a CronJob does not fire that day.
+  expect(at("30 2 * * *", "America/New_York", "2026-03-07T08:00:00Z")).toBe("2026-03-09T06:30:00Z");
+  expect(at("30 1 * * *", "America/New_York", "2026-10-31T12:00:00Z")).toBe("2026-11-01T05:30:00Z");
+});
+
+it("gives a suspended routine no next run", () => {
+  const routine = { enabled: false, trigger: { schedule: "0 9 * * *", timeZone: "UTC" }, owner: { slack: "C1" }, delivery: { slack: [{ channel: "C2" }] } };
+  expect(routineSchedules({ daily: routine } as never)).toEqual([
+    { name: "daily", schedule: "0 9 * * *", timeZone: "UTC", enabled: false, nextRunAt: null, owner: "C1", targets: ["slack:C2"] },
+  ]);
+});
+
+it("needs the database and a long key of each caller's own", () => {
+  const load = (config: string, env: Record<string, string> = {}) =>
+    loadConfig({ NEOTAGS_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://db", ...env }, () => config);
+  const callers = "tasksApi: { callers: { console: { keyFromEnv: K } } }";
+  const config = `database: { urlFromEnv: DATABASE_URL }\n${callers}`;
+  expect(load(config, { K: KEY }).secrets.tasksApiKeys).toEqual({ console: [KEY] });
+  expect(() => load(callers, { K: KEY })).toThrow("needs database");
+  expect(() => load(config, { K: "short" })).toThrow("at least");
+  expect(() => load(`${config}\njobQueue: { runners: { a: { keyFromEnv: K, kinds: [code] } } }`, { K: KEY })).toThrow("another");
+});
+
+it("answers `tasks` by trigger, to the sender alone, and never by the model", async () => {
+  const sent: unknown[] = [];
+  const notifier = { reply: async () => void sent.push("reply"), react: async () => {}, ephemeral: async (_t: unknown, user: string, text: string) => void sent.push([user, text]) };
+  const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never;
+  const routes = buildRoutes({ cfg: { routes: {} }, skills: [], context: () => undefined, notifier, log, tasks: () => ({ run: async (task) => `ran ${task.text}` }) });
+  const route = routes.find((r) => r.name === "tasks")!;
+  expect(route.offered!({} as never)).toBe(false);
+  for (const text of ["tasks", "tasks add", "tasks add check the quota."]) expect(route.triggers.some((t) => t.test(text)), text).toBe(true);
+  for (const text of ["what tasks are open?", "tasks are failing"]) expect(route.triggers.some((t) => t.test(text)), text).toBe(false);
+  await new Router({ botName: "bot", notifier, routes, log }).handle({ id: "e", source: "slack", actor: { id: "U1" }, text: "tasks", reply: { kind: "slack", channel: "C1" } });
+  expect(sent).toEqual([["U1", "ran tasks"]]);
+});
+
+// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+
+const spec = parse(readFileSync(new URL("../docs/api/tasks.openapi.yaml", import.meta.url), "utf8"));
+const ajv = new Ajv2020({ strict: false });
+(formatsPlugin as unknown as (a: Ajv2020) => void)(ajv);
+ajv.addSchema(spec, "api");
+/** Fails unless `body` is what the OpenAPI definition says. */
+function conforms(name: string, body: unknown) {
+  const validate = ajv.getSchema(`api#/components/schemas/${name}`)!;
+  validate(body);
+  expect(validate.errors ?? []).toEqual([]);
+}
+
+const org: Audience = { kind: "org" };
+const secret: Audience = { kind: "place", place: "slack:T1:CPRIVATE" };
+const SECRET_TEXT = "restricted-body-7f3a";
+const KEY = "k".repeat(40);
+
+describe.skipIf(!admin)("tasks on PostgreSQL", () => {
+  const name = `t_${randomBytes(6).toString("hex")}`;
+  const sessions = new PgSessions();
+  const jobs = new PgWorkspaceJobs();
+  const timers = new PgTimers();
+  const inbox = new PgInbox();
+  const tasks = new PgTasks({ jobs, timers, inbox });
+  let db: Database;
+  let api: ReturnType<typeof createTasksApi>;
+  let port: PortServer;
+  let base: string;
+
+  async function server(text: string) {
+    const c = new pg.Client({ connectionString: admin });
+    await c.connect();
+    try {
+      await c.query(text);
+    } finally {
+      await c.end();
+    }
+  }
+  beforeAll(async () => {
+    await server(`CREATE DATABASE ${name}`);
+    const url = new URL(admin!);
+    url.pathname = `/${name}`;
+    await migrate({ url: url.href, log: quiet });
+    db = new Database({ url: url.href, poolSize: 8, queryTimeoutMs: 20_000, log: quiet, migrationsDir: MIGRATIONS_DIR });
+    api = createTasksApi({
+      keys: { console: [KEY] },
+      cfg: { routines: {}, jobQueue: { runners: { "coder-1": { keyFromEnv: "X", kinds: ["code"] } } } },
+      db,
+      tasks,
+      log: quiet,
+      streamMs: 100,
+    });
+    port = createPortServer({ routes: { "/api/v1/": api.route }, log: quiet, name: "test" });
+    await port.listen(0, "127.0.0.1");
+    base = `http://127.0.0.1:${(port.server.address() as { port: number }).port}/api/v1`;
+  });
+  afterAll(async () => {
+    api.stop();
+    await port.close(10);
+    await db.close();
+    await server(`DROP DATABASE ${name} WITH (FORCE)`);
+  });
+
+  const tx = <T>(fn: (tx: Tx) => Promise<T>) => db.transaction(fn);
+  const sql = (text: string, values?: unknown[]) => tx((t) => pgTx(t).query(text, values));
+  beforeEach(async () => {
+    await sql(
+      "TRUNCATE tasks, task_events, runner_seen, sessions, session_keys, session_merges, session_entries, inbox_events, session_leases, reply_outbox, timers, workspace_jobs",
+    );
+  });
+
+  async function task(title = "payment-api 5xx", o: { owner?: string; team?: string } = {}) {
+    return tx(async (t) => {
+      const { sessionId } = await sessions.resolve(t, sessionKey.alert("acme", randomUUID()));
+      const { id } = await tasks.create(t, { sessionId, title, source: "alert", actor: "test", ...o });
+      return { id, sessionId };
+    });
+  }
+  const state = async (id: string) => (await tx((t) => tasks.get(t, id)))!.state;
+  const enqueue = (sessionId: string) => tx((t) => jobs.enqueue(t, { idempotencyKey: randomUUID(), sessionId, kind: "code", spec: { goal: SECRET_TEXT } }));
+  const claim = () => tx((t) => jobs.claim(t, { kind: "code", runnerId: "coder-1", ttlMs: 60_000 }));
+  const finish = (lease: { jobId: string; epoch: number }, to: "succeeded" | "failed") => tx((t) => jobs.complete(t, lease, { state: to, result: { log: SECRET_TEXT } }));
+  const event = (sessionId: string, kind = "slack_message") =>
+    tx((t) => inbox.add(t, { source: "slack", dedupeKey: randomUUID(), sessionId, kind, payload: { text: SECRET_TEXT } }));
+
+  const call = async (path: string, o: RequestInit & { key?: string; actor?: string } = {}) => {
+    const res = await fetch(`${base}${path}`, { ...o, headers: { authorization: `Bearer ${o.key ?? KEY}`, ...(o.actor && { "x-moose-actor": o.actor }) } });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const post = (path: string, body?: unknown, actor = "alex@example.com") => call(path, { method: "POST", actor, ...(body !== undefined && { body: JSON.stringify(body) }) });
+
+  it("derives every state from the records", async () => {
+    const { id, sessionId } = await task();
+    expect(await state(id)).toBe("waiting_human");
+    await enqueue(sessionId);
+    expect(await state(id)).toBe("queued");
+    const first = (await claim())!;
+    expect(await state(id)).toBe("running");
+    await finish(first.lease, "failed");
+    expect(await state(id)).toBe("failed");
+    await enqueue(sessionId);
+    await finish((await claim())!.lease, "succeeded");
+    // The job's wake-up event has no handler: it is not work waiting.
+    await event(sessionId, "job_done");
+    expect(await state(id)).toBe("done");
+
+    const other = await task("follow up");
+    await tx((t) => timers.schedule(t, { sessionId: other.sessionId, key: "k1", dueAt: new Date("2030-01-01T00:00:00Z"), purpose: "check", data: {} }));
+    expect((await tx((t) => tasks.get(t, other.id)))!).toMatchObject({
+      state: "waiting_external",
+      nextCheckAt: "2030-01-01T00:00:00.000Z",
+      nextStep: { by: "code", text: "Moose checks again at 2030-01-01T00:00:00.000Z" },
+    });
+    const lease = await tx((t) => inbox.acquire(t, other.sessionId, "pod", 60_000));
+    expect(await state(other.id)).toBe("running");
+    await tx((t) => inbox.release(t, lease!));
+    await event(other.sessionId);
+    expect(await state(other.id)).toBe("queued");
+    await tx((t) => tasks.cancel(t, other.id, "test"));
+    expect(await state(other.id)).toBe("cancelled");
+  });
+
+  it("fails on a dead event, until a later one is done, and retries it", async () => {
+    const { id, sessionId } = await task();
+    await event(sessionId);
+    const got = (await tx((t) => inbox.claim(t, { holder: "pod", ttlMs: 60_000 })))!;
+    await tx(async (t) => {
+      await inbox.fail(t, got.lease, got.events.map((e) => e.id), { error: SECRET_TEXT });
+      await inbox.release(t, got.lease);
+    });
+    expect(await state(id)).toBe("failed");
+    const retried = await post(`/tasks/${id}/retry`);
+    expect(retried.body).toMatchObject({ state: "queued" });
+    const again = (await tx((t) => inbox.claim(t, { holder: "pod", ttlMs: 60_000 })))!;
+    expect(again.events[0]!.attempts).toBe(1);
+  });
+
+  it("finds records of a session merged into the task's, and gives the merged session no second task", async () => {
+    const a = await task();
+    const other = await tx((t) => sessions.resolve(t, sessionKey.slack("T1", "C1", "1.1")));
+    await enqueue(other.sessionId);
+    await tx((t) => sessions.merge(t, { from: other.sessionId, into: a.sessionId, confirmedBy: "alex" }));
+    expect(await state(a.id)).toBe("queued");
+    expect(await tx((t) => tasks.create(t, { sessionId: other.sessionId, title: "x", source: "slack", actor: "test" }))).toEqual({ id: a.id, created: false });
+  });
+
+  it("never returns a restricted body, only that there is one", async () => {
+    const { id, sessionId } = await task();
+    await tx(async (t) => {
+      await sessions.append(t, { sessionId, kind: "message", body: SECRET_TEXT, visibility: secret });
+      await sessions.append(t, { sessionId, kind: "conclusion", body: "memory leak", visibility: org });
+      await timers.schedule(t, { sessionId, key: "k", dueAt: new Date("2030-01-01T00:00:00Z"), purpose: SECRET_TEXT, data: { q: SECRET_TEXT } });
+      await pgTx(t).query("INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) VALUES ('r', $1, '{\"kind\":\"slack\"}', $2, 'sent')", [
+        sessionId, JSON.stringify(SECRET_TEXT),
+      ]);
+    });
+    await enqueue(sessionId);
+    await event(sessionId);
+    const timeline = await call(`/tasks/${id}/timeline`);
+    conforms("Timeline", timeline.body);
+    expect(timeline.body.items.filter((i: any) => i.type === "entry")).toMatchObject([{ restricted: true }, { restricted: false, body: "memory leak" }]);
+    expect(timeline.body.items.map((i: any) => i.type).sort()).toEqual(["change", "entry", "entry", "event", "job", "reply", "timer"]);
+    for (const path of ["/tasks", `/tasks/${id}`, `/tasks/${id}/timeline`, "/schedules", "/runners"]) {
+      expect(JSON.stringify((await call(path)).body)).not.toContain(SECRET_TEXT);
+    }
+  });
+
+  it("answers as the OpenAPI definition says, and only to a key", async () => {
+    const { id, sessionId } = await task("a", { owner: "alex@example.com", team: "sre" });
+    await enqueue(sessionId);
+    await claim();
+    await tx((t) => jobs.seen(t, "coder-1"));
+    await task("b");
+
+    const list = await call("/tasks");
+    conforms("TaskList", list.body);
+    // Waiting for a person first.
+    expect(list.body.tasks.map((t: Task) => t.title)).toEqual(["b", "a"]);
+    expect((await call("/tasks?state=running,queued&owner=alex@example.com&team=sre&source=alert")).body.tasks).toHaveLength(1);
+    expect((await call("/tasks?state=done")).body.tasks).toEqual([]);
+    expect((await call("/tasks?limit=1&offset=1")).body.tasks.map((t: Task) => t.title)).toEqual(["a"]);
+    conforms("TaskDetail", (await call(`/tasks/${id}`)).body);
+    conforms("Schedules", (await call("/schedules")).body);
+    const runners = await call("/runners");
+    conforms("Runners", runners.body);
+    expect(runners.body.runners[0]).toMatchObject({ name: "coder-1", online: true, running: [{ kind: "code" }] });
+
+    for (const [path, status] of [["/tasks?state=nope", 400], ["/tasks/x", 404], [`/tasks/${randomUUID()}/timeline`, 404], ["/nope", 404], [`/tasks/${id}/notes`, 405]] as const) {
+      const r = await call(path);
+      expect([path, r.status]).toEqual([path, status]);
+      conforms("Error", r.body);
+    }
+    expect((await call("/tasks", { key: "wrong" })).status).toBe(401);
+    expect((await call(`/tasks/${id}/cancel`, { method: "POST" })).status).toBe(400);
+    expect((await post(`/tasks/${id}/retry`)).status).toBe(409);
+    expect((await post(`/tasks/${id}/notes`, {})).status).toBe(400);
+  });
+
+  it("keeps a person's next step over an agent's, and records who changed what", async () => {
+    const { id } = await task();
+    expect(await tx((t) => tasks.suggestNextStep(t, id, "from a private channel", secret))).toBe(false);
+    await tx((t) => tasks.suggestNextStep(t, id, "check the pods", org));
+    expect((await call(`/tasks/${id}`)).body.nextStep).toEqual({ text: "check the pods", by: "agent" });
+    await post(`/tasks/${id}/notes`, { note: "looking", nextStep: "roll back" });
+    await tx((t) => tasks.suggestNextStep(t, id, "restart it", org));
+    expect((await call(`/tasks/${id}`)).body).toMatchObject({ nextStep: { text: "roll back", by: "person" }, suggestedNextStep: "restart it" });
+    const changes = (await call(`/tasks/${id}/timeline`)).body.items.filter((i: any) => i.type === "change");
+    expect(changes.map((c: any) => [c.action, c.actor])).toEqual([
+      ["create", "test"], ["next_step", "agent"], ["note", "console:alex@example.com"], ["next_step", "console:alex@example.com"], ["suggest", "agent"],
+    ]);
+    expect(changes[3]).toMatchObject({ before: { nextStep: "check the pods", by: "agent" }, after: { nextStep: "roll back", by: "person" } });
+    expect(changes.every((c: any) => c.at)).toBe(true);
+    expect((await post(`/tasks/${id}/notes`, { nextStep: null })).body.nextStep).toEqual({ text: "Someone needs to take it", by: "code" });
+  });
+
+  it("cancels jobs and timers, and retries with the same job", async () => {
+    const { id, sessionId } = await task();
+    await enqueue(sessionId);
+    await tx((t) => timers.schedule(t, { sessionId, key: "c", dueAt: new Date("2030-01-01T00:00:00Z"), purpose: "p", data: {} }));
+    const cancelled = await post(`/tasks/${id}/cancel`);
+    expect(cancelled.body).toMatchObject({ state: "cancelled", nextStep: null });
+    expect((await tx((t) => jobs.list(t, sessionId))).map((j) => j.state)).toEqual(["cancelled"]);
+    expect(await tx((t) => timers.pending(t, sessionId))).toEqual([]);
+    expect((await post(`/tasks/${id}/cancel`)).status).toBe(409);
+    expect((await post(`/tasks/${id}/retry`)).body.state).toBe("queued");
+    expect((await tx((t) => jobs.list(t, sessionId))).map((j) => [j.state, j.spec])).toEqual([
+      ["cancelled", { goal: SECRET_TEXT }],
+      ["queued", { goal: SECRET_TEXT }],
+    ]);
+  });
+
+  it("pushes a changed task to the stream within seconds", async () => {
+    const { id, sessionId } = await task();
+    const abort = new AbortController();
+    const res = await fetch(`${base}/stream`, { headers: { authorization: `Bearer ${KEY}` }, signal: abort.signal });
+    const reader = res.body!.getReader();
+    let text = "";
+    const until = async (part: string) => {
+      while (!text.includes(part)) text += new TextDecoder().decode((await reader.read()).value);
+    };
+    await until("event: ready");
+    const started = Date.now();
+    await enqueue(sessionId);
+    await until("event: task");
+    await until('"state":"queued"');
+    expect(text).toContain(id);
+    expect(Date.now() - started).toBeLessThan(5000);
+    abort.abort();
+  });
+
+  it("makes a thread a task from Slack, and lists open ones without their bodies", async () => {
+    const commands = new TaskCommands({ db, tasks, log: quiet });
+    const slack = { botWorkspace: async () => ({ teamId: "T1" }) };
+    const say = (text: string, thread?: string) =>
+      commands.run(
+        { id: "e", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "CPRIVATE" }, ...(thread && { thread: { ts: thread } }) },
+        slack,
+      );
+    expect(await say("tasks")).toBe("No open tasks.");
+    expect(await say("tasks add")).toContain("in the thread");
+    expect(await say("tasks add check <!channel> quota", "1.1")).toContain("Made this thread a task");
+    expect(await say("tasks add", "1.1")).toContain("a task already");
+    const listed = await say("Tasks?");
+    expect(listed).toContain("*waiting human* check &lt;!channel&gt; quota (slack:U1");
+    expect((await tx((t) => tasks.list(t)))[0]).toMatchObject({ source: "slack", owner: "slack:U1" });
+  });
+
+  it("lists 5000 tasks with a P95 under 500 ms", async () => {
+    // Each with a finished job and event; a tenth also with a queued job, a tenth with a timer.
+    await tx(async (t) => {
+      const q = (text: string) => pgTx(t).query(text);
+      await q("CREATE TEMP TABLE seed ON COMMIT DROP AS SELECT gen_random_uuid() AS sid, n FROM generate_series(1, 5000) n");
+      await q("INSERT INTO sessions (id) SELECT sid FROM seed");
+      await q("INSERT INTO tasks (session_id, title, source) SELECT sid, 'task ' || n, 'alert' FROM seed");
+      await q("INSERT INTO session_leases (session_id) SELECT sid::text FROM seed");
+      await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, state) SELECT 'a' || n, sid, 'code', '{}', 'succeeded' FROM seed");
+      await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec) SELECT 'b' || n, sid, 'code', '{}' FROM seed WHERE n % 10 = 0");
+      await q("INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, state) SELECT 's', n || '-' || i, sid::text, 'k', '{}', 'done' FROM seed, generate_series(1, 4) i");
+    });
+    await sql("ANALYZE");
+    const took: number[] = [];
+    for (let i = 0; i < 40; i++) {
+      const started = performance.now();
+      const res = await call(i % 2 ? "/tasks?state=waiting_human,queued&limit=200" : "/tasks");
+      took.push(performance.now() - started);
+      expect(res.body.tasks.length).toBeGreaterThan(0);
+    }
+    const p95 = took.sort((a, b) => a - b)[Math.ceil(took.length * 0.95) - 1]!;
+    console.log(`task list, 5000 tasks: p95 ${p95.toFixed(0)} ms, max ${took.at(-1)!.toFixed(0)} ms`);
+    expect(p95).toBeLessThan(500);
+  }, 60_000);
+});
