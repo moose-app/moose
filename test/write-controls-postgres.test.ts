@@ -59,7 +59,7 @@ describe.skipIf(!admin)("write controls on PostgreSQL", () => {
   // The roles belong to the server, so the test uses one of its own and runs the migration's revoke for it.
   it("lets the app account add rows and never change them", async () => {
     const role = `t_app_${randomBytes(6).toString("hex")}`;
-    const revoke = readFileSync("migrations/20261227160000_write_controls.sql", "utf8").match(/DO \$\$[\s\S]*\$\$;/)![0].replaceAll("moose_app", role);
+    const revoke = readFileSync("migrations/20261227041225_write_controls.sql", "utf8").match(/DO \$\$[\s\S]*\$\$;/)![0].replaceAll("moose_app", role);
     await sql(url(), `CREATE ROLE ${role}; GRANT SELECT, INSERT, UPDATE, DELETE ON write_controls TO ${role}; ${revoke}`);
     try {
       await sql(url(), `SET ROLE ${role}; INSERT INTO write_controls (kind, level, actor, reason) VALUES ('stop', 'actions', 'u', 'r')`);

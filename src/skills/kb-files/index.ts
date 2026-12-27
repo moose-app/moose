@@ -1,6 +1,8 @@
 import type { Task } from "../../task.js";
 import { checkChannel } from "../channel-policy.js";
 import type { CodeSkill, SkillAction, SkillContext } from "../types.js";
+import { WriteRefused } from "../../write-controls/gate.js";
+import { OnyxError } from "../../integrations/onyx.js";
 import { collectFiles, describeCollected, sharedFiles } from "./collect.js";
 
 const NAME = "kb-files";
@@ -11,7 +13,19 @@ export const undoValue = (ids: string[]) => ids.join(",");
 /** Remove the KB entries named by an Undo value. Shared with kb-collect, whose button can carry files too. */
 export async function undoEntries(value: string, ctx: SkillContext): Promise<number> {
   const ids = value.split(",").filter(Boolean);
-  for (const id of ids) await ctx.onyx!.delete(id);
+  for (const [i, id] of ids.entries()) {
+    try {
+      await ctx.onyx!.delete(id);
+    } catch (err) {
+      // Gone already, as after an earlier click that stopped partway.
+      if (err instanceof OnyxError && err.status === 404) continue;
+      // Thrown, so the button stays for another click.
+      if (err instanceof WriteRefused && i > 0) {
+        throw new WriteRefused(err.reason, `I removed ${i} of ${ids.length} entries, then stopped: ${err.reason}. Click Undo again later for the rest.`);
+      }
+      throw err;
+    }
+  }
   return ids.length;
 }
 

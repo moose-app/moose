@@ -14,6 +14,7 @@ import type { Notifier, Task } from "../src/task.js";
 import { assertSafeZip, cleanPages, detectKind, extract, htmlToText, UnsupportedFileError } from "../src/integrations/extract.js";
 import { HttpOnyxClient, OnyxError, type OnyxClient, type OnyxDocument, type OnyxSearchResult } from "../src/integrations/onyx.js";
 import { createSlackReader, SlackFileError, type SlackFile, type SlackMessage, type SlackReader, type SlackWebApi } from "../src/integrations/slack.js";
+import { WriteRefused } from "../src/write-controls/gate.js";
 
 const log = pino({ level: "silent" });
 const limits = { maxChars: 100_000 };
@@ -685,5 +686,66 @@ describe("router", () => {
     const f = fakes();
     await routerFor({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbAsk()] }).handle(task({ text: "thanks!", thread: undefined }));
     expect(f.sent[0]!.text).toMatch(/not sure what you need/);
+  });
+});
+
+describe("a refused write partway", () => {
+  const refused = () => new WriteRefused("stopped: writes, everything");
+  const summary = JSON.stringify({ title: "t", type: "incident", summary: "s", problem: "p", root_cause: "c", resolution: "r", follow_ups: [], services: [], tags: [], confidence: "high" });
+  const thread = [msg("100", [att("F1", "a.txt"), att("F2", "b.txt"), att("F3", "c.txt")], "checkout is failing"), msg("101", [], "fixed by flush"), msg("102", [], "<t>")];
+  const downloads = { F1: Buffer.from("one"), F2: Buffer.from("two"), F3: Buffer.from("three") };
+  const make = (refuseFrom: number) => {
+    const f = fakes({ messages: thread, downloads, llmReply: summary });
+    f.ctx.attachments.maxFiles = 5;
+    let n = 0;
+    vi.mocked(f.onyx!.upsert).mockImplementation(async (d) => {
+      if (++n >= refuseFrom) throw refused();
+      f.docs.push(d);
+      return { alreadyExisted: false };
+    });
+    return f;
+  };
+  const undo = (f: ReturnType<typeof make>) => f.sent[0]!.blocks!.at(-1).elements[0].value;
+
+  it("kb-files reports what was saved, with its Undo, and what was not", async () => {
+    const f = make(2);
+    await createKbFiles().run(task(), f.ctx);
+    const text = f.sent[0]!.blocks![0].text.text as string;
+    expect(text).toContain("Saved 1 file");
+    expect(text).toContain("b.txt: skipped, I did not write that");
+    expect(text).toContain("c.txt: skipped, I did not write that");
+    expect(undo(f)).toBe(fileDocId("F1"));
+    expect(f.onyx!.upsert).toHaveBeenCalledTimes(2);
+  });
+
+  it("kb-collect offers Undo for the files when the summary is refused", async () => {
+    const f = make(2);
+    await createKbCollect().run(task({ text: "record" }), f.ctx);
+    expect(f.sent[0]!.text).toContain("The thread summary is not saved");
+    expect(f.sent[0]!.blocks![0].text.text).toContain("a.txt");
+    expect(f.sent[0]!.blocks!.at(-1).elements[0]).toMatchObject({ action_id: "kb-collect:undo", value: fileDocId("F1") });
+  });
+
+  it("kb-collect lists in Undo the files saved before a passing refusal", async () => {
+    const f = fakes({ messages: thread, downloads, llmReply: summary });
+    f.ctx.attachments.maxFiles = 5;
+    let n = 0;
+    vi.mocked(f.onyx!.upsert).mockImplementation(async () => {
+      if (++n === 3) throw refused();
+      return { alreadyExisted: false };
+    });
+    await createKbCollect().run(task({ text: "record" }), f.ctx);
+    expect(undo(f as never)).toBe(["neotags-slack-C1-100", fileDocId("F1"), fileDocId("F2")].join(","));
+  });
+
+  it("Undo says how far it got, and a second click passes what is gone", async () => {
+    const f = fakes();
+    const click = () => createKbFiles().onAction!({ id: "undo", value: "a,b,c", actor: { id: "U9" }, channel: "C1" }, f.ctx);
+    vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(refused());
+    await expect(click()).rejects.toThrow("I removed 1 of 3 entries");
+    vi.mocked(f.onyx!.delete).mockRejectedValueOnce(new OnyxError("gone", 404));
+    expect(await click()).toContain("Removed 3 files");
+    vi.mocked(f.onyx!.delete).mockRejectedValueOnce(refused());
+    await expect(click()).rejects.toThrow("I did not write that");
   });
 });

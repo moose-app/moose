@@ -11,7 +11,8 @@ const KEY_MIN_CHARS = 32;
 
 /** Each API key and its SRE. A missing, short or shared key stops startup. */
 function apiKeys(cfg: Config, env: NodeJS.ProcessEnv): { user: string; key: string }[] {
-  const taken = new Set([cfg.secrets.o2AgentKey, cfg.secrets.admissionKey, ...Object.values(cfg.secrets.jobKeys ?? {})]);
+  const s = cfg.secrets;
+  const taken = new Set([s.o2AgentKey, s.admissionKey, ...Object.values(s.jobKeys ?? {}), ...Object.values(s.peerKeys ?? {}).flat(), ...Object.values(s.clusterKeys ?? {}).flat()]);
   return Object.entries(cfg.writeControls.apiKeys).map(([user, { keyFromEnv }]) => {
     const key = env[keyFromEnv];
     if (!key || key.length < KEY_MIN_CHARS) throw new Error(`writeControls.apiKeys.${user}: ${keyFromEnv} must hold at least ${KEY_MIN_CHARS} characters`);

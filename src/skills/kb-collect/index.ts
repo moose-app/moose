@@ -6,6 +6,7 @@ import { checkChannel } from "../channel-policy.js";
 import { collectFiles, describeCollected, sharedFiles, type CollectResult } from "../kb-files/collect.js";
 import { undoEntries, undoValue } from "../kb-files/index.js";
 import type { CodeSkill, SkillAction, SkillContext } from "../types.js";
+import { WriteRefused } from "../../write-controls/gate.js";
 
 /** Deterministic, so recording the same thread again updates the same KB entry. */
 export const docId = (channel: string, threadTs: string) => `neotags-slack-${channel}-${threadTs}`;
@@ -131,7 +132,7 @@ export function createKbCollect(): CodeSkill {
       // summary paraphrases them.
       const verbatim = excerpts(prepared.msgs);
 
-      await ctx.onyx.upsert({
+      const entry = {
         id,
         semantic_identifier: summary.title,
         sections: [
@@ -156,7 +157,18 @@ export function createKbCollect(): CodeSkill {
           message_count: String(prepared.msgs.length),
         },
         doc_updated_at: new Date().toISOString(),
-      });
+      };
+      try {
+        await ctx.onyx.upsert(entry);
+      } catch (err) {
+        // The files are in already: say so, with their Undo.
+        if (!(err instanceof WriteRefused) || !files?.indexed.length) throw err;
+        const text = `${err.message} The thread summary is not saved; these files are:`;
+        return reply(text, [
+          { type: "section", text: { type: "mrkdwn", text: [text, ...describeCollected(files)].join("\n") } },
+          { type: "actions", elements: [{ type: "button", action_id: `${NAME}:undo`, value: undoValue(files.indexed.map((f) => f.id)), text: { type: "plain_text", text: "Undo" }, style: "danger" }] },
+        ]);
+      }
       ctx.log.info(
         { taskId: task.id, docId: id, messages: prepared.msgs.length, filtered: prepared.filtered, parts, redactions: prepared.redactions },
         "knowledge recorded",

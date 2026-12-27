@@ -114,7 +114,7 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
 void database?.start();
 // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
-const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.app.client.chat.postMessage({ channel, text }), log });
+const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log });
 if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
 
 // Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
@@ -301,8 +301,14 @@ if (relayPeers.length > 0) {
 if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
-  if (!llmModels) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
-  else {
+  if (!llmModels) {
+    log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
+    // Stopping writes needs no model.
+    if (writeControls?.api) {
+      port = createPortServer({ routes: { [API_PREFIX]: writeControls.api }, log, name: "write controls api" });
+      await port.listen(cfg.o2Gateway.port);
+    }
+  } else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
     if (packIssues.length) throw new Error(`invalid routines: ${packIssues.join("; ")}`);

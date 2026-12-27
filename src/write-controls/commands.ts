@@ -16,7 +16,9 @@ const SCOPE_KEYS = { cluster: "cluster", service: "service", action: "actionType
 
 /** undefined: not a stop or resume at all; "unreadable": starts like one and is not. */
 export function parseCommand(text: string): Command | "unreadable" | undefined {
-  const m = /^\s*(stop|resume)(?![\w-])([\s\S]*)$/i.exec(text);
+  // Slack turns a domain or an address into `<url|as typed>`.
+  const typed = text.replace(/<(?:https?|mailto|tel):([^|>]*)(?:\|([^>]*))?>/g, (_, url: string, label?: string) => label ?? url);
+  const m = /^\s*(stop|resume)(?![\w-])([\s\S]*)$/i.exec(typed);
   if (!m) return undefined;
   const verb = m[1]!.toLowerCase();
   // The reason is the rest of the message; before it, words and `key=value`.
@@ -59,15 +61,19 @@ export async function status(service: WriteControlService): Promise<string> {
   ].join("\n");
 }
 
-/** The reply to a Slack message, or undefined when it is not a command and goes on to the router. */
+/**
+ * The reply to a Slack message, or undefined when it is not a command and goes on as any other message. `allowed`: the
+ * allowlists let this user and channel reach the bot; an SRE needs no such leave.
+ */
 export function createCommands(service: WriteControlService, log: Pick<Logger, "error">) {
-  return async (text: string, user: string, viaApp: boolean): Promise<string | undefined> => {
+  return async (text: string, user: string, viaApp: boolean, allowed = true): Promise<string | undefined> => {
     const c = parseCommand(text);
-    if (c === undefined) return undefined;
-    // Someone's "stop sending these" is for the router; an SRE's mistyped stop must not be taken for one.
-    if (c === "unreadable") return service.isSre(user) ? `I did not understand that, so nothing was stopped or resumed. ${USAGE}` : undefined;
+    if (c === undefined || !service.configured) return undefined;
+    // Someone's "stop sending these" is for the router; an SRE's mistyped stop must not be taken for one. Whom the
+    // allowlists deny gets their quiet answer, not one that names the config.
+    if (!service.isSre(user)) return allowed && c !== "unreadable" ? "Only the SREs configured in writeControls.sre can stop or resume." : undefined;
+    if (c === "unreadable") return `I did not understand that, so nothing was stopped or resumed. ${USAGE}`;
     try {
-      if (!service.isSre(user)) return "Only the SREs configured in writeControls.sre can stop or resume.";
       if (c.do === "status") return await status(service);
       if (c.do === "stop") {
         const id = await service.stop(user, c);
@@ -76,13 +82,22 @@ export function createCommands(service: WriteControlService, log: Pick<Logger, "
       // A post through an app under a person's name may be a program's, an AI agent's included.
       if (viaApp) return "Resume has to be typed by you in Slack, not posted by an app.";
       const r = await service.resume(user, c.stopId, c.reason);
-      if (!r.resumed) return `Recorded. Another SRE has to confirm with \`resume ${c.stopId}\`; until then the stop holds.`;
-      const left = (await service.state()).stops.length;
-      return `:white_check_mark: Resumed.${left ? ` ${left} other stop(s) still active: \`stop status\`.` : ""}`;
+      if (!r.resumed) return `Recorded. Another SRE has to confirm within an hour with \`resume ${c.stopId}\`; until then the stop holds.`;
     } catch (err) {
       if (err instanceof Refused) return err.message;
       log.error({ err, user, command: c.do }, "write control command failed");
-      return `:warning: That failed: I could not use the database. Writes are refused while it cannot be read, but *nothing was recorded*: check \`stop status\` and send the command again.`;
+      // A failed commit may have happened or not: claim neither.
+      if (c.do === "status") return ":warning: I could not read the write controls from the database. Writes are refused while they cannot be read.";
+      const doubt = c.do === "stop" ? "Do not assume writes are stopped" : "Do not assume the stop still holds, or that it has ended";
+      return `:warning: That failed, and *I cannot tell whether it was recorded*. ${doubt}: check \`stop status\` before sending it again.`;
+    }
+    // Resumed, whatever happens next.
+    try {
+      const left = (await service.state()).stops.length;
+      return `:white_check_mark: Resumed.${left ? ` ${left} other stop(s) still active: \`stop status\`.` : ""}`;
+    } catch (err) {
+      log.error({ err, user }, "could not list stops after a resume");
+      return ":white_check_mark: Resumed. I could not check for other active stops: `stop status`.";
     }
   };
 }

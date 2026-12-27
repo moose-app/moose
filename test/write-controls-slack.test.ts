@@ -14,9 +14,11 @@ const log = pino({ level: "silent" });
 afterEach(() => vi.restoreAllMocks());
 
 function setup(handle = vi.fn(async () => {})) {
+  const reactions: string[] = [];
   const posts: { channel: string; text: string }[] = [];
   vi.spyOn(WebClient.prototype, "apiCall").mockImplementation(async (method: string, args?: any) => {
     if (method === "chat.postMessage") posts.push(args);
+    if (method === "reactions.add") reactions.push(args.name);
     return { ok: true, user_id: "UBOT", bot_id: "BBOT" };
   });
   const cfg = loadConfig({ NEOTAGS_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x" }, () => "slack: { allowedChannels: [CALLOWED] }");
@@ -31,7 +33,7 @@ function setup(handle = vi.fn(async () => {})) {
     await entry.app.processEvent({ body: { type: "event_callback", event_id: `E${n}`, team_id: "T", event }, ack: async () => {} });
     await entry.drain(5000);
   };
-  return { posts, service, handle, mention };
+  return { posts, reactions, service, handle, mention };
 }
 
 describe("stop and resume in the Slack entry", () => {
@@ -41,6 +43,12 @@ describe("stop and resume in the Slack entry", () => {
     expect(s.posts).toMatchObject([{ channel: "COTHER", text: expect.stringContaining("Stopped *actions*") }]);
     expect((await s.service.state()).stops).toHaveLength(1);
     expect(s.handle).not.toHaveBeenCalled();
+  });
+
+  it("gives someone the allowlists deny only the quiet reaction", async () => {
+    const s = setup();
+    await s.mention("UOUT", "resume");
+    expect([s.posts, s.reactions]).toEqual([[], ["no_entry_sign"]]);
   });
 
   it("refuses a resume an app posted under the SRE's name", async () => {

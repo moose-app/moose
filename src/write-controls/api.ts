@@ -55,7 +55,7 @@ export function createApi(o: { keys: { user: string; key: string }[]; service: W
       else if (err instanceof Refused) e = new HttpError(STATUS[err.code], err.code, err.message);
       else {
         o.log.error({ err }, "write controls api request failed");
-        e = err instanceof DatabaseUnavailable ? new HttpError(503, "unavailable", "the database is unavailable; nothing was recorded") : new HttpError(500, "internal_error", "internal error");
+        e = err instanceof DatabaseUnavailable ? new HttpError(503, "unavailable", "the database failed; whether this was recorded is unknown: GET the state before sending again") : new HttpError(500, "internal_error", "internal error; GET the state to see what was recorded");
       }
       if (res.destroyed || res.headersSent) return void res.end();
       sendJson(res, { error: { code: e.code, message: e.message } }, e.status);

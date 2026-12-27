@@ -8,8 +8,11 @@ import { checkWrite, type WriteControls } from "../store/write-controls.js";
 
 /** A write that did not happen; its message is for the person who asked. */
 export class WriteRefused extends Error {
-  constructor(reason: string) {
-    super(`I did not write that: ${reason}.`);
+  constructor(
+    readonly reason: string,
+    message = `I did not write that: ${reason}.`,
+  ) {
+    super(message);
     this.name = "WriteRefused";
   }
 }

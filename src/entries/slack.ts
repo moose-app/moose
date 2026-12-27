@@ -168,17 +168,17 @@ export function createSlack(
           channel,
           threadTs: input.threadTs ?? ts,
         };
-        // Before the allowlists and the router: an SRE stops from wherever the bot hears them, and no model is asked.
-        const answer = await command?.(input.text, user, !!input.viaApp);
-        if (answer !== undefined) {
-          await safely("reply", () => notifier.reply(reply, answer), { eventId });
-          return;
-        }
         const decision = authorize(
           { allowedChannels: input.dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers },
           channel,
           user,
         );
+        // Before the router, and whatever the allowlists say of an SRE: no model is asked.
+        const answer = await command?.(input.text, user, !!input.viaApp, decision.ok);
+        if (answer !== undefined) {
+          await safely("reply", () => notifier.reply(reply, answer), { eventId });
+          return;
+        }
         if (!decision.ok) {
           // Quiet 🚫 reaction instead of a public message: no channel noise, no hint to outsiders.
           log.info({ eventId, user, channel, reason: decision.reason, ...(input.dm && { dm: true }) }, "denied");
@@ -350,6 +350,7 @@ export function createSlack(
 
   return {
     app,
+    notifier,
     /**
      * Starts receiving. Socket mode does not wait for Slack: the connection is retried in the background (a Slack
      * outage must not hold up the process or the O2 entry), and `fatal` is called if Slack refuses the app token.

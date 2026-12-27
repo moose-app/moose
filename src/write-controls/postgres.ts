@@ -1,9 +1,11 @@
 import { pgTx } from "../db/index.js";
 import type { Tx } from "../db/tx.js";
-import { decide, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls, type WriteDecision, type WriteTarget } from "../store/write-controls.js";
+import { decide, NoActiveStop, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls, type WriteDecision, type WriteTarget } from "../store/write-controls.js";
 
 // Checks share this advisory lock and a stop takes it alone, so no transaction that missed a stop commits after it.
 const LOCK = "hashtextextended('moose.write_controls', 0)";
+// Resumes take turns, so a second one sees the first and says so.
+const RESUME_LOCK = "hashtextextended('moose.write_controls.resume', 0)";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface Row {
@@ -22,8 +24,6 @@ const scopeOf = (r: Row): Scope => ({
   ...(r.service !== null && { service: r.service }),
   ...(r.action_type !== null && { actionType: r.action_type }),
 });
-
-const noStop = (id: string) => new Error(`no active stop ${id}`);
 
 export class PgWriteControls implements WriteControls {
   constructor(private freezes: readonly Freeze[] = []) {}
@@ -65,9 +65,9 @@ export class PgWriteControls implements WriteControls {
   }
 
   async active(tx: Tx): Promise<ActiveStop[]> {
-    const r = await pgTx(tx).query<Row & { by_actor: string | null; by_reason: string | null }>(
-      `SELECT s.*, q.actor AS by_actor, q.reason AS by_reason FROM write_controls s
-       LEFT JOIN LATERAL (SELECT actor, reason FROM write_controls WHERE kind = 'resume_request' AND stop_id = s.id ORDER BY created_at DESC LIMIT 1) q ON true
+    const r = await pgTx(tx).query<Row & { by_actor: string | null; by_reason: string | null; by_at: Date | null }>(
+      `SELECT s.*, q.actor AS by_actor, q.reason AS by_reason, q.created_at AS by_at FROM write_controls s
+       LEFT JOIN LATERAL (SELECT actor, reason, created_at FROM write_controls WHERE kind = 'resume_request' AND stop_id = s.id ORDER BY created_at DESC LIMIT 1) q ON true
        WHERE s.kind = 'stop' AND NOT EXISTS (SELECT 1 FROM write_controls r WHERE r.kind = 'resume' AND r.stop_id = s.id)
        ORDER BY s.created_at`,
     );
@@ -78,7 +78,7 @@ export class PgWriteControls implements WriteControls {
       actor: s.actor,
       reason: s.reason,
       at: s.created_at,
-      ...(s.by_actor !== null && { resumeRequest: { actor: s.by_actor, reason: s.by_reason! } }),
+      ...(s.by_actor !== null && { resumeRequest: { actor: s.by_actor, reason: s.by_reason!, at: s.by_at! } }),
     }));
   }
 
@@ -90,7 +90,8 @@ export class PgWriteControls implements WriteControls {
   private async end(tx: Tx, kind: "resume" | "resume_request", o: { stopId: string; actor: string; reason: string }): Promise<void> {
     const db = pgTx(tx);
     // Checked here: a failed cast would abort the caller's transaction.
-    if (!UUID.test(o.stopId)) throw noStop(o.stopId);
+    if (!UUID.test(o.stopId)) throw new NoActiveStop(o.stopId);
+    await db.query(`SELECT pg_advisory_xact_lock(${RESUME_LOCK})`);
     const r = await db.query(
       `INSERT INTO write_controls (kind, stop_id, actor, reason)
        SELECT $1, s.id, $3, $4 FROM write_controls s
@@ -98,6 +99,6 @@ export class PgWriteControls implements WriteControls {
        ON CONFLICT (stop_id) WHERE kind = 'resume' DO NOTHING`,
       [kind, o.stopId, o.actor, o.reason],
     );
-    if (!r.rowCount) throw noStop(o.stopId);
+    if (!r.rowCount) throw new NoActiveStop(o.stopId);
   }
 }

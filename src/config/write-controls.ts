@@ -6,7 +6,11 @@ const slackUser = z.string().regex(/^[UW][A-Z0-9]{2,}$/, "a Slack user id (U…)
 const value = z.string().min(1);
 
 const WALL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
-const wall = z.string().regex(WALL, "a local time, YYYY-MM-DDTHH:mm").refine((s) => !Number.isNaN(Date.parse(`${s}Z`)), "not a date");
+const wall = z.string().regex(WALL, "a local time, YYYY-MM-DDTHH:mm").refine((s) => {
+  // Date.parse rolls 30 February into March: only a date that reads back as written is one.
+  const at = Date.parse(`${s}Z`);
+  return !Number.isNaN(at) && new Date(at).toISOString().startsWith(s);
+}, "not a date");
 
 /** What the zone's clock shows at `at`, as if it were UTC. */
 function wallAt(zone: Intl.DateTimeFormat, at: number): number {

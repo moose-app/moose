@@ -38,12 +38,14 @@ resume <stop id> reason=<text>
 
 Code reads these before routing; no model sees them, and no tool can send them. They work in any channel the bot hears,
 whatever `slack.allowedChannels` says. Any SRE stops alone. Resuming needs a reason, and unless the stop's scope names a
-cluster in `nonProdClusters`, a second SRE confirms with `resume <stop id>`. A resume posted by an app under a person's
+cluster in `nonProdClusters`, a second SRE confirms with `resume <stop id>` within an hour. A request older than that,
+or from someone no longer in `sre`, does not count; `stop` again makes a new stop with no request on it. With `sre`
+empty, `stop` and `resume` are ordinary messages. A resume posted by an app under a person's
 name is refused.
 
 ## API
 
-On the in-cluster port (`o2Gateway.port`), with `Authorization: Bearer <the SRE's own key>`:
+On the in-cluster port (`o2Gateway.port`), served with or without an LLM, with `Authorization: Bearer <the SRE's own key>`:
 
 | | |
 |---|---|
@@ -85,6 +87,10 @@ Call `WriteControls.check` (`src/store/write-controls.ts`) in the transaction th
 
 A stop waits for transactions that have already checked, so once it returns, an action is either claimed already (in
 progress: not interrupted) or will be refused.
+
+When a command says it cannot tell whether it was recorded, check `stop status` before sending it again.
+
+A refusal partway through saving several files keeps what was saved and offers its Undo.
 
 ## Records
 

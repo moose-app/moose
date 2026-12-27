@@ -6,7 +6,7 @@ import { JobActive, MAX_JOB_ATTEMPTS, type JobLease, type NewJob, type Workspace
 import type { NewReply, ReplyOutbox } from "../../src/store/replies.js";
 import { KeyTaken, sessionKey, type Sessions } from "../../src/store/sessions.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timers } from "../../src/store/timers.js";
-import { checkWrite, type Freeze, type WriteControls } from "../../src/store/write-controls.js";
+import { checkWrite, NoActiveStop, type Freeze, type WriteControls } from "../../src/store/write-controls.js";
 
 // The suite every implementation of a store contract runs. Each `make` returns an empty store on its database; session
 // ids are UUIDs. Leases are expired by really waiting, so no implementation needs a clock of its own.
@@ -497,7 +497,7 @@ export function writeControlsContract(make: (freezes?: Freeze[]) => ReturnType<M
       expect(await run((s, tx) => s.active(tx))).toMatchObject([{ id, level: "writes", scope: { cluster: "c1", actionType: "push" }, actor: "u1", reason: "r" }]);
       await run((s, tx) => s.requestResume(tx, { stopId: id, actor: "u1", reason: "first" }));
       await run((s, tx) => s.requestResume(tx, { stopId: id, actor: "u2", reason: "second" }));
-      expect((await run((s, tx) => s.active(tx)))[0]!.resumeRequest).toEqual({ actor: "u2", reason: "second" });
+      expect((await run((s, tx) => s.active(tx)))[0]!.resumeRequest).toEqual({ actor: "u2", reason: "second", at: expect.any(Date) });
       await run((s, tx) => s.resume(tx, { stopId: id, ...who }));
       expect(await run((s, tx) => s.active(tx))).toEqual([]);
       // Refusals leave the transaction usable.
@@ -509,6 +509,14 @@ export function writeControlsContract(make: (freezes?: Freeze[]) => ReturnType<M
         await s.stop(tx, { level: "actions", scope: {}, ...who });
       });
       expect(await run((s, tx) => s.active(tx))).toHaveLength(1);
+    });
+
+    it("lets one of two concurrent resumes end a stop and tells the other so", async () => {
+      const { run } = await open(make);
+      const id = await run((s, tx) => s.stop(tx, { level: "actions", scope: {}, ...who }));
+      const both = await Promise.allSettled([1, 2].map(() => run((s, tx) => s.resume(tx, { stopId: id, ...who }))));
+      expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(both.find((r) => r.status === "rejected")!.reason).toBeInstanceOf(NoActiveStop);
     });
 
     it("makes a stop wait for a transaction that has checked", async () => {

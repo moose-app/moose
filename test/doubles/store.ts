@@ -6,7 +6,7 @@ import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobKind, type JobLease, typ
 import type { NewReply, Reply, ReplyLease, ReplyOutbox, Receipt } from "../../src/store/replies.js";
 import { KeyTaken, type Sessions } from "../../src/store/sessions.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timer, type Timers } from "../../src/store/timers.js";
-import { decide, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls, type WriteTarget } from "../../src/store/write-controls.js";
+import { decide, NoActiveStop, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls, type WriteTarget } from "../../src/store/write-controls.js";
 
 // In-memory doubles of the store contracts, with their semantics (test/contracts/ checks both). Tests only: the bot
 // has no memory fallback for process state.
@@ -387,7 +387,7 @@ export class MemoryWorkspaceJobs implements WorkspaceJobs {
   }
 }
 
-type StopRow = { id: string; level: StopLevel; scope: Scope; actor: string; reason: string; at: Date; ended: boolean; resumeRequest?: { actor: string; reason: string } };
+type StopRow = { id: string; level: StopLevel; scope: Scope; actor: string; reason: string; at: Date; ended: boolean; resumeRequest?: { actor: string; reason: string; at: Date } };
 
 export class MemoryWriteControls implements WriteControls {
   private stops;
@@ -420,7 +420,7 @@ export class MemoryWriteControls implements WriteControls {
   }
 
   async requestResume(tx: Tx, o: { stopId: string; actor: string; reason: string }) {
-    this.open(tx, o.stopId).resumeRequest = { actor: o.actor, reason: o.reason };
+    this.open(tx, o.stopId).resumeRequest = { actor: o.actor, reason: o.reason, at: new Date() };
   }
 
   async active(tx: Tx): Promise<ActiveStop[]> {
@@ -437,7 +437,7 @@ export class MemoryWriteControls implements WriteControls {
   private open(tx: Tx, id: string): StopRow {
     this.db.use(tx);
     const s = this.stops.get(id);
-    if (!s || s.ended) throw new Error(`no active stop ${id}`);
+    if (!s || s.ended) throw new NoActiveStop(id);
     return s;
   }
 }

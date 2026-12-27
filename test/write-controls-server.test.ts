@@ -1,0 +1,150 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { migrate } from "../src/db/migrate.js";
+
+// The wiring of src/server.ts: the bot as a process, against a real PostgreSQL, with fakes for what it calls.
+const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+
+async function until(what: () => boolean, say: () => string) {
+  for (let i = 0; i < 600; i++) {
+    if (what()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`timed out: ${say().slice(-4000)}`);
+}
+
+describe.skipIf(!admin)("the bot's write controls", () => {
+  const name = `wcs_${randomBytes(6).toString("hex")}`;
+  const url = Object.assign(new URL(admin ?? "postgres://x"), { pathname: `/${name}` }).href;
+  const key = "k".repeat(32);
+  /** What reached Onyx, Jira, Slack's response_url and the model. */
+  const seen: string[] = [];
+  let fake: Server;
+  const bots: ChildProcess[] = [];
+
+  async function sql(text: string) {
+    const c = new pg.Client({ connectionString: admin! });
+    await c.connect();
+    try {
+      await c.query(text);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    await sql(`CREATE DATABASE ${name}`);
+    await migrate({ url, log: quiet });
+    const draft = { ticket: true, type: "task", project: "SRE", summary: "Onboard the cluster", description: "## Goal\nOnboard it.", label: "", search: "cluster" };
+    fake = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        seen.push(`${req.method} ${req.url!.split("?")[0]} ${req.url === "/respond" ? body : ""}`);
+        if (req.url!.startsWith("/v1/")) {
+          const chunk = (delta: object, finish: string | null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "m", choices: [{ index: 0, delta, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1 } })}\n\n`;
+          return void res.writeHead(200, { "content-type": "text/event-stream" }).end(`${chunk({ role: "assistant", content: JSON.stringify(draft) }, null)}${chunk({}, "stop")}data: [DONE]\n\n`);
+        }
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ issues: [], key: "SRE-7" }));
+      });
+    });
+    await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
+  });
+
+  afterAll(async () => {
+    for (const b of bots) b.kill("SIGKILL");
+    fake?.close();
+    await sql(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+  });
+
+  async function start(llm: boolean) {
+    const [slackPort, apiPort] = [await freePort(), await freePort()];
+    const at = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
+    const config = join(mkdtempSync(join(tmpdir(), "wc-")), "config.yaml");
+    writeFileSync(
+      config,
+      `
+slack: { port: ${slackPort} }
+${llm ? `llm: { baseUrl: "${at}/v1", model: m }` : ""}
+onyx: { baseUrl: "${at}" }
+jira: { baseUrl: "${at}", flavor: datacenter }
+o2Gateway: { enabled: true, port: ${apiPort} }
+database: { urlFromEnv: DATABASE_URL }
+writeControls:
+  sre: [UAAA, UBBB]
+  notifyChannel: CSRE
+  apiKeys: { UBBB: { keyFromEnv: KEY_B } }
+`,
+    );
+    const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], {
+      env: { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, DATABASE_URL: url },
+    });
+    bots.push(bot);
+    let out = "";
+    bot.stdout!.on("data", (d) => (out += d));
+    bot.stderr!.on("data", (d) => (out += d));
+    await until(() => out.includes("neotags started"), () => out);
+
+    const slack = async (body: string, type: string) => {
+      const t = Math.floor(Date.now() / 1000);
+      const sig = `v0=${createHmac("sha256", "s").update(`v0:${t}:${body}`).digest("hex")}`;
+      await fetch(`http://127.0.0.1:${slackPort}/slack/events`, { method: "POST", headers: { "content-type": type, "x-slack-request-timestamp": String(t), "x-slack-signature": sig }, body });
+    };
+    let n = 0;
+    return {
+      out: () => out,
+      mention: (text: string) =>
+        slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel: "C1", ts: `1.${n}`, thread_ts: "1.0" } }), "application/json"),
+      click: (action: string, value: string) =>
+        slack(
+          new URLSearchParams({ payload: JSON.stringify({ type: "block_actions", user: { id: "UAAA" }, team: { id: "T" }, channel: { id: "C1" }, response_url: `${at}/respond`, actions: [{ type: "button", action_id: action, value, action_ts: "1.1" }] }) }).toString(),
+          "application/x-www-form-urlencoded",
+        ),
+      api: async (path: string, body?: object) => {
+        const r = await fetch(`http://127.0.0.1:${apiPort}/api/v1/write-controls${path}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${key}` }, ...(body && { body: JSON.stringify(body) }) });
+        return (await r.json()) as Record<string, any>;
+      },
+    };
+  }
+
+  it("gates Onyx and Jira, answers the command and serves the API", async () => {
+    const bot = await start(true);
+    await bot.mention("create a ticket");
+    await until(() => bot.out().includes("ticket-create:create"), bot.out);
+    const draft = /ticket-create:create\\?",\\?"value\\?":\\?"([0-9a-f-]{36})/.exec(bot.out())![1]!;
+    const models = seen.filter((s) => s.includes("/v1/")).length;
+
+    await bot.mention("stop writes");
+    await until(() => bot.out().includes("Stopped *writes*"), bot.out);
+    expect((await bot.api("")).stops).toMatchObject([{ level: "writes", actor: "UAAA" }]);
+    // The announcement, through the Notifier.
+    expect(bot.out()).toMatch(/"channel":"CSRE"/);
+    expect(seen.filter((s) => s.includes("/v1/"))).toHaveLength(models);
+
+    await bot.click("kb-files:undo", "doc-1");
+    await bot.click("ticket-create:create", draft);
+    await until(() => seen.some((s) => s.includes("I did not write that")) && bot.out().includes("The draft is still there"), bot.out);
+    expect(seen.filter((s) => /^(DELETE|POST \/rest\/api\/2\/issue )/.test(s))).toEqual([]);
+  }, 60_000);
+
+  it("serves the API without a model", async () => {
+    const bot = await start(false);
+    expect(await bot.api("/stop", { reason: "r" })).toHaveProperty("stopId");
+  }, 60_000);
+});

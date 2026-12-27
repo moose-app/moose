@@ -39,7 +39,15 @@ export interface ActiveStop {
   actor: string;
   reason: string;
   at: Date;
-  resumeRequest?: { actor: string; reason: string };
+  resumeRequest?: { actor: string; reason: string; at: Date };
+}
+
+/** `resume` and `requestResume` on a stop that is unknown or already ended. */
+export class NoActiveStop extends Error {
+  constructor(id: string) {
+    super(`no active stop ${id}`);
+    this.name = "NoActiveStop";
+  }
 }
 
 export interface WriteControls {
@@ -51,9 +59,9 @@ export interface WriteControls {
   check(tx: Tx, target: WriteTarget, since?: Date): Promise<WriteDecision>;
   /** Returns the stop's id. */
   stop(tx: Tx, o: { level: StopLevel; scope: Scope; actor: string; reason: string }): Promise<string>;
-  /** Ends a stop; who may, and who must confirm, is the caller's rule. An unknown or ended stop: an error. */
+  /** Ends a stop; who may, and who must confirm, is the caller's rule. An unknown or ended stop: NoActiveStop. */
   resume(tx: Tx, o: { stopId: string; actor: string; reason: string }): Promise<void>;
-  /** Records who asks to end a stop that needs a second person. An unknown or ended stop: an error. */
+  /** Records who asks to end a stop that needs a second person. An unknown or ended stop: NoActiveStop. */
   requestResume(tx: Tx, o: { stopId: string; actor: string; reason: string }): Promise<void>;
   /** Oldest first. */
   active(tx: Tx): Promise<ActiveStop[]>;

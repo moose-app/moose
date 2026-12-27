@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { pino } from "pino";
 import { loadConfig } from "../src/config/index.js";
 import { instants } from "../src/config/write-controls.js";
@@ -10,19 +10,20 @@ import { API_PREFIX, createApi } from "../src/write-controls/api.js";
 import { createCommands, parseCommand } from "../src/write-controls/commands.js";
 import { createGate, gateFetch, gateJira, gateOnyx, WriteRefused } from "../src/write-controls/gate.js";
 import { createWriteControls } from "../src/write-controls/index.js";
-import { WriteControlService } from "../src/write-controls/service.js";
+import { WriteControlService, type ServiceOptions } from "../src/write-controls/service.js";
 import { MemoryDatabase, MemoryWriteControls } from "./doubles/store.js";
+import { RESUME_REQUEST_TTL_MS } from "../src/write-controls/service.js";
 
 const log = pino({ level: "silent" });
 const [A, B, OUT] = ["UAAA", "UBBB", "UOUT"];
 const restart = { kind: "action" as const, cluster: "c1", actionType: "restart" };
 
-function setup() {
+function setup(cfg: Partial<ServiceOptions["cfg"]> = {}) {
   const db = new MemoryDatabase();
   const controls = new MemoryWriteControls(db);
   const posts: string[] = [];
   const service = new WriteControlService({
-    cfg: { sre: [A, B], onCall: [A, B], notifyChannel: "C1", nonProdClusters: ["dev1"], freezes: [] },
+    cfg: { sre: [A, B], onCall: [A, B], notifyChannel: "C1", nonProdClusters: ["dev1"], freezes: [], ...cfg },
     db,
     controls,
     post: async (_c, text) => void posts.push(text),
@@ -107,10 +108,10 @@ describe("stop and resume", () => {
     expect(await s.allowed()).toBe(false);
   });
 
-  it("says nothing was recorded when the database is down", async () => {
+  it("does not claim a stop when the database is down", async () => {
     const s = setup();
     s.db.down = true;
-    expect(await s.command("stop", A, false)).toContain("*nothing was recorded*");
+    expect(await s.command("stop", A, false)).toContain("cannot tell whether it was recorded");
     expect(await s.allowed()).toBe(false);
   });
 
@@ -129,6 +130,93 @@ describe("stop and resume", () => {
     await s.service.stop(A, { level: "actions", scope: {}, reason: "<!channel> ghp_abcdefghijklmnopqrstuvwxyz0123456789" });
     expect(s.posts[0]).not.toContain("<!channel>");
     expect(s.posts[0]).not.toContain("ghp_abc");
+  });
+});
+
+describe("what a command says after a failure", () => {
+  /** The database fails from its `n`th transaction on, after committing when `commits`. */
+  const failing = (db: MemoryDatabase, n: number, commits = false) => {
+    const real = db.transaction.bind(db);
+    let i = 0;
+    vi.spyOn(db, "transaction").mockImplementation(async (fn) => {
+      if (++i < n) return real(fn);
+      if (commits) await real(fn);
+      throw new Error("lost");
+    });
+  };
+
+  it("claims neither outcome when a commit's answer is lost", async () => {
+    const s = setup({ nonProdClusters: ["dev1"] });
+    failing(s.db, 1, true);
+    const answer = await s.command("stop", A, false);
+    expect(answer).toContain("cannot tell whether it was recorded");
+    expect(answer).toContain("Do not assume writes are stopped");
+    vi.restoreAllMocks();
+    const id = await s.stopId();
+    failing(s.db, 1, true);
+    expect(await s.command(`resume ${id} reason=r`, A, false)).toContain("Do not assume the stop still holds, or that it has ended");
+  });
+
+  it("still says resumed when only listing the rest fails", async () => {
+    const s = setup();
+    await s.command("stop cluster=dev1", A, false);
+    const id = await s.stopId();
+    // resume, then the listing
+    failing(s.db, 2);
+    expect(await s.command(`resume ${id} reason=r`, A, false)).toContain("Resumed. I could not check");
+  });
+
+  it("tells the slower of two confirmers that the stop has ended", async () => {
+    const s = setup();
+    await s.command("stop", A, false);
+    const id = await s.stopId();
+    const before = await s.service.state();
+    await s.service.resume(A, id, "r");
+    // Read before the other's resume committed.
+    vi.spyOn(s.controls, "active").mockResolvedValueOnce([{ ...before.stops[0]!, resumeRequest: { actor: A, reason: "r", at: new Date() } }]);
+    await s.service.resume(B, id, "");
+    vi.spyOn(s.controls, "active").mockResolvedValueOnce([{ ...before.stops[0]!, resumeRequest: { actor: A, reason: "r", at: new Date() } }]);
+    expect(await s.command(`resume ${id}`, B, false)).toContain("just been ended");
+  });
+});
+
+describe("a request to resume", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("stops counting after an hour", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const s = setup();
+    await s.command("stop", A, false);
+    const id = await s.stopId();
+    await s.command(`resume ${id} reason=r`, A, false);
+    vi.setSystemTime(Date.now() + RESUME_REQUEST_TTL_MS);
+    expect((await s.service.state()).stops[0]).not.toHaveProperty("resumeRequest");
+    expect(await s.command(`resume ${id}`, B, false)).toBe("Resuming needs a reason.");
+    expect(await s.allowed()).toBe(false);
+  });
+
+  it("stops counting once its author is no longer an SRE", async () => {
+    const sre = [A, B, "UCCC"];
+    const s = setup({ sre });
+    await s.command("stop", A, false);
+    const id = await s.stopId();
+    await s.command(`resume ${id} reason=r`, A, false);
+    sre.splice(0, 1);
+    expect(await s.command(`resume ${id}`, B, false)).toBe("Resuming needs a reason.");
+    expect(await s.allowed()).toBe(false);
+  });
+});
+
+describe("messages that are not Moose's to answer", () => {
+  it("are left to the router", async () => {
+    const s = setup();
+    expect(await s.command("stop", OUT, false, false)).toBeUndefined();
+    const none = setup({ sre: [] });
+    for (const t of ["stop", "resume", "stop status"]) expect(await none.command(t, OUT, false)).toBeUndefined();
+  });
+
+  it("do not include a domain Slack linked", () => {
+    expect(parseCommand("stop writes cluster=<http://prod.example.com|prod.example.com>")).toMatchObject({ level: "writes", scope: { cluster: "prod.example.com" } });
   });
 });
 
@@ -189,7 +277,8 @@ describe("the write controls API", () => {
       expect(await call("/resume", kb, { stopId })).toEqual([200, { resumed: true }]);
       expect((await call("/resume", kb, { stopId, reason: "r" }))[0]).toBe(409);
       s.db.down = true;
-      expect((await call("/stop", ka, {}))[0]).toBe(503);
+      const [code, failed] = await call("/stop", ka, {});
+      expect([code, failed.error.message]).toEqual([503, expect.stringContaining("whether this was recorded is unknown")]);
     } finally {
       await port.close(0);
     }
@@ -221,6 +310,21 @@ describe("write controls configuration", () => {
     expect(() => load(freeze('{ name: r, start: "2027-02-02T00:00", end: "2027-02-01T00:00", timeZone: UTC }'))).toThrow("after start");
     expect(() => load(freeze('{ name: r, start: "2027-02-01T00:00", end: "2027-02-02T00:00", timeZone: Nowhere }'))).toThrow("IANA");
     expect(() => load(freeze('{ name: r, start: "2027-02-01T00:00", end: "2027-02-02T00:00", timeZone: UTC, scope: { clutser: c1 } }'))).toThrow("clutser");
+  });
+
+  it("refuses a date that does not exist", () => {
+    for (const day of ["2027-02-29T00:00", "2027-04-31T00:00", "2027-01-01T24:00"]) {
+      expect(() => load(`${db}writeControls: { freezes: [{ name: r, start: "${day}", end: "2028-01-01T00:00", timeZone: UTC }] }`)).toThrow("not a date");
+    }
+  });
+
+  it("refuses an API key another caller holds", () => {
+    const k = "k".repeat(32);
+    const cfg = load(`${db}jobsApi: { enabled: true, callers: { job: { keyFromEnv: DB } } }\nwriteControls: { sre: [UAAA, UBBB], notifyChannel: C1, apiKeys: { UAAA: { keyFromEnv: K } } }`);
+    for (const other of [{ peerKeys: { qa: [k] } }, { clusterKeys: { c1: [k] } }]) {
+      const shared = { ...cfg, secrets: { ...cfg.secrets, ...other } };
+      expect(() => createWriteControls({ cfg: shared, db: new MemoryDatabase(), post: async () => {}, log, env: { K: k } })).toThrow("another caller");
+    }
   });
 
   it("is off without a database, and needs a real key per API caller", () => {

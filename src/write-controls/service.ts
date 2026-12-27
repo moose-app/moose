@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import type { WriteControlsConfig } from "../config/write-controls.js";
 import { redact } from "../integrations/redact.js";
 import type { Transactor } from "../store/index.js";
-import { describeScope, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls } from "../store/write-controls.js";
+import { describeScope, NoActiveStop, type ActiveStop, type Freeze, type Scope, type StopLevel, type WriteControls } from "../store/write-controls.js";
 
 // Who may stop, resume and exempt, and the announcements. Callers pass an identity they have verified (a Slack event's
 // user, an API key's owner); nothing here comes from a model.
@@ -27,11 +27,19 @@ export interface ServiceOptions {
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
+/** A request to resume counts this long, and only while its author is still an SRE. */
+export const RESUME_REQUEST_TTL_MS = 3_600_000;
+
 /** Text from a person or a caller, for a channel message: no mentions or links of its own, no secrets. */
 export const plain = (s: string): string => redact(s).text.replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 500);
 
 export class WriteControlService {
   constructor(private o: ServiceOptions) {}
+
+  /** Whether anyone can stop or resume. */
+  get configured(): boolean {
+    return this.o.cfg.sre.length > 0;
+  }
 
   isSre(user: string): boolean {
     return this.o.cfg.sre.includes(user);
@@ -56,7 +64,7 @@ export class WriteControlService {
       if (!stop) throw new Refused("conflict", "There is no active stop with that id.");
       const cluster = stop.scope.cluster;
       const prod = cluster === undefined || !this.o.cfg.nonProdClusters.includes(cluster);
-      const first = stop.resumeRequest;
+      const first = this.counted(stop);
       if (prod && first && first.actor !== actor) {
         await this.o.controls.resume(tx, { stopId, actor, reason: given || first.reason });
         return { resumed: true, stop };
@@ -68,13 +76,16 @@ export class WriteControlService {
       }
       await this.o.controls.requestResume(tx, { stopId, actor, reason: given });
       return { resumed: false, stop, requestedBy: actor };
+    }).catch((err: unknown) => {
+      if (err instanceof NoActiveStop) throw new Refused("conflict", "That stop has just been ended by another resume. See `stop status` for what still holds.");
+      throw err;
     });
     const what = `*${result.stop.level}* for ${plain(describeScope(result.stop.scope))} (stop \`${stopId}\`)`;
     this.o.log.info({ stopId, actor, resumed: result.resumed }, result.resumed ? "writes resumed" : "resume awaits a second SRE");
     this.announce(
       result.resumed
         ? `:white_check_mark: <@${actor}> resumed ${what}.${given ? ` Reason: ${plain(reason)}` : ""}`
-        : `:hourglass: <@${actor}> asks to resume ${what}. Reason: ${plain(reason)}\nAnother SRE confirms with \`resume ${stopId}\`.`,
+        : `:hourglass: <@${actor}> asks to resume ${what}. Reason: ${plain(reason)}\nAnother SRE confirms within an hour with \`resume ${stopId}\`.`,
     );
     return result;
   }
@@ -92,7 +103,12 @@ export class WriteControlService {
   /** Active stops, and freezes that have not ended. */
   async state(now = new Date()): Promise<{ stops: ActiveStop[]; freezes: Freeze[] }> {
     const stops = await this.o.db.transaction((tx) => this.o.controls.active(tx));
-    return { stops, freezes: this.o.cfg.freezes.filter((f) => f.end > now) };
+    // Only a request that still counts is shown.
+    return { stops: stops.map(({ resumeRequest: _r, ...s }) => ({ ...s, ...(this.counted({ resumeRequest: _r }) && { resumeRequest: _r }) })), freezes: this.o.cfg.freezes.filter((f) => f.end > now) };
+  }
+
+  private counted({ resumeRequest: r }: Pick<ActiveStop, "resumeRequest">): ActiveStop["resumeRequest"] {
+    return r && this.isSre(r.actor) && Date.now() - r.at.getTime() < RESUME_REQUEST_TTL_MS ? r : undefined;
   }
 
   private sre(actor: string): void {
