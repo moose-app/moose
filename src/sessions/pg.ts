@@ -132,8 +132,8 @@ export class PgSessions implements Sessions {
   }
 
   /**
-   * The unexpired entries that may be quoted at `destination`, oldest first: the only read of the body, so a caller
-   * cannot see what its audience may not.
+   * The unexpired entries that may be quoted at `destination`, oldest first. This and `outline` are the only reads of
+   * the body, so a caller cannot see what its audience may not.
    */
   async history(tx: Tx, sessionId: string, destination: Audience): Promise<Entry[]> {
     const root = await this.current(tx, sessionId);
@@ -145,6 +145,20 @@ export class PgSessions implements Sessions {
     return rows
       .filter((r) => mayQuote(r.visibility, destination))
       .map((r) => ({ sessionId: r.session_id, ...(r.key !== null && { key: r.key }), kind: r.kind, body: r.body, visibility: r.visibility, at: r.created_at }));
+  }
+
+  /**
+   * The newest unexpired entries, oldest first, without the body of those that may not be quoted at `destination`:
+   * for a reader who is told that something is hidden.
+   */
+  async outline(tx: Tx, sessionId: string, destination: Audience, limit: number): Promise<{ kind: string; at: Date; body?: Json }[]> {
+    const root = await this.current(tx, sessionId);
+    const { rows } = await pgTx(tx).query<{ kind: string; body: Json; visibility: Audience; created_at: Date }>(
+      `${TREE} SELECT kind, body, visibility, created_at FROM session_entries
+       WHERE session_id IN (SELECT id FROM tree) AND created_at > now() - make_interval(days => $2) ORDER BY seq DESC LIMIT $3`,
+      [root, RETENTION_DAYS, limit],
+    );
+    return rows.reverse().map((r) => ({ kind: r.kind, at: r.created_at, ...(mayQuote(r.visibility, destination) && { body: r.body }) }));
   }
 
   /** A user's request to delete the body: of this session and of all merged with it. Returns how many entries. */

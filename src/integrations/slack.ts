@@ -153,6 +153,10 @@ export async function resolveRequesterIdentity(
   return checkSlackIdentity(userId, identity, emailDomains, workspace);
 }
 
+/** A typed request as written: Slack sends `<url|label>` / `<url>` for links and escapes & < >. */
+export const slackText = (s: string) =>
+  s.replace(/<([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<([^<>|]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
 export class SlackFileError extends Error {
   constructor(message: string) {
     super(message);

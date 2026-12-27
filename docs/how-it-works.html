@@ -282,7 +282,7 @@ html { scroll-padding-top: 64px; }
 <div class="tbl"><table>
           <thead><tr><th>Term</th><th>Means</th><th>Example</th></tr></thead>
           <tbody>
-            <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
+            <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API, the GitLab webhook. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
             <tr><td><b>Route</b></td><td>What handles a Slack request, picked by the router from one registry: a code skill, triage, or an agent route.</td><td><code>kb-ask</code>, <code>ops-check</code></td></tr>
             <tr><td><b>Code skill</b></td><td>Code drives: it fetches, makes one-shot LLM calls with no tools, and does the writes.</td><td>kb-collect, kb-files, kb-ask, ticket-create, service-owner</td></tr>
             <tr><td><b>Agent route</b></td><td>A route defined in config: its description, triggers, skill packs and MCP servers. It answers with an agent run.</td><td><code>routes.ops-check</code></td></tr>
@@ -300,7 +300,7 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="how" aria-labelledby="how-h">
     <h2 id="how-h"><a class="anchor" href="#how">How it works</a></h2>
     <p class="lede">What happens inside each box, for the questions that come after the diagram. Each part names the code it comes from.</p>
-    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li><li><a href="#llm-gateways">LLM gateways and cost</a></li></ul>
+    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#gitlab">GitLab comments</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li><li><a href="#llm-gateways">LLM gateways and cost</a></li></ul>
 
     <section class="sub" id="slack" aria-labelledby="slack-h">
       <h3 id="slack-h"><a class="anchor" href="#slack">Slack: how events get in</a></h3>
@@ -311,9 +311,20 @@ html { scroll-padding-top: 64px; }
           <li><b>Who may ask.</b> <code>slack.allowedChannels</code> and <code>slack.allowedUsers</code>; empty means no limit. DMs skip the channel list. A denied mention gets only a 🚫 reaction.</li>
           <li><b>What starts work.</b> A mention by bot user ID (never by name) or a DM. Plain channel messages start nothing, except other bots' alert posts in triage channels.</li>
           <li><b>Who is asking.</b> With <code>config.database</code>, <code>identity whoami</code>, <code>identity link</code> and <code>identity unlink</code> tie accounts to a company email: the one Slack returns, a one-time code, or an identity admin (<code>identity.admins</code>), never a name. Code answers them, to the sender only; the links grant no access, and a link made by a code authorizes nothing. Guests and external accounts are refused.</li>
+          <li><b>What is being followed.</b> With <code>config.database</code>, <code>tasks add</code> in a thread makes it a task and <code>tasks</code> lists the open ones, to the sender only. Code derives each task's state from the records, and the task API (<code>config.tasksApi</code>) serves the same tasks to a console.</li>
           <li><b>Not checked.</b> Whether the asker can read the thread Moose is asked about. Moose reads whatever its own channel membership allows; private channels are recorded only with <code>slack.allowPrivateChannels</code>.</li>
         </ul>
         <p class="src">Code: <code>src/entries/slack.ts</code>, <code>src/entries/socket.ts</code>, <code>src/guardrails/policy.ts</code>.</p>
+    </section>
+    <section class="sub" id="gitlab" aria-labelledby="gitlab-h">
+      <h3 id="gitlab-h"><a class="anchor" href="#gitlab">GitLab: merge request comments</a></h3>
+<ul>
+          <li><b>What starts work.</b> With <code>config.gitlab</code>, a comment on a merge request of a listed project that mentions the bot's GitLab user. The webhook's secret token is checked first; the event is stored before it is answered.</li>
+          <li><b>Who may ask.</b> Active members with <code>minAccessLevel</code> (default developer). The author and text are read from GitLab's API, not from the webhook.</li>
+          <li><b>Missed webhooks.</b> A scheduled pass over recently updated merge requests queues what did not arrive; a comment is handled once.</li>
+          <li><b>Not built yet.</b> Reviews and answers about code: the reply, in the same discussion, says so.</li>
+        </ul>
+        <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>.</p>
     </section>
     <section class="sub" id="sessions" aria-labelledby="sessions-h">
       <h3 id="sessions-h"><a class="anchor" href="#sessions">Conversations and isolation</a></h3>
@@ -358,6 +369,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>SLACK_BOT_TOKEN</code></td><td>Every Slack API call</td><td>Moose to Slack</td></tr>
             <tr><td><code>SLACK_SIGNING_SECRET</code></td><td>Slack entry, events-http mode</td><td>Slack to Moose</td></tr>
             <tr><td><code>SLACK_APP_TOKEN</code></td><td>Slack entry, socket mode</td><td>Moose to Slack (opens the socket)</td></tr>
+            <tr><td><code>GITLAB_TOKEN</code>, <code>GITLAB_WEBHOOK_SECRET</code></td><td>GitLab entry (<code>config.gitlab</code>)</td><td>Moose to GitLab; GitLab to Moose</td></tr>
             <tr><td><code>O2_AGENT_API_KEY</code></td><td>O2 panel entry</td><td>The OpenObserve panel to Moose</td></tr>
             <tr><td>Internal API keys</td><td>Routines' CronJobs; alert admission (<code>O2_ADMISSION_KEY</code>)</td><td>The caller inside the cluster to Moose</td></tr>
             <tr><td><code>ONYX_API_KEY</code>, <code>LLM_API_KEY</code></td><td>Knowledge base; LLM gateway</td><td>Moose to those services</td></tr>

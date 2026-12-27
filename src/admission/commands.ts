@@ -1,3 +1,4 @@
+import { slackText } from "../integrations/slack.js";
 import type { Logger } from "pino";
 import { inSpan } from "../telemetry/spans.js";
 import type { AdmissionCache } from "./cache.js";
@@ -25,10 +26,6 @@ export const ADMISSION_USAGE = "Usage: `admission release <adm_id>`, `admission 
 const decisionId = (s: string) => /^`?(adm_[a-z0-9]+)`?$/i.exec(s)?.[1]?.toLowerCase();
 
 const unquote = (s: string) => s.trim().replace(/^[`"'“”]+|[`"'“”]+$/g, "").trim();
-
-/** Slack sends `<url|label>` / `<url>` for links and escapes & < >. */
-const slackText = (s: string) =>
-  s.replace(/<([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<([^<>|]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 /** The command in a request; undefined when it is not one, `error` when it is but cannot be read. */
 export function parseAdmissionCommand(raw: string): AdmissionCommand | { error: string } | undefined {
