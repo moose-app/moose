@@ -64,6 +64,8 @@ export interface HarnessAdapter {
   launch(req: LaunchRequest): HarnessLaunch;
   /** One line of stdout; undefined for lines without a unified event. Throws on a line that is not the harness's format. */
   parse(line: string): HarnessEvent | undefined;
+  /** Whether a line too long to parse, of which this is the start, was the harness's end. */
+  isEnd(head: string): boolean;
 }
 
 export interface HarnessLimits {

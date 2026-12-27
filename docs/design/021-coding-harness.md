@@ -57,7 +57,8 @@ the check results from the runner.
    secret-looking name, the harness, skills and `PATH` are outside the checkout, and the checkout is clean at
    `baseCommit`.
 2. Check the harness's version against the adapter's range.
-3. Write the adapter's files (mode 600) into a new home outside the checkout, and remove the hidden names.
+3. Refuse a base with a submodule under a name the adapter hides: removing and restoring it would lose its files.
+   Write the adapter's files (mode 600) into a new home outside the checkout, and remove the hidden names.
 4. Start the harness in the checkout with `PATH`, `HOME`, `TMPDIR`, `LANG`, `job.env` and the adapter's variables:
    nothing of the runner's own environment.
 5. Restore the hidden names and take the patch, also after a failure. Changes under hidden names are dropped and
@@ -71,14 +72,17 @@ the check results from the runner.
   `.git` is not read: a forged commit-graph or pack index there cannot change what the patch is compared with. Each
   comparison starts from a new repository under a random name, built from that pack.
 - Ignore and attribute rules are the base commit's. A `.gitignore` the run wrote, even one that ignores itself, drops
-  nothing, and new `.gitattributes` convert nothing; both are part of the patch. So caches that only ignore themselves
+  nothing, and new `.gitattributes` convert nothing; both are part of the patch. Content alone decides what the diff
+  shows as text: no attribute, the base's included, can turn a change into an opaque blob. A rules file replaced with
+  a directory fails the run. So caches that only ignore themselves
   (some tools write such a `.gitignore`) are in the patch too unless the base ignores them.
 - The run fails when the patch could not hold what it did: a changed submodule, a nested repository, a file name that
   is not UTF-8, a patch over `maxPatchBytes`, or a secret in the patch or in a changed file.
 
 **Checks** run in a new repository holding the base commit (without history) with the patch applied, not in the
-harness's checkout. What passes is what the patch gives: ignored files, installed dependencies and submodule contents
-are not there, so a check installs or fetches what it needs.
+harness's checkout. The harness's home, with the token and what the agent left there, is removed first. What passes is
+what the patch gives: ignored files, installed dependencies and submodule contents are not there, so a check installs
+or fetches what it needs.
 
 **Records.** Events are scrubbed of the run token, the runner's secret-looking variables and known secret formats
 before they are stored or traced. A run is one `invoke_agent coding` span over a `chat` span per reply or summary and

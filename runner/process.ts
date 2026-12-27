@@ -89,13 +89,17 @@ class Tail {
   }
 }
 
+/** Characters of an over-long line that are passed on, enough to say what it was. */
+const HEAD_CHARS = 64;
+
 /** Splits on \n only (JSON may hold other line separators); a line over `max` is dropped and reported, not buffered. */
 class Lines {
   private parts: string[] = [];
   private size = 0;
+  private head = "";
   constructor(
     private max: number,
-    private emit: (line: string | undefined) => void,
+    private emit: (line: string | undefined, head?: string) => void,
   ) {}
   push(s: string): void {
     let from = 0;
@@ -107,15 +111,17 @@ class Lines {
     this.add(s.slice(from));
   }
   private add(s: string): void {
+    if (this.head.length < HEAD_CHARS) this.head += s.slice(0, HEAD_CHARS - this.head.length);
     this.size += s.length;
     if (this.size > this.max) this.parts = [];
     else if (s) this.parts.push(s);
   }
   flush(): void {
-    if (this.size > this.max) this.emit(undefined);
+    if (this.size > this.max) this.emit(undefined, this.head);
     else if (this.size > 0) this.emit(this.parts.join(""));
     this.parts = [];
     this.size = 0;
+    this.head = "";
   }
 }
 
@@ -129,8 +135,8 @@ export interface SuperviseOptions {
   signal?: AbortSignal;
   /** Characters kept of the end of stdout and of stderr. */
   tailChars: number;
-  /** Each line of stdout; undefined for one longer than `maxLineChars`. */
-  onLine?: (line: string | undefined) => void;
+  /** Each line of stdout; undefined, with its `head`, for one longer than `maxLineChars`. */
+  onLine?: (line: string | undefined, head?: string) => void;
   maxLineChars?: number;
 }
 

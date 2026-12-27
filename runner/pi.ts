@@ -91,6 +91,10 @@ export class PiAdapter implements HarnessAdapter {
     };
   }
 
+  isEnd(head: string): boolean {
+    return head.startsWith('{"type":"agent_end"');
+  }
+
   parse(line: string): HarnessEvent | undefined {
     if (line.trim() === "") return undefined;
     // Repeats the whole reply so far for every token; not worth parsing.

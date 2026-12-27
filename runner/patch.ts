@@ -120,6 +120,8 @@ interface Repo {
  */
 export class BaseTree {
   private readonly submodules: { path: string; digest: string }[] = [];
+  /** Top-level names a patch never holds. */
+  private hidden: readonly string[] = [];
 
   private constructor(
     private readonly workspace: string,
@@ -171,10 +173,21 @@ export class BaseTree {
       await this.stage(repo);
       const paths = names(await repo.outside(["diff-index", "--cached", "--name-only", "--no-renames", "-z", this.base]));
       if (paths.length) throw new HarnessError("invalid_job", `the checkout differs from baseCommit: ${some(paths)}`);
+    }).catch((err: Error) => {
+      // Nothing has run yet: whatever is wrong came with the checkout.
+      throw err instanceof HarnessError && err.reason === "patch" ? new HarnessError("invalid_job", `the checkout cannot be used: ${err.message}`) : err;
     });
   }
 
+  /** A submodule under a hidden name could not be put back. Asked before `hide`, so nothing is removed. */
+  assertHideable(tops: readonly string[]): void {
+    const lost = this.submodules.map((s) => s.path).filter((p) => tops.includes(p.split("/")[0]!));
+    if (lost.length) throw new HarnessError("invalid_job", `a run removes ${tops.join(" and ")}, which would lose a submodule: ${some(lost)}`);
+  }
+
+  /** Remove `tops` from the checkout until `restore`. */
   async hide(tops: readonly string[]): Promise<void> {
+    this.hidden = tops;
     for (const name of tops) await rm(join(this.workspace, name), { recursive: true, force: true });
   }
 
@@ -208,7 +221,9 @@ export class BaseTree {
     }
     return this.withRepo(async (repo) => {
       await this.stage(repo);
-      const run = repo.outside;
+      // Not the checkout: its .gitattributes would choose what reads as text. `!diff` decides by content alone.
+      const { run } = repo;
+      await writeFile(join(repo.workTree, ".git", "info", "attributes"), "* !diff\n");
       const against = ["diff-index", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv"];
       const raw = names(await run([...against, "--raw", "--no-abbrev", "-z", this.base]));
       const files: PatchFile[] = [];
@@ -256,6 +271,8 @@ export class BaseTree {
     try {
       for (const p of [...added, ...tracked]) {
         const s = await within(this.workspace, p);
+        // git reads no rules from a directory, so the base's would be lost with it.
+        if (s?.isDirectory() && tracked.includes(p)) throw new HarnessError("patch", `a rules file is now a directory: ${some([p])}`);
         if (s && !s.isDirectory()) {
           await rename(at(this.workspace, p), at(this.workspace, p + suffix));
           aside.push(p);
@@ -270,7 +287,7 @@ export class BaseTree {
       const paths = (await this.changed(run)).filter((p) => !isRules(p) && !p.endsWith(suffix));
       // git lists a repository inside the checkout as one entry and would record a commit id in place of its files.
       const nested = paths.filter((p) => p.endsWith("/"));
-      if (nested.length) throw new HarnessError("patch", `the run created a git repository inside the checkout: ${some(nested)}`);
+      if (nested.length) throw new HarnessError("patch", `a git repository inside the checkout: ${some(nested)}`);
       await this.add(run, paths);
       if (added.length) {
         // check-ignore reads pathspecs and refuses the literal kind; "./" keeps a leading ":" from being magic.
@@ -296,6 +313,7 @@ export class BaseTree {
     const present: string[] = [];
     const gone: string[] = [];
     for (const p of paths) {
+      if (this.hidden.includes(p.split("/")[0]!)) continue;
       const s = await within(this.workspace, p);
       (s && !s.isDirectory() ? present : gone).push(p);
     }
@@ -317,20 +335,25 @@ export class BaseTree {
     const dir = await mkdtemp(join(this.root, "git-"));
     const workTree = join(dir, "repo");
     const gitDir = join(workTree, ".git");
-    const env = { ...this.env, HOME: dir };
-    await git(env)(["init", "-q", "--template=", `--object-format=${this.format}`, workTree]);
-    const on = (tree: string): Git => {
-      const own = git({ ...env, GIT_DIR: gitDir, GIT_WORK_TREE: tree });
-      return (args, o) => own(["-C", tree, ...args], o);
-    };
-    const run = on(workTree);
-    await run(["index-pack", "--stdin"], { input: this.pack });
-    // The base has no parents here.
-    await writeFile(join(gitDir, "shallow"), `${this.base}\n`);
-    await mkdir(join(gitDir, "info"), { recursive: true });
-    await run(["update-ref", "--no-deref", "HEAD", this.base]);
-    await run(["read-tree", this.base]);
-    return { run, outside: on(this.workspace), workTree, dir };
+    try {
+      const env = { ...this.env, HOME: dir };
+      await git(env)(["init", "-q", "--template=", `--object-format=${this.format}`, workTree]);
+      const on = (tree: string): Git => {
+        const own = git({ ...env, GIT_DIR: gitDir, GIT_WORK_TREE: tree });
+        return (args, o) => own(["-C", tree, ...args], o);
+      };
+      const run = on(workTree);
+      await run(["index-pack", "--stdin"], { input: this.pack });
+      // The base has no parents here.
+      await writeFile(join(gitDir, "shallow"), `${this.base}\n`);
+      await mkdir(join(gitDir, "info"), { recursive: true });
+      await run(["update-ref", "--no-deref", "HEAD", this.base]);
+      await run(["read-tree", this.base]);
+      return { run, outside: on(this.workspace), workTree, dir };
+    } catch (err) {
+      await rm(dir, { recursive: true, force: true });
+      throw err;
+    }
   }
 
   /** Paths that differ from the index, and untracked ones (a nested repository ends in "/"). Submodules are left alone: git would run in them. */

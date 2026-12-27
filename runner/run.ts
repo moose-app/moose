@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/pr
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { BaseTree } from "./patch.js";
 import { Supervised, type Exit } from "./process.js";
-import { envSecrets, Scrubber } from "./scrub.js";
+import { envSecrets, Scrubber, SECRET_NAME } from "./scrub.js";
 import { HarnessTrace } from "./trace.js";
 import {
   HarnessError,
@@ -30,9 +30,13 @@ const TAIL_CHARS = 16_000;
 const TOKEN = /^[A-Za-z0-9._~+/=-]{16,512}$/;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const SECRET_ENV_NAME = /(?:TOKEN|SECRET|PASSWORD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)$/i;
+/** What the scrubber treats as a secret, in any case of letters. */
+const SECRET_ENV_NAME = new RegExp(SECRET_NAME.source, "i");
 /** Set by the runner. */
 const RESERVED_ENV = new Set(["PATH", "HOME", "TMPDIR", "LANG"]);
+
+/** Every job sets these; `maxCostUsd` is optional. */
+const LIMITS = ["wallClockMs", "maxTurns", "maxTokens", "commandTimeoutMs", "maxPatchBytes", "killGraceMs"] as const;
 
 const STATUS: Partial<Record<HarnessReason, HarnessStatus>> = {
   wall_clock: "timed_out",
@@ -72,6 +76,8 @@ class Run {
   private proc: Supervised | undefined;
   /** Why the runner stopped the harness. */
   private halted: { reason: HarnessReason; message: string } | undefined;
+  /** Why the last reply ended. */
+  private lastStop: string | undefined;
   private end: Extract<HarnessEvent, { type: "end" }> | undefined;
   private readonly calls = new Map<string, NodeJS.Timeout>();
 
@@ -155,6 +161,7 @@ class Run {
     for (const name of launch.hide) {
       if (!name || name === "." || name === ".." || name === ".git" || name.includes("/")) throw new HarnessError("internal", `adapter hides an invalid name: ${name}`);
     }
+    tree.assertHideable(launch.hide);
     for (const f of launch.files) {
       const path = join(home, f.path);
       if (!inside(home, path)) throw new HarnessError("internal", "adapter writes outside the home directory");
@@ -186,6 +193,8 @@ class Run {
       }
     }
     if (failure) throw failure;
+    // It holds the token and what the agent left there: no check may reach it.
+    await this.remove(dir);
     await this.runChecks(tree, dirname(dir));
   }
 
@@ -200,7 +209,7 @@ class Run {
       ...(this.o.signal && { signal: this.o.signal }),
       tailChars: TAIL_CHARS + this.scrub.slack,
       maxLineChars: MAX_LINE_CHARS,
-      onLine: (line) => this.line(line),
+      onLine: (line, head) => this.line(line, head),
     });
     this.proc = proc;
     const exit = await proc.done;
@@ -225,7 +234,12 @@ class Run {
     return undefined;
   }
 
-  private line(line: string | undefined): void {
+  private line(line: string | undefined, head = ""): void {
+    // The end repeats the whole transcript and can pass the line limit; the last reply says how it went.
+    if (line === undefined && this.o.adapter.isEnd(head)) {
+      const ok = this.lastStop === "stop";
+      return this.count({ type: "end", ok, ...(!ok && { error: `stopped: ${this.lastStop ?? "no reply"}` }) });
+    }
     let e: HarnessEvent | undefined;
     try {
       if (line === undefined) throw new Error(`line over ${MAX_LINE_CHARS} characters`);
@@ -248,6 +262,7 @@ class Run {
       if (r.turns >= limits.maxTurns) this.halt("max_turns", `over ${limits.maxTurns} turns`);
       else r.turns++;
     } else if (e.type === "usage") {
+      this.lastStop = e.stopReason ?? this.lastStop;
       const u = r.usage;
       for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) u[k] += e[k];
       const p = job.model.price;
@@ -352,12 +367,13 @@ class Run {
   }
 
   private checkResult(name: string, exit: Exit): CheckResult {
-    const output = [exit.startError, exit.stdout, exit.stderr].filter(Boolean).join("\n");
+    // Each stream keeps its own end: a noisy one does not push the other out.
+    const output = [exit.startError, ...[exit.stdout, exit.stderr].map((s) => this.scrub.tail(s, TAIL_CHARS / 2))].filter(Boolean).join("\n");
     return {
       name,
       status: exit.stopped === "cancelled" ? "cancelled" : exit.stopped ? "timed_out" : exit.code === 0 ? "passed" : "failed",
       ...(exit.code !== null && { exitCode: exit.code }),
-      output: this.scrub.tail(output, TAIL_CHARS),
+      output: this.scrub.tail(output, TAIL_CHARS + 1_000),
       durationMs: exit.durationMs,
     };
   }
@@ -413,9 +429,12 @@ class Run {
   /** Refuse a job that would run without a limit, or give the agent more than it should have. */
   private async validate(): Promise<string> {
     const { job, o } = this;
-    const { maxCostUsd, ...limits } = job.limits;
+    const { maxCostUsd } = job.limits;
     // Past this setTimeout fires at once.
-    for (const [k, v] of Object.entries(limits)) if (!Number.isInteger(v) || v <= 0 || v > 2 ** 31 - 1) invalid(`limits.${k} must be a positive integer`);
+    for (const k of LIMITS) {
+      const v = job.limits[k];
+      if (!Number.isInteger(v) || v <= 0 || v > 2 ** 31 - 1) invalid(`limits.${k} must be a positive integer`);
+    }
     if (maxCostUsd !== undefined) {
       if (!(maxCostUsd > 0)) invalid("limits.maxCostUsd must be positive");
       if (!job.model.price) invalid("limits.maxCostUsd needs the model's price");

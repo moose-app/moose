@@ -35,6 +35,7 @@ const DIALECTS = {
         line({ type: "message_end", message });
       },
       end: () => (line({ type: "agent_end", messages, willRetry: false }), line({ type: "agent_settled", aborted: false })),
+      hugeEnd: () => line({ type: "agent_end", messages: [...messages, { role: "toolResult", content: "x".repeat(33 << 20) }] }),
       compaction: (input) => line({ type: "compaction_end", reason: "threshold", result: { summary: "s", usage: { input, output: 0, cacheRead: 0, cacheWrite: 0 } } }),
     };
   },
@@ -111,6 +112,9 @@ const SCENARIOS = {
   compaction: () => (h.turn(), h.reply("half"), h.compaction(900_000), h.end()),
   // Whatever a test wants done to the checkout.
   sh: () => work(() => execFileSync("bash", ["-euc", script], { stdio: "ignore", env: { ...process.env, OUT: out } })),
+  // A transcript over the line limit, as a run that read many images ends.
+  "huge-end": () => (h.turn(), h.reply("done"), h.hugeEnd()),
+  "huge-failed-end": () => (h.turn(), h.reply("", { stopReason: "error", errorMessage: "503" }), h.hugeEnd()),
   retry: () => (h.turn(), h.reply("", { stopReason: "error", errorMessage: "503 upstream" }), h.end(), work()),
   "hanging-command": async () => {
     h.turn();

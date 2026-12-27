@@ -451,6 +451,35 @@
       ]
     },
     {
+      "id": "runner",
+      "type": "backend",
+      "label": "Coding runner",
+      "sublabel": "runner/ · limits · patch · checks",
+      "tag": "no caller yet",
+      "pos": [
+        220,
+        760
+      ],
+      "size": [
+        200,
+        64
+      ]
+    },
+    {
+      "id": "harness",
+      "type": "external",
+      "label": "Coding harness (Pi)",
+      "sublabel": "untrusted · subprocess",
+      "pos": [
+        600,
+        760
+      ],
+      "size": [
+        200,
+        64
+      ]
+    },
+    {
       "id": "peeragent",
       "type": "external",
       "label": "Team agent",
@@ -793,6 +822,15 @@
       "from": "peerrelay",
       "to": "peerstore",
       "label": "tasks · leases · events"
+    },
+    {
+      "id": "h1",
+      "from": "runner",
+      "to": "harness",
+      "label": "launch · events",
+      "variant": "security",
+      "fromSide": "right",
+      "toSide": "left"
     }
   ],
   "cards": [
@@ -850,7 +888,8 @@
         "Routine periods: fire answers 202 and runs the period in the background under an S3 lease (renewed, taken over once expired); run.json per step; pipeline engine runs a routine type's steps in the sandbox around one classify run",
         "Outbox: each Slack target as a message then its files in the thread, Confluence page in a month folder with attachments; every step recorded in delivered.json so a retry only does what is left; owner failure notices",
         "Alert triage: O2's o2_alert message metadata (exact), or an O2 alert another bot posted, read from its text and its O2 link, starts one triage per firing (or @bot triage in its thread, on request), answers follow-up questions in its thread with the triage's memory and new O2 queries, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), a short reply (verdict and summary, problem, cause, impact, next steps) in the channel's language (en, zh) with evidence as numbered O2 short links built from what ran (logs, metrics, alert pages), 👍/👎 ratings and run records under triage/ in S3, and one trace per triage (both runs and the ratings under a root with the alert and verdict) for evals",
-        "Peer relay (:3002, teams dial out): pull with leases, an EdDSA signed requester with JWKS, file uploads; the peer task store in Redis with no memory fallback; ask_peer in triage full runs adds the peer's answer to the ledger as agent-trust evidence (verdict confidence capped at low) with channel packs (triage.channelPacks)"
+        "Peer relay (:3002, teams dial out): pull with leases, an EdDSA signed requester with JWKS, file uploads; the peer task store in Redis with no memory fallback; ask_peer in triage full runs adds the peer's answer to the ledger as agent-trust evidence (verdict confidence capped at low) with channel packs (triage.channelPacks)",
+        "Coding runner (runner/, its own build, outside the bot; nothing calls it yet): runs a coding harness (Pi) on a checkout under limits, takes the patch with git and re-runs the checks on a clean checkout; the harness is untrusted (docs/design/021)"
       ]
     },
     {

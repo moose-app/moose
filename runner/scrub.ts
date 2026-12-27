@@ -7,7 +7,7 @@ const MAX_NAME = 256;
 const TEXT_FIELDS = new Set(["input", "output", "text", "error", "message"]);
 const MARK = "[REDACTED]";
 
-const SECRET_NAME = /(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|KEY)$/;
+export const SECRET_NAME = /(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|KEY)$/;
 
 /**
  * Values in this process's environment that look like secrets by name. The harness is never given them, but one that
