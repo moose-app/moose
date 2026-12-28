@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { createSlack } from "../src/entries/slack.js";
 import type { Router } from "../src/router/index.js";
-import { createCommands } from "../src/write-controls/commands.js";
+import { createCommands, routerCommands } from "../src/write-controls/commands.js";
 import { createGate, WriteRefused } from "../src/write-controls/gate.js";
 import { WriteControlService } from "../src/write-controls/service.js";
 import { MemoryDatabase, MemoryWriteControls } from "./doubles/store.js";
@@ -49,6 +49,14 @@ function setup(handle = vi.fn(async () => {}), handleAction = vi.fn(async (): Pr
   };
   return { posts, reactions, service, handle, mention, click };
 }
+
+describe("routerCommands", () => {
+  it("names stop and resume only where they are configured", () => {
+    expect(routerCommands({ service: { configured: true } })).toEqual([expect.stringMatching(/`stop .*`resume /)]);
+    expect(routerCommands({ service: { configured: false } })).toEqual([]);
+    expect(routerCommands(undefined)).toEqual([]);
+  });
+});
 
 describe("stop and resume in the Slack entry", () => {
   it("answers in code, from a channel outside the allowlist, without routing", async () => {

@@ -24,6 +24,7 @@ export function routerFor(o: {
   triage?: () => TriageRouteHooks | undefined;
   admission?: () => AdmissionCommands | undefined;
   triageChannels?: string[];
+  commands?: string[];
   runs?: () => RunManager | undefined;
 }): Router {
   const slack = o.slack ?? o.context()?.slack;
@@ -34,6 +35,7 @@ export function routerFor(o: {
     ...(o.llm && { llm: o.llm }),
     ...(slack && { slack }),
     ...(o.triageChannels && { triageChannels: o.triageChannels }),
+    ...(o.commands && { commands: o.commands }),
     routes: buildRoutes({
       cfg: { routes: o.routes ?? {}, ...(o.mcp && { mcp: o.mcp }) },
       skills: o.skills,

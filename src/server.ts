@@ -87,6 +87,7 @@ import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
 import { API_PREFIX } from "./write-controls/api.js";
 import { gateJira, gateOnyx } from "./write-controls/gate.js";
+import { routerCommands } from "./write-controls/commands.js";
 import { createWriteControls } from "./write-controls/index.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
@@ -291,6 +292,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
     notifier,
     llm: routerLlm,
     slack,
+    commands: routerCommands(writeControls),
     triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
     log,
     routes: buildRoutes({
