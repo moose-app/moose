@@ -3,6 +3,8 @@ import markdownit from "markdown-it";
 // What a GitLab comment asks of the bot. The text is any commenter's, up to GitLab's megabyte, and is read before any
 // permission check: markdown-it parses it in well under a second.
 
+type Host = "gitlab" | "github";
+
 export type GitlabCommand = "review" | "fix" | "useful" | "false_positive" | "question";
 
 // At the preset's 20 levels, a list nested ten deep drops the rest of the comment; `![` costs time per level.
@@ -17,7 +19,8 @@ markdown.block.ruler.before(
     const indented = (n: number) => state.sCount[n]! - state.blkIndent >= 4;
     const marker = at(start);
     const math = marker === "$$";
-    if ((!math && !/^>{3,}$/.test(marker)) || indented(start)) return false;
+    // GitHub has no `>>>` quote: the line is an empty nested blockquote, and what follows is the commenter's own.
+    if ((!math && (state.env.host === "github" || !/^>{3,}$/.test(marker))) || indented(start)) return false;
     // A longer quote marker closes a shorter one, so that `>>>>` can hold `>>>`.
     const closes = (line: string) => (math ? line === marker : line.startsWith(marker) && /^>+$/.test(line));
     let n = start + 1;
@@ -43,7 +46,7 @@ const HTML_TAG = /<(\/?)(pre|code|blockquote|q|samp|kbd|tt|script|style|textarea
  * The comment's own words: no quotes, code, HTML or anything inside an element of `HTML_TAG`. One that never closes
  * runs to the end.
  */
-function ownWords(text: string): string {
+function ownWords(text: string, host: Host): string {
   const open = new Map<string, number>();
   let depth = 0;
   const readTags = (html: string) => {
@@ -57,7 +60,7 @@ function ownWords(text: string): string {
   };
   const blocks: string[] = [];
   let quoted = 0;
-  for (const token of markdown.parse(text, {})) {
+  for (const token of markdown.parse(text, { host })) {
     if (token.type === "blockquote_open") quoted++;
     else if (token.type === "blockquote_close") quoted--;
     else if (quoted) continue;
@@ -81,8 +84,8 @@ function ownWords(text: string): string {
  * What a comment asks of the bot: undefined unless it mentions `@username` in its own words, not in quoted text or
  * code.
  */
-export function parseMention(text: string, username: string): GitlabCommand | undefined {
-  const own = ownWords(text);
+export function parseMention(text: string, username: string, host: Host = "gitlab"): GitlabCommand | undefined {
+  const own = ownWords(text, host);
   const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const mention = new RegExp(`(?<![\\w.@/-])@${name}(?![\\w-]|\\.\\w)`, "gi");
   const review = /[^\S\n]*(?:[,:][^\S\n]*)?review\b/iy;

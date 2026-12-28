@@ -86,10 +86,9 @@
     },
     {
       "id": "ptrig",
-      "type": "messagebus",
-      "label": "Planned triggers",
-      "sublabel": "GitHub/GitLab",
-      "tag": "planned",
+      "type": "external",
+      "label": "GitLab · GitHub",
+      "sublabel": "MR / PR comments",
       "pos": [
         20,
         150
@@ -682,7 +681,6 @@
       "from": "ptrig",
       "to": "gateway",
       "label": "webhooks",
-      "variant": "dashed",
       "fromSide": "bottom",
       "toSide": "top"
     },
@@ -980,7 +978,7 @@
       "items": [
         "Live verification: Slack, Onyx and the O2 assistant end to end",
         "Slack answers on the Agent runtime; alert triage's grouping, memory and helper runs (design 006)",
-        "Routines on alert webhooks; GitHub/GitLab bot",
+        "Routines on alert webhooks; questions about code; code changes on GitHub",
         "Peer agents phase 2: delegation in Slack and DMs, delivery states"
       ]
     }

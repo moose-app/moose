@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { GitlabError, type GitlabApi, type GitlabPosition, type GitlabNote } from "../integrations/gitlab.js";
+import { ForgeError } from "../integrations/forge-error.js";
+import { type GitlabApi, type GitlabPosition, type GitlabNote } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import type { Receipt, Reply } from "../store/replies.js";
 import { sessionKey } from "../store/sessions.js";
@@ -8,7 +9,8 @@ import { SendError, type ReplySender } from "./sender.js";
 // GitLab merge request comments. The marker is an HTML comment, which GitLab does not show.
 
 export type GitlabTarget = {
-  kind: "gitlab";
+  /** `github`: a pull request, `project` its owner/repo (src/replies/github.ts). */
+  kind: "gitlab" | "github";
   project: string;
   iid: number;
   discussionId?: string;
@@ -51,16 +53,35 @@ function parse(reply: Reply): { target: GitlabTarget; text: string; suggestion?:
 }
 
 function sendError(what: string, err: unknown): SendError {
-  const { status, retryAfterSec, message } = err as GitlabError;
+  const { status, retryAfterSec, message } = err as ForgeError;
   const outcome = status === 429 ? "rate_limited" : status === 401 ? "retry" : status !== undefined && status < 500 ? "rejected" : "unsure";
   return new SendError(`${what}: ${message}`, outcome, status === 429 ? (retryAfterSec ?? 30) * 1000 : 0);
 }
 
-export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "addNote" | "addDiffNote" | "editNote">, baseUrl: string): ReplySender {
+export type CommentApi = Pick<GitlabApi, "me" | "discussions" | "addNote" | "addDiffNote" | "editNote">;
+
+/** What differs between the hosts whose comments this posts. */
+export interface Flavor {
+  inert(text: string): string;
+  maxChars: number;
+  url(target: GitlabTarget, noteId: number): string;
+  sessionKey(project: string, iid: number): string;
+}
+
+export function gitlabReplySender(api: CommentApi, baseUrl: string): ReplySender {
   const host = new URL(baseUrl).host;
+  return commentReplySender(api, {
+    inert,
+    maxChars: MAX_TEXT_CHARS,
+    url: (t, noteId) => `${baseUrl}/${t.project}/-/merge_requests/${t.iid}#note_${noteId}`,
+    sessionKey: (project, iid) => sessionKey.gitlabMr(host, project, iid),
+  });
+}
+
+export function commentReplySender(api: CommentApi, flavor: Flavor): ReplySender {
   const receipt = (t: GitlabTarget, noteId: number): Receipt => ({
     ts: String(noteId),
-    url: `${baseUrl}/${t.project}/-/merge_requests/${t.iid}#note_${noteId}`,
+    url: flavor.url(t, noteId),
     ...(t.discussionId && { discussionId: t.discussionId }),
   });
 
@@ -81,22 +102,22 @@ export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "a
   }
 
   return {
-    lane: (reply) => `gitlab:${parse(reply).target.project}!${parse(reply).target.iid}`,
+    lane: (reply) => `${parse(reply).target.kind}:${parse(reply).target.project}!${parse(reply).target.iid}`,
 
     async find(reply, onPage) {
       try {
         return await find(parse(reply).target, marker(reply.idempotencyKey), onPage);
       } catch (err) {
-        if (!(err instanceof GitlabError)) throw err;
+        if (!(err instanceof ForgeError)) throw err;
         throw sendError("marker search", err);
       }
     },
 
     async send(reply) {
       const { target, text, suggestion } = parse(reply);
-      const clean = inert(redact(text).text);
+      const clean = flavor.inert(redact(text).text);
       const version = target.version !== undefined && `<!-- moose_version:${target.version} -->`;
-      const parts = [clean.length > MAX_TEXT_CHARS ? `${clean.slice(0, MAX_TEXT_CHARS)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version, target.upsert && marker(target.upsert)];
+      const parts = [clean.length > flavor.maxChars ? `${clean.slice(0, flavor.maxChars)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version, target.upsert && marker(target.upsert)];
       const body = parts.filter(Boolean).join("\n\n");
       try {
         const { project, iid } = target;
@@ -116,7 +137,7 @@ export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "a
 
     sessionKeys: (reply) => {
       const { target } = parse(reply);
-      return target.detached ? [] : [sessionKey.gitlabMr(host, target.project, target.iid)];
+      return target.detached ? [] : [flavor.sessionKey(target.project, target.iid)];
     },
   };
 }

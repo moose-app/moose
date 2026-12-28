@@ -55,6 +55,12 @@ spec:
       ports:
         - { port: {{ include "moose.gitlabPort" . }}, protocol: TCP }
     {{- end }}
+    {{- if .Values.config.github }}
+    {{- if not .Values.networkPolicy.github }}{{ fail "networkPolicy.github needs at least one peer (the edge that forwards GitHub's webhooks) with config.github" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.github | nindent 8 }}
+      ports:
+        - { port: {{ include "moose.githubPort" . }}, protocol: TCP }
+    {{- end }}
     {{- if and (include "moose.port3001Enabled" .) .Values.networkPolicy.metrics }}
     - from: {{- toYaml .Values.networkPolicy.metrics | nindent 8 }}
       ports:

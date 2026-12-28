@@ -5311,7 +5311,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </g>
         <g data-graph-role="automatic-crossover" style="--step:14">
           <path data-graph-role="automatic-crossover-underlay" d="M 120 214 L 120 309 Q 120 317 128 317 L 490 317 Q 498 317 498 325 L 498 420" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="ptrig" data-edge-to="gateway" data-edge-label="webhooks" data-edge-key="14" data-edge-id="p1" data-composition-points="120,214;120,317;498,317;498,420" data-composition-crossover="halo" data-composition-independent="true" d="M 120 214 L 120 309 Q 120 317 128 317 L 490 317 Q 498 317 498 325 L 498 420" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+          <path data-edge-from="ptrig" data-edge-to="gateway" data-edge-label="webhooks" data-edge-key="14" data-edge-id="p1" data-composition-points="120,214;120,317;498,317;498,420" data-composition-crossover="halo" data-composition-independent="true" d="M 120 214 L 120 309 Q 120 317 128 317 L 490 317 Q 498 317 498 325 L 498 420" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:15">
           <path data-graph-role="automatic-crossover-underlay" d="M 1155 664 L 1155 760" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -5479,19 +5479,16 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="context" x="285" y="466" class="t-muted" font-size="9" text-anchor="middle">Events + Web API</text>
         </g>
 
-        <g id="node-ptrig" data-node-id="ptrig" data-node-label="Planned triggers" tabindex="0" role="button" aria-label="Focus Planned triggers, GitHub/GitLab, Architecture component" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="GitHub/GitLab" data-node-tag="planned" data-node-context="Architecture component">
-          <title>Planned triggers · GitHub/GitLab · Architecture component · planned</title>
+        <g id="node-ptrig" data-node-id="ptrig" data-node-label="GitLab · GitHub" tabindex="0" role="button" aria-label="Focus GitLab · GitHub, MR / PR comments, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="MR / PR comments" data-node-context="Architecture component">
+          <title>GitLab · GitHub · MR / PR comments · Architecture component</title>
           <rect x="20" y="150" width="200" height="64" rx="8" class="c-mask"/>
-          <rect x="20" y="150" width="200" height="64" rx="8" class="c-messagebus" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(26 156) scale(0.6875)">
-            <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
-            <circle cx="5" cy="4.5" r="1" class="sigil-fill"/>
-            <circle cx="10.5" cy="8" r="1" class="sigil-fill"/>
-            <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
+          <rect x="20" y="150" width="200" height="64" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(26 156) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="120" y="180" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Planned triggers</text>
-        <text data-detail="context" x="120" y="196" class="t-muted" font-size="9" text-anchor="middle">GitHub/GitLab</text>
-        <text data-detail="fine" x="120" y="206" class="t-messagebus" font-size="7" text-anchor="middle">planned</text>
+          <text data-node-label="" data-detail-anchor="" x="120" y="180" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">GitLab · GitHub</text>
+        <text data-detail="context" x="120" y="196" class="t-muted" font-size="9" text-anchor="middle">MR / PR comments</text>
         </g>
 
         <g id="node-cron" data-node-id="cron" data-node-label="Routine CronJobs" tabindex="0" role="button" aria-label="Focus Routine CronJobs, fire &lt;name&gt; · submit, poll, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="fire &lt;name&gt; · submit, poll" data-node-context="Architecture component">
@@ -5937,7 +5934,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </g>
         <g data-detail="context" data-edge-from="ptrig" data-edge-to="gateway" data-edge-label="webhooks" data-edge-key="14" data-edge-id="p1">
           <rect x="65.6" y="258.5" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="89.8" y="268.5" class="t-edge-dashed" font-size="8" text-anchor="middle">webhooks</text>
+          <text x="89.8" y="268.5" class="t-edge-default" font-size="8" text-anchor="middle">webhooks</text>
         </g>
         <g data-detail="context" data-edge-from="llmclient" data-edge-to="traces" data-edge-label="GenAI spans" data-edge-key="15" data-edge-id="t1">
           <rect x="1086.1999999999998" y="705" width="62.8" height="14" rx="3" class="c-mask"/>
@@ -6077,13 +6074,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <rect x="350" y="939" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
             <text x="372" y="948" class="t-muted" font-size="10" font-weight="500">Guardrail</text>
           </g>
-          <g data-legend-semantic-kind="messagebus" data-legend-kind="messagebus" data-legend-label="Trigger (planned)" data-legend-x="471" data-legend-baseline="948" data-legend-width="149">
-            <rect x="471" y="939" width="16" height="10" rx="2.5" class="c-messagebus" stroke-width="1"/>
-            <text x="493" y="948" class="t-muted" font-size="10" font-weight="500">Trigger (planned)</text>
-          </g>
-          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="External system" data-legend-x="642" data-legend-baseline="948" data-legend-width="136">
-            <rect x="642" y="939" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
-            <text x="664" y="948" class="t-muted" font-size="10" font-weight="500">External system</text>
+          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="External system" data-legend-x="471" data-legend-baseline="948" data-legend-width="136">
+            <rect x="471" y="939" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
+            <text x="493" y="948" class="t-muted" font-size="10" font-weight="500">External system</text>
           </g>
         </g>
       </svg>
@@ -6344,7 +6337,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <ul>
           <li>Live verification: Slack, Onyx and the O2 assistant end to end</li>
           <li>Slack answers on the Agent runtime; alert triage&#39;s grouping, memory and helper runs (design 006)</li>
-          <li>Routines on alert webhooks; GitHub/GitLab bot</li>
+          <li>Routines on alert webhooks; questions about code; code changes on GitHub</li>
           <li>Peer agents phase 2: delegation in Slack and DMs, delivery states</li>
         </ul>
       </div>

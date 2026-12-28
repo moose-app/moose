@@ -168,7 +168,8 @@ Recorded so:
 - a mention or DM the allowlists refuse (with `inbox.slack`; it gets only the 🚫 reaction), once per thread and user,
   and only in a thread that already has a session;
 - a GitLab comment from someone without permission in the project (once per merge request and user), or one given up;
-- a merge request review that is not posted (shadow mode, replaced, stale, stopped, failed), on the merge request's session;
+- a merge request review that is not posted (shadow mode, replaced, stale, stopped, failed, or its repository no longer
+  configured), on the merge request's session (the review's own, if the host's address is gone too);
 - no automatic fix of a failed pipeline, because the task was cancelled, or the merge request closed or its branch moved
   while the fix was being queued. A stop, a freeze or a run still going only delays the fix: nothing is recorded.
 

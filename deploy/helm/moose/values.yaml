@@ -112,6 +112,10 @@ config:
   # GitLab merge request comments (docs/gitlab.md). Needs database; Secret: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET. Set
   # networkPolicy.gitlab with it, and add GitLab to networkPolicy.egress when that is set.
   # gitlab: { baseUrl: "https://gitlab.example.com", projects: [group/project] }
+  # GitHub pull request comments and review, as a GitHub App (docs/github.md). Needs database; Secret:
+  # GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET. Set networkPolicy.github with it, and add GitHub to
+  # networkPolicy.egress when that is set.
+  # github: { appId: 123456, installationId: 7890123, repos: [owner/repo] }
   # Change code on request (docs/code-changes.md); Secret: GITLAB_PUBLISH_TOKEN, a second bot account.
   # codeChanges: { repos: { app: { project: group/project } }, gitlabUsers: [1234] }
   telemetry:
@@ -120,6 +124,14 @@ config:
 
 # A public route for GitLab's webhooks, /gitlab/webhook only; needs config.gitlab.
 gitlabIngress:
+  enabled: false
+  host: ""
+  className: ""
+  annotations: {}
+  tls: []
+
+# A public route for GitHub's webhooks, /github/webhook only; needs config.github.
+githubIngress:
   enabled: false
   host: ""
   className: ""
@@ -177,6 +189,7 @@ routinesJob:
 # nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
 # and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating), and with config.jobQueue
 # each runner's (keyFromEnv, and nextKeyFromEnv while rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET,
+# with config.github GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET,
 # and with config.codeChanges GITLAB_PUBLISH_TOKEN, and with config.actions each executor's key
 # (clusters.<name>.executor.keyFromEnv, and nextKeyFromEnv while rotating).
 # Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the moose container gets it.
@@ -288,6 +301,8 @@ networkPolicy:
   peerRelay: []
   # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab.
   gitlab: []
+  # Peers of the GitHub webhook port, likewise. Required with config.github.
+  github: []
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).
   jobsApi: []

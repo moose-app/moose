@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import { poll, type Poller } from "../db/poll.js";
 import { pgTx } from "../db/index.js";
 import { GITLAB_ACCESS_LEVELS, type GitlabConfig } from "../config/gitlab.js";
+import { ForgeError } from "../integrations/forge-error.js";
 import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
 import { PermanentError, type Handler } from "../inbox/worker.js";
 import { answerLang } from "../lang.js";
@@ -166,39 +167,16 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
   /** A comment that gets no reply, and why. Never under replyKey: a revived event still posts its reply. */
   const unsent = (ref: NoteRef, sessionId: string, idempotencyKey: string, skip: string): NewReply => ({ idempotencyKey, sessionId, target: targetOf(ref), body: {}, skip });
 
-  const handler: Handler = {
-    backoffMs: BACKOFF_MS,
-
-    // Each note is completed with its reply as it is ready, so that only the failing ones are retried and given up.
-    async run({ events, sessionId, signal, complete }) {
-      const failures: unknown[] = [];
-      for (const e of events) {
-        if (signal.aborted) return;
-        try {
-          const reply = await answer(e.payload as unknown as NoteRef, sessionId);
-          await complete([e], reply && ((tx) => o.outbox.add(tx, reply)));
-        } catch (err) {
-          failures.push(err);
-          if (err instanceof GitlabError && err.unavailable) break;
-        }
-      }
-      if (!failures.length) return;
-      const passing = failures.filter((f) => !(f instanceof GitlabError && f.permanent));
-      if (!passing.length) throw new PermanentError((failures[0] as Error).message, { cause: failures[0] });
-      // The longest wait asked for.
-      const wait = (err: unknown) => (err as { retryAfterMs?: number }).retryAfterMs ?? 0;
-      throw passing.reduce((a, b) => (wait(b) > wait(a) ? b : a));
-    },
+  const handler = commentHandler<NoteRef>({
+    answer,
+    outbox: o.outbox,
     // No reply: who asked may be someone without permission, which could not be checked.
-    async dead(tx, events, error) {
-      for (const e of events) {
-        const ref = e.payload as unknown as NoteRef;
-        await o.outbox.add(tx, unsent(ref, e.sessionId, `skip:${replyKey(ref)}`, "gave up on the comment"));
-        counts.dead++;
-        log.error({ ...(e.payload as unknown as NoteRef), err: error }, "gitlab comment given up: it gets no reply");
-      }
+    skip: (ref, sessionId) => unsent(ref, sessionId, `skip:${replyKey(ref)}`, "gave up on the comment"),
+    dead: (ref, error) => {
+      counts.dead++;
+      log.error({ ...ref, err: error }, "gitlab comment given up: it gets no reply");
     },
-  };
+  });
 
   async function reconcileProject(project: string, now: number): Promise<void> {
     const key = `${host}:${project}`;
@@ -264,12 +242,55 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
 
 export type GitlabEntry = ReturnType<typeof createGitlabEntry>;
 
-async function watermark(tx: Tx, project: string): Promise<Date | undefined> {
+/**
+ * The inbox handler of a code host's comment events. Each is completed with its reply as it is ready, so that only the
+ * failing ones are retried and given up.
+ */
+export function commentHandler<Ref>(o: {
+  answer: (ref: Ref, sessionId: string) => Promise<NewReply | undefined>;
+  outbox: Pick<ReplyOutbox, "add">;
+  /** The record that an event given up gets no reply. */
+  skip: (ref: Ref, sessionId: string) => NewReply;
+  dead: (ref: Ref, error: string) => void;
+}): Handler {
+  return {
+    backoffMs: BACKOFF_MS,
+    async run({ events, sessionId, signal, complete }) {
+      const failures: unknown[] = [];
+      for (const e of events) {
+        if (signal.aborted) return;
+        try {
+          const reply = await o.answer(e.payload as unknown as Ref, sessionId);
+          await complete([e], reply && ((tx) => o.outbox.add(tx, reply)));
+        } catch (err) {
+          failures.push(err);
+          if (err instanceof ForgeError && err.unavailable) break;
+        }
+      }
+      if (!failures.length) return;
+      const passing = failures.filter((f) => !(f instanceof ForgeError && f.permanent));
+      if (!passing.length) throw new PermanentError((failures[0] as Error).message, { cause: failures[0] });
+      // The longest wait asked for.
+      const wait = (err: unknown) => (err as { retryAfterMs?: number }).retryAfterMs ?? 0;
+      throw passing.reduce((a, b) => (wait(b) > wait(a) ? b : a));
+    },
+    async dead(tx, events, error) {
+      for (const e of events) {
+        const ref = e.payload as unknown as Ref;
+        await o.outbox.add(tx, o.skip(ref, e.sessionId));
+        o.dead(ref, error);
+      }
+    },
+  };
+}
+
+/** How far a project is reconciled; `gitlab_reconcile` holds GitHub repositories too. */
+export async function watermark(tx: Tx, project: string): Promise<Date | undefined> {
   const { rows } = await pgTx(tx).query<{ reconciled_at: Date }>("SELECT reconciled_at FROM gitlab_reconcile WHERE project = $1", [project]);
   return rows[0]?.reconciled_at;
 }
 
-async function setWatermark(tx: Tx, project: string, at: Date): Promise<void> {
+export async function setWatermark(tx: Tx, project: string, at: Date): Promise<void> {
   await pgTx(tx).query(
     `INSERT INTO gitlab_reconcile (project, reconciled_at) VALUES ($1, $2)
      ON CONFLICT (project) DO UPDATE SET reconciled_at = greatest(gitlab_reconcile.reconciled_at, EXCLUDED.reconciled_at)`,

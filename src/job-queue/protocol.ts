@@ -49,6 +49,8 @@ export type CodeJobSpec = z.infer<typeof codeJobSpecSchema>;
  * `context` is what Moose gathered for the engine, untrusted text included.
  */
 export const reviewJobSpecSchema = z.strictObject({
+  /** Absent: GitLab. With `github`, `project` is an `owner/repo` and `iid` the pull request's number. */
+  provider: z.literal("github").optional(),
   project: z.string().regex(/^[\w.-]+(\/[\w.-]+)+$/),
   iid: z.number().int().positive(),
   headSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),

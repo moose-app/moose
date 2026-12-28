@@ -1,3 +1,5 @@
+import { ForgeError } from "./forge-error.js";
+
 // The part of GitLab's REST API (v4) the GitLab entry needs. Errors name the status, never a response body.
 
 const TIMEOUT_MS = 10_000;
@@ -67,32 +69,8 @@ export interface GitlabCommitAction {
   last_commit_id?: string;
 }
 
-export class GitlabError extends Error {
-  constructor(
-    message: string,
-    /** Undefined when GitLab did not answer. */
-    public readonly status?: number,
-    public readonly retryAfterSec?: number,
-    private capped = false,
-  ) {
-    super(message);
-    this.name = "GitlabError";
-  }
-
-  /** Another attempt meets the same answer. Not 401: a token being rotated. */
-  get permanent(): boolean {
-    return this.capped || this.status === 400 || this.status === 403 || this.status === 422;
-  }
-
-  /** GitLab is rate limiting or not answering, so further calls now are wasted. */
-  get unavailable(): boolean {
-    return this.status === 429 || (this.status === undefined && !this.capped);
-  }
-
-  /** Read by the inbox worker. */
-  get retryAfterMs(): number {
-    return (this.retryAfterSec ?? 0) * 1000;
-  }
+export class GitlabError extends ForgeError {
+  override name = "GitlabError";
 }
 
 export class GitlabApi {
