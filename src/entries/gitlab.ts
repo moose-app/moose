@@ -137,7 +137,8 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     if (member?.state !== "active" || member.access_level < GITLAB_ACCESS_LEVELS[cfg.minAccessLevel]) {
       counts.denied++;
       log.warn({ ...ref, user: note.author.id }, "gitlab command refused: no permission in the project");
-      return undefined;
+      // Once per merge request and user: more comments add nothing to the timeline.
+      return unsent(ref, sessionId, `skip:gitlab:${host}:${ref.project}!${ref.iid}:user:${note.author.id}`, "the author has no permission in the project");
     }
     log.info({ ...ref, user: note.author.id, command }, "gitlab command");
     const zh = answerLang(note.body) === "zh";
@@ -155,12 +156,15 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
         : command === "review"
         ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
         : zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.";
-    const target: GitlabTarget = { kind: "gitlab", project: ref.project, iid: ref.iid, discussionId: discussion.id, channel: `${ref.project}!${ref.iid}` };
+    const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };
     const body: GitlabBody = { text };
     return { idempotencyKey: replyKey(ref), sessionId, target, body };
   }
 
   const replyKey = (ref: NoteRef) => `gitlab:${host}:note:${ref.noteId}`;
+  const targetOf = (ref: NoteRef): GitlabTarget => ({ kind: "gitlab", project: ref.project, iid: ref.iid, channel: `${ref.project}!${ref.iid}` });
+  /** A comment that gets no reply, and why. Never under replyKey: a revived event still posts its reply. */
+  const unsent = (ref: NoteRef, sessionId: string, idempotencyKey: string, skip: string): NewReply => ({ idempotencyKey, sessionId, target: targetOf(ref), body: {}, skip });
 
   const handler: Handler = {
     backoffMs: BACKOFF_MS,
@@ -186,8 +190,10 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
       throw passing.reduce((a, b) => (wait(b) > wait(a) ? b : a));
     },
     // No reply: who asked may be someone without permission, which could not be checked.
-    async dead(_tx, events, error) {
+    async dead(tx, events, error) {
       for (const e of events) {
+        const ref = e.payload as unknown as NoteRef;
+        await o.outbox.add(tx, unsent(ref, e.sessionId, `skip:${replyKey(ref)}`, "gave up on the comment"));
         counts.dead++;
         log.error({ ...(e.payload as unknown as NoteRef), err: error }, "gitlab comment given up: it gets no reply");
       }

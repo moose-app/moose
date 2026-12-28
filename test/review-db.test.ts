@@ -252,6 +252,43 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     expect(s.replies("ask")).toEqual([expect.stringContaining(said)]);
   });
 
+  /** The unsent replies on the merge request's session. */
+  const skipped = async () => {
+    const session = await tx((t) => sessions.find(t, "gitlab:gitlab.example.com:a/b:mr:1"));
+    return session ? (await tx((t) => outbox.list(t, session))).filter((r) => r.state === "skipped").map((r) => r.skip) : [];
+  };
+
+  it("records why a run nobody asked for posts nothing", async () => {
+    const shadow = setup({ mode: "shadow" });
+    await shadow.push();
+    await shadow.run([finding("SQL injection", 2, 4)]);
+    expect(await skipped()).toEqual(["shadow mode: findings are recorded, not posted"]);
+    const auto = setup();
+    await auto.push();
+    await auto.push();
+    expect((await skipped()).at(-1)).toBe("a later review replaced this run");
+    auto.gl.writes = false;
+    await auto.run([]);
+    expect((await skipped()).at(-1)).toBe("writes are stopped or frozen");
+    expect(auto.bodies()).toEqual([]);
+  });
+
+  it("records why a discarded or replaced run posts nothing", async () => {
+    const shadow = setup({ mode: "shadow" });
+    await shadow.push();
+    const job = await shadow.complete([finding("SQL injection", 2, 4)]);
+    shadow.gl.head = "c".repeat(40);
+    await shadow.handle(job.id);
+    expect(await skipped()).toEqual(["the merge request moved on: the findings were discarded"]);
+    const auto = setup();
+    await auto.push();
+    const done = await auto.complete([]);
+    await auto.push();
+    await auto.handle(done.id);
+    expect((await skipped()).at(-1)).toBe("a later review replaced this run");
+    expect(auto.bodies()).toEqual([]);
+  });
+
   it("tells whoever asked when it gives up", async () => {
     const s = setup({ mode: "manual" });
     await s.ask();
@@ -259,6 +296,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     await tx((t) => s.review.handler.dead!(t, [{ payload: { jobId: job.id } }] as never, "403"));
     await s.deliver();
     expect(s.replies("ask")).toEqual([expect.stringContaining("did not finish")]);
+    expect(await skipped()).toEqual(["the review could not be posted"]);
   });
 
   it("cancels the review a push makes stale", async () => {
@@ -268,6 +306,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     await s.deliver();
     expect((await rows<{ state: string }>("SELECT state FROM workspace_jobs"))[0]!.state).toBe("cancelled");
     expect(s.replies("ask")).toEqual([expect.stringContaining("cancelled")]);
+    expect(await skipped()).toEqual(["new commits arrived"]);
   });
 
   it("reviews two merge requests of one Slack thread at once", async () => {
