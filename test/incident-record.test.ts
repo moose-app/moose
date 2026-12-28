@@ -345,10 +345,18 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
     expect(got).toContain("writes are stopped");
     expect(got).toContain("the knowledge base does not");
     expect(pages.size).toBe(1);
+    writes.length = 0; // publish removes the old entry too: look at discard's own writes
     expect(await say("writeup discard")).toContain("Nothing of it is outside Slack");
     expect(pages.size).toBe(0);
     expect(kb.size).toBe(0);
     expect(writes).toContainEqual(expect.stringMatching(/^kb delete neotags-incident-/));
+  });
+
+  it("writes no entry when the old one cannot be removed, and says so", async () => {
+    await say("write this up");
+    fail.kbDelete = new Error("down");
+    expect(await say("writeup publish 1")).toContain("the knowledge base does not");
+    expect(kb.size).toBe(0);
   });
 
   it("publishes on the next try after a failure, without a second page", async () => {
