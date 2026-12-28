@@ -9,6 +9,7 @@ import { PgInbox } from "../src/inbox/pg.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
+import { sessionKey } from "../src/store/sessions.js";
 import type { Tx } from "../src/store/index.js";
 import type { Task } from "../src/task.js";
 import { PgTasks } from "../src/tasks/store.js";
@@ -122,6 +123,27 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
   }
   const failPipeline = (m: Moose, id: number) => Object.assign(m.gitlab.mr!, { head_pipeline: { id, status: "failed", sha: pushed } });
 
+  it("starts nothing when the thread's session is merged or unmerged while it asks GitLab", async () => {
+    const m = setup();
+    const key = sessionKey.slack("T1", "C1", "1.0");
+    const [mine, other] = await tx(async (t) => [(await sessions.resolve(t, key)).sessionId, (await sessions.resolve(t, sessionKey.slack("T1", "C2", "9.0"))).sessionId]);
+    const branch = m.api.branch;
+    let during: ((t: Tx) => Promise<unknown>) | undefined;
+    m.api.branch = async (p, b) => {
+      if (during) await tx(during);
+      during = undefined;
+      return branch(p, b);
+    };
+    let mergeId = "";
+    during = async (t) => ({ mergeId } = await sessions.merge(t, { from: mine!, into: other!, confirmedBy: "u" }));
+    expect(await m.changes.request(task(), messages, slack("public"))).toContain("started nothing");
+    // Now on `other`, which the undo takes the thread off again.
+    during = (t) => sessions.unmerge(t, { mergeId, actor: "u" });
+    expect(await m.changes.request(task(), messages, slack("public"))).toContain("started nothing");
+    expect(await jobSpecs()).toEqual([]);
+    expect(await m.changes.request(task(), messages, slack("public"))).toContain("Working on");
+  });
+
   it("takes requests from SREs in person only, and keeps a private channel's messages out of the job", async () => {
     const m = setup();
     expect(await m.changes.request(task({ actor: { id: "U9" } }), messages, slack("public"))).toContain("Only the SREs");
@@ -231,6 +253,56 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     } as never);
     expect(m.gitlab.writes).toBe(0);
     expect((await replies()).at(-1)).toContain("the task was cancelled");
+  });
+
+  const skips = async () => (await rows<{ skip: string }>("SELECT skip FROM reply_outbox WHERE state = 'skipped'")).map((r) => r.skip);
+
+  it("records once why a cancelled task's failed pipeline gets no fix", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const id = await taskOfSession();
+    await tx((t) => tasks.cancel(t, id, "alex"));
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual(["the task was cancelled: no automatic fix of the failed pipeline"]);
+  });
+
+  it.each(["a stop", "another run of the session"])("records nothing while %s only delays the fix", async (why) => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    if (why === "a stop") m.gate.open = false;
+    else {
+      const { sessionId } = (await rows<{ sessionId: string }>('SELECT session_id AS "sessionId" FROM code_changes'))[0]!;
+      await tx((t) => jobs.enqueue(t, { idempotencyKey: "other", sessionId, kind: "code", spec: {} }));
+    }
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual([]);
+    expect((await change()).ci_fixes).toBe(0);
+  });
+
+  it("records a merge request closed while its fix was being queued", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    failPipeline(m, 11);
+    let reads = 0;
+    m.api.mergeRequest = async () => (reads++ ? { ...m.gitlab.mr!, state: "merged" } : m.gitlab.mr);
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual(["no automatic fix: the merge request is merged or closed"]);
+  });
+
+  it("records a branch someone else moved before the fix was queued", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    failPipeline(m, 11);
+    m.gitlab.head = { id: "f".repeat(40), message: "theirs" };
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual(["no automatic fix: someone else committed to the branch"]);
   });
 
   it("fixes the pipeline of a change asked for after a cancel", async () => {

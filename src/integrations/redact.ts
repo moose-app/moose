@@ -21,8 +21,8 @@ function value(min: number): string {
 const ESCAPE = String.raw`(?<=\\[nrt])`;
 
 const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`;
-/** An XML tag, with or without a namespace. */
-const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})>`;
+/** An XML tag, with or without a namespace and attributes, which may wrap. Linear: no run crosses a `<`. */
+const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})(?:(?:\s|\\[nrt])[^<>]*)?(?<!/)>`;
 
 const CURL_FLAG = String.raw`(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?:proxy-)?user)(?:[ \t]+|=|["'][ \t]*,[ \t]*)`;
 /** `uid:gid`, as `docker run -u` takes it, is no password. */
@@ -93,7 +93,10 @@ function redactCookies(first: string, rest: string, mark: (pair: string, prefix:
 }
 
 // Where a form below begins: `Cookie:` (not `cookie:opaque`), or curl or redis-cli, also in `$(…)` or by its path.
-const COMMAND = String.raw`(?:\$\(|\x60)?(?:[^\s"'\x60,;/=:\\]{0,100}\/){0,20}(?:curl|redis-cli)(?![\w-])`;
+// After `$(` a name ends at a non-word character; a bare one only where a word does, so `curl@Pw` stays a password.
+const COMMAND_PATH = String.raw`(?:[^\s"'\x60,;/=:\\]{0,100}\/){0,20}(?:curl|redis-cli)`;
+const WORD_END = String.raw`(?=[\s"'\x60,;]|\\[\\nrt"'\r\n]|(?![\s\S]))`;
+const COMMAND = String.raw`(?:(?:\$\(|\x60)${COMMAND_PATH}(?![\w-])|${COMMAND_PATH}(?:\.exe)?${WORD_END})`;
 const ANCHOR = String.raw`(?:(?:(?:set|http)[-_]){0,2}cookie:(?:(?![^\s"'\x60,;])|(?=[\w.[\]-]{1,100}[=;]))|${COMMAND})`;
 /** A character of an assigned value, which ends before an anchor on the next line of escaped text (`\r\nCookie:`). */
 const ASSIGNED = String.raw`(?!(?:\\{1,4}[nrt]){1,2}${ANCHOR})[^\s"'\x60,;]`;
@@ -138,7 +141,7 @@ const PATTERNS: Pattern[] = [
     re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint[0f]?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
-  { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
+  { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2[ \\t]*>)`, "gi"), replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
@@ -183,7 +186,7 @@ const PATTERNS: Pattern[] = [
   // CDATA may hold `<`. Without its end the match takes the rest of the line and leaves it.
   {
     name: "xml-element",
-    re: new RegExp(String.raw`(${XML_TAG}<!\[CDATA\[)(?!${REFERENCE})(?:(?!\]\]>)[^\r\n])+(\]\]></\2>)?`, "gi"),
+    re: new RegExp(String.raw`(${XML_TAG}<!\[CDATA\[)(?!${REFERENCE}|["'][ \t]*\+)(?:(?!\]\]>)[^\r\n])+(\]\]></\2[ \t]*>)?`, "gi"),
     replace: `$1${MARK}$3`,
     needs: 3,
   },

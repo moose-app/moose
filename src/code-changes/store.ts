@@ -54,6 +54,12 @@ export async function watched(tx: Tx): Promise<CodeChange[]> {
   ).rows;
 }
 
+/** Where the session's running or open changes were asked for. */
+export async function liveOrigins(tx: Tx, sessionId: string): Promise<CodeChange["origin"][]> {
+  const { rows } = await pgTx(tx).query<{ origin: CodeChange["origin"] }>("SELECT origin FROM code_changes WHERE session_id = $1 AND state IN ('working', 'open')", [sessionId]);
+  return rows.map((r) => r.origin);
+}
+
 /** Whether a person cancelled the task of the session, or of one merged with it; after `since` if given. */
 export async function cancelled(tx: Tx, sessionId: string, since?: Date): Promise<boolean> {
   const { rows } = await pgTx(tx).query(

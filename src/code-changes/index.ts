@@ -11,7 +11,8 @@ import { answerLang } from "../lang.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { ReplyOutbox } from "../store/replies.js";
-import { KeyTaken, sessionKey, type Sessions } from "../store/sessions.js";
+import type { PgSessions } from "../sessions/pg.js";
+import { KeyTaken, sessionKey } from "../store/sessions.js";
 import type { Task } from "../task.js";
 import { Refused } from "./patch.js";
 import { checksText, createPublisher, jobResultSchema, type PublishApi } from "./publisher.js";
@@ -43,7 +44,7 @@ export interface CodeChangesOptions {
   commentBot: () => Promise<{ id: number }>;
   db: Transactor;
   jobs: WorkspaceJobs;
-  sessions: Pick<Sessions, "resolve" | "bind">;
+  sessions: Pick<PgSessions, "resolve" | "find" | "bind" | "hold">;
   outbox: Pick<ReplyOutbox, "add">;
   /** False under a `writes` stop or a change freeze. */
   mayWrite: (tx: Tx) => Promise<boolean>;
@@ -152,6 +153,8 @@ export function createCodeChanges(o: CodeChangesOptions) {
     try {
       const started = await db.transaction(async (tx) => {
         if (!(await o.mayWrite(tx))) return "stopped";
+        // Merged or unmerged since: the change would be kept where the thread no longer looks.
+        if ((await o.sessions.hold(tx, sessionId)) !== sessionId || (await o.sessions.find(tx, sessionKey.slack(team, channel, threadTs))) !== sessionId) return "moved";
         const live = await findChange(tx, "session_id = $1 AND repo = $2 AND state <> 'closed'", [sessionId, repo]);
         // Someone else's request got here first.
         if (live && live.id !== change?.id) return "busy";
@@ -163,6 +166,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
         return "started";
       });
       if (started === "stopped") return zh ? "写操作目前已停止（stop 或变更冻结），没有开始任何修改。" : "Writes are stopped or frozen right now, so I started nothing.";
+      if (started === "moved") return zh ? "本话题的会话刚刚发生了变化，没有开始任何修改，请重新发送。" : "This thread's session changed while I was setting up, so I started nothing: send it again.";
       if (started === "busy") throw new JobActive("");
     } catch (err) {
       if (!(err instanceof JobActive)) throw err;
@@ -173,7 +177,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
   }
 
   /** Queues another run on a published change's branch; the returned text says what happened. */
-  async function revise(changeId: string, r: { key: string; why: string; replyTo?: CodeChange["replyTo"]; ci?: number }, zh: boolean): Promise<string> {
+  async function revise(changeId: string, r: { key: string; why: string; replyTo?: CodeChange["replyTo"]; ci?: number; unsent?: (skip: string) => Promise<unknown> }, zh: boolean): Promise<string> {
     const { found, queued } = await db.transaction(async (tx) => {
       const found = await findChange(tx, "id = $1", [changeId]);
       return { found, queued: found?.jobId ? await jobs.get(tx, found.jobId) : undefined };
@@ -183,9 +187,13 @@ export function createCodeChanges(o: CodeChangesOptions) {
     if (queued?.idempotencyKey === r.key) return working(zh);
     const mr = await api.mergeRequest(found.project, found.mrIid);
     // A change closed here stays closed, also when its merge request is reopened: the thread may have a newer one.
-    if (mr?.state !== "opened" || found.state === "closed") return zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.";
+    if (mr?.state !== "opened" || found.state === "closed") {
+      await r.unsent?.("no automatic fix: the merge request is merged or closed");
+      return zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.";
+    }
     const head = (await api.branch(found.project, found.branch))?.commit.id;
     if (!head || head !== found.headSha) {
+      await r.unsent?.("no automatic fix: someone else committed to the branch");
       return zh ? "分支上有别人的提交，为免覆盖，我不再修改它。" : "Someone else committed to the branch, so I won't write to it.";
     }
     const prompt = [rules, "This continues an earlier change: the checkout already holds it.", `The original request:\n${found.instruction}`, r.why].join("\n\n");
@@ -354,16 +362,23 @@ export function createCodeChanges(o: CodeChangesOptions) {
     }
     const p = mr.head_pipeline;
     if (!p || p.status !== "failed" || p.id === change.ciPipeline || !(await ofHead(change, mr, p.sha))) return;
-    // A task cancelled since the last run that was asked for gets no automatic one.
-    const stopped = await db.transaction(async (tx) => cancelled(tx, change.sessionId, (await jobs.get(tx, change.jobId!))?.createdAt));
-    if (stopped) return;
     const zh = change.origin.lang === "zh";
     const at = { kind: "gitlab", project: change.project, iid: change.mrIid!, channel: `${change.project}!${change.mrIid}`, lang: change.origin.lang! };
     const key = `ci:${change.id}:${p.id}`;
+    // A key of its own: a task reopened later may still post under `key`.
+    const unsent = (skip: string) =>
+      db.transaction((tx) => o.outbox.add(tx, { idempotencyKey: `skip:${key}`, sessionId: change.sessionId, target: at, body: {}, skip }));
+    // A task cancelled since the last run that was asked for gets no automatic one.
+    const stopped = await db.transaction(async (tx) => cancelled(tx, change.sessionId, (await jobs.get(tx, change.jobId!))?.createdAt));
+    if (stopped) {
+      await unsent("the task was cancelled: no automatic fix of the failed pipeline");
+      return;
+    }
     const spent = change.ciFixes >= MAX_CI_FIXES;
     const why = spent ? undefined : await failedJobs(change.project, p.id);
     if (why) {
-      await revise(change.id, { key, why, replyTo: at, ci: p.id }, zh);
+      // Only a final refusal is recorded: after a stop or a run still going, a later pass fixes it.
+      await revise(change.id, { key, why, replyTo: at, ci: p.id, unsent }, zh);
       return;
     }
     const text = spent

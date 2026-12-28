@@ -59,6 +59,8 @@ export interface PodOptions {
   /** Stands in for the reply outbox, to make it fail. */
   outbox?: ReplyOutbox;
   concurrency?: number;
+  /** slack.allowedUsers. */
+  allowedUsers?: string[];
   burst?: { windowSec: number; quietSec: number };
   store?: ArtifactStore;
   /** Edits of a triage's final answer never end. */
@@ -110,7 +112,7 @@ export function pod(o: PodOptions) {
   const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f", DATABASE_URL: o.url }, () => `
 database: { urlFromEnv: DATABASE_URL }
 inbox: { slack: ${on}, triage: ${on} }
-slack: { port: 0 }
+slack: { port: 0, allowedUsers: ${JSON.stringify(o.allowedUsers ?? [])} }
 mcp: { servers: [{ name: o2, url: "http://o2.example.com/mcp", allowTools: [SearchSQL] }] }
 skillPacks: { packs: [p] }
 o2Gateway: { enabled: true }

@@ -99,6 +99,20 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     expect(await sql(url, "SELECT key FROM session_keys")).toContainEqual({ key: "slack:T1:C1:1796549775.000001" });
   });
 
+  it("records a refusal once per thread and user, and only where a session is", async () => {
+    const p = start({ allowedUsers: ["U1"] });
+    const rows = () => sql(url, "SELECT state, skip, target->>'threadTs' AS thread FROM reply_outbox");
+    await p.mention("Ev8", "1796549775.000008", "hello");
+    expect(await rows()).toEqual([]);
+    const thread = "1796549775.000009";
+    await sql(url, `WITH s AS (INSERT INTO sessions (id) VALUES (gen_random_uuid()) RETURNING id) INSERT INTO session_keys (key, session_id) SELECT 'slack:T1:C1:${thread}', id FROM s`);
+    await p.mention("Ev9", "1796549776.000001", "hello", thread);
+    await p.mention("Ev10", "1796549776.000002", "again", thread);
+    expect(await rows()).toEqual([{ state: "skipped", skip: "the allowlists refuse this user or channel", thread }]);
+    expect(await posts()).toEqual([]);
+    expect(p.routed).toEqual([]);
+  });
+
   it("triages an alert with one reply, edited to the answer, with rating buttons and follow-ups", async () => {
     const p = start();
     await p.alert("Ev1", ALERT_TS);

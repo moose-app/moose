@@ -150,13 +150,46 @@ authorizes nothing. Guests, external, deactivated and app accounts and other dom
 
 Session content is deleted 180 days after it was written; each replica purges hourly.
 
+### Sessions
+
+With the database, company members (not guests, external or app accounts) manage a thread's session in that thread.
+Code reads the commands and answers the sender alone; no reply quotes content or names the session's other threads.
+
+| Command (mention) | Does | Who |
+|---|---|---|
+| `session merge <thread link>`, then the same with `confirm` | Joins that thread's session into this one's. The linked thread is of this channel or a public one | any member |
+| `session undo` | Takes back the latest merge into this thread's session | who confirmed it, or an admin |
+| `session delete`, then `session delete confirm` | Deletes the stored content of the session and of those merged into it. It can't be undone | any member who may be shown all of it here; else an admin |
+
+- An admin is one of `identity.admins` or `writeControls.sre`.
+- No merge when both sessions have a task, or the linked one has an incident record or an open code change, which the
+  merge would hide: merge from that thread instead, if this one can be linked from there and has neither.
+- No undo while a thread that would leave has an open code change. A task, an incident record and keys added since the
+  merge stay with the session that had absorbed the other.
+- A deletion covers the session's stored entries only: not Slack messages, stored events (inbox), replies, tasks,
+  handover notes or incident records. No entry records content yet, so today it finds none.
+- `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what, both as
+  `slack:<user id>`.
+- `session` is a built-in route name: an agent route or peer of that name stops startup.
+
 ## Reply outbox and timers
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
 thread and at most ten at once per channel, counted across Pods. A channel may get ten posts in a burst, then one a
 second; a reply is claimed only when its channel may take it. That pacing is each Pod's own: with several Pods a channel can get more, and Slack's 429 then holds it back. A
 429 stops the channel for its `Retry-After`, after which it gets one a second again. A decision not to send is a row in
-state `skipped`, with the reason in `skip`.
+state `skipped`, with the reason in `skip`; a task's timeline shows it (`reason`) when the row is on the task's session.
+Recorded so:
+
+- a mention or DM the allowlists refuse (with `inbox.slack`; it gets only the 🚫 reaction), once per thread and user,
+  and only in a thread that already has a session;
+- a GitLab comment from someone without permission in the project (once per merge request and user), or one given up;
+- a merge request review that is not posted (shadow mode, replaced, stale, stopped, failed), on the merge request's session;
+- no automatic fix of a failed pipeline, because the task was cancelled, or the merge request closed or its branch moved
+  while the fix was being queued. A stop, a freeze or a run still going only delays the fix: nothing is recorded.
+
+Not recorded: what has no session (alert admission's `suppress`, routines' reports) and posts that start nothing
+(alert edits, recoveries and re-fires).
 
 A rate limit is logged (`reply rate limited`) and retried without counting as an attempt; a reply still rate limited a
 day after it was written ends as `failed`, or `unknown` when it was the marker search that was limited.

@@ -36,6 +36,9 @@ function known(id: string | undefined, asked: string): string {
   return id;
 }
 
+/** Another command merged or undid these sessions first. */
+export class SessionsChanged extends Error {}
+
 export class PgSessions implements Sessions {
   async resolve(tx: Tx, key: string) {
     for (;;) {
@@ -79,12 +82,17 @@ export class PgSessions implements Sessions {
     return known(await this.follow(tx, sessionId, ""), sessionId);
   }
 
+  /** `current`, and no merge or undo of it until this transaction ends: for a record kept under the session's id. */
+  async hold(tx: Tx, sessionId: string): Promise<string> {
+    return this.lockCurrent(tx, sessionId);
+  }
+
   /** Moves `from`'s keys, and with them its content, to `into`. A person must have confirmed it. */
   async merge(tx: Tx, o: { from: string; into: string; confirmedBy: string }): Promise<{ mergeId: string }> {
     if (!o.confirmedBy.trim()) throw new Error("a merge needs the person who confirmed it");
     if (o.from === o.into) throw new Error("a session cannot be merged into itself");
-    const rows = await this.lock(tx, [o.from, o.into]);
-    if (rows.some((r) => r.merged_into)) throw new Error("a session in this merge is already merged: merge the one that absorbed it");
+    const rows = await this.lockPair(tx, [o.from, o.into]);
+    if (rows.some((r) => r.merged_into)) throw new SessionsChanged("a session in this merge is already merged: merge the one that absorbed it");
     const mergeId = randomUUID();
     const moved = await pgTx(tx).query<{ key: string }>("UPDATE session_keys SET session_id = $2 WHERE session_id = $1 RETURNING key", [o.from, o.into]);
     await pgTx(tx).query("UPDATE sessions SET merged_into = $2 WHERE id = $1", [o.from, o.into]);
@@ -99,7 +107,7 @@ export class PgSessions implements Sessions {
    * Gives `from` back its keys that are still on `into`, and what `into` recorded through them since the merge. Later
    * merges of `into` are undone first.
    */
-  async unmerge(tx: Tx, o: { mergeId: string; actor: string }): Promise<void> {
+  async unmerge(tx: Tx, o: { mergeId: string; actor: string; event?: string }): Promise<void> {
     const found = UUID.test(o.mergeId)
       ? await pgTx(tx).query<{ from_id: string; into_id: string; keys: string[]; after_seq: string; undone_at: Date | null }>(
           "SELECT from_id, into_id, keys, after_seq, undone_at FROM session_merges WHERE id = $1 FOR UPDATE",
@@ -107,9 +115,9 @@ export class PgSessions implements Sessions {
         )
       : undefined;
     const m = found?.rows[0];
-    if (!m || m.undone_at) throw new Error(`no merge to undo: ${o.mergeId}`);
-    const rows = await this.lock(tx, [m.from_id, m.into_id]);
-    if (rows.find((r) => r.id === m.into_id)!.merged_into) throw new Error("undo the later merge first");
+    if (!m || m.undone_at) throw new SessionsChanged(`no merge to undo: ${o.mergeId}`);
+    const rows = await this.lockPair(tx, [m.from_id, m.into_id]);
+    if (rows.find((r) => r.id === m.into_id)!.merged_into) throw new SessionsChanged("undo the later merge first");
     const back = await pgTx(tx).query<{ key: string }>(
       "UPDATE session_keys SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) RETURNING key",
       [m.from_id, m.into_id, m.keys],
@@ -118,7 +126,7 @@ export class PgSessions implements Sessions {
       m.from_id, m.into_id, back.rows.map((r) => r.key), m.after_seq,
     ]);
     await pgTx(tx).query("UPDATE sessions SET merged_into = NULL WHERE id = $1", [m.from_id]);
-    await pgTx(tx).query("UPDATE session_merges SET undone_by = $2, undone_at = now() WHERE id = $1", [o.mergeId, o.actor]);
+    await pgTx(tx).query("UPDATE session_merges SET undone_by = $2, undone_at = now(), undo_event = $3 WHERE id = $1", [o.mergeId, o.actor, o.event ?? null]);
   }
 
   /** A `key` must still be the session's: an undone merge may have taken it away since the caller looked it up. */
@@ -161,10 +169,39 @@ export class PgSessions implements Sessions {
     return rows.reverse().map((r) => ({ kind: r.kind, at: r.created_at, ...(mayQuote(r.visibility, destination) && { body: r.body }) }));
   }
 
-  /** A user's request to delete the body: of this session and of all merged with it. Returns how many entries. */
-  async erase(tx: Tx, sessionId: string): Promise<number> {
+  /** The audience of each stored entry of this session and all merged with it: no body. */
+  async audiences(tx: Tx, sessionId: string): Promise<Audience[]> {
+    const root = await this.current(tx, sessionId);
+    const { rows } = await pgTx(tx).query<{ visibility: Audience }>(`${TREE} SELECT visibility FROM session_entries WHERE session_id IN (SELECT id FROM tree)`, [root]);
+    return rows.map((r) => r.visibility);
+  }
+
+  /** The latest merge into the session standing for `sessionId` that isn't undone. */
+  async lastMerge(tx: Tx, sessionId: string): Promise<{ mergeId: string; from: string; into: string; keys: string[]; at: Date; confirmedBy: string } | undefined> {
+    const root = await this.current(tx, sessionId);
+    const { rows } = await pgTx(tx).query<{ id: string; from_id: string; keys: string[]; merged_at: Date; confirmed_by: string }>(
+      "SELECT id, from_id, keys, merged_at, confirmed_by FROM session_merges WHERE into_id = $1 AND undone_at IS NULL ORDER BY merged_at DESC LIMIT 1",
+      [root],
+    );
+    const m = rows[0];
+    return m && { mergeId: m.id, from: m.from_id, into: root, keys: m.keys, at: m.merged_at, confirmedBy: m.confirmed_by };
+  }
+
+  /** Whether that event already undid a merge: an event run again must not undo an earlier one. */
+  async undoneBy(tx: Tx, event: string): Promise<boolean> {
+    return !!(await pgTx(tx).query("SELECT 1 FROM session_merges WHERE undo_event = $1", [event])).rowCount;
+  }
+
+  /**
+   * A user's request to delete the body: of this session and of all merged with it, recorded under `actor`. Returns how
+   * many entries; undefined, with nothing deleted, when `may` refuses the audience of one.
+   */
+  async erase(tx: Tx, sessionId: string, actor: string, may: (source: Audience) => boolean = () => true): Promise<number | undefined> {
     const root = await this.lockRoot(tx, sessionId);
+    // Under the lock: no append slips in between the check and the delete.
+    if (!(await this.audiences(tx, root)).every(may)) return undefined;
     const { rowCount } = await pgTx(tx).query(`${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree)`, [root]);
+    await pgTx(tx).query("INSERT INTO session_erasures (session_id, erased_by, entries) VALUES ($1, $2, $3)", [root, actor, rowCount ?? 0]);
     return rowCount ?? 0;
   }
 
@@ -211,7 +248,7 @@ export class PgSessions implements Sessions {
   }
 
   /** Both sessions, locked in id order so that two merges cannot deadlock. */
-  private async lock(tx: Tx, ids: [string, string]) {
+  async lockPair(tx: Tx, ids: [string, string]) {
     const { rows } = ids.every((id) => UUID.test(id))
       ? await pgTx(tx).query<{ id: string; merged_into: string | null }>("SELECT id, merged_into FROM sessions WHERE id = ANY($1) ORDER BY id FOR UPDATE", [ids])
       : { rows: [] };

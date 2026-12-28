@@ -27,7 +27,7 @@ export type CodeJobReport = z.infer<typeof jobResultSchema>;
 
 export type PublishApi = Pick<
   GitlabApi,
-  "me" | "member" | "project" | "branch" | "file" | "commit" | "mergeRequest" | "mergeRequestFrom" | "createMergeRequest" | "describeMergeRequest"
+  "me" | "member" | "project" | "branch" | "file" | "fileMode" | "commit" | "mergeRequest" | "mergeRequestFrom" | "createMergeRequest" | "describeMergeRequest"
 >;
 
 export interface Published {
@@ -179,6 +179,12 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi; co
     const out: GitlabCommitAction[] = [];
     for (const f of files) {
       const old = f.action === "create" ? undefined : await read(project, f.path, base);
+      // An update keeps the mode, so a link's new content is a new target; a patch need not state the mode.
+      if (old) {
+        const mode = await api.fileMode(project, f.path, base);
+        if (mode === undefined) throw new Refused(`${f.path}: I cannot read its type, so I do not publish it`);
+        if (mode !== "100644" && mode !== "100755") throw new Refused(`${f.path}: only regular files are published, not links or submodules (mode ${mode})`);
+      }
       const content = applyHunks(f, old?.text ?? "");
       out.push({
         action: f.action,

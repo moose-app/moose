@@ -59,7 +59,7 @@ Moose pushes through GitLab's API to a branch `<bot name>/<id>` and refuses a pa
 
 The added lines go through the redaction patterns Moose uses on everything it stores or posts: token shapes, private
 keys, `Bearer …` and `Basic …`, URL passwords, secret-named assignments, `--password`-like flags, `-p…` after a MySQL tool, `-a` after `redis-cli`, `curl -u user:…`, `Cookie` / `Set-Cookie`
-values, values after a Chinese label (`密码：…`), `<password>…</password>`-like elements and attributes, and long random
+values, values after a Chinese label (`密码：…`), `<password>…</password>`-like elements (also with a namespace or attributes) and attributes, and long random
 strings. A quoted value of 6 or more
 characters shortly after a secret-like word counts too. A file's name is checked for token shapes only.
 
@@ -79,7 +79,7 @@ by hand:
   characters compared with a secret-named word;
 - `-u name:value` of a later command on the same line as `curl`
   (`curl … && docker run -u root:wheel`, `curl … | date -u +%H:%M:%S`), unless both halves are numbers;
-- a placeholder such as `<YOUR_PASSWORD>` or `%s` between a Chinese label and Chinese punctuation.
+- a placeholder such as `<YOUR_PASSWORD>` or `%(password)s` between a Chinese label and Chinese punctuation.
 
 **Known misses**:
 

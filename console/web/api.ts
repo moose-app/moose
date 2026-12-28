@@ -24,7 +24,7 @@ export type Item = { at: string } & (
   | { type: "entry"; kind: string; restricted: boolean; body?: unknown }
   | { type: "job"; id: string; kind: string; state: string; attempts: number; runner: string | null }
   | { type: "event"; source: string; kind: string; state: string; attempts: number }
-  | { type: "reply"; platform: string; state: string; url: string | null }
+  | { type: "reply"; platform: string; state: string; url: string | null; reason?: string }
   | { type: "timer"; state: string; dueAt: string }
 );
 
