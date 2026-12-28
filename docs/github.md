@@ -68,7 +68,7 @@ needs no webhook at all.
 - The webhook's `X-Hub-Signature-256` is checked before its body is read. The body only says which comment to read:
   author and text come from GitHub's API.
 - A comment is handled once; editing it does not run it again. Quoted text and code do not count as a mention.
-- Every `reconcileSec`, Moose reads recent comments for those whose webhook never arrived (up to 24 hours back):
+- Every `reconcileSec`, Moose reads recent comments for those whose webhook never arrived (up to 24 hours back; a diff comment in a review left pending over 7 days is found by its webhook alone):
   GitHub does not send a failed delivery again.
 
 ## What Moose posts
