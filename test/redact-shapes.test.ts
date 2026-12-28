@@ -111,6 +111,7 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     ["<db:password>Zq8kfakepw</db:password>", "<db:password>[REDACTED]</db:password>"],
     [`<password a="${"x".repeat(400)}">fakepw99</password>`, `<password a="${"x".repeat(400)}">[REDACTED]</password>`],
     ['<password\n    encrypted="false">fakepw99</password>', '<password\n    encrypted="false">[REDACTED]</password>'],
+    [String.raw`{"body":"<password\n encrypted=\"false\">fakepw99</password>"}`, String.raw`{"body":"<password\n encrypted=\"false\">[REDACTED]</password>"}`],
     ['<ns:password type="x">fakepw99</ns:password>', '<ns:password type="x">[REDACTED]</ns:password>'],
     ["<password >fakepw99</password >", "<password >[REDACTED]</password >"],
     ['<ns:password a="1"><![CDATA[fakepw99]]></ns:password >', '<ns:password a="1"><![CDATA[[REDACTED]]]></ns:password >'],

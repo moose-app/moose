@@ -22,7 +22,7 @@ const ESCAPE = String.raw`(?<=\\[nrt])`;
 
 const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`;
 /** An XML tag, with or without a namespace and attributes, which may wrap. Linear: no run crosses a `<`. */
-const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})(?:\s[^<>]*)?(?<!/)>`;
+const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})(?:(?:\s|\\[nrt])[^<>]*)?(?<!/)>`;
 
 const CURL_FLAG = String.raw`(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?:proxy-)?user)(?:[ \t]+|=|["'][ \t]*,[ \t]*)`;
 /** `uid:gid`, as `docker run -u` takes it, is no password. */
