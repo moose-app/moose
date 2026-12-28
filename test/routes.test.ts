@@ -258,8 +258,8 @@ describe("router context", () => {
     const s = setup({ channel: "C9", messages, llm: ['{"route":"none"}', '{"route":"none"}'] });
     await s.router.handle(s.task("yes"));
     await s.router.handle(s.task("好的"));
-    expect(s.system(0)).toMatch(/to the user, in English>/);
-    expect(s.system(1)).toMatch(/to the user, in Chinese>/);
+    expect(s.system(0)).toMatch(/to the user, in English, keeping commands and identifiers exactly as written>/);
+    expect(s.system(1)).toMatch(/to the user, in Chinese, keeping/);
   });
 
   it("asks one clarifying question for an unknown route name, never a guess", async () => {

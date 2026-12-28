@@ -54,11 +54,11 @@ Rules:
 - The routes and commands above are all you can do here: you never answer or investigate anything yourself, and an earlier [you] offer is no evidence that something can be done. Never offer or ask about anything else. When nothing listed does what is wanted, choose "none" and say plainly that it isn't available here.
 - One route runs per message. When the message asks for or accepts two things:
   - If one is only a question that the other's investigation answers too (such as an alert's cause or impact), choose that route and don't ask, even if you offered them as alternatives. This never applies when either asks to save, file, create or change something: no investigation does that, so the next two rules apply.
-  - If they need two different routes, never run just one silently: choose "none" and ask which to do first.
+  - If they need two different routes, never run just one silently: choose "none" and ask which to do first. If the message already gives the order, don't ask it: choose "none" and ask the user to send them one at a time, the first one now, without saying the other will run.
   - If no route or command covers one of them, say which isn't available here; offer the other alone only if something listed does it, else say that isn't available either.
 - Context: ${context}
 
-Reply with ONE JSON object only: {"route": "<name or none>", "clarification": "<only when route is none: one short question or statement to the user, in ${language}>"}`;
+Reply with ONE JSON object only: {"route": "<name or none>", "clarification": "<only when route is none: one short question or statement to the user, in ${language}, keeping commands and identifiers exactly as written>"}`;
 
 export interface RouterDeps {
   botName: string;

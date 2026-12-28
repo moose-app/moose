@@ -57,6 +57,10 @@ export function parseCommand(text: string): Command | "unreadable" | undefined {
   return { do: "stop", level, scope, reason: reason || "no reason given" };
 }
 
+/** What the router lists, since these are answered before it; nothing where no command is. */
+export const routerCommands = (controls: { service: Pick<WriteControlService, "configured"> } | undefined): string[] =>
+  controls?.service.configured ? [`Stop or resume the bot's writes (SREs only). ${USAGE}`] : [];
+
 export async function status(service: WriteControlService): Promise<string> {
   const { stops, freezes } = await service.state();
   return [
