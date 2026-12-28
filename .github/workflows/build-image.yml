@@ -34,7 +34,7 @@ on:
         value: ${{ jobs.build.outputs.tag }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.branch || github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.branch || github.ref }}-${{ inputs.engine_ref }}
   cancel-in-progress: true
 
 jobs:
@@ -140,6 +140,7 @@ jobs:
           REPO=$(echo "ghcr.io/${GITHUB_REPOSITORY}-review-runner" | tr '[:upper:]' '[:lower:]')
           MOOSE=$(git rev-parse --short=7 HEAD)
           ENGINE=$(git -C engine rev-parse --short=7 HEAD)
+          echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
           echo "engine=${REPO}:engine-${ENGINE}" >> "$GITHUB_OUTPUT"
           echo "image=${REPO}:${MOOSE}-${ENGINE}" >> "$GITHUB_OUTPUT"
 
@@ -156,7 +157,9 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # No cache: a cached apt layer would miss Debian's fixes. The builds are few.
       - name: Build and push the engine
+        id: engine
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: engine
@@ -165,8 +168,7 @@ jobs:
           tags: ${{ steps.meta.outputs.engine }}
           push: true
           platforms: linux/amd64,linux/arm64
-          cache-from: type=gha,scope=review-engine
-          cache-to: type=gha,mode=max,scope=review-engine
+          no-cache: true
 
       - name: Build and push the runner
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -176,12 +178,23 @@ jobs:
           tags: ${{ steps.meta.outputs.image }}
           push: true
           platforms: linux/amd64,linux/arm64
-          build-args: ENGINE_IMAGE=${{ steps.meta.outputs.engine }}
+          build-args: ENGINE_IMAGE=${{ steps.meta.outputs.repo }}@${{ steps.engine.outputs.digest }}
           cache-from: type=gha,scope=review-runner
           cache-to: type=gha,mode=max,scope=review-runner
 
       - name: Scan image for fixed vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+      # Production is arm64; the step above scans the runner's amd64.
+      - name: Scan the arm64 image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
         with:
           image-ref: ${{ steps.meta.outputs.image }}
           severity: CRITICAL,HIGH
