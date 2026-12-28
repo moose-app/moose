@@ -180,8 +180,10 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi; co
     for (const f of files) {
       const old = f.action === "create" ? undefined : await read(project, f.path, base);
       // An update keeps the mode, so a link's new content is a new target; a patch need not state the mode.
-      if (old && !["100644", "100755"].includes((await api.fileMode(project, f.path, base)) ?? "")) {
-        throw new Refused(`${f.path}: links and submodules are not published`);
+      if (old) {
+        const mode = await api.fileMode(project, f.path, base);
+        if (mode === undefined) throw new Refused(`${f.path}: I cannot read its type, so I do not publish it`);
+        if (mode !== "100644" && mode !== "100755") throw new Refused(`${f.path}: only regular files are published, not links or submodules (mode ${mode})`);
       }
       const content = applyHunks(f, old?.text ?? "");
       out.push({

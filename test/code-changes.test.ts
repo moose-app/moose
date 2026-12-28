@@ -303,9 +303,9 @@ describe("publishing over an existing link", () => {
   const index = /^index .*\n/m;
   it.each([
     ["as git writes it", (d: string) => d, "links"],
-    ["without the index line", (d: string) => d.replace(index, ""), "links"],
-    ["with a regular file's mode", (d: string) => d.replace(/ 120000$/m, " 100644"), "links"],
-    ["as a deletion of a regular file", (d: string) => d.replace(index, "deleted file mode 100644\n").replace(/^\+(?!\+).*\n\\.*\n/m, "").replace("+1 @@", "+0,0 @@"), "links"],
+    ["without the index line", (d: string) => d.replace(index, ""), "regular files"],
+    ["with a regular file's mode", (d: string) => d.replace(/ 120000$/m, " 100644"), "regular files"],
+    ["as a deletion of a regular file", (d: string) => d.replace(index, "deleted file mode 100644\n").replace(/^\+(?!\+).*\n\\.*\n/m, "").replace("+1 @@", "+0,0 @@"), "regular files"],
   ])("is refused %s", async (_, forge, why) => {
     const { git, base, diff } = repository();
     const written: unknown[] = [];
@@ -322,6 +322,44 @@ describe("publishing over an existing link", () => {
     const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: 2 }) });
     const patch = { base, diff: Buffer.from(forge(diff)).toString("base64") };
     await expect(publisher.publish(change, { id: "j1", base }, { status: "finished", checks: [], patch }, { gate: async () => undefined, committed: async () => {} })).rejects.toThrow(why);
+    expect(written).toEqual([]);
+  });
+
+  /** Publishes an update or deletion of `values.yaml`, whose mode GitLab reports as `mode`. */
+  async function publish(mode: string | undefined, diff: string) {
+    const written: { actions: { action: string }[] }[] = [];
+    const api = {
+      me: async () => ({ id: 1, username: "bot" }),
+      member: async () => ({ state: "active", access_level: 30 }),
+      project: async () => ({ default_branch: "main", visibility: "private" }),
+      branch: async () => undefined,
+      file: async () => ({ content: Buffer.from("a: 1\n").toString("base64"), last_commit_id: "c" }),
+      fileMode: async () => mode,
+      commit: async (_p: string, c: { actions: { action: string }[] }) => (written.push(c), { id: "b".repeat(40) }),
+      createMergeRequest: async () => ({ iid: 1, web_url: "https://gitlab.example.com/group/app/-/merge_requests/1" }),
+      mergeRequests: async () => [],
+    } as unknown as PublishApi;
+    const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: 2 }) });
+    const base = "a".repeat(40);
+    const done = publisher.publish(change, { id: "j1", base }, { status: "finished", checks: [], patch: { base, diff: Buffer.from(diff).toString("base64") } }, { gate: async () => undefined, committed: async () => {} });
+    return { written, done };
+  }
+  const update = "diff --git a/values.yaml b/values.yaml\n--- a/values.yaml\n+++ b/values.yaml\n@@ -1 +1 @@\n-a: 1\n+a: 2\n";
+  const remove = "diff --git a/values.yaml b/values.yaml\ndeleted file mode 100644\n--- a/values.yaml\n+++ /dev/null\n@@ -1 +0,0 @@\n-a: 1\n";
+
+  it.each([
+    ["update", "100644", update],
+    ["update", "100755", update],
+    ["delete", "100644", remove],
+  ])("publishes the %s of a file of mode %s", async (action, mode, diff) => {
+    const { written, done } = await publish(mode, diff);
+    await done.catch(() => {}); // what follows the commit is not faked
+    expect(written[0]?.actions.map((a) => a.action)).toEqual([action]);
+  });
+
+  it("publishes nothing when the file's mode cannot be read", async () => {
+    const { written, done } = await publish(undefined, update);
+    await expect(done).rejects.toThrow("cannot read its type");
     expect(written).toEqual([]);
   });
 
