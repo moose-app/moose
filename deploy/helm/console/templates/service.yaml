@@ -1,3 +1,4 @@
+{{- if ne .Values.auth "port-forward" }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -7,6 +8,7 @@ spec:
   selector: {{- include "console.selectorLabels" . | nindent 4 }}
   ports:
     - { name: http, port: 80, targetPort: http }
+{{- end }}
 {{- if .Values.ingress.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -34,6 +36,19 @@ spec:
               service:
                 name: {{ include "console.fullname" . }}
                 port: { name: http }
+{{- end }}
+{{- if eq .Values.auth "port-forward" }}
+# No ingress from anywhere; a port-forward does not pass through the network policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "console.fullname" . }}
+  labels: {{- include "console.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "console.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress: []
 {{- end }}
 {{- with .Values.networkPolicy.from }}
 ---

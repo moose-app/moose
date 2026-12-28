@@ -5,6 +5,11 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# oidc: sign in with the company's SSO.
+# port-forward: NO SIGN-IN. No Service or Ingress; the Pod listens on loopback only, so whoever may port-forward to it
+# reads every task. Set only apiUrl, existingSecret, image (and traceUrl); see console/README.md.
+auth: oidc
+
 publicUrl: ""        # required: the origin users open, e.g. https://console.example.com
 apiUrl: ""           # required: the bot's in-cluster port, e.g. http://moose:3001
 oidc:
@@ -19,7 +24,7 @@ sessionHours: 8      # 1 to 24: how long a sign-in lasts, and so how long a remo
 notes: false         # true: signed-in users may add notes
 traceUrl: ""         # optional; see console/README.md
 
-# Required: a Secret with MOOSE_API_KEY, CONSOLE_OIDC_CLIENT_SECRET and CONSOLE_SESSION_SECRET.
+# Required: a Secret with MOOSE_API_KEY, CONSOLE_OIDC_CLIENT_SECRET and CONSOLE_SESSION_SECRET (port-forward: the first only).
 existingSecret: ""
 
 ingress:
