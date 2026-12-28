@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pino } from "pino";
+import { redact } from "../src/integrations/redact.js";
 import { loadConfig } from "../src/config/index.js";
 import { instants } from "../src/config/write-controls.js";
 import { createPortServer } from "../src/entries/http.js";
@@ -314,7 +315,7 @@ describe("the write controls API", () => {
 
 describe("write controls configuration", () => {
   const load = (yaml: string) =>
-    loadConfig({ NEOTAGS_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x" }, () => yaml);
+    loadConfig({ NEOTAGS_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x", READ_KEY: "r".repeat(32) }, () => yaml);
   const db = "database: { urlFromEnv: DB }\n";
 
   it("reads freezes in their own time zone", () => {
@@ -357,11 +358,11 @@ describe("write controls configuration", () => {
   it("knows the configured clusters, the action types and the catalog's services", () => {
     const make = (yaml: string, catalog?: { names: () => string[] }) =>
       createWriteControls({ cfg: load(db + yaml), db: new MemoryDatabase(), post: async () => {}, log, ...(catalog && { catalog }) })!.service;
-    const full = make("catalog: { path: c.yaml }\nactions: { clusters: { prod1: { environment: production, namespaces: [a] } } }\nwriteControls: { nonProdClusters: [dev1] }", { names: () => ["api"] });
+    const full = make("catalog: { path: c.yaml }\nactions: { clusters: { prod1: { environment: production, namespaces: [a] } } }\nclusterReaders: { clusters: { read1: { keyFromEnv: READ_KEY } } }\nwriteControls: { nonProdClusters: [dev1] }", { names: () => ["api"] });
     for (const scope of [{ cluster: "prod1" }, { service: "api" }, { actionType: "restart_deployment" }, { actionType: "code" }]) expect(full.warning({ level: "writes", scope })).toBeUndefined();
     for (const scope of [{ service: "Api" }, { actionType: "restart" }]) expect(full.warning({ level: "writes", scope })).toContain("unknown");
     // Neither a cluster Moose only reads nor a non-production one takes actions.
-    for (const cluster of ["prod2", "dev1"]) expect(full.warning({ level: "actions", scope: { cluster } })).toContain("no action runs in cluster");
+    for (const cluster of ["prod2", "dev1", "read1"]) expect(full.warning({ level: "actions", scope: { cluster } })).toContain("no action runs in cluster");
     const bare = make("writeControls: { nonProdClusters: [dev1] }");
     expect(bare.warning({ level: "writes", scope: { cluster: "prod2", service: "x" } })).toBeUndefined();
   });
@@ -422,7 +423,8 @@ describe("a stop that names an unknown value", () => {
   });
 
   it("echoes no secret typed as a value, and lists a long configured name whole", () => {
-    const name = "payments-settlement-Reconciler-v2x9Qk7";
+    const name = "payments-Reconciler-Z7qXw2Lk9Rt4Vb8Nm3";
+    expect(redact(name).text).not.toBe(name);
     const token = `ghp_${"a1B2c3D4e5F6g7H8i9J0".repeat(2).slice(0, 36)}`;
     const warning = make(() => ({ service: [name] })).service.warning({ level: "actions", scope: { service: token } })!;
     expect(warning).not.toContain(token);

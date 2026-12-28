@@ -87,7 +87,7 @@ export class WriteControlService {
       const what = field === "cluster" ? "no action runs in cluster" : `unknown ${name}`;
       return [`${what} ${code(redact(value).text)} (known: ${sorted.slice(0, MAX_LISTED).map(code).join(", ")}${more})`];
     });
-    const problems = unknown.length ? [`${unknown.join("; ")}. Values are compared exactly: check the spelling and stop again`] : [];
+    const problems = unknown.length ? [`${unknown.join("; ")}. Values are compared exactly: if one is misspelt, stop again`] : [];
     const type = scope.actionType;
     if (level === "actions" && type !== undefined && (WRITE_ONLY as readonly string[]).includes(type)) problems.push(`\`stop actions\` does not cover ${code(type)}: use \`stop writes action=${type}\``);
     if (!problems.length) return undefined;
