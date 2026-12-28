@@ -76,7 +76,9 @@ by hand:
 - a quoted word after such a name: `credentials: "include"`;
 - the same under camelCase keys (`authToken: string;`), and keys like `existingSecret: my-app-secret`;
 - a call or function after `:=` or `=>` (`token := r.Header.Get(…)`), and, outside code files, anything of 6 or more
-  characters compared with a secret-named word.
+  characters compared with a secret-named word;
+- `-u name:value` of a later command on the same line as `curl`
+  (`curl … && docker run -u root:wheel`, `curl … | date -u +%H:%M:%S`), unless both halves are numbers.
 
 It matches patterns and is not a secret scanner: review the diff before merging.
 

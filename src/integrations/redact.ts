@@ -17,6 +17,9 @@ function value(min: number): string {
   const quoted = (q: string) => String.raw`(?<=(?<!\\)${q})(?:(?![\s+),])[^${q}\r\n]{${min},}|[+),][^${q}\s]{${min - 1},}(?=${q}))`;
   return String.raw`(?:(?<=\\")(?:[^"\\\r\n]|\\[^"\r\n]){${min},}|(?<=\\')[^'\\\r\n]{${min},}|${quoted('"')}|${quoted("'")}|(?<!["'])(?!-)(?:(?!\\["'])[^\s"'\x60]){${Math.max(min, 4)},})`;
 }
+/** Before a word: also a line break or tab written as an escape (`\nCookie:`). */
+const ESCAPE = String.raw`(?<=\\[nrt])`;
+
 const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`;
 /** An XML tag, with or without a namespace. */
 const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})>`;
@@ -32,20 +35,20 @@ const IDS = String.raw`(?!(?:\\?["'])?\d+(?:\\?["'])?:(?:\\?["'])?\d+(?![^\s"'\x
  */
 const CURL_USERS = [
   // "user:password"
-  ...['"', "'"].map((q) => [String.raw`\\?${q}[^\s:"']{0,100}:`, q] as const),
+  ...['"', "'"].map((q) => [String.raw`\\?${q}[^:${q}\r\n]{0,100}:`, q] as const),
   // user:"password", "user":password
-  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"[^"\s:\\]{0,100}\\?"|\\?'[^'\s:\\]{0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const),
+  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"(?:[^":\\\r\n]|\\(?!")){0,100}\\?"|\\?'(?:[^':\\\r\n]|\\(?!')){0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const),
 ].map(([user, q]) => {
   const password = q ? String.raw`(?:(?!\\?${q})[^\r\n]){3,}` : String.raw`(?:(?!\\["'])[^\s"'\x60]){3,}`;
-  return new RegExp(String.raw`(\bcurl\b(?:(?!curl\b)(?:[^\r\n]|\\\r?\n)){0,300}?${CURL_FLAG}${IDS}${user})(?!${REFERENCE})${password}`, "g");
+  return new RegExp(String.raw`((?:\b|${ESCAPE})curl\b(?:(?!curl\b)(?:[^\r\n]|\\\r?\n)){0,300}?${CURL_FLAG}${IDS}${user})(?!${REFERENCE})${password}`, "g");
 });
 
 // A Chinese label for a password, key or token. The value is ASCII; a quote or comma ends it only where the text
 // around it goes on, and `<` where a Slack link begins.
 const ZH_LABEL = String.raw`(?:密码|口令|密钥|秘钥|令牌)`;
 const ZH_CHAR = String.raw`(?:(?!["'\x60](?:[,}\])\s]|$)|,["'\s]|\\["'nrt]|<(?:https?:|mailto:|[/#@!]))[!-~])`;
-/** Where a sentence goes on: Chinese punctuation, or `.,;:!?` with no more ASCII after it. */
-const ZH_END = String.raw`(?=$|[^!-~]|[.,;:!?](?![!-~]))`;
+/** Where a sentence goes on: Chinese punctuation, or `.,;:` with no more ASCII after it. */
+const ZH_END = String.raw`(?=$|[^!-~]|[.,;:](?![!-~]))`;
 /** A braced reference or an ALL_CAPS variable may end a sentence; `$ecret…!` may be a password. */
 const ZH_REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\{\{[^{}"'\r\n]{0,200}\}\}|#?\{[\w.]+\}|\$[A-Z][A-Z0-9_]*|[A-Z]+_[A-Z_]+)${ZH_END}`;
 /** Not a value: a variable or its name, a link, a string concatenation. */
@@ -57,7 +60,7 @@ const mixed = (s: string) => [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9._/:-]/].fi
 // Attributes, short values, references and code (`f(x)`) stay.
 const COOKIE_NAME = String.raw`[\w.[\]!#$%&*+^|~-]+`;
 /** Also `http_cookie`, not `sessionCookie`. */
-const COOKIE_KEY = String.raw`(?<![A-Za-z0-9])(?:set[-_])?cookie(?:\\?["'])?[ \t]*:[ \t]*`;
+const COOKIE_KEY = String.raw`(?:(?<![A-Za-z0-9])|${ESCAPE})(?:set[-_])?cookie(?:\\?["'])?[ \t]*:[ \t]*`;
 const COOKIE_HEADERS = new RegExp(String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ \t]*)?)?)`, "i");
 // A space may separate only where the name follows it at once: skipping quotes and spaces after each would rescan a run.
 function cookiePair(separator: string, space = ""): RegExp {
@@ -128,7 +131,7 @@ const PATTERNS: Pattern[] = [
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
-    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,})?/gi,
+    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)(?!(?:(?:(?:set|http)[-_]){0,2}cookie:|redis-cli)(?![^\s"'`,;]))[^\s"'`,;]{6,})?/gi,
     replace: `$1$2${MARK}`,
     needs: 2,
   },
@@ -138,7 +141,7 @@ const PATTERNS: Pattern[] = [
   // no other pattern.
   {
     name: "redis-password",
-    re: new RegExp(`\\b(redis-cli\\b[^\\r\\n]{0,200}?(?:[ \\t]|["'],[ \\t]*["'])(?:-a|--pass)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE})${value(3)}`, "g"),
+    re: new RegExp(`((?:\\b|${ESCAPE})redis-cli\\b[^\\r\\n]{0,200}?(?:[ \\t]|["'],[ \\t]*["'])(?:-a|--pass)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE})${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
   ...CURL_USERS.map((re) => ({ name: "curl-user", re, replace: `$1${MARK}` })),

@@ -159,6 +159,24 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     expect(redact("curl x && docker run -u root:rootgroup img").text).toBe("curl x && docker run -u root:[REDACTED] img");
   });
 
+  it.each([
+    [String.raw`GET /\r\nCookie: sid=fakeSESSIONvalue`, String.raw`GET /\r\nCookie: sid=[REDACTED]`],
+    [String.raw`200\nSet-Cookie: sid=fakeSESSIONvalue\r\n`, String.raw`200\nSet-Cookie: sid=[REDACTED]\r\n`],
+    [String.raw`run:\ncurl -u a:fakepw99 x`, String.raw`run:\ncurl -u a:[REDACTED] x`],
+    [String.raw`run:\tredis-cli -a fakepw99`, String.raw`run:\tredis-cli -a [REDACTED]`],
+    ['curl -u "John Doe":fakepw99 x', 'curl -u "John Doe":[REDACTED] x'],
+    [String.raw`curl -u "CORP\\John Doe":'fakepw99' x`, String.raw`curl -u "CORP\\John Doe":'[REDACTED]' x`],
+    [String.raw`curl -u "CORP\John Doe:fakepw99" x`, String.raw`curl -u "CORP\John Doe:[REDACTED]" x`],
+    ["invalid csrf token: Cookie: csrftoken=fakeCSRFvalue99", "invalid csrf token: Cookie: csrftoken=[REDACTED]"],
+    ["bad token: Set-Cookie: sid=fakeSESSIONvalue", "bad token: Set-Cookie: sid=[REDACTED]"],
+    ["wrong password: redis-cli -a fakepw99", "wrong password: redis-cli -a [REDACTED]"],
+    ["password: Cookie:fakeS3cretValue", "password: [REDACTED]"],
+    ["密码：$ecret!", "密码：[REDACTED]"],
+    ["密码：DB_PASSWORD?", "密码：[REDACTED]"],
+  ])("redacts %s", (input, out) => {
+    expect(redact(input).text).toBe(out);
+  });
+
   // A label before a key and its value hides neither from the older patterns.
   it.each([
     "密码：password: hunter2hunter2",
@@ -245,6 +263,10 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     "密码：$DB_PASSWORD（见环境变量）",
     "密钥：DB_SECRET_KEY, 见配置",
     "密码：DB_PASSWORD.",
+    "密码：${DB_PASSWORD}？",
+    "密码：DB_PASSWORD！",
+    'curl -u "$API USER":"$API_PASS" x',
+    'curl -u "admin" https://api.example.com:8443/x',
     "密码：${{ secrets.PW }}。",
   ])("keeps %s", (input) => {
     expect(redact(input).text).toBe(input);
