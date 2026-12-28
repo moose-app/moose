@@ -358,8 +358,10 @@ describe("write controls configuration", () => {
     const make = (yaml: string, catalog?: { names: () => string[] }) =>
       createWriteControls({ cfg: load(db + yaml), db: new MemoryDatabase(), post: async () => {}, log, ...(catalog && { catalog }) })!.service;
     const full = make("catalog: { path: c.yaml }\nactions: { clusters: { prod1: { environment: production, namespaces: [a] } } }\nwriteControls: { nonProdClusters: [dev1] }", { names: () => ["api"] });
-    for (const scope of [{ cluster: "prod1" }, { cluster: "dev1" }, { service: "api" }, { actionType: "restart_deployment" }, { actionType: "code" }]) expect(full.warning({ level: "writes", scope })).toBeUndefined();
-    for (const scope of [{ cluster: "prod2" }, { service: "Api" }, { actionType: "restart" }]) expect(full.warning({ level: "writes", scope })).toContain("unknown");
+    for (const scope of [{ cluster: "prod1" }, { service: "api" }, { actionType: "restart_deployment" }, { actionType: "code" }]) expect(full.warning({ level: "writes", scope })).toBeUndefined();
+    for (const scope of [{ service: "Api" }, { actionType: "restart" }]) expect(full.warning({ level: "writes", scope })).toContain("unknown");
+    // Neither a cluster Moose only reads nor a non-production one takes actions.
+    for (const cluster of ["prod2", "dev1"]) expect(full.warning({ level: "actions", scope: { cluster } })).toContain("no action runs in cluster");
     const bare = make("writeControls: { nonProdClusters: [dev1] }");
     expect(bare.warning({ level: "writes", scope: { cluster: "prod2", service: "x" } })).toBeUndefined();
   });
@@ -385,7 +387,7 @@ describe("a stop that names an unknown value", () => {
     for (const [typed, name] of [["cluster=c9", "cluster"], ["action=restart", "action"], ["service=API", "service"]]) {
       const reply = await s.command(`stop ${typed}`, A, false);
       expect(reply).toContain("Recorded a stop");
-      expect(reply).toContain(`unknown ${name} \`${typed!.split("=")[1]}\` (known: `);
+      expect(reply).toContain(`${name === "cluster" ? "no action runs in cluster" : `unknown ${name}`} \`${typed!.split("=")[1]}\` (known: `);
     }
     expect((await s.service.state()).stops).toHaveLength(3);
   });
@@ -397,7 +399,7 @@ describe("a stop that names an unknown value", () => {
     await port.listen(0, "127.0.0.1");
     try {
       const r = await fetch(`http://127.0.0.1:${(port.server.address() as { port: number }).port}${API_PREFIX}/stop`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ scope: { cluster: "c9" } }) });
-      expect(await r.json()).toEqual({ stopId: (await s.service.state()).stops[0]!.id, warning: expect.stringContaining("unknown cluster `c9`") });
+      expect(await r.json()).toEqual({ stopId: (await s.service.state()).stops[0]!.id, warning: expect.stringContaining("no action runs in cluster `c9`") });
     } finally {
       await port.close(0);
     }
@@ -417,6 +419,14 @@ describe("a stop that names an unknown value", () => {
     expect(reply).toContain("Recorded a stop");
     expect(reply).toContain("use `stop writes action=kb`");
     await vi.waitFor(() => expect(posts[0]).toMatch(/recorded a stop of \*actions\*[\s\S]*stop writes action=kb/));
+  });
+
+  it("echoes no secret typed as a value, and lists a long configured name whole", () => {
+    const name = "payments-settlement-Reconciler-v2x9Qk7";
+    const token = `ghp_${"a1B2c3D4e5F6g7H8i9J0".repeat(2).slice(0, 36)}`;
+    const warning = make(() => ({ service: [name] })).service.warning({ level: "actions", scope: { service: token } })!;
+    expect(warning).not.toContain(token);
+    expect(warning).toContain(`\`${name}\``);
   });
 
   it("echoes no mention or formatting, and bounds what it lists", () => {

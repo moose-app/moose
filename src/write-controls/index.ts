@@ -29,8 +29,7 @@ function known(cfg: Config, catalog: Pick<CatalogStore, "names"> | undefined): K
   // Only an action names a cluster, and only these take actions.
   const clusters = Object.keys(cfg.actions.clusters);
   return {
-    // nonProdClusters alone is not the list of clusters.
-    ...(clusters.length && { cluster: [...new Set([...clusters, ...cfg.writeControls.nonProdClusters])] }),
+    ...(clusters.length && { cluster: clusters }),
     ...(catalog && { service: catalog.names() }),
     actionType: [RESTART, ...WRITE_ONLY],
   };

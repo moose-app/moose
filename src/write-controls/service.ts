@@ -83,7 +83,9 @@ export class WriteControlService {
       const sorted = [...list].sort((a, b) => near(b) - near(a) || a.localeCompare(b));
       const more = sorted.length > MAX_LISTED ? ` and ${sorted.length - MAX_LISTED} more` : "";
       const name = field === "actionType" ? "action" : field;
-      return [`unknown ${name} ${code(redact(value).text)} (known: ${sorted.slice(0, MAX_LISTED).map(code).join(", ")}${more})`];
+      // A cluster Moose only reads is spelt right: the point is that no action runs there.
+      const what = field === "cluster" ? "no action runs in cluster" : `unknown ${name}`;
+      return [`${what} ${code(redact(value).text)} (known: ${sorted.slice(0, MAX_LISTED).map(code).join(", ")}${more})`];
     });
     const problems = unknown.length ? [`${unknown.join("; ")}. Values are compared exactly: check the spelling and stop again`] : [];
     const type = scope.actionType;

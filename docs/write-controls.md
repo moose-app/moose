@@ -21,7 +21,7 @@ the API's `warning` name it and up to 20 known ones. They also say when a `stop 
 
 | Field | Known values | Not checked when |
 |---|---|---|
-| `cluster` | `actions.clusters`, `writeControls.nonProdClusters` | `actions.clusters` is empty |
+| `cluster` | `actions.clusters`, where actions run | `actions.clusters` is empty |
 | `service` | the service catalog's names | no catalog is loaded |
 | `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code` | |
 
