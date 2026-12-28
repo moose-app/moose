@@ -177,6 +177,25 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     expect(redact(input).text).toBe(out);
   });
 
+  // An assigned value takes neither a command nor the header on the next line of escaped text.
+  it.each([
+    ["API_TOKEN=$(curl -s -u admin:fakepw99 https://api.example.com)", "API_TOKEN=$(curl -s -u admin:[REDACTED] https://api.example.com)"],
+    ["SECRET=$(redis-cli -a fakepw99 get k)", "SECRET=$(redis-cli -a [REDACTED] get k)"],
+    ["bad token: /usr/bin/curl -u a:fakepw99 x", "bad token: /usr/bin/curl -u a:[REDACTED] x"],
+    ["token: ./bin/redis-cli -a fakepw99", "token: ./bin/redis-cli -a [REDACTED]"],
+    ["token=`curl -u a:fakepw99 x`", "token=`curl -u a:[REDACTED] x`"],
+    [String.raw`X-Auth-Token: abc123\r\nCookie: sid=fakeSESSIONvalue`, String.raw`X-Auth-Token: [REDACTED]\r\nCookie: sid=[REDACTED]`],
+    [String.raw`X-Auth-Token: \r\nCookie: sid=fakeSESSIONvalue`, String.raw`X-Auth-Token: \r\nCookie: sid=[REDACTED]`],
+    [String.raw`token=abc\nredis-cli -a fakepw99`, String.raw`token=[REDACTED]\nredis-cli -a [REDACTED]`],
+    [String.raw`token=abc123\\ncurl -u a:fakepw99 x`, String.raw`token=[REDACTED]\\ncurl -u a:[REDACTED] x`],
+    ["invalid token: Cookie:a=1; sid=fakeSESSIONvalue", "invalid token: Cookie:a=1; sid=[REDACTED]"],
+    ["token=curlfakeS3cret", "token=[REDACTED]"],
+    [String.raw`token=fakeS3cret\nmore`, "token=[REDACTED]"],
+    [`curl -u "+15551234567":'fakepw99' x`, `curl -u "+15551234567":'[REDACTED]' x`],
+  ])("redacts %s", (input, out) => {
+    expect(redact(input).text).toBe(out);
+  });
+
   // A label before a key and its value hides neither from the older patterns.
   it.each([
     "密码：password: hunter2hunter2",
@@ -267,6 +286,9 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     "密码：DB_PASSWORD！",
     'curl -u "$API USER":"$API_PASS" x',
     'curl -u "admin" https://api.example.com:8443/x',
+    'cmd = "curl -u " + user + ":" + password + " " + url',
+    'cmd = "curl -u "+user+":"+password',
+    "cmd = 'curl -u '+user+':'+password",
     "密码：${{ secrets.PW }}。",
   ])("keeps %s", (input) => {
     expect(redact(input).text).toBe(input);

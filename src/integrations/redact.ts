@@ -28,6 +28,9 @@ const CURL_FLAG = String.raw`(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?
 /** `uid:gid`, as `docker run -u` takes it, is no password. */
 const IDS = String.raw`(?!(?:\\?["'])?\d+(?:\\?["'])?:(?:\\?["'])?\d+(?![^\s"'\x60\\,\]]))`;
 
+/** A quoted user does not begin like the rest of an expression (`"curl -u " + user + ":"`). */
+const NOT_CODE = String.raw`(?![ \t),]|\+[^"'\r\n]{0,100}[+ \t]\\?["'])`;
+
 /**
  * `curl -u user:password`, the pair quoted whole or each half by itself; the user may be empty. The text before the
  * flag is not parsed, so a later command's `-u a:b` on the line is taken too. It stops at the next `curl`, to stay
@@ -37,7 +40,7 @@ const CURL_USERS = [
   // "user:password"
   ...['"', "'"].map((q) => [String.raw`\\?${q}[^:${q}\r\n]{0,100}:`, q] as const),
   // user:"password", "user":password
-  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"(?:[^":\\\r\n]|\\(?!")){0,100}\\?"|\\?'(?:[^':\\\r\n]|\\(?!')){0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const),
+  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"${NOT_CODE}(?:[^":\\\r\n]|\\(?!")){0,100}\\?"|\\?'${NOT_CODE}(?:[^':\\\r\n]|\\(?!')){0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const),
 ].map(([user, q]) => {
   const password = q ? String.raw`(?:(?!\\?${q})[^\r\n]){3,}` : String.raw`(?:(?!\\["'])[^\s"'\x60]){3,}`;
   return new RegExp(String.raw`((?:\b|${ESCAPE})curl\b(?:(?!curl\b)(?:[^\r\n]|\\\r?\n)){0,300}?${CURL_FLAG}${IDS}${user})(?!${REFERENCE})${password}`, "g");
@@ -89,6 +92,14 @@ function redactCookies(first: string, rest: string, mark: (pair: string, prefix:
   return parts.join("").slice(first.length);
 }
 
+// Where a form below begins: `Cookie:` (not `cookie:opaque`), or curl or redis-cli, also in `$(…)` or by its path.
+const COMMAND = String.raw`(?:\$\(|\x60)?(?:[^\s"'\x60,;/=:\\]{0,100}\/){0,20}(?:curl|redis-cli)(?![\w-])`;
+const ANCHOR = String.raw`(?:(?:(?:set|http)[-_]){0,2}cookie:(?:(?![^\s"'\x60,;])|(?=[\w.[\]-]{1,100}[=;]))|${COMMAND})`;
+/** A character of an assigned value, which ends before an anchor on the next line of escaped text (`\r\nCookie:`). */
+const ASSIGNED = String.raw`(?!(?:\\{1,4}[nrt]){1,2}${ANCHOR})[^\s"'\x60,;]`;
+/** 6 or more characters, or any that such a line break cuts off. An anchor itself is no value. */
+const ASSIGNED_VALUE = String.raw`(?!${ANCHOR})(?:(?:${ASSIGNED})+(?=(?:\\{1,4}[nrt]){1,2}${ANCHOR})|(?:${ASSIGNED}){6,})`;
+
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
 // (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
@@ -131,7 +142,10 @@ const PATTERNS: Pattern[] = [
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
-    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)(?!(?:(?:(?:set|http)[-_]){0,2}cookie:|redis-cli)(?![^\s"'`,;]))[^\s"'`,;]{6,})?/gi,
+    re: new RegExp(
+      String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)${ASSIGNED_VALUE})?`,
+      "gi",
+    ),
     replace: `$1$2${MARK}`,
     needs: 2,
   },
