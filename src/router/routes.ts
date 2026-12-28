@@ -8,6 +8,7 @@ import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type Admiss
 import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type SlackIdentityReader } from "../identity/commands.js";
 import { TASKS_TRIGGERS, TASKS_USAGE, type TaskCommands } from "../tasks/commands.js";
 import { HANDOVER_TRIGGERS, HANDOVER_USAGE } from "../handover/commands.js";
+import { SESSION_TRIGGERS, SESSION_USAGE } from "../sessions/commands.js";
 import { INCIDENT_TRIGGERS, INCIDENT_USAGE } from "../incident-record/commands.js";
 import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
 import { MERGE_COMMAND, SPLIT_COMMAND, TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
@@ -72,6 +73,7 @@ export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   tasks: TASKS_TRIGGERS,
   "code-change": CHANGE_TRIGGERS,
   handover: HANDOVER_TRIGGERS,
+  session: SESSION_TRIGGERS,
   "incident-record": INCIDENT_TRIGGERS,
   "ticket-create": ["(?:create|file|open|draft)(?: a| the)?(?: jira)?(?: ticket| task| issue)(?: for this| from this| from this thread)?", "建单", "提单", "建(?:个|一个)?(?:jira|工单|任务)(?:单)?"],
   "service-owner": OWNER_QUESTIONS,
@@ -228,6 +230,22 @@ export function handoverRoute(hooks: () => { run(task: Task): Promise<string> } 
     name: "handover",
     kind: "code",
     description: `Hand a task over to a colleague: ${HANDOVER_USAGE}`,
+    triggers: [],
+    available: () => !!hooks(),
+    offered: () => false,
+    async run(task) {
+      const h = hooks();
+      if (h) await replyToSender(notifier, task, await h.run(task));
+    },
+  };
+}
+
+/** `session merge|undo|delete` (src/sessions/commands.ts), answered to the sender alone, never chosen by the model. */
+export function sessionRoute(hooks: () => { run(task: Task): Promise<string> } | undefined, notifier: Notifier): Route {
+  return {
+    name: "session",
+    kind: "code",
+    description: `Join threads into one session, or delete a session's content: ${SESSION_USAGE}`,
     triggers: [],
     available: () => !!hooks(),
     offered: () => false,

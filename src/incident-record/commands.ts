@@ -251,11 +251,14 @@ export class IncidentRecordCommands {
       doc.dropped += doc.sections[s].length - list.length;
       doc.sections[s] = s === "timeline" ? byTime(doc, list) : list;
     }
-    const saved = await this.o.db.transaction((tx) =>
-      old
+    const saved = await this.o.db.transaction(async (tx) => {
+      // Merged or unmerged since: the record would be kept where the thread no longer looks.
+      const key = sessionKey.slack(here.team, here.channel, here.threadTs);
+      if ((await this.sessions.hold(tx, here.sessionId)) !== here.sessionId || (await this.sessions.find(tx, key)) !== here.sessionId) return undefined;
+      return old
         ? this.records.change(tx, old, { doc, state: "draft", requester: here.user })
-        : this.records.create(tx, { sessionId: here.sessionId, team: here.team, channel: here.channel, threadTs: here.threadTs, requester: here.user, doc }),
-    );
+        : this.records.create(tx, { sessionId: here.sessionId, team: here.team, channel: here.channel, threadTs: here.threadTs, requester: here.user, doc });
+    });
     if (!saved) return CHANGED;
     this.o.log.info({ recordId: saved.id, revision: saved.revision, by: here.user }, "incident record drafted");
     const kept = doc.kept.length && old ? [`_Kept as changed by people: ${doc.kept.join(", ")}._`] : [];

@@ -198,7 +198,7 @@ export class PgTasks {
   /** The session's task, made if it has none; a cancelled one is reopened. */
   async create(tx: Tx, o: { sessionId: string; title: string; source: string; owner?: string; team?: string; actor: string }): Promise<{ id: string; created: boolean; reopened?: boolean }> {
     const db = pgTx(tx);
-    const root = await this.sessions.current(tx, o.sessionId);
+    const root = await this.sessions.hold(tx, o.sessionId);
     // Held to the transaction's end: two callers cannot each give the session, or one merged into it, a task.
     await db.query("SELECT pg_advisory_xact_lock(hashtext('tasks'), hashtext($1))", [root]);
     const existing = await this.ofSession(tx, root);

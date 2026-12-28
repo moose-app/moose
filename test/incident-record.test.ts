@@ -15,6 +15,7 @@ import { ConfluenceApi } from "../src/outbox/confluence.js";
 import { buildRoutes } from "../src/router/registry.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { sessionKey } from "../src/store/sessions.js";
+import type { Tx } from "../src/store/index.js";
 import type { Task } from "../src/task.js";
 import type { TriageMemory } from "../src/triage/followup.js";
 import { WriteRefused } from "../src/write-controls/gate.js";
@@ -225,6 +226,33 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
       cause: [{ text: "The last deploy", evidence: ["M2"] }],
       impact: [{ text: "invented", evidence: ["M99"] }],
     });
+  });
+
+  it("saves no draft when the thread's session is merged or unmerged while the model writes it", async () => {
+    const [mine, other] = await db.transaction(async (tx) => [(await sessions.resolve(tx, sessionKey.slack("T1", "C1", "1000.1"))).sessionId, (await sessions.resolve(tx, sessionKey.slack("T1", "C3", "900.1"))).sessionId]);
+    const drafted = answer;
+    let during: (tx: Tx) => Promise<unknown>;
+    const run = async () => {
+      const racing = new IncidentRecordCommands({
+        db,
+        llm: { chat: async () => (await db.transaction(during), { text: drafted }) } as never,
+        onyx,
+        confluence: {} as never,
+        target: { space: "OPS", parent: "100" },
+        memory: async () => undefined,
+        emailDomains: ["example.com"],
+        log: quiet,
+      });
+      const task: Task = { id: `e${++n}`, source: "slack", actor: { id: "U1" }, text: "write this up", reply: { kind: "slack", channel: "C1", threadTs: "1000.1" }, thread: { ts: "1000.1" }, triggerTs: `2000.${n}`, botUserId: "UBOT" };
+      return (await racing.run(task, slack)).join("\n");
+    };
+    let mergeId = "";
+    during = async (tx) => ({ mergeId } = await sessions.merge(tx, { from: mine!, into: other!, confirmedBy: "u" }));
+    expect(await run()).toContain("record changed");
+    // Now on `other`, which the undo takes the thread off again.
+    during = (tx) => sessions.unmerge(tx, { mergeId, actor: "u" });
+    expect(await run()).toContain("record changed");
+    expect(await rows()).toEqual([]);
   });
 
   it("drafts from the thread's messages and the triage's queries, with code's times and links", async () => {

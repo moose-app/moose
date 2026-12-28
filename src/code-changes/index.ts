@@ -11,7 +11,8 @@ import { answerLang } from "../lang.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { ReplyOutbox } from "../store/replies.js";
-import { KeyTaken, sessionKey, type Sessions } from "../store/sessions.js";
+import type { PgSessions } from "../sessions/pg.js";
+import { KeyTaken, sessionKey } from "../store/sessions.js";
 import type { Task } from "../task.js";
 import { Refused } from "./patch.js";
 import { checksText, createPublisher, jobResultSchema, type PublishApi } from "./publisher.js";
@@ -43,7 +44,7 @@ export interface CodeChangesOptions {
   commentBot: () => Promise<{ id: number }>;
   db: Transactor;
   jobs: WorkspaceJobs;
-  sessions: Pick<Sessions, "resolve" | "bind">;
+  sessions: Pick<PgSessions, "resolve" | "find" | "bind" | "hold">;
   outbox: Pick<ReplyOutbox, "add">;
   /** False under a `writes` stop or a change freeze. */
   mayWrite: (tx: Tx) => Promise<boolean>;
@@ -152,6 +153,8 @@ export function createCodeChanges(o: CodeChangesOptions) {
     try {
       const started = await db.transaction(async (tx) => {
         if (!(await o.mayWrite(tx))) return "stopped";
+        // Merged or unmerged since: the change would be kept where the thread no longer looks.
+        if ((await o.sessions.hold(tx, sessionId)) !== sessionId || (await o.sessions.find(tx, sessionKey.slack(team, channel, threadTs))) !== sessionId) return "moved";
         const live = await findChange(tx, "session_id = $1 AND repo = $2 AND state <> 'closed'", [sessionId, repo]);
         // Someone else's request got here first.
         if (live && live.id !== change?.id) return "busy";
@@ -163,6 +166,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
         return "started";
       });
       if (started === "stopped") return zh ? "写操作目前已停止（stop 或变更冻结），没有开始任何修改。" : "Writes are stopped or frozen right now, so I started nothing.";
+      if (started === "moved") return zh ? "本话题的会话刚刚发生了变化，没有开始任何修改，请重新发送。" : "This thread's session changed while I was setting up, so I started nothing: send it again.";
       if (started === "busy") throw new JobActive("");
     } catch (err) {
       if (!(err instanceof JobActive)) throw err;

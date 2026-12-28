@@ -9,6 +9,7 @@ import { PgInbox } from "../src/inbox/pg.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
+import { sessionKey } from "../src/store/sessions.js";
 import type { Tx } from "../src/store/index.js";
 import type { Task } from "../src/task.js";
 import { PgTasks } from "../src/tasks/store.js";
@@ -121,6 +122,27 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     } as never);
   }
   const failPipeline = (m: Moose, id: number) => Object.assign(m.gitlab.mr!, { head_pipeline: { id, status: "failed", sha: pushed } });
+
+  it("starts nothing when the thread's session is merged or unmerged while it asks GitLab", async () => {
+    const m = setup();
+    const key = sessionKey.slack("T1", "C1", "1.0");
+    const [mine, other] = await tx(async (t) => [(await sessions.resolve(t, key)).sessionId, (await sessions.resolve(t, sessionKey.slack("T1", "C2", "9.0"))).sessionId]);
+    const branch = m.api.branch;
+    let during: ((t: Tx) => Promise<unknown>) | undefined;
+    m.api.branch = async (p, b) => {
+      if (during) await tx(during);
+      during = undefined;
+      return branch(p, b);
+    };
+    let mergeId = "";
+    during = async (t) => ({ mergeId } = await sessions.merge(t, { from: mine!, into: other!, confirmedBy: "u" }));
+    expect(await m.changes.request(task(), messages, slack("public"))).toContain("started nothing");
+    // Now on `other`, which the undo takes the thread off again.
+    during = (t) => sessions.unmerge(t, { mergeId, actor: "u" });
+    expect(await m.changes.request(task(), messages, slack("public"))).toContain("started nothing");
+    expect(await jobSpecs()).toEqual([]);
+    expect(await m.changes.request(task(), messages, slack("public"))).toContain("Working on");
+  });
 
   it("takes requests from SREs in person only, and keeps a private channel's messages out of the job", async () => {
     const m = setup();
