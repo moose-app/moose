@@ -90,7 +90,9 @@ export function createCommands(service: WriteControlService, log: Pick<Logger, "
       if (c.do === "status") return await status(service);
       if (c.do === "stop") {
         const id = await service.stop(user, c);
-        return `:octagonal_sign: Stopped *${c.level}* for ${plain(describeScope(c.scope))}. Stop \`${id}\`.`;
+        const warning = service.warning(c);
+        const done = `:octagonal_sign: ${warning ? "Recorded a stop of" : "Stopped"} *${c.level}* for ${plain(describeScope(c.scope))}. Stop \`${id}\`.`;
+        return warning ? `${done}\n:warning: ${warning}` : done;
       }
       // A post through an app under a person's name may be a program's, an AI agent's included.
       if (viaApp) return "Resume has to be typed by you in Slack, not posted by an app.";

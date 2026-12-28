@@ -144,8 +144,11 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 // Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
 const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
 void database?.start();
+// Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
+// must keep answering without it (docs/design/013 §11).
+const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
 // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
-const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log });
+const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog });
 if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
@@ -226,9 +229,6 @@ const handover =
 let reminders: Poller | undefined;
 const incidentRecords = createIncidentRecords({ cfg, db: database, llm, onyx: () => onyx, gate: writeControls?.gate, memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId), log });
 
-// Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
-// must keep answering without it (docs/design/013 §11).
-const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
 // Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
 const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
 const restarts = createActions({

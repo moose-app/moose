@@ -22,8 +22,13 @@ export class WriteRefused extends Error {
 /** A stop or a freeze, not an unreadable control store, which is a fault to alert on. */
 export const isDeliberate = (err: unknown): err is WriteRefused => err instanceof WriteRefused && err.by !== "unavailable";
 
+/** The action types of these writes; a job's is `code`. */
+export const WRITE_TYPES = ["kb", "ticket", "page"] as const;
+/** Checked as writes alone, which a `stop actions` does not cover. */
+export const WRITE_ONLY = [...WRITE_TYPES, "code"] as const;
+
 /** Throws WriteRefused unless a write of this kind may happen now. */
-export type WriteGate = (actionType: "kb" | "ticket" | "page") => Promise<void>;
+export type WriteGate = (actionType: (typeof WRITE_TYPES)[number]) => Promise<void>;
 
 export function createGate(db: Transactor, controls: WriteControls, log: Pick<Logger, "warn">): WriteGate {
   return async (actionType) => {

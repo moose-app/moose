@@ -16,7 +16,7 @@ paths = [
 # Synthetic secrets used as fixtures for the redaction tests. Scoped to these rules and these files only.
 [[allowlists]]
 description = "redaction test fixtures"
-targetRules = ["curl-auth-header", "generic-api-key", "github-pat"]
+targetRules = ["curl-auth-header", "curl-auth-user", "generic-api-key", "github-pat"]
 paths = ['''test/tools\.test\.ts''', '''test/redact-shapes\.test\.ts''']
 
 # A synthetic relay key the first peer-relay commit used as a test fixture, before the fixtures became repeated

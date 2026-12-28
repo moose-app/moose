@@ -1,11 +1,13 @@
 import type { Logger } from "pino";
+import { RESTART } from "../action-executor/protocol.js";
+import type { CatalogStore } from "../catalog/store.js";
 import type { Config } from "../config/index.js";
 import type { Transactor } from "../store/index.js";
 import { createApi } from "./api.js";
 import { createCommands } from "./commands.js";
-import { createGate, createJobGate } from "./gate.js";
+import { createGate, createJobGate, WRITE_ONLY } from "./gate.js";
 import { PgWriteControls } from "./postgres.js";
-import { WriteControlService } from "./service.js";
+import { WriteControlService, type Known } from "./service.js";
 
 const KEY_MIN_CHARS = 32;
 
@@ -22,18 +24,30 @@ function apiKeys(cfg: Config, env: NodeJS.ProcessEnv): { user: string; key: stri
   });
 }
 
+/** What a stop's scope can name: the configured clusters, the action types and the catalog's services. */
+function known(cfg: Config, catalog: Pick<CatalogStore, "names"> | undefined): Known {
+  // Only an action names a cluster, and only these take actions.
+  const clusters = Object.keys(cfg.actions.clusters);
+  return {
+    ...(clusters.length && { cluster: clusters }),
+    ...(catalog && { service: catalog.names() }),
+    actionType: [RESTART, ...WRITE_ONLY],
+  };
+}
+
 /** Stops and freezes (docs/write-controls.md); undefined without a database, where nothing is gated. */
 export function createWriteControls(o: {
   cfg: Config;
   db: Transactor | undefined;
   post: (channel: string, text: string) => Promise<unknown>;
   log: Logger;
+  catalog?: Pick<CatalogStore, "names">;
   env?: NodeJS.ProcessEnv;
 }) {
   const { cfg, db, log } = o;
   if (!db) return undefined;
   const controls = new PgWriteControls(cfg.writeControls.freezes);
-  const service = new WriteControlService({ cfg: cfg.writeControls, db, controls, post: o.post, log });
+  const service = new WriteControlService({ cfg: cfg.writeControls, db, controls, post: o.post, log, known: () => known(cfg, o.catalog) });
   const keys = apiKeys(cfg, o.env ?? process.env);
   if (!cfg.writeControls.sre.length) log.warn("writeControls.sre is empty: writes are checked, but nobody can stop them");
   return {
