@@ -195,6 +195,8 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
+          # The secret rules flag example text in this SDK's type docs; its dist-info is still scanned.
+          skip-dirs: app/.venv/lib/python3.14/site-packages/anthropic
 
       # Production is arm64; the step above scans the runner's amd64.
       - name: Scan the arm64 image
@@ -206,3 +208,5 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
+          # The secret rules flag example text in this SDK's type docs; its dist-info is still scanned.
+          skip-dirs: app/.venv/lib/python3.14/site-packages/anthropic
