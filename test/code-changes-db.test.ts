@@ -273,6 +273,16 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect(await skips()).toEqual(["no automatic fix: the merge request is merged or closed"]);
   });
 
+  it("records a branch someone else moved before the fix was queued", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    failPipeline(m, 11);
+    m.gitlab.head = { id: "f".repeat(40), message: "theirs" };
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual(["no automatic fix: someone else committed to the branch"]);
+  });
+
   it("fixes the pipeline of a change asked for after a cancel", async () => {
     const m = setup();
     await m.changes.request(task(), [], slack("public"));

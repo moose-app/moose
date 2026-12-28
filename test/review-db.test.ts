@@ -296,6 +296,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     await tx((t) => s.review.handler.dead!(t, [{ payload: { jobId: job.id } }] as never, "403"));
     await s.deliver();
     expect(s.replies("ask")).toEqual([expect.stringContaining("did not finish")]);
+    expect(await skipped()).toEqual(["the review could not be posted"]);
   });
 
   it("cancels the review a push makes stale", async () => {
@@ -305,6 +306,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     await s.deliver();
     expect((await rows<{ state: string }>("SELECT state FROM workspace_jobs"))[0]!.state).toBe("cancelled");
     expect(s.replies("ask")).toEqual([expect.stringContaining("cancelled")]);
+    expect(await skipped()).toEqual(["new commits arrived"]);
   });
 
   it("reviews two merge requests of one Slack thread at once", async () => {
