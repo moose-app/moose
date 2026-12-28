@@ -1,0 +1,4 @@
+image: { repository: ghcr.io/moose-app/moose-console, tag: ci }
+auth: port-forward
+apiUrl: http://moose:3001
+existingSecret: console-secrets

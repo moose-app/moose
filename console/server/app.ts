@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { createAuth, Refused, type User } from "./auth.js";
-import type { Config } from "./config.js";
+import { LOCAL_HOSTS, type Config } from "./config.js";
 
 // The console's one server: the pages, the sign-in, and the task API's reads (and notes, when on) forwarded with the
 // console's key. The browser never gets that key, and reaches nothing of the API that is not listed here.
@@ -32,8 +32,13 @@ export interface Log {
   warn(obj: object, msg: string): void;
 }
 
+const localHost = (host = "") => LOCAL_HOSTS.has(host.toLowerCase().replace(/:\d{1,5}$/, ""));
+
+/** Without sign-in, loopback only: a port-forward reaches it, other Pods do not. */
+export const listen = (server: Server, cfg: Config, done: () => void) => server.listen(cfg.port, cfg.portForward ? "127.0.0.1" : undefined, done);
+
 export function createApp(cfg: Config, webDir: string, log: Log) {
-  const auth = createAuth(cfg);
+  const auth = cfg.portForward ? undefined : createAuth(cfg);
   const file = (name: string) => readFileSync(join(webDir, name));
   const index = file("index.html");
   const assets = new Map(Object.entries(ASSETS).map(([path, type]) => [path, { type, body: file(path.slice(1)) }]));
@@ -86,35 +91,42 @@ export function createApp(cfg: Config, webDir: string, log: Log) {
     if (!url) return void text(res, 400, "bad request");
     const path = url.pathname;
     const get = req.method === "GET";
+    // DNS rebinding: another site's name may resolve to 127.0.0.1, and its page would read as this one.
+    if (!auth && !localHost(req.headers.host)) return void text(res, 403, "open the console as localhost or 127.0.0.1");
     if (path === "/healthz" && get) return void text(res, 200, "ok");
 
     // A browser sends Origin with every POST: another site's page cannot write as the user.
     const sameOrigin = req.headers.origin === cfg.publicUrl.origin;
 
-    if (path === "/auth/login" && get) return auth.login(req, res, url.searchParams.get("next") ?? "/");
-    if (path === "/auth/callback" && get) {
-      try {
-        const who = await auth.callback(req, res, url.searchParams);
-        log.info({ user: who.email }, "signed in");
-      } catch (err) {
-        const refused = err instanceof Refused;
-        log.warn({ err: (err as Error).message, ...(refused && err.detail && { detail: err.detail }) }, "sign-in failed");
-        const why = refused ? `Sign-in refused: ${err.message}.` : "Sign-in failed: the SSO did not answer as expected.";
-        send(res, refused ? 403 : 502, "text/html; charset=utf-8", page(`${escape(why)} <a href="/">Try again</a>`));
+    // No sign-in, so no email: the pages show none.
+    let user: User = { email: "" };
+    if (auth) {
+      if (path === "/auth/login" && get) return auth.login(req, res, url.searchParams.get("next") ?? "/");
+      if (path === "/auth/callback" && get) {
+        try {
+          const who = await auth.callback(req, res, url.searchParams);
+          log.info({ user: who.email }, "signed in");
+        } catch (err) {
+          const refused = err instanceof Refused;
+          log.warn({ err: (err as Error).message, ...(refused && err.detail && { detail: err.detail }) }, "sign-in failed");
+          const why = refused ? `Sign-in refused: ${err.message}.` : "Sign-in failed: the SSO did not answer as expected.";
+          send(res, refused ? 403 : 502, "text/html; charset=utf-8", page(`${escape(why)} <a href="/">Try again</a>`));
+        }
+        return;
       }
-      return;
-    }
-    if (path === "/auth/logout" && req.method === "POST") {
-      if (!sameOrigin) return void fail(res, 403, "forbidden", "cross-site request");
-      res.setHeader("set-cookie", auth.logoutCookie());
-      return void res.writeHead(303, { location: "/signed-out" }).end();
-    }
-    if (path === "/signed-out" && get) return void send(res, 200, "text/html; charset=utf-8", page('Signed out. <a href="/">Sign in</a>'));
+      if (path === "/auth/logout" && req.method === "POST") {
+        if (!sameOrigin) return void fail(res, 403, "forbidden", "cross-site request");
+        res.setHeader("set-cookie", auth.logoutCookie());
+        return void res.writeHead(303, { location: "/signed-out" }).end();
+      }
+      if (path === "/signed-out" && get) return void send(res, 200, "text/html; charset=utf-8", page('Signed out. <a href="/">Sign in</a>'));
 
-    const user: User | undefined = auth.session(req);
-    if (!user) {
-      if (get && PAGES.test(path)) return void res.writeHead(302, { location: `/auth/login?next=${encodeURIComponent(path + url.search)}` }).end();
-      return void fail(res, 401, "unauthorized", "sign in");
+      const session = auth.session(req);
+      if (!session) {
+        if (get && PAGES.test(path)) return void res.writeHead(302, { location: `/auth/login?next=${encodeURIComponent(path + url.search)}` }).end();
+        return void fail(res, 401, "unauthorized", "sign in");
+      }
+      user = session;
     }
 
     if (path === "/api/me" && get) return void json(res, 200, { email: user.email, notes: cfg.notes, traceUrl: cfg.traceUrl ?? null });

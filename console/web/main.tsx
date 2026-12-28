@@ -118,8 +118,8 @@ function Tasks({ query, me }: { query: URLSearchParams; me: Me }) {
           </datalist>
         ))}
         <button type="submit">Filter</button>
-        <Link to={to((q) => q.set("owner", me.email))}>My tasks</Link>
-        <span className="muted">(tasks owned by your email)</span>
+        {me.email && <Link to={to((q) => q.set("owner", me.email))}>My tasks</Link>}
+        {me.email && <span className="muted">(tasks owned by your email)</span>}
         {filtered && <Link to="/">Clear</Link>}
       </form>
       <Unavailable error={error} readAt={readAt} />
@@ -348,8 +348,8 @@ function App() {
       <header>
         <strong>Moose</strong>
         <nav>{tab("/", "Tasks")} · {tab("/schedules", "Schedules")} · {tab("/runners", "Runners")}</nav>
-        <span className="who">{me.email}</span>
-        <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form>
+        <span className="who">{me.email || "no sign-in (port-forward)"}</span>
+        {me.email && <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form>}
       </header>
       <main>
         {id ? <Detail key={id} id={id} me={me} />

@@ -1,11 +1,11 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp } from "../server/app.js";
+import { createApp, listen as start } from "../server/app.js";
 import { loadConfig } from "../server/config.js";
 
 const KEY = "k".repeat(40);
@@ -289,6 +289,65 @@ describe("forwarding", () => {
     expect((await get(`${app}/auth/logout`, "", { method: "POST", headers: { origin: "https://evil.example" } })).status).toBe(403);
     const res = await get(`${app}/auth/logout`, "", { method: "POST", headers: { origin: app } });
     expect([res.status, res.headers.get("set-cookie")]).toEqual([303, expect.stringContaining("Max-Age=0")]);
+  });
+});
+
+describe("port-forward mode", () => {
+  const local = (over: Record<string, string> = {}) => loadConfig({ CONSOLE_AUTH: "port-forward", MOOSE_API_URL: api, MOOSE_API_KEY: KEY, ...over });
+  async function started(over: Record<string, string> = {}) {
+    const cfg = local({ CONSOLE_PORT: String(await free()), ...over });
+    const server = createApp(cfg, web, { info: () => {}, warn: () => {} });
+    servers.push(server);
+    await new Promise<void>((r) => start(server, cfg, r));
+    return { server, port: cfg.port, base: `http://127.0.0.1:${cfg.port}` };
+  }
+  /** fetch cannot set Host. */
+  const asHost = (port: number, host: string, path: string) =>
+    new Promise<number>((resolve, reject) => {
+      request({ host: "127.0.0.1", port, path, headers: { host } }, (res) => (res.resume(), resolve(res.statusCode!))).on("error", reject).end();
+    });
+
+  it("listens on loopback only", async () => {
+    const { server } = await started();
+    expect((server.address() as AddressInfo).address).toBe("127.0.0.1");
+  });
+
+  it("reads with no sign-in, keeps the key and takes no write", async () => {
+    const { base } = await started();
+    expect((await get(`${base}/`)).status).toBe(200);
+    expect(await (await get(`${base}/api/me`)).json()).toEqual({ email: "", notes: false, traceUrl: null });
+    const res = await get(`${base}/api/v1/tasks`);
+    expect(res.status).toBe(200);
+    expect(JSON.stringify([...res.headers]) + (await res.text())).not.toContain(KEY);
+    apiCalls.length = 0;
+    expect((await get(`${base}/api/v1/tasks/${TASK}/notes`, "", { method: "POST", body: '{"note":"hi"}', headers: { origin: base } })).status).toBe(404);
+    for (const path of ["/auth/login", "/auth/callback"]) expect((await get(base + path)).status, path).toBe(404);
+    expect(apiCalls).toEqual([]);
+  });
+
+  it("answers only to a local Host", async () => {
+    const { port } = await started();
+    for (const host of ["localhost", "localhost:9000", "127.0.0.1:8080", "LocalHost:8080"]) expect(await asHost(port, host, "/api/v1/tasks"), host).toBe(200);
+    apiCalls.length = 0;
+    for (const host of ["evil.example", "localhost.evil.example", "127.0.0.1.evil.example:8080", "evil.example:80@localhost", "[::1]:8080", "10.0.0.1:8080"]) {
+      for (const path of ["/", "/api/v1/tasks", "/healthz"]) expect(await asHost(port, host, path), `${host} ${path}`).toBe(403);
+    }
+    expect(apiCalls).toEqual([]);
+  });
+
+  it("is never entered for missing SSO settings", () => {
+    expect(() => loadConfig({ MOOSE_API_URL: api, MOOSE_API_KEY: KEY, CONSOLE_PUBLIC_URL: "http://localhost:8080" })).toThrow("CONSOLE_OIDC_ISSUER");
+  });
+
+  it.each([
+    ["an SSO issuer", { CONSOLE_OIDC_ISSUER: "https://idp.example.com" }, "CONSOLE_OIDC_ISSUER"],
+    ["a client secret", { CONSOLE_OIDC_CLIENT_SECRET: "x" }, "CONSOLE_OIDC_CLIENT_SECRET"],
+    ["an allow list", { CONSOLE_ALLOWED_GROUPS: "sre" }, "CONSOLE_ALLOWED_GROUPS"],
+    ["notes", { CONSOLE_NOTES: "true" }, "CONSOLE_NOTES"],
+    ["a public URL elsewhere", { CONSOLE_PUBLIC_URL: "https://console.example.com" }, "localhost"],
+    ["a misspelled mode", { CONSOLE_AUTH: "none" }, "oidc or port-forward"],
+  ])("stops startup with %s", (_what, over, message) => {
+    expect(() => local(over)).toThrow(message);
   });
 });
 
