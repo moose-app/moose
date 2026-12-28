@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { secretsIn } from "../src/code-changes/patch.js";
 import { redact } from "../src/integrations/redact.js";
 
 // Every value is made up.
@@ -68,5 +69,117 @@ describe("redact credential shapes", () => {
     "go test ./store/mysql -parallel=1",
   ])("keeps %s", (input) => {
     expect(redact(input).text).toBe(input);
+  });
+});
+
+describe("redact cookies, Chinese labels and more command forms", () => {
+  it.each([
+    ["Cookie: session=fakeSESSIONvalue1234567; theme=dark", "Cookie: session=[REDACTED]; theme=dark"],
+    ["> Cookie: a=1; sid=fakeSESSIONvalue", "> Cookie: a=1; sid=[REDACTED]"],
+    ["Set-Cookie: sid=fakeSESSIONvalue; Path=/; Domain=example.com; HttpOnly", "Set-Cookie: sid=[REDACTED]; Path=/; Domain=example.com; HttpOnly"],
+    // An earlier pair that is not well formed hides none after it.
+    ['Cookie: prefs={"a":1}; sid=fakeSESSIONvalue', 'Cookie: prefs={"a":1}; sid=[REDACTED]'],
+    ['Cookie: theme="dark mode"; sid=fakeSESSIONvalue', 'Cookie: theme="dark mode"; sid=[REDACTED]'],
+    ['Cookie: sid="fakeSESSIONvalue"', 'Cookie: sid="[REDACTED]"'],
+    ['curl -H "Cookie: lang=${LANG}; sid=fakeSESSIONvalue" https://api.example.com', 'curl -H "Cookie: lang=${LANG}; sid=[REDACTED]" https://api.example.com'],
+    ['{"cookie":"sid=fakeSESSIONvalue","status":500}', '{"cookie":"sid=[REDACTED]","status":500}'],
+    [String.raw`{\"cookie\":\"sid=fakeSESSIONvalue\"}`, String.raw`{\"cookie\":\"sid=[REDACTED]\"}`],
+    ['"set-cookie":["a=fakeSESSIONvalue; Path=/","b=fakeOTHERvalue"]', '"set-cookie":["a=[REDACTED]; Path=/","b=[REDACTED]"]'],
+    ["'set-cookie': [\n  'a=fakeSESSIONvalue',\n  'b=fakeOTHERvalue'\n]", "'set-cookie': [\n  'a=[REDACTED]',\n  'b=[REDACTED]'\n]"],
+    ["map[Cookie:[sid=fakeSESSIONvalue] User-Agent:[curl/8]]", "map[Cookie:[sid=[REDACTED]] User-Agent:[curl/8]]"],
+    ["数据库密码：Zq8kfakepw", "数据库密码：[REDACTED]"],
+    ["密码是：Zq8kfakepw", "密码是：[REDACTED]"],
+    ["密码为: Zq8kfakepw", "密码为: [REDACTED]"],
+    ["口令是Zq8kfakepw，密钥为 Zq8kfakepw。", "口令是[REDACTED]，密钥为 [REDACTED]。"],
+    ["密码：Xk9#mQ,2vLp8", "密码：[REDACTED]"],
+    ["密码：Ab3xyz<Qw9", "密码：[REDACTED]"],
+    ['{"密码":"Zq8kfakepw"}', '{"密码":"[REDACTED]"}'],
+    ['{"msg":"秘钥：Zq8kfakepw","user":"bob"}', '{"msg":"秘钥：[REDACTED]","user":"bob"}'],
+    [String.raw`{"log":"{\"msg\":\"令牌：Zq8kfakepw\"}"}`, String.raw`{"log":"{\"msg\":\"令牌：[REDACTED]\"}"}`],
+    ["curl -u admin:Zq8kfakepw https://api.example.com", "curl -u admin:[REDACTED] https://api.example.com"],
+    ["curl -sku admin:Zq8kfakepw x", "curl -sku admin:[REDACTED] x"],
+    ["curl --user=admin:Zq8kfakepw x", "curl --user=admin:[REDACTED] x"],
+    ["curl -u 'admin:fake pass word' x", "curl -u 'admin:[REDACTED]' x"],
+    ["curl -s \\\n  --proxy-user \"admin:Zq8kfakepw\" x", "curl -s \\\n  --proxy-user \"admin:[REDACTED]\" x"],
+    ['["curl","-u","admin:Zq8kfakepw"]', '["curl","-u","admin:[REDACTED]"]'],
+    ['--password="fake pass word"', '--password="[REDACTED]"'],
+    ["--token='fake pass word' x", "--token='[REDACTED]' x"],
+    ["redis-cli -h cache -a Zq8kfakepw ping", "redis-cli -h cache -a [REDACTED] ping"],
+    ["redis-cli --pass 'fake pass word'", "redis-cli --pass '[REDACTED]'"],
+    ['["redis-cli","-a","Zq8kfakepw"]', '["redis-cli","-a","[REDACTED]"]'],
+    ["<password><![CDATA[Zq8k<fake>pw]]></password>", "<password><![CDATA[[REDACTED]]]></password>"],
+    ["<db:password>Zq8kfakepw</db:password>", "<db:password>[REDACTED]</db:password>"],
+    ['<add key="DbPassword" value="Zq8kfakepw"/>', '<add key="DbPassword" value="[REDACTED]"/>'],
+    ['<property name="client_secret" type="s" value="Zq8kfakepw" />', '<property name="client_secret" type="s" value="[REDACTED]" />'],
+    ["--password Zq8kfakepw: next", "--password [REDACTED] next"],
+    ["--password Zq8kfakepw= next", "--password [REDACTED] next"],
+  ])("redacts %s", (input, out) => {
+    expect(redact(input).text).toBe(out);
+  });
+
+  it("counts each cookie value", () => {
+    expect(redact("Cookie: a=fakeSESSIONvalue; b=fakeOTHERvalue").count).toBe(2);
+  });
+
+  it.each([
+    "the cookie: expired",
+    "Cookie: name=value pairs are separated by semicolons",
+    "Set-Cookie: HttpOnly is missing",
+    "if cookie:\n    print(a=1)",
+    "const o = { cookie: req.headers.cookie };",
+    "cookie: string;",
+    "def f(cookie: str=DEFAULT_COOKIE):",
+    "cookie: serialize(name=sessionName)",
+    'curl -H "Cookie: session=$SESSION_ID" "https://api.example.com/x?page=1"',
+    "Cookie: session=<token>",
+    '{"Cookie": "sid=${SID}"}',
+    'headers = {"Cookie": f"sid={session_id}"}',
+    "Set-Cookie: sid={{ .Values.sid }}; Path=/; Max-Age=3600",
+    '"Cookie: sid=" + sid',
+    "密码错误，请重试",
+    "密码是否正确？",
+    "密码为空时返回 400",
+    "密码为 8-16 位",
+    "密钥是AES-256-GCM加密的",
+    "令牌为ed25519格式",
+    "密码是password字段",
+    "密码：请联系管理员",
+    "密码：见 DB_PASSWORD 环境变量",
+    "密钥：DB_SECRET_KEY",
+    "密码：${DB_PASSWORD}",
+    "密码：{password}",
+    "重置密码为<https://sso.example.com/reset|链接>",
+    "重置密码：https://sso.example.com/reset",
+    '{ label: "密码：", name: "password" }',
+    'msg = "密码："+password',
+    'curl -u "$API_USER:$API_PASS" https://api.example.com',
+    "curl -u ${USER}:${PASS} x",
+    "curl -u admin https://api.example.com",
+    'curl --user-agent "bot:1.0.0" x',
+    "docker run -u 1000:1000 curlimages/curl",
+    "sort -u names:list",
+    'cmd = "tool --token=" + token + " -v"',
+    "redis-cli -a $REDIS_PASSWORD ping",
+    "redis-cli -h cache -p 6379 info",
+    "<password><![CDATA[${DB_PASSWORD}]]></password>",
+    "<db:password>${env.DB_PASSWORD}</db:password>",
+    '<input name="token" value="{{ csrf_token }}">',
+    '<add key="PasswordPolicy" value="strict-mode"/>',
+    '<add key="ShowPassword" value="false"/>',
+    "find /var/lib/mysql -type f -printf '%p'",
+    'command: mysqladmin ping -p$$(cat /run/secrets/pw)',
+    "mysql -p${decode(cfg.pw)} app",
+    "<password>${encrypt(input)}</password>",
+    "--token default: none",
+    "--password string: the password to use",
+  ])("keeps %s", (input) => {
+    expect(redact(input).text).toBe(input);
+    expect(secretsIn("a.txt", input).filter((n) => n !== "assignment")).toEqual([]);
+  });
+
+  it("leaves JSON that still parses", () => {
+    const hit = { cookie: 'a="x"; sid=fakeSESSIONvalue', note: "密码：Zq8kfakepw", cmd: "curl -u 'a:fake pass' x", status: 504 };
+    const out = JSON.parse(redact(JSON.stringify({ hits: [hit], total: 1 })).text) as { hits: (typeof hit)[]; total: number };
+    expect(out).toEqual({ hits: [{ cookie: 'a="x"; sid=[REDACTED]', note: "密码：[REDACTED]", cmd: "curl -u 'a:[REDACTED]' x", status: 504 }], total: 1 });
   });
 });

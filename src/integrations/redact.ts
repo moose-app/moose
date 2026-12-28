@@ -7,7 +7,7 @@ export interface RedactResult {
 const MARK = "[REDACTED]";
 
 // A whole variable or placeholder, nothing appended and no fallback or literal inside: not a secret.
-const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
+const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\{[A-Za-z_][\w.]*\((?:[A-Za-z_][\w.]*(?:, ?[A-Za-z_][\w.]*){0,5})?\)\}|\$\$?\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
 /**
  * A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. The quote before it may close a
  * flag's string (`"--token " + x`), so a value that begins like the rest of an expression must reach its own quote
@@ -17,10 +17,49 @@ function value(min: number): string {
   const quoted = (q: string) => String.raw`(?<=(?<!\\)${q})(?:(?![\s+),])[^${q}\r\n]{${min},}|[+),][^${q}\s]{${min - 1},}(?=${q}))`;
   return String.raw`(?:(?<=\\")(?:[^"\\\r\n]|\\[^"\r\n]){${min},}|(?<=\\')[^'\\\r\n]{${min},}|${quoted('"')}|${quoted("'")}|(?<!["'])(?!-)(?:(?!\\["'])[^\s"'\x60]){${Math.max(min, 4)},})`;
 }
+const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`;
+/** An XML tag, with or without a namespace. */
+const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})>`;
+
+/** `curl -u user:password`; a quoted pair runs to its quote. The gap stops at the next `curl`, to stay linear. */
+function curlUser(q: string): RegExp {
+  const password = q ? String.raw`(?:(?!\\?${q})[^\r\n]){3,}` : String.raw`(?:(?!\\["'])[^\s"'\x60]){3,}`;
+  return new RegExp(
+    String.raw`(\bcurl\b(?:(?!curl\b)(?:[^\r\n]|\\\r?\n)){0,300}?(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?:proxy-)?user)(?:[ \t]+|=|["'][ \t]*,[ \t]*)${q && String.raw`\\?${q}`}[^\s:"']{1,100}:)(?!${REFERENCE}|\d+(?![^\s"'\\]))${password}`,
+    "g",
+  );
+}
+
+// A Chinese label for a password, key or token. The value is ASCII; a quote or comma ends it only where the text
+// around it goes on, and `<` where a Slack link begins.
+const ZH_LABEL = String.raw`(?:密码|口令|密钥|秘钥|令牌)`;
+const ZH_CHAR = String.raw`(?:(?!["'\x60](?:[,}\])\s]|$)|,["'\s]|\\["'nrt]|<(?:https?:|mailto:|[/#@!]))[!-~])`;
+/** Not a value: a variable or its name, a link, a string concatenation. */
+const ZH_SKIP = String.raw`(?!${REFERENCE}|https?:|["'\x60\\+]|[A-Z]+_[A-Z_]+(?![!-~]))`;
+/** Without a colon, prose names algorithms and formats (`密钥是AES-256`): only a password's mix of characters counts. */
+const mixed = (s: string) => [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9._/:-]/].filter((r) => r.test(s)).length >= 3;
+
+// The pairs of a Cookie or Set-Cookie header: each begins the header, follows `;`, or begins the next array item.
+// Attributes, short values, references and code (`f(x)`) stay.
+const COOKIE_NAME = String.raw`[\w.[\]!#$%&*+^|~-]+`;
+const COOKIE_PAIR = new RegExp(
+  String.raw`((?:^|;|["'\x60],)[\s\\"'\x60]*(?!(?:path|domain|expires|max-age|samesite|str|string)=)${COOKIE_NAME}=(?:\\?")?)(?!${REFERENCE})[^\s"'\x60,;\\<>()[\]]{6,}(?![^\s"'\x60,;\\\]])`,
+  "gi",
+);
+
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
 // (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
-const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[] = [
+interface Pattern {
+  name: string;
+  re: RegExp;
+  replace?: string;
+  needs?: number;
+  /** Redacts only these inside the match, each after its first group. */
+  each?: RegExp;
+  keep?: (value: string) => boolean;
+}
+const PATTERNS: Pattern[] = [
   // O2's per-turn user token (o2ut.<claims>.<mac>), whole: the claims part alone names the user and org. Also a
   // token cut short (no MAC yet), as a capped log line would leave it.
   { name: "o2-user-token", re: /\bo2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g },
@@ -37,16 +76,58 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
   {
     // A quoted value runs to its quote; `","` is the next item of an argv array.
     name: "password-flag",
-    re: new RegExp(`(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=|[\\w-]{1,40}[:=](?![^\\s"']))${value(6)}`, "gi"),
+    re: new RegExp(`(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|=\\\\?["']|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=|(?:[a-z_-]{1,40}|[\\w-]{0,40}(?:pass(?:word|wd)?|pwd|secret|token|key)s?)[:=](?![^\\s"']))${value(6)}`, "gi"),
     replace: `$1${MARK}`,
   },
   {
     // `-p<password>` means a password to the MySQL tools only; `-p3306:3306` publishes a port.
     name: "mysql-password",
-    re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint0?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
+    re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint[0f]?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
-  { name: "xml-element", re: new RegExp(`(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
+  {
+    name: "redis-password",
+    re: new RegExp(`\\b(redis-cli\\b[^\\r\\n]{0,200}?(?:[ \\t]|["'],[ \\t]*["'])(?:-a|--pass)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE})${value(3)}`, "g"),
+    replace: `$1${MARK}`,
+  },
+  ...['"', "'", ""].map((q) => ({ name: "curl-user", re: curlUser(q), replace: `$1${MARK}` })),
+  {
+    name: "cookie",
+    // To the end of the line, and on through an array printed over several.
+    re: new RegExp(
+      String.raw`(\b(?:set-)?cookie(?:\\?["'])?[ \t]*:[ \t]*(?:\[[ \t]*(?:\r?\n[ \t]*)?)?(?:\\?["'\x60])?)(?=${COOKIE_NAME}=)([^\r\n]*(?:(?<=,)\r?\n[ \t]*(?=["'])[^\r\n]*)*)`,
+      "gi",
+    ),
+    each: COOKIE_PAIR,
+  },
+  {
+    name: "chinese-label",
+    re: new RegExp(String.raw`(${ZH_LABEL}(?:\\?["'])?[ \t]*(?:[是为][ \t]*)?[:：=＝][ \t]*(?:\\?["'\x60])?)${ZH_SKIP}${ZH_CHAR}{6,}`, "g"),
+    replace: `$1${MARK}`,
+  },
+  {
+    name: "chinese-label",
+    re: new RegExp(String.raw`(${ZH_LABEL}[ \t]*[是为][ \t]*(?:\\?["'\x60])?)${ZH_SKIP}(${ZH_CHAR}{10,})`, "g"),
+    replace: `$1${MARK}`,
+    keep: (v) => !mixed(v),
+  },
+  { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
+  // CDATA may hold `<`. Without its end the match takes the rest of the line and leaves it.
+  {
+    name: "xml-element",
+    re: new RegExp(String.raw`(${XML_TAG}<!\[CDATA\[)(?!${REFERENCE})(?:(?!\]\]>)[^\r\n])+(\]\]></\2>)?`, "gi"),
+    replace: `$1${MARK}$3`,
+    needs: 3,
+  },
+  // <add key="DbPassword" value="…"/>
+  {
+    name: "xml-attribute",
+    re: new RegExp(
+      String.raw`(<[^<>\r\n]{0,200}?\b(?:key|name)=(\\?["'])[\w.:-]{0,60}?${SECRET_TAG}\2[^<>\r\n]{0,100}?\bvalue=(\\?["']))(?!${REFERENCE})(?:(?!\3)[^<\r\n]){6,}(?=\3)`,
+      "gi",
+    ),
+    replace: `$1${MARK}`,
+  },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
@@ -178,11 +259,15 @@ const ESCAPED_URL_REST = /:\/\/(?:&amp;|[^\s"'`<>,;])+/y;
 export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
+  const found = (name: string) => {
+    count++;
+    o.onMatch?.(name);
+  };
   for (const p of PATTERNS) {
     text = text.replace(p.re, (...args) => {
-      if (p.needs !== undefined && args[p.needs] === undefined) return String(args[0]);
-      count++;
-      o.onMatch?.(p.name);
+      if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[2]))) return String(args[0]);
+      if (p.each) return String(args[1]) + String(args[2]).replace(p.each, (_, prefix: string) => (found(p.name), prefix + MARK));
+      found(p.name);
       if (!p.replace) return MARK;
       // expand $1/$2 manually so the replacement can keep captured prefixes
       return p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? ""));
