@@ -520,6 +520,25 @@ describe.skipIf(!admin)("gitlab entry", () => {
     await work();
     expect(gitlab.posted).toEqual([]);
     expect(entry.render()).toContain("neotags_gitlab_denied_total 2");
+    const session = await db.transaction((tx) => sessions.find(tx, "gitlab:gitlab.example.com:group/project:mr:7"));
+    const skip = { state: "skipped", skip: "the author has no permission in the project" };
+    expect(await db.transaction((tx) => outbox.list(tx, session!))).toMatchObject([skip, skip]);
+  });
+
+  it("records a refusal once per user, and a given-up comment without taking its reply's place", async () => {
+    for (let i = 0; i < 2; i++) await send(hook(gitlab.comment(GUEST, "@moose review"), GUEST));
+    await work();
+    const note = gitlab.comment(DEV, "@moose review");
+    await send(hook(note, DEV));
+    const [event] = (await events()).slice(-1);
+    const session = (await db.transaction((tx) => sessions.find(tx, "gitlab:gitlab.example.com:group/project:mr:7")))!;
+    const rows = () => db.transaction((tx) => outbox.list(tx, session));
+    await db.transaction((tx) => entry.handler.dead!(tx, [{ ...event!, sessionId: session }] as never, "GitLab: HTTP 500"));
+    expect((await rows()).map((r) => r.skip)).toEqual(["the author has no permission in the project", "gave up on the comment"]);
+    // As a revived event runs.
+    await work();
+    expect((await rows()).map((r) => r.state)).toEqual(["skipped", "skipped", "sent"]);
+    expect(gitlab.posted).toHaveLength(1);
   });
 
   it("acts on GitLab's author and text, not the webhook's", async () => {

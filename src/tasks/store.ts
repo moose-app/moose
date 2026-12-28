@@ -57,7 +57,7 @@ export type TimelineItem = { at: string } & (
   | { type: "entry"; kind: string; restricted: boolean; body?: Json }
   | { type: "job"; id: string; kind: string; state: string; attempts: number; runner: string | null }
   | { type: "event"; source: string; kind: string; state: string; attempts: number }
-  | { type: "reply"; platform: string; state: string; url: string | null }
+  | { type: "reply"; platform: string; state: string; url: string | null; reason?: string }
   | { type: "timer"; state: string; dueAt: string }
 );
 
@@ -302,11 +302,11 @@ export class PgTasks {
       [members, MAX_TIMELINE],
     );
     for (const e of events.rows.reverse()) items.push({ type: "event", at: e.created_at.toISOString(), source: e.source, kind: e.kind, state: e.state, attempts: e.attempts });
-    const replies = await db.query<{ created_at: Date; platform: string; state: string; url: string | null }>(
-      "SELECT created_at, target->>'kind' AS platform, state, receipt->>'url' AS url FROM reply_outbox WHERE session_id = ANY($1) ORDER BY seq DESC LIMIT $2",
+    const replies = await db.query<{ created_at: Date; platform: string; state: string; url: string | null; reason: string | null }>(
+      "SELECT created_at, target->>'kind' AS platform, state, receipt->>'url' AS url, skip AS reason FROM reply_outbox WHERE session_id = ANY($1) ORDER BY seq DESC LIMIT $2",
       [members, MAX_TIMELINE],
     );
-    for (const r of replies.rows.reverse()) items.push({ type: "reply", at: r.created_at.toISOString(), platform: r.platform, state: r.state, url: r.url });
+    for (const r of replies.rows.reverse()) items.push({ type: "reply", at: r.created_at.toISOString(), platform: r.platform, state: r.state, url: r.url, ...(r.reason !== null && { reason: r.reason }) });
     // Timers have no creation time: their due time places them.
     const timers = await db.query<{ due_at: Date; state: string }>("SELECT due_at, state FROM timers WHERE session_id = ANY($1) ORDER BY due_at DESC LIMIT $2", [members, MAX_TIMELINE]);
     for (const t of timers.rows.reverse()) items.push({ type: "timer", at: t.due_at.toISOString(), state: t.state, dueAt: t.due_at.toISOString() });

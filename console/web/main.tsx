@@ -177,7 +177,7 @@ function Record({ item }: { item: Item }) {
     case "event":
       return <>{words(item.kind)} from {item.source}: {words(item.state)}</>;
     case "reply":
-      return <>{item.platform} reply {words(item.state)}{item.url?.startsWith("https://") && <>{" "}<a href={item.url} target="_blank" rel="noreferrer">open</a></>}</>;
+      return <>{item.platform} reply {words(item.state)}{item.reason && `: ${item.reason}`}{item.url?.startsWith("https://") && <>{" "}<a href={item.url} target="_blank" rel="noreferrer">open</a></>}</>;
     case "timer":
       return <>check {words(item.state)}, due <Time at={item.dueAt} /></>;
   }

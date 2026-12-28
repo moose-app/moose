@@ -15,6 +15,7 @@ import { createPortServer, type PortServer } from "../src/entries/http.js";
 import { PgInbox } from "../src/inbox/pg.js";
 import type { SlackIdentity } from "../src/integrations/slack.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
+import { PgReplyOutbox } from "../src/replies/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Audience } from "../src/sessions/visibility.js";
 import type { Tx } from "../src/store/index.js";
@@ -239,13 +240,15 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       await pgTx(t).query("INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) VALUES ('r', $1, '{\"kind\":\"slack\"}', $2, 'sent')", [
         sessionId, JSON.stringify(SECRET_TEXT),
       ]);
+      await new PgReplyOutbox().add(t, { idempotencyKey: "n", sessionId, target: { kind: "slack" }, body: {}, skip: "not allowed" });
     });
     await enqueue(sessionId);
     await event(sessionId);
     const timeline = await call(`/tasks/${id}/timeline`);
     conforms("Timeline", timeline.body);
     expect(timeline.body.items.filter((i: any) => i.type === "entry")).toMatchObject([{ restricted: true }, { restricted: false, body: "memory leak" }]);
-    expect(timeline.body.items.map((i: any) => i.type).sort()).toEqual(["change", "entry", "entry", "event", "job", "reply", "timer"]);
+    expect(timeline.body.items.map((i: any) => i.type).sort()).toEqual(["change", "entry", "entry", "event", "job", "reply", "reply", "timer"]);
+    expect(timeline.body.items.filter((i: any) => i.type === "reply" && i.state === "skipped")).toMatchObject([{ reason: "not allowed" }]);
     for (const path of ["/tasks", `/tasks/${id}`, `/tasks/${id}/timeline`, "/schedules", "/runners"]) {
       expect(JSON.stringify((await call(path)).body)).not.toContain(SECRET_TEXT);
     }

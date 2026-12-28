@@ -162,7 +162,18 @@ Replies are written to `reply_outbox` first; each Pod's delivery worker posts th
 thread and at most ten at once per channel, counted across Pods. A channel may get ten posts in a burst, then one a
 second; a reply is claimed only when its channel may take it. That pacing is each Pod's own: with several Pods a channel can get more, and Slack's 429 then holds it back. A
 429 stops the channel for its `Retry-After`, after which it gets one a second again. A decision not to send is a row in
-state `skipped`, with the reason in `skip`.
+state `skipped`, with the reason in `skip`; a task's timeline shows it (`reason`) when the row is on the task's session.
+Recorded so:
+
+- a mention or DM the allowlists refuse (with `inbox.slack`; it gets only the 🚫 reaction), once per thread and user,
+  and only in a thread that already has a session;
+- a GitLab comment from someone without permission in the project (once per merge request and user), or one given up;
+- a merge request review that is not posted (shadow mode, replaced, stale, stopped, failed), on the merge request's session;
+- no automatic fix of a failed pipeline, because the task was cancelled, or the merge request closed or its branch moved
+  while the fix was being queued. A stop, a freeze or a run still going only delays the fix: nothing is recorded.
+
+Not recorded: what has no session (alert admission's `suppress`, routines' reports) and posts that start nothing
+(alert edits, recoveries and re-fires).
 
 A rate limit is logged (`reply rate limited`) and retried without counting as an attempt; a reply still rate limited a
 day after it was written ends as `failed`, or `unknown` when it was the marker search that was limited.
