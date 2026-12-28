@@ -79,7 +79,7 @@ by hand:
   characters compared with a secret-named word;
 - `-u name:value` of a later command on the same line as `curl`
   (`curl … && docker run -u root:wheel`, `curl … | date -u +%H:%M:%S`), unless both halves are numbers;
-- a placeholder such as `<YOUR_PASSWORD>` or `%s` between a Chinese label and Chinese punctuation.
+- a placeholder such as `<YOUR_PASSWORD>` or `%(password)s` between a Chinese label and Chinese punctuation.
 
 **Known misses**:
 
