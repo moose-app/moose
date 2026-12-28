@@ -58,7 +58,8 @@ Moose pushes through GitLab's API to a branch `<bot name>/<id>` and refuses a pa
 ### What counts as a secret
 
 The added lines go through the redaction patterns Moose uses on everything it stores or posts: token shapes, private
-keys, `Bearer …` and `Basic …`, URL passwords, secret-named assignments, `--password`-like flags, `-p…` after a MySQL tool, `<password>…</password>`-like elements, and long random
+keys, `Bearer …` and `Basic …`, URL passwords, secret-named assignments, `--password`-like flags, `-p…` after a MySQL tool, `-a` after `redis-cli`, `curl -u user:…`, `Cookie` / `Set-Cookie`
+values, values after a Chinese label (`密码：…`), `<password>…</password>`-like elements and attributes, and long random
 strings. A quoted value of 6 or more
 characters shortly after a secret-like word counts too. A file's name is checked for token shapes only.
 
@@ -75,7 +76,15 @@ by hand:
 - a quoted word after such a name: `credentials: "include"`;
 - the same under camelCase keys (`authToken: string;`), and keys like `existingSecret: my-app-secret`;
 - a call or function after `:=` or `=>` (`token := r.Header.Get(…)`), and, outside code files, anything of 6 or more
-  characters compared with a secret-named word.
+  characters compared with a secret-named word;
+- `-u name:value` of a later command on the same line as `curl`
+  (`curl … && docker run -u root:wheel`, `curl … | date -u +%H:%M:%S`), unless both halves are numbers;
+- a placeholder such as `<YOUR_PASSWORD>` or `%s` between a Chinese label and Chinese punctuation.
+
+**Known misses**:
+
+- a password or `Authorization: Basic` value right after a literal `\n` in escaped text;
+- in a Go-style `[a b]` cookie list, the values after a `]` inside a cookie.
 
 It matches patterns and is not a secret scanner: review the diff before merging.
 
