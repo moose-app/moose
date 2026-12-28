@@ -199,8 +199,7 @@ const sessionCommands =
   new SessionCommands({
     db: database,
     tasks: tasks!,
-    admins: [...cfg.identity.admins, ...cfg.writeControls.sre],
-    emailDomains: cfg.identity.emailDomains,
+    cfg,
     log,
   });
 

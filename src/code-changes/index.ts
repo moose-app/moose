@@ -11,7 +11,8 @@ import { answerLang } from "../lang.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { ReplyOutbox } from "../store/replies.js";
-import { KeyTaken, sessionKey, type Sessions } from "../store/sessions.js";
+import type { PgSessions } from "../sessions/pg.js";
+import { KeyTaken, sessionKey } from "../store/sessions.js";
 import type { Task } from "../task.js";
 import { Refused } from "./patch.js";
 import { checksText, createPublisher, jobResultSchema, type PublishApi } from "./publisher.js";
@@ -43,7 +44,7 @@ export interface CodeChangesOptions {
   commentBot: () => Promise<{ id: number }>;
   db: Transactor;
   jobs: WorkspaceJobs;
-  sessions: Pick<Sessions, "resolve" | "bind">;
+  sessions: Pick<PgSessions, "resolve" | "bind" | "hold">;
   outbox: Pick<ReplyOutbox, "add">;
   /** False under a `writes` stop or a change freeze. */
   mayWrite: (tx: Tx) => Promise<boolean>;
@@ -152,6 +153,8 @@ export function createCodeChanges(o: CodeChangesOptions) {
     try {
       const started = await db.transaction(async (tx) => {
         if (!(await o.mayWrite(tx))) return "stopped";
+        // Merged since: the change would be kept where the thread no longer looks.
+        if ((await o.sessions.hold(tx, sessionId)) !== sessionId) return "busy";
         const live = await findChange(tx, "session_id = $1 AND repo = $2 AND state <> 'closed'", [sessionId, repo]);
         // Someone else's request got here first.
         if (live && live.id !== change?.id) return "busy";

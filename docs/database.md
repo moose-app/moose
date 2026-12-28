@@ -146,7 +146,10 @@ Code reads the commands and answers the sender alone; no reply quotes content or
 | `session delete`, then `session delete confirm` | Deletes the stored content of the session and of those merged into it. It can't be undone | any member who may be shown all of it here; else an admin |
 
 - An admin is one of `identity.admins` or `writeControls.sre`.
-- No merge when both sessions have a task, or the linked one has an incident record (merge from that thread instead).
+- No merge when both sessions have a task, or the linked one has an incident record or an open code change, which the
+  merge would hide: merge from that thread instead, if this one can be linked from there and has neither.
+- No undo while a thread that would leave has an open code change. A task, an incident record and keys added since the
+  merge stay with the session that had absorbed the other.
 - A deletion covers the session's stored entries only: not Slack messages, stored events (inbox), replies, tasks,
   handover notes or incident records. No entry records content yet, so today it finds none.
 - `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what, both as
