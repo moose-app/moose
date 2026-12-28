@@ -288,8 +288,9 @@ export class ActionService {
   }
 
   private async take(cluster: string, executor: string, checksVersion: boolean, changed: string[]): Promise<Claimed | undefined> {
-    // Whether each approver still may approve: true, false, or undefined when that cannot be read.
-    const rights = new Map<string, boolean | undefined>();
+    // Whether each approver still may approve: true, false, undefined when that cannot be read, or "later" when this
+    // claim's time ran out first.
+    const rights = new Map<string, boolean | undefined | "later">();
     const until = Date.now() + RIGHTS_WAIT_MS;
     for (;;) {
       const asks: Action[] = [];
@@ -326,11 +327,11 @@ export class ActionService {
           const may = rights.get(a.id);
           if (may === false) await drop("void", `its approver is no longer an owner or on-call of ${a.service}`);
           else if (may === undefined && (await this.store.lastStep(tx, a.id))?.event !== "held") {
-            await this.store.audit(tx, a, "held", executor, `the user groups of ${a.service} could not be read, so its approver is not confirmed`);
+            await this.store.audit(tx, a, "held", executor, `the user groups of ${a.service} could not be read, so its approver was not confirmed`);
             this.o.log.warn({ actionId: a.id, approver: a.approver, service: a.service }, "action held: its approver could not be checked");
             changed.push(a.id);
           }
-          if (!may) continue;
+          if (may !== true) continue;
           await this.store.set(tx, a.id, "executing", { executor });
           const version = checksVersion ? (a.version ?? NO_VERSION) : undefined;
           const note = !checksVersion ? "the Deployment's version is not checked: the executor is older" : a.version ? undefined : "no version was recorded: the executor is to change nothing";
@@ -345,7 +346,7 @@ export class ActionService {
       // At once, so that a group that hangs does not use up the others' time.
       await Promise.all(
         asks.map(async (a) => {
-          const late = new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.max(0, until - Date.now())).unref());
+          const late = new Promise<"later">((r) => setTimeout(() => r("later"), Math.max(0, until - Date.now())).unref());
           rights.set(a.id, await Promise.race([this.isApprover(a.approver!, a.service, (g) => this.readNow(g)), late]));
         }),
       );
@@ -404,20 +405,21 @@ export class ActionService {
   private async isApprover(user: string, service: string, members = this.o.groupMembers): Promise<boolean | undefined> {
     const listed = this.approvers(service);
     if (listed.includes(user)) return true;
-    const found = await Promise.all(
-      listed
+    let unread = false;
+    // One group that says yes is enough; only a no waits for all of them.
+    return new Promise((answer) => {
+      const read = listed
         .filter((x) => x.startsWith("S"))
         .map(async (group) => {
           try {
-            return (await members(group)).includes(user);
+            if ((await members(group)).includes(user)) answer(true);
           } catch (err) {
+            unread = true;
             this.o.log.warn({ err, group, service }, "user group not read; its members cannot approve");
-            return undefined;
           }
-        }),
-    );
-    if (found.includes(true)) return true;
-    return found.includes(undefined) ? undefined : false;
+        });
+      void Promise.all(read).then(() => answer(unread ? undefined : false));
+    });
   }
 
   /** Rewrites cards, but an executor's answer does not wait long for Slack: it gives up after 10 s. */
@@ -440,8 +442,8 @@ export class ActionService {
       const a = (await this.store.get(tx, id))!;
       const notes: string[] = [];
       const last = a.state === "void" || a.state === "failed" || a.state === "approved" ? await this.store.lastStep(tx, id) : undefined;
-      if (last?.detail && (a.state !== "approved" ? last.event === "voided" || last.event === "failed" : last.event === "held" && !a.expired)) {
-        notes.push(`${a.state === "approved" ? ":pause_button: *Held at the last try:*" : "*Why:*"} ${quoted(last.detail, 500)}`);
+      if (last?.detail && (a.state !== "approved" ? ["voided", "failed", "resolved"].includes(last.event) : last.event === "held" && !a.expired)) {
+        notes.push(`${a.state === "approved" ? ":pause_button: *Held earlier:*" : "*Why:*"} ${quoted(last.detail, 500)}`);
       }
       if (!a.expired && (a.state === "pending" || a.state === "approved")) {
         const others = await this.store.sameTarget(tx, a);

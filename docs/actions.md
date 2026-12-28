@@ -71,7 +71,7 @@ refusal or an unreadable Deployment is named as such (`failed`), and if all pass
 
 **The approver** must still be an owner or on-call when the action is claimed, as the catalog and the user group have
 it then; a rotation that ends their on-call voids an approval not yet run. If the group cannot be read, or Slack takes
-over 3 s, the action waits and nothing is voided: its card says it is held, and the audit log has `held`.
+over 3 s, the action waits and nothing is voided: its card says it was held, and the audit log has `held`.
 
 **Upgrades.** Bot and executor deploy separately; neither order stops restarts.
 

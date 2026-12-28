@@ -754,30 +754,105 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     // As the client does in the end.
     giveUp();
     expect(await state(a.id)).toBe("approved");
-    expect(card(await fresh(a.id))).toContain("Held at the last try");
+    expect(card(await fresh(a.id))).toContain("Held earlier");
     expect((await events(a.id)).filter((e) => e === "held")).toHaveLength(1);
     expect(warn.mock.calls.filter(([o]) => o.actionId === a.id)).toHaveLength(1);
     read = async () => [MEMBER];
     expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
-    expect(card(await fresh(a.id))).not.toContain("Held at");
+    expect(card(await fresh(a.id))).not.toContain("Held earlier");
   }, 15_000);
+
+  /** `catalog`, with these user groups as a service's only owners. */
+  const owned = (service: string, ...groups: string[]): ActionServiceOptions["catalog"] => ({
+    ...catalog,
+    byService: (n) => {
+      const found = catalog.byService(n);
+      return n === service && found.matched ? { ...found, owner: { ...found.owner, owners: groups.map((slack) => ({ name: slack, slack })) } } : found;
+    },
+  });
 
   it("reads a hanging group once at a time, and lets it starve no other action", async () => {
     let asked = 0;
     let hang = false;
-    const now = vi.fn(async () => (hang ? (asked++, new Promise<string[]>(() => {})) : [MEMBER]));
-    const { service } = make([], { groupMembersNow: now });
-    // The older needs the group; the newer names its approver in the catalog.
+    const now = async (group: string) => {
+      if (hang && group === "S0GROUP") return (asked++, new Promise<string[]>(() => {}));
+      await pause(100);
+      return [MEMBER];
+    };
+    const { service } = make([], { groupMembersNow: now, catalog: owned("web", "S0WEB") });
     const held = await approved(service, MEMBER);
+    // Its approver too is known only through a group, one that answers.
     const other = await service.propose({ namespace: "web", name: "web", cluster: "prod-1", requester: OTHER, reason: "", channel: "C1", threadTs: "2.0" });
     if (!other.ok) throw new Error(other.message);
-    await service.approve(other.action.id, other.action.paramsHash, OTHER, "C1");
+    expect(await service.approve(other.action.id, other.action.paramsHash, MEMBER, "C1")).toMatchObject({ ok: true });
     hang = true;
     expect(await service.claim("prod-1", "x")).toMatchObject({ id: other.action.id });
     expect(await service.claim("prod-1", "x")).toBeUndefined();
     expect(asked).toBe(1);
     expect(await state(held.id)).toBe("approved");
   }, 15_000);
+
+  it("takes one group's yes without waiting for another", async () => {
+    let hang = false;
+    const now = async (group: string) => (hang && group === "S0SLOW" ? new Promise<string[]>(() => {}) : [MEMBER]);
+    const { service } = make([], { groupMembersNow: now, catalog: owned("payment-api", "S0SLOW", "S0GROUP") });
+    const a = await approved(service, MEMBER);
+    hang = true;
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+  });
+
+  it("writes no held entry for an approver it had no time left to check", async () => {
+    let slow = false;
+    class Slow extends PgActions {
+      override async approved(...args: Parameters<PgActions["approved"]>) {
+        const found = await super.approved(...args);
+        if (slow) await pause(3200);
+        return found;
+      }
+    }
+    const { service } = make([], { store: new Slow(), groupMembersNow: async () => (await pause(50), [MEMBER]) });
+    const a = await approved(service, MEMBER);
+    slow = true;
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(await events(a.id)).not.toContain("held");
+    // One the catalog names needs no time.
+    const b = await approved(service, OWNER, "2.0");
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: b.id });
+    slow = false;
+    await service.finish(b.id, "x", "succeeded");
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+  }, 20_000);
+
+  it("says on a card resolved as failed what the person saw", async () => {
+    const { service } = make();
+    const a = await approved(service);
+    await service.claim("prod-1", "x");
+    await service.finish(a.id, "x", "unknown", "connection lost");
+    expect((await service.resolve(OWNER, a.id, "failed", "the old Pods still run")).ok).toBe(true);
+    expect(card(await fresh(a.id))).toContain("failed: the old Pods still run");
+  });
+
+  it("reads a claim's user groups through `groups`", async () => {
+    const reads = () => vi.fn(async () => ({ users: [MEMBER] }));
+    const [patient, quick] = [reads(), reads()];
+    const slack = (list: ReturnType<typeof reads>) => ({ chat: { postMessage: async () => ({ ts: "1" }), update: async () => {}, postEphemeral: async () => {} }, usergroups: { users: { list } } });
+    const wc = writeControlsSchema.parse({ sre: [SRE, "U0SRE2"] });
+    const controls = new PgWriteControls(wc.freezes);
+    const made = createActions({
+      cfg: { actions: cfg, writeControls: wc } as never,
+      db,
+      writeControls: { controls, service: new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet }) },
+      catalog: catalog as never,
+      slack: () => slack(patient),
+      groups: () => slack(quick),
+      log: quiet as never,
+      verify: { reader: () => undefined, hub: () => undefined },
+    })!;
+    const a = await approved(made.service, MEMBER);
+    expect([patient.mock.calls.length, quick.mock.calls.length]).toEqual([1, 0]);
+    expect(await made.service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+    expect([patient.mock.calls.length, quick.mock.calls.length]).toEqual([1, 1]);
+  });
 
   it("shows what a claim voided before a later step failed", async () => {
     const { service } = make();
