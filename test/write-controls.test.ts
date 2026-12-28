@@ -294,7 +294,9 @@ describe("the write controls API", () => {
       expect((await call("", "wrong"))[0]).toBe(401);
       expect((await call("/stop", ka, { scope: { clutser: "c1" } }))[0]).toBe(400);
       expect(await s.allowed()).toBe(true);
-      const [, { stopId }] = await call("/stop", ka, { reason: "r" });
+      const [, first] = await call("/stop", ka, { reason: "r" });
+      const { stopId } = first;
+      expect(first).toEqual({ stopId: expect.any(String) });
       expect(await s.allowed()).toBe(false);
       expect((await call("", kb))[1].stops).toMatchObject([{ id: stopId, actor: A }]);
       expect(await call("/resume", ka, { stopId, reason: "r" })).toEqual([202, { resumed: false }]);
@@ -352,10 +354,65 @@ describe("write controls configuration", () => {
     }
   });
 
+  it("knows the configured clusters, the action types and the catalog's services", () => {
+    const make = (yaml: string, catalog?: { names: () => string[] }) =>
+      createWriteControls({ cfg: load(db + yaml), db: new MemoryDatabase(), post: async () => {}, log, ...(catalog && { catalog }) })!.service;
+    const full = make("catalog: { path: c.yaml }\nactions: { clusters: { prod1: { environment: production, namespaces: [a] } } }\nwriteControls: { nonProdClusters: [dev1] }", { names: () => ["api"] });
+    for (const scope of [{ cluster: "prod1" }, { cluster: "dev1" }, { service: "api" }, { actionType: "restart_deployment" }, { actionType: "code" }]) expect(full.warning(scope)).toBeUndefined();
+    for (const scope of [{ cluster: "prod2" }, { service: "Api" }, { actionType: "restart" }]) expect(full.warning(scope)).toContain("unknown");
+    const bare = make("writeControls: { nonProdClusters: [dev1] }");
+    expect(bare.warning({ cluster: "prod2", service: "x" })).toBeUndefined();
+  });
+
   it("is off without a database, and needs a real key per API caller", () => {
     const post = async () => {};
     expect(createWriteControls({ cfg: load(""), db: undefined, post, log })).toBeUndefined();
     const cfg = load(`${db}o2Gateway: { enabled: false }\njobsApi: { enabled: true, callers: { job: { keyFromEnv: DB } } }\nwriteControls: { sre: [UAAA, UBBB], notifyChannel: C1, apiKeys: { UAAA: { keyFromEnv: K } } }`);
     expect(() => createWriteControls({ cfg, db: new MemoryDatabase(), post, log, env: { K: "short" } })).toThrow("at least 32");
+  });
+});
+
+describe("a stop that names an unknown value", () => {
+  const known = () => ({ cluster: ["c1", "c2"], service: ["api"], actionType: ["restart_deployment", "kb"] });
+  const make = (k: ServiceOptions["known"] = known) => {
+    const db = new MemoryDatabase();
+    const service = new WriteControlService({ cfg: { sre: [A, B], onCall: [], nonProdClusters: [], freezes: [] }, db, controls: new MemoryWriteControls(db), post: async () => {}, log, known: k });
+    return { service, command: createCommands(service, log) };
+  };
+
+  it("records it and says which value is unknown", async () => {
+    const s = make();
+    for (const [typed, name] of [["cluster=c9", "cluster"], ["action=restart", "action"], ["service=API", "service"]]) {
+      const reply = await s.command(`stop ${typed}`, A, false);
+      expect(reply).toContain("Recorded a stop");
+      expect(reply).toContain(`unknown ${name} \`${typed!.split("=")[1]}\` (known: `);
+    }
+    expect((await s.service.state()).stops).toHaveLength(3);
+  });
+
+  it("returns the warning from the API, with the stop recorded", async () => {
+    const s = make();
+    const key = "a".repeat(32);
+    const port = createPortServer({ routes: { [API_PREFIX]: createApi({ keys: [{ user: A, key }], service: s.service, log }) }, log, name: "t" });
+    await port.listen(0, "127.0.0.1");
+    try {
+      const r = await fetch(`http://127.0.0.1:${(port.server.address() as { port: number }).port}${API_PREFIX}/stop`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ scope: { cluster: "c9" } }) });
+      expect(await r.json()).toEqual({ stopId: (await s.service.state()).stops[0]!.id, warning: expect.stringContaining("unknown cluster `c9`") });
+    } finally {
+      await port.close(0);
+    }
+  });
+
+  it("does not warn for known values, or for a field without a list", async () => {
+    expect(await make().command("stop cluster=c1 service=api action=kb", A, false)).not.toContain(":warning:");
+    expect(await make(() => ({})).command("stop cluster=c9 service=x action=y", A, false)).toContain("Stopped");
+  });
+
+  it("echoes no mention or formatting, and bounds what it lists", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `svc-${String(i).padStart(2, "0")}`);
+    const warning = make(() => ({ service: [...many, "zed"] })).service.warning({ service: `<!channel> *\`${"x".repeat(200)}` })!;
+    expect(warning).not.toMatch(/[<>!*]|x{81}/);
+    expect(warning).toContain("and 11 more");
+    expect(make(() => ({ service: [...many, "zed"] })).service.warning({ service: "ZED" })).toContain("known: `zed`, ");
   });
 });

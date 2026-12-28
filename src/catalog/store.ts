@@ -79,6 +79,10 @@ export class CatalogStore {
     return this.catalog.fallback;
   }
 
+  names(): string[] {
+    return this.catalog.names();
+  }
+
   has(name: string): boolean {
     return this.catalog.has(name);
   }

@@ -39,7 +39,12 @@ export function createApi(o: { keys: { user: string; key: string }[]; service: W
     const user = caller(req);
     const path = (req.url ?? "/").split("?")[0]!;
     if (req.method === "GET" && path === API_PREFIX) return sendJson(res, await o.service.state());
-    if (req.method === "POST" && path === `${API_PREFIX}/stop`) return sendJson(res, { stopId: await o.service.stop(user, await body(req, StopRequest)) });
+    if (req.method === "POST" && path === `${API_PREFIX}/stop`) {
+      const stop = await body(req, StopRequest);
+      const stopId = await o.service.stop(user, stop);
+      const warning = o.service.warning(stop.scope);
+      return sendJson(res, { stopId, ...(warning && { warning }) });
+    }
     if (req.method === "POST" && path === `${API_PREFIX}/resume`) {
       const { stopId, reason } = await body(req, ResumeRequest);
       const r = await o.service.resume(user, stopId, reason);

@@ -13,8 +13,16 @@ there is no `stop` command.
 Queries, triage, Slack replies (routines' Slack reports included) and replies to GitLab comments go on at both levels.
 
 A stop covers everything, or a `cluster`, a `service` and an `action` type. **It also covers whatever does not name a
-field it sets:** a knowledge base write names no cluster, so `stop writes cluster=c1` refuses it. Values are compared as
-written; check the spelling in the reply.
+field it sets:** a knowledge base write names no cluster, so `stop writes cluster=c1` refuses it.
+
+Values are compared as written. A stop with an unknown value is recorded anyway, and the reply (the API's `warning`)
+names it and up to 20 known ones:
+
+| Field | Known values | Not checked when |
+|---|---|---|
+| `cluster` | `actions.clusters`, `clusterReaders.clusters`, `writeControls.nonProdClusters` | the first two are empty |
+| `service` | the service catalog's names | no catalog is loaded |
+| `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code` | |
 
 The writes behind the `writes` level today, by action type:
 
@@ -61,7 +69,7 @@ On the in-cluster port (`o2Gateway.port`), served with or without an LLM, with `
 | | |
 |---|---|
 | `GET /api/v1/write-controls` | active stops, and freezes that have not ended |
-| `POST /api/v1/write-controls/stop` | `{"level"?, "scope"?: {"cluster"?, "service"?, "actionType"?}, "reason"?}` |
+| `POST /api/v1/write-controls/stop` | `{"level"?, "scope"?: {"cluster"?, "service"?, "actionType"?}, "reason"?}`; answers `{"stopId", "warning"?}` |
 | `POST /api/v1/write-controls/resume` | `{"stopId", "reason"}`; 202 while a second SRE has to confirm |
 
 ## Configuration

@@ -25,13 +25,25 @@ export interface ServiceOptions {
   controls: WriteControls;
   post: (channel: string, text: string) => Promise<unknown>;
   log: Pick<Logger, "info" | "warn" | "error">;
+  /** The values a stop's scope can match. A field without a list is not checked. */
+  known?: () => Known;
 }
+
+export type Known = Partial<Record<keyof Scope, readonly string[]>>;
 
 /** A request to resume counts this long, and only while its author is still an SRE. */
 export const RESUME_REQUEST_TTL_MS = 3_600_000;
 
 /** Text from a person or a caller, for a channel message: no mentions or links of its own, no secrets. */
 export const plain = (s: string): string => redact(s).text.replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 500);
+
+const MAX_LISTED = 20;
+
+/** A scope value in a code span, without the characters Slack reads as formatting or a mention. */
+const code = (s: string): string => {
+  const safe = redact(s).text.replace(/[^\w./:-]/g, "?");
+  return `\`${safe.length > 80 ? `${safe.slice(0, 80)}…` : safe}\``;
+};
 
 export class WriteControlService {
   constructor(private o: ServiceOptions) {}
@@ -53,6 +65,24 @@ export class WriteControlService {
     this.o.log.info({ stopId: id, actor, level: s.level, scope: s.scope, ms: Date.now() - started }, "writes stopped");
     this.announce(`:octagonal_sign: <@${actor}> stopped *${s.level}* for ${plain(describeScope(s.scope))}. Reason: ${plain(s.reason)}\nStop \`${id}\``);
     return id;
+  }
+
+  /** What to tell whoever set a stop whose scope names a value nothing has, as a typo does. */
+  warning(scope: Scope): string | undefined {
+    const known = this.o.known?.() ?? {};
+    const unknown = (["cluster", "service", "actionType"] as const).flatMap((field) => {
+      const value = scope[field];
+      const list = known[field];
+      if (value === undefined || !list?.length || list.includes(value)) return [];
+      // A match but for the case is listed first, so a long list does not cut it.
+      const near = (v: string) => Number(v.toLowerCase() === value.toLowerCase());
+      const sorted = [...list].sort((a, b) => near(b) - near(a) || a.localeCompare(b));
+      const more = sorted.length > MAX_LISTED ? ` and ${sorted.length - MAX_LISTED} more` : "";
+      const name = field === "actionType" ? "action" : field;
+      return [`unknown ${name} ${code(value)} (known: ${sorted.slice(0, MAX_LISTED).map(code).join(", ")}${more})`];
+    });
+    if (!unknown.length) return undefined;
+    return `This stop may not stop what you meant: ${unknown.join("; ")}. Values are compared exactly: check the spelling and stop again.`;
   }
 
   /** Ends a stop, or records the first of the two SREs a production resume takes. */
