@@ -78,7 +78,13 @@ by hand:
 - a call or function after `:=` or `=>` (`token := r.Header.Get(…)`), and, outside code files, anything of 6 or more
   characters compared with a secret-named word;
 - `-u name:value` of a later command on the same line as `curl`
-  (`curl … && docker run -u root:wheel`, `curl … | date -u +%H:%M:%S`), unless both halves are numbers.
+  (`curl … && docker run -u root:wheel`, `curl … | date -u +%H:%M:%S`), unless both halves are numbers;
+- a placeholder such as `<YOUR_PASSWORD>` or `%s` between a Chinese label and Chinese punctuation.
+
+**Known misses**:
+
+- a password or `Authorization: Basic` value right after a literal `\n` in escaped text;
+- in a Go-style `[a b]` cookie list, the values after a `]` inside a cookie.
 
 It matches patterns and is not a secret scanner: review the diff before merging.
 
