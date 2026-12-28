@@ -1,3 +1,4 @@
+import { WRITE_ONLY } from "./gate.js";
 import type { Logger } from "pino";
 import type { WriteControlsConfig } from "../config/write-controls.js";
 import { redact } from "../integrations/redact.js";
@@ -25,13 +26,25 @@ export interface ServiceOptions {
   controls: WriteControls;
   post: (channel: string, text: string) => Promise<unknown>;
   log: Pick<Logger, "info" | "warn" | "error">;
+  /** The values a stop's scope can match. A field without a list is not checked. */
+  known?: () => Known;
 }
+
+export type Known = Partial<Record<keyof Scope, readonly string[]>>;
 
 /** A request to resume counts this long, and only while its author is still an SRE. */
 export const RESUME_REQUEST_TTL_MS = 3_600_000;
 
 /** Text from a person or a caller, for a channel message: no mentions or links of its own, no secrets. */
 export const plain = (s: string): string => redact(s).text.replace(/</g, "&lt;").replace(/>/g, "&gt;").slice(0, 500);
+
+const MAX_LISTED = 20;
+
+/** A scope value in a code span, without the characters Slack reads as formatting or a mention. */
+const code = (s: string): string => {
+  const safe = s.replace(/[^\w./:-]/g, "?");
+  return `\`${safe.length > 80 ? `${safe.slice(0, 80)}…` : safe}\``;
+};
 
 export class WriteControlService {
   constructor(private o: ServiceOptions) {}
@@ -51,8 +64,34 @@ export class WriteControlService {
     const reason = redact(s.reason).text;
     const id = await this.o.db.transaction((tx) => this.o.controls.stop(tx, { ...s, reason, actor }));
     this.o.log.info({ stopId: id, actor, level: s.level, scope: s.scope, ms: Date.now() - started }, "writes stopped");
-    this.announce(`:octagonal_sign: <@${actor}> stopped *${s.level}* for ${plain(describeScope(s.scope))}. Reason: ${plain(s.reason)}\nStop \`${id}\``);
+    const warning = this.warning(s);
+    const did = warning ? "recorded a stop of" : "stopped";
+    this.announce(`:octagonal_sign: <@${actor}> ${did} *${s.level}* for ${plain(describeScope(s.scope))}. Reason: ${plain(s.reason)}\nStop \`${id}\`${warning ? `\n:warning: ${warning}` : ""}`);
     return id;
+  }
+
+  /** What to tell about a stop that may block nothing meant: an unknown value, or a write type stopped as an action. */
+  warning({ level, scope }: { level: StopLevel; scope: Scope }): string | undefined {
+    const known = this.o.known?.() ?? {};
+    const unknown = (["cluster", "service", "actionType"] as const).flatMap((field) => {
+      const value = scope[field];
+      const list = known[field];
+      // A typed value may hold a pasted secret; a configured name stays readable.
+      if (value === undefined || !list?.length || list.includes(value)) return [];
+      // A match but for the case is listed first, so a long list does not cut it.
+      const near = (v: string) => Number(v.toLowerCase() === value.toLowerCase());
+      const sorted = [...list].sort((a, b) => near(b) - near(a) || a.localeCompare(b));
+      const more = sorted.length > MAX_LISTED ? ` and ${sorted.length - MAX_LISTED} more` : "";
+      const name = field === "actionType" ? "action" : field;
+      // A cluster Moose only reads is spelt right: the point is that no action runs there.
+      const what = field === "cluster" ? "no action runs in cluster" : `unknown ${name}`;
+      return [`${what} ${code(redact(value).text)} (known: ${sorted.slice(0, MAX_LISTED).map(code).join(", ")}${more})`];
+    });
+    const problems = unknown.length ? [`${unknown.join("; ")}. Values are compared exactly: if one is misspelt, stop again`] : [];
+    const type = scope.actionType;
+    if (level === "actions" && type !== undefined && (WRITE_ONLY as readonly string[]).includes(type)) problems.push(`\`stop actions\` does not cover ${code(type)}: use \`stop writes action=${type}\``);
+    if (!problems.length) return undefined;
+    return `This stop may not stop what you meant: ${problems.join("; ")}. It is in force until you resume it.`;
   }
 
   /** Ends a stop, or records the first of the two SREs a production resume takes. */
