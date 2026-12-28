@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pino } from "pino";
+import { redact } from "../src/integrations/redact.js";
 import { loadConfig } from "../src/config/index.js";
 import { instants } from "../src/config/write-controls.js";
 import { createPortServer } from "../src/entries/http.js";
@@ -294,7 +295,9 @@ describe("the write controls API", () => {
       expect((await call("", "wrong"))[0]).toBe(401);
       expect((await call("/stop", ka, { scope: { clutser: "c1" } }))[0]).toBe(400);
       expect(await s.allowed()).toBe(true);
-      const [, { stopId }] = await call("/stop", ka, { reason: "r" });
+      const [, first] = await call("/stop", ka, { reason: "r" });
+      const { stopId } = first;
+      expect(first).toEqual({ stopId: expect.any(String) });
       expect(await s.allowed()).toBe(false);
       expect((await call("", kb))[1].stops).toMatchObject([{ id: stopId, actor: A }]);
       expect(await call("/resume", ka, { stopId, reason: "r" })).toEqual([202, { resumed: false }]);
@@ -312,7 +315,7 @@ describe("the write controls API", () => {
 
 describe("write controls configuration", () => {
   const load = (yaml: string) =>
-    loadConfig({ NEOTAGS_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x" }, () => yaml);
+    loadConfig({ NEOTAGS_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x", READ_KEY: "r".repeat(32) }, () => yaml);
   const db = "database: { urlFromEnv: DB }\n";
 
   it("reads freezes in their own time zone", () => {
@@ -352,10 +355,87 @@ describe("write controls configuration", () => {
     }
   });
 
+  it("knows the configured clusters, the action types and the catalog's services", () => {
+    const make = (yaml: string, catalog?: { names: () => string[] }) =>
+      createWriteControls({ cfg: load(db + yaml), db: new MemoryDatabase(), post: async () => {}, log, ...(catalog && { catalog }) })!.service;
+    const full = make("catalog: { path: c.yaml }\nactions: { clusters: { prod1: { environment: production, namespaces: [a] } } }\nclusterReaders: { clusters: { read1: { keyFromEnv: READ_KEY } } }\nwriteControls: { nonProdClusters: [dev1] }", { names: () => ["api"] });
+    for (const scope of [{ cluster: "prod1" }, { service: "api" }, { actionType: "restart_deployment" }, { actionType: "code" }]) expect(full.warning({ level: "writes", scope })).toBeUndefined();
+    for (const scope of [{ service: "Api" }, { actionType: "restart" }]) expect(full.warning({ level: "writes", scope })).toContain("unknown");
+    // Neither a cluster Moose only reads nor a non-production one takes actions.
+    for (const cluster of ["prod2", "dev1", "read1"]) expect(full.warning({ level: "actions", scope: { cluster } })).toContain("no action runs in cluster");
+    const bare = make("writeControls: { nonProdClusters: [dev1] }");
+    expect(bare.warning({ level: "writes", scope: { cluster: "prod2", service: "x" } })).toBeUndefined();
+  });
+
   it("is off without a database, and needs a real key per API caller", () => {
     const post = async () => {};
     expect(createWriteControls({ cfg: load(""), db: undefined, post, log })).toBeUndefined();
     const cfg = load(`${db}o2Gateway: { enabled: false }\njobsApi: { enabled: true, callers: { job: { keyFromEnv: DB } } }\nwriteControls: { sre: [UAAA, UBBB], notifyChannel: C1, apiKeys: { UAAA: { keyFromEnv: K } } }`);
     expect(() => createWriteControls({ cfg, db: new MemoryDatabase(), post, log, env: { K: "short" } })).toThrow("at least 32");
+  });
+});
+
+describe("a stop that names an unknown value", () => {
+  const known = () => ({ cluster: ["c1", "c2"], service: ["api"], actionType: ["restart_deployment", "kb"] });
+  const make = (k: ServiceOptions["known"] = known) => {
+    const db = new MemoryDatabase();
+    const service = new WriteControlService({ cfg: { sre: [A, B], onCall: [], nonProdClusters: [], freezes: [] }, db, controls: new MemoryWriteControls(db), post: async () => {}, log, known: k });
+    return { service, command: createCommands(service, log) };
+  };
+
+  it("records it and says which value is unknown", async () => {
+    const s = make();
+    for (const [typed, name] of [["cluster=c9", "cluster"], ["action=restart", "action"], ["service=API", "service"]]) {
+      const reply = await s.command(`stop ${typed}`, A, false);
+      expect(reply).toContain("Recorded a stop");
+      expect(reply).toContain(`${name === "cluster" ? "no action runs in cluster" : `unknown ${name}`} \`${typed!.split("=")[1]}\` (known: `);
+    }
+    expect((await s.service.state()).stops).toHaveLength(3);
+  });
+
+  it("returns the warning from the API, with the stop recorded", async () => {
+    const s = make();
+    const key = "a".repeat(32);
+    const port = createPortServer({ routes: { [API_PREFIX]: createApi({ keys: [{ user: A, key }], service: s.service, log }) }, log, name: "t" });
+    await port.listen(0, "127.0.0.1");
+    try {
+      const r = await fetch(`http://127.0.0.1:${(port.server.address() as { port: number }).port}${API_PREFIX}/stop`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ scope: { cluster: "c9" } }) });
+      expect(await r.json()).toEqual({ stopId: (await s.service.state()).stops[0]!.id, warning: expect.stringContaining("no action runs in cluster `c9`") });
+    } finally {
+      await port.close(0);
+    }
+  });
+
+  it("does not warn for known values, or for a field without a list", async () => {
+    expect(await make().command("stop writes cluster=c1 service=api action=kb", A, false)).not.toContain(":warning:");
+    expect(await make().command("stop cluster=c1 action=restart_deployment", A, false)).not.toContain(":warning:");
+    expect(await make(() => ({})).command("stop cluster=c9 service=x action=y", A, false)).toContain("Stopped");
+  });
+
+  it("says that a `stop actions` does not cover a write type, in the reply and the announcement", async () => {
+    const posts: string[] = [];
+    const db = new MemoryDatabase();
+    const service = new WriteControlService({ cfg: { sre: [A], onCall: [], nonProdClusters: [], notifyChannel: "C1", freezes: [] }, db, controls: new MemoryWriteControls(db), post: async (_, text) => void posts.push(text), log, known });
+    const reply = await createCommands(service, log)("stop action=kb", A, false);
+    expect(reply).toContain("Recorded a stop");
+    expect(reply).toContain("use `stop writes action=kb`");
+    await vi.waitFor(() => expect(posts[0]).toMatch(/recorded a stop of \*actions\*[\s\S]*stop writes action=kb/));
+  });
+
+  it("echoes no secret typed as a value, and lists a long configured name whole", () => {
+    const name = "payments-Reconciler-Z7qXw2Lk9Rt4Vb8Nm3";
+    expect(redact(name).text).not.toBe(name);
+    const token = `ghp_${"a1B2c3D4e5F6g7H8i9J0".repeat(2).slice(0, 36)}`;
+    const warning = make(() => ({ service: [name] })).service.warning({ level: "actions", scope: { service: token } })!;
+    expect(warning).not.toContain(token);
+    expect(warning).toContain(`\`${name}\``);
+  });
+
+  it("echoes no mention or formatting, and bounds what it lists", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `svc-${String(i).padStart(2, "0")}`);
+    const warning = make(() => ({ service: [...many, "zed"] })).service.warning({ level: "actions", scope: { service: `<!channel> *\`${"x".repeat(200)}` } })!;
+    expect(warning).not.toMatch(/[<>!*]|x{81}/);
+    expect(warning).toContain("and 11 more");
+    expect(make(() => ({ service: [...many, "zed"] })).service.warning({ level: "actions", scope: { service: "ZED" } })).toContain("known: `zed`, ");
   });
 });

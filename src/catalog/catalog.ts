@@ -134,6 +134,10 @@ export class Catalog {
     return this.services.size;
   }
 
+  names(): string[] {
+    return [...this.services.keys()];
+  }
+
   has(name: string): boolean {
     return this.services.has(name.trim().toLowerCase());
   }
