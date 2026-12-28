@@ -42,6 +42,8 @@ export interface Route {
   kind: RouteKind;
   /** One line the router LLM uses to decide when this route applies. */
   description: string;
+  /** What to type, for a route the LLM may not choose whose description doesn't say it. */
+  command?: string;
   /** Checked against the whole request before the LLM, in registry order; a match skips the LLM. */
   triggers: RegExp[];
   /** False: a matching trigger does not take this request. */
@@ -129,6 +131,8 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
       kind: "triage",
       description:
         "Start an investigation of the alert or issue this thread reports, with OpenObserve logs, metrics and alert history, and post a verdict (e.g. 'triage this', 'look into this alert').",
+      // Named to the user where the LLM may not choose the route: in a triaged thread.
+      command: "triage again",
       triggers: [TRIAGE_COMMAND],
       available: (c) => c.triageChannel && !!hooks(),
       // In a triaged thread a question is a follow-up; a new triage there takes the `triage again` command.

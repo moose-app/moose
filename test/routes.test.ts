@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { pino, type Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/index.js";
-import { LANGUAGE_RULE } from "../src/lang.js";
 import type { RunInput, RunManager } from "../src/runs/index.js";
 import { createKbAsk } from "../src/skills/kb-ask/index.js";
 import { createKbCollect } from "../src/skills/kb-collect/index.js";
@@ -45,6 +44,7 @@ function setup(
     mcp?: string;
     identity?: (userId: string) => Promise<SlackIdentity>;
     log?: Logger;
+    commands?: string[];
     answer?: string;
     ephemeral?: boolean;
   } = {},
@@ -88,7 +88,7 @@ function setup(
       `skillPacks:\n  packs: [ops-check]\nmcp:\n${o.mcp ?? '  servers: [{ name: o2-prod, url: "https://mcp.example.com/mcp", allowTools: [SearchSQL] }]'}\n${o.routes ?? ""}`,
   );
   const router = routerFor({
-    botName: "moose", notifier, log: logger, skills, slack, llm: { chat },
+    botName: "moose", notifier, log: logger, skills, slack, llm: { chat }, ...(o.commands && { commands: o.commands }),
     context: () => ({ slack: { userName: async (id: string) => (id === "U1" ? "Ann" : id) } }) as unknown as SkillContext,
     routes: cfg.routes,
     mcp: cfg.mcp,
@@ -232,13 +232,34 @@ describe("router context", () => {
     expect(s.user()).toMatch(/^<thread>\n you : Shall I save this\?\n\[you\]: What do you need\?\n<\/thread>/);
   });
 
-  it("lists routes that only commands reach apart from those the LLM may choose, and states the language rule", async () => {
-    const s = setup({ messages: [alertRoot, triageReply()], llm: ['{"route":"none"}'] });
+  it("keeps the end of the bot's latest message, however long, and whatever follows it", async () => {
+    const long = `Verdict: ${"evidence ".repeat(300)}Shall I save this thread?`;
+    const messages: SlackMessage[] = [
+      { ts: "100", userId: BOT, userName: "moose", text: long, files: [], bot: true },
+      ...Array.from({ length: 8 }, (_, i) => ({ ts: `101.${i}`, userName: "Ann", text: "noise ".repeat(100), files: [], bot: false })),
+    ];
+    const s = setup({ channel: "C9", messages, llm: ['{"route":"kb-collect"}'] });
+    await s.router.handle(s.task("yes"));
+    expect(s.user()).toMatch(/\[you\]: Verdict: .* … .*Shall I save this thread\?\n/);
+    expect(s.user().length).toBeLessThan(2100);
+  });
+
+  it("lists what only commands reach, by what to type, apart from the routes the LLM may choose", async () => {
+    const s = setup({ messages: [alertRoot, triageReply()], commands: ["`stop` / `resume`"], llm: ['{"route":"none"}'] });
     await s.router.handle(s.task("yes"));
     const [routes, commands] = s.system().split("Commands the user can type");
     expect(routes).not.toMatch(/Start an investigation/);
-    expect(commands).toMatch(/\* Start an investigation/);
-    expect(s.system()).toContain(LANGUAGE_RULE);
+    expect(commands).toMatch(/\* `triage again`: Start an investigation/);
+    expect(commands).toMatch(/\* `stop` \/ `resume`/);
+  });
+
+  it("asks for the clarification in the language of the message alone", async () => {
+    const messages: SlackMessage[] = [{ ts: "100", userName: "Ann", text: "帮忙看下", files: [], bot: false }];
+    const s = setup({ channel: "C9", messages, llm: ['{"route":"none"}', '{"route":"none"}'] });
+    await s.router.handle(s.task("yes"));
+    await s.router.handle(s.task("好的"));
+    expect(s.system(0)).toMatch(/to the user, in English>/);
+    expect(s.system(1)).toMatch(/to the user, in Chinese>/);
   });
 
   it("asks one clarifying question for an unknown route name, never a guess", async () => {
