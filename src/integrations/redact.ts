@@ -7,7 +7,7 @@ export interface RedactResult {
 const MARK = "[REDACTED]";
 
 // A whole variable or placeholder, nothing appended and no fallback or literal inside: not a secret.
-const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\{[A-Za-z_][\w.]*\((?:[A-Za-z_][\w.]*(?:, ?[A-Za-z_][\w.]*){0,5})?\)\}|\$\$?\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
+const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\{[A-Za-z_][\w.]*\((?:[A-Za-z_][\w.]*(?:, ?[A-Za-z_][\w.]*){0,5})?\)\}|\$\$?\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?:(?![^\s"'\x60,;|&<>)\]}\\。，、；！？：）】」』])|(?=[.!?:](?![^\s"'\x60)\]}\\])))`;
 /**
  * A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. The quote before it may close a
  * flag's string (`"--token " + x`), so a value that begins like the rest of an expression must reach its own quote
@@ -21,14 +21,29 @@ const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`
 /** An XML tag, with or without a namespace. */
 const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})>`;
 
-/** `curl -u user:password`; a quoted pair runs to its quote. The gap stops at the next `curl`, to stay linear. */
-function curlUser(q: string): RegExp {
+// The text between `curl` and its flag, on one command: it stops at an unquoted `|`, `;` or `&&`, and at the next
+// `curl`, to stay linear. Each quote is read one way only: as a quoted string if it closes, else as itself.
+const CURL_GAP = [
+  String.raw`(?!curl\b)[^\\"'|;&\r\n]`,
+  String.raw`&(?!&)`,
+  String.raw`"(?:(?:\\.|[^"\\\r\n])*"|(?!(?:\\.|[^"\\\r\n])*"))`,
+  String.raw`'(?:[^'\r\n]*'|(?![^'\r\n]*'))`,
+  String.raw`\\(?:\r?\n|"(?:[^"\\\r\n]*\\"|(?![^"\\\r\n]*\\"))|[^"\r\n])`,
+].join("|");
+const CURL_FLAG = String.raw`(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?:proxy-)?user)(?:[ \t]+|=|["'][ \t]*,[ \t]*)`;
+/** `uid:gid`, as `docker run -u` takes it, is no password. */
+const IDS = String.raw`(?!(?:\\?["'])?\d+(?:\\?["'])?:(?:\\?["'])?\d+(?![^\s"'\x60\\,\]]))`;
+
+/** `curl -u user:password`, the pair quoted whole or each half by itself; the user may be empty. */
+const CURL_USERS = [
+  // "user:password"
+  ...['"', "'"].map((q) => [String.raw`\\?${q}[^\s:"']{0,100}:`, q] as const),
+  // user:"password", "user":password
+  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"[^"\s:\\]{0,100}\\?"|\\?'[^'\s:\\]{0,100}\\?'|[^\s:"'\\]{0,100}):${q && String.raw`\\?${q}`}`, q] as const),
+].map(([user, q]) => {
   const password = q ? String.raw`(?:(?!\\?${q})[^\r\n]){3,}` : String.raw`(?:(?!\\["'])[^\s"'\x60]){3,}`;
-  return new RegExp(
-    String.raw`(\bcurl\b(?:(?!curl\b)(?:[^\r\n]|\\\r?\n)){0,300}?(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?:proxy-)?user)(?:[ \t]+|=|["'][ \t]*,[ \t]*)${q && String.raw`\\?${q}`}[^\s:"']{1,100}:)(?!${REFERENCE}|\d+(?![^\s"'\\]))${password}`,
-    "g",
-  );
-}
+  return new RegExp(String.raw`(\bcurl\b(?:${CURL_GAP}){0,300}?${CURL_FLAG}${IDS}${user})(?!${REFERENCE})${password}`, "g");
+});
 
 // A Chinese label for a password, key or token. The value is ASCII; a quote or comma ends it only where the text
 // around it goes on, and `<` where a Slack link begins.
@@ -39,13 +54,30 @@ const ZH_SKIP = String.raw`(?!${REFERENCE}|https?:|["'\x60\\+]|[A-Z]+_[A-Z_]+(?!
 /** Without a colon, prose names algorithms and formats (`密钥是AES-256`): only a password's mix of characters counts. */
 const mixed = (s: string) => [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9._/:-]/].filter((r) => r.test(s)).length >= 3;
 
-// The pairs of a Cookie or Set-Cookie header: each begins the header, follows `;`, or begins the next array item.
-// Attributes, short values, references and code (`f(x)`) stay.
+// The pairs of a Cookie or Set-Cookie header: each begins the header (or a later one on the line), follows `;`, or
+// begins the next array item. Attributes, short values, references and code (`f(x)`) stay.
 const COOKIE_NAME = String.raw`[\w.[\]!#$%&*+^|~-]+`;
-const COOKIE_PAIR = new RegExp(
-  String.raw`((?:^|;|["'\x60],)[\s\\"'\x60]*(?!(?:path|domain|expires|max-age|samesite|str|string)=)${COOKIE_NAME}=(?:\\?")?)(?!${REFERENCE})[^\s"'\x60,;\\<>()[\]]{6,}(?![^\s"'\x60,;\\\]])`,
-  "gi",
-);
+/** Also `http_cookie`, not `sessionCookie`. */
+const COOKIE_KEY = String.raw`(?<![A-Za-z0-9])(?:set[-_])?cookie(?:\\?["'])?[ \t]*:[ \t]*`;
+// A space may separate only where the name follows it at once: skipping quotes and spaces after each would rescan a run.
+function cookiePair(separator: string, space = ""): RegExp {
+  return new RegExp(
+    String.raw`((?:(?:^|;|["'\x60],|${COOKIE_KEY}\[?${separator})[\s\\"'\x60]*${space})(?!(?:path|domain|expires|max-age|samesite|str|string)=)${COOKIE_NAME}=(?:\\?")?)(?!${REFERENCE})[^\s"'\x60,;\\<>()[\]]{6,}(?![^\s"'\x60,;\\\]])`,
+    "gi",
+  );
+}
+const COOKIE_PAIR = cookiePair("");
+/** Set-Cookie headers may be joined by commas. */
+const SET_COOKIE_PAIR = cookiePair("|,");
+/** Go prints a header's values as `[a b]`. */
+const LISTED_PAIR = cookiePair("|,", String.raw`|[ \t]`);
+function redactCookies(header: string, rest: string, mark: (pair: string, prefix: string) => string): string {
+  const pair = /set[-_]cookie/i.test(header) ? SET_COOKIE_PAIR : COOKIE_PAIR;
+  if (!header.trimEnd().endsWith("[")) return rest.replace(pair, mark);
+  const close = rest.indexOf("]");
+  const end = close < 0 ? rest.length : close;
+  return rest.slice(0, end).replace(LISTED_PAIR, mark) + rest.slice(end).replace(pair, mark);
+}
 
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
@@ -55,8 +87,8 @@ interface Pattern {
   re: RegExp;
   replace?: string;
   needs?: number;
-  /** Redacts only these inside the match, each after its first group. */
-  each?: RegExp;
+  /** Redacts only parts of the match's second group, through `mark`. */
+  inside?: (first: string, second: string, mark: (part: string, prefix: string) => string) => string;
   keep?: (value: string) => boolean;
 }
 const PATTERNS: Pattern[] = [
@@ -90,15 +122,16 @@ const PATTERNS: Pattern[] = [
     re: new RegExp(`\\b(redis-cli\\b[^\\r\\n]{0,200}?(?:[ \\t]|["'],[ \\t]*["'])(?:-a|--pass)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE})${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
-  ...['"', "'", ""].map((q) => ({ name: "curl-user", re: curlUser(q), replace: `$1${MARK}` })),
+  ...CURL_USERS.map((re) => ({ name: "curl-user", re, replace: `$1${MARK}` })),
   {
     name: "cookie",
     // To the end of the line, and on through an array printed over several.
+    // A first item with no `=` may precede the pairs.
     re: new RegExp(
-      String.raw`(\b(?:set-)?cookie(?:\\?["'])?[ \t]*:[ \t]*(?:\[[ \t]*(?:\r?\n[ \t]*)?)?(?:\\?["'\x60])?)(?=${COOKIE_NAME}=)([^\r\n]*(?:(?<=,)\r?\n[ \t]*(?=["'])[^\r\n]*)*)`,
+      String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ \t]*)?)?(?:\\?["'\x60])?)(?=(?:${COOKIE_NAME}[ \t]*;[ \t]*){0,10}${COOKIE_NAME}=)([^\r\n]*(?:(?<=,)\r?\n[ \t]*(?=["'])[^\r\n]*)*)`,
       "gi",
     ),
-    each: COOKIE_PAIR,
+    inside: redactCookies,
   },
   {
     name: "chinese-label",
@@ -266,7 +299,7 @@ export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (patter
   for (const p of PATTERNS) {
     text = text.replace(p.re, (...args) => {
       if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[2]))) return String(args[0]);
-      if (p.each) return String(args[1]) + String(args[2]).replace(p.each, (_, prefix: string) => (found(p.name), prefix + MARK));
+      if (p.inside) return String(args[1]) + p.inside(String(args[1]), String(args[2]), (_, prefix) => (found(p.name), prefix + MARK));
       found(p.name);
       if (!p.replace) return MARK;
       // expand $1/$2 manually so the replacement can keep captured prefixes

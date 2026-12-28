@@ -113,8 +113,34 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     ['<property name="client_secret" type="s" value="Zq8kfakepw" />', '<property name="client_secret" type="s" value="[REDACTED]" />'],
     ["--password Zq8kfakepw: next", "--password [REDACTED] next"],
     ["--password Zq8kfakepw= next", "--password [REDACTED] next"],
+    ["curl -u user:'fakepw99' x", "curl -u user:'[REDACTED]' x"],
+    ['curl -u user:"fake pw 99" x', 'curl -u user:"[REDACTED]" x'],
+    [`curl -u "$U":'fakepw99' x`, `curl -u "$U":'[REDACTED]' x`],
+    ['curl --user "admin":fakepw99 x', 'curl --user "admin":[REDACTED] x'],
+    [String.raw`{"cmd":"curl -u user:\"fakepw99\" x"}`, String.raw`{"cmd":"curl -u user:\"[REDACTED]\" x"}`],
+    ["curl -u admin:12345678 x", "curl -u admin:[REDACTED] x"],
+    ["curl -u 12345:fakepw99 x", "curl -u 12345:[REDACTED] x"],
+    ["curl -u :fakeTOKEN99 x", "curl -u :[REDACTED] x"],
+    ["curl --user=:fakeTOKEN99 x", "curl --user=:[REDACTED] x"],
+    ["curl -H 'Accept: a; b|c' -u a:fakepw99 x", "curl -H 'Accept: a; b|c' -u a:[REDACTED] x"],
+    ['curl "http://h/?a=1&&b=2" -u a:fakepw99', 'curl "http://h/?a=1&&b=2" -u a:[REDACTED]'],
+    [String.raw`curl -H \"X: a;b\" -u a:fakepw99 x`, String.raw`curl -H \"X: a;b\" -u a:[REDACTED] x`],
+    ["curl x 2>&1 -u a:fakepw99", "curl x 2>&1 -u a:[REDACTED]"],
+    ["date; curl -u a:fakepw99 x", "date; curl -u a:[REDACTED] x"],
+    ["Set-Cookie: a=fakeAAAAAAA; Path=/, b=fakeBBBBBBB", "Set-Cookie: a=[REDACTED]; Path=/, b=[REDACTED]"],
+    ["map[Set-Cookie:[a=fakeAAAAAAA; Path=/ b=fakeBBBBBBB]]", "map[Set-Cookie:[a=[REDACTED]; Path=/ b=[REDACTED]]]"],
+    ["Cookie:[a=fakeAAAAAAA b=fakeBBBBBBB] id=fakeCCCCCCC", "Cookie:[a=[REDACTED] b=[REDACTED]] id=fakeCCCCCCC"],
+    ["map[Cookie:[a=fakeAAAAAAA] Set-Cookie:[b=fakeBBBBBBB]]", "map[Cookie:[a=[REDACTED]] Set-Cookie:[b=[REDACTED]]]"],
+    ['{"cookie":"a=fakeAAAAAAA","set-cookie":"b=fakeBBBBBBB"}', '{"cookie":"a=[REDACTED]","set-cookie":"b=[REDACTED]"}'],
+    ['"http_cookie":"sid=fakeSESSIONvalue"', '"http_cookie":"sid=[REDACTED]"'],
+    ["http_cookie: sid=fakeSESSIONvalue", "http_cookie: sid=[REDACTED]"],
+    ["Cookie: flag; sid=fakeSESSIONvalue", "Cookie: flag; sid=[REDACTED]"],
   ])("redacts %s", (input, out) => {
     expect(redact(input).text).toBe(out);
+  });
+
+  it("still takes what follows a reference and a period", () => {
+    expect(redact("--password ${PW}.fakeSuffix99").text).toBe("--password [REDACTED]");
   });
 
   it("counts each cookie value", () => {
@@ -172,6 +198,24 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     "<password>${encrypt(input)}</password>",
     "--token default: none",
     "--password string: the password to use",
+    `curl -u "$U":"$P" x`,
+    "curl -u user:'${API_PASS}' x",
+    "docker run -u '1000':'1000' curlimages/curl",
+    'curl -u :"$TOKEN" x',
+    "curl -s https://example.com | date -u +%H:%M:%S",
+    "curl -s x; date -u +%H:%M:%S",
+    "curl x && docker run -u root:rootgroup img",
+    'curl -s "https://example.com" || docker run -u root:rootgroup img',
+    "Cookie: a=1, requestId=fakeREQUESTid",
+    "Cookie: a=1 user=fakeUSERname",
+    "sessionCookie: id=fakeSESSIONvalue",
+    "http_cookie: $http_cookie",
+    "cookie: string; path=defaultValue",
+    "密码：${DB_PASSWORD}。",
+    "密码：$DB_PASSWORD，请查收",
+    "密码：{password}！",
+    "密码是 ${DB_PASSWORD}.",
+    "deploy --token ${CI_JOB_TOKEN}.",
   ])("keeps %s", (input) => {
     expect(redact(input).text).toBe(input);
     expect(secretsIn("a.txt", input).filter((n) => n !== "assignment")).toEqual([]);
