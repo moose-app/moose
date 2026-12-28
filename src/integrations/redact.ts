@@ -7,7 +7,7 @@ export interface RedactResult {
 const MARK = "[REDACTED]";
 
 // A whole variable or placeholder, nothing appended and no fallback or literal inside: not a secret.
-const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\w+|\$\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|\{\w+\}|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
+const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
 /**
  * A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. The quote before it may close a
  * flag's string (`"--token " + x`), so a value that begins like the rest of an expression must reach its own quote
@@ -37,13 +37,13 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
   {
     // A quoted value runs to its quote; `","` is the next item of an argv array.
     name: "password-flag",
-    re: new RegExp(`(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=)${value(6)}`, "gi"),
+    re: new RegExp(`(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=|[\\w-]{1,40}[:=](?![^\\s"']))${value(6)}`, "gi"),
     replace: `$1${MARK}`,
   },
   {
     // `-p<password>` means a password to the MySQL tools only; `-p3306:3306` publishes a port.
     name: "mysql-password",
-    re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
+    re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint0?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
   { name: "xml-element", re: new RegExp(`(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },

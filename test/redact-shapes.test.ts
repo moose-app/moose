@@ -31,6 +31,7 @@ describe("redact credential shapes", () => {
     ['--password "$(cat /run/pw || echo S3cretFallback9)"', '--password "[REDACTED]"'],
     [String.raw`{"log":"ran \"mysql -pZq8kfakepw\" ok"}`, String.raw`{"log":"ran \"mysql -p[REDACTED]\" ok"}`],
     [String.raw`{"log":"\"tool --password Zq8kfakepw\""}`, String.raw`{"log":"\"tool --password [REDACTED]\""}`],
+    ["--token password: hunter2xyz", "--token password: [REDACTED]"],
   ])("redacts %s", (input, out) => {
     expect(redact(input).text).toBe(out);
   });
@@ -58,6 +59,13 @@ describe("redact credential shapes", () => {
     'body = "<password>%s</password>"',
     'f"<password>{pw}</password>"',
     '"<password>" + pw + "</password>"',
+    'test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD"]',
+    "mysql -p$${DB_PASSWORD} app",
+    'f"cli --token {args.token}"',
+    'f"mysql -p{self.password} db"',
+    '"--token #{token}"',
+    "find /var/lib/mysql -type f -print0",
+    "go test ./store/mysql -parallel=1",
   ])("keeps %s", (input) => {
     expect(redact(input).text).toBe(input);
   });
