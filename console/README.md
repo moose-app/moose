@@ -4,7 +4,7 @@ A read-only view of the task API ([docs/api/tasks.openapi.yaml](../docs/api/task
 records, routines and pending checks, runners and queues. React pages and one small Node server, deployed apart from the
 bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the task API.
 
-- **Sign-in** is the company's SSO over OpenID Connect (authorization code with PKCE; redirect URI
+- **Sign-in** (unless [turned off](#without-sign-in-port-forward-only)) is the company's SSO over OpenID Connect (authorization code with PKCE; redirect URI
   `<public URL>/auth/callback`). The ID token needs `email` and `email_verified: true`, and the account must pass
   `CONSOLE_ALLOWED_EMAIL_DOMAINS` and `CONSOLE_ALLOWED_GROUPS` (each one that is set; set at least one). The session is
   a signed cookie that lasts `CONSOLE_SESSION_HOURS`: a removed account keeps its access (reading, and adding notes
@@ -15,10 +15,39 @@ bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the 
   or by an account without one, are owned as `slack:<user id>` and do not show there.
 - Pages read again every 4 seconds. Times show in the viewer's time zone.
 
+## Without sign-in (port-forward only)
+
+For a deployment with no SSO client. **Whoever can reach the port reads every task**, so the only way in is
+`kubectl port-forward`. The cluster's RBAC decides who can read: whoever holds `pods/portforward`, `pods/exec` or
+`pods/ephemeralcontainers` (update or patch) in the namespace.
+
+```yaml
+auth: port-forward
+apiUrl: http://moose:3001
+existingSecret: console-secrets   # MOOSE_API_KEY only
+image: { repository: ghcr.io/OWNER/moose-console, tag: TAG }
+```
+
+```sh
+kubectl -n NAMESPACE port-forward deploy/RELEASE-console 8080:8080   # deploy/RELEASE if the release's name contains "console"
+open http://localhost:8080
+```
+
+- Never pass `--address` to `port-forward`: it would offer the console to your network. Other users and programs on your
+  machine can read it while the forward runs.
+- The server listens on 127.0.0.1 and answers only a `localhost` or `127.0.0.1` Host (DNS rebinding). The chart renders
+  no Service or Ingress and a NetworkPolicy that admits nothing; probes run inside the container.
+- Do not add a proxy sidecar to this Pod: it may offer the loopback port to the network. The chart opts the Pod out of
+  Istio's and Linkerd's injection; check any other injector yourself.
+- No writes: notes are off. No email, so no "My tasks".
+- It is on only with `CONSOLE_AUTH=port-forward`. The console refuses to start if that comes with any SSO setting,
+  `CONSOLE_NOTES=true` or a public URL that is not localhost.
+
 ## Settings
 
 | Variable | |
 |---|---|
+| `CONSOLE_AUTH` | `oidc` (default) or `port-forward` (no sign-in, above) |
 | `CONSOLE_PUBLIC_URL` | the origin users open; https (plain http only on localhost) |
 | `MOOSE_API_URL` | the bot's in-cluster port, e.g. `http://moose:3001` |
 | `MOOSE_API_KEY` | secret: this caller's key in the bot's `config.tasksApi.callers` |
