@@ -201,12 +201,17 @@ export function createDurableEntries(o: DurableOptions) {
     expects: async (e: AlertEvent) => (await o.triage()?.expects(e)) ?? false,
     expectsText: (m: AlertMessage) => o.triage()?.expectsText(m) ?? false,
     unavailable: (channel: string) => o.triage()?.unavailable(channel),
-    /** Records that a mention or DM gets no reply, and why. */
-    async skipped(team: string, channel: string, threadTs: string, eventId: string, skip: string): Promise<void> {
+    /**
+     * Records that the allowlists refused a mention or DM, once per thread and user. Only on a thread that has a
+     * session: an outsider makes none.
+     */
+    async refused(team: string, channel: string, threadTs: string, user: string): Promise<void> {
       await o.db.transaction(async (tx) => {
-        const { sessionId } = await o.sessions.resolve(tx, threadKey(team, channel, threadTs));
+        const sessionId = await o.sessions.find(tx, threadKey(team, channel, threadTs));
+        if (!sessionId) return;
         const target: SlackTarget = { kind: "slack", team, channel, threadTs };
-        await o.outbox.add(tx, { idempotencyKey: `denied:${eventId}`, sessionId, target, body: {}, skip });
+        const key = `skip:denied:${team}:${channel}:${threadTs}:${user}`;
+        await o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: {}, skip: "the allowlists refuse this user or channel" });
       });
     },
     isExact: async (thread: { channel: string; ts: string }) => (await o.triage()?.isExact(thread)) ?? false,

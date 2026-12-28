@@ -143,10 +143,12 @@ second; a reply is claimed only when its channel may take it. That pacing is eac
 state `skipped`, with the reason in `skip`; a task's timeline shows it (`reason`) when the row is on the task's session.
 Recorded so:
 
-- a mention or DM the allowlists refuse (with `inbox.slack`): it gets only the 🚫 reaction;
-- a GitLab comment from someone without permission in the project, or one given up unread;
+- a mention or DM the allowlists refuse (with `inbox.slack`; it gets only the 🚫 reaction), once per thread and user,
+  and only in a thread that already has a session;
+- a GitLab comment from someone without permission in the project (once per merge request and user), or one given up;
 - a merge request review that is not posted (shadow mode, replaced, stale, stopped, failed), on the merge request's session;
-- no automatic fix of a failed pipeline (task cancelled, writes stopped, merge request closed, branch moved).
+- no automatic fix of a failed pipeline, because the task was cancelled, or the merge request closed or its branch moved
+  while the fix was being queued. A stop, a freeze or a run still going only delays the fix: nothing is recorded.
 
 Not recorded: what has no session (alert admission's `suppress`, routines' reports) and posts that start nothing
 (alert edits, recoveries and re-fires).

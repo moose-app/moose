@@ -334,7 +334,7 @@ export function createReview(o: ReviewOptions) {
   }
 
   /** A run whose review is not posted (docs/design/019 §1), on the merge request's session: a task's is that one. */
-  const unsent = async (tx: Tx, r: Review, jobId: string, reason: string) => {
+  const unsent = async (tx: Tx, r: Pick<Review, "project" | "mrIid">, jobId: string, reason: string) => {
     const { sessionId } = await o.sessions.resolve(tx, sessionKey.gitlabMr(host, r.project, r.mrIid));
     await o.outbox.add(tx, { idempotencyKey: `review-skip:${jobId}`, sessionId, target: target(r), body: {}, skip: reason });
   };
@@ -382,24 +382,26 @@ export function createReview(o: ReviewOptions) {
     const post = r.post && posting && projects.has(r.project.toLowerCase());
     if (!post) {
       // Someone asked, and the configuration has changed since.
-      const told = r.askers.length
-        ? withhold(r, job, "reviews are no longer posted here", "The configuration changed and reviews are no longer posted here, so I posted none.", "配置已变更，这里不再发布评审，结果没有发布。")
-        : (tx: Tx) => unsent(tx, r, job.id, cfg.mode === "shadow" ? "shadow mode: findings are recorded, not posted" : "reviews are not posted here");
+      const told = (why: string) =>
+        r.askers.length
+          ? withhold(r, job, "reviews are no longer posted here", "The configuration changed and reviews are no longer posted here, so I posted none.", "配置已变更，这里不再发布评审，结果没有发布。")
+          : (tx: Tx) => unsent(tx, r, job.id, why);
       const files = parseDiffs(await api.diffs(r.project, r.mrIid));
       // Lines of a later head would be recorded under this one.
       if ((await api.mergeRequest(r.project, r.mrIid))?.sha !== spec.headSha) {
         counts.discarded++;
         log.info(mine, "shadow review discarded: the merge request moved on");
-        return told;
+        return told("the merge request moved on: the findings were discarded");
       }
       const recorded = (await db.transaction((tx) => findings(tx, r.project, r.mrIid))).filter((f) => f.state === "shadow");
       const all = fresh(candidates(output, files), recorded, await staleness(recorded, reader(r.project), spec.headSha));
       const found = [...all.inline, ...all.listed, ...all.also];
       counts.shadow += found.length;
       log.info({ ...mine, findings: found.length }, "shadow review recorded");
+      const recordedOnly = told(cfg.mode === "shadow" ? "shadow mode: findings are recorded, not posted" : "reviews are not posted here");
       return async (tx) => {
         for (const c of found) await addFinding(tx, r, stored(c, "shadow"));
-        await told(tx);
+        await recordedOnly(tx);
       };
     }
     if (!(await db.transaction((tx) => o.mayWrite(tx)))) {
@@ -523,6 +525,10 @@ export function createReview(o: ReviewOptions) {
           const job = await jobs.get(tx, String((e.payload as { jobId?: unknown }).jobId));
           // A later run of this merge request has taken its place otherwise.
           const review = job && (await reviewOfJob(tx, job.id));
+          if (job && !review) {
+            const { project, iid } = reviewJobSpecSchema.parse(job.spec);
+            await unsent(tx, { project, mrIid: iid }, job.id, "a later review replaced this run");
+          }
           return job && review ? { job, review } : undefined;
         });
         try {
@@ -540,7 +546,8 @@ export function createReview(o: ReviewOptions) {
       for (const e of events) {
         const job = await jobs.get(tx, String((e.payload as { jobId?: unknown }).jobId));
         const review = job && (await reviewOfJob(tx, job.id));
-        if (job && review) await unfinished(review, job, "could not post it")(tx);
+        const en = "The review did not finish (could not post it). It does not block the merge request.";
+        if (job && review) await withhold(review, job, "the review could not be posted", en, "评审没有完成（could not post it），不影响合并。")(tx);
       }
     },
   };

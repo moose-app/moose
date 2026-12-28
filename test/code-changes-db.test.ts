@@ -235,22 +235,42 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
 
   const skips = async () => (await rows<{ skip: string }>("SELECT skip FROM reply_outbox WHERE state = 'skipped'")).map((r) => r.skip);
 
-  it.each([
-    ["the task was cancelled", "the task was cancelled: no automatic fix"],
-    ["writes are stopped", "Writes are stopped or frozen"],
-  ])("records once why a failed pipeline gets no fix: %s", async (why, said) => {
+  it("records once why a cancelled task's failed pipeline gets no fix", async () => {
     const m = setup();
     await m.changes.request(task(), [], slack("public"));
     await run(m);
-    if (why === "writes are stopped") m.gate.open = false;
-    else {
-      const id = await taskOfSession();
-      await tx((t) => tasks.cancel(t, id, "alex"));
-    }
+    const id = await taskOfSession();
+    await tx((t) => tasks.cancel(t, id, "alex"));
     failPipeline(m, 11);
     await m.changes.checkPipelines();
     await m.changes.checkPipelines();
-    expect(await skips()).toEqual([expect.stringContaining(said)]);
+    expect(await skips()).toEqual(["the task was cancelled: no automatic fix of the failed pipeline"]);
+  });
+
+  it.each(["a stop", "another run of the session"])("records nothing while %s only delays the fix", async (why) => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    if (why === "a stop") m.gate.open = false;
+    else {
+      const { sessionId } = (await rows<{ sessionId: string }>('SELECT session_id AS "sessionId" FROM code_changes'))[0]!;
+      await tx((t) => jobs.enqueue(t, { idempotencyKey: "other", sessionId, kind: "code", spec: {} }));
+    }
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual([]);
+    expect((await change()).ci_fixes).toBe(0);
+  });
+
+  it("records a merge request closed while its fix was being queued", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    failPipeline(m, 11);
+    let reads = 0;
+    m.api.mergeRequest = async () => (reads++ ? { ...m.gitlab.mr!, state: "merged" } : m.gitlab.mr);
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual(["no automatic fix: the merge request is merged or closed"]);
   });
 
   it("fixes the pipeline of a change asked for after a cancel", async () => {

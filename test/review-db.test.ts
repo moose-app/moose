@@ -273,6 +273,22 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     expect(auto.bodies()).toEqual([]);
   });
 
+  it("records why a discarded or replaced run posts nothing", async () => {
+    const shadow = setup({ mode: "shadow" });
+    await shadow.push();
+    const job = await shadow.complete([finding("SQL injection", 2, 4)]);
+    shadow.gl.head = "c".repeat(40);
+    await shadow.handle(job.id);
+    expect(await skipped()).toEqual(["the merge request moved on: the findings were discarded"]);
+    const auto = setup();
+    await auto.push();
+    const done = await auto.complete([]);
+    await auto.push();
+    await auto.handle(done.id);
+    expect((await skipped()).at(-1)).toBe("a later review replaced this run");
+    expect(auto.bodies()).toEqual([]);
+  });
+
   it("tells whoever asked when it gives up", async () => {
     const s = setup({ mode: "manual" });
     await s.ask();
