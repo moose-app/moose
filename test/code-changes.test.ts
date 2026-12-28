@@ -337,7 +337,7 @@ describe("publishing over an existing link", () => {
       fileMode: async () => mode,
       commit: async (_p: string, c: { actions: { action: string }[] }) => (written.push(c), { id: "b".repeat(40) }),
       createMergeRequest: async () => ({ iid: 1, web_url: "https://gitlab.example.com/group/app/-/merge_requests/1" }),
-      mergeRequests: async () => [],
+      mergeRequestFrom: async () => undefined,
     } as unknown as PublishApi;
     const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: 2 }) });
     const base = "a".repeat(40);
@@ -353,7 +353,7 @@ describe("publishing over an existing link", () => {
     ["delete", "100644", remove],
   ])("publishes the %s of a file of mode %s", async (action, mode, diff) => {
     const { written, done } = await publish(mode, diff);
-    await done.catch(() => {}); // what follows the commit is not faked
+    await done;
     expect(written[0]?.actions.map((a) => a.action)).toEqual([action]);
   });
 
