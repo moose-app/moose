@@ -48,7 +48,7 @@ click carries their hash.
 - An action on the same Deployment that runs first (running, unknown, or approved earlier) is named on the card.
 - The reason and evidence are quoted on one line: text a model or a person wrote cannot pose as the card's own.
 - An expired proposal or approval is recorded and its card rewritten within a minute.
-- A void card says why.
+- A void or failed card says why.
 - A `stop` voids every proposal and approval made before it, resumed or not.
 - During a change freeze an approved action is held until the freeze ends, or someone on call other than the requester
   types `action exempt <id> reason=<text>`.
@@ -62,13 +62,16 @@ executor records it: it asks Moose every few seconds for new proposals, reads ea
 the action is `void`: propose it again.
 
 The version is recorded once, within 2 minutes of the proposal; later, a rollout in between would pass for the proposed
-version. A rollout in the seconds before it is recorded is not seen. An action with no version by then (the executor
-was away or could not read the Deployment, or the action is older than this check) is voided at the claim: propose it
-again.
+version. A rollout between the proposal and the recording, seconds as a rule and up to 2 minutes, is not seen.
+
+An action with no version by then (the executor was away, refused the target or could not read the Deployment, or the
+action is older than this check) is still claimed, as `unrecorded`: the executor makes its other checks, so that a
+refusal or an unreadable Deployment is named as such (`failed`), and if all pass it changes nothing and the action is
+`void`. Either way the card says why: propose it again.
 
 **The approver** must still be an owner or on-call when the action is claimed, as the catalog and the user group have
 it then; a rotation that ends their on-call voids an approval not yet run. If the group cannot be read, or Slack takes
-over 3 s, the action waits and nothing is voided.
+over 3 s, the action waits and nothing is voided: its card says it is held, and the audit log has `held`.
 
 **Upgrades.** Bot and executor deploy separately; neither order stops restarts.
 
@@ -78,7 +81,7 @@ over 3 s, the action waits and nothing is voided.
 | Bot older than the executor | No version is recorded or compared. The executor asks for proposals again every 30 s |
 
 Run the database migration and upgrade the bot first, then the executors: the version check starts with the second.
-Actions then more than 2 minutes old are voided at their claim.
+Actions then more than 2 minutes old change nothing and are voided when claimed.
 
 ## Audit log
 
@@ -103,7 +106,7 @@ To add one:
 
 | Route | Does |
 |---|---|
-| `POST /executors/v1/claim` | `{checksVersion: true}` → `{action}`, or `{action: null}`: the first approved action of the key's cluster that is not expired, stopped or frozen, has the approved parameters, an approver who still may approve, a recorded version and a free target. It is `executing` from then on and handed out to nobody again. 503, and nothing claimed, when the write controls or the database cannot be read |
+| `POST /executors/v1/claim` | `{checksVersion: true}` → `{action}`, or `{action: null}`: the first approved action of the key's cluster that is not expired, stopped or frozen, has the approved parameters, an approver who still may approve, a recorded version (or none, past 2 minutes) and a free target. It is `executing` from then on and handed out to nobody again. 503, and nothing claimed, when the write controls or the database cannot be read |
 | `POST /executors/v1/versions` | `{inspect: [{id, namespace, name}]}`: the cluster's proposals whose version is awaited |
 | `POST /executors/v1/versions/{id}` | `{version}`, 64 hex digits; 404 when the key's cluster is not asked for it |
 | `POST /executors/v1/results/{id}` | `{outcome: succeeded\|failed\|unknown, detail?}`; 404 when the key's cluster is not running it |

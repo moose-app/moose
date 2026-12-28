@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { refusal } from "../src/action-executor/checks.js";
 import { executorEnv, runExecutor } from "../src/action-executor/executor.js";
 import { createKube } from "../src/action-executor/kube.js";
-import { CHANGED, paramsHash, type ClaimedAction } from "../src/action-executor/protocol.js";
+import { CHANGED, NO_VERSION, paramsHash, UNRECORDED, type ClaimedAction } from "../src/action-executor/protocol.js";
 import { RESTARTED_AT, templateVersion } from "../src/action-executor/restart.js";
 import { createActionQueue } from "../src/entries/action-queue.js";
 import { createPortServer } from "../src/entries/http.js";
@@ -85,7 +85,7 @@ const noVersions = (req: IncomingMessage, res: ServerResponse) => req.url!.start
 const done = (generation: number) => ({ observedGeneration: generation, replicas: 2, updatedReplicas: 2, availableReplicas: 2 });
 
 /** Runs the executor on one claimed action against a fake API server; `patch` and `get` override its answers. */
-async function execute(o: { action?: ClaimedAction; deployment?: object; patch?: Handler; after?: object; results?: number[] } = {}) {
+async function execute(o: { action?: ClaimedAction; deployment?: object; patch?: Handler; get?: Handler; after?: object; results?: number[] } = {}) {
   const calls: { method: string; path: string; type: string | undefined; body: any }[] = [];
   let patched = false;
   const kube = await listen((req, body, res) => {
@@ -94,6 +94,7 @@ async function execute(o: { action?: ClaimedAction; deployment?: object; patch?:
       patched = true;
       return o.patch ? o.patch(req, body, res) : json(res, { metadata: { generation: 2 }, spec: { replicas: 2 }, status: done(1) });
     }
+    if (o.get) return o.get(req, body, res);
     json(res, patched ? (o.after ?? { metadata: { generation: 2 }, spec: { replicas: 2 }, status: done(2) }) : (o.deployment ?? { metadata: { generation: 1 }, spec: { replicas: 2 }, status: done(1) }));
   });
   const reports: { outcome: string; detail?: string }[] = [];
@@ -160,6 +161,42 @@ describe("the executor against a fake API server", () => {
     const other = await execute({ action: action({ version: templateVersion({ spec: { template: template("api:1") } }) }), deployment });
     expect(other.result).toEqual({ outcome: "failed", detail: expect.stringContaining(CHANGED) });
     expect(other.writes).toEqual([]);
+  });
+
+  it("names the real reason for an action without a version, and restarts nothing", async () => {
+    const unrecorded = (over: Partial<ClaimedAction> = {}) => action({ version: NO_VERSION, ...over });
+    const refused = await execute({ action: unrecorded({ namespace: "web" }) });
+    expect(refused.result).toEqual({ outcome: "failed", detail: "refused by the executor: that namespace is not allowed here" });
+    expect(refused.calls).toEqual([]);
+    const missing = await execute({ action: unrecorded(), get: (_r, _b, res) => json(res, { message: 'deployments.apps "api" not found' }, 404) });
+    expect(missing.result).toMatchObject({ outcome: "failed", detail: expect.stringContaining("not found") });
+    const fine = await execute({ action: unrecorded() });
+    expect(fine.result).toEqual({ outcome: "failed", detail: expect.stringContaining(UNRECORDED) });
+    expect([...missing.writes, ...fine.writes]).toEqual([]);
+  });
+
+  it("warns of a version Moose does not take, and once of a target it will not read", async () => {
+    const warned: [Record<string, unknown>, string][] = [];
+    const kube = await listen((_req, _body, res) => json(res, {}));
+    const id = (n: number) => `22222222-2222-4222-8222-22222222222${n}`;
+    let asks = 0;
+    const stop = new AbortController();
+    const moose = await listen((req, _body, res) => {
+      if (req.url === "/executors/v1/claim") return json(res, { action: null });
+      if (req.url === "/executors/v1/versions") {
+        if (++asks === 3) stop.abort();
+        return json(res, { inspect: [{ id: id(1), namespace: "web", name: "a" }, { id: id(2), namespace: "pay", name: "b" }, { id: id(3), namespace: "pay", name: "c" }] });
+      }
+      json(res, {}, req.url!.endsWith("2") ? 400 : 404);
+    });
+    const tokenFile = join(await mkdtemp(join(tmpdir(), "exec-")), "token");
+    await writeFile(tokenFile, "sa-token");
+    const log = { ...quiet, warn: (o: unknown, m?: string) => void warned.push([o as Record<string, unknown>, m!]) };
+    await runExecutor({ ...allow, url: moose, key: "k", kube: createKube({ server: kube, tokenFile }), rolloutMs: 300, pollMs: 20, log: log as never, signal: stop.signal });
+    expect(warned.filter(([, m]) => m.includes("refused"))).toEqual([[expect.objectContaining({ id: id(1), reason: "that namespace is not allowed here" }), expect.any(String)]]);
+    const untaken = warned.filter(([, m]) => m.includes("not taken"));
+    expect(untaken.length).toBeGreaterThan(0);
+    expect(untaken.every(([o]) => o.id === id(2) && o.status === 400)).toBe(true);
   });
 
   it("records a proposal's version while a rollout is under watch, and reads nothing it would not restart", async () => {

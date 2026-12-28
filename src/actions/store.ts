@@ -32,6 +32,7 @@ export interface Action extends Params {
 export type AuditEvent =
   | "proposed"
   | "recorded"
+  | "held"
   | "approved"
   | "rejected"
   | "refused"
@@ -114,10 +115,13 @@ export class PgActions {
     await pgTx(tx).query("UPDATE actions SET target_version = $2 WHERE id = $1", [id, version]);
   }
 
-  /** Why a void action is void, as its audit row says. */
-  async voidReason(tx: Tx, id: string): Promise<string | undefined> {
-    const { rows } = await pgTx(tx).query<{ detail: string | null }>("SELECT detail FROM action_audit WHERE action_id = $1 AND event = 'voided' ORDER BY seq DESC LIMIT 1", [id]);
-    return rows[0]?.detail ?? undefined;
+  /** The action's newest audit entry that says where it stands: not a refused click or a later check. */
+  async lastStep(tx: Tx, id: string): Promise<{ event: AuditEvent; detail: string | null } | undefined> {
+    const { rows } = await pgTx(tx).query<{ event: AuditEvent; detail: string | null }>(
+      "SELECT event, detail FROM action_audit WHERE action_id = $1 AND event NOT IN ('refused', 'verified', 'rechecked') ORDER BY seq DESC LIMIT 1",
+      [id],
+    );
+    return rows[0];
   }
 
   /** `lock`: the row is this transaction's until it ends. */

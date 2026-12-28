@@ -230,6 +230,7 @@ const incidentRecords = createIncidentRecords({ cfg, db: database, llm, onyx: ()
 const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
 // Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
 const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
+const groupReader = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 2_500 }) as unknown as ActionSlack;
 const restarts = createActions({
   cfg,
   db: database,
@@ -237,6 +238,7 @@ const restarts = createActions({
   catalog,
   slack: () => slackEntry.app.client as unknown as ActionSlack,
   poster: () => cardPoster,
+  groups: () => groupReader,
   log,
   verify: { reader: () => clusterReader, hub: () => mcp },
 });

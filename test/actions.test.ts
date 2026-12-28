@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createActions } from "../src/actions/index.js";
-import { CHANGED } from "../src/action-executor/protocol.js";
+import { CHANGED, NO_VERSION, UNRECORDED } from "../src/action-executor/protocol.js";
 import { actionRoute, parseActionCommand, renderLog, TRIGGERS } from "../src/actions/route.js";
 import { ActionService, type ActionServiceOptions } from "../src/actions/service.js";
 import { PgActions, type Action } from "../src/actions/store.js";
@@ -280,7 +280,7 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     notices = [];
   });
 
-  function make(freezes: unknown[] = [], over: { cards?: Partial<ActionServiceOptions["cards"]>; store?: PgActions; groupMembers?: ActionServiceOptions["groupMembers"]; catalog?: ActionServiceOptions["catalog"] } = {}) {
+  function make(freezes: unknown[] = [], over: { cards?: Partial<ActionServiceOptions["cards"]>; store?: PgActions; groupMembers?: ActionServiceOptions["groupMembers"]; groupMembersNow?: ActionServiceOptions["groupMembers"]; log?: ActionServiceOptions["log"]; catalog?: ActionServiceOptions["catalog"] } = {}) {
     const wc = writeControlsSchema.parse({ sre: [SRE, "U0SRE2"], onCall: [ONCALL, OTHER], freezes });
     const controls = new PgWriteControls(wc.freezes);
     const control = new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet });
@@ -300,8 +300,9 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
         ...over.cards,
       },
       groupMembers: over.groupMembers ?? (async () => [MEMBER]),
+      ...(over.groupMembersNow && { groupMembersNow: over.groupMembersNow }),
       auditors: wc.sre,
-      log: quiet,
+      log: over.log ?? quiet,
       ...(over.store && { store: over.store }),
     };
     return { service: new ActionService(options), control };
@@ -682,18 +683,26 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     expect((await propose(service)).id).not.toBe(a.id);
   });
 
-  it("waits for the version, and voids what never got one", async () => {
+  it("waits for the version, then hands out what never got one for the executor to say why", async () => {
     const { service } = make();
     const a = await approved(service);
     expect(await service.claim("prod-1", "x", CHECKS)).toBeUndefined();
     expect(await state(a.id)).toBe("approved");
-    // Proposed before the upgrade, or while the executor was away: too late to record.
+    // Proposed before the upgrade, or never recorded: too late to record.
     await older(a.id);
     expect(await service.inspect("prod-1")).toEqual([]);
     expect(await service.recordVersion(a.id, "prod-1", "x", V1)).toBe(false);
-    expect(await service.claim("prod-1", "x", CHECKS)).toBeUndefined();
-    expect(await state(a.id)).toBe("void");
-    expect(card(await fresh(a.id))).toContain("version was not recorded");
+    expect(await service.claim("prod-1", "x", CHECKS)).toMatchObject({ id: a.id, version: NO_VERSION });
+    await service.finish(a.id, "x", "failed", "refused by the executor: that namespace is not allowed here");
+    expect(await state(a.id)).toBe("failed");
+    expect(card(await fresh(a.id))).toContain("that namespace is not allowed here");
+
+    const b = await approved(service, OWNER, "2.0");
+    await older(b.id);
+    await service.claim("prod-1", "x", CHECKS);
+    await service.finish(b.id, "x", "failed", `${UNRECORDED}; propose it again`);
+    expect(await state(b.id)).toBe("void");
+    expect(card(await fresh(b.id))).toContain("version was not recorded");
   });
 
   it("keeps restarts running with an older executor, but runs no recorded version unchecked", async () => {
@@ -733,17 +742,58 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
 
   it("holds, and voids nothing, while the approver's group cannot be read", async () => {
     let read: () => Promise<string[]> = async () => [MEMBER];
-    const { service } = make([], { groupMembers: () => read() });
+    const warn = vi.fn();
+    const { service } = make([], { groupMembers: () => read(), log: { ...quiet, warn } });
     const a = await approved(service, MEMBER);
     read = () => Promise.reject(new Error("ratelimited"));
     expect(await service.claim("prod-1", "x")).toBeUndefined();
     // Slack that does not answer: the claim does not wait for it.
-    read = () => new Promise(() => {});
+    let giveUp!: () => void;
+    read = () => new Promise((_, reject) => (giveUp = () => reject(new Error("timeout"))));
     expect(await service.claim("prod-1", "x")).toBeUndefined();
+    // As the client does in the end.
+    giveUp();
     expect(await state(a.id)).toBe("approved");
+    expect(card(await fresh(a.id))).toContain("Held at the last try");
+    expect((await events(a.id)).filter((e) => e === "held")).toHaveLength(1);
+    expect(warn.mock.calls.filter(([o]) => o.actionId === a.id)).toHaveLength(1);
     read = async () => [MEMBER];
     expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+    expect(card(await fresh(a.id))).not.toContain("Held at");
   }, 15_000);
+
+  it("reads a hanging group once at a time, and lets it starve no other action", async () => {
+    let asked = 0;
+    let hang = false;
+    const now = vi.fn(async () => (hang ? (asked++, new Promise<string[]>(() => {})) : [MEMBER]));
+    const { service } = make([], { groupMembersNow: now });
+    // The older needs the group; the newer names its approver in the catalog.
+    const held = await approved(service, MEMBER);
+    const other = await service.propose({ namespace: "web", name: "web", cluster: "prod-1", requester: OTHER, reason: "", channel: "C1", threadTs: "2.0" });
+    if (!other.ok) throw new Error(other.message);
+    await service.approve(other.action.id, other.action.paramsHash, OTHER, "C1");
+    hang = true;
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: other.action.id });
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(asked).toBe(1);
+    expect(await state(held.id)).toBe("approved");
+  }, 15_000);
+
+  it("shows what a claim voided before a later step failed", async () => {
+    const { service } = make();
+    const a = await approved(service);
+    await service.recordVersion(a.id, "prod-1", "x", V1);
+    const b = await propose(service, OWNER, "2.0");
+    await service.approve(b.id, b.paramsHash, OWNER, "C1");
+    await sql("CREATE FUNCTION trap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event = 'claimed' THEN RAISE EXCEPTION 'no audit'; END IF; RETURN NEW; END $$; CREATE TRIGGER trap BEFORE INSERT ON action_audit FOR EACH ROW EXECUTE FUNCTION trap()");
+    try {
+      await expect(service.claim("prod-1", "x")).rejects.toThrow("no audit");
+    } finally {
+      await sql("DROP TRIGGER trap ON action_audit; DROP FUNCTION trap");
+    }
+    expect(await state(a.id)).toBe("void");
+    expect(card(await fresh(a.id))).toContain("Void");
+  });
 
   it("lets the app account add audit rows and never change them", async () => {
     const role = `t_app_${randomBytes(6).toString("hex")}`;

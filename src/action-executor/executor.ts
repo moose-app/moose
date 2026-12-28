@@ -37,6 +37,8 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
   const sleep = (ms: number) => realSleep(ms, undefined, { signal: o.signal }).catch(() => {});
   // Ids run by this process: none twice, whatever Moose sends.
   const seen = new Set<string>();
+  // Proposals refused a version, so that each is logged once.
+  const unread = new Set<string>();
   let backoff = pollMs;
 
   // A redirect is an error: the key goes to the configured host only.
@@ -96,10 +98,18 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
       throw new Error(`HTTP ${res.status}`);
     }
     for (const t of inspectReplySchema.parse(await res.json()).inspect) {
-      if (targetRefusal(t, o)) continue;
+      const no = targetRefusal(t, o);
+      if (no) {
+        if (!unread.has(t.id)) o.log.warn({ id: t.id, namespace: t.namespace.slice(0, 100), name: t.name.slice(0, 260), reason: no }, "version not read: refused by the executor");
+        unread.add(t.id);
+        continue;
+      }
       try {
         const version = templateVersion(await o.kube.get(t.namespace, t.name));
-        await (await post(`/versions/${t.id}`, { version })).body?.cancel();
+        const sent = await post(`/versions/${t.id}`, { version });
+        await sent.body?.cancel();
+        // 404: no longer asked for.
+        if (!sent.ok && sent.status !== 404) o.log.warn({ id: t.id, status: sent.status }, "version not taken by Moose");
       } catch (err) {
         // Asked again for as long as Moose waits for it.
         o.log.warn({ id: t.id, namespace: t.namespace, name: t.name, error: reason(err) }, "version not recorded");

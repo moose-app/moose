@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import { CHANGED, LEASE_MS } from "../action-executor/protocol.js";
+import { CHANGED, LEASE_MS, NO_VERSION, UNRECORDED } from "../action-executor/protocol.js";
 import type { ActionsConfig } from "../config/actions.js";
 import { redact } from "../integrations/redact.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
@@ -36,6 +36,8 @@ export interface ActionServiceOptions {
   cards: Cards;
   /** A Slack user group's members. */
   groupMembers: (id: string) => Promise<string[]>;
+  /** The same for a claim, which cannot wait: give up within RIGHTS_WAIT_MS, without retries. */
+  groupMembersNow?: (id: string) => Promise<string[]>;
   /** Who may read the audit log (writeControls.sre). */
   auditors: readonly string[];
   log: Pick<Logger, "info" | "warn" | "error">;
@@ -82,6 +84,8 @@ const no = (message: string): Answer => ({ ok: false, message });
 export class ActionService {
   private store: PgActions;
   private timer: NodeJS.Timeout | undefined;
+  /** A claim's group reads under way: one per group, however often claims ask. */
+  private reading = new Map<string, Promise<string[]>>();
 
   constructor(private o: ActionServiceOptions) {
     this.store = o.store ?? new PgActions();
@@ -275,13 +279,21 @@ export class ActionService {
    */
   async claim(cluster: string, executor: string, { checksVersion = false } = {}): Promise<Claimed | undefined> {
     const changed: string[] = [];
+    try {
+      return await this.take(cluster, executor, checksVersion, changed);
+    } finally {
+      // Also after a failed step: the earlier ones are recorded.
+      await this.showSoon(changed);
+    }
+  }
+
+  private async take(cluster: string, executor: string, checksVersion: boolean, changed: string[]): Promise<Claimed | undefined> {
     // Whether each approver still may approve: true, false, or undefined when that cannot be read.
     const rights = new Map<string, boolean | undefined>();
     const until = Date.now() + RIGHTS_WAIT_MS;
-    let claimed: Claimed | undefined;
     for (;;) {
-      let ask: Action | undefined;
-      claimed = await this.o.db.transaction(async (tx): Promise<Claimed | undefined> => {
+      const asks: Action[] = [];
+      const claimed = await this.o.db.transaction(async (tx): Promise<Claimed | undefined> => {
         await this.store.lockCluster(tx, cluster);
         for (const a of await this.store.approved(tx, cluster)) {
           const drop = async (state: "expired" | "void", reason?: string) => {
@@ -300,36 +312,53 @@ export class ActionService {
             if (decision.by === "stop") await drop("void", decision.reason);
             continue;
           }
-          if (checksVersion && !a.version) {
-            if (!a.versionDue) await drop("void", "the Deployment's version was not recorded when it was proposed, so a change since cannot be ruled out (the executor was offline or older, or could not read it)");
-            continue;
-          }
+          // The executor has yet to record it.
+          if (checksVersion && !a.version && a.versionDue) continue;
           if (!checksVersion && a.version) {
             await drop("void", "the cluster's executor can no longer check the Deployment's version (it is older)");
             continue;
           }
           // Asked outside the transaction: a user group is a Slack call.
           if (!rights.has(a.id)) {
-            ask = a;
-            return undefined;
+            asks.push(a);
+            continue;
           }
           const may = rights.get(a.id);
           if (may === false) await drop("void", `its approver is no longer an owner or on-call of ${a.service}`);
+          else if (may === undefined && (await this.store.lastStep(tx, a.id))?.event !== "held") {
+            await this.store.audit(tx, a, "held", executor, `the user groups of ${a.service} could not be read, so its approver is not confirmed`);
+            this.o.log.warn({ actionId: a.id, approver: a.approver, service: a.service }, "action held: its approver could not be checked");
+            changed.push(a.id);
+          }
           if (!may) continue;
           await this.store.set(tx, a.id, "executing", { executor });
-          await this.store.audit(tx, a, "claimed", executor, a.version ? undefined : "the Deployment's version is not checked: the executor is older");
+          const version = checksVersion ? (a.version ?? NO_VERSION) : undefined;
+          const note = !checksVersion ? "the Deployment's version is not checked: the executor is older" : a.version ? undefined : "no version was recorded: the executor is to change nothing";
+          await this.store.audit(tx, a, "claimed", executor, note);
           changed.push(a.id);
-          const { id, type, namespace, name, requester, expiresAt, version } = a;
+          const { id, type, namespace, name, requester, expiresAt } = a;
           return { id, type, cluster, namespace, name, paramsHash: a.paramsHash, requester, approver: a.approver!, approvedAt: a.decidedAt!, expiresAt, ...(version && { version }) };
         }
         return undefined;
       });
-      if (!ask) break;
-      const late = new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.max(0, until - Date.now())).unref());
-      rights.set(ask.id, await Promise.race([this.isApprover(ask.approver!, ask.service), late]));
+      if (claimed || !asks.length) return claimed;
+      // At once, so that a group that hangs does not use up the others' time.
+      await Promise.all(
+        asks.map(async (a) => {
+          const late = new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.max(0, until - Date.now())).unref());
+          rights.set(a.id, await Promise.race([this.isApprover(a.approver!, a.service, (g) => this.readNow(g)), late]));
+        }),
+      );
     }
-    await this.showSoon(changed);
-    return claimed;
+  }
+
+  private readNow(group: string): Promise<string[]> {
+    let read = this.reading.get(group);
+    if (!read) {
+      read = (this.o.groupMembersNow ?? this.o.groupMembers)(group).finally(() => this.reading.delete(group));
+      this.reading.set(group, read);
+    }
+    return read;
   }
 
   /**
@@ -340,7 +369,7 @@ export class ActionService {
     const done = await this.o.db.transaction(async (tx) => {
       const a = await this.store.get(tx, id, true);
       if (!a || a.state !== "executing" || a.executor !== executor) return false;
-      const voids = outcome === "failed" && detail?.startsWith(CHANGED);
+      const voids = outcome === "failed" && (detail?.startsWith(CHANGED) || detail?.startsWith(UNRECORDED));
       await this.end(tx, a, voids ? "void" : outcome, voids ? "voided" : outcome, executor, detail && redact(detail).text.slice(0, MAX_REASON));
       return true;
     });
@@ -372,19 +401,23 @@ export class ActionService {
   }
 
   /** An owner or on-call of the service, as the catalog has it now; undefined, not a yes, when a group cannot be read. */
-  private async isApprover(user: string, service: string): Promise<boolean | undefined> {
+  private async isApprover(user: string, service: string, members = this.o.groupMembers): Promise<boolean | undefined> {
     const listed = this.approvers(service);
     if (listed.includes(user)) return true;
-    let unread = false;
-    for (const group of listed.filter((x) => x.startsWith("S"))) {
-      try {
-        if ((await this.o.groupMembers(group)).includes(user)) return true;
-      } catch (err) {
-        unread = true;
-        this.o.log.warn({ err, group, service }, "user group not read; its members cannot approve");
-      }
-    }
-    return unread ? undefined : false;
+    const found = await Promise.all(
+      listed
+        .filter((x) => x.startsWith("S"))
+        .map(async (group) => {
+          try {
+            return (await members(group)).includes(user);
+          } catch (err) {
+            this.o.log.warn({ err, group, service }, "user group not read; its members cannot approve");
+            return undefined;
+          }
+        }),
+    );
+    if (found.includes(true)) return true;
+    return found.includes(undefined) ? undefined : false;
   }
 
   /** Rewrites cards, but an executor's answer does not wait long for Slack: it gives up after 10 s. */
@@ -406,8 +439,10 @@ export class ActionService {
     return this.o.db.transaction(async (tx) => {
       const a = (await this.store.get(tx, id))!;
       const notes: string[] = [];
-      const why = a.state === "void" ? await this.store.voidReason(tx, id) : undefined;
-      if (why) notes.push(`*Why:* ${quoted(why, 500)}`);
+      const last = a.state === "void" || a.state === "failed" || a.state === "approved" ? await this.store.lastStep(tx, id) : undefined;
+      if (last?.detail && (a.state !== "approved" ? last.event === "voided" || last.event === "failed" : last.event === "held" && !a.expired)) {
+        notes.push(`${a.state === "approved" ? ":pause_button: *Held at the last try:*" : "*Why:*"} ${quoted(last.detail, 500)}`);
+      }
       if (!a.expired && (a.state === "pending" || a.state === "approved")) {
         const others = await this.store.sameTarget(tx, a);
         const decision = await this.o.controls.check(tx, target(a));
@@ -420,8 +455,10 @@ export class ActionService {
           if (free === decision.allowed ? !a.decidedAt || b.decidedAt! < a.decidedAt : free) ahead = b;
         }
         if (ahead) {
-          const why = { approved: "is approved and has not run", executing: "is running", unknown: "has an unknown result, so the target is locked until a person checks it" }[ahead.state as "approved" | "executing" | "unknown"];
-          notes.push(`:lock: ${a.state === "pending" ? "Will wait" : "Waiting"}: action \`${ahead.id}\` on the same Deployment ${why}.`);
+          const why = { approved: "is approved and has not run; it may run first", executing: "is running", unknown: "has an unknown result, so the target is locked until a person checks it" }[ahead.state as "approved" | "executing" | "unknown"];
+          // An approved one may yet be held, so no order is promised.
+          const lead = ahead.state === "approved" ? "Also open" : a.state === "pending" ? "Will wait" : "Waiting";
+          notes.push(`:lock: ${lead}: action \`${ahead.id}\` on the same Deployment ${why}.`);
         }
         if (!decision.allowed && decision.by === "freeze") {
           notes.push(`:snowflake: Held by a ${decision.reason}. Someone on call other than ${who(a.requester)} can exempt it: \`action exempt ${a.id} reason=<why it cannot wait>\`.`);

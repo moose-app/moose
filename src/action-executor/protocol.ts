@@ -28,6 +28,14 @@ export const RESTARTED = "restarted";
  */
 export const CHANGED = "nothing was changed: the Deployment's version changed since it was proposed";
 
+/**
+ * The version of an action that has none recorded, no hash ever: the executor makes its other checks, so that a person
+ * hears the real reason, then changes nothing and says `UNRECORDED`, on which Moose voids the action.
+ */
+export const NO_VERSION = "unrecorded";
+export const UNRECORDED =
+  "nothing was changed: the Deployment's version was not recorded when it was proposed, so a change since cannot be ruled out";
+
 /** `POST /executors/v1/claim` sends `{checksVersion: true}`; an executor that does not is handed no version. */
 export const claimReplySchema = z.object({
   action: z
@@ -41,7 +49,7 @@ export const claimReplySchema = z.object({
       approver: z.string().min(1),
       approvedAt: z.iso.datetime(),
       expiresAt: z.iso.datetime(),
-      // The Pod template at the proposal, hashed. Absent: from a Moose that records none.
+      // The Pod template at the proposal, hashed, or NO_VERSION. Absent: from a Moose that records none.
       version: z.string().optional(),
     })
     .nullable(),

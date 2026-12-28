@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isProtected } from "./checks.js";
 import { KubeError, type Deployment, type Kube } from "./kube.js";
-import { CHANGED, RESTARTED, type ClaimedAction, type Result } from "./protocol.js";
+import { CHANGED, NO_VERSION, RESTARTED, UNRECORDED, type ClaimedAction, type Result } from "./protocol.js";
 
 // Restarting a Deployment as `kubectl rollout restart` does, after a look at its state, then watching the rollout.
 // `unknown` whenever it cannot tell whether the cluster did it, or whether the rollout finished.
@@ -61,6 +61,7 @@ export async function restart(a: ClaimedAction, o: { kube: Kube; rolloutMs: numb
   }
   const no = unfit(before, a.approvedAt);
   if (no) return failed(`nothing was changed: ${no}`);
+  if (a.version === NO_VERSION) return failed(`${UNRECORDED}; propose it again`);
   if (a.version && templateVersion(before) !== a.version) return failed(`${CHANGED} (a rollout or an edit of its Pod template); propose it again`);
   if (o.signal.aborted) return failed("nothing was changed: the executor is stopping");
 
