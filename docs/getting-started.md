@@ -7,7 +7,7 @@ From a clone to a first answer in Slack. The fastest path is socket mode: Moose 
 - Node 24 or later.
 - A Slack workspace where you can create and install an app.
 - An OpenAI-compatible LLM endpoint (OpenAI, LiteLLM, vLLM, …) and its key, if it needs one.
-- For the knowledge base: an [Onyx](https://github.com/onyx-dot-app/onyx) instance and an API key that can ingest and search (`READ_SEARCH`). Without it you can still get the help list and, with a catalog, service owners.
+- For the knowledge base: an [Onyx](https://github.com/onyx-dot-app/onyx) instance and an API key that can ingest and search (`READ_SEARCH`). Only the features that use it need it (saving and asking the knowledge base, incident records); the rest works without.
 
 ## 1. Create the Slack app
 
@@ -98,7 +98,7 @@ The config under `config:` is the same as the local file. More on the chart (AWS
 
 ## Turn on optional features
 
-Each is off until configured. In Helm, config keys go under `config:` and env vars in the Secret.
+Each is off until configured. In Helm, config keys go under `config:`, except `routines`, which is a top-level value, and env vars go in the `neotags-secrets` Secret, except `DATABASE_MIGRATION_URL`.
 
 | Feature | Turn on with | Also needs | Guide |
 |---|---|---|---|
@@ -107,15 +107,16 @@ Each is off until configured. In Helm, config keys go under `config:` and env va
 | Your own routes | `routes.<name>`, `skillPacks`, `mcp.servers` | Skill packs | [Routing](slack-requests.md#routing), [how it works](how-it-works.html) |
 | OpenObserve panel | `o2Gateway.enabled`, `o2Gateway.orgs` | `O2_AGENT_API_KEY`, MCP server | [OpenObserve](openobserve.md) |
 | Alert triage | `triage.enabled`, `channels`, `platforms` | `agent.entries.triage`; `o2Gateway` or `jobsApi` | [OpenObserve](openobserve.md) |
-| Routines | `jobsApi.enabled`, `routines`, `outbox`, `artifacts.s3` | A key per caller, S3 | [Routines](routines.md) |
+| Routines | `jobsApi.enabled`, `outbox`, `artifacts.s3`, `routines` (chart: top-level, not under `config:`) | A key per caller, S3 | [Routines](routines.md) |
 | Alert admission | `admission.enabled` | `jobsApi`, `O2_ADMISSION_KEY` | [Design 013](design/013-alert-admission.md) |
 | Sandboxed commands | chart `executor.enabled` (sets `sandbox`) | The executor image | [Agent runs](agent-runs.md#command-execution-agent-runs), [executor](../executor/README.md) |
 | Peer agents, cluster reads | `peers`, `clusterReaders` | The relay port; a reader per cluster | [Agent runs](agent-runs.md) |
-| PostgreSQL features | `database.urlFromEnv`, chart `databaseMigration` | `DATABASE_URL`, `DATABASE_MIGRATION_URL` | [Database](database.md) |
+| PostgreSQL features | `database.urlFromEnv`, chart `databaseMigration` | `DATABASE_URL`; `DATABASE_MIGRATION_URL` in a separate Secret named by `databaseMigration.existingSecret`, never `neotags-secrets` | [Database](database.md) |
 | Write controls | `writeControls.sre`, `notifyChannel` | Database; two SREs | [Write controls](write-controls.md) |
 | Restarts with approval | `actions.clusters` | Database, catalog, executor chart | [Actions](actions.md) |
 | GitLab comments | `gitlab` | Database, `GITLAB_TOKEN`, `GITLAB_WEBHOOK_SECRET` | [GitLab](gitlab.md) |
-| Code review, code changes | `review`, `codeChanges` | GitLab, a job runner | [Review](code-review.md), [changes](code-changes.md) |
+| Code review | `review.mode` (default `off`), `review.projects` | GitLab comments, a `jobQueue` runner of kind `review` | [Review](code-review.md) |
+| Code changes | `codeChanges`, `writeControls.sre` (two people) and `notifyChannel` | GitLab comments, `GITLAB_PUBLISH_TOKEN`, a runner of kind `code` | [Changes](code-changes.md) |
 | LLM traces | `OTEL_EXPORTER_OTLP_*` (chart `otel.endpoint`) | A collector or backend | [LLM](llm.md#llm-traces-openobserve--langfuse) |
 | Web console | `tasksApi.callers` | Database, console chart | [Console](../console/README.md) |
 

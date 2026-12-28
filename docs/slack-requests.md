@@ -34,7 +34,7 @@ Every Slack mention and DM, except `stop` / `resume` ([write controls](write-con
       triggers: ['file (?:this|it)']   # a built-in route takes only more triggers
   ```
 
-How a route is chosen, in order: an empty mention gets the help text; a route's fixed triggers (regexes over the whole request, case-insensitive; built in, for example, `triage again`, `record this`, `create a ticket`, `who owns <service>`; see `DEFAULT_TRIGGERS` in `src/router/routes.ts`) claim it without the LLM; otherwise one tool-less LLM call picks from the routes available there, seeing the request, a redacted excerpt of its thread (as untrusted data), its files, whether the thread is an alert and whether this bot triaged it. A question nothing else claims goes to `triage-followup` in a triaged thread and to `kb-ask` elsewhere. An unclear request gets one question back, never a guessed route.
+How a route is chosen, in order: an empty mention gets the help text; a route's fixed triggers (regexes over the whole request, case-insensitive; built in, for example, `record this`, `create a ticket`, `who owns <service>` from `DEFAULT_TRIGGERS` in `src/router/routes.ts`; `triage again` and `restart …` are patterns of their own in `src/triage/service.ts` and `src/actions/route.ts`) claim it without the LLM; otherwise one tool-less LLM call picks from the routes available there, seeing the request, a redacted excerpt of its thread (as untrusted data), its files, whether the thread is an alert and whether this bot triaged it. A question nothing else claims goes to `triage-followup` in a triaged thread and to `kb-ask` elsewhere. An unclear request gets one question back, never a guessed route.
 
 ## Jira tickets (`ticket-create`)
 

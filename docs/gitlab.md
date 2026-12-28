@@ -4,7 +4,7 @@ Off without `config.gitlab`. Related: [code review](code-review.md), [code chang
 
 ## GitLab
 
-With `config.gitlab`, Moose answers merge request comments that mention it (`@moose review`, `@moose fix …`, or a question). It needs `database`. `review` needs `config.review` ([code-review.md](code-review.md)) and `fix` needs `codeChanges` ([code-changes.md](code-changes.md)). **Questions about code are not built yet:** a member gets a reply saying so, as for `review` without `config.review`.
+With `config.gitlab`, Moose answers merge request comments that mention it (`@moose review`, `@moose fix …`, or a question). It needs `database`. `review` needs `review.mode` set to `manual` or `auto` (default `off`), `review.projects` and a `review` runner ([code-review.md](code-review.md)). `fix` needs `codeChanges`, `writeControls.sre` and `notifyChannel`, `GITLAB_PUBLISH_TOKEN` and a `code` runner ([code-changes.md](code-changes.md)). **Questions about code are not built yet:** a member gets a reply saying so, as for `review` while `review.mode` is `off`.
 
 ```yaml
 config:
