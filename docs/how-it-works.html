@@ -633,7 +633,7 @@ Answer with what is wrong, the evidence, and what you could not check.</pre>
     - { name: STATUS_TOKEN, hosts: [status.example.com], header: Authorization }
   limits: { cpu: 0.5, mem: 256Mi, timeoutSec: 30 }</pre>
             <p>This also needs <code>executor.enabled: true</code> (which sets <code>sandbox.backend: local</code>), and the credential's value as a file in <code>executor.credentialsSecret</code>, never in <code>neotags-secrets</code>. The run gets a <code>run_skill_command</code> tool, called with <code>{ pack, argv, stdin }</code>. A declaration that breaks the rules is dropped at load, and the pack then can't run anything.</p>
-            <p class="src">Rules: README "Command execution", <code>src/guardrails/sandbox.ts</code>, <code>executor/README.md</code>.</p>
+            <p class="src">Rules: <code>docs/agent-runs.md</code> "Command execution", <code>src/guardrails/sandbox.ts</code>, <code>executor/README.md</code>.</p>
           </li>
 
           <li id="pack-mount">
