@@ -72,7 +72,7 @@ config:
 
 ### 1.4 `@bot fix the alert rule` in an alert's thread
 
-This is the built `code-change` route (`src/code-changes/index.ts`): an SRE asks, Moose queues a `code` job, checks the patch and opens a draft merge request. The message must name the repository when several are configured.
+This is the built `code-change` route (`src/code-changes/index.ts`): an SRE asks, Moose queues a `code` job, checks the patch and opens a draft merge request. The message must name the repository when several are configured. Later jobs of the same change (a `fix` comment, an automatic CI fix) get the same access under the same checks.
 
 The job's prompt holds the request and, **only from a public channel**, the thread's text (the alert post and any triage reply). Added:
 
