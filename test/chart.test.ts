@@ -94,6 +94,12 @@ describe.skipIf(!helm)("chart: routines", () => {
     expect(c.spec.jobTemplate.spec.template.spec.serviceAccountName).toBe("moose-job-fire");
   });
 
+  it("names job labels and accounts after the bot", () => {
+    const c = render("config.bot.name=ops").find((d) => d.kind === "CronJob")!;
+    expect(c.metadata.labels).toMatchObject({ "app.kubernetes.io/component": "ops-job", "ops.moose.io/routine": c.metadata.name });
+    expect(c.spec.jobTemplate.spec.template.spec.serviceAccountName).toBe("ops-job-fire");
+  });
+
   it("takes the job key's name from the job caller's keyFromEnv", () => {
     const docs2 = render("config.jobsApi.callers.job.keyFromEnv=ROUTINES_KEY");
     const c = docs2.find((d) => d.kind === "CronJob")!.spec.jobTemplate.spec.template.spec.containers[0];

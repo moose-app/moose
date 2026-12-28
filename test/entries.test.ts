@@ -63,9 +63,10 @@ describe("loadConfig", () => {
     expect(c.secrets.slackSigningSecret).toBeUndefined();
   });
   it("reads yaml and requires secrets", () => {
-    const c = loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => "bot:\n  name: moose\n");
-    expect(c.bot.name).toBe("moose");
+    const c = loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => "bot:\n  name: ops\n");
+    expect(c.bot.name).toBe("ops");
     expect(() => loadConfig({})).toThrow(/SLACK_BOT_TOKEN/);
+    for (const name of ["CONFIG", "DISABLED_SKILLS"]) expect(() => loadConfig({ ...env, [`NEOTAGS_${name}`]: "" })).toThrow(`MOOSE_${name}`);
   });
 });
 

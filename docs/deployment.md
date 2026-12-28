@@ -2,6 +2,18 @@
 
 First install: [getting-started.md](getting-started.md#deploy-with-helm). Below: the pipelines and what the chart renders for each optional part.
 
+## Upgrading from neotags
+
+The product was renamed with no aliases. Before `helm upgrade` to the `deploy/helm/moose` chart:
+
+- Rename `NEOTAGS_CONFIG` and `NEOTAGS_DISABLED_SKILLS`; startup refuses the old names.
+- With a database CA, change `sslrootcert=/etc/neotags/database-ca/<key>` to `/etc/moose/database-ca/<key>` in both database URLs.
+- Without `bot.name`, set `bot.name: neotags` to keep the Redis key prefix, the JWT issuer and the code-change branch prefix.
+- Resource names change, the ServiceAccount's included. Update routes, URLs and IAM bindings that name them; `serviceAccount.name` can keep the old account name.
+- A release whose name contains both `neotags` and `moose` keeps its resource names, but the selector changes: delete the Deployment first.
+- The default Secret is `moose-secrets`, and metrics, span attributes and images are named `moose`.
+- Alert threads triaged before the upgrade take no follow-ups, split or merge. Saving a thread or file again adds a second knowledge base entry.
+
 ## CI / deploy
 
 - `.github/workflows/ci.yml`: typecheck, tests, build, helm lint/template, docker build, gitleaks.

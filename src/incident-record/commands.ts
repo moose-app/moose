@@ -367,6 +367,7 @@ export class IncidentRecordCommands {
         metadata: { type: "incident_record", origin: "moose", source_visibility: "public-channel", recorded_by: name(here.user), slack_user: here.user },
         doc_updated_at: new Date().toISOString(),
       });
+      await drop(onyx, oldKbId(r.id));
       await this.o.db.transaction((tx) => this.records.published(tx, r));
     } catch (err) {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
@@ -463,13 +464,20 @@ export class IncidentRecordCommands {
     // The page is gone: a later publish must not rewrite it, whatever happens below.
     await this.o.db.transaction((tx) => this.records.setPage(tx, r.id, { title }));
     // Its upsert may have landed with the answer lost.
-    await onyx.delete(kbId(r.id)).catch((err: unknown) => {
-      if ((err as { status?: number }).status !== 404) throw err;
-    });
+    for (const doc of [kbId(r.id), oldKbId(r.id)]) await drop(onyx, doc);
   }
 }
 
 const kbId = (recordId: string) => `moose-incident-${recordId}`;
+// Entries published before the rename: only ever removed.
+const oldKbId = (recordId: string) => `neotags-incident-${recordId}`;
+
+/** Removes a knowledge base entry; one that is not there is fine. */
+async function drop(onyx: { delete(id: string): Promise<unknown> }, id: string): Promise<void> {
+  await onyx.delete(id).catch((err: unknown) => {
+    if ((err as { status?: number }).status !== 404) throw err;
+  });
+}
 
 const errorText = (err: unknown) => redact(err instanceof Error ? err.message : String(err)).text;
 

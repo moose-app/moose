@@ -1193,6 +1193,10 @@ export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (p) => readFileSync(p, "utf8"),
 ): Config {
+  // Ignoring an old name would drop the config file, allowlists included.
+  for (const name of ["CONFIG", "DISABLED_SKILLS"]) {
+    if (env[`NEOTAGS_${name}`] !== undefined) throw new Error(`NEOTAGS_${name} is now MOOSE_${name}: rename it`);
+  }
   const path = env.MOOSE_CONFIG;
   const raw = path ? (parse(read(path)) ?? {}) : {};
   const llmEnv = {
