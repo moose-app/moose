@@ -15,12 +15,13 @@ Queries, triage, Slack replies (routines' Slack reports included) and replies to
 A stop covers everything, or a `cluster`, a `service` and an `action` type. **It also covers whatever does not name a
 field it sets:** a knowledge base write names no cluster, so `stop writes cluster=c1` refuses it.
 
-Values are compared as written. A stop with an unknown value is recorded anyway, and the reply (the API's `warning`)
-names it and up to 20 known ones:
+Values are compared as written. A stop with an unknown value is recorded anyway, and the reply, the announcement and
+the API's `warning` name it and up to 20 known ones. They also say when a `stop actions` names `kb`, `ticket`, `page` or
+`code`, which only `stop writes` covers.
 
 | Field | Known values | Not checked when |
 |---|---|---|
-| `cluster` | `actions.clusters`, `clusterReaders.clusters`, `writeControls.nonProdClusters` | the first two are empty |
+| `cluster` | `actions.clusters`, `writeControls.nonProdClusters` | `actions.clusters` is empty |
 | `service` | the service catalog's names | no catalog is loaded |
 | `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code` | |
 

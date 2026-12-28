@@ -5,7 +5,7 @@ import type { Config } from "../config/index.js";
 import type { Transactor } from "../store/index.js";
 import { createApi } from "./api.js";
 import { createCommands } from "./commands.js";
-import { createGate, createJobGate, WRITE_TYPES } from "./gate.js";
+import { createGate, createJobGate, WRITE_ONLY } from "./gate.js";
 import { PgWriteControls } from "./postgres.js";
 import { WriteControlService, type Known } from "./service.js";
 
@@ -26,12 +26,13 @@ function apiKeys(cfg: Config, env: NodeJS.ProcessEnv): { user: string; key: stri
 
 /** What a stop's scope can name: the configured clusters, the action types and the catalog's services. */
 function known(cfg: Config, catalog: Pick<CatalogStore, "names"> | undefined): Known {
-  const clusters = [...Object.keys(cfg.actions.clusters), ...Object.keys(cfg.clusterReaders.clusters)];
+  // Only an action names a cluster, and only these take actions.
+  const clusters = Object.keys(cfg.actions.clusters);
   return {
     // nonProdClusters alone is not the list of clusters.
     ...(clusters.length && { cluster: [...new Set([...clusters, ...cfg.writeControls.nonProdClusters])] }),
     ...(catalog && { service: catalog.names() }),
-    actionType: [RESTART, ...WRITE_TYPES, "code"],
+    actionType: [RESTART, ...WRITE_ONLY],
   };
 }
 

@@ -86,7 +86,7 @@ export function createCommands(service: WriteControlService, log: Pick<Logger, "
       if (c.do === "status") return await status(service);
       if (c.do === "stop") {
         const id = await service.stop(user, c);
-        const warning = service.warning(c.scope);
+        const warning = service.warning(c);
         const done = `:octagonal_sign: ${warning ? "Recorded a stop of" : "Stopped"} *${c.level}* for ${plain(describeScope(c.scope))}. Stop \`${id}\`.`;
         return warning ? `${done}\n:warning: ${warning}` : done;
       }
