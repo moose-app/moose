@@ -1,0 +1,358 @@
+import { spawn } from "node:child_process";
+import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { reviewHost, reviewHostSchema } from "../runner/review.js";
+import { githubSchema } from "../src/config/github.js";
+import { loadConfig } from "../src/config/index.js";
+import { reviewSchema } from "../src/config/review.js";
+import { Database, pgTx } from "../src/db/index.js";
+import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
+import { createGithubEntry, GITHUB_EVENT, GITHUB_WEBHOOK_PATH } from "../src/entries/github.js";
+import { createPortServer, type PortServer } from "../src/entries/http.js";
+import { InboxWorker, PgInbox } from "../src/inbox/index.js";
+import { GithubApi, GithubError } from "../src/integrations/github.js";
+import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
+import { replyDelivery } from "../src/replies/delivery.js";
+import { githubInert, githubReplySender } from "../src/replies/github.js";
+import { PgReplyOutbox } from "../src/replies/store.js";
+import { byProject } from "../src/review/hosts.js";
+import { createReview } from "../src/review/index.js";
+import { PgSessions } from "../src/sessions/pg.js";
+import type { Tx } from "../src/store/index.js";
+import { BOT, DEV, fakeGithub, OUTSIDER, REPO, type FakeComment } from "./fixtures/fake-github.js";
+
+const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+const SECRET = "s".repeat(32);
+const KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const CFG = githubSchema.parse({ appId: 1, installationId: 2, repos: [REPO] });
+
+const apiOf = (gh: ReturnType<typeof fakeGithub>) => new GithubApi({ ...CFG, privateKey: KEY, fetch: gh.fetch });
+
+describe("github api", () => {
+  it("asks for a token that cannot merge, of the listed repositories alone", async () => {
+    const gh = fakeGithub();
+    const api = apiOf(gh);
+    expect(await api.me()).toEqual({ id: BOT.id, username: "moose-app" });
+    await Promise.all([api.project(REPO), api.project(REPO)]);
+    expect(gh.tokens).toEqual([{ repositories: ["repo"], permissions: { contents: "read", metadata: "read", pull_requests: "write" } }]);
+    expect((await api.mergeRequest(REPO, 7))!.user).toEqual({ can_merge: false });
+  });
+
+  it("says when its token could merge after all", async () => {
+    const gh = fakeGithub();
+    gh.state.granted = { contents: "write" };
+    expect((await apiOf(gh).mergeRequest(REPO, 7))!.user).toEqual({ can_merge: true });
+  });
+
+  it.each([
+    [403, { "x-ratelimit-remaining": "0" }, 429, false],
+    [403, { "retry-after": "7" }, 429, false],
+    [403, {}, 403, true],
+    [500, {}, 500, false],
+  ])("reads HTTP %s %j", async (status, headers, as, permanent) => {
+    const gh = fakeGithub();
+    gh.state.status = status;
+    gh.state.headers = headers;
+    const err = await apiOf(gh).project(REPO).then(() => undefined, (e: unknown) => e as GithubError);
+    expect(err).toBeInstanceOf(GithubError);
+    expect([err!.status, err!.permanent]).toEqual([as, permanent]);
+  });
+
+  it("leaves a pull request from a fork to be asked for", async () => {
+    const gh = fakeGithub();
+    expect((await apiOf(gh).openMergeRequests(REPO, new Date(0)))[0]!.draft).toBe(false);
+    gh.state.fork = true;
+    expect((await apiOf(gh).openMergeRequests(REPO, new Date(0)))[0]!.draft).toBe(true);
+  });
+});
+
+it("leaves nothing GitHub would act on in a comment", () => {
+  const out = githubInert("/merge\n  /approve\n@octocat @org/team fixes #12, GH-13 https://github.com/o/r/issues/14 &#64;x &commat;y");
+  expect(out).not.toMatch(/(^|\n)\s*\/[a-z]/);
+  for (const live of [/@\w/, /#\d/, /GH-\d/, /issues\/\d/, /&#?\w+;/]) expect(out).not.toMatch(live);
+});
+
+describe("github config", () => {
+  const load = (yaml: string, env: Record<string, string> = {}) => {
+    const file = join(mkdtempSync(join(tmpdir(), "github-")), "config.yaml");
+    writeFileSync(file, yaml);
+    return loadConfig({ MOOSE_CONFIG: file, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://x@localhost/x", GITHUB_APP_PRIVATE_KEY: KEY, GITHUB_WEBHOOK_SECRET: SECRET, ...env });
+  };
+  const db = "database: { urlFromEnv: DATABASE_URL }\n";
+  const gh = `${db}github: { appId: 1, installationId: 2, repos: [owner/repo] }\n`;
+  const runner = "jobQueue: { runners: { r: { keyFromEnv: K, kinds: [review] } } }\n";
+
+  it("is off unless configured, and needs a key and a long secret", () => {
+    expect(load(db).github).toBeUndefined();
+    expect(load(gh).secrets.github).toEqual({ privateKey: KEY, webhookSecret: SECRET });
+    expect(() => load(gh, { GITHUB_WEBHOOK_SECRET: "short" })).toThrow(/at least 32/);
+    expect(() => load(gh, { GITHUB_APP_PRIVATE_KEY: "no" })).toThrow(/PEM/);
+    expect(() => load("github: { appId: 1, installationId: 2, repos: [owner/repo] }")).toThrow(/needs database/);
+    expect(() => load(`${db}github: { appId: 1, installationId: 2, repos: [a/x, b/y] }`)).toThrow(/one owner/);
+    expect(() => load(`${db}github: { appId: 1, installationId: 2, repos: [a/x], apiUrl: "http://gh.example.com" }`)).toThrow();
+  });
+
+  it("lets review run on GitHub alone, and refuses a path both hosts have", () => {
+    const review = "review: { mode: manual, projects: [owner/repo] }\n";
+    expect(load(gh + runner + review, { K: "k".repeat(32) }).review!.mode).toBe("manual");
+    const both = 'gitlab: { baseUrl: "https://gitlab.example.com", projects: [Owner/Repo] }\n';
+    expect(() => load(gh + runner + both + review, { K: "k".repeat(32), GITLAB_TOKEN: "t", GITLAB_WEBHOOK_SECRET: SECRET })).toThrow(/cannot tell apart/);
+    expect(() => load(db + runner + review, { K: "k".repeat(32) })).toThrow(/needs gitlab or github/);
+  });
+});
+
+it("runs the engine on the pull request, without the other host's token", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "engine-"));
+  const engine = join(dir, "engine.mjs");
+  writeFileSync(engine, `import { writeFileSync } from "node:fs";
+const out = process.argv.find((a) => a.startsWith("--json-output=")).split("=")[1];
+writeFileSync(out, JSON.stringify({ status: "ok", argv: process.argv.slice(2), env: process.env }));`);
+  const config = reviewHostSchema.parse({ moose: { url: "https://moose.example.com" }, github: {}, projects: [REPO], engine: { command: [process.execPath, engine] } });
+  const { execute } = reviewHost({ config, log: quiet, env: { PATH: process.env.PATH, GITHUB__USER_TOKEN: "read", GITLAB__PERSONAL_ACCESS_TOKEN: "other", MOOSE_RUNNER_KEY: "k" } });
+  const spec = { provider: "github", project: REPO, iid: 7, headSha: "a".repeat(40), context: "", minConfidence: 7 };
+  const outcome = await execute({ id: "j", kind: "review", attempt: 1, spec }, new AbortController().signal);
+  const { argv, env } = outcome.result as { argv: string[]; env: Record<string, string> };
+  expect(argv).toContain("--pr_url=https://github.com/owner/repo/pull/7");
+  expect(env).toMatchObject({ CONFIG__GIT_PROVIDER: "github", GITHUB__BASE_URL: "https://api.github.com", GITHUB__DEPLOYMENT_TYPE: "user", GITHUB__USER_TOKEN: "read" });
+  expect(env.GITLAB__PERSONAL_ACCESS_TOKEN).toBeUndefined();
+  expect(env.MOOSE_RUNNER_KEY).toBeUndefined();
+  // A GitLab job on this runner is refused.
+  await expect(execute({ id: "k", kind: "review", attempt: 1, spec: { project: REPO, iid: 7, headSha: spec.headSha, context: "", minConfidence: 7 } }, new AbortController().signal)).rejects.toThrow(/gitlab is not configured/);
+});
+
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+
+const signed = (body: string, secret = SECRET) => `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+
+const hook = (c: FakeComment, o: { repo?: string; action?: string; issue?: boolean } = {}) =>
+  c.pull_request_url
+    ? { event: "pull_request_review_comment", body: { action: o.action ?? "created", repository: { full_name: o.repo ?? REPO }, pull_request: { number: 7 }, comment: c } }
+    : { event: "issue_comment", body: { action: o.action ?? "created", repository: { full_name: o.repo ?? REPO }, issue: { number: 7, ...(!o.issue && { pull_request: {} }) }, comment: c } };
+
+describe.skipIf(!admin)("github on PostgreSQL", () => {
+  const name = `gh_${randomBytes(6).toString("hex")}`;
+  const sessions = new PgSessions();
+  const outbox = new PgReplyOutbox();
+  const jobs = new PgWorkspaceJobs();
+  const inbox = new PgInbox();
+  let db: Database;
+  let url: string;
+
+  async function server(text: string) {
+    const c = new pg.Client({ connectionString: admin });
+    await c.connect();
+    try {
+      await c.query(text);
+    } finally {
+      await c.end();
+    }
+  }
+  beforeAll(async () => {
+    await server(`CREATE DATABASE ${name}`);
+    const u = new URL(admin!);
+    u.pathname = `/${name}`;
+    url = u.href;
+    await migrate({ url, log: quiet });
+    db = new Database({ url, poolSize: 4, queryTimeoutMs: 20_000, log: quiet, migrationsDir: MIGRATIONS_DIR });
+  });
+  afterAll(async () => {
+    await db.close();
+    await server(`DROP DATABASE ${name} WITH (FORCE)`);
+  });
+  const tx = <T>(fn: (tx: Tx) => Promise<T>) => db.transaction(fn);
+  const rows = async <R extends object>(text: string) => (await tx((t) => pgTx(t).query<R>(text))).rows;
+  beforeEach(async () => {
+    await rows("TRUNCATE merge_reviews, review_findings, sessions, session_keys, session_merges, session_entries, inbox_events, reply_outbox, workspace_jobs, gitlab_reconcile");
+  });
+
+  let port: PortServer | undefined;
+  afterAll(() => port?.close());
+
+  /** The GitHub entry and review over a fake GitHub, wired as the server wires them. */
+  async function setup() {
+    await port?.close();
+    const gh = fakeGithub();
+    const api = apiOf(gh);
+    const review = createReview({
+      cfg: reviewSchema.parse({ mode: "manual", projects: [REPO] }),
+      github: CFG,
+      api: byProject({ github: api, githubRepos: CFG.repos }),
+      db,
+      jobs,
+      sessions,
+      outbox,
+      mayWrite: async () => true,
+      log: quiet,
+    });
+    const entry = createGithubEntry({ cfg: CFG, secret: SECRET, api, db, inbox, sessions, outbox, log: quiet, review });
+    port = createPortServer({ routes: { "/github/": entry.route }, log: quiet, name: "github webhook" });
+    await port.listen(0, "127.0.0.1");
+    const at = `http://127.0.0.1:${(port.server.address() as AddressInfo).port}${GITHUB_WEBHOOK_PATH}`;
+    const delivery = replyDelivery({ db, outbox, senders: { github: githubReplySender(api, CFG.webUrl) }, sessions, holder: "t", log: quiet, laneGapMs: 0 });
+    const work = async () => {
+      const worker = new InboxWorker({ db, inbox, holder: "t", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
+      worker.handle(GITHUB_EVENT, entry.handler);
+      worker.handle("job_done", review.handler);
+      worker.start();
+      await expect.poll(async () => (await rows<{ n: number }>("SELECT count(*)::int AS n FROM inbox_events WHERE state <> 'done'"))[0]!.n, { timeout: 5000, interval: 10 }).toBe(0);
+      await worker.drain(1000);
+      for (;;) {
+        await (await delivery.tick()).done;
+        await delivery.idle();
+        if (!(await rows<{ n: number }>("SELECT count(*)::int AS n FROM reply_outbox WHERE state = 'pending'"))[0]!.n) break;
+      }
+    };
+    const post = async (body: string, headers: Record<string, string>) => (await fetch(at, { method: "POST", body, headers })).status;
+    const send = (c: FakeComment, o: Parameters<typeof hook>[1] = {}, secret = SECRET) => {
+      const { event, body } = hook(c, o);
+      const text = JSON.stringify(body);
+      return post(text, { "x-github-event": event, "x-hub-signature-256": signed(text, secret) });
+    };
+    const events = () => rows<{ payload: unknown }>("SELECT payload FROM inbox_events WHERE kind = 'github_comment'");
+    /** What the review runner and the job queue do. */
+    const runJob = async (findings: object[]) => {
+      const claimed = await tx((t) => jobs.claim(t, { kind: "review", runnerId: "runner", ttlMs: 60_000 }));
+      const spec = claimed!.job.spec as { headSha: string };
+      await tx(async (t) => {
+        await jobs.complete(t, claimed!.lease, { state: "succeeded", result: { schema_version: "1.0", status: "ok", reviewed_commit: spec.headSha, review: { key_issues_to_review: findings }, warnings: [] } as never });
+        const { sessionId } = await sessions.resolve(t, `job:${claimed!.job.id}`);
+        await inbox.add(t, { source: "job", dedupeKey: claimed!.job.id, sessionId, kind: "job_done", payload: { jobId: claimed!.job.id } });
+      });
+      return claimed!.job.spec;
+    };
+    return { gh, api, entry, work, send, post, events, runJob };
+  }
+
+  it("answers a member once, in the conversation and in a review thread", async () => {
+    const { gh, send, work, events } = await setup();
+    const top = gh.comment(DEV, "@moose-app why?");
+    for (let i = 0; i < 3; i++) expect(await send(top)).toBe(200);
+    const inline = gh.comment(DEV, "@moose-app fix this", { path: "app.py", line: 3 });
+    expect(await send(inline)).toBe(200);
+    await work();
+    expect(await send(top)).toBe(200);
+    await work();
+    expect(gh.issue.filter((c) => c.user === BOT).map((c) => c.body)).toEqual([expect.stringContaining("can't answer questions")]);
+    expect(gh.review.filter((c) => c.user === BOT)).toMatchObject([{ in_reply_to_id: inline.id, body: expect.stringContaining("can't change code on GitHub") }]);
+    expect((await events())[0]!.payload).toEqual({ repo: REPO, number: 7, kind: "issue", commentId: top.id });
+  });
+
+  it("refuses a wrong, missing or misplaced signature and stores nothing", async () => {
+    const { gh, send, post, events } = await setup();
+    const c = gh.comment(DEV, "@moose-app review");
+    expect(await send(c, {}, "x".repeat(32))).toBe(401);
+    const body = JSON.stringify(hook(c).body);
+    expect(await post(body, { "x-github-event": "issue_comment" })).toBe(401);
+    expect(await post(`${body} `, { "x-github-event": "issue_comment", "x-hub-signature-256": signed(body) })).toBe(401);
+    expect(await events()).toEqual([]);
+  });
+
+  it("stores nothing for another repository, a bot, an issue, an edit or no mention", async () => {
+    const { gh, send, events } = await setup();
+    const c = gh.comment(DEV, "@moose-app review");
+    expect(await send(c, { repo: "owner/other" })).toBe(200);
+    expect(await send(c, { action: "edited" })).toBe(200);
+    expect(await send(c, { issue: true })).toBe(200);
+    expect(await send(gh.comment(BOT, "@moose-app review"))).toBe(200);
+    expect(await send(gh.comment(DEV, "> @moose-app review"))).toBe(200);
+    expect(await events()).toEqual([]);
+  });
+
+  it("acts on GitHub's author and text, and ignores those without write permission", async () => {
+    const { gh, send, work } = await setup();
+    const stranger = gh.comment(OUTSIDER, "@moose-app review");
+    // The webhook claims a member wrote it.
+    await send({ ...stranger, user: DEV });
+    await work();
+    expect(gh.issue.filter((c) => c.user === BOT)).toEqual([]);
+    expect(await tx((t) => jobs.claim(t, { kind: "review", runnerId: "runner", ttlMs: 60_000 }))).toBeUndefined();
+  });
+
+  it("finds a comment whose webhook never came", async () => {
+    const { gh, entry, work } = await setup();
+    gh.comment(DEV, "@moose-app hello", { agoMs: 120_000 });
+    await entry.reconcile();
+    await entry.reconcile();
+    await work();
+    expect(gh.issue.filter((c) => c.user === BOT)).toHaveLength(1);
+  });
+
+  it("reviews on request: inline with a suggestion, one summary, rating, and marks a fixed finding", async () => {
+    const { gh, send, work, runJob } = await setup();
+    await send(gh.comment(DEV, "@moose-app review"));
+    await work();
+    const finding = {
+      relevant_file: "app.py",
+      issue_header: "SQL injection",
+      issue_content: "@octocat see #3: the user's text reaches the query.",
+      start_line: 3,
+      end_line: 4,
+      confidence: 9,
+      existing_code: "    query = 'select ' + user\n    run(query)",
+      improved_code: "    run('select ?', user)",
+    };
+    expect(await runJob([finding])).toMatchObject({ provider: "github", project: REPO, iid: 7 });
+    await work();
+    const inline = gh.review.filter((c) => c.user === BOT);
+    expect(inline).toMatchObject([{ path: "app.py", line: 4, start_line: 3, commit_id: gh.state.head }]);
+    expect(inline[0]!.body).toContain("```suggestion\n    run('select ?', user)\n```");
+    expect(inline[0]!.body).not.toMatch(/@octocat|#3/);
+    const said = () => gh.issue.filter((c) => c.user === BOT).map((c) => c.body);
+    expect(said()).toEqual([expect.stringContaining("Reviewing `aaaaaaaa`"), expect.stringContaining("**Code review** of `aaaaaaaa`"), expect.stringContaining("Done")]);
+
+    await send(gh.comment(DEV, "@moose-app false-positive", { replyTo: inline[0]!.id }));
+    await work();
+    expect(await rows("SELECT verdict, verdict_by::int AS by FROM review_findings")).toEqual([{ verdict: "false_positive", by: DEV.id }]);
+
+    // New commits remove the lines: the comment is marked, and the one summary is edited.
+    gh.state.head = "d".repeat(40);
+    gh.state.content = "def handler(req):\n    run('select ?', req.body.user)\n";
+    await send(gh.comment(DEV, "@moose-app review"));
+    await work();
+    await runJob([]);
+    await work();
+    expect(gh.review.find((c) => c.id === inline[0]!.id)!.body).toMatch(/^\*\*Fixed\*\*/);
+    expect(said().filter((b) => b.includes("**Code review**"))).toEqual([expect.stringContaining("`dddddddd`")]);
+  });
+
+  it("posts nothing when its token could merge", async () => {
+    const { gh, send, work, runJob } = await setup();
+    gh.state.granted = { contents: "write" };
+    await send(gh.comment(DEV, "@moose-app review"));
+    await work();
+    await runJob([{ relevant_file: "app.py", issue_header: "h", issue_content: "c", start_line: 3, end_line: 3, confidence: 9 }]);
+    await work();
+    expect(gh.review).toEqual([]);
+    expect(gh.issue.at(-1)!.body).toContain("GitHub account could merge this pull request");
+  });
+
+  it("is wired up by the server, on its own port", async () => {
+    const config = join(mkdtempSync(join(tmpdir(), "github-")), "config.yaml");
+    const listen = await freePort();
+    writeFileSync(config, `slack: { port: ${await freePort()} }\ndatabase: { urlFromEnv: DATABASE_URL }\ngithub: { appId: 1, installationId: 2, repos: [owner/repo], apiUrl: "https://github.invalid/api/v3", port: ${listen} }`);
+    const env = { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: url, GITHUB_APP_PRIVATE_KEY: KEY, GITHUB_WEBHOOK_SECRET: SECRET };
+    const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
+    try {
+      const post = (secret: string) =>
+        fetch(`http://127.0.0.1:${listen}${GITHUB_WEBHOOK_PATH}`, { method: "POST", headers: { "x-hub-signature-256": signed("{}", secret) }, body: "{}" }).then((r) => r.status, () => 0);
+      await expect.poll(() => post("x".repeat(32)), { timeout: 30_000, interval: 100 }).toBe(401);
+      expect(await post(SECRET)).toBe(200);
+    } finally {
+      bot.kill("SIGKILL");
+    }
+  }, 40_000);
+});

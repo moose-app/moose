@@ -6,7 +6,7 @@ Code, not the model, writes to the knowledge base and Jira, behind allowlists an
 
 ```mermaid
 flowchart LR
-  in["Slack, GitLab, OpenObserve,<br>schedules"] --> route["pick a route"]
+  in["Slack, GitLab, GitHub,<br>OpenObserve, schedules"] --> route["pick a route"]
   route --> skill["code skill<br>(code drives)"]
   route --> run["agent run<br>(model picks tools)"]
   skill --> out["reply, draft, approval card"]
@@ -27,7 +27,7 @@ flowchart LR
 | An OpenObserve alert in a triage channel | Investigates it and replies in its thread with cause and evidence | Off: [`triage`](docs/openobserve.md), MCP server, skill pack |
 | `@moose restart namespace=… deployment=…` | Posts an approval card; a restart runs once an owner approves | Off: [actions](docs/actions.md), database, catalog, executor in the cluster |
 | `@moose fix …` (SREs) | Opens a draft merge request; never merges | Off: [code changes](docs/code-changes.md), GitLab, database, coding runner |
-| `@moose review` on a merge request | Comments on the diff; never approves | Off: [code review](docs/code-review.md), GitLab, database, review runner |
+| `@moose review` on a merge or pull request | Comments on the diff; never approves | Off: [code review](docs/code-review.md), GitLab or [GitHub](docs/github.md), database, review runner |
 | `stop` / `resume` (SREs) | Stops Moose's writes | Off: [write controls](docs/write-controls.md), database |
 | `tasks`, `handover`, `write this up`, `session …`, `identity …` | Follows tasks up, hands them over, drafts incident records | Off: [database](docs/database.md); handover and incident records have their own switch |
 | A request of your own | An agent run with your skill packs and MCP tools | Off: [`routes`](docs/slack-requests.md#routing) |
@@ -55,7 +55,7 @@ Slack needs a public URL for `/slack/events`, or use socket mode, which needs no
 | [Getting started](docs/getting-started.md) | Setup, local run, Helm, optional features |
 | [How it works](docs/how-it-works.html), [architecture](docs/architecture.html) | Flows, terms, guards, adding a skill pack (open in a browser) |
 | [Slack requests](docs/slack-requests.md) | Files and questions, routing, Jira tickets, service catalog |
-| [OpenObserve](docs/openobserve.md), [GitLab](docs/gitlab.md), [routines](docs/routines.md) | The other ways in |
+| [OpenObserve](docs/openobserve.md), [GitLab](docs/gitlab.md), [GitHub](docs/github.md), [routines](docs/routines.md) | The other ways in |
 | [Agent runs](docs/agent-runs.md), [LLM](docs/llm.md) | MCP tools, sandbox, peer agents, clusters; gateways and traces |
 | [Deployment](docs/deployment.md), [database](docs/database.md) | CI, chart, secrets, PostgreSQL |
 | [Design](docs/design) | Architecture and decisions |

@@ -2,7 +2,8 @@ import type { Logger } from "pino";
 import type { ReviewConfig } from "../config/review.js";
 import { poll, type Poller } from "../db/poll.js";
 import { PermanentError, type Handler } from "../inbox/worker.js";
-import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
+import { ForgeError } from "../integrations/forge-error.js";
+import { type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import { reviewJobSpecSchema, type ReviewJobSpec } from "../job-queue/protocol.js";
 import { answerLang, type AnswerLang } from "../lang.js";
@@ -16,7 +17,7 @@ import { anchor, gone, movedTo, parseDiffs, position, significant, suggestion, t
 import { engineOutputSchema, findingsDropped, wellFormed, type EngineFinding, type EngineOutput } from "./output.js";
 import { addFinding, findings, getReview, putReview, reviewOfJob, setFinding, setVerdict, type Review, type StoredFinding } from "./store.js";
 
-// Merge request review (docs/code-review.md): a `review` job runs the engine, and code decides what of its result is
+// Merge and pull request review (docs/code-review.md): a `review` job runs the engine, and code decides what of its result is
 // posted. Moose comments, and resolves its own comments; it never approves or merges.
 
 /** Inline comments of one review; the rest go into the summary. */
@@ -33,10 +34,17 @@ export const PIPELINE_WAIT_MS = 120_000;
 
 export type Verdict = NonNullable<StoredFinding["verdict"]>;
 
+/** What review calls on a code host; `me` takes the project whose host is meant. */
+export type ReviewApi = ContextApi &
+  Pick<GitlabApi, "openMergeRequests" | "diffs" | "discussions" | "resolveDiscussion" | "file"> & { me(project: string): ReturnType<GitlabApi["me"]> };
+
 export interface ReviewOptions {
   cfg: ReviewConfig;
-  gitlabUrl: string;
-  api: ContextApi & Pick<GitlabApi, "me" | "openMergeRequests" | "diffs" | "discussions" | "resolveDiscussion" | "file">;
+  /** The GitLab of every project that is not `github`'s. */
+  gitlabUrl?: string;
+  /** The repositories on GitHub, by their names in `cfg.projects`. */
+  github?: { webUrl: string; repos: readonly string[] };
+  api: ReviewApi;
   db: Transactor;
   jobs: WorkspaceJobs;
   sessions: Pick<Sessions, "resolve">;
@@ -104,7 +112,13 @@ export function sameOpinion(c: { path: string; header: string; line: number; cod
 
 export function createReview(o: ReviewOptions) {
   const { cfg, api, db, jobs, log } = o;
-  const host = new URL(o.gitlabUrl).host;
+  const githubRepos = new Set(o.github?.repos.map((r) => r.toLowerCase()));
+  const onGithub = (project: string) => githubRepos.has(project.toLowerCase());
+  const hostOf = (project: string) => new URL(onGithub(project) ? o.github!.webUrl : o.gitlabUrl!).host;
+  /** The session of the merge or pull request. */
+  const mrKey = (project: string, iid: number) => (onGithub(project) ? sessionKey.githubPr : sessionKey.gitlabMr)(hostOf(project), project, iid);
+  /** A notice of Moose's own (never a model's text) in the host's words. */
+  const wording = (project: string, text: string) => (onGithub(project) ? text.replace(/merge request/g, "pull request").replace(/\bMR\b/g, "PR").replace(/GitLab/g, "GitHub") : text);
   const projects = new Map(cfg.projects.map((p) => [p.toLowerCase(), p]));
   const counts = { posted: 0, resolved: 0, shadow: 0, discarded: 0, failed: 0, useful: 0, false_positive: 0 };
   const posting = cfg.mode === "manual" || cfg.mode === "auto";
@@ -115,7 +129,7 @@ export function createReview(o: ReviewOptions) {
   };
 
   const target = (r: Pick<Review, "project" | "mrIid">, at: Partial<GitlabTarget> = {}): GitlabTarget => ({
-    kind: "gitlab",
+    kind: onGithub(r.project) ? "github" : "gitlab",
     project: r.project,
     iid: r.mrIid,
     channel: `${r.project}!${r.mrIid}`,
@@ -137,10 +151,10 @@ export function createReview(o: ReviewOptions) {
     const { project, iid, sha } = req;
     const paths = [...parseDiffs(await api.diffs(project, iid)).keys()];
     const context = await gather(o, req, paths);
-    const spec: ReviewJobSpec = reviewJobSpecSchema.parse({ project, iid, headSha: sha, context: context.text, minConfidence: cfg.minConfidence });
+    const spec: ReviewJobSpec = reviewJobSpecSchema.parse({ ...(onGithub(project) && { provider: "github" }), project, iid, headSha: sha, context: context.text, minConfidence: cfg.minConfidence });
     return db.transaction(async (tx) => {
       // A session of the review's own: one job per session and kind must not mean one review per thread.
-      const { sessionId } = await o.sessions.resolve(tx, `${sessionKey.gitlabMr(host, project, iid)}:review`);
+      const { sessionId } = await o.sessions.resolve(tx, `${mrKey(project, iid)}:review`);
       const earlier = await getReview(tx, project, iid);
       const going = await active(tx, earlier);
       // Another Pod got here first, or a shadow run already saw this head.
@@ -157,7 +171,7 @@ export function createReview(o: ReviewOptions) {
         await unsent(tx, earlier!, going.id, "a later review replaced this run");
       }
       // Automatic runs are told apart by the run they follow: a head pushed again is reviewed again.
-      const key = `review:${host}:${project}!${iid}:${sha}:${req.ask ? `note:${req.ask.noteId}` : `auto:${earlier?.jobId ?? ""}`}`;
+      const key = `review:${hostOf(project)}:${project}!${iid}:${sha}:${req.ask ? `note:${req.ask.noteId}` : `auto:${earlier?.jobId ?? ""}`}`;
       const job = await jobs.enqueue(tx, { idempotencyKey: key, sessionId, kind: "review", spec });
       // This note again: thrown, so that the cancel above is not kept.
       if (job.duplicate) throw new JobActive(job.id);
@@ -184,7 +198,7 @@ export function createReview(o: ReviewOptions) {
     const lang = answerLang(c.note.body);
     const zh = lang === "zh";
     const mr = await api.mergeRequest(project, c.iid);
-    if (mr?.state !== "opened" || !mr.sha) return zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.";
+    if (mr?.state !== "opened" || !mr.sha) return wording(project, zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.");
     const queued = await enqueue({ project, iid: c.iid, sha: mr.sha, title: mr.title ?? "", ask: { discussionId: c.discussion.id, lang, noteId: c.note.id } });
     if (queued === "running") return zh ? "当前提交的评审已经在进行中。" : "A review of this commit is already running.";
     return zh ? `开始评审 \`${mr.sha.slice(0, 8)}\`，完成后在这里给出结果。` : `Reviewing \`${mr.sha.slice(0, 8)}\`; the result will be posted here.`;
@@ -193,7 +207,7 @@ export function createReview(o: ReviewOptions) {
   /** A reply under one of Moose's findings. */
   async function verdict(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion; verdict: Verdict }): Promise<string | undefined> {
     const first = c.discussion.notes[0];
-    if (!first || first.author.id !== (await api.me()).id) return undefined;
+    if (!first || first.author.id !== (await api.me(c.project)).id) return undefined;
     const project = projects.get(c.project.toLowerCase()) ?? c.project;
     const found = await db.transaction(async (tx) => {
       const f = (await findings(tx, project, c.iid)).find((f) => first.body.includes(marker(`review:${f.id}`)));
@@ -335,7 +349,7 @@ export function createReview(o: ReviewOptions) {
 
   /** A run whose review is not posted (docs/design/019 §1), on the merge request's session: a task's is that one. */
   const unsent = async (tx: Tx, r: Pick<Review, "project" | "mrIid">, jobId: string, reason: string) => {
-    const { sessionId } = await o.sessions.resolve(tx, sessionKey.gitlabMr(host, r.project, r.mrIid));
+    const { sessionId } = await o.sessions.resolve(tx, mrKey(r.project, r.mrIid));
     await o.outbox.add(tx, { idempotencyKey: `review-skip:${jobId}`, sessionId, target: target(r), body: {}, skip: reason });
   };
 
@@ -344,7 +358,7 @@ export function createReview(o: ReviewOptions) {
     const now = await getReview(tx, r.project, r.mrIid);
     // A later run has taken them over otherwise.
     if (now?.jobId !== job.id || !now.askers.length) return;
-    for (const a of now.askers) await say(tx, `review-end:${job.id}:${a.discussionId}`, now, { text: a.lang === "zh" ? zh : en }, { discussionId: a.discussionId });
+    for (const a of now.askers) await say(tx, `review-end:${job.id}:${a.discussionId}`, now, { text: wording(now.project, a.lang === "zh" ? zh : en) }, { discussionId: a.discussionId });
     await putReview(tx, { ...now, askers: [] });
   };
 
@@ -412,7 +426,7 @@ export function createReview(o: ReviewOptions) {
 
     const files = parseDiffs(await api.diffs(r.project, r.mrIid));
     const discussions = new Map<string, GitlabDiscussion>();
-    const bot = await api.me();
+    const bot = await api.me(r.project);
     const earlier = (await db.transaction((tx) => findings(tx, r.project, r.mrIid))).filter((f) => f.state !== "shadow");
     for await (const page of api.discussions(r.project, r.mrIid)) {
       for (const d of page) {
@@ -490,7 +504,7 @@ export function createReview(o: ReviewOptions) {
         first!.resolved = true;
         resolved++;
       } catch (err) {
-        if (!(err instanceof GitlabError && err.permanent)) throw err;
+        if (!(err instanceof ForgeError && err.permanent)) throw err;
         log.warn({ ...mine, err: err.message }, "could not resolve a fixed comment");
         open++;
       }
@@ -506,7 +520,7 @@ export function createReview(o: ReviewOptions) {
         await say(tx, `review:${id}`, r, comment(c, files.get(c.path)!), { position: position(files.get(c.path)!, c.at.line, mr.diff_refs!) });
       }
       // Overflow and lines outside the diff are listed only: a later review may still comment on them.
-      const upsert = `review-summary:${host}:${r.project}!${r.mrIid}`;
+      const upsert = `review-summary:${hostOf(r.project)}:${r.project}!${r.mrIid}`;
       await say(tx, `review-summary:${job.id}`, r, { text: summary(r, output, { inline: inline.length, open, resolved, listed }) }, { upsert, version: Date.now() });
       await tell(r, job, "Done: see the summary comment.", "评审完成，结果见汇总评论。")(tx);
       counts.posted += inline.length;
@@ -534,7 +548,7 @@ export function createReview(o: ReviewOptions) {
         try {
           await complete([e], found && (await finish(found.job, found.review)));
         } catch (err) {
-          if (err instanceof GitlabError && err.permanent) throw new PermanentError(err.message, { cause: err });
+          if (err instanceof ForgeError && err.permanent) throw new PermanentError(err.message, { cause: err });
           throw err;
         }
       }

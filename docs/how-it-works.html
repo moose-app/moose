@@ -282,7 +282,7 @@ html { scroll-padding-top: 64px; }
 <div class="tbl"><table>
           <thead><tr><th>Term</th><th>Means</th><th>Example</th></tr></thead>
           <tbody>
-            <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API, the GitLab webhook. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
+            <tr><td><b>Entry</b></td><td>A way in: the Slack entry, the O2 panel entry, the internal API, the GitLab and GitHub webhooks. Older docs and code called these "gateways".</td><td><code>src/entries/slack.ts</code></td></tr>
             <tr><td><b>Route</b></td><td>What handles a Slack request, picked by the router from one registry: a code skill, triage, or an agent route.</td><td><code>kb-ask</code>, <code>ops-check</code></td></tr>
             <tr><td><b>Code skill</b></td><td>Code drives: it fetches, makes one-shot LLM calls with no tools, and does the writes.</td><td>kb-collect, kb-files, kb-ask, ticket-create, service-owner</td></tr>
             <tr><td><b>Agent route</b></td><td>A route defined in config: its description, triggers, skill packs and MCP servers. It answers with an agent run.</td><td><code>routes.ops-check</code></td></tr>
@@ -300,7 +300,7 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="how" aria-labelledby="how-h">
     <h2 id="how-h"><a class="anchor" href="#how">How it works</a></h2>
     <p class="lede">What happens inside each box, for the questions that come after the diagram. Each part names the code it comes from.</p>
-    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#gitlab">GitLab comments</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li><li><a href="#llm-gateways">LLM gateways and cost</a></li></ul>
+    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#gitlab">GitLab and GitHub comments</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li><li><a href="#llm-gateways">LLM gateways and cost</a></li></ul>
 
     <section class="sub" id="slack" aria-labelledby="slack-h">
       <h3 id="slack-h"><a class="anchor" href="#slack">Slack: how events get in</a></h3>
@@ -318,16 +318,17 @@ html { scroll-padding-top: 64px; }
         <p class="src">Code: <code>src/entries/slack.ts</code>, <code>src/entries/socket.ts</code>, <code>src/guardrails/policy.ts</code>.</p>
     </section>
     <section class="sub" id="gitlab" aria-labelledby="gitlab-h">
-      <h3 id="gitlab-h"><a class="anchor" href="#gitlab">GitLab: merge request comments</a></h3>
+      <h3 id="gitlab-h"><a class="anchor" href="#gitlab">GitLab and GitHub: comments and review</a></h3>
 <ul>
           <li><b>What starts work.</b> With <code>config.gitlab</code>, a comment on a merge request of a listed project that mentions the bot's GitLab user. The webhook's secret token is checked first; the event is stored before it is answered.</li>
           <li><b>Who may ask.</b> Active members with <code>minAccessLevel</code> (default developer). The author and text are read from GitLab's API, not from the webhook.</li>
           <li><b>Missed webhooks.</b> A scheduled pass over recently updated merge requests queues what did not arrive; a comment is handled once.</li>
           <li><b>Code changes.</b> With <code>config.codeChanges</code>, an SRE's <code>@bot fix …</code> in Slack starts a coding job whose patch Moose publishes as a draft merge request on its own branch; on that merge request <code>@bot fix …</code> revises it, and a failed pipeline is fixed at most twice. Moose never merges (<code>docs/code-changes.md</code>).</li>
           <li><b>Code review.</b> With <code>config.review</code> (stages <code>off</code>, <code>shadow</code>, <code>manual</code>, <code>auto</code>), a <code>review</code> job runs the headless review engine in the review runner, and code decides what of its result is posted: up to 10 comments on lines of the diff and one summary; a fixed comment is resolved. Moose never approves or merges (<code>docs/code-review.md</code>).</li>
+          <li><b>GitHub.</b> With <code>config.github</code>, Moose is a GitHub App: a signed webhook (<code>X-Hub-Signature-256</code>) says which pull request comment to read, people with write permission are answered, and each token is narrowed so that it cannot merge. Review works as above, except that pull requests from forks wait to be asked for, CI logs are not read, and a fixed comment is marked rather than resolved. No code changes yet (<code>docs/github.md</code>).</li>
           <li><b>Not built yet.</b> Answers about code, and reviews where <code>config.review</code> is off: the reply, in the same discussion, says so.</li>
         </ul>
-        <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>.</p>
+        <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>, <code>src/entries/github.ts</code>, <code>src/replies/github.ts</code>.</p>
     </section>
     <section class="sub" id="sessions" aria-labelledby="sessions-h">
       <h3 id="sessions-h"><a class="anchor" href="#sessions">Conversations and isolation</a></h3>
@@ -373,6 +374,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>SLACK_BOT_TOKEN</code></td><td>Every Slack API call</td><td>Moose to Slack</td></tr>
             <tr><td><code>SLACK_SIGNING_SECRET</code></td><td>Slack entry, events-http mode</td><td>Slack to Moose</td></tr>
             <tr><td><code>SLACK_APP_TOKEN</code></td><td>Slack entry, socket mode</td><td>Moose to Slack (opens the socket)</td></tr>
+            <tr><td><code>GITHUB_APP_PRIVATE_KEY</code>, <code>GITHUB_WEBHOOK_SECRET</code></td><td>GitHub entry (<code>config.github</code>)</td><td>Moose to GitHub; GitHub to Moose</td></tr>
             <tr><td><code>GITLAB_TOKEN</code>, <code>GITLAB_WEBHOOK_SECRET</code></td><td>GitLab entry (<code>config.gitlab</code>)</td><td>Moose to GitLab; GitLab to Moose</td></tr>
             <tr><td><code>O2_AGENT_API_KEY</code></td><td>O2 panel entry</td><td>The OpenObserve panel to Moose</td></tr>
             <tr><td>Internal API keys</td><td>Routines' CronJobs; alert admission (<code>O2_ADMISSION_KEY</code>)</td><td>The caller inside the cluster to Moose</td></tr>
@@ -724,7 +726,7 @@ config:
           <h4>🛠 Planned</h4>
           <ul>
             <li>Alert triage: grouping across alerts, memory, helper runs</li>
-            <li>Routines triggered by alert webhooks; a GitHub/GitLab bot</li>
+            <li>Routines triggered by alert webhooks; questions about code, and code changes on GitHub</li>
           </ul>
         </div>
       </div>
@@ -742,8 +744,8 @@ const NODES = {
             what: "The observability platform. Its AI assistant panel sends questions to Moose, and its alerts are posted to Slack channels." },
   cron:   { col: "who", kind: "ext", name: "Schedules", sub: "one CronJob per routine",
             what: "A Kubernetes CronJob per routine (for example a weekly report). It runs <code>fire &lt;routine&gt;</code>, then checks back until the run finishes." },
-  git:    { col: "who", kind: "ext plan", name: "GitHub / GitLab", sub: "webhooks",
-            what: "Code-review webhooks. Not built yet." },
+  git:    { col: "who", kind: "ext", name: "GitHub / GitLab", sub: "webhooks",
+            what: "Comments on merge and pull requests that mention the bot, and reviews of them." },
 
   // front doors
   sgw:    { col: "door", kind: "core", name: "Slack entry", sub: "verify · skip duplicates", src: "src/entries/slack.ts",

@@ -1,12 +1,13 @@
 import { z } from "zod";
 
 /**
- * Merge request review (docs/code-review.md). Off without this block; needs `database`, `gitlab` and a `review` runner.
+ * Merge and pull request review (docs/code-review.md). Off without this block; needs `database`, `gitlab` or `github`,
+ * and a `review` runner.
  */
 export const reviewSchema = z.strictObject({
   // shadow: reviews run and are recorded, nothing is posted. manual: `@bot review`. auto: also new commits.
   mode: z.enum(["off", "shadow", "manual", "auto"]).default("off"),
-  // The operating team's own repositories, each one of gitlab.projects. No other is reviewed.
+  // The operating team's own repositories, each one of gitlab.projects or github.repos. No other is reviewed.
   projects: z.array(z.string().min(1)).default([]),
   // A finding below this confidence (0 to 10, the engine's) is not posted.
   minConfidence: z.number().int().min(1).max(10).default(7),
@@ -29,6 +30,7 @@ export function reviewIssues(cfg: {
   review?: ReviewConfig | undefined;
   database?: unknown;
   gitlab?: { projects: readonly string[] } | undefined;
+  github?: { repos: readonly string[] } | undefined;
   jobQueue: { runners: Record<string, { kinds: readonly string[] }> };
   jira: { baseUrl?: string | undefined };
 }): { path: string[]; message: string }[] {
@@ -37,10 +39,16 @@ export function reviewIssues(cfg: {
   const issues: { path: string[]; message: string }[] = [];
   const add = (path: string[], message: string) => issues.push({ path: ["review", ...path], message });
   if (!cfg.database) add([], "needs database");
-  if (!cfg.gitlab) add([], "needs gitlab");
+  if (!cfg.gitlab && !cfg.github) add([], "needs gitlab or github");
   if (!Object.values(cfg.jobQueue.runners).some((r) => r.kinds.includes("review"))) add([], "needs a jobQueue runner of kind review");
   if (!c.projects.length) add(["projects"], "needs at least one project");
-  for (const p of c.projects) if (cfg.gitlab && !cfg.gitlab.projects.includes(p)) add(["projects"], `${p} is not one of gitlab.projects`);
+  // Records and jobs name a project by its path alone.
+  const [gitlab, github] = [cfg.gitlab?.projects ?? [], cfg.github?.repos ?? []];
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  for (const p of c.projects) {
+    if ((cfg.gitlab || cfg.github) && !gitlab.includes(p) && !github.includes(p)) add(["projects"], `${p} is not one of gitlab.projects or github.repos`);
+    else if (gitlab.some((g) => same(g, p)) && github.some((g) => same(g, p))) add(["projects"], `${p} is both on GitLab and on GitHub, which review cannot tell apart`);
+  }
   if (c.context.jiraProjects.length && !cfg.jira.baseUrl) add(["context", "jiraProjects"], "needs jira.baseUrl");
   return issues;
 }

@@ -35,9 +35,12 @@ import { PgSessions } from "./sessions/pg.js";
 import { startRetention } from "./sessions/retention.js";
 import { createTimerWorker } from "./timers/index.js";
 import { PgTimers } from "./timers/store.js";
+import { createGithubEntry, GITHUB_EVENT, type GithubEntry } from "./entries/github.js";
 import { createGitlabEntry, GITLAB_EVENT, type GitlabEntry } from "./entries/gitlab.js";
 import { createO2Entry } from "./entries/o2.js";
+import { GithubApi } from "./integrations/github.js";
 import { GitlabApi } from "./integrations/gitlab.js";
+import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
 import { createReplyDelivery } from "./replies/index.js";
@@ -59,6 +62,7 @@ import { createJobQueue } from "./job-queue/queue.js";
 import { createSlack } from "./entries/slack.js";
 import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
+import { byProject } from "./review/hosts.js";
 import { createReview } from "./review/index.js";
 import { reviewRecords } from "./review/store.js";
 import { Router } from "./router/index.js";
@@ -156,6 +160,7 @@ const identity = database && new IdentityCommands({ db: database, cfg: cfg.ident
 const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords)];
 // Config validation has made sure GitLab comes with the database.
 const gitlabApi = cfg.gitlab && new GitlabApi({ baseUrl: cfg.gitlab.baseUrl, token: cfg.secrets.gitlab!.token });
+const githubApi = cfg.github && new GithubApi({ ...cfg.github, privateKey: cfg.secrets.github!.privateKey });
 const replies =
   database &&
   createReplyDelivery({
@@ -164,11 +169,17 @@ const replies =
     holder: pod,
     log,
     sessions: new PgSessions(),
-    ...(gitlabApi && { senders: { gitlab: gitlabReplySender(gitlabApi, cfg.gitlab!.baseUrl) } }),
+    senders: {
+      ...(gitlabApi && { gitlab: gitlabReplySender(gitlabApi, cfg.gitlab!.baseUrl) }),
+      ...(githubApi && { github: githubReplySender(githubApi, cfg.github!.webUrl) }),
+    },
   });
 let gitlab: GitlabEntry | undefined;
 let gitlabPort: PortServer | undefined;
 let gitlabReconciler: Poller | undefined;
+let github: GithubEntry | undefined;
+let githubPort: PortServer | undefined;
+let githubReconciler: Poller | undefined;
 // Started once the handlers are registered; declared here for a shutdown that arrives first.
 let timers: Poller | undefined;
 
@@ -187,7 +198,7 @@ const durable =
     triage: () => triage,
     log,
   });
-const gitlabMetrics = () => ({ render: () => [...gitlab!.render(), ...(review?.render() ?? [])] });
+const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? [])] });
 const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.worker] : []) };
 
 // The task center: the Slack command, and the API the console and other callers read.
@@ -263,8 +274,9 @@ const review =
   cfg.review && cfg.review.mode !== "off"
     ? createReview({
         cfg: cfg.review,
-        gitlabUrl: cfg.gitlab!.baseUrl,
-        api: gitlabApi!,
+        ...(cfg.gitlab && { gitlabUrl: cfg.gitlab.baseUrl }),
+        ...(cfg.github && { github: cfg.github }),
+        api: byProject({ gitlab: gitlabApi, github: githubApi, githubRepos: cfg.github?.repos ?? [] }),
         db: database!,
         jobs: new PgWorkspaceJobs(),
         sessions: new PgSessions(),
@@ -389,6 +401,8 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   tasksApi?.stop();
   relayPort?.drain();
   gitlabPort?.drain();
+  githubPort?.drain();
+  void githubReconciler?.stop();
   void reminders?.stop();
   // Not awaited: a pass can take long, and the next Pod's covers what it leaves.
   void gitlabReconciler?.stop();
@@ -443,6 +457,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   await port?.close();
   await relayPort?.close();
   await gitlabPort?.close();
+  await githubPort?.close();
   await sessionLock?.releaseAll();
   redis?.disconnect();
   await database?.close().catch((err: unknown) => log.warn({ err }, "failed to close the database pool"));
@@ -476,6 +491,21 @@ if (cfg.gitlab) {
     ...(review && { review }),
   });
   inbox!.worker.handle(GITLAB_EVENT, gitlab.handler);
+}
+// The GitHub entry, likewise on its own port.
+if (cfg.github) {
+  github = createGithubEntry({
+    cfg: cfg.github,
+    secret: cfg.secrets.github!.webhookSecret,
+    api: githubApi!,
+    db: database!,
+    inbox: inbox!.inbox,
+    sessions: new PgSessions(),
+    outbox: new PgReplyOutbox(),
+    log,
+    ...(review && { review }),
+  });
+  inbox!.worker.handle(GITHUB_EVENT, github.handler);
 }
 if (codeChanges || review) {
   const byKind = { ...(codeChanges && { code: codeChanges.handler }), ...(review && { review: review.handler }) };
@@ -664,7 +694,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(database && { database }),
       // Two workers, one set of series: counters summed.
       ...(inbox && { inbox: inboxMetrics }),
-      ...(gitlab && { gitlab: gitlabMetrics() }),
+      ...((gitlab || github) && { forge: forgeMetrics() }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
@@ -675,7 +705,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
 
 // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
 if (!port && Object.keys(apiRoutes).length > 0) {
-  const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(gitlab && { gitlab: gitlabMetrics() }), draining: () => shuttingDown });
+  const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...((gitlab || github) && { forge: forgeMetrics() }), draining: () => shuttingDown });
   port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
   await port.listen(cfg.o2Gateway.port);
   log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");
@@ -686,6 +716,12 @@ if (gitlab) {
   await gitlabPort.listen(cfg.gitlab!.port);
   gitlabReconciler = gitlab.startReconciling();
   log.info({ port: cfg.gitlab!.port, projects: cfg.gitlab!.projects }, "gitlab entry listening");
+}
+if (github) {
+  githubPort = createPortServer({ routes: { "/github/": github.route }, log, name: "github webhook" });
+  await githubPort.listen(cfg.github!.port);
+  githubReconciler = github.startReconciling();
+  log.info({ port: cfg.github!.port, repos: cfg.github!.repos }, "github entry listening");
 }
 // After the handlers are registered.
 inbox?.worker.start();

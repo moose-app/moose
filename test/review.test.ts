@@ -100,7 +100,7 @@ it("reads a rating only when it is all the line says", () => {
 it("review is off by default, and on needs its parts", () => {
   expect(reviewSchema.parse({}).mode).toBe("off");
   const cfg = { review: reviewSchema.parse({ mode: "auto", projects: ["a/b"] }), jobQueue: { runners: {} }, jira: {} };
-  expect(reviewIssues(cfg).map((i) => i.message)).toEqual(["needs database", "needs gitlab", "needs a jobQueue runner of kind review"]);
+  expect(reviewIssues(cfg).map((i) => i.message)).toEqual(["needs database", "needs gitlab or github", "needs a jobQueue runner of kind review"]);
   expect(reviewIssues({ ...cfg, review: reviewSchema.parse({}) })).toEqual([]);
 });
 

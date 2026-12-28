@@ -10,6 +10,7 @@ export const sessionKey = {
   o2: (org: string, user: string, panelSession: string) => `o2:${org}:${user}:${panelSession}`,
   routine: (name: string, period: string) => `routine:${name}:${period}`,
   gitlabMr: (host: string, project: string, iid: number) => `gitlab:${host}:${project}:mr:${iid}`,
+  githubPr: (host: string, repo: string, number: number) => `github:${host}:${repo}:pr:${number}`,
 };
 
 export class KeyTaken extends Error {

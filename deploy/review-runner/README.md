@@ -15,11 +15,14 @@ Environment:
 |---|---|
 | `MOOSE_RUNNER_KEY` | this runner's key (`jobQueue.runners`, kind `review`). Not passed to the engine |
 | `GITLAB__PERSONAL_ACCESS_TOKEN` | read-only: `read_api` and `read_repository`, the reviewed projects only |
+| `GITHUB__USER_TOKEN` | for GitHub: a fine-grained token with **Contents** and **Pull requests** read-only, the reviewed repositories only |
 | `OPENAI__KEY`, `OPENAI__API_BASE`, `CONFIG__MODEL`, ... | the engine's model, a key with a budget |
 | `HEADLESS_REVIEW__MAX_COST_USD` | the engine's cost limit per review |
 
-Every other variable reaches the engine as it is, except those starting with `MOOSE_`.
+Every other variable reaches the engine as it is, except those starting with `MOOSE_`, and the other host's
+(`GITLAB__*` for a GitHub job, `GITHUB__*` for a GitLab one). Every review runner claims any review job, so each
+must serve every host Moose reviews. GitHub needs an engine whose headless mode supports it.
 
 The Pod gets no service account token, cloud role or other credential; egress is denied except DNS, Moose's relay, the
-GitLab host and the model gateway. Give it a size-limited volume at `/tmp`, and read access to the config file for the
+GitLab host (GitHub: its API and web hosts) and the model gateway. Give it a size-limited volume at `/tmp`, and read access to the config file for the
 image's user.

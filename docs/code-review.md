@@ -1,6 +1,6 @@
-# Code review of merge requests
+# Code review of merge and pull requests
 
-With `review`, Moose reviews the merge requests of the operating team's repositories: a `review` job runs the headless
+With `review`, Moose reviews the merge requests (GitLab) and pull requests ([GitHub](github.md)) of the operating team's repositories: a `review` job runs the headless
 review engine ([design 019 §4](design/019-state-store-and-coding-runners.md#4-coding-jobs), "Review jobs") in the
 [review runner](../deploy/review-runner/README.md), and Moose decides what of its result is posted. Moose never
 approves or merges. Off without the block.
@@ -70,7 +70,20 @@ config:
       review01: { keyFromEnv: MOOSE_REVIEW01_KEY, kinds: [review] }
 ```
 
-- It needs `database`, `gitlab` and a `jobQueue` runner of kind `review`.
+- It needs `database`, `gitlab` or `github`, and a `jobQueue` runner of kind `review`. `projects` names GitLab projects
+  and GitHub `owner/repo`s alike; a path on both is refused.
 - `GITLAB_TOKEN` is Moose's comment account. It must **not** be able to merge: protect the target branches so that only
   people's roles merge. To resolve its own discussions it needs the Developer role.
-- The runner has its own read-only GitLab token and model key.
+- The runner has its own read-only GitLab token and model key, and for GitHub a read-only token too.
+
+## On GitHub
+
+The same stages and rules, with these differences:
+
+- A pull request from a fork is reviewed only when someone with permission asks: `auto` and `shadow` skip it.
+- CI logs are not read yet (`planJobs` has no effect), so an automatic review does not wait for CI.
+- GitHub lists a pull request's files at its current head only: a push during a review fails that run.
+- A fixed finding is not resolved (that would need `contents: write`): Moose edits its comment to start with
+  **Fixed**. A thread a person resolved still counts as open in the summary.
+- A one-click suggestion replaces the lines the comment spans.
+- "Moose's account could merge" is checked on its token, which Moose asks GitHub to narrow to `contents: read`.

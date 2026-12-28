@@ -6,6 +6,7 @@ import { pathPatternError } from "../guardrails/paths.js";
 import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
 import { reviewIssues, reviewSchema } from "./review.js";
 import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
+import { githubSchema } from "./github.js";
 import { gitlabSchema } from "./gitlab.js";
 import { handoverSchema } from "./handover.js";
 import { incidentRecordSchema } from "./incident-record.js";
@@ -677,6 +678,7 @@ const fileSchema = z.object({
   handover: handoverSchema,
   incidentRecord: incidentRecordSchema,
   gitlab: gitlabSchema.optional(),
+  github: githubSchema.optional(),
   codeChanges: codeChangesSchema.optional(),
   review: reviewSchema.optional(),
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
@@ -965,6 +967,12 @@ const fileSchema = z.object({
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.gitlab.port)) ctx.addIssue({ code: "custom", path: ["gitlab", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
+  if (cfg.github) {
+    if (!cfg.database) ctx.addIssue({ code: "custom", path: ["github"], message: "needs database: events are queued in PostgreSQL" });
+    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0;
+    const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(cfg.gitlab ? [cfg.gitlab.port] : []), ...(relay ? [cfg.peerRelay.port] : [])];
+    if (taken.includes(cfg.github.port)) ctx.addIssue({ code: "custom", path: ["github", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
+  }
   const runners = Object.keys(cfg.jobQueue.runners).length > 0;
   for (const entry of ["slack", "triage"] as const) {
     if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
@@ -1034,6 +1042,8 @@ export interface Secrets {
   databaseUrl?: string;
   /** GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET; set when gitlab is configured. */
   gitlab?: { token: string; webhookSecret: string };
+  /** GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET; set when github is configured. */
+  github?: { privateKey: string; webhookSecret: string };
   /** GITLAB_PUBLISH_TOKEN, the account that pushes and opens merge requests; set when codeChanges is configured. */
   gitlabPublishToken?: string;
 }
@@ -1058,6 +1068,18 @@ function gitlabSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
   const webhookSecret = required(env, "GITLAB_WEBHOOK_SECRET");
   if (webhookSecret.length < 32) throw new Error("gitlab: the secret in GITLAB_WEBHOOK_SECRET must be at least 32 characters");
   return { token: required(env, "GITLAB_TOKEN"), webhookSecret };
+}
+
+function githubSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["github"]> {
+  const webhookSecret = required(env, "GITHUB_WEBHOOK_SECRET");
+  if (webhookSecret.length < 32) throw new Error("github: the secret in GITHUB_WEBHOOK_SECRET must be at least 32 characters");
+  const privateKey = required(env, "GITHUB_APP_PRIVATE_KEY");
+  try {
+    createPrivateKey(privateKey);
+  } catch {
+    throw new Error("github: GITHUB_APP_PRIVATE_KEY is not a PEM private key");
+  }
+  return { privateKey, webhookSecret };
 }
 
 /** A second account: the one that comments must not be the one that pushes. */
@@ -1285,6 +1307,7 @@ export function loadConfig(
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
       ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
       ...(file.gitlab && { gitlab: gitlabSecrets(env) }),
+      ...(file.github && { github: githubSecrets(env) }),
       ...(file.codeChanges && { gitlabPublishToken: publishToken(env) }),
     },
   };

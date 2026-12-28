@@ -168,6 +168,23 @@ describe.skipIf(!helm)("chart: peers", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: github", () => {
+  const on = ["config.github.appId=1", "config.github.installationId=2", "config.github.repos[0]=owner/repo", "networkPolicy.github[0].ipBlock.cidr=10.0.0.0/8"];
+
+  it("adds nothing without config.github", () => {
+    expect(JSON.stringify(render())).not.toContain('"name":"github"');
+  });
+
+  it("exposes the webhook's path alone, to named peers", () => {
+    const docs = render(...on, "githubIngress.enabled=true", "githubIngress.host=hooks.example.com");
+    expect(docs.find((d) => d.kind === "Service" && d.metadata.name.endsWith("-github"))!.spec.ports).toEqual([{ name: "github", port: 3004, targetPort: "github" }]);
+    expect(docs.find((d) => d.kind === "Deployment")!.spec.template.spec.containers[0].ports).toContainEqual({ name: "github", containerPort: 3004 });
+    const rules = docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-github"))!.spec.rules;
+    expect(rules[0].http.paths.map((p: any) => p.path)).toEqual(["/github/webhook"]);
+    expect(renderError(...on.slice(0, 3))).toMatch(/networkPolicy\.github needs at least one peer/);
+  });
+});
+
 describe.skipIf(!helm)("chart: gitlab", () => {
   const on = ["config.gitlab.baseUrl=https://gitlab.example.com", "config.gitlab.projects[0]=group/project", "networkPolicy.gitlab[0].ipBlock.cidr=10.0.0.0/8"];
 

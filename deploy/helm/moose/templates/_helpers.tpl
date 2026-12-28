@@ -107,6 +107,10 @@ config.actions.clusters) or a job runner (config.jobQueue.runners) may connect, 
 {{- .Values.config.gitlab.port | default 3003 -}}
 {{- end }}
 
+{{- define "moose.githubPort" -}}
+{{- .Values.config.github.port | default 3004 -}}
+{{- end }}
+
 {{- define "moose.peerRelayPort" -}}
 {{- (and .Values.config.peerRelay .Values.config.peerRelay.port) | default 3002 -}}
 {{- end }}

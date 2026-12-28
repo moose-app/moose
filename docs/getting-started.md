@@ -115,7 +115,8 @@ Each is off until configured. In Helm, config keys go under `config:`, except `r
 | Write controls | `writeControls.sre`, `notifyChannel` | Database; two SREs | [Write controls](write-controls.md) |
 | Restarts with approval | `actions.clusters` | Database, catalog, executor chart | [Actions](actions.md) |
 | GitLab comments | `gitlab` | Database, `GITLAB_TOKEN`, `GITLAB_WEBHOOK_SECRET` | [GitLab](gitlab.md) |
-| Code review | `review.mode` (default `off`), `review.projects` | GitLab comments, a `jobQueue` runner of kind `review` | [Review](code-review.md) |
+| GitHub comments | `github` | Database, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | [GitHub](github.md) |
+| Code review | `review.mode` (default `off`), `review.projects` | GitLab or GitHub comments, a `jobQueue` runner of kind `review` | [Review](code-review.md) |
 | Code changes | `codeChanges`, `writeControls.sre` (two people) and `notifyChannel` | GitLab comments, `GITLAB_PUBLISH_TOKEN`, a runner of kind `code` | [Changes](code-changes.md) |
 | LLM traces | `OTEL_EXPORTER_OTLP_*` (chart `otel.endpoint`) | A collector or backend | [LLM](llm.md#llm-traces-openobserve--langfuse) |
 | Web console | `tasksApi.callers` | Database, console chart | [Console](../console/README.md) |

@@ -1,6 +1,6 @@
 # GitLab merge request comments
 
-Off without `config.gitlab`. Related: [code review](code-review.md), [code changes](code-changes.md).
+Off without `config.gitlab`. Related: [code review](code-review.md), [code changes](code-changes.md), [GitHub](github.md).
 
 ## GitLab
 

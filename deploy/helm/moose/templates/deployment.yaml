@@ -159,6 +159,11 @@ spec:
             - name: gitlab
               containerPort: {{ include "moose.gitlabPort" . }}
             {{- end }}
+            {{- if .Values.config.github }}
+            # GitHub webhooks.
+            - name: github
+              containerPort: {{ include "moose.githubPort" . }}
+            {{- end }}
             {{- if $relay }}
             # The peer relay (docs/design/015): peers dial out here.
             - name: relay

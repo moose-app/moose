@@ -11,13 +11,19 @@ import type { JobOutcome } from "./queue-client.js";
 // Review jobs (docs/code-review.md): each one runs the headless review engine once, which reads the merge request and
 // publishes nothing. No code of the merge request runs.
 
+const secure = z.url({ protocol: /^https$/ }).transform((u) => u.replace(/\/+$/, ""));
+
 export const reviewHostSchema = z.strictObject({
   moose: z.strictObject({ url: z.url(), allowHttp: z.boolean().default(false) }),
   // The engine reads from here alone, with GITLAB__PERSONAL_ACCESS_TOKEN (read_api, read_repository).
   gitlab: z
     .strictObject({ url: z.url().transform((u) => u.replace(/\/+$/, "")), allowHttp: z.boolean().default(false) })
-    .refine((g) => g.allowHttp || g.url.startsWith("https://"), { path: ["url"], message: "must be https: every request carries the token" }),
-  // A job may name these projects only.
+    .refine((g) => g.allowHttp || g.url.startsWith("https://"), { path: ["url"], message: "must be https: every request carries the token" })
+    .optional(),
+  // And GitHub with GITHUB__USER_TOKEN (contents and pull requests, read only). `apiUrl` of Enterprise Server:
+  // https://host/api/v3.
+  github: z.strictObject({ url: secure.default("https://github.com"), apiUrl: secure.default("https://api.github.com") }).optional(),
+  // A job may name these projects (GitHub: owner/repo) only.
   projects: z.array(z.string().min(1)).min(1),
   engine: z
     .strictObject({
@@ -25,7 +31,7 @@ export const reviewHostSchema = z.strictObject({
       timeoutSec: z.number().int().min(1).max(7200).default(1800),
     })
     .prefault({}),
-});
+}).refine((c) => c.gitlab || c.github, { path: ["gitlab"], message: "needs gitlab or github" });
 export type ReviewHostConfig = z.infer<typeof reviewHostSchema>;
 
 /** More than Moose lists, so that its summary can name what it does not comment on. */
@@ -42,14 +48,18 @@ export function reviewHost(o: { config: ReviewHostConfig; env: NodeJS.ProcessEnv
     async execute(job: ClaimedJob, signal: AbortSignal): Promise<JobOutcome> {
       const spec = reviewJobSpecSchema.parse(job.spec);
       if (!cfg.projects.includes(spec.project)) throw new Error(`project ${spec.project} is not configured on this runner`);
+      const provider = spec.provider ?? "gitlab";
+      if (!cfg[provider]) throw new Error(`${provider} is not configured on this runner`);
       const dir = await mkdtemp(join(tmpdir(), "review-"));
       try {
         const out = join(dir, "result.json");
-        // The runner's own secrets stay here.
-        const env = Object.fromEntries(Object.entries(o.env).filter(([k, v]) => v !== undefined && !k.startsWith("MOOSE_") && !/ARTIFACT_(PATH|INSTRUCTIONS)$/.test(k))) as Record<string, string>;
+        // The runner's own secrets stay here, and so does the other host's token.
+        const other = provider === "github" ? /^GITLAB__/i : /^GITHUB__/i;
+        const env = Object.fromEntries(Object.entries(o.env).filter(([k, v]) => v !== undefined && !k.startsWith("MOOSE_") && !other.test(k) && !/ARTIFACT_(PATH|INSTRUCTIONS)$/.test(k))) as Record<string, string>;
+        const url = provider === "github" ? `${cfg.github!.url}/${spec.project}/pull/${spec.iid}` : `${cfg.gitlab!.url}/${spec.project}/-/merge_requests/${spec.iid}`;
         Object.assign(env, {
-          GITLAB__URL: cfg.gitlab.url,
-          CONFIG__GIT_PROVIDER: "gitlab",
+          ...(provider === "github" ? { GITHUB__BASE_URL: cfg.github!.apiUrl, GITHUB__DEPLOYMENT_TYPE: "user" } : { GITLAB__URL: cfg.gitlab!.url }),
+          CONFIG__GIT_PROVIDER: provider,
           HEADLESS_REVIEW__TOTAL_TIMEOUT_SEC: String(cfg.engine.timeoutSec),
           // Clones and indexes go with the job.
           TMPDIR: dir,
@@ -63,7 +73,7 @@ export function reviewHost(o: { config: ReviewHostConfig; env: NodeJS.ProcessEnv
         }
         const argv = [
           ...cfg.engine.command,
-          `--pr_url=${cfg.gitlab.url}/${spec.project}/-/merge_requests/${spec.iid}`,
+          `--pr_url=${url}`,
           `--head-commit=${spec.headSha}`,
           `--json-output=${out}`,
           "--",
