@@ -201,6 +201,14 @@ export function createDurableEntries(o: DurableOptions) {
     expects: async (e: AlertEvent) => (await o.triage()?.expects(e)) ?? false,
     expectsText: (m: AlertMessage) => o.triage()?.expectsText(m) ?? false,
     unavailable: (channel: string) => o.triage()?.unavailable(channel),
+    /** Records that a mention or DM gets no reply, and why. */
+    async skipped(team: string, channel: string, threadTs: string, eventId: string, skip: string): Promise<void> {
+      await o.db.transaction(async (tx) => {
+        const { sessionId } = await o.sessions.resolve(tx, threadKey(team, channel, threadTs));
+        const target: SlackTarget = { kind: "slack", team, channel, threadTs };
+        await o.outbox.add(tx, { idempotencyKey: `denied:${eventId}`, sessionId, target, body: {}, skip });
+      });
+    },
     isExact: async (thread: { channel: string; ts: string }) => (await o.triage()?.isExact(thread)) ?? false,
     notifier,
     triageSlack,

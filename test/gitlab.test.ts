@@ -520,6 +520,9 @@ describe.skipIf(!admin)("gitlab entry", () => {
     await work();
     expect(gitlab.posted).toEqual([]);
     expect(entry.render()).toContain("neotags_gitlab_denied_total 2");
+    const session = await db.transaction((tx) => sessions.find(tx, "gitlab:gitlab.example.com:group/project:mr:7"));
+    const skip = { state: "skipped", skip: "the author has no permission in the project" };
+    expect(await db.transaction((tx) => outbox.list(tx, session!))).toMatchObject([skip, skip]);
   });
 
   it("acts on GitLab's author and text, not the webhook's", async () => {

@@ -99,6 +99,17 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     expect(await sql(url, "SELECT key FROM session_keys")).toContainEqual({ key: "slack:T1:C1:1796549775.000001" });
   });
 
+  it("records a refused mention as not sent, once", async () => {
+    const p = start({ allowedUsers: ["U1"] });
+    await p.mention("Ev9", "1796549775.000009", "hello");
+    await p.mention("Ev9", "1796549775.000009", "hello");
+    expect(await sql(url, "SELECT state, skip, target->>'threadTs' AS thread FROM reply_outbox")).toEqual([
+      { state: "skipped", skip: "you are not allowed to use me", thread: "1796549775.000009" },
+    ]);
+    expect(await posts()).toEqual([]);
+    expect(p.routed).toEqual([]);
+  });
+
   it("triages an alert with one reply, edited to the answer, with rating buttons and follow-ups", async () => {
     const p = start();
     await p.alert("Ev1", ALERT_TS);

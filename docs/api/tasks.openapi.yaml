@@ -227,6 +227,7 @@ components:
                   platform: { type: string }
                   state: { type: string }
                   url: { $ref: "#/components/schemas/NullableString" }
+                  reason: { type: string, description: "Why nothing was sent (state skipped)" }
               - type: object
                 required: [type, at, state, dueAt]
                 additionalProperties: false

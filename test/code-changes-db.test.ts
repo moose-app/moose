@@ -233,6 +233,26 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect((await replies()).at(-1)).toContain("the task was cancelled");
   });
 
+  const skips = async () => (await rows<{ skip: string }>("SELECT skip FROM reply_outbox WHERE state = 'skipped'")).map((r) => r.skip);
+
+  it.each([
+    ["the task was cancelled", "the task was cancelled: no automatic fix"],
+    ["writes are stopped", "Writes are stopped or frozen"],
+  ])("records once why a failed pipeline gets no fix: %s", async (why, said) => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    if (why === "writes are stopped") m.gate.open = false;
+    else {
+      const id = await taskOfSession();
+      await tx((t) => tasks.cancel(t, id, "alex"));
+    }
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual([expect.stringContaining(said)]);
+  });
+
   it("fixes the pipeline of a change asked for after a cancel", async () => {
     const m = setup();
     await m.changes.request(task(), [], slack("public"));

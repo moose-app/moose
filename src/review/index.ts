@@ -152,7 +152,10 @@ export function createReview(o: ReviewOptions) {
         if (asking) await putReview(tx, { ...earlier!, askers });
         return "running";
       }
-      if (going) await jobs.cancel(tx, going.id);
+      if (going) {
+        await jobs.cancel(tx, going.id);
+        await unsent(tx, earlier!, going.id, "a later review replaced this run");
+      }
       // Automatic runs are told apart by the run they follow: a head pushed again is reviewed again.
       const key = `review:${host}:${project}!${iid}:${sha}:${req.ask ? `note:${req.ask.noteId}` : `auto:${earlier?.jobId ?? ""}`}`;
       const job = await jobs.enqueue(tx, { idempotencyKey: key, sessionId, kind: "review", spec });
@@ -330,6 +333,12 @@ export function createReview(o: ReviewOptions) {
       .join("\n\n");
   }
 
+  /** A run whose review is not posted (docs/design/019 §1), on the merge request's session: a task's is that one. */
+  const unsent = async (tx: Tx, r: Review, jobId: string, reason: string) => {
+    const { sessionId } = await o.sessions.resolve(tx, sessionKey.gitlabMr(host, r.project, r.mrIid));
+    await o.outbox.add(tx, { idempotencyKey: `review-skip:${jobId}`, sessionId, target: target(r), body: {}, skip: reason });
+  };
+
   /** Answers everyone waiting for this run, once. */
   const tell = (r: Review, job: Job, en: string, zh: string) => async (tx: Tx) => {
     const now = await getReview(tx, r.project, r.mrIid);
@@ -339,9 +348,15 @@ export function createReview(o: ReviewOptions) {
     await putReview(tx, { ...now, askers: [] });
   };
 
+  /** Records that the review is not posted, and why, and tells whoever asked. */
+  const withhold = (r: Review, job: Job, why: string, en: string, zh: string) => async (tx: Tx) => {
+    await unsent(tx, r, job.id, why);
+    await tell(r, job, en, zh)(tx);
+  };
+
   const unfinished = (r: Review, job: Job, why: string) => {
     const reason = oneLine(why, 40);
-    return tell(r, job, `The review did not finish (${reason}). It does not block the merge request.`, `评审没有完成（${reason}），不影响合并。`);
+    return withhold(r, job, `the review did not finish (${reason})`, `The review did not finish (${reason}). It does not block the merge request.`, `评审没有完成（${reason}），不影响合并。`);
   };
 
   type Commit = ((tx: Tx) => Promise<void>) | undefined;
@@ -358,18 +373,18 @@ export function createReview(o: ReviewOptions) {
       log.warn({ ...mine, why }, "review failed");
       return unfinished(r, job, why);
     }
-    if (output.status === "skipped") return tell(r, job, "There is nothing to review here.", "这次改动没有需要评审的内容。");
+    if (output.status === "skipped") return withhold(r, job, "nothing to review", "There is nothing to review here.", "这次改动没有需要评审的内容。");
     if (output.reviewed_commit !== spec.headSha) {
       counts.discarded++;
       log.warn({ ...mine, reviewed: output.reviewed_commit }, "review discarded: the engine reviewed another commit");
-      return tell(r, job, "The review looked at another commit, so I did not post it. Please ask again.", "评审看的不是这个提交，结果没有发布。请重新发起。");
+      return withhold(r, job, "the engine reviewed another commit", "The review looked at another commit, so I did not post it. Please ask again.", "评审看的不是这个提交，结果没有发布。请重新发起。");
     }
     const post = r.post && posting && projects.has(r.project.toLowerCase());
     if (!post) {
       // Someone asked, and the configuration has changed since.
       const told = r.askers.length
-        ? tell(r, job, "The configuration changed and reviews are no longer posted here, so I posted none.", "配置已变更，这里不再发布评审，结果没有发布。")
-        : undefined;
+        ? withhold(r, job, "reviews are no longer posted here", "The configuration changed and reviews are no longer posted here, so I posted none.", "配置已变更，这里不再发布评审，结果没有发布。")
+        : (tx: Tx) => unsent(tx, r, job.id, cfg.mode === "shadow" ? "shadow mode: findings are recorded, not posted" : "reviews are not posted here");
       const files = parseDiffs(await api.diffs(r.project, r.mrIid));
       // Lines of a later head would be recorded under this one.
       if ((await api.mergeRequest(r.project, r.mrIid))?.sha !== spec.headSha) {
@@ -384,13 +399,13 @@ export function createReview(o: ReviewOptions) {
       log.info({ ...mine, findings: found.length }, "shadow review recorded");
       return async (tx) => {
         for (const c of found) await addFinding(tx, r, stored(c, "shadow"));
-        await told?.(tx);
+        await told(tx);
       };
     }
     if (!(await db.transaction((tx) => o.mayWrite(tx)))) {
       counts.discarded++;
       log.warn(mine, "review not posted: writes are stopped or frozen");
-      return tell(r, job, "Writes are stopped or frozen, so I posted no review. Ask again afterwards.", "当前写操作已停止或冻结，评审没有发布。解除后请重新发起。");
+      return withhold(r, job, "writes are stopped or frozen", "Writes are stopped or frozen, so I posted no review. Ask again afterwards.", "当前写操作已停止或冻结，评审没有发布。解除后请重新发起。");
     }
 
     const files = parseDiffs(await api.diffs(r.project, r.mrIid));
@@ -410,12 +425,12 @@ export function createReview(o: ReviewOptions) {
     if (mr?.state !== "opened" || mr.sha !== spec.headSha || mr.diff_refs?.head_sha !== spec.headSha) {
       counts.discarded++;
       log.info(mine, "review discarded: the merge request moved on or closed");
-      return tell(r, job, "The merge request got new commits or was closed, so I did not post that review. Ask again for the new ones.", "MR 有新提交或已关闭，这次评审没有发布。需要的话请重新发起。");
+      return withhold(r, job, "the merge request got new commits or was closed", "The merge request got new commits or was closed, so I did not post that review. Ask again for the new ones.", "MR 有新提交或已关闭，这次评审没有发布。需要的话请重新发起。");
     }
     if (mr.user?.can_merge !== false) {
       counts.discarded++;
       log.error(mine, "review not posted: Moose's account could merge this; protect the branch or lower its role");
-      return tell(r, job, "I did not post the review: my GitLab account could merge this merge request, which it must not. An operator has to change that.", "评审没有发布：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。");
+      return withhold(r, job, "Moose's GitLab account could merge this merge request", "I did not post the review: my GitLab account could merge this merge request, which it must not. An operator has to change that.", "评审没有发布：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。");
     }
 
     // A renamed file takes its comments' records along.
@@ -561,7 +576,7 @@ export function createReview(o: ReviewOptions) {
         if (current?.jobId !== going.id) return;
         // It may have finished meanwhile: its `job_done` answers then.
         if ((await jobs.cancel(tx, going.id)).state !== "cancelled") return;
-        await tell(current, going, en, zh)(tx);
+        await withhold(current, going, "new commits arrived", en, zh)(tx);
       });
     };
     if ((cfg.mode === "auto" || cfg.mode === "shadow") && !mr.draft) {

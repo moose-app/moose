@@ -234,6 +234,7 @@ export function createSlack(
           // Quiet 🚫 reaction instead of a public message: no channel noise, no hint to outsiders.
           log.info({ eventId, user, channel, reason: decision.reason, ...(input.dm && { dm: true }) }, "denied");
           await safely("react", () => notifier.react(reply, ts, "no_entry_sign"), { eventId });
+          if (durable?.on.slack) await safely("record", () => durable.skipped(input.team, channel, input.threadTs ?? ts, eventId, decision.reason), { eventId });
           return;
         }
 

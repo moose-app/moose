@@ -354,16 +354,24 @@ export function createCodeChanges(o: CodeChangesOptions) {
     }
     const p = mr.head_pipeline;
     if (!p || p.status !== "failed" || p.id === change.ciPipeline || !(await ofHead(change, mr, p.sha))) return;
-    // A task cancelled since the last run that was asked for gets no automatic one.
-    const stopped = await db.transaction(async (tx) => cancelled(tx, change.sessionId, (await jobs.get(tx, change.jobId!))?.createdAt));
-    if (stopped) return;
     const zh = change.origin.lang === "zh";
     const at = { kind: "gitlab", project: change.project, iid: change.mrIid!, channel: `${change.project}!${change.mrIid}`, lang: change.origin.lang! };
     const key = `ci:${change.id}:${p.id}`;
+    // A key of its own: a task reopened later may still post under `key`.
+    const unsent = (skip: string) =>
+      db.transaction((tx) => o.outbox.add(tx, { idempotencyKey: `skip:${key}`, sessionId: change.sessionId, target: at, body: {}, skip }));
+    // A task cancelled since the last run that was asked for gets no automatic one.
+    const stopped = await db.transaction(async (tx) => cancelled(tx, change.sessionId, (await jobs.get(tx, change.jobId!))?.createdAt));
+    if (stopped) {
+      await unsent("the task was cancelled: no automatic fix of the failed pipeline");
+      return;
+    }
     const spent = change.ciFixes >= MAX_CI_FIXES;
     const why = spent ? undefined : await failedJobs(change.project, p.id);
     if (why) {
-      await revise(change.id, { key, why, replyTo: at, ci: p.id }, zh);
+      const said = await revise(change.id, { key, why, replyTo: at, ci: p.id }, zh);
+      // Why no fix started: an automatic run has nobody to answer.
+      if (said && said !== working(zh)) await unsent(said);
       return;
     }
     const text = spent

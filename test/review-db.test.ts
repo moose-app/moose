@@ -252,6 +252,27 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     expect(s.replies("ask")).toEqual([expect.stringContaining(said)]);
   });
 
+  /** The unsent replies on the merge request's session. */
+  const skipped = async () => {
+    const session = await tx((t) => sessions.find(t, "gitlab:gitlab.example.com:a/b:mr:1"));
+    return session ? (await tx((t) => outbox.list(t, session))).filter((r) => r.state === "skipped").map((r) => r.skip) : [];
+  };
+
+  it("records why a run nobody asked for posts nothing", async () => {
+    const shadow = setup({ mode: "shadow" });
+    await shadow.push();
+    await shadow.run([finding("SQL injection", 2, 4)]);
+    expect(await skipped()).toEqual(["shadow mode: findings are recorded, not posted"]);
+    const auto = setup();
+    await auto.push();
+    await auto.push();
+    expect((await skipped()).at(-1)).toBe("a later review replaced this run");
+    auto.gl.writes = false;
+    await auto.run([]);
+    expect((await skipped()).at(-1)).toBe("writes are stopped or frozen");
+    expect(auto.bodies()).toEqual([]);
+  });
+
   it("tells whoever asked when it gives up", async () => {
     const s = setup({ mode: "manual" });
     await s.ask();
