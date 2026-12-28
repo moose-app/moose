@@ -67,6 +67,12 @@ describe("github api", () => {
     await expect(apiOf(gh).project(REPO)).rejects.toMatchObject({ status: 429, retryAfterSec: seconds });
   });
 
+  it("asks for no token of a repository that is not configured", async () => {
+    const gh = fakeGithub();
+    await expect(apiOf(gh).project("owner/other")).rejects.toMatchObject({ status: 422 });
+    expect(gh.tokens).toEqual([]);
+  });
+
   it("says when its token could merge after all", async () => {
     const gh = fakeGithub();
     gh.state.granted = { contents: "write" };
@@ -107,11 +113,17 @@ it("reads a `>>>` line as GitHub does: what follows is the commenter's own", () 
   expect(parseMention(text, "moose-app")).toBeUndefined();
 });
 
-it("never sends an Enterprise Server's token to github.com's API", () => {
+it("needs both addresses of another host, or neither", () => {
   const url = "https://ghe.example.com";
   const runner = { moose: { url: "https://moose.example.com" }, projects: [REPO] };
-  expect(() => githubSchema.parse({ ...CFG, webUrl: url })).toThrow(/token/);
+  const given = { appId: 1, installationId: 2, repos: [REPO] };
+  expect(() => githubSchema.parse({ ...given, webUrl: url })).toThrow(/token/);
+  expect(() => githubSchema.parse({ ...given, apiUrl: `${url}/api/v3` })).toThrow(/token/);
+  // No scheme: a config error, not a crash.
+  expect(githubSchema.safeParse({ ...given, webUrl: "ghe.example.com" }).success).toBe(false);
+  expect(reviewHostSchema.safeParse({ ...runner, github: { url: "ghe.example.com" } }).success).toBe(false);
   expect(() => reviewHostSchema.parse({ ...runner, github: { url } })).toThrow(/token/);
+  expect(() => reviewHostSchema.parse({ ...runner, github: { apiUrl: `${url}/api/v3` } })).toThrow(/token/);
   expect(reviewHostSchema.parse({ ...runner, github: { url, apiUrl: `${url}/api/v3` } }).github!.apiUrl).toBe(`${url}/api/v3`);
 });
 
@@ -332,10 +344,10 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
   it("finds a mention in a review drafted before the last pass and submitted since", async () => {
     const { gh, entry, work } = await setup();
     await entry.reconcile();
-    const drafted = { path: "app.py", line: 3, agoMs: 3_600_000 };
+    const drafted = { path: "app.py", line: 3, agoMs: 3 * 24 * 3_600_000 };
     gh.comment(DEV, "@moose-app hello", { ...drafted, reviewId: 5 });
     gh.comment(DEV, "@moose-app edited", { ...drafted, reviewId: 6 });
-    gh.state.reviews = { 5: new Date(Date.now() - 120_000).toISOString(), 6: new Date(Date.now() - 3_600_000).toISOString() };
+    gh.state.reviews = { 5: new Date(Date.now() - 120_000).toISOString(), 6: new Date(Date.now() - 3 * 24 * 3_600_000).toISOString() };
     await entry.reconcile();
     await work();
     expect(gh.review.filter((c) => c.user === BOT)).toHaveLength(1);
@@ -371,18 +383,31 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     expect(specs.map((r) => [r.spec.project, r.spec.provider])).toEqual([["group/app", undefined], [REPO, "github"]]);
   });
 
-  it("drops the result of a repository that is no longer configured", async () => {
-    const { gh, work, runJob } = await setup();
-    await autoReview(gh, [REPO], [REPO]).watch();
+  it("drops the result of a repository that is no longer configured, reading nothing", async () => {
+    const { gh, send, work, runJob } = await setup();
+    await send(gh.comment(DEV, "@moose-app review"));
+    await work();
     await runJob([]);
-    const later = autoReview(gh, [], ["group/app"]);
+    const later = createReview({
+      cfg: reviewSchema.parse({ mode: "manual", projects: ["owner/other"] }),
+      github: { webUrl: CFG.webUrl, repos: ["owner/other"] },
+      api: byProject({ github: apiOf(gh), githubRepos: ["owner/other"] }),
+      db,
+      jobs,
+      sessions,
+      outbox,
+      mayWrite: async () => true,
+      log: quiet,
+    });
+    const before = { requests: gh.requests.length, comments: gh.issue.length };
     const worker = new InboxWorker({ db, inbox, holder: "t2", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
     worker.handle("job_done", later.handler);
     worker.start();
-    await expect.poll(async () => (await rows<{ state: string }>("SELECT state FROM inbox_events"))[0]!.state, { timeout: 5000, interval: 10 }).toBe("done");
+    await expect.poll(async () => (await rows<{ state: string }>("SELECT state FROM inbox_events WHERE kind = 'job_done'"))[0]!.state, { timeout: 5000, interval: 10 }).toBe("done");
     await worker.drain(1000);
-    await work();
-    expect(gh.issue).toEqual([]);
+    expect({ requests: gh.requests.length, comments: gh.issue.length }).toEqual(before);
+    expect(await rows("SELECT askers FROM merge_reviews")).toEqual([{ askers: [] }]);
+    expect(await rows("SELECT skip, target->>'kind' AS kind FROM reply_outbox WHERE state = 'skipped'")).toEqual([{ skip: "the repository is no longer configured", kind: "github" }]);
   });
 
   it("reviews on request: inline with a suggestion, one summary, rating, and marks a fixed finding", async () => {
@@ -440,7 +465,7 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
   it("is wired up by the server, on its own port", async () => {
     const config = join(mkdtempSync(join(tmpdir(), "github-")), "config.yaml");
     const listen = await freePort();
-    writeFileSync(config, `slack: { port: ${await freePort()} }\ndatabase: { urlFromEnv: DATABASE_URL }\ngithub: { appId: 1, installationId: 2, repos: [owner/repo], apiUrl: "https://github.invalid/api/v3", port: ${listen} }`);
+    writeFileSync(config, `slack: { port: ${await freePort()} }\ndatabase: { urlFromEnv: DATABASE_URL }\ngithub: { appId: 1, installationId: 2, repos: [owner/repo], apiUrl: "https://github.invalid/api/v3", webUrl: "https://github.invalid", port: ${listen} }`);
     const env = { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: url, GITHUB_APP_PRIVATE_KEY: KEY, GITHUB_WEBHOOK_SECRET: SECRET };
     const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     try {

@@ -119,11 +119,11 @@ export class GithubApi {
     return (await this.found<{ submitted_at?: string }>(`${path(repo)}/pulls/${n}/reviews/${id}`))?.submitted_at;
   }
 
-  /** Comments of the repository touched since then. */
-  async commentsSince(repo: string, since: Date): Promise<GithubComment[]> {
+  /** Comments of the repository touched since then; those on diff lines since `diffSince`. */
+  async commentsSince(repo: string, since: Date, diffSince = since): Promise<GithubComment[]> {
     const all: GithubComment[] = [];
-    const q = `sort=updated&direction=asc&since=${encodeURIComponent(since.toISOString())}`;
-    for (const [kind, at] of [["issue", "issues"], ["review", "pulls"]] as const) {
+    for (const [kind, at, from] of [["issue", "issues", since], ["review", "pulls", diffSince]] as const) {
+      const q = `sort=updated&direction=asc&since=${encodeURIComponent(from.toISOString())}`;
       for await (const page of this.pages<Comment>(`${path(repo)}/${at}/comments?${q}`)) all.push(...page.map((c) => parsed(kind, c)));
     }
     return all;
@@ -283,7 +283,9 @@ export class GithubApi {
   }
 
   private async call<T>(method: string, url: string, post?: unknown): Promise<{ body: T; next: boolean }> {
-    const name = decodeURIComponent(/^\/repos\/[^/]+\/([^/?]+)/.exec(url)?.[1] ?? "");
+    const [, owner, name = ""] = /^\/repos\/([^/]+)\/([^/?]+)/.exec(url)?.map(decodeURIComponent) ?? [];
+    const repo = `${owner}/${name}`.toLowerCase();
+    if (name && !this.o.repos.some((r) => r.toLowerCase() === repo)) throw new GithubError(`GitHub: ${repo} is not a configured repository`, 422);
     const token = await this.installationToken(name);
     try {
       return await this.send<T>(method, url, token.value, post);

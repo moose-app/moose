@@ -25,7 +25,7 @@ export const reviewHostSchema = z.strictObject({
   // https://host/api/v3.
   github: z
     .strictObject({ url: secure.default("https://github.com"), apiUrl: secure.default("https://api.github.com") })
-    .refine(apiOfItsHost, { path: ["apiUrl"], message: "set it too: github.com's API would get an Enterprise Server's token" })
+    .refine(apiOfItsHost, { path: ["apiUrl"], message: "set both addresses or neither: one host's token must not reach the other" })
     .optional(),
   // A job may name these projects (GitHub: owner/repo) only.
   projects: z.array(z.string().min(1)).min(1),

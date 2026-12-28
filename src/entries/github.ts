@@ -27,6 +27,11 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const OVERLAP_MS = 10 * 60_000;
 /** An outage longer than this loses the comments before it. */
 const MAX_LOOKBACK_MS = 24 * 3_600_000;
+/**
+ * A diff comment may keep the time it was drafted when its review is submitted, so they are listed this far back. A
+ * review left pending longer is found by its webhook alone.
+ */
+const DRAFT_LOOKBACK_MS = 7 * 24 * 3_600_000;
 /** Younger comments are left to their webhook, so that only missed ones count as reconciled. */
 const WEBHOOK_HEAD_START_MS = 60_000;
 
@@ -166,16 +171,24 @@ export function createGithubEntry(o: GithubEntryOptions) {
     },
   });
 
+  /** By review id; a submitted review's time never changes. */
+  const submitted = new Map<number, string>();
+  async function submittedAt(repo: string, pr: number, id: number): Promise<string | undefined> {
+    const at = submitted.get(id) ?? (await api.reviewSubmittedAt(repo, pr, id));
+    if (at) submitted.set(id, at);
+    return at;
+  }
+
   async function reconcileRepo(repo: string, now: number): Promise<void> {
     const key = `${host}:${repo}`;
     const last = await db.transaction((tx) => watermark(tx, key));
     const since = new Date(last ? Math.max(last.getTime() - OVERLAP_MS, now - MAX_LOOKBACK_MS) : now - OVERLAP_MS);
     const bot = await api.me();
-    for (const c of await api.commentsSince(repo, since)) {
+    for (const c of await api.commentsSince(repo, since, new Date(Math.min(since.getTime(), now - DRAFT_LOOKBACK_MS)))) {
       if (c.bot || c.pr === undefined || !parseMention(c.note.body, bot.username, "github")) continue;
       let at = Date.parse(c.note.created_at);
       // Drafted before, and perhaps submitted since.
-      if (at < since.getTime() && c.reviewId !== undefined) at = Date.parse((await api.reviewSubmittedAt(repo, c.pr, c.reviewId)) ?? c.note.created_at);
+      if (at < since.getTime() && c.reviewId !== undefined) at = Date.parse((await submittedAt(repo, c.pr, c.reviewId)) ?? c.note.created_at);
       if (at < since.getTime() || at > now - WEBHOOK_HEAD_START_MS) continue;
       await store({ repo, number: c.pr, kind: c.kind, commentId: c.note.id }, "reconcile");
     }

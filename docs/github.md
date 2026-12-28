@@ -40,7 +40,7 @@ config:
     installationId: 7890123
     repos: [owner/repo] # all of one owner
     # minPermission: write, port: 3004, reconcileSec: 300
-    # GitHub Enterprise Server: apiUrl: https://host/api/v3, webUrl: https://host (both, or it does not start)
+    # GitHub Enterprise Server: apiUrl: https://host/api/v3, webUrl: https://host (both or neither, or it does not start)
 networkPolicy:
   github: [...] # who may reach the webhook port, e.g. the edge
 githubIngress: { enabled: true, host: hooks.example.com } # if GitHub cannot reach the -github Service

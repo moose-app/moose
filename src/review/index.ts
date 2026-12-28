@@ -130,12 +130,12 @@ export function createReview(o: ReviewOptions) {
     return job?.state === "queued" || job?.state === "running" ? job : undefined;
   };
 
-  const target = (r: Pick<Review, "project" | "mrIid">, at: Partial<GitlabTarget> = {}): GitlabTarget => ({
-    kind: onGithub(r.project) ? "github" : "gitlab",
+  const target = (r: Pick<Review, "project" | "mrIid">, at: Partial<GitlabTarget> = {}, github = onGithub(r.project)): GitlabTarget => ({
+    kind: github ? "github" : "gitlab",
     project: r.project,
     iid: r.mrIid,
     // As the entry names it, so that the pull request's replies share one lane.
-    channel: `${r.project}${onGithub(r.project) ? "#" : "!"}${r.mrIid}`,
+    channel: `${r.project}${github ? "#" : "!"}${r.mrIid}`,
     detached: true,
     ...at,
   });
@@ -353,6 +353,22 @@ export function createReview(o: ReviewOptions) {
       .join("\n\n");
   }
 
+  /**
+   * The result of a repository or host that is no longer configured: nothing of it is read or posted. The skip is
+   * recorded, on the job's session if the host's address is gone too, and nobody is left waiting.
+   */
+  const drop = async (tx: Tx, job: Job, spec: ReviewJobSpec) => {
+    const github = spec.provider === "github";
+    const url = github ? o.github?.webUrl : o.gitlabUrl;
+    const key = url && (github ? sessionKey.githubPr : sessionKey.gitlabMr)(new URL(url).host, spec.project, spec.iid);
+    const sessionId = key ? (await o.sessions.resolve(tx, key)).sessionId : job.sessionId;
+    await o.outbox.add(tx, { idempotencyKey: `review-skip:${job.id}`, sessionId, target: target({ project: spec.project, mrIid: spec.iid }, {}, github), body: {}, skip: "the repository is no longer configured" });
+    const review = await getReview(tx, spec.project, spec.iid);
+    if (review?.jobId === job.id && review.askers.length) await putReview(tx, { ...review, askers: [] });
+    counts.discarded++;
+    log.warn({ project: spec.project, iid: spec.iid, jobId: job.id }, "review not posted: its repository is no longer configured");
+  };
+
   /** A run whose review is not posted (docs/design/019 §1), on the merge request's session: a task's is that one. */
   const unsent = async (tx: Tx, r: Pick<Review, "project" | "mrIid">, jobId: string, reason: string) => {
     const { sessionId } = await o.sessions.resolve(tx, mrKey(r.project, r.mrIid));
@@ -545,8 +561,7 @@ export function createReview(o: ReviewOptions) {
           const job = await jobs.get(tx, String((e.payload as { jobId?: unknown }).jobId));
           const spec = job && reviewJobSpecSchema.parse(job.spec);
           if (spec && !hosted(spec)) {
-            counts.discarded++;
-            log.warn({ project: spec.project, iid: spec.iid, jobId: job!.id }, "review not posted: its repository is no longer configured");
+            await drop(tx, job!, spec);
             return undefined;
           }
           // A later run of this merge request has taken its place otherwise.
@@ -571,9 +586,14 @@ export function createReview(o: ReviewOptions) {
       log.error({ jobs: events.map((e) => (e.payload as { jobId?: unknown }).jobId), err: error }, "review given up");
       for (const e of events) {
         const job = await jobs.get(tx, String((e.payload as { jobId?: unknown }).jobId));
+        const spec = job && reviewJobSpecSchema.parse(job.spec);
+        if (spec && !hosted(spec)) {
+          await drop(tx, job!, spec);
+          continue;
+        }
         const review = job && (await reviewOfJob(tx, job.id));
         const en = "The review did not finish (could not post it). It does not block the merge request.";
-        if (job && review && hosted(reviewJobSpecSchema.parse(job.spec))) await withhold(review, job, "the review could not be posted", en, "评审没有完成（could not post it），不影响合并。")(tx);
+        if (job && review) await withhold(review, job, "the review could not be posted", en, "评审没有完成（could not post it），不影响合并。")(tx);
       }
     },
   };

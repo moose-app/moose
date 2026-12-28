@@ -11,6 +11,7 @@ export interface FakeComment {
   body: string;
   user: typeof BOT;
   created_at: string;
+  updated_at: string;
   html_url?: string;
   pull_request_url?: string;
   in_reply_to_id?: number;
@@ -56,6 +57,8 @@ export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
       body,
       user,
       created_at: new Date(Date.now() - (at.agoMs ?? 0)).toISOString(),
+      // As if submitting a review left it: the worst case for reconciliation.
+      updated_at: new Date(Date.now() - (at.agoMs ?? 0)).toISOString(),
       ...(inline ? { pull_request_url: `${api}/repos/${REPO}/pulls/7`, html_url: `${web}/${REPO}/pull/7#discussion_r${id}` } : { html_url: `${web}/${REPO}/pull/7#issuecomment-${id}` }),
       ...(at.replyTo !== undefined && { in_reply_to_id: at.replyTo }),
       ...(at.reviewId !== undefined && { pull_request_review_id: at.reviewId }),
@@ -104,6 +107,8 @@ export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
       const page = Number(url.searchParams.get("page") ?? 1);
       return json(items.slice(page - 1, page), 200, page < items.length ? { link: `<${api}${p}?page=${page + 1}>; rel="next"` } : {});
     };
+    const since = Date.parse(url.searchParams.get("since") ?? "") || 0;
+    const touched = (items: FakeComment[]) => paged(items.filter((c) => Date.parse(c.updated_at) >= since));
     let m: RegExpExecArray | null;
     if (at === "") return json({ default_branch: "main", visibility: state.visibility, private: state.visibility !== "public", full_name: REPO });
     if ((m = /^\/collaborators\/([^/]+)\/permission$/.exec(at))) return PERMISSIONS[m[1]!] ? json({ permission: PERMISSIONS[m[1]!] }) : none();
@@ -112,8 +117,8 @@ export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
     if (at === "/pulls/7/files") return paged([{ filename: "app.py", status: "added", patch: `@@ -0,0 +1,${lines().length} @@\n${lines().map((l) => `+${l}`).join("\n")}` }]);
     if (at === "/contents/app.py") return json({ encoding: "base64", sha: "c".repeat(40), content: Buffer.from(state.content).toString("base64") });
     if ((m = /^\/pulls\/7\/reviews\/(\d+)$/.exec(at))) return state.reviews[Number(m[1])] ? json({ submitted_at: state.reviews[Number(m[1])] }) : none();
-    if (at === "/issues/comments") return paged(issue);
-    if (at === "/pulls/comments") return paged(review);
+    if (at === "/issues/comments") return touched(issue);
+    if (at === "/pulls/comments") return touched(review);
     if ((m = /^\/(issues|pulls)\/comments\/(\d+)$/.exec(at))) {
       const found = (m[1] === "issues" ? issue : review).find((c) => c.id === Number(m![2]));
       if (!found) return none();
