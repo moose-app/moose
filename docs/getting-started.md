@@ -111,7 +111,7 @@ Each is off until configured. In Helm, config keys go under `config:`, except `r
 | Alert admission | `admission.enabled` | `jobsApi`, `O2_ADMISSION_KEY` | [Design 013](design/013-alert-admission.md) |
 | Sandboxed commands | chart `executor.enabled` (sets `sandbox`) | The executor image | [Agent runs](agent-runs.md#command-execution-agent-runs), [executor](../executor/README.md) |
 | Peer agents, cluster reads | `peers`, `clusterReaders` | The relay port; a reader per cluster | [Agent runs](agent-runs.md) |
-| PostgreSQL features | `database.urlFromEnv`, chart `databaseMigration` | `DATABASE_URL`; `DATABASE_MIGRATION_URL` in a separate Secret named by `databaseMigration.existingSecret`, never `neotags-secrets` | [Database](database.md) |
+| PostgreSQL features | `database.urlFromEnv`, chart `databaseMigration.enabled: true` | `DATABASE_URL`; `DATABASE_MIGRATION_URL` in a separate Secret named by `databaseMigration.existingSecret`, never `neotags-secrets` | [Database](database.md) |
 | Write controls | `writeControls.sre`, `notifyChannel` | Database; two SREs | [Write controls](write-controls.md) |
 | Restarts with approval | `actions.clusters` | Database, catalog, executor chart | [Actions](actions.md) |
 | GitLab comments | `gitlab` | Database, `GITLAB_TOKEN`, `GITLAB_WEBHOOK_SECRET` | [GitLab](gitlab.md) |
