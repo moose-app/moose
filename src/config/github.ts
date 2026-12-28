@@ -4,6 +4,11 @@ import { z } from "zod";
  * The GitHub entry (needs `database`); off without this block. Moose acts as a GitHub App. Secrets:
  * GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET.
  */
+/** False where a host other than github.com is named and the API is still github.com's. */
+export function apiOfItsHost(g: { apiUrl: string; url?: string; webUrl?: string }): boolean {
+  return new URL(g.url ?? g.webUrl!).hostname === "github.com" || new URL(g.apiUrl).hostname !== "api.github.com";
+}
+
 export const githubSchema = z.strictObject({
   // GitHub Enterprise Server: https://host/api/v3. https only: every request carries a token.
   apiUrl: z.url({ protocol: /^https$/ }).transform((u) => u.replace(/\/+$/, "")).default("https://api.github.com"),
@@ -21,6 +26,6 @@ export const githubSchema = z.strictObject({
   // The webhook's own port, so that exposing it exposes nothing else.
   port: z.number().int().min(1).max(65535).default(3004),
   reconcileSec: z.number().int().min(60).max(3600).default(300),
-});
+}).refine(apiOfItsHost, { path: ["apiUrl"], message: "set it too: github.com's API would get an Enterprise Server's token" });
 
 export type GithubConfig = z.infer<typeof githubSchema>;

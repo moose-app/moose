@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
+import { apiOfItsHost } from "../src/config/github.js";
 import { MAX_RESULT_BYTES, reviewJobSpecSchema, type ClaimedJob } from "../src/job-queue/protocol.js";
 import type { Json } from "../src/store/index.js";
 import { Supervised } from "./process.js";
@@ -22,7 +23,10 @@ export const reviewHostSchema = z.strictObject({
     .optional(),
   // And GitHub with GITHUB__USER_TOKEN (contents and pull requests, read only). `apiUrl` of Enterprise Server:
   // https://host/api/v3.
-  github: z.strictObject({ url: secure.default("https://github.com"), apiUrl: secure.default("https://api.github.com") }).optional(),
+  github: z
+    .strictObject({ url: secure.default("https://github.com"), apiUrl: secure.default("https://api.github.com") })
+    .refine(apiOfItsHost, { path: ["apiUrl"], message: "set it too: github.com's API would get an Enterprise Server's token" })
+    .optional(),
   // A job may name these projects (GitHub: owner/repo) only.
   projects: z.array(z.string().min(1)).min(1),
   engine: z

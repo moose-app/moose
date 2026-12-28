@@ -117,6 +117,8 @@ export function createReview(o: ReviewOptions) {
   const hostOf = (project: string) => new URL(onGithub(project) ? o.github!.webUrl : o.gitlabUrl!).host;
   /** The session of the merge or pull request. */
   const mrKey = (project: string, iid: number) => (onGithub(project) ? sessionKey.githubPr : sessionKey.gitlabMr)(hostOf(project), project, iid);
+  /** Whether the host a job was queued for is still the project's: otherwise nothing of it may be read or posted. */
+  const hosted = (spec: Pick<ReviewJobSpec, "provider" | "project">) => (spec.provider === "github" ? onGithub(spec.project) : !onGithub(spec.project) && !!o.gitlabUrl);
   /** A notice of Moose's own (never a model's text) in the host's words. */
   const wording = (project: string, text: string) => (onGithub(project) ? text.replace(/merge request/g, "pull request").replace(/\bMR\b/g, "PR").replace(/GitLab/g, "GitHub") : text);
   const projects = new Map(cfg.projects.map((p) => [p.toLowerCase(), p]));
@@ -132,7 +134,8 @@ export function createReview(o: ReviewOptions) {
     kind: onGithub(r.project) ? "github" : "gitlab",
     project: r.project,
     iid: r.mrIid,
-    channel: `${r.project}!${r.mrIid}`,
+    // As the entry names it, so that the pull request's replies share one lane.
+    channel: `${r.project}${onGithub(r.project) ? "#" : "!"}${r.mrIid}`,
     detached: true,
     ...at,
   });
@@ -330,7 +333,10 @@ export function createReview(o: ReviewOptions) {
       none
         ? zh ? "没有发现值得提出的问题。" : "No issues worth raising."
         : zh ? `新增评论 ${n.inline} 条，之前的 ${n.open} 条仍未解决。` : `New comments: ${n.inline}. Earlier ones still open: ${n.open}.`,
-      n.resolved ? (zh ? `${n.resolved} 条评论对应的代码已修改，已标为解决。` : `Resolved as fixed: ${n.resolved}.`) : "",
+      // On GitHub the comment is only marked: resolving its thread would need more than Moose may have.
+      !n.resolved ? ""
+        : onGithub(r.project) ? (zh ? `${n.resolved} 条评论对应的代码已修改，已标注为已修复（讨论串未解决）。` : `Marked as fixed: ${n.resolved} (their threads stay open).`)
+        : zh ? `${n.resolved} 条评论对应的代码已修改，已标为解决。` : `Resolved as fixed: ${n.resolved}.`,
       partial ? (zh ? "本次评审不完整：部分文件或部分意见缺失。" : "This review is incomplete: some files or findings are missing.") : "",
       list(
         zh ? "其他问题（未单独评论）：" : "Also found, not commented on the line:",
@@ -537,6 +543,12 @@ export function createReview(o: ReviewOptions) {
         if (signal.aborted) return;
         const found = await db.transaction(async (tx) => {
           const job = await jobs.get(tx, String((e.payload as { jobId?: unknown }).jobId));
+          const spec = job && reviewJobSpecSchema.parse(job.spec);
+          if (spec && !hosted(spec)) {
+            counts.discarded++;
+            log.warn({ project: spec.project, iid: spec.iid, jobId: job!.id }, "review not posted: its repository is no longer configured");
+            return undefined;
+          }
           // A later run of this merge request has taken its place otherwise.
           const review = job && (await reviewOfJob(tx, job.id));
           if (job && !review) {
@@ -561,7 +573,7 @@ export function createReview(o: ReviewOptions) {
         const job = await jobs.get(tx, String((e.payload as { jobId?: unknown }).jobId));
         const review = job && (await reviewOfJob(tx, job.id));
         const en = "The review did not finish (could not post it). It does not block the merge request.";
-        if (job && review) await withhold(review, job, "the review could not be posted", en, "评审没有完成（could not post it），不影响合并。")(tx);
+        if (job && review && hosted(reviewJobSpecSchema.parse(job.spec))) await withhold(review, job, "the review could not be posted", en, "评审没有完成（could not post it），不影响合并。")(tx);
       }
     },
   };

@@ -32,6 +32,8 @@ export interface GithubComment {
   bot: boolean;
   /** Of a reply in a review thread: the comment it answers. */
   rootId?: number;
+  /** Of a diff line comment: the review it came with. */
+  reviewId?: number;
 }
 
 interface Comment {
@@ -42,6 +44,7 @@ interface Comment {
   html_url?: string;
   pull_request_url?: string;
   in_reply_to_id?: number;
+  pull_request_review_id?: number | null;
 }
 
 export const threadId = (rootId: number) => `r${rootId}`;
@@ -57,7 +60,7 @@ const note = (c: Comment): GitlabNote => ({
 
 function parsed(kind: CommentKind, c: Comment): GithubComment {
   const pr = kind === "review" ? /\/pulls\/(\d+)$/.exec(c.pull_request_url ?? "")?.[1] : /\/pull\/(\d+)#/.exec(c.html_url ?? "")?.[1];
-  return { kind, pr: pr ? Number(pr) : undefined, note: note(c), bot: c.user?.type !== "User", ...(c.in_reply_to_id && { rootId: c.in_reply_to_id }) };
+  return { kind, pr: pr ? Number(pr) : undefined, note: note(c), bot: c.user?.type !== "User", ...(c.in_reply_to_id && { rootId: c.in_reply_to_id }), ...(c.pull_request_review_id && { reviewId: c.pull_request_review_id }) };
 }
 
 export interface GithubApiOptions {
@@ -66,15 +69,22 @@ export interface GithubApiOptions {
   installationId: number;
   /** The App's PEM private key. */
   privateKey: string;
-  /** `owner/repo`, one owner: tokens reach these repositories alone. */
+  /** `owner/repo`, one owner: a token reaches one of these repositories. */
   repos: readonly string[];
   fetch?: typeof fetch;
+}
+
+interface Token {
+  value: string;
+  expires: number;
+  canMerge: boolean;
 }
 
 export class GithubApi {
   private key: KeyObject;
   private self: Promise<GitlabUser> | undefined;
-  private token: Promise<{ value: string; expires: number; canMerge: boolean }> | undefined;
+  /** By repository name, so that one the App lost does not stop the others; "" reaches no repository's content. */
+  private tokens = new Map<string, Promise<Token>>();
 
   constructor(private o: GithubApiOptions) {
     this.key = createPrivateKey(o.privateKey);
@@ -102,6 +112,11 @@ export class GithubApi {
   async comment(repo: string, kind: CommentKind, id: number): Promise<GithubComment | undefined> {
     const found = await this.found<Comment>(`${path(repo)}/${kind === "review" ? "pulls" : "issues"}/comments/${id}`);
     return found && parsed(kind, found);
+  }
+
+  /** When the review was submitted: its comments keep the time they were drafted. */
+  async reviewSubmittedAt(repo: string, n: number, id: number): Promise<string | undefined> {
+    return (await this.found<{ submitted_at?: string }>(`${path(repo)}/pulls/${n}/reviews/${id}`))?.submitted_at;
   }
 
   /** Comments of the repository touched since then. */
@@ -189,7 +204,7 @@ export class GithubApi {
       diff_refs: { base_sha: p.base.sha, start_sha: p.base.sha, head_sha: sha },
       // Checks are not read yet: an ended pipeline without jobs, so that a review waits for none.
       head_pipeline: { id: 0, status: "success", sha },
-      user: { can_merge: (await this.installationToken()).canMerge },
+      user: { can_merge: (await this.installationToken(repo.split("/")[1]!)).canMerge },
     };
   }
 
@@ -245,19 +260,20 @@ export class GithubApi {
     return `${data}.${sign("RSA-SHA256", Buffer.from(data), this.key).toString("base64url")}`;
   }
 
-  private async installationToken(): Promise<{ value: string; expires: number; canMerge: boolean }> {
-    const held = this.token;
+  private async installationToken(name: string): Promise<Token> {
+    const held = this.tokens.get(name);
     const current = await held?.catch(() => undefined);
     if (current && current.expires - Date.now() > RENEW_MS) return current;
     // Unless another caller has started one meanwhile.
-    if (!this.token || this.token === held) this.token = this.mint();
-    return this.token;
+    let token = this.tokens.get(name);
+    if (!token || token === held) this.tokens.set(name, (token = this.mint(name)));
+    return token;
   }
 
-  private async mint(): Promise<{ value: string; expires: number; canMerge: boolean }> {
+  private async mint(name: string): Promise<Token> {
     const { body } = await this.send<{ token: string; expires_at: string; permissions?: Record<string, string> }>("POST", `/app/installations/${this.o.installationId}/access_tokens`, this.jwt(), {
-      repositories: this.o.repos.map((r) => r.split("/")[1]),
-      permissions: PERMISSIONS,
+      // Without `repositories` a token reaches them all, so that one gets metadata alone.
+      ...(name ? { repositories: [name], permissions: PERMISSIONS } : { permissions: { metadata: PERMISSIONS.metadata } }),
     });
     return {
       value: body.token,
@@ -267,12 +283,13 @@ export class GithubApi {
   }
 
   private async call<T>(method: string, url: string, post?: unknown): Promise<{ body: T; next: boolean }> {
-    const token = await this.installationToken();
+    const name = decodeURIComponent(/^\/repos\/[^/]+\/([^/?]+)/.exec(url)?.[1] ?? "");
+    const token = await this.installationToken(name);
     try {
       return await this.send<T>(method, url, token.value, post);
     } catch (err) {
       // Revoked, or the App reinstalled: the next call gets a new one.
-      if (err instanceof GithubError && err.status === 401) this.token = undefined;
+      if (err instanceof GithubError && err.status === 401) this.tokens.delete(name);
       throw err;
     }
   }
@@ -320,13 +337,16 @@ export class GithubApi {
     } catch (err) {
       throw new GithubError(`GitHub: ${(err as Error).message}`);
     }
-    await res.body?.cancel();
-    // GitHub answers a rate limit with 403 or 429.
+    // Read only to tell a rate limit from a refusal; never repeated.
+    const said = await res.text().catch(() => "");
+    // GitHub answers a rate limit with 403 or 429; a secondary one may come with no header at all.
     const after = Number(res.headers.get("retry-after")) || undefined;
     const spent = res.headers.get("x-ratelimit-remaining") === "0";
     const reset = Number(res.headers.get("x-ratelimit-reset")) - Math.floor(Date.now() / 1000);
-    const limited = res.status === 429 || (res.status === 403 && (after !== undefined || spent));
-    throw new GithubError(`GitHub: HTTP ${res.status}`, limited ? 429 : res.status, after ?? (limited && reset > 0 ? reset : undefined));
+    const limited = res.status === 429 || (res.status === 403 && (after !== undefined || spent || /rate limit|abuse detection/i.test(said)));
+    // GitHub asks for a minute at least when it names no time.
+    const wait = after ?? (limited ? (spent && reset > 0 ? reset : 60) : undefined);
+    throw new GithubError(`GitHub: HTTP ${res.status}`, limited ? 429 : res.status, wait);
   }
 }
 

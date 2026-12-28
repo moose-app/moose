@@ -18,6 +18,7 @@ export interface FakeComment {
   line?: number;
   start_line?: number;
   commit_id?: string;
+  pull_request_review_id?: number;
 }
 
 export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
@@ -35,13 +36,19 @@ export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
     granted: undefined as Record<string, string> | undefined,
     status: 200,
     headers: {} as Record<string, string>,
+    /** The body of a failed answer. */
+    error: "{}",
+    /** A repository the App can no longer be given a token for. */
+    lost: "",
+    /** By review id: when it was submitted. */
+    reviews: {} as Record<number, string>,
   };
   const issue: FakeComment[] = [];
   const review: FakeComment[] = [];
-  const tokens: { repositories: string[]; permissions: Record<string, string> }[] = [];
+  const tokens: { repositories?: string[]; permissions: Record<string, string> }[] = [];
   const requests: string[] = [];
 
-  const comment = (user: typeof BOT, body: string, at: { review?: boolean; replyTo?: number; path?: string; line?: number; agoMs?: number; start_line?: number; commit_id?: string } = {}) => {
+  const comment = (user: typeof BOT, body: string, at: { review?: boolean; replyTo?: number; path?: string; line?: number; agoMs?: number; start_line?: number; commit_id?: string; reviewId?: number } = {}) => {
     const id = next++;
     const inline = at.review || at.replyTo !== undefined || at.path !== undefined;
     const c: FakeComment = {
@@ -51,6 +58,7 @@ export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
       created_at: new Date(Date.now() - (at.agoMs ?? 0)).toISOString(),
       ...(inline ? { pull_request_url: `${api}/repos/${REPO}/pulls/7`, html_url: `${web}/${REPO}/pull/7#discussion_r${id}` } : { html_url: `${web}/${REPO}/pull/7#issuecomment-${id}` }),
       ...(at.replyTo !== undefined && { in_reply_to_id: at.replyTo }),
+      ...(at.reviewId !== undefined && { pull_request_review_id: at.reviewId }),
       ...(at.path && { path: at.path, line: at.line, start_line: at.start_line, commit_id: at.commit_id }),
     };
     (inline ? review : issue).push(c);
@@ -83,10 +91,11 @@ export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
       if (p === "/app") return json({ slug: "moose-app" });
       const asked = JSON.parse(body!) as (typeof tokens)[number];
       tokens.push(asked);
+      if (asked.repositories?.includes(state.lost)) return new Response("{}", { status: 422 });
       return json({ token: "installation-token", expires_at: new Date(Date.now() + 3_600_000).toISOString(), permissions: state.granted ?? asked.permissions }, 201);
     }
     if (auth !== "Bearer installation-token") return new Response("{}", { status: 401 });
-    if (state.status !== 200) return new Response("{}", { status: state.status, headers: state.headers });
+    if (state.status !== 200) return new Response(state.error, { status: state.status, headers: state.headers });
     if (decodeURIComponent(p) === `/users/${BOT.login}`) return json(BOT);
     if (!p.startsWith(`/repos/${REPO}`)) return none();
     const at = p.slice(`/repos/${REPO}`.length);
@@ -102,6 +111,7 @@ export function fakeGithub(o: { webUrl?: string; apiUrl?: string } = {}) {
     if (at === "/pulls/7") return json(pull());
     if (at === "/pulls/7/files") return paged([{ filename: "app.py", status: "added", patch: `@@ -0,0 +1,${lines().length} @@\n${lines().map((l) => `+${l}`).join("\n")}` }]);
     if (at === "/contents/app.py") return json({ encoding: "base64", sha: "c".repeat(40), content: Buffer.from(state.content).toString("base64") });
+    if ((m = /^\/pulls\/7\/reviews\/(\d+)$/.exec(at))) return state.reviews[Number(m[1])] ? json({ submitted_at: state.reviews[Number(m[1])] }) : none();
     if (at === "/issues/comments") return paged(issue);
     if (at === "/pulls/comments") return paged(review);
     if ((m = /^\/(issues|pulls)\/comments\/(\d+)$/.exec(at))) {

@@ -40,7 +40,7 @@ export interface CommentRef {
 export interface GithubEntryOptions {
   cfg: GithubConfig;
   secret: string;
-  api: Pick<GithubApi, "me" | "permission" | "comment" | "commentsSince">;
+  api: Pick<GithubApi, "me" | "permission" | "comment" | "commentsSince" | "reviewSubmittedAt">;
   db: Transactor;
   inbox: Inbox;
   sessions: Pick<Sessions, "resolve">;
@@ -88,7 +88,7 @@ export function createGithubEntry(o: GithubEntryOptions) {
     const c = b.comment;
     if (!repo || !Number.isSafeInteger(number) || !Number.isSafeInteger(c?.id) || typeof c?.body !== "string") return undefined;
     // Bots, Moose among them, start nothing.
-    if (c.user?.type !== "User" || !parseMention(c.body, (await api.me()).username)) return undefined;
+    if (c.user?.type !== "User" || !parseMention(c.body, (await api.me()).username, "github")) return undefined;
     return { repo, number: number as number, kind, commentId: c.id as number };
   }
 
@@ -126,7 +126,7 @@ export function createGithubEntry(o: GithubEntryOptions) {
     const found = await api.comment(project, ref.kind, ref.commentId);
     if (!found || found.bot || found.pr !== ref.number) return undefined;
     const { note, rootId } = found;
-    const command = parseMention(note.body, (await api.me()).username);
+    const command = parseMention(note.body, (await api.me()).username, "github");
     if (!command) return undefined;
     if (!allowed.includes(await api.permission(project, note.author.username))) {
       counts.denied++;
@@ -172,9 +172,12 @@ export function createGithubEntry(o: GithubEntryOptions) {
     const since = new Date(last ? Math.max(last.getTime() - OVERLAP_MS, now - MAX_LOOKBACK_MS) : now - OVERLAP_MS);
     const bot = await api.me();
     for (const c of await api.commentsSince(repo, since)) {
-      const at = Date.parse(c.note.created_at);
-      if (c.bot || c.pr === undefined || at < since.getTime() || at > now - WEBHOOK_HEAD_START_MS) continue;
-      if (parseMention(c.note.body, bot.username)) await store({ repo, number: c.pr, kind: c.kind, commentId: c.note.id }, "reconcile");
+      if (c.bot || c.pr === undefined || !parseMention(c.note.body, bot.username, "github")) continue;
+      let at = Date.parse(c.note.created_at);
+      // Drafted before, and perhaps submitted since.
+      if (at < since.getTime() && c.reviewId !== undefined) at = Date.parse((await api.reviewSubmittedAt(repo, c.pr, c.reviewId)) ?? c.note.created_at);
+      if (at < since.getTime() || at > now - WEBHOOK_HEAD_START_MS) continue;
+      await store({ repo, number: c.pr, kind: c.kind, commentId: c.note.id }, "reconcile");
     }
     await db.transaction((tx) => setWatermark(tx, key, new Date(now)));
   }

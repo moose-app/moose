@@ -13,9 +13,11 @@ import { reviewSchema } from "../src/config/review.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { createGithubEntry, GITHUB_EVENT, GITHUB_WEBHOOK_PATH } from "../src/entries/github.js";
+import { parseMention } from "../src/entries/gitlab-mention.js";
 import { createPortServer, type PortServer } from "../src/entries/http.js";
 import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { GithubApi, GithubError } from "../src/integrations/github.js";
+import type { GitlabApi } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { replyDelivery } from "../src/replies/delivery.js";
 import { githubInert, githubReplySender } from "../src/replies/github.js";
@@ -39,8 +41,30 @@ describe("github api", () => {
     const api = apiOf(gh);
     expect(await api.me()).toEqual({ id: BOT.id, username: "moose-app" });
     await Promise.all([api.project(REPO), api.project(REPO)]);
-    expect(gh.tokens).toEqual([{ repositories: ["repo"], permissions: { contents: "read", metadata: "read", pull_requests: "write" } }]);
+    expect(gh.tokens).toEqual([
+      { permissions: { metadata: "read" } },
+      { repositories: ["repo"], permissions: { contents: "read", metadata: "read", pull_requests: "write" } },
+    ]);
     expect((await api.mergeRequest(REPO, 7))!.user).toEqual({ can_merge: false });
+  });
+
+  it("keeps the other repositories working when the App loses one", async () => {
+    const gh = fakeGithub();
+    const api = new GithubApi({ ...CFG, repos: [REPO, "owner/gone"], privateKey: KEY, fetch: gh.fetch });
+    gh.state.lost = "gone";
+    await expect(api.project("owner/gone")).rejects.toMatchObject({ status: 422 });
+    expect(await api.project(REPO)).toMatchObject({ default_branch: "main" });
+    expect(await api.me()).toMatchObject({ username: "moose-app" });
+  });
+
+  it.each([
+    [403, {}, '{"message":"You have exceeded a secondary rate limit."}', 60],
+    [429, {}, "{}", 60],
+    [403, { "retry-after": "90" }, "{}", 90],
+  ])("waits after HTTP %s %j %s", async (status, headers, error, seconds) => {
+    const gh = fakeGithub();
+    Object.assign(gh.state, { status, headers, error });
+    await expect(apiOf(gh).project(REPO)).rejects.toMatchObject({ status: 429, retryAfterSec: seconds });
   });
 
   it("says when its token could merge after all", async () => {
@@ -75,6 +99,20 @@ it("leaves nothing GitHub would act on in a comment", () => {
   const out = githubInert("/merge\n  /approve\n@octocat @org/team fixes #12, GH-13 https://github.com/o/r/issues/14 &#64;x &commat;y");
   expect(out).not.toMatch(/(^|\n)\s*\/[a-z]/);
   for (const live of [/@\w/, /#\d/, /GH-\d/, /issues\/\d/, /&#?\w+;/]) expect(out).not.toMatch(live);
+});
+
+it("reads a `>>>` line as GitHub does: what follows is the commenter's own", () => {
+  const text = ">>>\n\n@moose-app review";
+  expect(parseMention(text, "moose-app", "github")).toBe("review");
+  expect(parseMention(text, "moose-app")).toBeUndefined();
+});
+
+it("never sends an Enterprise Server's token to github.com's API", () => {
+  const url = "https://ghe.example.com";
+  const runner = { moose: { url: "https://moose.example.com" }, projects: [REPO] };
+  expect(() => githubSchema.parse({ ...CFG, webUrl: url })).toThrow(/token/);
+  expect(() => reviewHostSchema.parse({ ...runner, github: { url } })).toThrow(/token/);
+  expect(reviewHostSchema.parse({ ...runner, github: { url, apiUrl: `${url}/api/v3` } }).github!.apiUrl).toBe(`${url}/api/v3`);
 });
 
 describe("github config", () => {
@@ -291,6 +329,62 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     expect(gh.issue.filter((c) => c.user === BOT)).toHaveLength(1);
   });
 
+  it("finds a mention in a review drafted before the last pass and submitted since", async () => {
+    const { gh, entry, work } = await setup();
+    await entry.reconcile();
+    const drafted = { path: "app.py", line: 3, agoMs: 3_600_000 };
+    gh.comment(DEV, "@moose-app hello", { ...drafted, reviewId: 5 });
+    gh.comment(DEV, "@moose-app edited", { ...drafted, reviewId: 6 });
+    gh.state.reviews = { 5: new Date(Date.now() - 120_000).toISOString(), 6: new Date(Date.now() - 3_600_000).toISOString() };
+    await entry.reconcile();
+    await work();
+    expect(gh.review.filter((c) => c.user === BOT)).toHaveLength(1);
+  });
+
+  /** Review alone, in auto mode, over GitHub and a GitLab of one merge request. */
+  const autoReview = (gh: ReturnType<typeof fakeGithub>, repos: string[], projects = [REPO, "group/app"]) => {
+    const sha = "e".repeat(40);
+    const gitlab = {
+      me: async () => ({ id: 9, username: "bot" }),
+      openMergeRequests: async () => [{ iid: 3, sha, draft: false, title: "t" }],
+      mergeRequest: async () => ({ iid: 3, sha, state: "opened", web_url: "", head_pipeline: { id: 1, status: "success", sha } }),
+      pipelineJobs: async () => [],
+      diffs: async () => [],
+    } as unknown as GitlabApi;
+    return createReview({
+      cfg: reviewSchema.parse({ mode: "auto", projects }),
+      gitlabUrl: "https://gitlab.example.com",
+      github: { webUrl: CFG.webUrl, repos },
+      api: byProject({ gitlab, github: apiOf(gh), githubRepos: repos }),
+      db,
+      jobs,
+      sessions,
+      outbox,
+      mayWrite: async () => true,
+      log: quiet,
+    });
+  };
+
+  it("reviews new commits on both hosts by itself", async () => {
+    await autoReview(fakeGithub(), [REPO]).watch();
+    const specs = await rows<{ spec: { project: string; provider?: string } }>("SELECT spec FROM workspace_jobs ORDER BY spec->>'project'");
+    expect(specs.map((r) => [r.spec.project, r.spec.provider])).toEqual([["group/app", undefined], [REPO, "github"]]);
+  });
+
+  it("drops the result of a repository that is no longer configured", async () => {
+    const { gh, work, runJob } = await setup();
+    await autoReview(gh, [REPO], [REPO]).watch();
+    await runJob([]);
+    const later = autoReview(gh, [], ["group/app"]);
+    const worker = new InboxWorker({ db, inbox, holder: "t2", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
+    worker.handle("job_done", later.handler);
+    worker.start();
+    await expect.poll(async () => (await rows<{ state: string }>("SELECT state FROM inbox_events"))[0]!.state, { timeout: 5000, interval: 10 }).toBe("done");
+    await worker.drain(1000);
+    await work();
+    expect(gh.issue).toEqual([]);
+  });
+
   it("reviews on request: inline with a suggestion, one summary, rating, and marks a fixed finding", async () => {
     const { gh, send, work, runJob } = await setup();
     await send(gh.comment(DEV, "@moose-app review"));
@@ -327,6 +421,9 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     await work();
     expect(gh.review.find((c) => c.id === inline[0]!.id)!.body).toMatch(/^\*\*Fixed\*\*/);
     expect(said().filter((b) => b.includes("**Code review**"))).toEqual([expect.stringContaining("`dddddddd`")]);
+    expect(said().find((b) => b.includes("`dddddddd`"))).toContain("Marked as fixed: 1");
+    // One channel for the pull request, whoever writes.
+    expect(await rows("SELECT DISTINCT target->>'channel' AS channel FROM reply_outbox")).toEqual([{ channel: `${REPO}#7` }]);
   });
 
   it("posts nothing when its token could merge", async () => {

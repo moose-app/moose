@@ -1,3 +1,4 @@
+import { ForgeError } from "../integrations/forge-error.js";
 import type { GithubApi } from "../integrations/github.js";
 import type { GitlabApi } from "../integrations/gitlab.js";
 import type { ReviewApi } from "./index.js";
@@ -5,7 +6,11 @@ import type { ReviewApi } from "./index.js";
 /** Review's calls, each to the host its project is on. */
 export function byProject(o: { gitlab?: GitlabApi; github?: GithubApi; githubRepos: readonly string[] }): ReviewApi {
   const repos = new Set(o.githubRepos.map((r) => r.toLowerCase()));
-  const of = (project: string): GitlabApi | GithubApi => (repos.has(project.toLowerCase()) ? o.github! : o.gitlab!);
+  const of = (project: string): GitlabApi | GithubApi => {
+    const api = repos.has(project.toLowerCase()) ? o.github : o.gitlab;
+    if (!api) throw new ForgeError(`no code host is configured for ${project}`, 422);
+    return api;
+  };
   return {
     me: (p) => of(p).me(),
     project: (p) => of(p).project(p),

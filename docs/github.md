@@ -10,8 +10,8 @@ questions about code; a member gets a reply saying so.
 
 Moose acts as a GitHub App, not with a person's or a machine user's token:
 
-- It holds no long-lived token. The App's key mints one-hour tokens, each narrowed by Moose to the configured
-  repositories and to `contents: read`, `metadata: read`, `pull_requests: write`, whatever the App was granted. So
+- It holds no long-lived token. The App's key mints one-hour tokens, each narrowed by Moose to one of the
+  configured repositories and to `contents: read`, `metadata: read`, `pull_requests: write`, whatever the App was granted. So
   the token that comments cannot push or merge.
 - It is its own account (`<slug>[bot]`): no seat, no tie to someone who may leave.
 - One webhook, set on the App, covers every installed repository.
@@ -40,7 +40,7 @@ config:
     installationId: 7890123
     repos: [owner/repo] # all of one owner
     # minPermission: write, port: 3004, reconcileSec: 300
-    # GitHub Enterprise Server: apiUrl: https://host/api/v3, webUrl: https://host
+    # GitHub Enterprise Server: apiUrl: https://host/api/v3, webUrl: https://host (both, or it does not start)
 networkPolicy:
   github: [...] # who may reach the webhook port, e.g. the edge
 githubIngress: { enabled: true, host: hooks.example.com } # if GitHub cannot reach the -github Service
