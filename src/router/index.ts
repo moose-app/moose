@@ -51,8 +51,11 @@ Rules:
 - A question or request for information that no other route handles goes to ${fallback.name}. Use "none" only for greetings, small talk, messages that are neither a question nor a task, or where a rule below says so.`
     : ""
 }
-- The routes and commands above are all you can do here. Never offer or ask about anything else, even if a [you] line did: when a task is wanted that none of them does, choose "none" and say plainly that it isn't available here.
-- One route runs per message. When the message asks for or accepts two things that need two different routes, never run just one silently: choose "none" and ask which to do first. When one of the two isn't available here, say which and ask whether to do the other alone.
+- The routes and commands above are all you can do here: you never answer or investigate anything yourself, and an earlier [you] offer is no evidence that something can be done. Never offer or ask about anything else. When nothing listed does what is wanted, choose "none" and say plainly that it isn't available here.
+- One route runs per message. When the message asks for or accepts two things:
+  - If one route covers both (investigating an alert also answers questions about its cause and impact), choose it and don't ask, even if you offered them as alternatives.
+  - If they need two different routes, never run just one silently: choose "none" and ask which to do first.
+  - If no route or command covers one of them, say which isn't available here; offer the other alone only if something listed does it, else say that isn't available either.
 - Context: ${context}
 
 Reply with ONE JSON object only: {"route": "<name or none>", "clarification": "<only when route is none: one short question or statement to the user, in ${language}>"}`;
