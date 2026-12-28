@@ -252,8 +252,9 @@ export class IncidentRecordCommands {
       doc.sections[s] = s === "timeline" ? byTime(doc, list) : list;
     }
     const saved = await this.o.db.transaction(async (tx) => {
-      // A merge since would hide the record.
-      if ((await this.sessions.hold(tx, here.sessionId)) !== here.sessionId) return undefined;
+      // Merged or unmerged since: the record would be kept where the thread no longer looks.
+      const key = sessionKey.slack(here.team, here.channel, here.threadTs);
+      if ((await this.sessions.hold(tx, here.sessionId)) !== here.sessionId || (await this.sessions.find(tx, key)) !== here.sessionId) return undefined;
       return old
         ? this.records.change(tx, old, { doc, state: "draft", requester: here.user })
         : this.records.create(tx, { sessionId: here.sessionId, team: here.team, channel: here.channel, threadTs: here.threadTs, requester: here.user, doc });

@@ -211,6 +211,27 @@ describe.skipIf(!admin)("session commands on PostgreSQL", () => {
     expect(await sessionOf(A)).toBe(a);
   });
 
+  it("undoes nothing when a merge commits while it waits for the lock", async () => {
+    const c = await session({ channel: "CPUBLIC", ts: "1700000000.000009" });
+    await send(`${merge} confirm`);
+    const a = (await sessionOf(A))!;
+    const end = await merging(c, a);
+    const answer = send("session undo");
+    await pause();
+    await end();
+    expect(await answer).toContain("changed while I worked");
+    expect(await sessionOf(B)).toBe(a);
+  });
+
+  it("names a record drafted again after the merge", async () => {
+    const a = await session(A);
+    await tx((t) => new PgIncidentRecords().create(t, { sessionId: a, team: "T1", channel: A.channel, threadTs: A.ts, requester: "U1", doc: {} as never }));
+    await tx((t) => pgTx(t).query("UPDATE incident_records SET state = 'discarded', created_at = now() - interval '1 day', updated_at = now() - interval '1 day'"));
+    await send(`${merge} confirm`);
+    await tx((t) => pgTx(t).query("UPDATE incident_records SET state = 'draft', updated_at = now()"));
+    expect(await send("session undo")).toContain("including an incident record");
+  });
+
   it("joins the root of a linked reply, and tells a missing message from a failed read", async () => {
     const reply = link(B.channel, "1700000009.000000");
     const read = slack.permalink;

@@ -160,6 +160,8 @@ export class SessionCommands {
         return "Only whoever confirmed the latest merge, or an admin, can undo it.";
       }
       await this.sessions.lockPair(tx, [last.from, last.into]);
+      // A merge may have committed before the lock: what was authorized is no longer the latest.
+      if ((await this.sessions.lastMerge(tx, last.into))?.mergeId !== last.mergeId) throw new SessionsChanged();
       // Left behind, the change would be lost to the leaving thread, which could then ask for a second one.
       const leaving = new Set(last.keys);
       const changes = await liveOrigins(tx, last.into);
@@ -174,9 +176,9 @@ export class SessionCommands {
       const record = await this.records.get(tx, last.into);
       const stays = [
         ...(task && new Date(task.createdAt) >= last.at ? ["a task"] : []),
-        ...(record && record.state !== "discarded" && record.createdAt >= last.at ? ["an incident record"] : []),
+        ...(record && record.state !== "discarded" && record.updatedAt >= last.at ? ["an incident record"] : []),
       ];
-      return `Undone: the latest merged session is on its own again. Anything added since the merge stays with the session that had absorbed it${stays.length ? `, including ${stays.join(" and ")}` : ""}.`;
+      return `Undone: the latest merged session is on its own again. Anything added or changed since the merge stays with the session that had absorbed it${stays.length ? `, including ${stays.join(" and ")}` : ""}.`;
     });
   }
 

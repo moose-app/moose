@@ -28,12 +28,13 @@ export interface IncidentRecord {
   page: Page | null;
   publishing: boolean;
   createdAt: Date;
+  updatedAt: Date;
   publishedAt: Date | null;
   publishedRevision: number | null;
 }
 
 const COLUMNS = `id, session_id AS "sessionId", team, channel, thread_ts AS "threadTs", revision, state, requester, doc, page,
-  coalesce(publishing_until > now(), false) AS publishing, created_at AS "createdAt", published_at AS "publishedAt",
+  coalesce(publishing_until > now(), false) AS publishing, created_at AS "createdAt", updated_at AS "updatedAt", published_at AS "publishedAt",
   published_revision AS "publishedRevision"`;
 
 export class PgIncidentRecords {
