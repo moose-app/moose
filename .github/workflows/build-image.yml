@@ -134,6 +134,10 @@ jobs:
           path: engine
           persist-credentials: false
 
+      - name: Debian archive state
+        id: debian
+        run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+
       - name: Set image names
         id: meta
         run: |
@@ -178,7 +182,9 @@ jobs:
           tags: ${{ steps.meta.outputs.image }}
           push: true
           platforms: linux/amd64,linux/arm64
-          build-args: ENGINE_IMAGE=${{ steps.meta.outputs.repo }}@${{ steps.engine.outputs.digest }}
+          build-args: |
+            ENGINE_IMAGE=${{ steps.meta.outputs.repo }}@${{ steps.engine.outputs.digest }}
+            DEBIAN_ARCHIVE=${{ steps.debian.outputs.state }}
           cache-from: type=gha,scope=review-runner
           cache-to: type=gha,mode=max,scope=review-runner
 
