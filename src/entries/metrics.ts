@@ -50,12 +50,12 @@ export function recordLlmUsage(o: {
 export const llmCostTotal = (): number => [...llmCostUsd.values()].reduce((a, b) => a + b, 0);
 
 const renderLlmMetrics = (): string[] => [
-  "# HELP neotags_llm_tokens_total LLM tokens used, by model, gateway and kind.",
-  "# TYPE neotags_llm_tokens_total counter",
-  ...[...llmTokens].map(([k, n]) => `neotags_llm_tokens_total{${k}} ${n}`),
-  "# HELP neotags_llm_cost_usd_total LLM cost in USD, by model and gateway.",
-  "# TYPE neotags_llm_cost_usd_total counter",
-  ...[...llmCostUsd].map(([k, n]) => `neotags_llm_cost_usd_total{${k}} ${n}`),
+  "# HELP moose_llm_tokens_total LLM tokens used, by model, gateway and kind.",
+  "# TYPE moose_llm_tokens_total counter",
+  ...[...llmTokens].map(([k, n]) => `moose_llm_tokens_total{${k}} ${n}`),
+  "# HELP moose_llm_cost_usd_total LLM cost in USD, by model and gateway.",
+  "# TYPE moose_llm_cost_usd_total counter",
+  ...[...llmCostUsd].map(([k, n]) => `moose_llm_cost_usd_total{${k}} ${n}`),
 ];
 
 export interface MetricsOptions {
@@ -89,18 +89,18 @@ export function createMetrics(o: MetricsOptions): () => string {
         ] as const)
       : [];
     return [
-      "# HELP neotags_runs Runs on this Pod, by pool and state.",
-      "# TYPE neotags_runs gauge",
-      ...pools.flatMap(([pool, n]) => [`neotags_runs{pool="${pool}",state="running"} ${n.running}`, `neotags_runs{pool="${pool}",state="queued"} ${n.queued}`]),
-      "# HELP neotags_run_capacity Run slots on this Pod, by pool.",
-      "# TYPE neotags_run_capacity gauge",
-      ...pools.map(([pool, , capacity]) => `neotags_run_capacity{pool="${pool}"} ${capacity}`),
-      "# HELP neotags_draining 1 while this Pod is shutting down.",
-      "# TYPE neotags_draining gauge",
-      `neotags_draining ${o.draining() ? 1 : 0}`,
-      "# HELP neotags_shared_state_errors_total Shared-state errors this Pod fell back on, by operation.",
-      "# TYPE neotags_shared_state_errors_total counter",
-      ...Object.entries(sharedStateErrors).map(([op, n]) => `neotags_shared_state_errors_total{op="${op}"} ${n}`),
+      "# HELP moose_runs Runs on this Pod, by pool and state.",
+      "# TYPE moose_runs gauge",
+      ...pools.flatMap(([pool, n]) => [`moose_runs{pool="${pool}",state="running"} ${n.running}`, `moose_runs{pool="${pool}",state="queued"} ${n.queued}`]),
+      "# HELP moose_run_capacity Run slots on this Pod, by pool.",
+      "# TYPE moose_run_capacity gauge",
+      ...pools.map(([pool, , capacity]) => `moose_run_capacity{pool="${pool}"} ${capacity}`),
+      "# HELP moose_draining 1 while this Pod is shutting down.",
+      "# TYPE moose_draining gauge",
+      `moose_draining ${o.draining() ? 1 : 0}`,
+      "# HELP moose_shared_state_errors_total Shared-state errors this Pod fell back on, by operation.",
+      "# TYPE moose_shared_state_errors_total counter",
+      ...Object.entries(sharedStateErrors).map(([op, n]) => `moose_shared_state_errors_total{op="${op}"} ${n}`),
       ...renderLlmMetrics(),
       ...(o.admission?.render() ?? []),
       ...(o.peers?.render() ?? []),

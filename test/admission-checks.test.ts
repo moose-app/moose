@@ -22,7 +22,7 @@ const multi = () => request("multi-38-groups.request.json");
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "") => {
-  const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
   // Sampling would make these tests depend on the date.
   return { ...cfg, policy: { ...cfg.policy, holdout: { ratio: 0 } } };
 };

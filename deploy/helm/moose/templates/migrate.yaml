@@ -6,9 +6,9 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "neotags.fullname" . | trunc 55 | trimSuffix "-" }}-migrate
+  name: {{ include "moose.fullname" . | trunc 55 | trimSuffix "-" }}-migrate
   labels:
-    {{- include "neotags.labels" . | nindent 4 }}
+    {{- include "moose.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
@@ -50,7 +50,7 @@ spec:
           resources: {{- toYaml .Values.databaseMigration.resources | nindent 12 }}
           {{- if (default dict .Values.databaseCA).configMap }}
           volumeMounts:
-            - { name: database-ca, mountPath: /etc/neotags/database-ca, readOnly: true }
+            - { name: database-ca, mountPath: /etc/moose/database-ca, readOnly: true }
           {{- end }}
       {{- with (default dict .Values.databaseCA).configMap }}
       volumes:

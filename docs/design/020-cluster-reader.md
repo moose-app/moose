@@ -1,4 +1,4 @@
-# neotags — Design 020: Read-only cluster component
+# Moose — Design 020: Read-only cluster component
 
 Status: **built** (reader, queue, `k8s_read`, chart); not yet run on a real cluster (§8) · Date: 2026-12-26 · Builds on: 004 (shared state), 006 (alert triage), 015 (the relay port)
 
@@ -60,7 +60,7 @@ Redaction (`integrations/redact.ts`) runs in the reader before a result leaves t
 
 - **Keys**: one Bearer key per cluster, at least 32 characters, different from every other key the bot accepts, plus an optional next key for a rotation; compared in constant time. The key decides the cluster and every store key contains the cluster, so a key cannot see another cluster's queries or answer them.
 - **Replicas**: a run waits on one Pod while the reader polls another. With Redis: a list per cluster and a key per query and per result, all with a TTL; handing out is `LPOP`, taking a result is one script. A query is handed out at most once; one lost on the way ends as "unavailable" for its run, which may ask again.
-- **No memory fallback** when Redis is configured and failing (as 015 §5.4): polls get 503, `k8s_read` answers "unavailable", and `neotags_shared_state_errors_total{op="cluster_read"}` counts it. Without Redis: memory and one replica, as the chart enforces.
+- **No memory fallback** when Redis is configured and failing (as 015 §5.4): polls get 503, `k8s_read` answers "unavailable", and `moose_shared_state_errors_total{op="cluster_read"}` counts it. Without Redis: memory and one replica, as the chart enforces.
 - **Liveness**: a cluster is up while its reader has polled in the last 60 s. When it is not, `k8s_read` answers at once.
 
 ## 5. The tool

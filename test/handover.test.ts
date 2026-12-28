@@ -78,7 +78,7 @@ it("escapes what people and models wrote", () => {
 });
 
 it("is off by default, needs the database, and is never the model's choice", () => {
-  const load = (config: string) => loadConfig({ NEOTAGS_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" }, () => config);
+  const load = (config: string) => loadConfig({ MOOSE_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" }, () => config);
   expect(load("{}").handover.enabled).toBe(false);
   expect(() => load("handover: { enabled: true }")).toThrow("needs database");
   const routes = (on: boolean) =>
@@ -92,8 +92,8 @@ it("is off by default, needs the database, and is never the model's choice", () 
   for (const text of ["handover to <@U2> please", "how do we do handover?"]) expect(route.triggers.some((t) => t.test(text)), text).toBe(false);
 });
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 
 describe.skipIf(!admin)("handover on PostgreSQL", () => {
   const name = `t_${randomBytes(6).toString("hex")}`;

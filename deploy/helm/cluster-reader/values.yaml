@@ -1,4 +1,4 @@
-# One release per cluster (docs/design/020-cluster-reader.md). It runs the neotags image with another command.
+# One release per cluster (docs/design/020-cluster-reader.md). It runs the Moose image with another command.
 image:
   repository: ""             # required, e.g. ghcr.io/<owner>/<repo>
   tag: ""                    # required

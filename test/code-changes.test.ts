@@ -416,5 +416,5 @@ it("is off without its block, and refuses to start half configured", () => {
   dirs.push(dir);
   const path = join(dir, "c.yaml");
   writeFileSync(path, "codeChanges:\n  repos:\n    app: { project: group/app }\n");
-  expect(() => loadConfig({ ...env, NEOTAGS_CONFIG: path })).toThrow(/database[\s\S]*gitlab[\s\S]*runner[\s\S]*sre/);
+  expect(() => loadConfig({ ...env, MOOSE_CONFIG: path })).toThrow(/database[\s\S]*gitlab[\s\S]*runner[\s\S]*sre/);
 });

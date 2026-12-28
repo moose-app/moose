@@ -1,4 +1,4 @@
-# neotags — Design 014: Connected Moose
+# Moose — Design 014: Connected Moose
 
 Status: **Draft**; 015's phase 1 (relay, triage consult) is built · Date: 2026-12-14 · Builds on: 004 (shared state), 006 (alert triage), 015-peer-agents (the peer wire contract and relay) · Amended by: [019](019-state-store-and-coding-runners.md) (§4 storage, §15; an exception to §6 and §10's read-only rule, for coding jobs only)
 

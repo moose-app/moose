@@ -24,7 +24,7 @@ const flushed = async (): Promise<ReadableSpan[]> => {
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key" };
 const cfgFor = (extra = "") =>
-  loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true, thinkingLevelMap: { max: max } }
@@ -532,12 +532,12 @@ describe("job run spans", () => {
     const res = await runJob(req(), { caller: "job", traceparent: `00-${parent.traceId}-${parent.spanId}-01` });
     expect(res).toMatchObject({ state: "done", output: good, traceId: parent.traceId });
     const spans = await flushed();
-    const run = spans.find((s) => s.attributes["neotags.run.id"] === res.runId)!;
+    const run = spans.find((s) => s.attributes["moose.run.id"] === res.runId)!;
     expect(run.name).toBe("invoke_agent job");
     expect(run.attributes).toMatchObject({
       "gen_ai.agent.name": "job",
-      "neotags.routine.name": "daily-triage",
-      "neotags.routine.period": "2026-11-18T01:00:00Z",
+      "moose.routine.name": "daily-triage",
+      "moose.routine.period": "2026-11-18T01:00:00Z",
       "session.id": "job:daily-triage:2026-11-18T01:00:00Z",
     });
     expect(run.spanContext().traceId).toBe(parent.traceId);

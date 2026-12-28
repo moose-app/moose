@@ -1,8 +1,8 @@
-# neotags — Design 002: OpenObserve assistant gateway contract
+# Moose — Design 002: OpenObserve assistant gateway contract
 
 Status: **v5** · Date: 2026-11-12 (v2: upstream o2-ai paths and error body, no turn-id header, user email optional; v3: the gateway's choices, §6; v4: `x-o2-user-token` and querying as the user, §1, §2, §7; v5: the token's lifetime bounds the run, HTTP errors are O2's answer, the run lists tools itself, §2, §7)
 
-The OpenObserve (O2) enterprise AI assistant panel can be pointed at an external agent. O2 forwards each chat turn to `POST {O2_AGENT_URL}/o2_agent/{agent}/query/stream` and pipes the agent's `text/event-stream` response **byte for byte** to the browser, so this document is the contract between the neotags O2 entry (`src/entries/o2.ts`) and the O2 web panel.
+The OpenObserve (O2) enterprise AI assistant panel can be pointed at an external agent. O2 forwards each chat turn to `POST {O2_AGENT_URL}/o2_agent/{agent}/query/stream` and pipes the agent's `text/event-stream` response **byte for byte** to the browser, so this document is the contract between the Moose O2 entry (`src/entries/o2.ts`) and the O2 web panel.
 
 It was derived from the O2 sources (`web/src/components/O2AIChat.reducer.ts`, `O2AIChat.framing.ts`, `O2AIChat.navigation.ts`, `O2AIChat.toolcall.ts`, `web/src/composables/useAiChat.ts`, `useChatStream.ts`, `src/api/management/src/request/ai/chat.rs`) and checked by feeding the fixtures in `test/fixtures/o2/` through the panel's reducer. `test/o2-fixtures.test.ts` checks the fixtures against the rules below; gateway tests should reuse the fixtures.
 
@@ -18,14 +18,14 @@ Headers (lower-case on the wire):
 
 | Header | Required | Meaning |
 |---|---|---|
-| `x-o2-agent-key` | yes | Shared secret between O2 and neotags; compare in constant time. |
+| `x-o2-agent-key` | yes | Shared secret between O2 and Moose; compare in constant time. |
 | `x-o2-user-email` | optional | The asking user: the user O2 authenticated for this request (older O2 builds parsed it from the user's credentials). It is absent when O2 has none. Audit and rate limiting only, never an authorization input. Rate-limit by session id when it is absent. |
 | `x-o2-user-token` | optional | `o2ut.<claims>.<mac>`: a short-lived (15 minutes), read-only token O2 signs for this turn's user and page org. Stream requests only (not cancel or feedback); absent when O2 cannot sign one. Used only with `o2Gateway.auth: user` (§7). |
 | `x-o2-assistant-session-id` | yes in practice | UUID (lower-case, validated by O2). One chat panel conversation. The panel always sends one. |
 | `traceparent` | optional | W3C trace context; parent the `invoke_agent` span on it when it is sampled, else link it (§6). |
 | `user-agent` | optional | Browser user agent. |
 
-There is no turn id. With persistence off, O2 neither forwards `x-o2-assistant-turn-id` nor fills `turn_id`, so neotags generates its own run id.
+There is no turn id. With persistence off, O2 neither forwards `x-o2-assistant-turn-id` nor fills `turn_id`, so Moose generates its own run id.
 
 O2 must not forward the user's `Authorization` or cookies. Treat any that arrive as an error in the O2 build, not as credentials. The user token is not the user's credential: O2 issues it for the assistant alone, and only O2 can check it.
 
@@ -37,10 +37,10 @@ Body (`QueryRequest`; every field is always present, absent values are `null`):
 | `history` | `{role, content}[]` \| null | Earlier messages in order, `role` is `user` or `assistant`. Text only: tool calls and results are not replayed, and assistant `content` may contain panel notices ("Navigated to …", error text). |
 | `context` | object | The page context, see below. Untrusted user-controlled data. |
 | `images` | `{data, mime_type, filename}[]` \| null | Pasted images, base64. Read when `agent.images.enabled` (design 012): checked in code, the type taken from the bytes, given to a vision model for this turn only; otherwise ignored, and the model is told the user attached images it cannot see. `mime_type` is not trusted. |
-| `model` | string \| null | Ignored; neotags picks the model. |
+| `model` | string \| null | Ignored; Moose picks the model. |
 | `turn_id`, `known_seq`, `known_opencode_session_id`, `session_epoch` | null | O2 server-side persistence fields; null because persistence stays off. |
 | `mcps`, `clis`, `skills` | null | O2-pushed toolsets; not used. |
-| `confirm_timeout_secs` | number \| null | For `confirmation_required`, which neotags does not use. |
+| `confirm_timeout_secs` | number \| null | For `confirmation_required`, which Moose does not use. |
 
 `context` is the active page provider's object only (no merge with the default provider), plus `user_timezone` (IANA name) and `org_id` added by O2:
 
@@ -55,7 +55,7 @@ Body (`QueryRequest`; every field is always present, absent values are `null`):
 | `currentQuery`, `searchMode`, `selectedTrace{traceId,traceStartTime,traceEndTime}` | traces | Trace search state. |
 | `timeRange{type, relativeTimePeriod?, startTime, endTime}` | logs, traces | `startTime`/`endTime` in microseconds, already resolved for relative ranges. |
 
-Other pages (alerts, dashboards, pipelines, incidents) add their own keys. A context carrying `incident_id` may be replaced by O2 with an RCA context when incident RCA is enabled; neotags treats it as opaque page data.
+Other pages (alerts, dashboards, pipelines, incidents) add their own keys. A context carrying `incident_id` may be replaced by O2 with an RCA context when incident RCA is enabled; Moose treats it as opaque page data.
 
 ## 2. Response before the stream
 
@@ -70,7 +70,7 @@ Only when the turn cannot start. JSON body in o2-ai's shape, `{"detail": {"code"
 | 503 | `unavailable` | Shutting down or draining. Add `Retry-After`. |
 | 503 | `user_auth_unavailable` | `o2Gateway.auth: user` only: no usable `x-o2-user-token` (missing, not the token's shape, no readable `exp`), a token that expires too soon (§7), or the page org (`context.org_id`) is missing or not in `o2Gateway.orgs`. The `message` says which. No `Retry-After`: asking again only helps once O2 sends a token. |
 
-The O2 client turns this into its own response to the browser, `{"code": <status>, "error": "<message>", "error_code": "<code>"}`, with the same status (502 when neotags is unreachable). The panel shows a generic "server error (status)" for anything except 429 (and 403, which it words as "you are not authorized", so never return 403). The O2 side must keep 429 and `error_code` intact for the turn-limit behaviour.
+The O2 client turns this into its own response to the browser, `{"code": <status>, "error": "<message>", "error_code": "<code>"}`, with the same status (502 when Moose is unreachable). The panel shows a generic "server error (status)" for anything except 429 (and 403, which it words as "you are not authorized", so never return 403). The O2 side must keep 429 and `error_code` intact for the turn-limit behaviour.
 
 An unavailable model is not a pre-stream error: the run answers with the degraded "context pack" reply over a normal stream.
 
@@ -125,7 +125,7 @@ Example of each: `test/fixtures/o2/events/`. Full streams: `test/fixtures/o2/str
 - `action: "load_query"`: `resource_type` is `logs` or `traces`; `target` is `{query, sql_mode: true, stream: [names], from, to}` with `from`/`to` in microseconds (or `period`, e.g. `15m`). PromQL to the metrics page is not supported in v1.
 - `action: "navigate_direct"`: `resource_type` `alert` | `dashboard` | `pipeline` with `target.{alert_id|dashboard_id|pipeline_id, name?, folder?}`, or `target.path` (with `target.query`, merged into the URL query) for any other `resource_type`.
   - `dashboard` opens `/dashboards/view?dashboard=<id>&folder=<folder>`. `folder` must be the dashboard's real folder id (default `default`): the page checks access by it, and saves the dashboard to it when it fixes duplicate panel ids.
-  - `alert` with an `alert_id` opens the alert **in its editor** (`/alerts?action=update`). neotags never sends it: an alert's status page is `target.path` `/alerts/detail/<alert_id>` with `target.query.folder`, under `resource_type: "alerts"`; the list is `/alerts`, the history `/alerts/history`.
+  - `alert` with an `alert_id` opens the alert **in its editor** (`/alerts?action=update`). Moose never sends it: an alert's status page is `target.path` `/alerts/detail/<alert_id>` with `target.query.folder`, under `resource_type: "alerts"`; the list is `/alerts`, the history `/alerts/history`.
 - Auto-navigation is on by default in the panel, so this event **moves the user's page immediately**. Send it only when the user asked to open or run something, at most once, as the last event before `complete`. Same current-org rule as `call_args`.
 
 ### `complete`
@@ -150,7 +150,7 @@ Example of each: `test/fixtures/o2/events/`. Full streams: `test/fixtures/o2/str
 
 Both require `x-o2-agent-key` and use the §2 error body. Upstream does not pin these two paths; they sit under the same `/o2_agent` prefix.
 
-## 6. How neotags fills the contract
+## 6. How Moose fills the contract
 
 Choices the contract left to the O2 entry (`src/entries/o2.ts`, `o2-stream.ts`, `o2-events.ts`):
 
@@ -194,5 +194,5 @@ By default (`auth: service`) every run queries O2 through the MCP servers' confi
   | 404 | the server no longer knows the MCP session (it restarted) | nothing: one reconnect and retry |
   | other (400, 429, 5xx) | O2's answer to this call | the status and the start of O2's body, redacted; for 429, not to retry now. No retry |
   None of them marks the shared client down. The same rule holds on the shared client, except that 401 and 403 there are the service account's and count as the connection (reconnect, then down); only network errors, a closed connection and 404 are retried.
-- **Secrecy.** The token is kept out of the prompt, the page context, logs, audit lines and spans; on the run's input it is wrapped so that serializing it shows `[REDACTED]`, and `redact()` replaces any `o2ut.` token. The `invoke_agent` span carries `neotags.o2.auth` (`user` or `service`).
+- **Secrecy.** The token is kept out of the prompt, the page context, logs, audit lines and spans; on the run's input it is wrapped so that serializing it shows `[REDACTED]`, and `redact()` replaces any `o2ut.` token. The `invoke_agent` span carries `moose.o2.auth` (`user` or `service`).
 - **Unchanged.** The tool guard (`allowTools`, `innerAllow`, `argAllow`, query limits), the current-org rules of §6, and rate limiting by `x-o2-user-email` (`agent.concurrency.exemptUsers` for an eval account). Slack and job runs always use the service account.

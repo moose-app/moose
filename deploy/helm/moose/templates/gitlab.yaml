@@ -2,14 +2,14 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "neotags.fullname" . }}-gitlab
-  labels: {{- include "neotags.labels" . | nindent 4 }}
+  name: {{ include "moose.fullname" . }}-gitlab
+  labels: {{- include "moose.labels" . | nindent 4 }}
 spec:
   type: ClusterIP
-  selector: {{- include "neotags.selectorLabels" . | nindent 4 }}
+  selector: {{- include "moose.selectorLabels" . | nindent 4 }}
   ports:
     - name: gitlab
-      port: {{ include "neotags.gitlabPort" . }}
+      port: {{ include "moose.gitlabPort" . }}
       targetPort: gitlab
 {{- if (.Values.gitlabIngress | default dict).enabled }}
 ---
@@ -17,8 +17,8 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "neotags.fullname" . }}-gitlab
-  labels: {{- include "neotags.labels" . | nindent 4 }}
+  name: {{ include "moose.fullname" . }}-gitlab
+  labels: {{- include "moose.labels" . | nindent 4 }}
   {{- with .Values.gitlabIngress.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -37,7 +37,7 @@ spec:
             pathType: Exact
             backend:
               service:
-                name: {{ include "neotags.fullname" . }}-gitlab
+                name: {{ include "moose.fullname" . }}-gitlab
                 port: { name: gitlab }
 {{- end }}
 {{- end }}

@@ -18,12 +18,12 @@ From a clone to a first answer in Slack. The fastest path is socket mode: Moose 
 
 ## 2. Configure
 
-Secrets come from env vars, everything else from the YAML file named by `NEOTAGS_CONFIG`. `config/neotags.yaml` is git-ignored.
+Secrets come from env vars, everything else from the YAML file named by `MOOSE_CONFIG`. `config/moose.yaml` is git-ignored.
 
 ```sh
 git clone https://github.com/<owner>/<repo>.git && cd <repo>
 npm ci
-cat > config/neotags.yaml <<'YAML'
+cat > config/moose.yaml <<'YAML'
 bot: { name: moose }
 slack: { mode: socket }
 llm:
@@ -32,13 +32,13 @@ llm:
 onyx:
   baseUrl: https://onyx.example.com     # delete the onyx block if you have none
 YAML
-export NEOTAGS_CONFIG=config/neotags.yaml
+export MOOSE_CONFIG=config/moose.yaml
 export SLACK_BOT_TOKEN=xoxb-... SLACK_APP_TOKEN=xapp-...
 export LLM_API_KEY=...        # if the endpoint needs one
 export ONYX_API_KEY=...       # with onyx
 ```
 
-Every key, with its default, is in [`config/neotags.example.yaml`](../config/neotags.example.yaml). The bot does not read `.env` files.
+Every key, with its default, is in [`config/moose.example.yaml`](../config/moose.example.yaml). The bot does not read `.env` files.
 
 ## 3. Run
 
@@ -46,7 +46,7 @@ Every key, with its default, is in [`config/neotags.example.yaml`](../config/neo
 npm run dev
 ```
 
-The log ends with `neotags started`, and `curl localhost:3000/healthz` answers `ok`. In socket mode `/healthz` is green even while the Slack connection is down, so watch for `slack socket` warnings.
+The log ends with `moose started`, and `curl localhost:3000/healthz` answers `ok`. In socket mode `/healthz` is green even while the Slack connection is down, so watch for `slack socket` warnings.
 
 ## 4. First answer
 
@@ -72,7 +72,7 @@ You need an image. The [Build Image workflow](deployment.md) of your fork pushes
 
 ```sh
 kubectl create namespace moose
-kubectl -n moose create secret generic neotags-secrets \
+kubectl -n moose create secret generic moose-secrets \
   --from-literal=SLACK_BOT_TOKEN=xoxb-... --from-literal=SLACK_APP_TOKEN=xapp-... \
   --from-literal=LLM_API_KEY=... --from-literal=ONYX_API_KEY=...
 ```
@@ -88,8 +88,8 @@ config:
 ```
 
 ```sh
-helm upgrade --install neotags deploy/helm/neotags -n moose -f my-values.yaml
-kubectl -n moose logs deploy/neotags -f
+helm upgrade --install moose deploy/helm/moose -n moose -f my-values.yaml
+kubectl -n moose logs deploy/moose -f
 ```
 
 For events over HTTP, leave `config.slack.mode` out, put `SLACK_SIGNING_SECRET` in the Secret and set `ingress: { enabled: true, host: moose.example.com }` (plus `className` and `tls` for your controller); the manifest's `request_url` is `https://<host>/slack/events`.
@@ -98,7 +98,7 @@ The config under `config:` is the same as the local file. More on the chart (AWS
 
 ## Turn on optional features
 
-Each is off until configured. In Helm, config keys go under `config:`, except `routines`, which is a top-level value, and env vars go in the `neotags-secrets` Secret, except `DATABASE_MIGRATION_URL`.
+Each is off until configured. In Helm, config keys go under `config:`, except `routines`, which is a top-level value, and env vars go in the `moose-secrets` Secret, except `DATABASE_MIGRATION_URL`.
 
 | Feature | Turn on with | Also needs | Guide |
 |---|---|---|---|
@@ -111,7 +111,7 @@ Each is off until configured. In Helm, config keys go under `config:`, except `r
 | Alert admission | `admission.enabled` | `jobsApi`, `O2_ADMISSION_KEY` | [Design 013](design/013-alert-admission.md) |
 | Sandboxed commands | chart `executor.enabled` (sets `sandbox`) | The executor image | [Agent runs](agent-runs.md#command-execution-agent-runs), [executor](../executor/README.md) |
 | Peer agents, cluster reads | `peers`, `clusterReaders` | The relay port; a reader per cluster | [Agent runs](agent-runs.md) |
-| PostgreSQL features | `database.urlFromEnv`, chart `databaseMigration.enabled: true` | `DATABASE_URL`; `DATABASE_MIGRATION_URL` in a separate Secret named by `databaseMigration.existingSecret`, never `neotags-secrets` | [Database](database.md) |
+| PostgreSQL features | `database.urlFromEnv`, chart `databaseMigration.enabled: true` | `DATABASE_URL`; `DATABASE_MIGRATION_URL` in a separate Secret named by `databaseMigration.existingSecret`, never `moose-secrets` | [Database](database.md) |
 | Write controls | `writeControls.sre`, `notifyChannel` | Database; two SREs | [Write controls](write-controls.md) |
 | Restarts with approval | `actions.clusters` | Database, catalog, executor chart | [Actions](actions.md) |
 | GitLab comments | `gitlab` | Database, `GITLAB_TOKEN`, `GITLAB_WEBHOOK_SECRET` | [GitLab](gitlab.md) |
@@ -120,4 +120,4 @@ Each is off until configured. In Helm, config keys go under `config:`, except `r
 | LLM traces | `OTEL_EXPORTER_OTLP_*` (chart `otel.endpoint`) | A collector or backend | [LLM](llm.md#llm-traces-openobserve--langfuse) |
 | Web console | `tasksApi.callers` | Database, console chart | [Console](../console/README.md) |
 
-To switch a knowledge skill off: `skills.disabled: [kb-ask]` or `NEOTAGS_DISABLED_SKILLS=kb-ask`.
+To switch a knowledge skill off: `skills.disabled: [kb-ask]` or `MOOSE_DISABLED_SKILLS=kb-ask`.

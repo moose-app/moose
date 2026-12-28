@@ -169,7 +169,7 @@ describe("skill pack loader", () => {
     expect(packsVersion([index.get("b-pack")!, index.get("a-pack")!, index.get("c-pack")!])).toBe("a-pack@2,b-pack@0.4.0,c-pack");
     expect(packsVersion([])).toBeUndefined();
     const cfg = loadConfig({
-      SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f",
+      SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f",
     }, () => `skillPacks:\n  dir: ${dir}\n  packs: [a-pack, b-pack, missing]\nagent:\n  entries:\n    o2: [b-pack, a-pack]\n    job: [missing]\n`);
     expect(entryVersions(cfg, index)).toEqual({ o2: "a-pack@2,b-pack@0.4.0", job: undefined });
   });
@@ -213,7 +213,7 @@ describe("skill pack tools", () => {
 
 describe("agent config", () => {
   const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-  const cfgFor = (yaml: string) => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => yaml);
+  const cfgFor = (yaml: string) => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => yaml);
 
   it("defaults to the design's budgets", () => {
     const c = cfgFor("");
@@ -230,21 +230,21 @@ describe("agent config", () => {
     expect(c.skillPacks).toEqual({ packs: [], refs: {}, maxFileKb: 256 });
   });
 
-  it("accepts the commented agent / skillPacks example in config/neotags.example.yaml", () => {
-    const lines = readFileSync("config/neotags.example.yaml", "utf8").split("\n");
+  it("accepts the commented agent / skillPacks example in config/moose.example.yaml", () => {
+    const lines = readFileSync("config/moose.example.yaml", "utf8").split("\n");
     const from = lines.findIndex((l) => l.startsWith("# agent:"));
     const to = lines.findIndex((l) => l.startsWith("logLevel:"));
     expect(from).toBeGreaterThan(0);
     const block = lines.slice(from, to).map((l) => l.slice(2).replace(/\s+#.*$/, "")).join("\n");
-    const c = loadConfig({ ...base, MOOSE_JOB_KEY: "k", REDIS_URL: "redis://redis.example.com:6379", NEOTAGS_CONFIG: "f" }, () => block);
+    const c = loadConfig({ ...base, MOOSE_JOB_KEY: "k", REDIS_URL: "redis://redis.example.com:6379", MOOSE_CONFIG: "f" }, () => block);
     expect(c.agent.entries.o2).toEqual(["o2-query-assistant"]);
     expect(c.routines["example-daily"]).toMatchObject({ kind: "agent", trigger: { timeZone: "Asia/Shanghai" } });
-    expect(c.skillPacks).toMatchObject({ dir: "/etc/neotags/skills", refs: { "some-pack": ["method.md", "data/table.json"] } });
+    expect(c.skillPacks).toMatchObject({ dir: "/etc/moose/skills", refs: { "some-pack": ["method.md", "data/table.json"] } });
     expect(c.secrets.redisUrl).toBe("redis://redis.example.com:6379");
   });
 
   it("requires entry packs to be mounted whole", () => {
-    const ok = cfgFor("agent:\n  entries: { o2: [o2-query-assistant] }\nskillPacks:\n  dir: /etc/neotags/skills\n  packs: [o2-query-assistant]\n");
+    const ok = cfgFor("agent:\n  entries: { o2: [o2-query-assistant] }\nskillPacks:\n  dir: /etc/moose/skills\n  packs: [o2-query-assistant]\n");
     expect(ok.agent.entries.o2).toEqual(["o2-query-assistant"]);
     expect(() => cfgFor("agent:\n  entries: { o2: [nope] }\n")).toThrow(/nope.*is not in skillPacks.packs/);
     expect(() => cfgFor("agent:\n  entries: { github: [x] }\n")).toThrow();

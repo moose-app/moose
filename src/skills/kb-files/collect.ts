@@ -7,7 +7,7 @@ import type { SkillContext } from "../types.js";
 import { WriteRefused } from "../../write-controls/gate.js";
 
 /** Slack file ids are stable, so sharing or collecting the same file again updates the same KB entry. */
-export const fileDocId = (fileId: string) => `neotags-file-${fileId}`;
+export const fileDocId = (fileId: string) => `moose-file-${fileId}`;
 
 /** Input cap for one file summary, whatever the prompt budget allows. */
 const MAX_SUMMARY_INPUT_CHARS = 80_000;
@@ -136,7 +136,7 @@ export async function collectFiles(files: SharedFile[], ctx: SkillContext, src: 
           shared_by: sharedBy,
           recorded_by: src.recordedBy,
           slack_user: src.actorId,
-          origin: "neotags",
+          origin: "moose",
           source_visibility: src.isPrivate ? "private-channel" : "public-channel",
           schema_version: FILE_SCHEMA_VERSION,
           truncated: String(ex.truncated),

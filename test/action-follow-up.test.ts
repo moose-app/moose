@@ -254,7 +254,7 @@ it("counts only a turn for the worse as worse", () => {
 });
 
 // Against a real PostgreSQL, as test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 
 describe.skipIf(!admin)("follow-ups on PostgreSQL", () => {
   const name = `fup_${randomBytes(6).toString("hex")}`;

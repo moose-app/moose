@@ -363,7 +363,7 @@ describe("triageSlack thread", () => {
   // A thread past one page of replies: its triage reply sits deep in it, the question at its end.
   it("keeps the first message, the bot's metadata replies and the latest messages, however long the thread", async () => {
     const all: SlackMessageLike[] = Array.from({ length: 1200 }, (_, i) => ({ ts: `1796549775.${String(i).padStart(6, "0")}`, user: "U5", text: `m${i}` }));
-    all[500] = { ...all[500]!, user: BOT, metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: "f" } } };
+    all[500] = { ...all[500]!, user: BOT, metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: "f" } } };
     const replies = async (a: { cursor?: string }) => {
       const from = Number(a.cursor ?? 0);
       return { messages: all.slice(from, from + 200), ...(from + 200 < all.length && { response_metadata: { next_cursor: String(from + 200) } }) };
@@ -413,7 +413,7 @@ triage:
     - { baseUrl: ${LIVE}, orgs: { default: o2live } }
   burst: { quietSec: 0 }
 `;
-const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" };
 const cfg = loadConfig(env, () => cfgYaml);
 
 /**
@@ -564,7 +564,7 @@ describe("TriageService", () => {
     const key = recordKey(alert);
     expect(key).toMatch(/^triage\/2026-12-06\/3N41mN98noPaX3Ie15ZkXSLujKB-[0-9a-f]{16}$/);
     expect(calls.map((c) => c.op)).toEqual(["reply", "update", "update"]);
-    expect(calls[0]).toMatchObject({ channel: "C1", ts: alert.ts, metadata: { event_type: "neotags_triage" } });
+    expect(calls[0]).toMatchObject({ channel: "C1", ts: alert.ts, metadata: { event_type: "moose_triage" } });
     expect(blockText(calls[1]!.m!)).toContain("First look");
     expect(blockText(calls[2]!.m!)).toContain("*Real alert*");
     expect(blockText(calls[2]!.m!)).toContain(`${key}|up`);
@@ -751,18 +751,18 @@ describe("TriageService", () => {
       expect(root.attributes).toMatchObject({
         "gen_ai.agent.name": "triage",
         "gen_ai.conversation.id": `triage:${key.slice(7)}`,
-        "neotags.triage.record": key,
-        "neotags.triage.identity": "o2",
-        "neotags.triage.requested": false,
-        "neotags.alert.name": "[obs]_CollectorRestarted",
-        "neotags.alert.id": "3N41mN98noPaX3Ie15ZkXSLujKB",
-        "neotags.alert.priority": 3,
-        "neotags.triage.outcome": "triaged",
-        "neotags.triage.first_look.state": "done",
-        "neotags.triage.full.state": "done",
-        "neotags.triage.verdict": "real",
-        "neotags.triage.revision": "revised",
-        "neotags.triage.threads": 1,
+        "moose.triage.record": key,
+        "moose.triage.identity": "o2",
+        "moose.triage.requested": false,
+        "moose.alert.name": "[obs]_CollectorRestarted",
+        "moose.alert.id": "3N41mN98noPaX3Ie15ZkXSLujKB",
+        "moose.alert.priority": 3,
+        "moose.triage.outcome": "triaged",
+        "moose.triage.first_look.state": "done",
+        "moose.triage.full.state": "done",
+        "moose.triage.verdict": "real",
+        "moose.triage.revision": "revised",
+        "moose.triage.threads": 1,
       });
       expect(root.events.map((e) => e.name)).toEqual(["reply.pending", "reply.first_look", "reply.final"]);
       expect(String(root.attributes["gen_ai.input.messages"])).toContain("is firing");
@@ -782,7 +782,7 @@ describe("TriageService", () => {
       const [rate] = (await flushed()).filter((s) => s.name === "triage.rate");
       expect(rate!.spanContext().traceId).toBe(traceId);
       expect(rate!.parentSpanContext?.spanId).toBe(spanId);
-      expect(rate!.attributes).toMatchObject({ "neotags.triage.record": key, "neotags.triage.rating": "up", "user.id": "U1" });
+      expect(rate!.attributes).toMatchObject({ "moose.triage.record": key, "moose.triage.rating": "up", "user.id": "U1" });
     });
 
     it("marks a triage neither run answered as failed, without content unless it is captured", async () => {
@@ -791,8 +791,8 @@ describe("TriageService", () => {
       await settle(t);
       const { root } = await rootOf();
       expect(root.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "the runs didn't start" });
-      expect(root.attributes["neotags.triage.outcome"]).toBe("failed");
-      expect(root.attributes["neotags.triage.verdict"]).toBeUndefined();
+      expect(root.attributes["moose.triage.outcome"]).toBe("failed");
+      expect(root.attributes["moose.triage.verdict"]).toBeUndefined();
       expect(root.attributes["gen_ai.input.messages"]).toBeUndefined();
     });
 
@@ -809,7 +809,7 @@ describe("TriageService", () => {
       await settle(t);
       const { root } = await rootOf();
       expect(root.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "registry down" });
-      expect(root.attributes).toMatchObject({ "neotags.triage.outcome": "triaged", "neotags.triage.verdict": "real", "error.type": "error" });
+      expect(root.attributes).toMatchObject({ "moose.triage.outcome": "triaged", "moose.triage.verdict": "real", "error.type": "error" });
     });
 
     it("gives a first look shown alone no revision, even when its output has one", async () => {
@@ -817,8 +817,8 @@ describe("TriageService", () => {
       await t.onAlert(alert);
       await settle(t);
       const { root } = await rootOf();
-      expect(root.attributes).toMatchObject({ "neotags.triage.outcome": "first_look_only", "neotags.triage.verdict": "duplicate" });
-      expect(root.attributes["neotags.triage.revision"]).toBeUndefined();
+      expect(root.attributes).toMatchObject({ "moose.triage.outcome": "first_look_only", "moose.triage.verdict": "duplicate" });
+      expect(root.attributes["moose.triage.revision"]).toBeUndefined();
     });
 
     it("still records a rating from a button without a traceparent, as its own trace", async () => {
@@ -826,7 +826,7 @@ describe("TriageService", () => {
       expect(await t.onRate(`${recordKey(alert)}|down`, "U1", { channel: "C1" })).toContain("👎");
       const [rate] = (await flushed()).filter((s) => s.name === "triage.rate");
       expect(rate!.parentSpanContext).toBeUndefined();
-      expect(rate!.attributes).toMatchObject({ "neotags.triage.record": recordKey(alert), "neotags.triage.rating": "down" });
+      expect(rate!.attributes).toMatchObject({ "moose.triage.record": recordKey(alert), "moose.triage.rating": "down" });
     });
   });
 
@@ -936,8 +936,8 @@ describe("alert bursts", () => {
     expect(rec.groups).toHaveLength(20);
     const root = (await flushed()).filter((s) => s.name === "triage");
     expect(root).toHaveLength(1);
-    expect(root[0]!.attributes["neotags.triage.groups"]).toBe(20);
-    expect(root[0]!.attributes["neotags.triage.group_keys"]).toEqual(posts.map((p) => p.groupKey));
+    expect(root[0]!.attributes["moose.triage.groups"]).toBe(20);
+    expect(root[0]!.attributes["moose.triage.group_keys"]).toEqual(posts.map((p) => p.groupKey));
 
     // The burst closed when its full run started: the alert's next firing leads a triage of its own.
     await t.onAlert(storm(21)[20]!);
@@ -983,7 +983,7 @@ describe("alert bursts", () => {
     const leader = { triage: firingKey(posts[0]!), record: recordKey(posts[0]!) };
     expect(leader.record).toMatch(/^triage\/2026-12-05\//);
     const memberReply = calls.find((c) => c.op === "reply" && c.ts === posts[2]!.ts)!;
-    expect(memberReply.metadata).toEqual({ event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(posts[2]!), ...leader } });
+    expect(memberReply.metadata).toEqual({ event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(posts[2]!), ...leader } });
 
     expect(await t.onFollowUp({ channel: "C1", threadTs: posts[2]!.ts, ts: "1796549950.000001", user: "U7", text: "why real?", botUserId: BOT })).toBe(true);
     await settle(t);
@@ -1073,7 +1073,7 @@ describe("alert bursts", () => {
     // A 50 ms gap on the real clock: the pacer sleeps with node:timers/promises, which vitest's fake timers don't drive.
     const s = triageSlack(api, 50);
     const m = { text: "t", blocks: [] };
-    const meta = { event_type: "neotags_triage", event_payload: {} };
+    const meta = { event_type: "moose_triage", event_payload: {} };
     const start = Date.now();
     await Promise.all([s.reply("C1", "1.0", m, meta), s.reply("C1", "2.0", m, meta), s.reply("C1", "3.0", m, meta), s.update("C1", "1.1", m), s.reply("C2", "4.0", m, meta)]);
     const at = (op: string) => times.filter(([k]) => k === op).map(([, t]) => t - start);
@@ -1240,7 +1240,7 @@ describe("alert bursts", () => {
         expect(lines.some(([m]) => m === "triage: burst never gathered; triaging the firing alone")).toBe(true);
         expect(blockText(calls.filter((c) => c.op === "update").at(-1)!.m!)).toContain("*Real alert*");
         // The member's reply first named the leader's triage; each update names what it shows now: its own.
-        expect(calls.filter((c) => c.op === "update").at(-1)!.metadata).toEqual({ event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(member!), record: recordKey(member!) } });
+        expect(calls.filter((c) => c.op === "update").at(-1)!.metadata).toEqual({ event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(member!), record: recordKey(member!) } });
 
         // The leader was only slow: it gathers now, but the member's own triage stays in the member's thread.
         release();
@@ -1485,8 +1485,8 @@ describe("follow-ups", () => {
 
     const replies = calls.filter((c) => c.op === "reply");
     expect(replies.map((c) => c.metadata)).toEqual([
-      { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } },
-      { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert), followup: true } },
+      { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } },
+      { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert), followup: true } },
     ]);
     const last = calls.at(-1)!;
     expect(last).toMatchObject({ op: "update", ts: "1796549800.000101" });
@@ -1544,10 +1544,10 @@ describe("follow-ups", () => {
     expect(await t.onFollowUp({ ...asked("what is this?"), channel: "C9" })).toBe(false);
     // Another app's message with our metadata names a record of its choosing: it isn't a triage reply.
     await state.remember(firingKey(alert), { v: 1, record: recordKey(alert), alert, evidence: [] });
-    said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549800.000500", user: "UOTHER", metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } } });
+    said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549800.000500", user: "UOTHER", metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } } });
     expect(await t.onFollowUp(asked("what is this?"))).toBe(false);
     // A bare mention in a triaged thread gets the router's help, not a model run with no question.
-    await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } });
+    await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } });
     expect(await t.onFollowUp(asked("  "))).toBe(false);
     expect(await t.onFollowUp(asked("what is this?"))).toBe(true);
     await settle(t);
@@ -1563,7 +1563,7 @@ describe("follow-ups", () => {
       const t = new TriageService({ cfg: c, runs, slack, state, log, now: () => at });
       const firing = firingKey(alert);
       await state.publish(firing, { seq: 1, rendered: renderPending("en"), shows: { firing, record: recordKey(alert) } });
-      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert) } });
+      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "moose_triage", event_payload: { v: 1, firing, record: recordKey(alert) } });
       expect(await t.onFollowUp(asked("what is this?"))).toBe(true);
       await settle(t);
       expect(runs.inputs).toHaveLength(0);
@@ -1579,7 +1579,7 @@ describe("follow-ups", () => {
     const again = `${firingKey(alert)}#again:1796549900.000001`;
     for (const firing of [firingKey(alert), again]) {
       await state.remember(firing, { v: 1, record: recordKey(alert, firing), alert, evidence: [] });
-      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert, firing) } });
+      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "moose_triage", event_payload: { v: 1, firing, record: recordKey(alert, firing) } });
     }
     expect(await t.onFollowUp(asked("and now?"))).toBe(true);
     await settle(t);
@@ -1696,7 +1696,7 @@ describe("triageSlack userName", () => {
 
 describe("the memory of a thread's triage, as handover reads it", () => {
   const BOT = "UBOT1";
-  const reply = (userId: string, payload: Record<string, unknown>) => ({ userId, metadata: { event_type: "neotags_triage", event_payload: { v: 1, ...payload } } });
+  const reply = (userId: string, payload: Record<string, unknown>) => ({ userId, metadata: { event_type: "moose_triage", event_payload: { v: 1, ...payload } } });
   const record = recordKey(alert);
   const memory = { v: 1 as const, record, alert, evidence: [] };
 

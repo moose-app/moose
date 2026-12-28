@@ -8,9 +8,9 @@ import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/
 import { createRedis, RedisDedupe, RedisSessionLock, SESSION_LOCK_RENEW_MS, SESSION_LOCK_TTL_MS } from "../src/state/redis.js";
 import { MemoryTriageState, RedisTriageState, POSTING_INBOX } from "../src/triage/state.js";
 
-// Against a real Redis or Valkey: NEOTAGS_TEST_REDIS_URL (CI runs one as a service), e.g.
-// docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:8.1-alpine; NEOTAGS_TEST_REDIS_URL=redis://127.0.0.1:6379
-const url = process.env.NEOTAGS_TEST_REDIS_URL;
+// Against a real Redis or Valkey: MOOSE_TEST_REDIS_URL (CI runs one as a service), e.g.
+// docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:8.1-alpine; MOOSE_TEST_REDIS_URL=redis://127.0.0.1:6379
+const url = process.env.MOOSE_TEST_REDIS_URL;
 const quiet = { info: () => {}, warn: () => {} };
 const clients: Redis[] = [];
 afterAll(() => clients.forEach((c) => c.disconnect()));
@@ -67,7 +67,7 @@ function submit(m: RunManager, sessionId: string): RunHandle {
 
 describe("redis config", () => {
   const load = (yaml: string, env: Record<string, string> = {}) =>
-    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", ...env }, () => yaml);
+    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", ...env }, () => yaml);
 
   it("is off unless configured", () => {
     expect(load("").secrets.redisUrl).toBeUndefined();
@@ -84,7 +84,7 @@ describe("redis config", () => {
 });
 
 it.runIf(process.env.CI)("has a Redis in CI", () => {
-  expect(url, "NEOTAGS_TEST_REDIS_URL").toBeTruthy();
+  expect(url, "MOOSE_TEST_REDIS_URL").toBeTruthy();
 });
 
 describe.runIf(url)("shared state on Redis", () => {

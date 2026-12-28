@@ -22,7 +22,7 @@ const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: J
 const yaml = (admission: string) => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }
 admission: ${admission}
 `;
-const cfgFor = (admission = "{ enabled: true }", env: Record<string, string> = {}) => loadConfig({ ...base, ...env, NEOTAGS_CONFIG: "f" }, () => yaml(admission));
+const cfgFor = (admission = "{ enabled: true }", env: Record<string, string> = {}) => loadConfig({ ...base, ...env, MOOSE_CONFIG: "f" }, () => yaml(admission));
 
 const log = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Pick<Logger, "info" | "warn" | "error">;
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(`./fixtures/admission/${name}`, import.meta.url), "utf8"));
@@ -168,11 +168,11 @@ describe("admission endpoint", () => {
     const { url, page } = await serve();
     const res = AdmissionResponse.parse(await (await post(url, { ...single(), deadline_ms: 300 })).json());
     expect(res.results.map((r) => [r.verdict, r.reason])).toEqual([["admit", "busy"]]);
-    expect(page()).toContain('neotags_admission_shed_total{reason="deadline"} 1');
+    expect(page()).toContain('moose_admission_shed_total{reason="deadline"} 1');
     await telemetry.flush();
     const root = exporter.getFinishedSpans().filter((s) => s.name === "invoke_agent admission").at(-1)!;
-    expect(root.attributes["neotags.admission.budget_ms"]).toBe(0);
-    expect(root.attributes["neotags.admission.shed"]).toBe("deadline");
+    expect(root.attributes["moose.admission.budget_ms"]).toBe(0);
+    expect(root.attributes["moose.admission.shed"]).toBe("deadline");
   });
 
   it("answers admit degraded when decide throws, and still ends the span", async () => {
@@ -184,19 +184,19 @@ describe("admission endpoint", () => {
     expect(r.status).toBe(200);
     const res = AdmissionResponse.parse(await r.json());
     expect(res.results.map((x) => [x.verdict, x.reason])).toEqual([["admit", "degraded"]]);
-    expect(page()).toContain('neotags_admission_shed_total{reason="degraded"} 1');
+    expect(page()).toContain('moose_admission_shed_total{reason="degraded"} 1');
     await telemetry.flush();
     const root = exporter.getFinishedSpans().filter((s) => s.name === "invoke_agent admission").at(-1)!;
-    expect(root.attributes["neotags.admission.verdicts"]).toBe("admit:1");
+    expect(root.attributes["moose.admission.verdicts"]).toBe("admit:1");
   });
 
   it("shows the decisions on /metrics", async () => {
     const { url, page } = await serve();
     await post(url, single());
     const text = page();
-    expect(text).toContain('neotags_admission_decisions_total{verdict="admit",source="default",mode="shadow"} 1');
-    expect(text).toContain('neotags_admission_duration_seconds_count{source="default"} 1');
-    expect(text).toContain("neotags_admission_inflight 0");
+    expect(text).toContain('moose_admission_decisions_total{verdict="admit",source="default",mode="shadow"} 1');
+    expect(text).toContain('moose_admission_duration_seconds_count{source="default"} 1');
+    expect(text).toContain("moose_admission_inflight 0");
   });
 });
 
@@ -212,7 +212,7 @@ describe("admission trace", () => {
     const root = exporter.getFinishedSpans().find((s) => s.name === "invoke_agent admission" && s.spanContext().traceId === TRACE)!;
     expect(root.spanContext().traceId).toBe(TRACE);
     expect(root.parentSpanContext?.spanId).toBe(SPAN);
-    expect(root.attributes).toMatchObject({ "gen_ai.agent.name": "admission", "neotags.admission.groups": 38, "neotags.admission.verdicts": "admit:38", "neotags.admission.source": "default" });
+    expect(root.attributes).toMatchObject({ "gen_ai.agent.name": "admission", "moose.admission.groups": 38, "moose.admission.verdicts": "admit:38", "moose.admission.source": "default" });
     const events = root.events.filter((e) => e.name === "admission.result");
     expect(events).toHaveLength(38);
     expect(events[0]!.attributes).toMatchObject({ verdict: "admit", reason: "none", source: "default" });
@@ -225,13 +225,13 @@ describe("admission config", () => {
   });
 
   it("refuses a key equal to O2's", () => {
-    const o2 = (admission: string) => loadConfig({ ...base, O2_AGENT_API_KEY: ADM_KEY, NEOTAGS_CONFIG: "f" }, () => `o2Gateway: { enabled: true }\n${yaml(admission)}`);
+    const o2 = (admission: string) => loadConfig({ ...base, O2_AGENT_API_KEY: ADM_KEY, MOOSE_CONFIG: "f" }, () => `o2Gateway: { enabled: true }\n${yaml(admission)}`);
     expect(() => o2("{ enabled: true }")).toThrow(/give each its own/);
   });
 
   it("needs the key's env var and jobsApi", () => {
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: JOB_KEY, NEOTAGS_CONFIG: "f" }, () => yaml("{ enabled: true }"))).toThrow(/O2_ADMISSION_KEY/);
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "admission: { enabled: true }")).toThrow(/jobsApi/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: JOB_KEY, MOOSE_CONFIG: "f" }, () => yaml("{ enabled: true }"))).toThrow(/O2_ADMISSION_KEY/);
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "admission: { enabled: true }")).toThrow(/jobsApi/);
   });
 
   it("refuses marginMs that leaves no deadline", () => {
@@ -239,6 +239,6 @@ describe("admission config", () => {
   });
 
   it("reads no key while disabled", () => {
-    expect(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => "").secrets.admissionKey).toBeUndefined();
+    expect(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "").secrets.admissionKey).toBeUndefined();
   });
 });

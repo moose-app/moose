@@ -461,7 +461,7 @@ describe("MCP client", () => {
   it("startMcp builds the hub from config", async () => {
     const f = await fake();
     const cfg = loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
       () => `mcp:\n  servers:\n    - { name: o2, url: "${f.url()}", allowTools: [SearchSQL, DeleteMissing] }\n`,
     );
     const hub = await startMcp(cfg, log, {});
@@ -866,7 +866,7 @@ describe("MCP requester-authenticated servers", () => {
 
   it("startMcp builds the requester signer from config and MCP_REQUESTER_SIGNING_KEY", async () => {
     const f = await fake();
-    const signer = requesterSignerFor({ issuer: "neotags" });
+    const signer = requesterSignerFor({ issuer: "moose" });
     const seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[] = [];
     f.checkAuth = requesterAuth(signer, seen);
     const yaml = `skillPacks: { packs: [p] }
@@ -878,7 +878,7 @@ mcp:
 routes:
   ask: { description: d, packs: [p], mcp: [tools], ephemeral: true }
 `;
-    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY }, () => yaml);
+    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY }, () => yaml);
     expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: ["example.com"] });
     expect(cfg.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
     const hub = await startMcp(cfg, log, { MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY });
@@ -888,12 +888,12 @@ routes:
     expect(run.tools.map((t) => t.name)).toEqual(["tools__tool_search"]);
     await run.close();
     expect(seen[0]?.ok).toBe(true);
-    expect(seen[0]?.claims).toMatchObject({ iss: "neotags", aud: "tools", sub: "slack:U1" });
+    expect(seen[0]?.claims).toMatchObject({ iss: "moose", aud: "tools", sub: "slack:U1" });
   });
 });
 
 describe("mcp config", () => {
-  const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => yaml);
+  const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => yaml);
 
   it("has no servers by default and the design's limits", () => {
     const cfg = load("");
@@ -918,7 +918,7 @@ describe("mcp config", () => {
   });
   const withKey = (yaml: Record<string, unknown>, extra: Record<string, string> = {}) =>
     loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY, ...extra },
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY, ...extra },
       () => stringify(yaml),
     );
 
@@ -944,7 +944,7 @@ describe("mcp config", () => {
     expect(() => withKey(headerServer)).toThrow(/cannot also set headersFromEnv/);
     // No requester server: the env var is not needed.
     expect(load("mcp:\n  servers: []\n").secrets.requesterSigning).toBeUndefined();
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(requesterBase()))).toThrow(/missing required env var MCP_REQUESTER_SIGNING_KEY/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(requesterBase()))).toThrow(/missing required env var MCP_REQUESTER_SIGNING_KEY/);
     expect(() => withKey(requesterBase(), { MCP_REQUESTER_SIGNING_KEY: "not a pem" })).toThrow(/MCP_REQUESTER_SIGNING_KEY is not a valid PKCS#8 PEM private key/);
     const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     expect(() => withKey(requesterBase(), { MCP_REQUESTER_SIGNING_KEY: rsa })).toThrow(/MCP_REQUESTER_SIGNING_KEY is not an Ed25519 key \(make one with: openssl genpkey -algorithm ed25519\)/);
@@ -954,7 +954,7 @@ describe("mcp config", () => {
     // The relay's key (current or next) may not also sign requester tokens.
     const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: REQUESTER_KEY };
     const peerYaml = requesterBase({
-      mcp: { servers: [requesterServer], requester: { issuer: "neotags-requester", ...requesterDomains } },
+      mcp: { servers: [requesterServer], requester: { issuer: "moose-requester", ...requesterDomains } },
       peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
       skillPacks: { packs: ["p", "qa"] },
     });
@@ -971,10 +971,10 @@ describe("mcp config", () => {
       },
     });
     expect(withKey(server(["/files/", "/users/{userId}/files"])).mcp.servers[0]!.argPatternAllow).toEqual({ read: { path: ["/files/", "/users/{userId}/files"] } });
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["files/x"])))).toThrow(/pattern .*files\/x/);
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["/a/../b"])))).toThrow(/pattern .*a\/\.\.\/b/);
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["/a?b"])))).toThrow(/must not contain/);
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server([])))).toThrow();
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server(["files/x"])))).toThrow(/pattern .*files\/x/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server(["/a/../b"])))).toThrow(/pattern .*a\/\.\.\/b/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server(["/a?b"])))).toThrow(/must not contain/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server([])))).toThrow();
   });
 
   it("allows a requester server only in an agent route, never in a routine, triage or an O2 gateway org", () => {
@@ -1025,9 +1025,9 @@ describe("mcp config", () => {
     const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: requesterKeypair() };
     const base = { skillPacks: { packs: ["p", "qa"] }, mcp: { servers, requester: requesterDomains }, routes, ...peerOn };
     // Default issuer equals the relay's default (bot.name): refused while peers are on.
-    expect(() => withKey(base, peerEnv)).toThrow(/set it: the default \(neotags\) is the peer relay's issuer/);
+    expect(() => withKey(base, peerEnv)).toThrow(/set it: the default \(moose\) is the peer relay's issuer/);
     // An explicit, different issuer is accepted.
-    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "neotags-requester", ...requesterDomains } } }, peerEnv).mcp.requester.issuer).toBe("neotags-requester");
+    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "moose-requester", ...requesterDomains } } }, peerEnv).mcp.requester.issuer).toBe("moose-requester");
     // A configured relay issuer is checked even when no peer is active.
     expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers, requester: { issuer: "x", ...requesterDomains } }, routes, peerRelay: { issuer: "x" } })).toThrow(/must differ from the peer relay's issuer \(x\)/);
     // Without peers processing or a relay issuer, the default is fine.
@@ -1058,7 +1058,7 @@ describe("mcp config", () => {
     // A built-in route cannot take ephemeral.
     expect(() => load("routes:\n  kb-collect:\n    ephemeral: true\n")).toThrow(/a built-in route takes only triggers/);
     // Without a requester server, ephemeral is optional and defaults off.
-    const service = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () =>
+    const service = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () =>
       stringify({
         skillPacks: { packs: ["p"] },
         mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["x"] }] },

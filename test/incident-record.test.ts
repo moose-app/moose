@@ -64,7 +64,7 @@ it("escapes what goes into the page", () => {
 });
 
 it("is off by default, needs its targets, and is never the model's choice", () => {
-  const load = (config: string) => loadConfig({ NEOTAGS_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://x" }, () => config);
+  const load = (config: string) => loadConfig({ MOOSE_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://x" }, () => config);
   expect(load("{}").incidentRecord.enabled).toBe(false);
   expect(() => load("incidentRecord: { enabled: true }")).toThrow(/needs database[\s\S]*onyx[\s\S]*outbox\.confluence/);
   const full = (space: string) => `
@@ -96,8 +96,8 @@ it("says when a thread is longer than one read gives", async () => {
   expect(got.truncated).toBe(true);
 });
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 
 describe.skipIf(!admin)("incident records on PostgreSQL", () => {
   const name = `t_${randomBytes(6).toString("hex")}`;
@@ -184,6 +184,7 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
     },
     delete: async (id) => {
       if (fail.kbDelete) throw fail.kbDelete;
+      writes.push(`kb delete ${id}`);
       kb.delete(id);
     },
     search: async () => [],
@@ -323,10 +324,13 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
 
     // A new revision rewrites the same page and entry.
     await say("writeup edit title Checkout outage");
+    const old = [...kb.keys()][0]!.replace("moose-", "neotags-");
+    kb.set(old, [...kb.values()][0]!);
     expect(await say("writeup publish 3")).toContain("Published revision 3");
     expect(pages.size).toBe(1);
     expect([...pages.values()][0]).toMatchObject({ version: 2, title: expect.stringContaining("Checkout outage") });
     expect(kb.size).toBe(1);
+    expect(kb.has(old)).toBe(false);
   });
 
   it("discards a draft leaving nothing outside, after a publication that failed half way too", async () => {
@@ -341,8 +345,17 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
     expect(got).toContain("writes are stopped");
     expect(got).toContain("the knowledge base does not");
     expect(pages.size).toBe(1);
+    writes.length = 0; // publish removes the old entry too: look at discard's own writes
     expect(await say("writeup discard")).toContain("Nothing of it is outside Slack");
     expect(pages.size).toBe(0);
+    expect(kb.size).toBe(0);
+    expect(writes).toContainEqual(expect.stringMatching(/^kb delete neotags-incident-/));
+  });
+
+  it("writes no entry when the old one cannot be removed, and says so", async () => {
+    await say("write this up");
+    fail.kbDelete = new Error("down");
+    expect(await say("writeup publish 1")).toContain("the knowledge base does not");
     expect(kb.size).toBe(0);
   });
 

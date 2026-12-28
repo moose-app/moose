@@ -30,7 +30,7 @@ function setup(handle = vi.fn(async () => {}), handleAction = vi.fn(async (): Pr
     if (method === "reactions.add") reactions.push(args.name);
     return { ok: true, user_id: "UBOT", bot_id: "BBOT" };
   });
-  const cfg = loadConfig({ NEOTAGS_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x" }, () => "slack: { allowedChannels: [CALLOWED] }");
+  const cfg = loadConfig({ MOOSE_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x" }, () => "slack: { allowedChannels: [CALLOWED] }");
   const db = new MemoryDatabase();
   const controls = new MemoryWriteControls(db);
   const service = new WriteControlService({ cfg: { sre: ["UAAA", "UBBB"], onCall: [], nonProdClusters: [], freezes: [] }, db, controls, post: async () => {}, log });

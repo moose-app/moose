@@ -57,7 +57,7 @@ it("routes /api/v1/write-controls past the task API, whichever is listed first",
 
 it("needs the database and a long key of each caller's own", () => {
   const load = (config: string, env: Record<string, string> = {}) =>
-    loadConfig({ NEOTAGS_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://db", ...env }, () => config);
+    loadConfig({ MOOSE_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://db", ...env }, () => config);
   const callers = "tasksApi: { callers: { console: { keyFromEnv: K } } }";
   const config = `database: { urlFromEnv: DATABASE_URL }\n${callers}`;
   expect(load(config, { K: KEY }).secrets.tasksApiKeys).toEqual({ console: [KEY] });
@@ -79,8 +79,8 @@ it("answers `tasks` by trigger, to the sender alone, and never by the model", as
   expect(sent).toEqual([["U1", "ran tasks"]]);
 });
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 const spec = parse(readFileSync(new URL("../docs/api/tasks.openapi.yaml", import.meta.url), "utf8"));
@@ -608,7 +608,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
   });
 
   // Wall-clock: run it on a quiet machine, not among the suite on a shared runner.
-  it.runIf(process.env.NEOTAGS_TEST_PERF)("lists 5000 tasks with a P95 under 500 ms", async () => {
+  it.runIf(process.env.MOOSE_TEST_PERF)("lists 5000 tasks with a P95 under 500 ms", async () => {
     // Each with a finished job, four events and a sent reply; a tenth also with a queued job and a pending timer.
     await tx(async (t) => {
       const q = (text: string) => pgTx(t).query(text);

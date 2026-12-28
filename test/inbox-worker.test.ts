@@ -60,9 +60,9 @@ describe("inbox worker", () => {
     expect(told[0]![1]).toContain("boom");
     expect(told[0]![1]).not.toContain("hunter2secret");
     expect(await claim()).toBeUndefined();
-    expect(worker.render()).toContain("neotags_inbox_retries_total 3");
-    expect(worker.render()).toContain("neotags_inbox_dead_total 1");
-    expect(worker.render()).toContain("neotags_inbox_wait_seconds_count 1");
+    expect(worker.render()).toContain("moose_inbox_retries_total 3");
+    expect(worker.render()).toContain("moose_inbox_dead_total 1");
+    expect(worker.render()).toContain("moose_inbox_wait_seconds_count 1");
   });
 
   it("retries and gives up only the events a run did not complete", async () => {
@@ -82,8 +82,8 @@ describe("inbox worker", () => {
     await add("s", { dedupeKey: "bad" });
     await expect.poll(() => told).toEqual(["bad"]);
     expect(ran).toEqual([["good", "bad"], ["bad"], ["bad"], ["bad"]]);
-    expect(worker.render()).toContain("neotags_inbox_dead_total 1");
-    expect(worker.render()).toContain("neotags_inbox_retries_total 3");
+    expect(worker.render()).toContain("moose_inbox_dead_total 1");
+    expect(worker.render()).toContain("moose_inbox_retries_total 3");
   });
 
   it("tries a longer schedule's notice again after a deadlock", async () => {
@@ -134,7 +134,7 @@ describe("inbox worker", () => {
       },
     });
     await add("s");
-    await expect.poll(() => worker.render()).toContain("neotags_inbox_dead_total 1");
+    await expect.poll(() => worker.render()).toContain("moose_inbox_dead_total 1");
     expect(runs).toBe(1);
   });
 
@@ -149,7 +149,7 @@ describe("inbox worker", () => {
     }
     const run = vi.fn(async () => {});
     start({ run });
-    await expect.poll(() => worker.render()).toContain("neotags_inbox_dead_total 1");
+    await expect.poll(() => worker.render()).toContain("moose_inbox_dead_total 1");
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -234,7 +234,7 @@ describe("inbox worker", () => {
     worker.handle("timer", { run });
     worker.start();
     await expect.poll(() => ran).toEqual([["behind", 1]]);
-    expect(worker.render()).toContain("neotags_inbox_dead_total 1");
+    expect(worker.render()).toContain("moose_inbox_dead_total 1");
   });
 
   it("tells the owner once the database is back, when the notice met an outage", async () => {
@@ -252,7 +252,7 @@ describe("inbox worker", () => {
     });
     await add("s");
     await expect.poll(() => told).toBe(1);
-    await expect.poll(() => worker.render()).toContain("neotags_inbox_dead_total 1");
+    await expect.poll(() => worker.render()).toContain("moose_inbox_dead_total 1");
   });
 
   it("tries the notice again after a deadlock", async () => {
@@ -287,7 +287,7 @@ describe("inbox worker", () => {
       },
     });
     await add("s", { dedupeKey: "bad" });
-    await expect.poll(() => worker.render(), { timeout: 3000 }).toContain("neotags_inbox_dead_total 1");
+    await expect.poll(() => worker.render(), { timeout: 3000 }).toContain("moose_inbox_dead_total 1");
     expect(calls).toBe(7);
     await add("s", { dedupeKey: "next" });
     await expect.poll(() => ran.at(-1)).toBe("next");
@@ -335,7 +335,7 @@ describe("inbox worker", () => {
     await add("s", { kind: "newer" });
     start({ run: async () => {} });
     await sleep(150);
-    expect(worker.render()).toContain("neotags_inbox_retries_total 0");
+    expect(worker.render()).toContain("moose_inbox_retries_total 0");
     expect((await claim())!.events.map((e) => e.attempts)).toEqual([1]);
   });
 
@@ -352,9 +352,9 @@ describe("inbox worker", () => {
     await add("s");
     await add("s", { kind: "timer" });
     worker.start();
-    await expect.poll(() => worker.render()).toContain("neotags_inbox_wait_seconds_count 2");
+    await expect.poll(() => worker.render()).toContain("moose_inbox_wait_seconds_count 2");
     await sleep(100);
-    expect(worker.render()).toContain("neotags_inbox_wait_seconds_count 2");
+    expect(worker.render()).toContain("moose_inbox_wait_seconds_count 2");
   });
 
   it("aborts a run whose session another took", async () => {

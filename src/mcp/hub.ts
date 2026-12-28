@@ -482,7 +482,7 @@ function classify(err: unknown): Failure {
 const describe = (f: Failure) => ("status" in f ? `HTTP ${f.status}: ${f.text}` : f.text);
 
 async function connectClient(url: string, headers: Record<string, string>, timeout: number): Promise<Client> {
-  const client = new Client({ name: "neotags", version: "1" });
+  const client = new Client({ name: "moose", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }), { timeout });
   return client;
 }
@@ -499,7 +499,7 @@ async function connectRequesterClient(cfg: McpServerConfig, signer: McpRequester
     headers.set("Authorization", `Bearer ${signer.sign({ ...who, audience })}`);
     return fetch(url, { ...init, headers });
   };
-  const client = new Client({ name: "neotags", version: "1" });
+  const client = new Client({ name: "moose", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(cfg.url), { fetch: fetchWithAuth }), { timeout });
   return client;
 }

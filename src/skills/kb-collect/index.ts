@@ -9,7 +9,7 @@ import type { CodeSkill, SkillAction, SkillContext } from "../types.js";
 import { WriteRefused } from "../../write-controls/gate.js";
 
 /** Deterministic, so recording the same thread again updates the same KB entry. */
-export const docId = (channel: string, threadTs: string) => `neotags-slack-${channel}-${threadTs}`;
+export const docId = (channel: string, threadTs: string) => `moose-slack-${channel}-${threadTs}`;
 
 const NAME = "kb-collect";
 /** Up to this many prompt-sized parts are summarized by map-reduce; a thread beyond that is thinned first. */
@@ -151,7 +151,7 @@ export function createKbCollect(): CodeSkill {
           recorded_by: recordedBy,
           slack_user: task.actor.id,
           confidence: summary.confidence,
-          origin: "neotags",
+          origin: "moose",
           source_visibility: isPrivate ? "private-channel" : "public-channel",
           schema_version: SCHEMA_VERSION,
           message_count: String(prepared.msgs.length),

@@ -137,7 +137,7 @@ const peerSchema = z.strictObject({
 });
 
 const fileSchema = z.object({
-  bot: z.object({ name: z.string().min(1).default("neotags") }).prefault({}),
+  bot: z.object({ name: z.string().min(1).default("moose") }).prefault({}),
   slack: z
     .object({
       // events-http: Slack POSTs events to /slack/events (public HTTPS URL; SLACK_SIGNING_SECRET).
@@ -1193,7 +1193,11 @@ export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (p) => readFileSync(p, "utf8"),
 ): Config {
-  const path = env.NEOTAGS_CONFIG;
+  // Ignoring an old name would drop the config file, allowlists included.
+  for (const name of ["CONFIG", "DISABLED_SKILLS"]) {
+    if (env[`NEOTAGS_${name}`] !== undefined) throw new Error(`NEOTAGS_${name} is now MOOSE_${name}: rename it`);
+  }
+  const path = env.MOOSE_CONFIG;
   const raw = path ? (parse(read(path)) ?? {}) : {};
   const llmEnv = {
     ...(env.LLM_BASE_URL && { baseUrl: env.LLM_BASE_URL }),
@@ -1206,8 +1210,8 @@ export function loadConfig(
   };
   // Comma-separated; set but empty means "none disabled" and overrides the file.
   const skillsEnv =
-    env.NEOTAGS_DISABLED_SKILLS !== undefined
-      ? { disabled: env.NEOTAGS_DISABLED_SKILLS.split(",").map((s) => s.trim()).filter(Boolean) }
+    env.MOOSE_DISABLED_SKILLS !== undefined
+      ? { disabled: env.MOOSE_DISABLED_SKILLS.split(",").map((s) => s.trim()).filter(Boolean) }
       : {};
   const capture = env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT;
   const telemetryEnv = capture !== undefined ? { captureContent: capture.trim().toLowerCase() === "true" } : {};
@@ -1248,7 +1252,7 @@ export function loadConfig(
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
   // Config warnings are not errors (e.g. delegate mode, not built in phase 1): emit them through Node's warning
   // channel (stderr, testable) instead of failing parse; the server's pino logger starts only after loadConfig.
-  for (const w of configWarnings(file)) process.emitWarning(w, "NeotagsConfigWarning");
+  for (const w of configWarnings(file)) process.emitWarning(w, "MooseConfigWarning");
   return {
     ...file,
     secrets: {

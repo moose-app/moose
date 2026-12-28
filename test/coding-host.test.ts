@@ -557,7 +557,7 @@ describe("coding host", () => {
     const env = readFileSync(join(source.out, "env"), "utf8");
     expect(env).toContain("HTTPS_PROXY=http://127.0.0.1:3128\n");
     expect(env).not.toContain("gateway-key");
-    expect(env).not.toContain("MOOSE_");
+    expect(env).not.toMatch(/MOOSE_(?!HARNESS_RUN=)/);
     expect(existsSync(join(source.workspace, "mine.txt"))).toBe(false);
   });
 

@@ -1,4 +1,4 @@
-# neotags — Design 017: MCP servers that authenticate the requester
+# Moose — Design 017: MCP servers that authenticate the requester
 
 Status: **built** · Date: 2026-12-21 · Amends: none · Related: 015 (peer agents, whose relay also signs requester JWTs with its own key)
 

@@ -1,6 +1,6 @@
-# Moose (neotags)
+# Moose
 
-Moose is a self-hosted agent teammate for Slack: mention it (`@moose …`) or DM it to save a thread to your knowledge base, answer questions from it, triage alerts and follow work up. The code, Helm chart, config file and metrics are named `neotags`; the name you mention is configuration.
+Moose is a self-hosted agent teammate for Slack: mention it (`@moose …`) or DM it to save a thread to your knowledge base, answer questions from it, triage alerts and follow work up. The code, Helm chart, config file and metrics are named `moose`; the name you mention is configuration.
 
 Code, not the model, writes to the knowledge base and Jira, behind allowlists and redaction; Jira tickets and restarts wait for a person's click.
 
@@ -41,8 +41,8 @@ Needs Node 24+, a Slack app and an OpenAI-compatible LLM endpoint; Onyx for the 
 ```sh
 npm ci
 export SLACK_BOT_TOKEN=xoxb-... SLACK_SIGNING_SECRET=... LLM_API_KEY=...
-export LLM_MODEL=gpt-4o-mini NEOTAGS_CONFIG=config/neotags.yaml
-printf 'bot: { name: moose }\n' > config/neotags.yaml
+export LLM_MODEL=gpt-4o-mini MOOSE_CONFIG=config/moose.yaml
+printf 'bot: { name: moose }\n' > config/moose.yaml
 npm run dev   # :3000, POST /slack/events, GET /healthz
 ```
 

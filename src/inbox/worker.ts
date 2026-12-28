@@ -156,26 +156,26 @@ export class InboxWorker {
     return [
       ...(s
         ? [
-            "# HELP neotags_inbox_events Inbox events not done, by state (all Pods).",
-            "# TYPE neotags_inbox_events gauge",
-            ...(["queued", "claimed", "dead"] as const).map((state) => `neotags_inbox_events{state="${state}"} ${s[state]}`),
-            "# HELP neotags_inbox_oldest_queued_seconds Age of the oldest event waiting: queued, or claimed under a lease that ran out.",
-            "# TYPE neotags_inbox_oldest_queued_seconds gauge",
-            `neotags_inbox_oldest_queued_seconds ${s.oldestQueuedSeconds}`,
+            "# HELP moose_inbox_events Inbox events not done, by state (all Pods).",
+            "# TYPE moose_inbox_events gauge",
+            ...(["queued", "claimed", "dead"] as const).map((state) => `moose_inbox_events{state="${state}"} ${s[state]}`),
+            "# HELP moose_inbox_oldest_queued_seconds Age of the oldest event waiting: queued, or claimed under a lease that ran out.",
+            "# TYPE moose_inbox_oldest_queued_seconds gauge",
+            `moose_inbox_oldest_queued_seconds ${s.oldestQueuedSeconds}`,
           ]
         : []),
-      "# HELP neotags_inbox_wait_seconds From an event's write to the start of its first run.",
-      "# TYPE neotags_inbox_wait_seconds histogram",
-      ...WAIT_BUCKETS.map((le, i) => `neotags_inbox_wait_seconds_bucket{le="${le}"} ${sum((w) => w.waits.buckets[i]!)}`),
-      `neotags_inbox_wait_seconds_bucket{le="+Inf"} ${sum((w) => w.waits.count)}`,
-      `neotags_inbox_wait_seconds_sum ${sum((w) => w.waits.sum)}`,
-      `neotags_inbox_wait_seconds_count ${sum((w) => w.waits.count)}`,
-      "# HELP neotags_inbox_retries_total Events queued again after a failure.",
-      "# TYPE neotags_inbox_retries_total counter",
-      `neotags_inbox_retries_total ${sum((w) => w.retries)}`,
-      "# HELP neotags_inbox_dead_total Events given up on.",
-      "# TYPE neotags_inbox_dead_total counter",
-      `neotags_inbox_dead_total ${sum((w) => w.deadLettered)}`,
+      "# HELP moose_inbox_wait_seconds From an event's write to the start of its first run.",
+      "# TYPE moose_inbox_wait_seconds histogram",
+      ...WAIT_BUCKETS.map((le, i) => `moose_inbox_wait_seconds_bucket{le="${le}"} ${sum((w) => w.waits.buckets[i]!)}`),
+      `moose_inbox_wait_seconds_bucket{le="+Inf"} ${sum((w) => w.waits.count)}`,
+      `moose_inbox_wait_seconds_sum ${sum((w) => w.waits.sum)}`,
+      `moose_inbox_wait_seconds_count ${sum((w) => w.waits.count)}`,
+      "# HELP moose_inbox_retries_total Events queued again after a failure.",
+      "# TYPE moose_inbox_retries_total counter",
+      `moose_inbox_retries_total ${sum((w) => w.retries)}`,
+      "# HELP moose_inbox_dead_total Events given up on.",
+      "# TYPE moose_inbox_dead_total counter",
+      `moose_inbox_dead_total ${sum((w) => w.deadLettered)}`,
     ];
   }
 
@@ -183,7 +183,7 @@ export class InboxWorker {
     try {
       this.stats = await this.o.db.transaction((tx) => this.o.inbox.stats!(tx));
     } catch {
-      // neotags_db_errors_total counts it; stale gauges would read as a healthy backlog.
+      // moose_db_errors_total counts it; stale gauges would read as a healthy backlog.
       this.stats = undefined;
     }
   }

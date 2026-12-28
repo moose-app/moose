@@ -196,16 +196,16 @@ describe("spans", () => {
       expect(s.status.code).not.toBe(SpanStatusCode.ERROR);
     }
     expect(root.attributes).toMatchObject({
-      "neotags.run.state": "done",
-      "neotags.run.steps": 2,
-      "neotags.harness.name": "pi",
-      "neotags.harness.version": "1.11.0",
-      "neotags.harness.checks_passed": true,
-      "neotags.harness.patch_files": 5,
+      "moose.run.state": "done",
+      "moose.run.steps": 2,
+      "moose.harness.name": "pi",
+      "moose.harness.version": "1.11.0",
+      "moose.harness.checks_passed": true,
+      "moose.harness.patch_files": 5,
     });
     const chat = all.find((s) => s.name === "chat model-a")!;
-    expect(chat.attributes).toMatchObject({ "neotags.llm.purpose": "coding", "gen_ai.usage.input_tokens": 100, "gen_ai.usage.output_tokens": 10 });
-    expect(chat.attributes["neotags.llm.cost_usd"]).toBeCloseTo(0.0003);
+    expect(chat.attributes).toMatchObject({ "moose.llm.purpose": "coding", "gen_ai.usage.input_tokens": 100, "gen_ai.usage.output_tokens": 10 });
+    expect(chat.attributes["moose.llm.cost_usd"]).toBeCloseTo(0.0003);
     const text = JSON.stringify(all.map((s) => s.attributes));
     expect(text).not.toContain("edit files");
     expect(text).not.toContain("All checks pass");

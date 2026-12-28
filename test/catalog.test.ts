@@ -344,9 +344,9 @@ describe("catalog store", () => {
     expect(f.log.warn).toHaveBeenCalledTimes(1);
     expect(f.log.warn.mock.calls[0]![0]).toEqual({ by: "alert", reason: "not_found", asked: { alertname: "Down", service: "x".repeat(200) } });
     const page = createMetrics({ runs: { stats: () => ({ running: 0, queued: 0 }) } as never, capacity: 1, draining: () => false, catalog: s.metrics })();
-    expect(page).toContain('neotags_catalog_lookups_total{by="alert",outcome="matched"} 1');
-    expect(page).toContain('neotags_catalog_lookups_total{by="alert",outcome="not_found"} 1');
-    expect(page.match(/^neotags_catalog_lookups_total\{/gm)).toHaveLength(15);
+    expect(page).toContain('moose_catalog_lookups_total{by="alert",outcome="matched"} 1');
+    expect(page).toContain('moose_catalog_lookups_total{by="alert",outcome="not_found"} 1');
+    expect(page.match(/^moose_catalog_lookups_total\{/gm)).toHaveLength(15);
     expect(page).not.toContain("Down");
   });
 
@@ -543,7 +543,7 @@ describe("service-owner", () => {
   });
 
   it("is registered only with catalog.path", () => {
-    const names = (y: string) => skillsFor(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => y)).map((s) => s.name);
+    const names = (y: string) => skillsFor(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => y)).map((s) => s.name);
     expect(names("")).not.toContain("service-owner");
     expect(names("catalog: { path: /c }\n")).toContain("service-owner");
     expect(names("catalog: { path: /c }\nskills: { disabled: [service-owner] }\n")).not.toContain("service-owner");
@@ -567,8 +567,8 @@ describe("server wiring", () => {
     expect(server).toContain("skillsFor(cfg, !!catalog)");
     expect(server).toContain("route: createRouter({ catalog, log })");
     expect(server).toContain("catalog?.metrics ?? new CatalogMetrics(true)");
-    expect(new CatalogMetrics(true).render()).toContain("neotags_catalog_load_failed 1");
-    expect(new CatalogMetrics().render()).toContain("neotags_catalog_load_failed 0");
+    expect(new CatalogMetrics(true).render()).toContain("moose_catalog_load_failed 1");
+    expect(new CatalogMetrics().render()).toContain("moose_catalog_load_failed 0");
   });
 
   it("passes the catalog to the skills", () => {

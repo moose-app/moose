@@ -51,14 +51,14 @@ describe.skipIf(!helm)("action-executor chart, rendered", () => {
 
   it("does not render without namespaces, or with a protected one", () => {
     expect(() => chart("namespaces=[]")).toThrow("at least one entry");
-    for (const ns of ["moose", "openobserve", "openobserve-collector", "ingress-nginx", "istio-ingress", "traefik", "istio-operator", "linkerd", "linkerd-viz", "consul", "kuma-system", "kube-system", "ops", "chat"]) {
+    for (const ns of ["moose", "neotags", "openobserve", "openobserve-collector", "ingress-nginx", "istio-ingress", "traefik", "istio-operator", "linkerd", "linkerd-viz", "consul", "kuma-system", "kube-system", "ops", "chat"]) {
       expect(() => chart(`namespaces=["${ns}"]`), ns).toThrow("protected");
     }
   });
 
   it("opens the bot's relay port and routes /executors/v1/ with an executor key configured", () => {
     const bot = (...set: string[]) =>
-      render("neotags", ["--set", "image.repository=r,image.tag=t,existingSecret=s,peerRelay.ingress.enabled=true"], ...set).filter((d) => d.metadata?.name?.endsWith("-relay"));
+      render("moose", ["--set", "image.repository=r,image.tag=t,existingSecret=s,peerRelay.ingress.enabled=true"], ...set).filter((d) => d.metadata?.name?.endsWith("-relay"));
     expect(bot('config.actions={"clusters":{"a":{"environment":"staging","namespaces":["pay"]}}}')).toEqual([]);
     const docs = bot('config.actions={"clusters":{"a":{"environment":"staging","namespaces":["pay"],"executor":{"keyFromEnv":"A_KEY"}}}}');
     expect(docs.find((d) => d.kind === "Ingress")!.spec.rules[0].http.paths.map((p: { path: string }) => p.path)).toEqual(["/peers/v1/", "/executors/v1/"]);

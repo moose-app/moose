@@ -263,7 +263,7 @@ export function harnessContract(name: string, o: { dialect: string; adapter: (co
       const env = JSON.parse(readFileSync(join(out, "env.json"), "utf8")) as Record<string, string>;
       expect(JSON.stringify(env)).not.toContain(TOKEN);
       expect(JSON.stringify(env)).not.toContain(PARENT_SECRET);
-      const known = ["HOME", "LANG", "LANGUAGE", "NEOTAGS_HARNESS_RUN", "PATH", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
+      const known = ["HOME", "LANG", "LANGUAGE", "MOOSE_HARNESS_RUN", "PATH", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
       const allowed = [...known, ...Object.keys(adapter.launch({ prompt: "x", home: "/h", model: { id: "m" }, proxy: { baseUrl: "http://127.0.0.1", token: TOKEN }, skills: [], commandTimeoutMs: 1000 }).env)];
       expect(Object.keys(env).filter((k) => !allowed.includes(k))).toEqual([]);
       expect(r.status).toBe("finished");

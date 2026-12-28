@@ -43,7 +43,7 @@ good enough. **Before `manual`, turn off any other review bot on these projects*
 
 To rate a comment, reply in its thread with a mention and `useful` or `false-positive` (`有用`, `误报`).
 `review_findings` holds each finding with its state and rating; `GET /metrics` counts them
-(`neotags_review_findings_total`, `neotags_review_verdicts_total`, `neotags_review_runs_dropped_total`). In the table,
+(`moose_review_findings_total`, `moose_review_verdicts_total`, `moose_review_runs_dropped_total`). In the table,
 the false-positive rate is `verdict = 'false_positive'` over the rated ones, and `state` `fixed` (by Moose) or
 `resolved` (by a person) counts the findings acted on. Rows are deleted after 180 days. Shadow findings have `state = 'shadow'`: read them there to judge the stage.
 

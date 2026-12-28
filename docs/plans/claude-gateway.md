@@ -17,7 +17,7 @@ The models Moose uses today (DeepSeek, GLM, Qwen) come from one gateway with one
 ## Phases
 
 1. Config, LLM layer, per-gateway providers, tests. **Done:** `llm.gateways.<name>` (`baseUrl`, `apiKeyEnv`), `llm.models.<key>.gateway`, one provider per gateway, key validation at startup.
-2. Cost on spans and `/metrics`. **Done:** `llm.models.<key>.cost` prices usage; chat spans carry `neotags.llm.gateway` and `neotags.llm.cost_usd`, `/metrics` serves `neotags_llm_tokens_total` and `neotags_llm_cost_usd_total` by `model` and `gateway`; the `agent run finished` log line carries `cacheReadTokens` and `cacheWriteTokens`.
+2. Cost on spans and `/metrics`. **Done:** `llm.models.<key>.cost` prices usage; chat spans carry `moose.llm.gateway` and `moose.llm.cost_usd`, `/metrics` serves `moose_llm_tokens_total` and `moose_llm_cost_usd_total` by `model` and `gateway`; the `agent run finished` log line carries `cacheReadTokens` and `cacheWriteTokens`.
 3. Thinking-block round trip in agent runs. **Done:** assistant `thinking_blocks` replay across tool turns (`src/runs/stream.ts`); cache tokens counted per run; per-model `maxTokens`, `contextWindow` and `temperature` (with `null` to omit).
-4. Docs and chart. **Done:** README, example config, how-it-works, architecture diagram; extra gateway keys come from the existing `neotags-secrets` Secret via `envFrom` (no extra chart value; `apiKeyEnv` must match `^LLM_[A-Z0-9_]+$`). No separate Helm value or template change was needed.
+4. Docs and chart. **Done:** README, example config, how-it-works, architecture diagram; extra gateway keys come from the existing `moose-secrets` Secret via `envFrom` (no extra chart value; `apiKeyEnv` must match `^LLM_[A-Z0-9_]+$`). No separate Helm value or template change was needed.
 5. Staging: the key in the deployment's secrets, a chain using Claude for `agent` with DeepSeek as fallback; replay the 10 metadata alerts and compare with the previous alert bot before prod. **Pending.**

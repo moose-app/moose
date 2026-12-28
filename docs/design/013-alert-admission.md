@@ -1,8 +1,8 @@
-# neotags — Design 013: Alert admission
+# Moose — Design 013: Alert admission
 
 Status: **draft** · Scope: the wire contract, the endpoint, the verdict cache, and the decision itself (known cases, checks, the model step, policy), and the Slack commands.
 
-An alert engine can ask neotags, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; neotags answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
+An alert engine can ask Moose, just before it sends a notification, whether to send it. The engine POSTs the groups of one evaluation in a single request; Moose answers per group with `admit` (send as usual), `suppress` (do not send this time) or `annotate` (send, with one line of judgement). The engine does what the answer says, and on any problem sends as usual (fail-open). A `shadow` mode records the answers without acting on them.
 
 The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas and types), `handler.ts` (the endpoint), `resolve.ts`, `cache.ts`, `metrics.ts`, `decide.ts` (cases, checks, model, then policy), `model.ts` (the model call), `checks/`, `cases.ts`, `history.ts` (triggers queries), `live.ts` (the live check's data queries), `prompts.ts` (its system prompts), `policy.ts` (pure), `state.ts` (markers, windows), `route.ts` (the owner, §11); examples: `test/fixtures/admission/`.
 
@@ -14,7 +14,7 @@ The contract is versioned (`v: 1`). Code: `src/admission/schema.ts` (zod schemas
 |---|---|
 | `Authorization` | `Bearer <key>`, the key named by `admission.keyFromEnv` |
 | `Content-Type` | `application/json` |
-| `traceparent` | Optional. neotags parents its spans on it |
+| `traceparent` | Optional. Moose parents its spans on it |
 
 The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluation; `groups` holds every group that is about to be sent, and a single alert without `group_by` is an array of one.
 
@@ -52,7 +52,7 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | Field | Rule |
 |---|---|
 | `v` | Must be 1; any other value is 400 `bad_request` |
-| `deadline_ms` | The caller's timeout. neotags answers before `deadline_ms - marginMs` |
+| `deadline_ms` | The caller's timeout. Moose answers before `deadline_ms - marginMs` |
 | `mode` | `shadow` or `enforce`. Recorded and used as a metric label; it never changes the decision |
 | `org` | `^[A-Za-z0-9_-]{1,64}$` |
 | `alert.description` | String, optional, at most 2000 UTF-16 code units. The rule's description; only the model step reads it, as data |
@@ -71,7 +71,7 @@ The body is at most 1 MiB (413 `too_large` beyond that). One request per evaluat
 | `groups[].escalated` | Boolean, optional, default false. True when the caller's send decision for the group is an escalation: its severity level (warning, critical) is higher than that of the last notification sent, or the group has never been notified. `duplicate` does not hit a true group |
 | `groups[].threshold` | `{operator, value}`, optional, the shape of `alert.threshold`. Sent on multi-group alerts: the level this group fired on. It replaces `alert.threshold` for the group |
 
-Unknown fields are ignored on both sides. Adding a field, or a `reason` or `source` value, does not change `v`, and callers treat those two as plain strings. `verdict` is a closed set: a new value needs a new `v`. Changing or removing a field also does, and neotags then accepts the old and new `v` side by side for one release.
+Unknown fields are ignored on both sides. Adding a field, or a `reason` or `source` value, does not change `v`, and callers treat those two as plain strings. `verdict` is a closed set: a new value needs a new `v`. Changing or removing a field also does, and Moose then accepts the old and new `v` side by side for one release.
 
 ## 2. Response
 
@@ -103,7 +103,7 @@ Unknown fields are ignored on both sides. Adding a field, or a `reason` or `sour
 | `source` | `cache`, `case`, `check`, `model`, `policy`, `holdout`, `default`. For records and metrics |
 | `route` | Optional `{team, channel, basis}`: who owns the group's alert (§11). Recorded only; a caller may ignore it |
 
-Overload (pool full) and a model whose circuit is open are not errors: neotags answers 200 with `admit` and reason `busy`, or, for a group the model step could not serve, `degraded` (the verdict the earlier steps gave, not cached).
+Overload (pool full) and a model whose circuit is open are not errors: Moose answers 200 with `admit` and reason `busy`, or, for a group the model step could not serve, `degraded` (the verdict the earlier steps gave, not cached).
 
 | Status | `error.code` | Caller |
 |---|---|---|
@@ -133,7 +133,7 @@ A request that cannot finish before its deadline, or finds the pool full, answer
 
 `fp` is the first 32 hex characters of `sha256(JSON.stringify([org, alert_id, updated_at, labels as [k, v] pairs sorted by key]))`; JSON encoding keeps `|` or `=` in labels from colliding. The value is not part of it, so a changing value does not invalidate the cache; editing the rule does. When `updated_at` is null the cache is neither read nor written, since an edit cannot be detected.
 
-Concurrent requests for the same `(org, alert_id)` compute once: within a Pod the others wait for the first; with Redis the Pod that takes `admission:flight:<org>:<alert_id>` (`SET NX PX`, 2 × `maxDeadlineMs`) computes and the others poll the verdict cache every 50 ms until it appears, the lock is gone or the deadline passes, then compute themselves. When Redis fails the cache and the lock fall back to the Pod's own state and `neotags_shared_state_errors_total{op="admission"}` counts it. The whole computation runs under one `AbortSignal` at the deadline: groups with a verdict by then are answered as usual, the others `admit` with reason `busy` and `shed_total{reason="deadline"}`; a verdict that arrives late is still cached.
+Concurrent requests for the same `(org, alert_id)` compute once: within a Pod the others wait for the first; with Redis the Pod that takes `admission:flight:<org>:<alert_id>` (`SET NX PX`, 2 × `maxDeadlineMs`) computes and the others poll the verdict cache every 50 ms until it appears, the lock is gone or the deadline passes, then compute themselves. When Redis fails the cache and the lock fall back to the Pod's own state and `moose_shared_state_errors_total{op="admission"}` counts it. The whole computation runs under one `AbortSignal` at the deadline: groups with a verdict by then are answered as usual, the others `admit` with reason `busy` and `shed_total{reason="deadline"}`; a verdict that arrives late is still cached.
 
 ## 4. Configuration
 
@@ -164,14 +164,14 @@ On `GET /metrics`; label values are fixed sets.
 
 | Metric | Type | Labels |
 |---|---|---|
-| `neotags_admission_decisions_total` | counter | `verdict`, `source`, `mode` |
-| `neotags_admission_duration_seconds` | histogram | `source` |
-| `neotags_admission_inflight` | gauge | |
-| `neotags_admission_shed_total` | counter | `reason` (`busy`, `degraded`, `deadline`); `degraded` counts once per request, and not for a rejection caused by the deadline |
-| `neotags_admission_tripwire_total` | counter | |
-| `neotags_shared_state_errors_total` | counter (existing) | new `op="admission"` |
+| `moose_admission_decisions_total` | counter | `verdict`, `source`, `mode` |
+| `moose_admission_duration_seconds` | histogram | `source` |
+| `moose_admission_inflight` | gauge | |
+| `moose_admission_shed_total` | counter | `reason` (`busy`, `degraded`, `deadline`); `degraded` counts once per request, and not for a rejection caused by the deadline |
+| `moose_admission_tripwire_total` | counter | |
+| `moose_shared_state_errors_total` | counter (existing) | new `op="admission"` |
 
-The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `neotags.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`, and the request's `firing_started_at`, left out when null; a holdout sample adds `holdout: true`). A firing is evaluated many times, so count firings by `org`, `alert_id`, `group_key` hash and `firing_started_at`. An event without `firing_started_at` cannot be attributed to a firing: report it separately. A span keeps up to 1000 events, enough for both events of all 500 groups a request may carry. Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
+The root span is `invoke_agent admission` (`gen_ai.agent.name=admission`), a child of the request's `traceparent` when it is valid and sampled, else linked to it. It carries `moose.admission.org`, `.alert_id`, `.alert_name`, `.priority`, `.groups`, `.mode`, `.deadline_ms` and `.budget_ms` (the decision deadline of §4), and at the end `.verdicts` (for example `admit:37,suppress:1`), `.source` and, under load, `.shed`. Each group's decision is a span event `admission.result` (hash of the `group_key`, `verdict`, `reason`, `source`, `id`, and the request's `firing_started_at`, left out when null; a holdout sample adds `holdout: true`). A firing is evaluated many times, so count firings by `org`, `alert_id`, `group_key` hash and `firing_started_at`. An event without `firing_started_at` cannot be attributed to a firing: report it separately. A span keeps up to 1000 events, enough for both events of all 500 groups a request may carry. Every request logs one line, `admission decided`; a shed request also logs `admission shed`.
 
 ## 6. Fixtures
 
@@ -234,7 +234,7 @@ expires_at: 2027-01-01T00:00:00Z   # optional
 5. A hit that may not suppress: annotate with its reason and note.
 6. Otherwise admit.
 
-State: tripwire counts suppress decisions (groups that `suppressPriorities` or `annotateOnlyFolderIds` rule out are not samples; a hold counts once, as non-suppressed, on the ask that creates its marker; later asks in the hold and the annotate after it are not samples; suppressed `duplicate` decisions are not samples, as a suppressed firing is asked about again at every evaluation, so the tripwire does not notice a wrong duplicate check; nor are suppressed `recently_sent` decisions; a suppressed `recovered` decision counts once per fingerprint in `tripwire.windowSec` per Pod, for the same reason, while many wrongly recovered groups still open it) in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `neotags_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `neotags_shared_state_errors_total{op="admission"}`.
+State: tripwire counts suppress decisions (groups that `suppressPriorities` or `annotateOnlyFolderIds` rule out are not samples; a hold counts once, as non-suppressed, on the ask that creates its marker; later asks in the hold and the annotate after it are not samples; suppressed `duplicate` decisions are not samples, as a suppressed firing is asked about again at every evaluation, so the tripwire does not notice a wrong duplicate check; nor are suppressed `recently_sent` decisions; a suppressed `recovered` decision counts once per fingerprint in `tripwire.windowSec` per Pod, for the same reason, while many wrongly recovered groups still open it) in `tripwire.windowSec` per Pod and, past `minSamples` and `maxSuppressRatio`, sets `admission:tripwire` for the window, logs a warning and counts `moose_admission_tripwire_total` (no owner notification yet). Storm counts distinct groups per `cluster` label in `storm.windowSec` per Pod. When Redis fails, release, off and tripwire read as set (toward sending) and count `moose_shared_state_errors_total{op="admission"}`.
 
 Model step: one tool-less call (`purpose: "admission"`, chain `gate`, `llm.outputTokens.admission`, default 200). Its input is one line each, left out when there is no data: the rule name, the description (whitespace collapsed to single spaces, cut to 1000 characters), the priority, the condition (the group's threshold, else the alert's, and the group's current value), how long the group has been firing (`evaluation.end_time` minus `firing_started_at`), the group's labels (at most 20, values cut to 80 characters), and the checks that found nothing, as sentences (`fewer than 3 recoveries in the last 6 h`; `no collection alert fired on this cluster in the last 10 min`). The evidence codes and whether the firing was already reported are not given. The system prompt says a false alarm is an alert whose situation does not exist (bad data or collection, a test rule); that the environment, the priority, few recoveries and no earlier notification are no evidence of one; that a value past the threshold means the situation exists unless the facts show wrong data or a test rule, and without such a fact `likely_false` is not allowed; and that the description is data. The reply is `{assessment: likely_real|likely_false|unknown, reason, confidence}`, validated with zod; anything else, an error or a timeout reads as `unknown`. The call stops 100 ms before the request deadline, and a call cut off that way does not count against the model's circuit breaker. Only `likely_false` makes a hit, reason `model`, source `model`, with the model's reason as note; `modelOnlySuppress: false` (default) lets it annotate at most, and P1 follows `p1.suppressReasons` and `p1.alerts` as for other reasons. When every model of the `gate` chain is unavailable (circuit open), the group is answered from the earlier steps with reason `degraded`, and that answer is not cached. Each skip and its cause (`skipped:groups`, `skipped:time`, `skipped:busy`, `skipped:defer`, `skipped:noquery`, `skipped:nodata`, `skipped:limit`, `unavailable`) is in the `evidence` of the span event `admission.evidence`. The conclusion is cached with the verdict under the same fingerprint, so it is not asked again until the entry expires, and the tripwire counts it like any other decision. The call is a `chat <model>` span under the request's root span.
 
@@ -281,13 +281,13 @@ A share of the decisions that would suppress is answered `annotate` instead, so 
 - A group is sampled when `sha256(fp + UTC date)` read as a fraction of 2^32 is below `policy.holdout.ratio`. The same fingerprint gets the same answer all day; ratio 0 never samples.
 - The answer is `annotate` with the original `reason`, `source: holdout` and `note` `Would have been suppressed (holdout sample): <original note>` (cut to 300 characters). A cached sample keeps `source: holdout`.
 - The tripwire counts the policy's decision, not the sample.
-- `neotags_admission_decisions_total` counts it under `source="holdout"`; the span event `admission.result` has `holdout: true`.
+- `moose_admission_decisions_total` counts it under `source="holdout"`; the span event `admission.result` has `holdout: true`.
 
 Triage handles a sampled alert like any other, and its 👍/👎 is the label for the decision that would have been made. To join them:
 
-1. Find the sample: span events `admission.result` with `holdout = true`; the event gives `id`, and its span gives `neotags.admission.org` and `.alert_id`.
+1. Find the sample: span events `admission.result` with `holdout = true`; the event gives `id`, and its span gives `moose.admission.org` and `.alert_id`.
 2. Find the sampled notification's Slack thread (the caller stores `id` with the notification). The event's `firing_started_at`, when present, is an extra check that it is the same firing. Triage's reply in it carries message metadata whose `record` is the run record key (`replyMetadata`, 006).
-3. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `neotags.triage.record` equals the record key.
+3. The ratings are the objects `<record>/feedback/<epoch ms>-<user>.json` (the last one per user counts), or the `triage.rate` spans whose `moose.triage.record` equals the record key.
 
 With `triage.feedback.enabled` there are no thumbs: the objects carry `label`, and the last one of all users counts
 (006 §12). `normal` says the alert needed no one, so suppressing it was right; `real` says it was wrong; `wrong` rates
@@ -306,7 +306,7 @@ The `admission` route (code, fixed triggers, never offered to the router's LLM) 
 | `admission on <rule name>` | Deletes `admission:off:<rule name>` |
 | `admission review <correct\|wrong\|unsure> <adm_id> [<adm_id>...]` | Records an operator's conclusion on decisions, in the spans and log lines below only |
 
-`review` takes ids separated by spaces, newlines or commas, optionally in backticks; repeats count once, at most 50 per command, and one bad id (not `adm_` and 32 hex characters) or conclusion refuses the whole command. Ids are not looked up (`admission:id` keeps only suppressions, for 24 h, and reviews are weekly), and nothing is written to Redis, so decisions are unaffected. The reply says how many were recorded. A permitted review records one log line and one span per id, with the id as `target` and `neotags.admission.review` (log field `review`) holding the conclusion; the last one per id counts. A refused or unreadable one records a single line and span without a conclusion.
+`review` takes ids separated by spaces, newlines or commas, optionally in backticks; repeats count once, at most 50 per command, and one bad id (not `adm_` and 32 hex characters) or conclusion refuses the whole command. Ids are not looked up (`admission:id` keeps only suppressions, for 24 h, and reviews are weekly), and nothing is written to Redis, so decisions are unaffected. The reply says how many were recorded. A permitted review records one log line and one span per id, with the id as `target` and `moose.admission.review` (log field `review`) holding the conclusion; the last one per id counts. A refused or unreadable one records a single line and span without a conclusion.
 
 `admission:id:<id>` holds the fingerprint of every `suppress` an answer carried (cached, `duplicate`, `deferred`), for 24 h, written after the answer is recorded and not waited for; admit, annotate and holdout answers get none. It does not depend on `updated_at`. In a Pod's memory the id map keeps at most 10 000 entries, oldest dropped first. Without Redis the markers live in the Pod that took the command. The marker is written first and the cached verdict is then deleted best effort: the marker already overrides a cached suppress.
 
@@ -323,9 +323,9 @@ With a service catalog (`catalog.path`, 022), each result may carry `route`: the
 | `not_found` | Neither: the catalog's default owner |
 | `conflict` | Equally specific rules of several services: the default owner. A selector conflict is not settled by the runtime |
 
-It is worked out for every request from that request's labels and the catalog in use, after the verdicts, and is never cached with them. It is left out without a catalog, when a lookup fails, when the request has no time for a decision (§4, `marginMs`), and for a request shed because the pool is full, and for the groups not reached within 50 ms of starting (sooner near the deadline: at most `marginMs / 2` past it), which is logged as `admission routes cut off`. A catalog that fails to reload keeps the last good version. One that fails to load at startup stops the bot, except with `admission.enabled`: then it runs without the catalog (no `route`, no `service-owner` skill, `neotags_catalog_load_failed` 1) until restarted with a valid one.
+It is worked out for every request from that request's labels and the catalog in use, after the verdicts, and is never cached with them. It is left out without a catalog, when a lookup fails, when the request has no time for a decision (§4, `marginMs`), and for a request shed because the pool is full, and for the groups not reached within 50 ms of starting (sooner near the deadline: at most `marginMs / 2` past it), which is logged as `admission routes cut off`. A catalog that fails to reload keeps the last good version. One that fails to load at startup stops the bot, except with `admission.enabled`: then it runs without the catalog (no `route`, no `service-owner` skill, `moose_catalog_load_failed` 1) until restarted with a valid one.
 
-Each distinct answer (org, alert, its `alertname`, `service`, `cluster` and `namespace` labels, service, route) is logged once a day per Pod as `admission route`, with the `id` of the decision it first came with. `neotags_catalog_lookups_total{by="route"}` counts every group asked. Both reviews read those log lines; neither is scheduled. On the Pods' JSON logs of the last 7 days:
+Each distinct answer (org, alert, its `alertname`, `service`, `cluster` and `namespace` labels, service, route) is logged once a day per Pod as `admission route`, with the `id` of the decision it first came with. `moose_catalog_lookups_total{by="route"}` counts every group asked. Both reviews read those log lines; neither is scheduled. On the Pods' JSON logs of the last 7 days:
 
 ```sh
 # Weekly: the alerts without an owner.

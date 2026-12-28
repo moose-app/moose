@@ -13,8 +13,8 @@ import { incidentsNaming } from "../src/review/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 const V1 = ["def handler(req):", "    user = req.body.user", "    query = 'select ' + user", "    run(query)", "    audit(user)", "    return query"].join("\n");

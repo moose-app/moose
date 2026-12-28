@@ -33,7 +33,7 @@ const DIR = `jobs/daily/${P}/`;
 const AGENT_DIR = `jobs/weekly/${P}/`;
 
 const cfgFor = (extra = "") =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", NEOTAGS_CONFIG: "f" }, () => `skillPacks: { packs: [steps, classify, assistant] }
+  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", MOOSE_CONFIG: "f" }, () => `skillPacks: { packs: [steps, classify, assistant] }
 jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
 outbox: { slack: { allowedChannels: [C0TEST, C0TEAM], testChannel: C0TEST } }
 artifacts: { s3: { bucket: test-bucket } }
@@ -1040,18 +1040,18 @@ describe("routine spans", () => {
     expect(root.parentSpanContext).toBeUndefined();
     expect(root.attributes).toMatchObject({
       "gen_ai.agent.name": "job",
-      "neotags.routine.name": "daily",
-      "neotags.routine.period": P,
-      "neotags.routine.state": "delivered",
-      "neotags.routine.degraded": false,
+      "moose.routine.name": "daily",
+      "moose.routine.period": P,
+      "moose.routine.state": "delivered",
+      "moose.routine.degraded": false,
     });
     const steps = spans.filter((s) => s.name.startsWith("routine.step ") && s.spanContext().traceId === traceId);
     expect(steps.map((s) => s.name).sort()).toEqual(["routine.step pull", "routine.step render"]);
     for (const s of steps) {
       expect(s.parentSpanContext?.spanId).toBe(root.spanContext().spanId);
-      expect(s.attributes).toMatchObject({ "neotags.sandbox.exit_code": 0, "neotags.sandbox.truncated": false, "neotags.routine.step.attempts": 1 });
-      expect(s.attributes["neotags.sandbox.stdout_bytes"]).toBeGreaterThan(0);
-      expect(typeof s.attributes["neotags.routine.step.duration_ms"]).toBe("number");
+      expect(s.attributes).toMatchObject({ "moose.sandbox.exit_code": 0, "moose.sandbox.truncated": false, "moose.routine.step.attempts": 1 });
+      expect(s.attributes["moose.sandbox.stdout_bytes"]).toBeGreaterThan(0);
+      expect(typeof s.attributes["moose.routine.step.duration_ms"]).toBe("number");
     }
     const run = spans.find((s) => s.name === "invoke_agent job" && s.spanContext().traceId === traceId)!;
     expect(run.parentSpanContext?.spanId).toBe(root.spanContext().spanId);

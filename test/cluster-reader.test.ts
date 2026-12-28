@@ -25,7 +25,7 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const KEY_A = "a".repeat(40);
 const KEY_B = "b".repeat(40);
 const SECRET = "hunter2-hunter2";
-const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", A_KEY: KEY_A, B_KEY: KEY_B };
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", A_KEY: KEY_A, B_KEY: KEY_B };
 const YAML = `
 peerRelay: { pullWaitSec: 1 }
 clusterReaders:
@@ -405,7 +405,7 @@ describe("end to end", () => {
     const m = await moose({ timeoutMs: 300 });
     const args = { cluster: "cluster-a", query: "pods", namespace: "other" };
     const offline = await call(m.tool, args);
-    expect(offline).toMatchObject({ isError: true, details: { neotagsResultData: { cluster: "cluster-a", noData: "unavailable" } } });
+    expect(offline).toMatchObject({ isError: true, details: { mooseResultData: { cluster: "cluster-a", noData: "unavailable" } } });
     expect(offline.text).toMatch(/^unavailable: no data from cluster "cluster-a".*offline.*not a healthy result/);
 
     const store = new MemoryClusterStore();
@@ -417,7 +417,7 @@ describe("end to end", () => {
     const live = await moose();
     reader(live.url, KEY_A, ["payments"]);
     await until(async () => (await call(live.tool, args)).text.includes("refused"));
-    expect(await call(live.tool, args)).toMatchObject({ isError: true, details: { neotagsResultData: { noData: "refused" } } });
+    expect(await call(live.tool, args)).toMatchObject({ isError: true, details: { mooseResultData: { noData: "refused" } } });
 
     const down = { exists: async () => Promise.reject(new Error("ECONNREFUSED")) } as unknown as Redis;
     const before = sharedStateErrors.cluster_read;
@@ -484,7 +484,7 @@ describe("the queue's port", () => {
   });
 });
 
-const redisUrl = process.env.NEOTAGS_TEST_REDIS_URL;
+const redisUrl = process.env.MOOSE_TEST_REDIS_URL;
 const Q: ClusterQuery = { query: "nodes", limit: 1 };
 for (const [name, on] of [["memory", true], ["redis", !!redisUrl]] as const) {
   describe.runIf(on)(`${name} cluster store`, () => {
@@ -555,10 +555,10 @@ describe("what a read tells the ledger", () => {
       await store.complete("cluster-a", taken.id, { ok: true, data });
       return await call;
     };
-    expect((await answer({ items: [{ name: "n1" }], truncated: true })).details).toMatchObject({ neotagsResultData: { query: { query: "nodes" }, truncated: true } });
+    expect((await answer({ items: [{ name: "n1" }], truncated: true })).details).toMatchObject({ mooseResultData: { query: { query: "nodes" }, truncated: true } });
     // The model is told it has no data, as for any other failed read, so it gets no evidence id to cite.
     const none = await answer({ items: [{ message: "x ".repeat(20_000) }] });
-    expect(none).toMatchObject({ isError: true, details: { neotagsResultData: { noData: "too_large" } } });
+    expect(none).toMatchObject({ isError: true, details: { mooseResultData: { noData: "too_large" } } });
     expect(toolOutput(none)).toMatch(/^unavailable: no data from cluster "cluster-a" \(too_large.*not a healthy result/);
     expect(toolOutput(none)).toContain("narrow the query");
     // The reader's own cut to nothing: its note says why.

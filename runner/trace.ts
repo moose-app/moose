@@ -21,7 +21,7 @@ export class HarnessTrace {
     const sessionId = job.sessionId ?? job.runId;
     this.captureContent = o.captureContent;
     this.span = startRunSpan({ agent: AGENT, runId: job.runId, sessionId, ...(job.traceparent && { traceparent: job.traceparent }) });
-    this.span.setAttribute("neotags.harness.name", o.harness);
+    this.span.setAttribute("moose.harness.name", o.harness);
     this.ctx = withSpan(this.span, () => context.active(), { conversation: sessionId, agent: AGENT });
     this.tools = new ToolSpans({ captureContent: o.captureContent, parent: this.ctx });
   }
@@ -48,10 +48,10 @@ export class HarnessTrace {
     this.closeChat(why);
     this.tools.closeAll(why);
     this.span.setAttributes({
-      ...(r.harness.version && { "neotags.harness.version": r.harness.version }),
-      ...(r.checksPassed !== undefined && { "neotags.harness.checks_passed": r.checksPassed }),
-      "neotags.harness.commands_killed": r.commandsKilled,
-      ...(r.patch && { "neotags.harness.patch_files": r.patch.files.length, "neotags.harness.patch_bytes": r.patch.diff.length }),
+      ...(r.harness.version && { "moose.harness.version": r.harness.version }),
+      ...(r.checksPassed !== undefined && { "moose.harness.checks_passed": r.checksPassed }),
+      "moose.harness.commands_killed": r.commandsKilled,
+      ...(r.patch && { "moose.harness.patch_files": r.patch.files.length, "moose.harness.patch_bytes": r.patch.diff.length }),
     });
     endRunSpan(this.span, {
       state: r.status === "finished" ? "done" : r.status === "cancelled" ? "cancelled" : "failed",

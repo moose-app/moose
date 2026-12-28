@@ -45,17 +45,17 @@ describe("loadConfig", () => {
   const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
   it("applies defaults without a file", () => {
     const c = loadConfig(env);
-    expect(c.bot.name).toBe("neotags");
+    expect(c.bot.name).toBe("moose");
     expect(c.onyx.ingestionPath).toBe("/api/ingestion");
   });
   it("keeps private-channel recording off unless enabled", () => {
     expect(loadConfig(env).slack.allowPrivateChannels).toBe(false);
-    const on = loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => "slack:\n  allowPrivateChannels: true\n");
+    const on = loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => "slack:\n  allowPrivateChannels: true\n");
     expect(on.slack.allowPrivateChannels).toBe(true);
   });
   it("needs the signing secret in events-http mode and the app token in socket mode", () => {
     expect(() => loadConfig({ SLACK_BOT_TOKEN: "x" })).toThrow(/SLACK_SIGNING_SECRET/);
-    const socket = { SLACK_BOT_TOKEN: "x", NEOTAGS_CONFIG: "f" };
+    const socket = { SLACK_BOT_TOKEN: "x", MOOSE_CONFIG: "f" };
     const read = () => "slack:\n  mode: socket\n";
     expect(() => loadConfig(socket, read)).toThrow(/SLACK_APP_TOKEN/);
     const c = loadConfig({ ...socket, SLACK_APP_TOKEN: "xapp-1" }, read);
@@ -63,9 +63,10 @@ describe("loadConfig", () => {
     expect(c.secrets.slackSigningSecret).toBeUndefined();
   });
   it("reads yaml and requires secrets", () => {
-    const c = loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => "bot:\n  name: moose\n");
-    expect(c.bot.name).toBe("moose");
+    const c = loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => "bot:\n  name: ops\n");
+    expect(c.bot.name).toBe("ops");
     expect(() => loadConfig({})).toThrow(/SLACK_BOT_TOKEN/);
+    for (const name of ["CONFIG", "DISABLED_SKILLS"]) expect(() => loadConfig({ ...env, [`NEOTAGS_${name}`]: "" })).toThrow(`MOOSE_${name}`);
   });
 });
 
@@ -101,7 +102,7 @@ describe("Dedupe.forget", () => {
 
 describe("createSlack notifier", () => {
   const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
     () => "slack:\n  port: 0\n",
   );
   const platformError = (error: string) => Object.assign(new Error(error), { code: "slack_webapi_platform_error", data: { ok: false, error } });
@@ -165,7 +166,7 @@ describe("createSlack notifier", () => {
 describe("createSlack", () => {
   const cfg = (mode: "events-http" | "socket") =>
     loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", SLACK_APP_TOKEN: "xapp-1", NEOTAGS_CONFIG: "f" },
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", SLACK_APP_TOKEN: "xapp-1", MOOSE_CONFIG: "f" },
       () => `slack:\n  mode: ${mode}\n  port: 0\n`,
     );
   const build = (mode: "events-http" | "socket") =>
@@ -194,7 +195,7 @@ describe("createSlack", () => {
 
 describe("createSlack app_mention in a triage channel's thread", () => {
   const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
     () => "slack:\n  port: 0\ntriage:\n  channels: [C1]\n",
   );
 
@@ -224,7 +225,7 @@ describe("createSlack app_mention in a triage channel's thread", () => {
 
 describe("createSlack's triage split button", () => {
   const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
     () => "slack:\n  port: 0\n  allowedUsers: [U7]\n",
   );
   const click = async (user: string, onSplit: (value: string) => Promise<string>) => {
@@ -257,7 +258,7 @@ describe("createSlack's triage split button", () => {
 
 describe("createSlack's reason labels", () => {
   const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
     () => "slack:\n  port: 0\ntriage:\n  channels: [C1]\n",
   );
 

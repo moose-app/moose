@@ -1,7 +1,7 @@
 name: Build Console Image
 
 # Builds the web console's image (console/, linux/amd64 + linux/arm64) and pushes it to GitHub Container Registry as
-# neotags-console with the built-in GITHUB_TOKEN, then scans it with Trivy, as build-image.yml does for the bot.
+# moose-console with the built-in GITHUB_TOKEN, then scans it with Trivy, as build-image.yml does for the bot.
 
 on:
   push:

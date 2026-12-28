@@ -13,8 +13,8 @@ import { KeyTaken, sessionKey } from "../src/store/sessions.js";
 import { sessionsContract } from "./contracts/store.js";
 import { MemoryDatabase, MemorySessions } from "./doubles/store.js";
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 const alert = sessionKey.alert("acme", "a1/g/1");

@@ -2,14 +2,14 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "neotags architecture",
+    "title": "moose architecture",
     "output": "architecture.html",
     "quality_profile": "showcase",
     "legend": {
       "mode": "auto",
       "entries": {
         "backend": {
-          "label": "neotags component"
+          "label": "moose component"
         },
         "security": {
           "label": "Guardrail"
@@ -554,7 +554,7 @@
   "boundaries": [
     {
       "kind": "region",
-      "label": "EKS · neotags Pod (1 replica)",
+      "label": "EKS · Moose Pod (1 replica)",
       "wraps": [
         "o2gw",
         "internal",
@@ -921,7 +921,7 @@
         "3–5  allowlist check, then the router: a fixed trigger (`record this`) or one tool-less LLM call that sees the thread picks kb-collect",
         "6  the skill reads the thread via the Slack Web API, drops noise (acks, repeated bot alerts) and redacts secrets",
         "7  summarize with a tool-less LLM call (map-reduce for long threads); output: cause, ruled out, fix, outcome, cited messages",
-        "8  code upserts the Onyx doc neotags-slack-<channel>-<thread_ts>: summary + verbatim key excerpts",
+        "8  code upserts the Onyx doc moose-slack-<channel>-<thread_ts>: summary + verbatim key excerpts",
         "9–10  reply in thread with link and an Undo button (deletes the doc)"
       ]
     },

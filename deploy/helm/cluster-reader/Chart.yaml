@@ -1,6 +1,6 @@
 apiVersion: v2
 name: cluster-reader
-description: Read-only component of one cluster for neotags; dials out, opens no port
+description: Read-only component of one cluster for Moose; dials out, opens no port
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

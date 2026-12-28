@@ -40,7 +40,7 @@ export interface RunManagerOptions {
   abortGraceMs?: number;
   /** The answer when the runner cannot give one; default: the context package. */
   degrade?: (input: RunInput, why: DegradeReason) => string;
-  /** On the run's trace span (`neotags.bot.name`). */
+  /** On the run's trace span (`moose.bot.name`). */
   botName?: string;
   /** Put the question and the answer on the run's trace span (telemetry.captureContent), redacted. */
   captureContent?: boolean;

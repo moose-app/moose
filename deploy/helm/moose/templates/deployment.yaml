@@ -1,16 +1,16 @@
-{{- $port := include "neotags.port3001Enabled" . -}}
-{{- $relay := include "neotags.peerRelayEnabled" . -}}
+{{- $port := include "moose.port3001Enabled" . -}}
+{{- $relay := include "moose.peerRelayEnabled" . -}}
 {{- $exec := .Values.executor -}}
-{{- $grace := include "neotags.grace" . -}}
+{{- $grace := include "moose.grace" . -}}
 {{- /* After the drain the process still closes the O2 server and MCP and flushes traces (up to 5 s): keep a margin. */ -}}
-{{- $need := addf (ceil (float64 (include "neotags.drainSec" .))) 15 -}}
+{{- $need := addf (ceil (float64 (include "moose.drainSec" .))) 15 -}}
 {{- if $relay -}}
-{{- $relayPort := int (include "neotags.peerRelayPort" .) -}}
-{{- if or (eq $relayPort (int .Values.config.slack.port)) (eq $relayPort (int (include "neotags.o2Port" .))) -}}
+{{- $relayPort := int (include "moose.peerRelayPort" .) -}}
+{{- if or (eq $relayPort (int .Values.config.slack.port)) (eq $relayPort (int (include "moose.o2Port" .))) -}}
 {{- fail (printf "config.peerRelay.port (%d) must differ from config.slack.port and config.o2Gateway.port" $relayPort) -}}
 {{- end -}}
 {{- end -}}
-{{- if and (include "neotags.agentRuns" .) (lt (float64 $grace) $need) -}}
+{{- if and (include "moose.agentRuns" .) (lt (float64 $grace) $need) -}}
 {{- fail (printf "terminationGracePeriodSeconds (%s) must be at least config.agent.drainSec + 15 (%.0f) so agent runs can finish on shutdown" $grace $need) -}}
 {{- end -}}
 {{- if and $port (ne .Values.service.type "ClusterIP") -}}
@@ -73,7 +73,7 @@
 {{- if and $exec.enabled $exec.resources.limits $exec.resources.limits.memory -}}
 {{- /* Every sandboxed command runs inside the sidecar's limit: past it the kernel kills the sidecar, not the command. */}}
 {{- $want := addf (mulf (float64 $exec.maxConcurrency) (float64 $exec.maxMemMib)) 256 -}}
-{{- $have := float64 (include "neotags.mib" $exec.resources.limits.memory) -}}
+{{- $have := float64 (include "moose.mib" $exec.resources.limits.memory) -}}
 {{- if gt $want $have -}}
 {{- fail (printf "executor.maxConcurrency x executor.maxMemMib + 256Mi (%.0fMi) is over executor.resources.limits.memory (%s): one command could get the whole sidecar killed" $want (toString $exec.resources.limits.memory)) -}}
 {{- end -}}
@@ -85,7 +85,7 @@
 {{- $_ := set $annotations "eks.amazonaws.com/skip-containers" (ternary (printf "%s,executor" $skip) "executor" (ne (toString $skip) "")) -}}
 {{- end -}}
 {{- with .Values.skillPacks.revision -}}
-{{- $_ := set $annotations "neotags/skill-packs-revision" (toString .) -}}
+{{- $_ := set $annotations "moose/skill-packs-revision" (toString .) -}}
 {{- end -}}
 {{- with .Values.skillPacks.configMap -}}
 {{- /* Packs are read at startup: roll the Pod when they change. lookup is empty under helm template and
@@ -98,8 +98,8 @@ dry-runs; there skillPacks.revision is the only trigger. */}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "neotags.fullname" . }}
-  labels: {{- include "neotags.labels" . | nindent 4 }}
+  name: {{ include "moose.fullname" . }}
+  labels: {{- include "moose.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
   strategy:
@@ -108,21 +108,21 @@ spec:
       maxSurge: {{ .Values.strategy.maxSurge }}
       maxUnavailable: {{ .Values.strategy.maxUnavailable }}
   selector:
-    matchLabels: {{- include "neotags.selectorLabels" . | nindent 6 }}
+    matchLabels: {{- include "moose.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "neotags.selectorLabels" . | nindent 8 }}
+      labels: {{- include "moose.selectorLabels" . | nindent 8 }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- with $annotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ include "neotags.serviceAccountName" . }}
+      serviceAccountName: {{ include "moose.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ $grace }}
       {{- if $exec.enabled }}
       # The executor runs untrusted skill-pack code: no service account token in the Pod by default (the projected
-      # volume below gives one to the neotags container only), and its own user namespace, so root in a sandbox maps
+      # volume below gives one to the moose container only), and its own user namespace, so root in a sandbox maps
       # to an unprivileged host UID and the sidecar may mount a private /proc.
       automountServiceAccountToken: false
       hostUsers: false
@@ -139,7 +139,7 @@ spec:
         fsGroup: 65532
         {{- end }}
       containers:
-        - name: neotags
+        - name: moose
           image: "{{ required "image.repository is required (e.g. ghcr.io/<owner>/<repo>)" .Values.image.repository }}:{{ required "image.tag is required (a tag pushed by build-image.yml)" .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
@@ -152,21 +152,21 @@ spec:
             {{- if $port }}
             # The O2 entry and the internal API (one port; the name is kept from when it was only O2's).
             - name: o2
-              containerPort: {{ include "neotags.o2Port" . }}
+              containerPort: {{ include "moose.o2Port" . }}
             {{- end }}
             {{- if .Values.config.gitlab }}
             # GitLab webhooks.
             - name: gitlab
-              containerPort: {{ include "neotags.gitlabPort" . }}
+              containerPort: {{ include "moose.gitlabPort" . }}
             {{- end }}
             {{- if $relay }}
             # The peer relay (docs/design/015): peers dial out here.
             - name: relay
-              containerPort: {{ include "neotags.peerRelayPort" . }}
+              containerPort: {{ include "moose.peerRelayPort" . }}
             {{- end }}
           env:
-            - name: NEOTAGS_CONFIG
-              value: /etc/neotags/neotags.yaml
+            - name: MOOSE_CONFIG
+              value: /etc/moose/moose.yaml
             {{- with .Values.otel.endpoint }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ . | quote }}
@@ -204,19 +204,19 @@ spec:
             periodSeconds: 20
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            # The file, not the directory: the skill packs mount below /etc/neotags, and a mount point cannot be made
+            # The file, not the directory: the skill packs mount below /etc/moose, and a mount point cannot be made
             # inside a ConfigMap volume. A config change still rolls the Pod (checksum/config).
-            - { name: config, mountPath: /etc/neotags/neotags.yaml, subPath: neotags.yaml, readOnly: true }
+            - { name: config, mountPath: /etc/moose/moose.yaml, subPath: moose.yaml, readOnly: true }
             - { name: tmp, mountPath: /tmp }
             {{- if .Values.skillPacks.configMap }}
-            - { name: skills, mountPath: /etc/neotags/skills, readOnly: true }
+            - { name: skills, mountPath: /etc/moose/skills, readOnly: true }
             {{- end }}
             {{- if .Values.catalog.configMap }}
             # The directory, not a subPath: only that is updated when the ConfigMap changes.
-            - { name: catalog, mountPath: /etc/neotags/catalog, readOnly: true }
+            - { name: catalog, mountPath: /etc/moose/catalog, readOnly: true }
             {{- end }}
             {{- if (default dict .Values.databaseCA).configMap }}
-            - { name: database-ca, mountPath: /etc/neotags/database-ca, readOnly: true }
+            - { name: database-ca, mountPath: /etc/moose/database-ca, readOnly: true }
             {{- end }}
             {{- if $exec.enabled }}
             - { name: executor-run, mountPath: {{ $exec.socketDir }} }
@@ -224,8 +224,8 @@ spec:
             {{- end }}
       {{- if $exec.enabled }}
       initContainers:
-        # A native sidecar: started (socket up) before neotags, and stopped only after neotags has exited, so agent
-        # runs still draining on shutdown can run commands. A plain container would get SIGTERM with neotags and drop
+        # A native sidecar: started (socket up) before Moose, and stopped only after Moose has exited, so agent
+        # runs still draining on shutdown can run commands. A plain container would get SIGTERM with Moose and drop
         # its socket at once.
         - name: executor
           restartPolicy: Always
@@ -248,7 +248,7 @@ spec:
             # Refuse executions rather than run in a weaker sandbox when the Pod loses a setting above.
             - name: EXECUTOR_REQUIRE_PROCFS
               value: "1"
-            # Outside the shared socket directory, which the neotags container can write: only the Secret's files
+            # Outside the shared socket directory, which the moose container can write: only the Secret's files
             # count, and without one the path does not exist (read-only root filesystem).
             - name: EXECUTOR_CREDENTIALS_DIR
               value: /etc/executor/credentials
@@ -278,7 +278,7 @@ spec:
             timeoutSeconds: 10
             failureThreshold: 3
           resources: {{- toYaml $exec.resources | nindent 12 }}
-          # No envFrom and no service account token: the sidecar never sees the neotags Secret.
+          # No envFrom and no service account token: the sidecar never sees the Moose Secret.
           volumeMounts:
             - { name: executor-run, mountPath: {{ $exec.socketDir }} }
             - { name: executor-tmp, mountPath: /tmp }
@@ -292,7 +292,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: {{ include "neotags.fullname" . }}
+            name: {{ include "moose.fullname" . }}
         - name: tmp
           emptyDir: {}
         {{- with .Values.skillPacks.configMap }}

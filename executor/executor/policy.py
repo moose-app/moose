@@ -1,7 +1,7 @@
 """Request validation and egress policy.
 
 The executor trusts nothing in a request beyond what it can check here. The
-caller (the neotags Tool Guard) has already matched the request against the skill
+caller (the moose Tool Guard) has already matched the request against the skill
 pack's ``sandbox`` declaration; these checks are defense in depth.
 """
 
@@ -416,4 +416,4 @@ def parse_exec_request(obj: Any, defaults: Limits, maxima: Limits) -> ExecReques
 
 def make_placeholder(name: str) -> str:
     """A per-execution stand-in for a credential value."""
-    return f"neotags-placeholder-{name.lower()}-{secrets.token_hex(16)}"
+    return f"moose-placeholder-{name.lower()}-{secrets.token_hex(16)}"

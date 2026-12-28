@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 #
-# neotags executor sidecar. Multi-arch:
-#   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/OWNER/neotags-executor:<tag> .
+# Moose executor sidecar. Multi-arch:
+#   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/OWNER/moose-executor:<tag> .
 # Tests (needs a runtime that allows user namespaces, see README):
-#   docker build --target test -t neotags-executor:test .
+#   docker build --target test -t moose-executor:test .
 
 # Debian's own Python (3.11) so the distribution's libseccomp bindings
 # (python3-seccomp) work; they're built for the system interpreter only.
@@ -47,6 +47,6 @@ CMD ["python3", "-m", "unittest", "discover", "-v", "-s", "tests", "-t", "."]
 
 # Runtime target last, so a plain `docker build` produces it.
 # Writable paths with a read-only root filesystem: /run/executor (socket,
-# shared with neotags) and /tmp (per-call workdirs). Mount both as emptyDir.
+# shared with Moose) and /tmp (per-call workdirs). Mount both as emptyDir.
 FROM base AS runtime
 ENTRYPOINT ["python3", "-m", "executor"]

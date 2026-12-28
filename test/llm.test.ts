@@ -8,7 +8,7 @@ import { inputBudgetTokens, loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 const cfgFor = (env: Record<string, string> = {}, yaml = "") =>
-  loadConfig({ ...base, ...(yaml && { NEOTAGS_CONFIG: "f" }), ...env }, () => yaml);
+  loadConfig({ ...base, ...(yaml && { MOOSE_CONFIG: "f" }), ...env }, () => yaml);
 
 describe("llm config", () => {
   it("defaults to the OpenAI base url with no model, and fails fast without one", () => {

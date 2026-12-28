@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "moose.fullname" . }}
+  labels: {{- include "moose.labels" . | nindent 4 }}
+data:
+  moose.yaml: |
+    {{- include "moose.config" . | nindent 4 }}

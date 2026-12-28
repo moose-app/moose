@@ -180,7 +180,7 @@ export class Router {
         return parseWith(decisionSchema, r.text);
       } catch (err) {
         lastError = (err as Error).message;
-        span.setAttribute("neotags.intent.invalid_replies", attempt + 1);
+        span.setAttribute("moose.intent.invalid_replies", attempt + 1);
       }
     }
     throw new Error(`router returned invalid output twice: ${lastError}`);
@@ -196,16 +196,16 @@ export class Router {
       {
         "gen_ai.operation.name": "invoke_agent",
         ...agentAttrs(task.source),
-        "neotags.bot.name": this.d.botName,
-        "neotags.task.id": task.id,
-        "neotags.task.source": task.source,
+        "moose.bot.name": this.d.botName,
+        "moose.task.id": task.id,
+        "moose.task.source": task.source,
         "user.id": task.actor.id,
         // A Slack thread is the conversation: follow-up mentions in it group into one session. session.id is
         // what Langfuse groups by.
         ...(session && { "gen_ai.conversation.id": session, "session.id": session }),
       },
-      // neotags.skill: the attribute's name before routes; kept for one release so saved queries keep working.
-      (span) => this.route(task, (route) => span.setAttributes({ "neotags.route": route, "neotags.skill": route })),
+      // moose.skill: the attribute's name before routes; kept for one release so saved queries keep working.
+      (span) => this.route(task, (route) => span.setAttributes({ "moose.route": route, "moose.skill": route })),
       { conversation: session || undefined, agent: task.source },
     );
   }
@@ -220,15 +220,15 @@ export class Router {
     const offered = routes.filter((r) => r.offered?.(c) ?? true);
     const fallback = offered.find((r) => r.defaultFor?.(c));
     // Its own span so routing accuracy and latency (JSON retry included) can be judged apart from the route.
-    const picked = await inSpan("intent", { "neotags.intent.files": c.files, "neotags.intent.bound": c.boundTriage }, async (span) => {
+    const picked = await inSpan("intent", { "moose.intent.files": c.files, "moose.intent.bound": c.boundTriage }, async (span) => {
       const note = (name: string, route: Route | undefined, via: "trigger" | "llm") => {
         // The model's raw choice: a name outside the registry shows up here and as matched=false.
         span.setAttributes({
-          "neotags.intent.route": name,
-          "neotags.intent.skill": name,
-          "neotags.intent.via": via,
-          "neotags.intent.matched": Boolean(route),
-          ...(route && { "neotags.intent.kind": route.kind }),
+          "moose.intent.route": name,
+          "moose.intent.skill": name,
+          "moose.intent.via": via,
+          "moose.intent.matched": Boolean(route),
+          ...(route && { "moose.intent.kind": route.kind }),
         });
       };
       for (const r of routes) {
@@ -257,7 +257,7 @@ export class Router {
     if (!route) {
       return say(picked.clarification?.trim() || `I'm not sure what you need. Could you say what you'd like me to do? ${this.help(c)}`);
     }
-    await inSpan(`route ${route.name}`, { "neotags.route": route.name, "neotags.route.kind": route.kind }, () =>
+    await inSpan(`route ${route.name}`, { "moose.route": route.name, "moose.route.kind": route.kind }, () =>
       route.run(task, c, "match" in picked ? picked.match : undefined),
     );
   }
@@ -268,7 +268,7 @@ export class Router {
     const route = this.d.routes.find((r) => r.name === name);
     if (!route?.onAction || !id) return undefined;
     const action: SkillAction = { id, value, actor, channel };
-    return inSpan(`action ${actionId}`, { "neotags.route": route.name, "neotags.skill": route.name, "neotags.action": id, "user.id": actor.id }, () =>
+    return inSpan(`action ${actionId}`, { "moose.route": route.name, "moose.skill": route.name, "moose.action": id, "user.id": actor.id }, () =>
       route.onAction!(action),
     );
   }

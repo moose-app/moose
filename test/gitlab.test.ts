@@ -290,7 +290,7 @@ describe("mentions", () => {
 
 describe("gitlab config", () => {
   const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DATABASE_URL: "postgres://x", GITLAB_TOKEN: "t", GITLAB_WEBHOOK_SECRET: SECRET };
-  const load = (yaml: string, e: Record<string, string> = env) => loadConfig({ ...e, NEOTAGS_CONFIG: "c" }, () => yaml);
+  const load = (yaml: string, e: Record<string, string> = env) => loadConfig({ ...e, MOOSE_CONFIG: "c" }, () => yaml);
   const gitlab = `gitlab: { baseUrl: "${BASE}/", projects: [group/project] }\n`;
   const database = "database: { urlFromEnv: DATABASE_URL }\n";
 
@@ -307,7 +307,7 @@ describe("gitlab config", () => {
   });
 });
 
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -405,7 +405,7 @@ describe.skipIf(!admin)("gitlab entry", () => {
     await expect.poll(replies, { timeout: 5000 }).toBe(1);
     await expect.poll(async () => (await events()).map((e) => e.state), { timeout: 5000 }).toEqual(["dead", "done"]);
     await worker.drain(1000);
-    expect(entry.render()).toContain("neotags_gitlab_dead_total 1");
+    expect(entry.render()).toContain("moose_gitlab_dead_total 1");
   });
 
   it("gives up at once what GitLab forbids", async () => {
@@ -448,7 +448,7 @@ describe.skipIf(!admin)("gitlab entry", () => {
     const missed = gitlab.comment(DEV, "@moose review", { agoMs: 5 * 60_000 });
     await entry.reconcile();
     expect((await events()).map((e) => e.payload.noteId)).toEqual([missed.id]);
-    expect(entry.render()).toContain("neotags_gitlab_reconcile_failures_total 1");
+    expect(entry.render()).toContain("moose_gitlab_reconcile_failures_total 1");
     // Held at the first pass's start, not moved to its end.
     const held = (await sql(url, "SELECT extract(epoch FROM now() - reconciled_at)::float8 AS age FROM gitlab_reconcile")).rows[0].age;
     expect(held).toBeGreaterThan(9 * 60);
@@ -469,7 +469,7 @@ describe.skipIf(!admin)("gitlab entry", () => {
     const config = join(mkdtempSync(join(tmpdir(), "gitlab-")), "config.yaml");
     const listen = await freePort();
     writeFileSync(config, `slack: { port: ${await freePort()} }\ndatabase: { urlFromEnv: DATABASE_URL }\ngitlab: { baseUrl: "https://gitlab.invalid", projects: [group/project], port: ${listen} }`);
-    const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: url, GITLAB_TOKEN: "t", GITLAB_WEBHOOK_SECRET: SECRET };
+    const env = { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: url, GITLAB_TOKEN: "t", GITLAB_WEBHOOK_SECRET: SECRET };
     const server = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     try {
       const post = (token: string) =>
@@ -519,7 +519,7 @@ describe.skipIf(!admin)("gitlab entry", () => {
     for (const user of [GUEST, OUTSIDER]) expect(await send(hook(gitlab.comment(user, "@moose review"), user))).toBe(200);
     await work();
     expect(gitlab.posted).toEqual([]);
-    expect(entry.render()).toContain("neotags_gitlab_denied_total 2");
+    expect(entry.render()).toContain("moose_gitlab_denied_total 2");
     const session = await db.transaction((tx) => sessions.find(tx, "gitlab:gitlab.example.com:group/project:mr:7"));
     const skip = { state: "skipped", skip: "the author has no permission in the project" };
     expect(await db.transaction((tx) => outbox.list(tx, session!))).toMatchObject([skip, skip]);
@@ -566,7 +566,7 @@ describe.skipIf(!admin)("gitlab entry", () => {
     await entry.reconcile();
     await entry.reconcile();
     expect((await events()).map((e) => e.payload.noteId)).toEqual([missed.id]);
-    expect(entry.render()).toContain('neotags_gitlab_events_total{via="reconcile"} 1');
+    expect(entry.render()).toContain('moose_gitlab_events_total{via="reconcile"} 1');
     // The late webhook of a reconciled comment changes nothing.
     await send(hook(missed, DEV));
     await work();
@@ -579,7 +579,7 @@ describe.skipIf(!admin)("gitlab entry", () => {
     gitlab.comment(DEV, "@moose review", { agoMs: 30 * 3_600_000 });
     gitlab.fail(502);
     await entry.reconcile();
-    expect(entry.render()).toContain("neotags_gitlab_reconcile_failures_total 1");
+    expect(entry.render()).toContain("moose_gitlab_reconcile_failures_total 1");
     gitlab.fail(200);
     await entry.reconcile();
     expect((await events()).map((e) => e.payload.noteId)).toEqual([within.id]);

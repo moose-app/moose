@@ -9,7 +9,7 @@ const helm = spawnSync("helm", ["version", "--short"]).status === 0;
 function render(...set: string[]): Record<string, any>[] {
   const out = execFileSync(
     "helm",
-    ["template", "t", "deploy/helm/neotags", "--namespace", "bots", "-f", "deploy/helm/neotags/ci/full-values.yaml", ...set.flatMap((s) => ["--set", s])],
+    ["template", "t", "deploy/helm/moose", "--namespace", "bots", "-f", "deploy/helm/moose/ci/full-values.yaml", ...set.flatMap((s) => ["--set", s])],
     { encoding: "utf8" },
   );
   return parseAllDocuments(out)
@@ -18,7 +18,7 @@ function render(...set: string[]): Record<string, any>[] {
 }
 
 function renderError(...set: string[]): string {
-  const r = spawnSync("helm", ["template", "t", "deploy/helm/neotags", "-f", "deploy/helm/neotags/ci/full-values.yaml", ...set.flatMap((s) => ["--set", s])], { encoding: "utf8" });
+  const r = spawnSync("helm", ["template", "t", "deploy/helm/moose", "-f", "deploy/helm/moose/ci/full-values.yaml", ...set.flatMap((s) => ["--set", s])], { encoding: "utf8" });
   expect(r.status).not.toBe(0);
   return r.stderr;
 }
@@ -44,7 +44,7 @@ describe.skipIf(!helm)("chart: routines", () => {
 
   it("labels the CronJob, the Job and the Pod, which the NetworkPolicy lets in", () => {
     const c = byName("example-daily");
-    const want = { "app.kubernetes.io/component": "moose-job", "moose.neotags.io/routine": "example-daily" };
+    const want = { "app.kubernetes.io/component": "moose-job", "moose.moose.io/routine": "example-daily" };
     expect(c.metadata.labels).toMatchObject(want);
     expect(c.spec.jobTemplate.metadata.labels).toMatchObject(want);
     const pod = c.spec.jobTemplate.spec.template;
@@ -62,12 +62,12 @@ describe.skipIf(!helm)("chart: routines", () => {
     expect(pod).toMatchObject({ restartPolicy: "Never", serviceAccountName: "moose-job-fire", automountServiceAccountToken: false });
     const [c, ...others] = pod.containers;
     expect(others).toEqual([]);
-    expect(c).toMatchObject({ name: "fire", image: "ghcr.io/neotags/neotags:lint", command: ["node", "dist/index.js"], args: ["fire", "example-daily"] });
+    expect(c).toMatchObject({ name: "fire", image: "ghcr.io/moose-app/moose:lint", command: ["node", "dist/index.js"], args: ["fire", "example-daily"] });
     expect(c.envFrom).toBeUndefined();
     expect(c.env).toEqual([
       { name: "JOB_NAME", valueFrom: { fieldRef: { fieldPath: "metadata.labels['batch.kubernetes.io/job-name']" } } },
-      { name: "MOOSE_URL", value: "http://t-neotags.bots:3001" },
-      { name: "MOOSE_JOB_KEY", valueFrom: { secretKeyRef: { name: "neotags-secrets", key: "MOOSE_JOB_KEY" } } },
+      { name: "MOOSE_URL", value: "http://t-moose.bots:3001" },
+      { name: "MOOSE_JOB_KEY", valueFrom: { secretKeyRef: { name: "moose-secrets", key: "MOOSE_JOB_KEY" } } },
     ]);
     expect(c.resources.requests).toEqual({ cpu: "10m", memory: "64Mi" });
     const sa = docs.find((d) => d.kind === "ServiceAccount" && d.metadata.name === "moose-job-fire")!;
@@ -88,10 +88,16 @@ describe.skipIf(!helm)("chart: routines", () => {
     expect(d.spec.template.metadata.annotations["eks.amazonaws.com/skip-containers"]).toBe("executor");
   });
 
-  it("falls back to neotags for a bot name with no ASCII letter or digit", () => {
+  it("falls back to moose for a bot name with no ASCII letter or digit", () => {
     const c = render("config.bot.name=机器人").find((d) => d.kind === "CronJob")!;
-    expect(c.metadata.labels).toMatchObject({ "app.kubernetes.io/component": "neotags-job", "neotags.neotags.io/routine": c.metadata.name });
-    expect(c.spec.jobTemplate.spec.template.spec.serviceAccountName).toBe("neotags-job-fire");
+    expect(c.metadata.labels).toMatchObject({ "app.kubernetes.io/component": "moose-job", "moose.moose.io/routine": c.metadata.name });
+    expect(c.spec.jobTemplate.spec.template.spec.serviceAccountName).toBe("moose-job-fire");
+  });
+
+  it("names job labels and accounts after the bot", () => {
+    const c = render("config.bot.name=ops").find((d) => d.kind === "CronJob")!;
+    expect(c.metadata.labels).toMatchObject({ "app.kubernetes.io/component": "ops-job", "ops.moose.io/routine": c.metadata.name });
+    expect(c.spec.jobTemplate.spec.template.spec.serviceAccountName).toBe("ops-job-fire");
   });
 
   it("takes the job key's name from the job caller's keyFromEnv", () => {
@@ -108,20 +114,20 @@ describe.skipIf(!helm)("chart: routines", () => {
 });
 
 describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
-  it("passes secret ids and region to the neotags container and env still overrides", () => {
+  it("passes secret ids and region to the moose container and env still overrides", () => {
     const d = render(
       "awsSecretsManager.enabled=true",
-      "awsSecretsManager.secretIds={neotags/moose,neotags/extra}",
+      "awsSecretsManager.secretIds={moose/moose,moose/extra}",
       "awsSecretsManager.region=us-east-1",
     ).find((x) => x.kind === "Deployment")!;
     const c = d.spec.template.spec.containers[0];
-    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "neotags/moose,neotags/extra" });
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "moose/moose,moose/extra" });
     expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_REGION", value: "us-east-1" });
-    expect(c.envFrom).toEqual([{ secretRef: { name: "neotags-secrets" } }]);
+    expect(c.envFrom).toEqual([{ secretRef: { name: "moose-secrets" } }]);
   });
 
   it("omits the Secret mount when existingSecret is empty", () => {
-    const d = render("existingSecret=", "routines=null", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={neotags/moose}").find(
+    const d = render("existingSecret=", "routines=null", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={moose/moose}").find(
       (x) => x.kind === "Deployment",
     )!;
     expect(d.spec.template.spec.containers[0].envFrom).toBeUndefined();
@@ -132,19 +138,19 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
       "existingSecret=",
       "config.jobsApi.callers.job.keyFromEnv=ROUTINES_KEY",
       "awsSecretsManager.enabled=true",
-      "awsSecretsManager.secretIds={neotags/moose}",
+      "awsSecretsManager.secretIds={moose/moose}",
       "awsSecretsManager.region=us-east-1",
       "serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:aws:iam::1:role/moose",
-      "routinesJob.awsSecretsManager.secretIds={neotags/moose-job-key}",
+      "routinesJob.awsSecretsManager.secretIds={moose/moose-job-key}",
       "routinesJob.serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:aws:iam::1:role/moose-job",
     );
     const c = docs.find((x) => x.kind === "CronJob")!.spec.jobTemplate.spec.template.spec.containers[0];
     expect(c.env.map((e: { name: string }) => e.name)).toEqual(["JOB_NAME", "MOOSE_URL", "AWS_SECRETS_MANAGER_SECRET_IDS", "AWS_SECRETS_MANAGER_REGION"]);
-    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "neotags/moose-job-key" });
+    expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "moose/moose-job-key" });
     expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_REGION", value: "us-east-1" });
     const sa = docs.find((d) => d.kind === "ServiceAccount" && d.metadata.name === "moose-job-fire")!;
     expect(sa.metadata.annotations).toEqual({ "eks.amazonaws.com/role-arn": "arn:aws:iam::1:role/moose-job" });
-    expect(renderError("existingSecret=", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={neotags/moose}")).toMatch(/routinesJob\.awsSecretsManager\.secretIds/);
+    expect(renderError("existingSecret=", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={moose/moose}")).toMatch(/routinesJob\.awsSecretsManager\.secretIds/);
   });
 
   it("refuses no credential source at all", () => {
@@ -198,10 +204,10 @@ describe.skipIf(!helm)("chart: service catalog", () => {
   it("mounts the ConfigMap as a directory and points the config at it", () => {
     const docs = render("config.catalog.reloadSec=60");
     const pod = docs.find((d) => d.kind === "Deployment")!.spec.template.spec;
-    expect(pod.volumes).toContainEqual({ name: "catalog", configMap: { name: "neotags-catalog" } });
-    expect(pod.containers[0].volumeMounts).toContainEqual({ name: "catalog", mountPath: "/etc/neotags/catalog", readOnly: true });
-    const config = docs.find((d) => d.kind === "ConfigMap")!.data["neotags.yaml"];
-    expect(parseAllDocuments(config)[0]!.toJS().catalog).toEqual({ path: "/etc/neotags/catalog", reloadSec: 60 });
+    expect(pod.volumes).toContainEqual({ name: "catalog", configMap: { name: "moose-catalog" } });
+    expect(pod.containers[0].volumeMounts).toContainEqual({ name: "catalog", mountPath: "/etc/moose/catalog", readOnly: true });
+    const config = docs.find((d) => d.kind === "ConfigMap")!.data["moose.yaml"];
+    expect(parseAllDocuments(config)[0]!.toJS().catalog).toEqual({ path: "/etc/moose/catalog", reloadSec: 60 });
   });
 
   it("mounts nothing without one, and refuses a path that nothing is mounted at", () => {
@@ -221,7 +227,7 @@ describe.skipIf(!helm)("chart: replicas", () => {
     expect(render().some((d) => d.kind === "PodDisruptionBudget")).toBe(false);
     const pdb = render(...two, "podDisruptionBudget.enabled=true").find((d) => d.kind === "PodDisruptionBudget")!;
     expect(pdb.apiVersion).toBe("policy/v1");
-    expect(pdb.spec).toEqual({ minAvailable: 1, selector: { matchLabels: { "app.kubernetes.io/name": "neotags", "app.kubernetes.io/instance": "t" } } });
+    expect(pdb.spec).toEqual({ minAvailable: 1, selector: { matchLabels: { "app.kubernetes.io/name": "moose", "app.kubernetes.io/instance": "t" } } });
   });
 
   it("refuses more than one replica without Redis", () => {
@@ -233,7 +239,7 @@ describe.skipIf(!helm)("chart: replicas", () => {
     expect(renderError("podDisruptionBudget.enabled=true")).toMatch(/minAvailable \(1\) must be below replicaCount \(1\)/);
     expect(renderError(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=2")).toMatch(/must be below replicaCount/);
     // A quoted "1" from a values file: --set would pass the quotes through.
-    const quoted = spawnSync("helm", ["template", "t", "deploy/helm/neotags", "-f", "deploy/helm/neotags/ci/full-values.yaml", "--set", "podDisruptionBudget.enabled=true", "--set-string", "podDisruptionBudget.minAvailable=1"], { encoding: "utf8" });
+    const quoted = spawnSync("helm", ["template", "t", "deploy/helm/moose", "-f", "deploy/helm/moose/ci/full-values.yaml", "--set", "podDisruptionBudget.enabled=true", "--set-string", "podDisruptionBudget.minAvailable=1"], { encoding: "utf8" });
     expect(quoted.stderr).toMatch(/minAvailable \(1\) must be below/);
     expect(renderError(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=100%")).toMatch(/minAvailable \(100%\) must be below/);
   });
@@ -258,10 +264,10 @@ describe.skipIf(!helm)("chart: database", () => {
     expect(job.metadata.annotations["helm.sh/hook"]).toBe("pre-install,pre-upgrade");
     const container = job.spec.template.spec.containers[0];
     expect(container.args).toEqual(["node", "dist/index.js", "migrate"]);
-    expect(container.env).toEqual([{ name: "DATABASE_MIGRATION_URL", valueFrom: { secretKeyRef: { name: "neotags-db-migration", key: "DATABASE_MIGRATION_URL" } } }]);
+    expect(container.env).toEqual([{ name: "DATABASE_MIGRATION_URL", valueFrom: { secretKeyRef: { name: "moose-db-migration", key: "DATABASE_MIGRATION_URL" } } }]);
     expect(container).not.toHaveProperty("envFrom");
     expect(job.spec.template.metadata.labels).not.toHaveProperty("app.kubernetes.io/name");
-    expect(JSON.stringify(docs.find((d) => d.kind === "Deployment"))).not.toContain("neotags-db-migration");
+    expect(JSON.stringify(docs.find((d) => d.kind === "Deployment"))).not.toContain("moose-db-migration");
   });
 
   it("mounts a database CA into the bot and the Job", () => {
@@ -269,7 +275,7 @@ describe.skipIf(!helm)("chart: database", () => {
     for (const kind of ["Deployment", "Job"]) {
       const pod = docs.find((d) => d.kind === kind)!.spec.template.spec;
       expect(pod.volumes).toContainEqual({ name: "database-ca", configMap: { name: "db-ca" } });
-      expect(pod.containers[0].volumeMounts).toContainEqual({ name: "database-ca", mountPath: "/etc/neotags/database-ca", readOnly: true });
+      expect(pod.containers[0].volumeMounts).toContainEqual({ name: "database-ca", mountPath: "/etc/moose/database-ca", readOnly: true });
     }
     expect(JSON.stringify(render())).not.toContain("database-ca");
   });
@@ -289,7 +295,7 @@ describe.skipIf(!helm)("chart: task API", () => {
   const base = ["image.repository=r", "image.tag=t", "config.database.urlFromEnv=DATABASE_URL", "config.tasksApi.callers.console.keyFromEnv=K"];
   const restricted = ["networkPolicy.enabled=true", "networkPolicy.slack[0].podSelector.matchLabels.app=ingress"];
   const peer = "networkPolicy.tasksApi[0].podSelector.matchLabels.app=console";
-  const template = (...set: string[]) => spawnSync("helm", ["template", "t", "deploy/helm/neotags", ...[...base, ...set].flatMap((s) => ["--set", s])], { encoding: "utf8" });
+  const template = (...set: string[]) => spawnSync("helm", ["template", "t", "deploy/helm/moose", ...[...base, ...set].flatMap((s) => ["--set", s])], { encoding: "utf8" });
   const docs = (...set: string[]) => {
     const r = template(...set);
     expect(r.stderr).toBe("");

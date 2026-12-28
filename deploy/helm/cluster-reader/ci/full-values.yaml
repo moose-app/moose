@@ -1,3 +1,3 @@
-image: { repository: ghcr.io/neotags/neotags, tag: lint }
+image: { repository: ghcr.io/moose-app/moose, tag: lint }
 moose: { url: https://relay.example.com, existingSecret: cluster-reader }
 namespaces: [payments, checkout]

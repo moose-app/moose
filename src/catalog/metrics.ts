@@ -28,21 +28,21 @@ export class CatalogMetrics {
 
   render(): string[] {
     return [
-      "# HELP neotags_catalog_services Services in the catalog in use.",
-      "# TYPE neotags_catalog_services gauge",
-      `neotags_catalog_services ${this.services}`,
-      "# HELP neotags_catalog_lookups_total Service catalog lookups, by what was asked and outcome; all but matched got the default owner.",
-      "# TYPE neotags_catalog_lookups_total counter",
-      ...[...this.lookups].map(([k, n]) => `neotags_catalog_lookups_total{${k}} ${n}`),
-      "# HELP neotags_catalog_reloads_total Changed versions of the catalog files, by result.",
-      "# TYPE neotags_catalog_reloads_total counter",
-      ...Object.entries(this.reloads).map(([r, n]) => `neotags_catalog_reloads_total{result="${r}"} ${n}`),
-      "# HELP neotags_catalog_stale 1 while the catalog files hold a version that was refused.",
-      "# TYPE neotags_catalog_stale gauge",
-      `neotags_catalog_stale ${this.stale ? 1 : 0}`,
-      "# HELP neotags_catalog_load_failed 1 while the process runs without its catalog; only a restart loads it.",
-      "# TYPE neotags_catalog_load_failed gauge",
-      `neotags_catalog_load_failed ${this.loadFailed ? 1 : 0}`,
+      "# HELP moose_catalog_services Services in the catalog in use.",
+      "# TYPE moose_catalog_services gauge",
+      `moose_catalog_services ${this.services}`,
+      "# HELP moose_catalog_lookups_total Service catalog lookups, by what was asked and outcome; all but matched got the default owner.",
+      "# TYPE moose_catalog_lookups_total counter",
+      ...[...this.lookups].map(([k, n]) => `moose_catalog_lookups_total{${k}} ${n}`),
+      "# HELP moose_catalog_reloads_total Changed versions of the catalog files, by result.",
+      "# TYPE moose_catalog_reloads_total counter",
+      ...Object.entries(this.reloads).map(([r, n]) => `moose_catalog_reloads_total{result="${r}"} ${n}`),
+      "# HELP moose_catalog_stale 1 while the catalog files hold a version that was refused.",
+      "# TYPE moose_catalog_stale gauge",
+      `moose_catalog_stale ${this.stale ? 1 : 0}`,
+      "# HELP moose_catalog_load_failed 1 while the process runs without its catalog; only a restart loads it.",
+      "# TYPE moose_catalog_load_failed gauge",
+      `moose_catalog_load_failed ${this.loadFailed ? 1 : 0}`,
     ];
   }
 }

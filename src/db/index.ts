@@ -112,20 +112,20 @@ export class Database implements Transactor {
   render(): string[] {
     const { totalCount, idleCount, waitingCount } = this.pool;
     return [
-      "# HELP neotags_db_pool_connections Database pool connections on this Pod, and requests waiting for one.",
-      "# TYPE neotags_db_pool_connections gauge",
-      `neotags_db_pool_connections{state="active"} ${totalCount - idleCount}`,
-      `neotags_db_pool_connections{state="idle"} ${idleCount}`,
-      `neotags_db_pool_connections{state="waiting"} ${waitingCount}`,
-      "# HELP neotags_db_pool_max Database pool size.",
-      "# TYPE neotags_db_pool_max gauge",
-      `neotags_db_pool_max ${this.o.poolSize}`,
-      "# HELP neotags_db_errors_total Database errors: unavailable (connect, timeout, lost connection) or a failed query.",
-      "# TYPE neotags_db_errors_total counter",
-      ...Object.entries(this.errors).map(([kind, n]) => `neotags_db_errors_total{kind="${kind}"} ${n}`),
-      "# HELP neotags_db_schema_ready 1 once the database was reached and every migration of this version is applied.",
-      "# TYPE neotags_db_schema_ready gauge",
-      `neotags_db_schema_ready ${this.ready ? 1 : 0}`,
+      "# HELP moose_db_pool_connections Database pool connections on this Pod, and requests waiting for one.",
+      "# TYPE moose_db_pool_connections gauge",
+      `moose_db_pool_connections{state="active"} ${totalCount - idleCount}`,
+      `moose_db_pool_connections{state="idle"} ${idleCount}`,
+      `moose_db_pool_connections{state="waiting"} ${waitingCount}`,
+      "# HELP moose_db_pool_max Database pool size.",
+      "# TYPE moose_db_pool_max gauge",
+      `moose_db_pool_max ${this.o.poolSize}`,
+      "# HELP moose_db_errors_total Database errors: unavailable (connect, timeout, lost connection) or a failed query.",
+      "# TYPE moose_db_errors_total counter",
+      ...Object.entries(this.errors).map(([kind, n]) => `moose_db_errors_total{kind="${kind}"} ${n}`),
+      "# HELP moose_db_schema_ready 1 once the database was reached and every migration of this version is applied.",
+      "# TYPE moose_db_schema_ready gauge",
+      `moose_db_schema_ready ${this.ready ? 1 : 0}`,
     ];
   }
 

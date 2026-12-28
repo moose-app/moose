@@ -95,7 +95,7 @@ export interface EventVia {
 }
 
 /** Metadata of the bot's own triage replies: another event type than O2's, so a reply never starts a triage. */
-export const REPLY_EVENT_TYPE = "neotags_triage";
+export const REPLY_EVENT_TYPE = "moose_triage";
 
 /** What the service needs of Slack; the Slack entry implements it with the bot's client. */
 export interface TriageSlack {
@@ -304,7 +304,7 @@ interface ReplyMeta {
 
 /**
  * The bot's reply metadata on a thread message; undefined for any other message. Only the bot's own messages count:
- * any app in the channel can post `neotags_triage` metadata, and a forged one would choose the memory and the run
+ * any app in the channel can post `moose_triage` metadata, and a forged one would choose the memory and the run
  * record the bot reads.
  */
 function replyOf(m: SlackMessageLike, botUserId: string): ReplyMeta | undefined {
@@ -1092,7 +1092,7 @@ export class TriageService {
       };
       const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(citedIds(firstOut), first!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(await this.unread(groups, first!.ledger)), phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
       await this.show(firing, own, 2, await listed(firstShown || renderNoFirstLook(lang)));
-      triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
+      triageEvent(span, "reply.first_look", { "moose.triage.shown": firstOut ? "first_look" : "none" });
 
       // The full run is the last to see the burst: from here the alert's next firings lead a burst of their own,
       // instead of being named in a reply no run looked at.
@@ -1142,7 +1142,7 @@ export class TriageService {
         // A verdict cannot rest on peer agents' claims alone, nor on citing nothing it observed: mark it low.
         fullOut.confidence = "low";
         this.o.log.warn({ ...ids, channel: e.channel, ts: e.ts }, "triage: answer cites only agent evidence; confidence lowered");
-        triageEvent(span, "consult.agent_only", { "neotags.triage.confidence": "low" });
+        triageEvent(span, "consult.agent_only", { "moose.triage.confidence": "low" });
       }
       const done = this.now();
       const rating = { ratingKey: key, labels: this.o.cfg.triage.feedback.enabled, ...(traceparent && { ratingTrace: traceparent }) };
@@ -1208,7 +1208,7 @@ export class TriageService {
       await letGo?.();
       letGo = undefined;
       if (leads && settled) this.background(shown ? this.refresh(leads) : this.disband(leads, firing), { firing });
-      triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
+      triageEvent(span, "reply.final", { "moose.triage.outcome": end.outcome });
       await record();
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
     } catch (err) {

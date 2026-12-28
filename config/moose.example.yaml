@@ -10,7 +10,7 @@ slack:
   #                            # KB entries are visible to everyone who can search the KB. DMs are never recorded.
 skills:
   disabled: []           # leave skills out: kb-collect, kb-files, kb-ask, ticket-create, service-owner (e.g. [kb-ask] while answers are not good enough)
-  #                      # or env NEOTAGS_DISABLED_SKILLS=kb-ask,kb-files. Unknown names fail at startup.
+  #                      # or env MOOSE_DISABLED_SKILLS=kb-ask,kb-files. Unknown names fail at startup.
 # routes:                         # Slack routes beyond the built-in ones (docs/slack-requests.md "Routing")
 #   ops-check:                    # an agent route: answered by an agent run
 #     description: Check a service's health in OpenObserve   # what the router chooses by
@@ -44,7 +44,7 @@ jira:                    # ticket-create: draft a Jira ticket from a thread, cre
 #   clusters:
 #     prod-1: { environment: production, namespaces: [payments] }
 # catalog:                        # who owns which service, for "who owns payment-api" (docs/design/022-service-catalog.md)
-#   path: /etc/neotags/catalog    # a YAML file or a directory of them, see catalog.example.yaml; unset: off
+#   path: /etc/moose/catalog    # a YAML file or a directory of them, see catalog.example.yaml; unset: off
 #   reloadSec: 30                 # checked for changes this often; a bad change keeps the last good version
 attachments:             # Slack files (PDF, DOCX, XLSX, PPTX, text, HTML) read into the KB
   enabled: true          # false: files are never downloaded (kb-files is disabled; kb-collect ignores them)
@@ -142,7 +142,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   concurrency: { total: 4, perUserPerHour: 20, exemptUsers: [] }   # exemptUsers: emails not counted per hour (eval runner)
 #   drainSec: 640                 # on shutdown; keep below terminationGracePeriodSeconds
 # skillPacks:                     # Agent Skills (<pack>/SKILL.md + references/), mounted read-only
-#   dir: /etc/neotags/skills
+#   dir: /etc/moose/skills
 #   packs: [o2-query-assistant, networking-triage]   # whole packs: SKILL.md + every text file under references/
 #   #                             # o2/slack runs may read every pack here except step packs (front matter
 #   #                             # `pipeline:`) and packs only routines list (add one to agent.entries to share it)

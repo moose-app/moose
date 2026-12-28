@@ -1,6 +1,6 @@
 name: Build Image
 
-# Builds the neotags image (linux/amd64 + linux/arm64) and pushes it to GitHub Container Registry
+# Builds the Moose image (linux/amd64 + linux/arm64) and pushes it to GitHub Container Registry
 # using the built-in GITHUB_TOKEN, then scans it with Trivy and fails on fixed HIGH/CRITICAL
 # vulnerabilities. Runs on free GitHub-hosted runners (public repo).
 

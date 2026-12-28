@@ -59,17 +59,17 @@ jobs:
           target: runtime
           platforms: linux/${{ matrix.arch }}
           load: true
-          tags: neotags-executor:check
+          tags: moose-executor:check
           cache-from: type=gha,scope=executor-${{ matrix.arch }}
           cache-to: type=gha,scope=executor-${{ matrix.arch }},mode=max
           build-args: DEBIAN_ARCHIVE=${{ inputs.debian-archive || steps.debian.outputs.state }}
 
-      # Same gate as the neotags image (build-image.yml): only fixed HIGH and
+      # Same gate as the Moose image (build-image.yml): only fixed HIGH and
       # CRITICAL vulnerabilities fail the job.
       - name: Scan runtime image for fixed vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: neotags-executor:check
+          image-ref: moose-executor:check
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
@@ -81,7 +81,7 @@ jobs:
           target: test
           platforms: linux/${{ matrix.arch }}
           load: true
-          tags: neotags-executor:test
+          tags: moose-executor:test
           cache-from: type=gha,scope=executor-${{ matrix.arch }}
           build-args: DEBIAN_ARCHIVE=${{ inputs.debian-archive || steps.debian.outputs.state }}
 
@@ -94,11 +94,11 @@ jobs:
         run: |
           docker run --rm --read-only --tmpfs /tmp:exec \
             --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-            -e EXECUTOR_REQUIRE_SANDBOX=1 neotags-executor:test
+            -e EXECUTOR_REQUIRE_SANDBOX=1 moose-executor:test
 
       - name: Sandbox tests with a private /proc (mode 1)
         run: |
           docker run --rm --read-only --tmpfs /tmp:exec \
             --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
             --security-opt systempaths=unconfined \
-            -e EXECUTOR_REQUIRE_SANDBOX=1 -e EXECUTOR_REQUIRE_PROCFS=1 neotags-executor:test
+            -e EXECUTOR_REQUIRE_SANDBOX=1 -e EXECUTOR_REQUIRE_PROCFS=1 moose-executor:test

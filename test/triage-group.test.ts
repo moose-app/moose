@@ -75,9 +75,9 @@ describe("related", () => {
     expect(related(a, event("B", { cluster: "c1" }), g, service)).toBe(false);
   });
 
-  // The acceptance replay: code's incidents against a person's labels. NEOTAGS_INCIDENT_REPLAY replays another file.
+  // The acceptance replay: code's incidents against a person's labels. MOOSE_INCIDENT_REPLAY replays another file.
   it("groups a replay as it is labelled", () => {
-    const replay = JSON.parse(readFileSync(process.env.NEOTAGS_INCIDENT_REPLAY ?? new URL("fixtures/incident-replay.json", import.meta.url), "utf8")) as {
+    const replay = JSON.parse(readFileSync(process.env.MOOSE_INCIDENT_REPLAY ?? new URL("fixtures/incident-replay.json", import.meta.url), "utf8")) as {
       parents: { parent: string; children: string[]; on: string }[];
       alerts: { at: number; name: string; incident: string; labels: Record<string, string> }[];
     };
@@ -103,7 +103,7 @@ it("reads split and merge commands, and nothing longer", () => {
 });
 
 // Against a real PostgreSQL, as test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 const cfgYaml = (grouping: string, burst: string) => `
@@ -119,7 +119,7 @@ triage:
   burst: ${burst}
   grouping: ${grouping}
 `;
-const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f", DATABASE_URL: "postgres://x" };
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x" };
 const config = (grouping = "{ enabled: true }", burst = "{ quietSec: 0 }") => loadConfig(env, () => cfgYaml(grouping, burst));
 
 const out: TriageOutput = { verdict: "real", confidence: "high", urgency: "watch", state: "s", summary: "[E1]", problem: "p", cause: "c", impact: "i", actions: [], evidence: [], revision: "kept" };
