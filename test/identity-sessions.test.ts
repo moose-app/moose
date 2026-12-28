@@ -144,7 +144,7 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     expect(await read(a, org)).toEqual(["new"]);
     expect(await tx((t) => sessions.purge(t))).toBe(1);
     await tx((t) => sessions.merge(t, { from: b, into: a, confirmedBy: "u" }));
-    expect(await tx((t) => sessions.erase(t, b))).toBe(2);
+    expect(await tx((t) => sessions.erase(t, b, "u"))).toBe(2);
     expect(await read(a, org)).toEqual([]);
     expect(await session(threadA)).toBe(a);
   });
@@ -195,7 +195,7 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     const a = await session(threadA);
     const end = await held((t) => sessions.append(t, { sessionId: a, kind: "message", body: "pending", visibility: org }));
     let erased: number | undefined;
-    const erase = tx((t) => sessions.erase(t, a)).then((n) => (erased = n));
+    const erase = tx((t) => sessions.erase(t, a, "u")).then((n) => (erased = n));
     await new Promise((r) => setTimeout(r, 200));
     expect(erased).toBeUndefined();
     await end();
@@ -209,7 +209,7 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     await tx((t) => sessions.merge(t, { from: b, into: a, confirmedBy: "u" }));
     const lock = (id: string) => (t: Tx) => pgTx(t).query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", [id]);
     const end = await held(lock(a));
-    const erase = tx((t) => sessions.erase(t, b));
+    const erase = tx((t) => sessions.erase(t, b, "u"));
     await new Promise((r) => setTimeout(r, 200));
     await Promise.all([end(lock(b)), erase]);
   });

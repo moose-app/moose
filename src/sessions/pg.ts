@@ -161,10 +161,33 @@ export class PgSessions implements Sessions {
     return rows.reverse().map((r) => ({ kind: r.kind, at: r.created_at, ...(mayQuote(r.visibility, destination) && { body: r.body }) }));
   }
 
-  /** A user's request to delete the body: of this session and of all merged with it. Returns how many entries. */
-  async erase(tx: Tx, sessionId: string): Promise<number> {
+  /** The audience of each stored entry of this session and all merged with it: no body. */
+  async audiences(tx: Tx, sessionId: string): Promise<Audience[]> {
+    const root = await this.current(tx, sessionId);
+    const { rows } = await pgTx(tx).query<{ visibility: Audience }>(`${TREE} SELECT visibility FROM session_entries WHERE session_id IN (SELECT id FROM tree)`, [root]);
+    return rows.map((r) => r.visibility);
+  }
+
+  /** The latest merge into the session standing for `sessionId` that isn't undone. */
+  async lastMerge(tx: Tx, sessionId: string): Promise<{ mergeId: string; confirmedBy: string } | undefined> {
+    const root = await this.current(tx, sessionId);
+    const { rows } = await pgTx(tx).query<{ id: string; confirmed_by: string }>(
+      "SELECT id, confirmed_by FROM session_merges WHERE into_id = $1 AND undone_at IS NULL ORDER BY merged_at DESC LIMIT 1",
+      [root],
+    );
+    return rows[0] && { mergeId: rows[0].id, confirmedBy: rows[0].confirmed_by };
+  }
+
+  /**
+   * A user's request to delete the body: of this session and of all merged with it, recorded under `actor`. Returns how
+   * many entries; undefined, with nothing deleted, when `may` refuses the audience of one.
+   */
+  async erase(tx: Tx, sessionId: string, actor: string, may: (source: Audience) => boolean = () => true): Promise<number | undefined> {
     const root = await this.lockRoot(tx, sessionId);
+    // Under the lock: no append slips in between the check and the delete.
+    if (!(await this.audiences(tx, root)).every(may)) return undefined;
     const { rowCount } = await pgTx(tx).query(`${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree)`, [root]);
+    await pgTx(tx).query("INSERT INTO session_erasures (session_id, erased_by, entries) VALUES ($1, $2, $3)", [root, actor, rowCount ?? 0]);
     return rowCount ?? 0;
   }
 

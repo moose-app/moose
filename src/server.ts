@@ -30,6 +30,7 @@ import { createDurableEntries } from "./entries/durable.js";
 import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
+import { SessionCommands } from "./sessions/commands.js";
 import { PgSessions } from "./sessions/pg.js";
 import { startRetention } from "./sessions/retention.js";
 import { createTimerWorker } from "./timers/index.js";
@@ -193,6 +194,16 @@ const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.wor
 const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(), timers: new PgTimers(), inbox: new PgInbox() });
 const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log, emailDomains: cfg.identity.emailDomains });
 
+const sessionCommands =
+  database &&
+  new SessionCommands({
+    db: database,
+    tasks: tasks!,
+    admins: [...cfg.identity.admins, ...cfg.writeControls.sre],
+    emailDomains: cfg.identity.emailDomains,
+    log,
+  });
+
 // Change code on request (docs/code-changes.md). Config validation has made sure of the database, GitLab and SREs.
 const codeChanges =
   cfg.codeChanges &&
@@ -305,6 +316,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       tasks: () => taskCommands,
       codeChanges: () => codeChanges,
       ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
+      ...(sessionCommands && { session: () => ({ run: (t) => sessionCommands.run(t, slack) }) }),
       ...(incidentRecords && { incidentRecord: () => ({ run: (t) => incidentRecords.run(t, slack) }) }),
       actions: () => actions,
       runs: () => runs,

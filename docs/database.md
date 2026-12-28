@@ -134,6 +134,25 @@ authorizes nothing. Guests, external, deactivated and app accounts and other dom
 
 Session content is deleted 180 days after it was written; each replica purges hourly.
 
+### Sessions
+
+With the database, company members (not guests, external or app accounts) manage a thread's session in that thread.
+Code reads the commands and answers the sender alone; no reply quotes content or names the session's other threads.
+
+| Command (mention) | Does | Who |
+|---|---|---|
+| `session merge <thread link>`, then the same with `confirm` | Joins that thread's session into this one's. The linked thread is of this channel or a public one | any member |
+| `session undo` | Takes back the latest merge into this thread's session | who confirmed it, or an admin |
+| `session delete`, then `session delete confirm` | Deletes the stored content of the session and of those merged into it. It can't be undone | any member who may be shown all of it here; else an admin |
+
+- An admin is one of `identity.admins` or `writeControls.sre`.
+- No merge when both sessions have a task, or the linked one has an incident record (merge from that thread instead).
+- A deletion covers the session's stored entries only: not Slack messages, stored events (inbox), replies, tasks,
+  handover notes or incident records. No entry records content yet, so today it finds none.
+- `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what, both as
+  `slack:<user id>`.
+- `session` is a built-in route name: an agent route or peer of that name stops startup.
+
 ## Reply outbox and timers
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
