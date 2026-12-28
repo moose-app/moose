@@ -16,7 +16,7 @@ Every table says whose row each row is, before there is more data to sort out. O
 
 ## 2. The tables
 
-`migrations/20270101000000_tenant_id.sql` gives each of the 27 tables:
+`migrations/20270101000000_tenant_id.sql` gives each of the 28 tables:
 
 - `tenant_id text NOT NULL DEFAULT coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default')`. No `INSERT` had to change. `nullif`: once a transaction has set the parameter, it reads `''` on that connection afterwards, not NULL.
 - a `CHECK` on the format: lowercase letters, digits and `-`, not starting with `-`, at most 63.
@@ -91,7 +91,7 @@ Each release's Pods work with the next one's schema. None may be skipped in a ro
 
 | Table | Key |
 |---|---|
-| `inbox_events`, `reply_outbox`, `timers`, `workspace_jobs`, `sessions`, `session_merges`, `write_controls`, `tasks`, `actions`, `alert_incidents`, `alert_incident_members`, `task_handovers`, `code_changes`, `incident_records`, `review_findings` | PRIMARY KEY `(id)` |
+| `inbox_events`, `reply_outbox`, `timers`, `workspace_jobs`, `sessions`, `session_merges`, `write_controls`, `tasks`, `actions`, `alert_incidents`, `alert_incident_members`, `task_handovers`, `code_changes`, `incident_records`, `review_findings`, `session_erasures` | PRIMARY KEY `(id)` |
 | `session_entries`, `task_events`, `action_audit` | PRIMARY KEY `(seq)` |
 | `identity_link_codes` | PRIMARY KEY `(code_hash)` |
 | `workspace_jobs` | `workspace_jobs_active` `(session_id, kind)` |

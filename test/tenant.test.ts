@@ -169,7 +169,7 @@ describe("the migrations", () => {
     expect(violations(files)).toEqual([]);
     // Nothing would be found wrong with tables that are not found.
     const before = files.slice(0, names.indexOf(TENANT_MIGRATION));
-    expect(violations(before).filter((v) => v.endsWith(": policy"))).toHaveLength(27);
+    expect(violations(before).filter((v) => v.endsWith(": policy"))).toHaveLength(28);
   });
 
   it("are caught when a new table lacks a part of it", () => {
@@ -269,7 +269,7 @@ describe.skipIf(!admin)("tenants on PostgreSQL", () => {
        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND c.relname <> 'schema_migrations'
        ORDER BY 1`,
     );
-    expect(rows.length).toBeGreaterThanOrEqual(27);
+    expect(rows.length).toBeGreaterThanOrEqual(28);
     const value = rows[0]!.value as string;
     expect(value).toContain("app.tenant_id");
     for (const r of rows) expect(r).toEqual({ table: r.table, enabled: true, forced: false, required: true, value, checks: 1, policies: 1, right_policies: 1 });

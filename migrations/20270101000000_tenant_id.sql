@@ -16,7 +16,7 @@ LOCK TABLE
   identity_link_codes, sessions, session_keys, session_merges, session_entries, write_controls,
   gitlab_reconcile, tasks, task_events, runner_seen, actions, action_audit, alert_incidents,
   alert_incident_members, task_handovers, code_changes, incident_records, action_follow_ups, merge_reviews,
-  review_findings
+  review_findings, session_erasures
   IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE inbox_events
@@ -232,6 +232,14 @@ ALTER TABLE review_findings
   ADD CONSTRAINT review_findings_tenant_id_check CHECK (tenant_id ~ '^[a-z0-9][a-z0-9-]{0,62}$') NOT VALID,
   ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant ON review_findings
+  USING (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default'))
+  WITH CHECK (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default'));
+
+ALTER TABLE session_erasures
+  ADD COLUMN tenant_id text NOT NULL DEFAULT coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default'),
+  ADD CONSTRAINT session_erasures_tenant_id_check CHECK (tenant_id ~ '^[a-z0-9][a-z0-9-]{0,62}$') NOT VALID,
+  ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON session_erasures
   USING (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default'))
   WITH CHECK (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default'));
 
