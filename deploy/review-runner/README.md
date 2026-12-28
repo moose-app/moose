@@ -3,6 +3,12 @@
 Claims Moose's `review` jobs and runs the headless review engine once per job ([code review](../../docs/code-review.md)).
 One job at a time; scale with replicas. The image runs as user 65532.
 
+CI builds it from a commit of the engine's repository, as `ghcr.io/<owner>/<repo>-review-runner:<moose>-<engine>`:
+
+```sh
+gh workflow run build-image.yml --ref <branch> -f branch=<branch> -f engine_ref=<full engine commit SHA>
+```
+
 Environment:
 
 | Variable | |
