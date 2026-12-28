@@ -4,7 +4,7 @@ import { loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const policyFor = (policy = "{}") =>
-  loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: ${policy} }\n`).admission.policy;
+  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: ${policy} }\n`).admission.policy;
 
 const NOW = 1_000_000_000;
 const state = (s: Partial<PolicyState> = {}): PolicyState => ({ now: NOW, released: false, off: false, tripwire: false, storm: false, firstAskedAt: NOW, ...s });

@@ -6,6 +6,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { z } from "zod";
+import { wasRepaired } from "../src/agent/executed.js";
+import { resultSummary } from "../src/entries/o2-events.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { duration, listedDashboards, McpGuard, trailingLimit, type McpServerPolicy } from "../src/guardrails/tools.js";
@@ -459,7 +461,7 @@ describe("MCP client", () => {
   it("startMcp builds the hub from config", async () => {
     const f = await fake();
     const cfg = loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
       () => `mcp:\n  servers:\n    - { name: o2, url: "${f.url()}", allowTools: [SearchSQL, DeleteMissing] }\n`,
     );
     const hub = await startMcp(cfg, log, {});
@@ -524,7 +526,7 @@ describe("McpGuard", () => {
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", ...range }))).toEqual({ ok: true });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10" }))).toMatchObject({ ok: false, reason: expect.stringContaining("microseconds") });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW - 3600_000, end_time: NOW }))).toMatchObject({ ok: false, reason: expect.stringContaining("16 digits") });
-    expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW_US, end_time: NOW_US - 1 }))).toMatchObject({ ok: false, reason: "end_time must be after start_time" });
+    expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW_US, end_time: NOW_US - 1 }))).toEqual({ ok: false, reason: `end_time must be after start_time; the current time is ${NOW_US} microseconds (2026-11-07T12:00:00.000Z)` });
     expect(g.check(sql({ sql: "SELECT 1", ...range }))).toEqual({ ok: false, reason: "the SQL needs a LIMIT at the end" });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 5000", ...range }))).toMatchObject({ ok: false, reason: expect.stringContaining("LIMIT 5000 is above 1000") });
     expect(g.check({ name: "o2__SearchSQL", args: {} })).toEqual({ ok: false, reason: "SearchSQL needs request_body.query.sql" });
@@ -565,6 +567,61 @@ describe("McpGuard", () => {
     expect(call({ start: String(NOW / 1000 - 600), end: NOW / 1000, step: 30 })).toEqual({ ok: true });
     expect(call({ start: "yesterday", end: "now", step: "1m" })).toMatchObject({ ok: false, reason: expect.stringContaining("RFC 3339") });
     expect(call({ start: "2026-11-07T11:00:00Z", end: "2026-11-07T12:00:00Z", step: "1 minute" })).toMatchObject({ ok: false, reason: expect.stringContaining("duration") });
+  });
+
+  it("parses a SearchSQL request_body sent as a string, adding the one missing brace", () => {
+    const body = JSON.stringify({ query: { sql: "SELECT 1", ...range } });
+    for (const request_body of [body, body.slice(0, -1)]) {
+      const args = { request_body };
+      const out = g.prepare("o2__SearchSQL", args);
+      expect(out).toEqual({ request_body: { query: { sql: "SELECT 1\nLIMIT 100", ...range, size: 100 } } });
+      expect(g.check({ name: "o2__SearchSQL", args: out })).toEqual({ ok: true });
+      expect(args).toEqual({ request_body });
+      expect(wasRepaired(args)).toBe(true);
+    }
+    const viaCall = { tool: "SearchSQL", args: { request_body: body.slice(0, -1) } };
+    expect(g.prepare("o2__tools_call", viaCall)).toMatchObject({ args: { request_body: { query: { size: 100 } } } });
+    expect(wasRepaired(viaCall)).toBe(true);
+  });
+
+  it("leaves a request_body string it cannot repair", () => {
+    for (const request_body of ['{"query":{"sql":"SELECT 1"', "nonsense", '{"query":"SELECT 1"}', "[1]"]) {
+      const args = { request_body };
+      expect(g.prepare("o2__SearchSQL", args)).toEqual(args);
+      expect(wasRepaired(args)).toBe(false);
+      expect(g.check({ name: "o2__SearchSQL", args })).toEqual({ ok: false, reason: "SearchSQL needs request_body.query.sql" });
+    }
+  });
+
+  it("allows an instant PromQL query (start == end) and refuses end before start with the current time", () => {
+    const at = "2026-11-07T11:00:00Z";
+    const out = g.prepare("o2__PrometheusRangeQuery", { query: "up", start: at, end: at });
+    expect(out).toMatchObject({ step: "1s" });
+    expect(g.check({ name: "o2__PrometheusRangeQuery", args: out })).toEqual({ ok: true });
+    expect(g.check({ name: "o2__PrometheusRangeQuery", args: { query: "up", start: at, end: "2026-11-07T10:59:59Z", step: "1m" } })).toEqual({
+      ok: false,
+      reason: "end must not be before start; the current time is 2026-11-07T12:00:00.000Z",
+    });
+  });
+
+  it("says how old an empty SearchSQL window is, only when it ended more than 30 days ago", () => {
+    const empty = JSON.stringify({ total: 0, hits: [] });
+    const at = (daysAgo: number) => ({ request_body: { query: { sql: "SELECT 1 LIMIT 1", end_time: NOW_US - daysAgo * 24 * HOUR_US } } });
+    const note = `\n\n[No rows. This query's window ended 365 days ago; the current time is ${NOW_US} microseconds since the epoch.]`;
+    expect(g.result("o2__SearchSQL", at(365), empty, false).text).toBe(empty + note);
+    expect(g.result("o2__tools_call", { tool: "SearchSQL", args: at(365) }, empty, false).text).toBe(empty + note);
+    expect(g.result("o2__SearchSQL", at(29), empty, false).text).toBe(empty);
+    expect(resultSummary(g.result("o2__SearchSQL", at(365), empty, false).text)).toEqual({ count: 0 });
+    // O2's CSV shape: rows are in `data`, `hits` stays empty.
+    const csv = (total: number, data: string) => JSON.stringify({ took: 81, hits: [], total, from: 0, size: 200, scan_size: 0, data, format: "csv", is_partial: false });
+    for (const text of [csv(0, ""), csv(0, "n\n")]) {
+      expect(g.result("o2__SearchSQL", at(365), text, false).text).toBe(text + note);
+      expect(resultSummary(text + note)).toEqual({ count: 0, took: 81 });
+    }
+    for (const text of [JSON.stringify({ total: 1, hits: [{}] }), csv(2, "n\n1\n2\n"), "not json"]) {
+      expect(g.result("o2__SearchSQL", at(365), text, false).text).toBe(text);
+    }
+    expect(g.result("o2__SearchSQL", at(365), empty, true).text).toBe(empty);
   });
 
   it("picks a default step that fits a small promMaxPoints", () => {
@@ -809,7 +866,7 @@ describe("MCP requester-authenticated servers", () => {
 
   it("startMcp builds the requester signer from config and MCP_REQUESTER_SIGNING_KEY", async () => {
     const f = await fake();
-    const signer = requesterSignerFor({ issuer: "neotags" });
+    const signer = requesterSignerFor({ issuer: "moose" });
     const seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[] = [];
     f.checkAuth = requesterAuth(signer, seen);
     const yaml = `skillPacks: { packs: [p] }
@@ -821,7 +878,7 @@ mcp:
 routes:
   ask: { description: d, packs: [p], mcp: [tools], ephemeral: true }
 `;
-    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY }, () => yaml);
+    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY }, () => yaml);
     expect(cfg.mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: ["example.com"] });
     expect(cfg.secrets.requesterSigning).toEqual({ key: REQUESTER_KEY });
     const hub = await startMcp(cfg, log, { MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY });
@@ -831,12 +888,12 @@ routes:
     expect(run.tools.map((t) => t.name)).toEqual(["tools__tool_search"]);
     await run.close();
     expect(seen[0]?.ok).toBe(true);
-    expect(seen[0]?.claims).toMatchObject({ iss: "neotags", aud: "tools", sub: "slack:U1" });
+    expect(seen[0]?.claims).toMatchObject({ iss: "moose", aud: "tools", sub: "slack:U1" });
   });
 });
 
 describe("mcp config", () => {
-  const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => yaml);
+  const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => yaml);
 
   it("has no servers by default and the design's limits", () => {
     const cfg = load("");
@@ -861,7 +918,7 @@ describe("mcp config", () => {
   });
   const withKey = (yaml: Record<string, unknown>, extra: Record<string, string> = {}) =>
     loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY, ...extra },
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY, ...extra },
       () => stringify(yaml),
     );
 
@@ -887,7 +944,7 @@ describe("mcp config", () => {
     expect(() => withKey(headerServer)).toThrow(/cannot also set headersFromEnv/);
     // No requester server: the env var is not needed.
     expect(load("mcp:\n  servers: []\n").secrets.requesterSigning).toBeUndefined();
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(requesterBase()))).toThrow(/missing required env var MCP_REQUESTER_SIGNING_KEY/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(requesterBase()))).toThrow(/missing required env var MCP_REQUESTER_SIGNING_KEY/);
     expect(() => withKey(requesterBase(), { MCP_REQUESTER_SIGNING_KEY: "not a pem" })).toThrow(/MCP_REQUESTER_SIGNING_KEY is not a valid PKCS#8 PEM private key/);
     const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     expect(() => withKey(requesterBase(), { MCP_REQUESTER_SIGNING_KEY: rsa })).toThrow(/MCP_REQUESTER_SIGNING_KEY is not an Ed25519 key \(make one with: openssl genpkey -algorithm ed25519\)/);
@@ -897,7 +954,7 @@ describe("mcp config", () => {
     // The relay's key (current or next) may not also sign requester tokens.
     const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: REQUESTER_KEY };
     const peerYaml = requesterBase({
-      mcp: { servers: [requesterServer], requester: { issuer: "neotags-requester", ...requesterDomains } },
+      mcp: { servers: [requesterServer], requester: { issuer: "moose-requester", ...requesterDomains } },
       peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
       skillPacks: { packs: ["p", "qa"] },
     });
@@ -914,10 +971,10 @@ describe("mcp config", () => {
       },
     });
     expect(withKey(server(["/files/", "/users/{userId}/files"])).mcp.servers[0]!.argPatternAllow).toEqual({ read: { path: ["/files/", "/users/{userId}/files"] } });
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["files/x"])))).toThrow(/pattern .*files\/x/);
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["/a/../b"])))).toThrow(/pattern .*a\/\.\.\/b/);
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server(["/a?b"])))).toThrow(/must not contain/);
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => stringify(server([])))).toThrow();
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server(["files/x"])))).toThrow(/pattern .*files\/x/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server(["/a/../b"])))).toThrow(/pattern .*a\/\.\.\/b/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server(["/a?b"])))).toThrow(/must not contain/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => stringify(server([])))).toThrow();
   });
 
   it("allows a requester server only in an agent route, never in a routine, triage or an O2 gateway org", () => {
@@ -968,9 +1025,9 @@ describe("mcp config", () => {
     const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: requesterKeypair() };
     const base = { skillPacks: { packs: ["p", "qa"] }, mcp: { servers, requester: requesterDomains }, routes, ...peerOn };
     // Default issuer equals the relay's default (bot.name): refused while peers are on.
-    expect(() => withKey(base, peerEnv)).toThrow(/set it: the default \(neotags\) is the peer relay's issuer/);
+    expect(() => withKey(base, peerEnv)).toThrow(/set it: the default \(moose\) is the peer relay's issuer/);
     // An explicit, different issuer is accepted.
-    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "neotags-requester", ...requesterDomains } } }, peerEnv).mcp.requester.issuer).toBe("neotags-requester");
+    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "moose-requester", ...requesterDomains } } }, peerEnv).mcp.requester.issuer).toBe("moose-requester");
     // A configured relay issuer is checked even when no peer is active.
     expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers, requester: { issuer: "x", ...requesterDomains } }, routes, peerRelay: { issuer: "x" } })).toThrow(/must differ from the peer relay's issuer \(x\)/);
     // Without peers processing or a relay issuer, the default is fine.
@@ -1001,7 +1058,7 @@ describe("mcp config", () => {
     // A built-in route cannot take ephemeral.
     expect(() => load("routes:\n  kb-collect:\n    ephemeral: true\n")).toThrow(/a built-in route takes only triggers/);
     // Without a requester server, ephemeral is optional and defaults off.
-    const service = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () =>
+    const service = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () =>
       stringify({
         skillPacks: { packs: ["p"] },
         mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["x"] }] },

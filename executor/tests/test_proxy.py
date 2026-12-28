@@ -7,7 +7,7 @@ from executor.proxy import EgressProxy, Injection
 from tests.helpers import RecordingUpstream, rmtree, short_tmpdir
 
 SECRET = "real-token-value-123"
-PLACEHOLDER = "neotags-placeholder-api_token-abc"
+PLACEHOLDER = "moose-placeholder-api_token-abc"
 
 
 def allow_all(_addr):

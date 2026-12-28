@@ -1,0 +1,30 @@
+{
+  "name": "moose-console",
+  "version": "0.1.0",
+  "description": "Read-only web console of moose",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node dist/server/index.js",
+    "typecheck": "tsc && tsc -p web",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json && esbuild web/main.tsx --bundle --minify --format=esm --target=es2023 --jsx=automatic --define:process.env.NODE_ENV=\\\"production\\\" --outfile=dist/web/app.js && cp web/index.html web/app.css dist/web/"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}

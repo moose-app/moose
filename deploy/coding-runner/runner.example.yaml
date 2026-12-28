@@ -1,0 +1,16 @@
+# /etc/moose-runner/runner.yaml, mode 0640 root:moose-runner. No secrets here: they are in /etc/moose-runner/env.
+moose:
+  url: https://relay.example.com # Moose's relay port; its jobQueue.runners needs an entry for this host's key
+gateway:
+  baseUrl: https://llm.example.com/v1 # OpenAI-compatible; gets MOOSE_MODEL_API_KEY
+model:
+  id: model-name
+  # contextWindow: 200000
+  # price: { input: 1, output: 5 } # USD per million tokens; needed for coding.limits.maxCostUsd
+repos: # the only repositories a job may name
+  example:
+    url: https://git.example.com/group/example.git # fetched with MOOSE_GIT_TOKEN, read-only
+    checks:
+      - { name: test, argv: [bash, -c, "npm ci && npm test"], timeoutSec: 900 }
+coding:
+  limits: { wallClockSec: 1800 }

@@ -32,6 +32,28 @@ updates:
       - dependency-name: node
         update-types: ["version-update:semver-major"]
 
+  # web console (console/): its own lock file and image
+  - package-ecosystem: npm
+    directory: /console
+    schedule: { interval: daily }
+    open-pull-requests-limit: 9
+    cooldown: { default-days: 0 }
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker
+    directory: /console
+    schedule: { interval: daily }
+    open-pull-requests-limit: 9
+    cooldown: { default-days: 0 }
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
   # executor base image (debian:bookworm-slim, pinned by digest)
   - package-ecosystem: docker
     directory: /executor

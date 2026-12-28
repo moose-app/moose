@@ -1,9 +1,10 @@
+import { slackText } from "../integrations/slack.js";
 import type { Logger } from "pino";
 import { inSpan } from "../telemetry/spans.js";
 import type { AdmissionCache } from "./cache.js";
 import type { AdmissionMarkers } from "./state.js";
 
-// Slack commands: release and off markers (docs/design/013 §8) and reviews of decisions (§10). Operators only; replies are ephemeral.
+// Slack commands: release and off markers (docs/design/013 §8) and reviews of decisions (§10). Operators only; only the sender sees a reply.
 
 export type Review = "correct" | "wrong" | "unsure";
 export type AdmissionCommand =
@@ -25,10 +26,6 @@ export const ADMISSION_USAGE = "Usage: `admission release <adm_id>`, `admission 
 const decisionId = (s: string) => /^`?(adm_[a-z0-9]+)`?$/i.exec(s)?.[1]?.toLowerCase();
 
 const unquote = (s: string) => s.trim().replace(/^[`"'“”]+|[`"'“”]+$/g, "").trim();
-
-/** Slack sends `<url|label>` / `<url>` for links and escapes & < >. */
-const slackText = (s: string) =>
-  s.replace(/<([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<([^<>|]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 /** The command in a request; undefined when it is not one, `error` when it is but cannot be read. */
 export function parseAdmissionCommand(raw: string): AdmissionCommand | { error: string } | undefined {
@@ -92,7 +89,7 @@ export class AdmissionCommands {
     const bad = "error" in cmd;
     const command = bad ? "invalid" : cmd.kind;
     const target = bad ? "" : cmd.kind === "release" ? cmd.id : cmd.kind === "review" ? cmd.ids.join(",") : cmd.rule;
-    return inSpan("admission command", { "neotags.admission.command": command, "neotags.admission.target": target, "user.id": user }, async (span) => {
+    return inSpan("admission command", { "moose.admission.command": command, "moose.admission.target": target, "user.id": user }, async (span) => {
       let result = "ok";
       let text: string;
       try {
@@ -108,10 +105,10 @@ export class AdmissionCommands {
         text = "That failed: shared state is unavailable. Nothing was changed for sure; try again.";
         this.d.log.warn({ err: (err as Error).message }, "admission command failed");
       }
-      span.setAttribute("neotags.admission.result", result);
+      span.setAttribute("moose.admission.result", result);
       // Only a permitted review carries a conclusion, so a refused one is never counted.
       const review = !bad && cmd.kind === "review" && result === "ok" ? cmd.review : undefined;
-      if (review) span.setAttribute("neotags.admission.review", review);
+      if (review) span.setAttribute("moose.admission.review", review);
       this.d.log.info({ command, target, user, result, ...(review && { review }) }, "admission command");
       return text;
     });

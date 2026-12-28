@@ -1,6 +1,6 @@
 name: Build Image
 
-# Builds the neotags image (linux/amd64 + linux/arm64) and pushes it to GitHub Container Registry
+# Builds the Moose image (linux/amd64 + linux/arm64) and pushes it to GitHub Container Registry
 # using the built-in GITHUB_TOKEN, then scans it with Trivy and fails on fixed HIGH/CRITICAL
 # vulnerabilities. Runs on free GitHub-hosted runners (public repo).
 
@@ -13,6 +13,11 @@ on:
         description: 'Branch to build (e.g., feature/my-branch)'
         required: true
         default: main
+        type: string
+      engine_ref:
+        description: 'Also build the review runner with this moose-app/agentic-code-review commit (full SHA)'
+        required: false
+        default: ''
         type: string
   workflow_call:
     inputs:
@@ -29,7 +34,7 @@ on:
         value: ${{ jobs.build.outputs.tag }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.branch || github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.branch || github.ref }}-${{ inputs.engine_ref }}
   cancel-in-progress: true
 
 jobs:
@@ -103,3 +108,105 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
+
+  # deploy/review-runner: the review engine's headless image with Moose's runner in it. Only on a dispatch that
+  # names the engine commit.
+  review-runner:
+    name: review runner
+    if: inputs.engine_ref != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Clone the current repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch || github.ref }}
+          persist-credentials: false
+
+      - name: Clone the review engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/agentic-code-review
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+
+      - name: Debian archive state
+        id: debian
+        run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+
+      - name: Set image names
+        id: meta
+        run: |
+          REPO=$(echo "ghcr.io/${GITHUB_REPOSITORY}-review-runner" | tr '[:upper:]' '[:lower:]')
+          MOOSE=$(git rev-parse --short=7 HEAD)
+          ENGINE=$(git -C engine rev-parse --short=7 HEAD)
+          echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
+          echo "engine=${REPO}:engine-${ENGINE}" >> "$GITHUB_OUTPUT"
+          echo "image=${REPO}:${MOOSE}-${ENGINE}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # No cache: a cached apt layer would miss Debian's fixes. The builds are few.
+      - name: Build and push the engine
+        id: engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: engine
+          file: engine/docker/Dockerfile
+          target: headless
+          tags: ${{ steps.meta.outputs.engine }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          no-cache: true
+
+      - name: Build and push the runner
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/review-runner/Dockerfile
+          tags: ${{ steps.meta.outputs.image }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            ENGINE_IMAGE=${{ steps.meta.outputs.repo }}@${{ steps.engine.outputs.digest }}
+            DEBIAN_ARCHIVE=${{ steps.debian.outputs.state }}
+          cache-from: type=gha,scope=review-runner
+          cache-to: type=gha,mode=max,scope=review-runner
+
+      - name: Scan image for fixed vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          # The secret rules flag example text in this SDK's type docs; its dist-info is still scanned.
+          skip-dirs: app/.venv/lib/python3.14/site-packages/anthropic
+
+      # Production is arm64; the step above scans the runner's amd64.
+      - name: Scan the arm64 image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          # The secret rules flag example text in this SDK's type docs; its dist-info is still scanned.
+          skip-dirs: app/.venv/lib/python3.14/site-packages/anthropic

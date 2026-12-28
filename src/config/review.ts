@@ -1,0 +1,46 @@
+import { z } from "zod";
+
+/**
+ * Merge request review (docs/code-review.md). Off without this block; needs `database`, `gitlab` and a `review` runner.
+ */
+export const reviewSchema = z.strictObject({
+  // shadow: reviews run and are recorded, nothing is posted. manual: `@bot review`. auto: also new commits.
+  mode: z.enum(["off", "shadow", "manual", "auto"]).default("off"),
+  // The operating team's own repositories, each one of gitlab.projects. No other is reviewed.
+  projects: z.array(z.string().min(1)).default([]),
+  // A finding below this confidence (0 to 10, the engine's) is not posted.
+  minConfidence: z.number().int().min(1).max(10).default(7),
+  // How often open merge requests are looked at for new commits.
+  pollSec: z.number().int().min(10).max(3600).default(60),
+  // Globs of CI job names whose logs are the plan.
+  planJobs: z.array(z.string().min(1)).default(["*plan*"]),
+  // Internal sources a comment may quote: whoever reads a listed project must be allowed to read them.
+  context: z
+    .strictObject({
+      incidents: z.boolean().default(false),
+      jiraProjects: z.array(z.string().regex(/^[A-Z][A-Z0-9_]+$/)).default([]),
+    })
+    .prefault({}),
+});
+
+export type ReviewConfig = z.infer<typeof reviewSchema>;
+
+export function reviewIssues(cfg: {
+  review?: ReviewConfig | undefined;
+  database?: unknown;
+  gitlab?: { projects: readonly string[] } | undefined;
+  jobQueue: { runners: Record<string, { kinds: readonly string[] }> };
+  jira: { baseUrl?: string | undefined };
+}): { path: string[]; message: string }[] {
+  const c = cfg.review;
+  if (!c || c.mode === "off") return [];
+  const issues: { path: string[]; message: string }[] = [];
+  const add = (path: string[], message: string) => issues.push({ path: ["review", ...path], message });
+  if (!cfg.database) add([], "needs database");
+  if (!cfg.gitlab) add([], "needs gitlab");
+  if (!Object.values(cfg.jobQueue.runners).some((r) => r.kinds.includes("review"))) add([], "needs a jobQueue runner of kind review");
+  if (!c.projects.length) add(["projects"], "needs at least one project");
+  for (const p of c.projects) if (cfg.gitlab && !cfg.gitlab.projects.includes(p)) add(["projects"], `${p} is not one of gitlab.projects`);
+  if (c.context.jiraProjects.length && !cfg.jira.baseUrl) add(["context", "jiraProjects"], "needs jira.baseUrl");
+  return issues;
+}

@@ -8,13 +8,15 @@ import { type Case, matchCase } from "./cases.js";
 import { collectionDown } from "./checks/collection-down.js";
 import { duplicate } from "./checks/duplicate.js";
 import { flapping } from "./checks/flapping.js";
+import { recentlySent } from "./checks/recently-sent.js";
+import { recovered } from "./checks/recovered.js";
 import type { Check } from "./checks/types.js";
-import { collapse, fixedPlan, followUpLine, followUpQueries, type LiveQueries, lowRule, MAX_QUERIES, rangeLine } from "./live.js";
+import { collapse, fixedPlan, followUpLine, followUpQueries, type LiveQueries, type LiveQuery, lowRule, MAX_QUERIES, rangeLine, thresholdOf } from "./live.js";
 import { type Assessment, assess, type ModelResult, Slots } from "./model.js";
 import { ROUND1_SYSTEM, ROUND2_SYSTEM } from "./prompts.js";
 import { fingerprint, groupHash } from "./fingerprint.js";
 import type { History } from "./history.js";
-import { decideByPolicy, type Hit, holdout } from "./policy.js";
+import { allowed, barred, decideByPolicy, type Hit, holdout } from "./policy.js";
 import type { AdmissionRequest, Reason, Source, Verdict } from "./schema.js";
 import { type AdmissionState, Storm, Tripwire } from "./state.js";
 
@@ -52,7 +54,7 @@ export interface DecideOptions {
   triage?: Pick<TriageState, "reported">;
   /** Needed for `cfg.model.enabled`. */
   llm?: Pick<LlmClient, "chat">;
-  /** Needed for `cfg.model.liveCheck.enabled`. */
+  /** Needed for `cfg.model.liveCheck.enabled` and `cfg.checks.recovered.enabled`. */
   live?: LiveQueries;
   /** llm.outputTokens.admission: the live check's replies are longer, so it takes the larger of this and its own minimum. */
   outputTokens?: number;
@@ -76,10 +78,13 @@ function followUps(raw: unknown): string[] {
   return [...new Set(out.filter((q) => q && q.length <= MAX_FOLLOW_UP_CHARS))].slice(0, MAX_FOLLOW_UPS);
 }
 
-const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate"), Check][] = [
+const CHECKS: [keyof Config["admission"]["checks"] & ("flapping" | "collectionDown" | "duplicate" | "recentlySent" | "recovered"), Check][] = [
   ["flapping", flapping],
   ["collectionDown", collectionDown],
   ["duplicate", duplicate],
+  ["recentlySent", recentlySent],
+  // Last: its verdict is not cached, so a lasting reason goes first.
+  ["recovered", recovered],
 ];
 
 /** Known case, then the checks, then the policy. */
@@ -99,7 +104,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     if (!alert.promql || !o.live || !o.llm) return { evidence: "model=skipped:noquery" };
     const budget = Math.min(lc.queryBudgetMs, left() - minLeft - RESERVE_MS);
     if (budget <= 0) return { evidence: "model=skipped:time" };
-    const plan = fixedPlan(alert.promql, group.labels, lowRule(alert.promql, alert.threshold?.operator), Math.floor(req.evaluation.end_time / 1e6));
+    const plan = fixedPlan(alert.promql, group.labels, lowRule(alert.promql, thresholdOf(group, alert)?.operator), Math.floor(req.evaluation.end_time / 1e6));
     const got = await o.live.run(req, plan.queries, { budgetMs: budget, signal: ctx.signal, limit: MAX_QUERIES });
     if (![...got.values()].some(Boolean)) return { evidence: "model=skipped:nodata" };
     // Past the request's statement limit this group has only the rule's shared results.
@@ -162,6 +167,29 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     return m;
   }
 
+  // Sends are recorded only where the configuration lets duplicate suppress: elsewhere nothing reads the marker.
+  const reminds = (alert: AdmissionRequest["alert"]) => cfg.checks.duplicate.enabled && o.triage !== undefined && allowed("duplicate", alert, cfg.policy);
+  // Not awaited: a slow Redis must not hold the answer.
+  const markSent = (alert: AdmissionRequest["alert"], d: Decision, fp: string, t: number) => {
+    if (d.verdict !== "suppress" && reminds(alert)) void o.state.markSent(fp, cfg.checks.duplicate.remindSec * 1000, t);
+  };
+
+  // With group_key: the caller truncates labels, so two groups can share a fingerprint. With the rule: the caller sends
+  // no updated_at, so this is how an edit is seen.
+  const recentKey = (fp: string, group: Group, { alert: { promql, threshold, priority }, destinations }: AdmissionRequest) => {
+    const rule = [promql ?? null, threshold ? [threshold.operator, threshold.value] : null, priority, [...destinations].sort()];
+    return `${fp}:${groupHash(group.group_key)}:${groupHash(JSON.stringify(rule))}`;
+  };
+  // A send the check hit is not recorded, so the limit never slides, annotate-only or not.
+  const markRecent = (req: AdmissionRequest, group: Group, d: Decision, hits: Hit[], fp: string, t: number) => {
+    const { enabled, retriggerSec } = cfg.checks.recentlySent;
+    if (!enabled || d.verdict === "suppress" || hits.some((h) => h.reason === "recently_sent")) return;
+    // The check never reads it without all of these.
+    if (!group.threshold || group.firing_started_at === null || !Object.keys(group.labels).length) return;
+    const ttlMs = Math.max(retriggerSec, cfg.checks.duplicate.remindSec) * 1000;
+    void o.state.markRecent(recentKey(fp, group, req), { at: t, firing: group.firing_started_at, ...group.threshold }, ttlMs);
+  };
+
   // What may overturn a cached suppress: markers, tripwire, storm. Defer is left out: it has no cached verdict to extend.
   const overridePolicy = { ...cfg.policy, defer: { ...cfg.policy.defer, enabled: false }, rules: Object.fromEntries(Object.entries(cfg.policy.rules).map(([k, r]) => [k, { ...r, defer: { enabled: false } }])) };
 
@@ -174,6 +202,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const hit: Hit = { reason: cached.reason, note: cached.note ?? "", source: cached.source === "case" || cached.source === "model" ? cached.source : "check" };
     const d = decideByPolicy({ hits: [hit], alert: req.alert, cfg: overridePolicy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: t } });
     const h = holdout(d, fp, t, cfg.policy.holdout.ratio);
+    markSent(req.alert, h, fp, t);
     return h.verdict === "suppress" ? undefined : h;
   };
 
@@ -182,13 +211,15 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     const { org, alert } = req;
     const fp = fingerprint(org, alert.id, alert.updated_at, group.labels);
     const t = now();
+    const judged = { ...alert, ungrouped: Object.keys(group.labels).length === 0 };
     const defer = { ...cfg.policy.defer, ...cfg.policy.rules[alert.name]?.defer };
     const inStorm = group.labels.cluster ? (stormy(req).get(group.labels.cluster) ?? false) : false;
     // Held per firing: without firing_started_at there is no firing to hold, so no marker and no defer for this ask.
-    const [released, off, tripped, first] = await Promise.all([
+    const [released, off, tripped, sent, first] = await Promise.all([
       o.state.released(fp),
       o.state.off(alert.name),
       o.state.tripwire(),
+      reminds(alert) ? o.state.sent(fp, t) : false,
       defer.enabled && group.firing_started_at !== null
         ? o.state.firstAsked(`${fp}:${group.firing_started_at}`, (Math.max(defer.maxSec, alert.frequency_sec + 60) + 3600) * 1000, t)
         : undefined,
@@ -202,9 +233,9 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       hits.push({ reason: "known_case", note: known.note, source: "case" });
       evidence.push(`case=${known.id}`);
     } else {
-      const results = await Promise.all(
-        CHECKS.filter(([name]) => cfg.checks[name].enabled).map(([, check]) => check(group, { org, alert, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }) })),
-      );
+      const query = o.live && ((qs: LiveQuery[]) => o.live!.run(req, qs, { budgetMs: cfg.checks.queryTimeoutMs, signal: ctx.signal }));
+      const checkCtx = { org, alert, groups: req.groups.length, cfg: cfg.checks, history: o.history, ...(o.triage && { triage: o.triage }), ...(query && { query }), lastSend: { now: t, read: () => o.state.recent(recentKey(fp, group, req), t) } };
+      const results = await Promise.all(CHECKS.filter(([name]) => cfg.checks[name].enabled).map(([, check]) => check(group, checkCtx)));
       for (const r of results) {
         if (!r) continue;
         evidence.push(r.evidence);
@@ -220,7 +251,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       if (req.groups.length > cfg.model.maxGroupsPerRequest) evidence.push("model=skipped:groups");
       else if (left < cfg.model.minRemainingMs) evidence.push("model=skipped:time");
       // The hold overrides whatever the model says.
-      else if (isHold(decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } }))) evidence.push("model=skipped:defer");
+      else if (isHold(decideByPolicy({ hits, alert: judged, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, reminderDue: !sent, firstAskedAt: first?.at ?? t } }))) evidence.push("model=skipped:defer");
       else if (cfg.model.liveCheck.enabled) {
         const r = await live(group, ctx, sentences);
         evidence.push(r.evidence);
@@ -246,20 +277,27 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
       }
     }
 
-    let decision = decideByPolicy({ hits, alert, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, firstAskedAt: first?.at ?? t } });
+    let decision = decideByPolicy({ hits, alert: judged, cfg: policy, state: { now: t, released, off, tripwire: tripped, storm: inStorm, reminderDue: !sent, firstAskedAt: first?.at ?? t } });
     // Not cached (the resolver skips degraded): the model may be back on the next ask.
     if (modelDown && decision.reason === "none") decision = { ...decision, reason: "degraded" };
     // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
+    // Nor are suppressed repeats (duplicate, recently_sent): they are asked about at every evaluation, so a few would fill the window.
+    // A suppressed recovered group is asked about again too: once per window, so a faulty check still trips.
+    // A group that can never be held would dilute the ratio.
     const held = isHold(decision);
-    const counted = !tripped && (held ? first?.created === true : decision.reason !== "deferred");
+    const repeat = decision.verdict === "suppress" && decision.reason === "recovered" && !tripped && !tripwire.once(fp, t);
+    const counted = !tripped && !barred(alert, cfg.policy) && !repeat && !(decision.verdict === "suppress" && (decision.reason === "duplicate" || decision.reason === "recently_sent")) && (held ? first?.created === true : decision.reason !== "deferred");
     if (counted && tripwire.record(decision.verdict === "suppress" && !held, t)) {
       await o.state.openTripwire(cfg.policy.tripwire.windowSec * 1000);
       o.onTripwire?.();
       o.log.warn({ org, windowSec: cfg.policy.tripwire.windowSec }, "admission tripwire opened: too many suppressed decisions; everything is admitted until it expires");
     }
     admissionEvidenceEvent({ group_key: groupHash(group.group_key), source: decision.source, reason: decision.reason, hits: hits.length, evidence: evidence.join(",") });
-    return holdout(decision, fp, t, cfg.policy.holdout.ratio);
+    const final = holdout(decision, fp, t, cfg.policy.holdout.ratio);
+    markSent(alert, final, fp, t);
+    markRecent(req, group, final, hits, fp, t);
+    return final;
   };
 
   return Object.assign(decide, { override });

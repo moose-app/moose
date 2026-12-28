@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "moose.fullname" . }}
+  labels: {{- include "moose.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector: {{- include "moose.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+    {{- if include "moose.port3001Enabled" . }}
+    # In-cluster only: the Ingress routes /slack/events to the http port, never this one. O2 entry and internal API.
+    - name: o2
+      port: {{ include "moose.o2ServicePort" . }}
+      targetPort: o2
+    {{- end }}

@@ -1,217 +1,68 @@
-# neotags
+# Moose
 
-Self-hosted agent teammate for Slack (GitHub/GitLab later). Mention it (`@moose ...`) in a channel, or DM it, to delegate work.
-Design: [docs/design/001-knowledge-collection.md](docs/design/001-knowledge-collection.md). Architecture diagram: [docs/architecture.html](docs/architecture.html) (open in a browser; source in `docs/architecture.json`). How it works, part by part, and how to add a capability with a skill pack: [docs/how-it-works.html](docs/how-it-works.html).
+Moose is a self-hosted agent teammate for Slack: mention it (`@moose …`) or DM it to save a thread to your knowledge base, answer questions from it, triage alerts and follow work up. The code, Helm chart, config file and metrics are named `moose`; the name you mention is configuration.
 
-## Dev
+Code, not the model, writes to the knowledge base and Jira, behind allowlists and redaction; Jira tickets and restarts wait for a person's click.
+
+```mermaid
+flowchart LR
+  in["Slack, GitLab, OpenObserve,<br>schedules"] --> route["pick a route"]
+  route --> skill["code skill<br>(code drives)"]
+  route --> run["agent run<br>(model picks tools)"]
+  skill --> out["reply, draft, approval card"]
+  run --> out
+```
+
+## What you can ask it
+
+"On" means it works with just Slack, an LLM and an [Onyx](https://github.com/onyx-dot-app/onyx) knowledge base.
+
+| You type or do | Moose | Default, and what it needs |
+|---|---|---|
+| `@moose record the knowledge` in a thread | Summarizes the thread into Onyx, with Undo | On |
+| `@moose save these files` | Indexes the PDF, Office and text files shared there | On; `files:read` scope |
+| `@moose <question>`, or DM it | Answers from the knowledge base, with citations | On |
+| `@moose create a ticket` (`建单`) | Drafts a Jira ticket from the thread; created when you click **Create** | Off: `jira.baseUrl` |
+| `@moose who owns payment-api` | Team, on-call, channels and repositories | Off: a [service catalog](config/catalog.example.yaml) |
+| An OpenObserve alert in a triage channel | Investigates it and replies in its thread with cause and evidence | Off: [`triage`](docs/openobserve.md), MCP server, skill pack |
+| `@moose restart namespace=… deployment=…` | Posts an approval card; a restart runs once an owner approves | Off: [actions](docs/actions.md), database, catalog, executor in the cluster |
+| `@moose fix …` (SREs) | Opens a draft merge request; never merges | Off: [code changes](docs/code-changes.md), GitLab, database, coding runner |
+| `@moose review` on a merge request | Comments on the diff; never approves | Off: [code review](docs/code-review.md), GitLab, database, review runner |
+| `stop` / `resume` (SREs) | Stops Moose's writes | Off: [write controls](docs/write-controls.md), database |
+| `tasks`, `handover`, `write this up`, `session …`, `identity …` | Follows tasks up, hands them over, drafts incident records | Off: [database](docs/database.md); handover and incident records have their own switch |
+| A request of your own | An agent run with your skill packs and MCP tools | Off: [`routes`](docs/slack-requests.md#routing) |
+
+Outside Slack, all off by default: an [assistant in OpenObserve's panel](docs/openobserve.md), [scheduled routines](docs/routines.md), [alert admission](docs/design/013-alert-admission.md) (which alerts get sent) and a [web console](console/README.md) of tasks.
+
+## Get started
+
+Needs Node 24+, a Slack app and an OpenAI-compatible LLM endpoint; Onyx for the knowledge base.
 
 ```sh
-npm install
-cp config/neotags.example.yaml config/neotags.yaml
-export SLACK_BOT_TOKEN=xoxb-... SLACK_SIGNING_SECRET=... NEOTAGS_CONFIG=config/neotags.yaml
-npm run dev            # listens on :3000, POST /slack/events, GET /healthz
-npm test && npm run typecheck
+npm ci
+export SLACK_BOT_TOKEN=xoxb-... SLACK_SIGNING_SECRET=... LLM_API_KEY=...
+export LLM_MODEL=gpt-4o-mini MOOSE_CONFIG=config/moose.yaml
+printf 'bot: { name: moose }\n' > config/moose.yaml
+npm run dev   # :3000, POST /slack/events, GET /healthz
 ```
 
-Create the Slack app from `deploy/slack-app-manifest.yaml`; the Events request URL must be publicly reachable
-(use a tunnel such as ngrok/cloudflared for local dev), or set `slack.mode: socket` to connect out to Slack over a WebSocket instead: no public URL, `SLACK_APP_TOKEN` (app-level token, scope `connections:write`) replaces `SLACK_SIGNING_SECRET`, and the manifest needs `socket_mode_enabled: true` without the two `request_url`s. The port then serves only `/healthz`. Startup does not wait for Slack: the socket connects in the background and reconnects with backoff (1 s doubling to 60 s), and `/healthz` stays green meanwhile, so watch the `slack socket` log lines (`reconnecting` and unexpected `disconnected` are warnings; Slack's routine `refresh_requested` is info). A token Slack refuses for good (`invalid_auth`, `token_revoked`, `missing_scope`, ...) is not retried: the process drains and exits 1, so the Pod restarts visibly. Bolt's own log lines go through the same JSON logger, without their debug lines (they carry event payloads). Bot name is configuration (`bot.name`); mentions are matched by bot user ID.
+Slack needs a public URL for `/slack/events`, or use socket mode, which needs none. **[docs/getting-started.md](docs/getting-started.md)** walks through the Slack app, the first answer, Helm and turning features on.
 
-## Status
+## Documentation
 
-Implemented (unit-tested with fakes; not yet run against live Slack/Onyx/LLM): Slack Events entry, LLM intent router, `kb-collect` (record a thread to Onyx with Undo), `kb-files` (index shared PDF/Office/text files), `kb-ask` (answer questions from the KB with citations), `ticket-create` (draft a Jira ticket from a thread, created on a click), configurable OpenAI-compatible LLM gateway, LLM traces over OTLP (OpenObserve / Langfuse), OpenObserve AI assistant entry (agent runs with MCP tools and the sandbox).
+| Read | For |
+|---|---|
+| [Getting started](docs/getting-started.md) | Setup, local run, Helm, optional features |
+| [How it works](docs/how-it-works.html), [architecture](docs/architecture.html) | Flows, terms, guards, adding a skill pack (open in a browser) |
+| [Slack requests](docs/slack-requests.md) | Files and questions, routing, Jira tickets, service catalog |
+| [OpenObserve](docs/openobserve.md), [GitLab](docs/gitlab.md), [routines](docs/routines.md) | The other ways in |
+| [Agent runs](docs/agent-runs.md), [LLM](docs/llm.md) | MCP tools, sandbox, peer agents, clusters; gateways and traces |
+| [Deployment](docs/deployment.md), [database](docs/database.md) | CI, chart, secrets, PostgreSQL |
+| [Design](docs/design) | Architecture and decisions |
 
-Try it: invite the bot to a public channel (private channels are off unless `slack.allowPrivateChannels: true`, which also needs the `groups:read` + `groups:history` Slack scopes and makes those entries visible to the whole KB) and, inside a thread, mention it: `@moose record the knowledge`. Needs `LLM_API_KEY`, `llm.model`, `onyx.baseUrl` and `ONYX_API_KEY`. Or DM the bot directly (the manifest enables the app's Messages tab): it answers questions there too — DMs are never recorded to the KB.
+## Development
 
-### Attachments and questions
-
-- **Collect files.** `@moose save these files` (in a thread, or in a message that carries an upload) reads the PDF, DOCX, XLSX/XLSM, PPTX, CSV/text/log/JSON/YAML and HTML files shared there, redacts secrets, and indexes each as its own Onyx entry (tables become `Column: value` records and each file gets a short LLM-written summary with key facts, `attachments.summarize`) (`neotags-file-<slack file id>`, so repeating it updates rather than duplicates). `record the knowledge` also indexes the thread's files and links them from the thread entry. One Undo removes everything it saved. Needs the `files:read` Slack scope; `attachments.*` in the config sets limits.
-- **Ask.** `@moose what does the Q3 report say about churn?` — or the same question in a DM with the bot — searches Onyx (`onyx.searchPath`, key needs `READ_SEARCH`), answers from the retrieved sections only, and cites them. The same entries are searchable in the Onyx UI.
-- Switch a skill off with `skills.disabled: [kb-ask]` (or env `NEOTAGS_DISABLED_SKILLS=kb-ask`). It is then not offered by the router, not in the help text, and its buttons stop working. Without `kb-ask`, a question gets the help text.
-- Not supported yet: images and scanned PDFs (no OCR), legacy `.doc`/`.xls`/`.ppt`, password-protected files.
-
-### Routing
-
-Every Slack mention and DM goes to the router, which picks one route from a single registry:
-
-- **Built-in routes:** the code skills `kb-collect`, `kb-files`, `kb-ask` and `ticket-create`; `triage` (in a thread of a `triage.channels` channel) and `triage-followup` (in a thread this bot has triaged).
-- **Agent routes** are added with configuration only: a Slack request answered by an agent run with the route's skill packs. A route gets only the MCP servers it lists, as the service account; none by default; a server with `auth: requester` is called with a per-request signed JWT naming the Slack asker instead (see MCP tools below). Use `allowedChannels` and `allowedDmUsers` when the route's servers hold data not everyone may see, since a service-account run queries as the service account, not as the asker. They follow who reads the answer: in a channel, anyone in a listed channel may start the route, since its answer is posted in that channel's thread anyway; in a DM, only the listed users. With neither set the route is open wherever the bot answers; with either set it exists only where they open it (a route with only `allowedChannels` isn't available in DMs, one with only `allowedDmUsers` in no channel). Elsewhere it doesn't exist for the asker: no trigger matches it, the router's LLM isn't offered it, and the help doesn't list it. `slack.allowedChannels` / `allowedUsers` still apply first, so a route can only narrow them. List private channels only: anyone can join a public one and ask. An answer can also be recorded to the KB by anyone in the thread.
-  With `ephemeral: true`, every reply of the route (answers, refusals, errors) is posted only to the asker with `postEphemeral` in a channel; a DM replies normally. A route that lists a server with `auth: requester` must set it unless the route is DM-only (`allowedDmUsers` set and no `allowedChannels`), so a person's answer is not read by the channel (docs/design/017-mcp-requester-auth.md). Its answers have links neutralized to `[link removed]` unless the link's host is in the route's `linkHosts` (default `[]`), including Slack `<url|text>` links and scheme-less links Slack would autolink (`www.` hosts, `host.tld` with a common TLD, and `host.tld` with a path/port unless it ends in a file extension; file names, versions and email addresses are left alone).
-
-  ```yaml
-  routes:
-    ops-check:
-      description: Check a service's health in OpenObserve   # what the router chooses by
-      packs: [ops-check]          # must be in skillPacks.packs
-      mcp: [o2-prod]              # must be in mcp.servers; default none
-      triggers: ['health of .+']  # optional
-      allowedChannels: [C0123456789]   # optional: anyone in these (private) channels
-      allowedDmUsers: [U0123456789]    # optional: these users, in a DM
-      ephemeral: false            # optional: reply only to the asker in a channel thread (required with a requester server unless DM-only)
-      linkHosts: []               # optional: hosts whose links stay in answers of a route listing a requester server; others removed
-    kb-collect:
-      triggers: ['file (?:this|it)']   # a built-in route takes only more triggers
-  ```
-
-How a route is chosen, in order: an empty mention gets the help text; a route's fixed triggers (regexes over the whole request, case-insensitive; built in: `triage`, `triage again`, `record this`, `save this to the KB`) claim it without the LLM; otherwise one tool-less LLM call picks from the routes available there, seeing the request, a redacted excerpt of its thread (as untrusted data), its files, whether the thread is an alert and whether this bot triaged it. A question nothing else claims goes to `triage-followup` in a triaged thread and to `kb-ask` elsewhere. An unclear request gets one question back, never a guessed route.
-
-### Jira tickets (`ticket-create`)
-
-With `jira.baseUrl` set (the skill is not registered without it, so its triggers claim nothing), `@bot create a ticket` (or `建单`) in a thread drafts a Jira ticket from it: one tool-less LLM call reads the redacted thread and writes the summary, a description in the team's template (task, story or bug), a project, an issue type and one category label. Configuration decides what the model may pick: a project outside `jira.projects`, a label outside `jira.labels` or a type other than `jira.issueTypes` never reaches the draft. Code searches the project for open tickets that look the same and lists them. The bot posts the draft with **Create** and **Cancel** buttons, and nothing is in Jira until someone clicks Create; the click is the approval, so no model decides to write. By default only the person who asked can click (`jira.createdBy: channel` lets anyone in the channel). A draft is single-use (a double click, or two Pods, create one ticket), expires after a day, is kept in Redis when configured (else in the Pod; needs Redis 6.2 or later for `GETDEL`), and stays after a Jira error so Create can be tried again. Asking again makes a new draft.
-
-Credentials: `JIRA_API_TOKEN` (plus `JIRA_EMAIL` with `jira.flavor: cloud`; Data Center uses a personal access token alone) in the Secret `neotags-secrets`, never in the config file. Use a service account that can only browse and create in the listed projects; tickets are then created as that account, so the description names the Slack requester. A thread from a private channel is drafted only with `slack.allowPrivateChannels` (the draft says so), and never from a DM. Allow the Jira host in `networkPolicy.egress`. The label table (`jira.labels`: label to when to use it) is yours to fill in; empty adds no label.
-
-### OpenObserve AI assistant
-
-With `o2Gateway.enabled`, a second HTTP server on `o2Gateway.port` (3001) serves OpenObserve's AI assistant panel: O2 forwards each chat turn to `POST /o2_agent/o2/query/stream` and pipes the answer, an SSE stream, to the browser. The contract (request, pre-stream errors, events) is [docs/design/002-o2-gateway-contract.md](docs/design/002-o2-gateway-contract.md). Every request needs `x-o2-agent-key` = env `O2_AGENT_API_KEY`; keep the port in-cluster. Each turn is one agent run (RunManager) with the `agent.entries.o2` skill packs, the MCP tools and the sandbox; runs are rate-limited per `x-o2-user-email`, or per session when O2 could not name the user (`agent.concurrency.perUserPerHour`); emails in `agent.concurrency.exemptUsers`, such as an eval runner's, are not counted but still wait for the global `total`. Anyone holding the agent key can send any `x-o2-user-email`, so an exempt email is only as private as that key. `o2Gateway.orgs` maps O2 org identifiers to the MCP server that queries each: the run is told the user's org (from the page context's `org_id`), and only that org's SearchSQL results get the panel's "View in Logs" button and may be opened on the user's page (the `open_query_in_o2` tool, sent as `navigation_action` before `complete`). Likewise `open_dashboard_in_o2` opens a dashboard and `open_alerts_in_o2` the alerts list, the alert history or an alert's status page, but only one that a list call against the user's org returned in the same turn. `o2Gateway.auth` picks whose identity runs query O2 with: `service` (default) uses the MCP servers' configured headers for every org; `user` uses the asker's own O2 permissions, through the per-turn `x-o2-user-token` O2 signs, on the page org's server only (contract §7). In `user` mode a turn without a usable token, or from an org not in `o2Gateway.orgs`, is refused with `503 user_auth_unavailable`, never answered as the service account; switching back to `service` is the rollback. Closing the connection (the panel's Stop button) cancels the run; `POST /o2_agent/sessions/{id}/cancel` cancels by session, and `POST /o2_agent/feedback` logs one `o2_feedback` event per vote. When no model is available the answer is the context package written by code, over a normal stream. Answers, and every text code writes, are in Chinese when the question has a Chinese character, else in English.
-
-### Routines: internal run API
-
-With `jobsApi.enabled`, the same port also serves `POST /internal/v1/runs` (even with the O2 entry off): one agent run for a routine in `routines`, with a structured result. The contract is [docs/design/003-internal-run-api.md](docs/design/003-internal-run-api.md). Each caller in `jobsApi.callers` has its own Bearer key from the env (`keyFromEnv`), and the caller is the run's source; O2's key is never accepted there. The run may use only the routine's `packs`, gets the request's `input` as untrusted data, and delivers its result through a `submit_output` tool whose parameters are the request's `outputSchema`. Routine runs wait for `jobsApi.concurrency` (default 1) instead of `agent.concurrency.total`, are not rate limited, and take their model from the `job` chain.
-
-The same port serves `GET /metrics` (Prometheus text, no key) whenever it listens: runs running and queued per pool, each pool's capacity, whether the Pod is draining, LLM tokens by `model`, `gateway` and `kind` (`input`, `output`, `cache_read`, `cache_write`), and LLM cost in USD by `model` and `gateway` ([docs/design/003-internal-run-api.md](docs/design/003-internal-run-api.md) §9).
-
-Each routine in `routines` is a CronJob of the same name (see the chart) that runs `node dist/index.js fire <name>`. `fire` reads no configuration: it takes the period from the Job's name (`<name>-<scheduled minute>`, from `JOB_NAME`) or `--period <RFC 3339>`, submits it to `MOOSE_URL` with `MOOSE_JOB_KEY`, and polls until the bot reports it `delivered` (exit 0), `failed`, unreachable for 5 minutes or past its deadline (exit 1), or refuses it (exit 2). `--dry-run` sends everything to `outbox.slack.testChannel` and `outbox.confluence.testParent`; `--force` runs a period again past its deadline (by hand). Every routine is validated in full at startup, enabled or not: its schedule (5-field CronJob syntax) and IANA time zone, its channels and Confluence space against `outbox`, its `packs` and `mcp` servers, and its `budget`. A run of a routine gets only the MCP servers in its `mcp`. Fields: `config/neotags.example.yaml`; contract: [docs/design/003-internal-run-api.md](docs/design/003-internal-run-api.md) §6.
-
-The bot takes a period with `POST /internal/v1/routines/{name}/fire`: it holds a lease on it in S3 (`artifacts.s3.bucket`, keys under `jobs/`; credentials from the AWS SDK's default chain, e.g. IRSA through `serviceAccount.annotations`, so with `networkPolicy.egress` allow the S3 endpoint), writes `run.json`, answers 202 and runs the period in the background; `GET .../periods/{period}` reports it. A pipeline routine's `type` is a step pack (front matter `pipeline:`): its steps run in the executor sandbox, never through a model, with one classify run between them. A shutdown interrupts a period without failing it, and another Pod goes on from its records. Contract: [docs/design/003-internal-run-api.md](docs/design/003-internal-run-api.md) §7.
-
-The Outbox then delivers the period: each Slack target as one message (no unfurls; the period and run ids at the end) with the attachments uploaded to its thread (`files:write`), and the Confluence page (`CONFLUENCE_EMAIL`, `CONFLUENCE_WRITE_TOKEN` in the Secret) under `parent`, in a `YYYY-MM` folder with `monthlyFolder`, its attachments uploaded to it. Every step is recorded in `delivered.json` as it is done, so a retry never posts a message or creates a page twice and only does what is left. A failed period (or one delivered without the classify run's result) gets a notice in `owner.slack`. Contract: [docs/design/003-internal-run-api.md](docs/design/003-internal-run-api.md) §8.
-
-### Alert triage (O2 alert threads)
-
-With `triage.enabled`, the bot triages OpenObserve alerts in their own Slack thread ([docs/design/006-alert-triage.md](docs/design/006-alert-triage.md)). O2 posts each alert with message metadata `o2_alert` (the org, alert id, group key, firing start and status); the app gets it as a `message_metadata_posted` event (scope `metadata.message:read`, `metadata_subscriptions` in [deploy/slack-app-manifest.yaml](deploy/slack-app-manifest.yaml)), so its identity is exact and no message text is parsed. A firing's posts in `triage.channels`, from an O2 platform and org listed in `triage.platforms` (each platform's base URL and its orgs' MCP servers; one bot can triage several platforms), are triaged once per firing: an alert posted to several channels is analysed once, and every thread gets the same reply and rating buttons (shared in Redis across Pods when configured). An alert storm, one alert posting a message per firing group at once, is triaged once too (`triage.burst`): the alert's firings within `windowSec` of its first join that triage until its full run starts, it starts once none has joined for `quietSec`, analyses every group and names them in its reply; the other groups' threads get a short reply linking to it, and the bot spaces its posts a second apart per channel to stay under Slack's rate limit. With `triage.textAlerts`, O2 alerts posted without that metadata (an O2 http destination's, through an incoming webhook) by the listed bots are triaged from their text (`message.channels` / `message.groups` events) when they link to a listed platform; other tools' alerts are left alone. The title, link and posting time stand in for the rule id and onset, posts of one title within `windowMin` are one firing, and the reply says it was identified from the message text. In a triage channel, `@bot triage` in an alert's thread triages that alert on request (posted before the bot listened, already resolved or repeated, or a triage that failed), from its metadata or else its text. In any other thread (a person's report, another tool's post, a routine's notice) it triages the issue the thread reports, from its first message and the replies before the request, in the org the message links to or else `triage.requestOrg` (default: the first platform's org; required when it has several). A thread triaged already gets a pointer to that reply, and `@bot triage again` runs a new triage. Mentions in a triage channel's threads go through the router like any other (see Routing): `@bot triage` is a fixed trigger, and in a triaged thread a question goes to the `triage-followup` route, while a request for another route (`record this`, a KB question) reaches it. A follow-up is a run of the same source (`phase: followup`), in the triage's session, with the same org's MCP server, that gets the alert, the answer the reply shows (with its full `detail`), the evidence it rests on (each query with its window and the start of its output) and the thread so far; its plain-text answer, in the channel's language, cites the triage's and its own evidence as numbered O2 links. The bot replies in the thread at once, replaces the reply with a first look (a short run, `triage.firstLook`), then with the full triage, and adds 👍/👎 buttons. Both runs are agent runs of source `triage` (`agent.entries.triage` packs, `agent.wallClockSec.triage`), with only the alert's org's MCP server, and answer through `submit_output`: code writes the message. The reply reads top down: the verdict with a short summary, one line each for the problem, cause and impact (and the rule when it is at fault), up to 3 next steps, and the evidence only as numbered links. Every MCP result the model reads is numbered (`[E1]`, ...), the text cites those numbers, and code turns each into a link to the query in O2 as it ran (SQL in the logs page, PromQL in the metrics page, an alert on its page), shortened through O2's short-URL API. `triage.language` (or `triage.channelLanguages` per channel) sets the reply's language, `en` or `zh`. Each triage writes a run record and each rating an object under `triage/` in `artifacts.s3.bucket`; without a bucket they are only logged. A follow-up after a restart reads the run record back (`s3:GetObject` on `triage/*`, next to `s3:PutObject`).
-
-### Team agents (peers)
-
-With `peers` configured, triage full runs can consult another team's agent ([docs/design/015-peer-agents.md](docs/design/015-peer-agents.md)). The team's agent dials out to a relay on the bot's own port `peerRelay.port` (3002), with its own Service and its own route on the public edge; port 3001 stays in-cluster. Phase 1 offers consult from triage only (`ask_peer`); Slack delegation comes later.
-
-```yaml
-peers:
-  networking:                  # lowercase name, not a route name
-    displayName: Networking agent
-    owner: { team: networking, slack: C0123456789 }   # team contact
-    description: Answers questions about the team's networks and services.
-    keyFromEnv: PEER_NETWORKING_KEY          # >= 32 chars, distinct per peer; _NEXT optional
-    skills: [qa, path, topology, versions]
-    mode: [consult]
-    state: "on"                # quote it: off | shadow | on
-    allowedChannels: [C0123456789]
-peerRelay:
-  port: 3002
-  signingKeyFromEnv: PEER_RELAY_SIGNING_KEY  # openssl genpkey -algorithm ed25519
-  maxQueued: 20               # queued tasks per peer and kind; beyond it submit answers busy
-```
-
-- Each peer authenticates with its own key (`PEER_<NAME>_KEY`, e.g. `PEER_NETWORKING_KEY`, plus `PEER_<NAME>_KEY_NEXT` during a rotation); the key is at least 32 characters and distinct from every other peer key and the bot's other keys.
-- The relay signs each task's requester as an EdDSA (Ed25519) JWT, published as a JWKS on the relay port. Make the PKCS#8 PEM key with `openssl genpkey -algorithm ed25519` and put it in `PEER_RELAY_SIGNING_KEY` in `neotags-secrets`; `PEER_RELAY_SIGNING_KEY_NEXT` is optional for rotation. On the team side, the module needs `PEER_KEY` and `PEER_RELAY_URL` (015 §10).
-- `triage.channelPacks` gives a team's channels the triage pack that says which questions to ask. Answers enter the triage ledger as `agent` trust, and a verdict with no observed entry is capped at `confidence: "low"`.
-- The peer task store lives in Redis and has no memory fallback: with Redis configured and failing, `ask_peer` answers unavailable and the relay answers 503. Without Redis, it runs in memory on one replica (`docs/design/004-shared-state.md` §6).
-- Metrics: `/metrics` on port 3001 gains `neotags_peer_*` series; the relay port serves no metrics. The example config documents every key under `peers` and `peerRelay` (`config/neotags.example.yaml`).
-
-### MCP tools (agent runs)
-
-Agent runs get the tools of the MCP servers in `mcp.servers` (Streamable HTTP), named `<server>__<tool>`, for example `o2__SearchSQL`. Each server lists `allowTools`; nothing else is offered to the model. Header values come from env vars (`headersFromEnv: { Authorization: O2_MCP_AUTH }`), never from the file. A server that is down does not stop startup: it is retried in the background, and the system prompt names it until it is back. A call that loses its connection (a network error, a restarted server, a 404 for a session the server no longer knows) reconnects once and retries; any other HTTP error (400, 429, 5xx) is the server's answer and reaches the model as it is, without a retry. A run of the O2 entry in `o2Gateway.auth: user` mode calls its org's server on a client of its own, with the user's bearer token instead of the configured headers, closed when the run ends; a 401 or 403 there is reported to the model as the user's sign-in or access, not retried. That client lists the tools itself when the shared one has none, and the run's tool calls end before the user's token expires (docs/design/002-o2-gateway-contract.md §7). The O2 entry starts it (`startMcp`) and passes it to `createRunManager`.
-
-A server with `auth: requester` authenticates the Slack asker rather than the bot. For every HTTP request to it the run's own client signs a fresh short-lived EdDSA JWT (`iss`, `aud`, `sub: "slack:<userId>"`, `email`, `iat`, `nbf`, `exp`, `jti`, and `run` for audit), using the Ed25519 key in `MCP_REQUESTER_SIGNING_KEY` (`MCP_REQUESTER_NEXT_SIGNING_KEY` during rotation); the server verifies it against the bot's JWKS and applies its own access rules. Before submitting such a route the bot looks up the asker in Slack (`users.info`, scope `users:read.email`) and the bot's own team and enterprise (`auth.test`, fetched once): the profile must be a human, not a bot, deleted, guest, stranger or Slack app user, in the bot's team or enterprise, with a confirmed (or unflagged) email in `mcp.requester.emailDomains` (required, non-empty when any server has `auth: requester`). A failure submits no run, posts a generic ephemeral refusal, and logs the reason without the email. Requester servers cannot set `headersFromEnv`, cannot be used by O2 entries, routines or triage, cannot share a host (or a Kubernetes service alias of it) with any skill pack's `sandbox.net`, and their routes must reply ephemerally unless DM-only and neutralize links in answers except hosts in the route's `linkHosts`. The full contract, claims table, failure table and server verification checklist are in [docs/design/017-mcp-requester-auth.md](docs/design/017-mcp-requester-auth.md).
-
-Every call passes the tool guard first (`src/guardrails/tools.ts`), in code:
-
-- `tools_call` (O2) runs only an inner tool listed in `innerAllow`; without `innerAllow` it is always refused.
-- `argAllow` limits a parameter to listed values, for tools that mix reads and writes, such as `{ alerting_manage_rules: { operation: [list, get] } }`.
-- Arguments are capped at `mcp.maxArgChars`.
-- `SearchSQL` and `PrometheusRangeQuery`, direct or through `tools_call`: a missing time range becomes the last hour, SQL without a `LIMIT` gets one, and a range query without a step gets about 60 points. A range over 30 days, a `LIMIT` over 1000 or a step that gives over 1000 points per series is refused with the reason (`agent.queryLimits`). Comments are removed from the SQL that runs, and backtick identifiers and backslash-escaped quotes are refused: those are where the guard and O2's parser could read a different `LIMIT`. The `LIMIT` check catches the model's mistakes; the hard bounds are the time range and the output budget.
-- `ListDashboards` and `ListAlerts` through `tools_call` run at the `full` detail level, the only one with the ids that opening a result needs (`folder_id`, `alert_id`); the result is cut down to each item's ids, name and state (no panels, queries or conditions) before the model sees it. `ListDashboards` without a filter searches every folder (O2 would list only the default one).
-- Output is redacted, then cut at `agent.toolOutputChars` with a note that asks the model to narrow the query.
-
-### Command execution (agent runs)
-
-neotags never runs a command in its own process. Skill-pack commands run in the executor sidecar ([executor/README.md](executor/README.md)), which starts a fresh bubblewrap sandbox for each one. With `sandbox.backend: none` (the default) every execution is refused; `sandbox.backend: local` sends executions to the sidecar's unix socket (`sandbox.socket`, default `/run/executor/exec.sock`).
-
-Every execution passes the sandbox guard first (`src/guardrails/sandbox.ts`), in code:
-
-- Only a skill pack whose `SKILL.md` front matter declares `sandbox` can run anything, and only the commands in its `tools` (`argv[0]`, a bare name, no shell). A run can only use its own skill packs (`agent.entries`, or the run's `packs`, which entries set from configuration), so it cannot borrow another pack's hosts or credentials. A declaration that breaks the executor's rules (a path as a tool, a wildcard host, a credential host not in `net`, `cpu: 500m`, `mem` under 16Mi, a bad credential name or header) is dropped when the pack loads; limits above the executor's configured maximums are still refused by the executor.
-- The constraints sent to the executor (`net`, `credentials`, `limits`) are the pack's declaration, never the caller's, so a prompt-injected call cannot widen them. The executor checks the request again.
-- Env names that would bypass the proxy or shadow a credential placeholder, and file paths outside the work directory, are refused.
-- If the executor is unreachable or its self-check failed (`503 sandbox_unavailable`), the execution fails; there is no fallback that runs it some other way. If the request was sent but no answer came (deadline, cancelled run), the outcome is reported as unknown: the command may have run.
-- At most `sandbox.maxConcurrency` executions are in flight (default 4; the chart sets it from `executor.maxConcurrency`), the executor's own limit. More wait in arrival order, and a `429 busy` from the executor is sent again with backoff. A call that has no slot after `sandbox.queueTimeoutSec` (default 30) fails as `busy` and did not run; a cancelled run leaves the queue at once. The command's own deadline starts when it is sent, so waiting never shortens it. A call that got no answer (deadline, or cancelled after it was sent) keeps its slot until its deadline: the executor does not stop a command when the client goes away, and reports no in-flight count to release on sooner.
-
-Each execution, refused or not, writes one `sandbox_exec` audit log line with the pack, tool, declared hosts and credential names, the outcome (a refusal's rule or error code), exit code, duration and the wait for a slot (`queueMs`, `busyRetries`; also `neotags.sandbox.queue_ms` / `busy_retries` on the `execute_tool` span), never arguments, input, output or the refusal's text. A run gets the `run_skill_command` tool only when the backend is `local` and one of its packs declares tools. A non-zero exit is returned as an answer (`[exit code 1]`); only a timeout or a signal is a tool error. Its output is redacted and cut at `agent.toolOutputChars`. The O2 entry creates it (`createSkillExecutor`) and passes it to `createRunManager`.
-
-### LLM gateways and models
-
-One gateway is the default: `llm.baseUrl` (or `LLM_BASE_URL`), key `LLM_API_KEY` (optional if the gateway needs none). Models set in `llm.models` can use an extra OpenAI-compatible gateway, chosen per model:
-
-```yaml
-llm:
-  baseUrl: https://llm.example.com/v1
-  gateways:                        # optional; names: /^[a-z][a-z0-9-]*$/, "default" is reserved
-    claude:
-      baseUrl: https://claude-gw.example.com/v1   # URL, required
-      apiKeyEnv: LLM_CLAUDE_API_KEY              # env var name, required
-  models:
-    flash: { id: some/model }      # no gateway: llm.baseUrl and LLM_API_KEY, as before
-    sonnet:
-      id: claude-sonnet
-      gateway: claude              # must name a key in llm.gateways
-      cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0 }   # USD per 1M tokens; default all 0
-      contextWindow: 200000        # optional; overrides llm.contextWindow for this model
-      maxTokens: 16384             # optional; overrides llm.maxTokens for this model
-      temperature: null            # optional; overrides llm.temperature (null sends none)
-```
-
-- **Keys only from env.** `apiKeyEnv` names the environment variable holding the gateway's key; the config file never holds a key. Startup fails with the config path when a model's `gateway` is not in `llm.gateways`, or when a gateway some model uses has an empty or missing key env var. An unused gateway needs no key.
-- **Cost** is optional per model, USD per 1M tokens (input, output, cacheRead, cacheWrite; default 0). It fills the model's price in the LLM client so usage cost is known to neotags; the trace backends can still price models themselves.
-- **Per-model limits:** `contextWindow` and `maxTokens` (positive integers) override `llm.contextWindow` / `llm.maxTokens` for that model; unset falls back to the global values. `temperature` (0..2) overrides `llm.temperature` for that model, and `null` sends no temperature field. One-shot calls and agent runs both use the picked model's values. The prompt budgets (`llm.summarizeMaxInputTokens` / `inputBudgetTokens` and `agent.maxInputTokens`) stay global because they are sized before a chain picks a model.
-- **Claude-family models behind these gateways:** with thinking on, they reject a temperature other than 1, so set `temperature: null` on those models. Also, they decide whether to think per conversation, not per turn: switching `effort` from `none` to a thinking effort for the final answer (`finalEffort`) mid tool loop may be ignored, so keep the same effort across the run.
-- **Chains and failover are unchanged.** Each gateway is its own provider (default: `gateway`; others: `gateway:<name>`), and each model calls its own gateway's URL and key. A chain step that keeps failing moves to the next model in the chain, even on another gateway.
-- **Kubernetes:** put extra gateway keys in the `neotags-secrets` Secret; the chart exposes every key in that Secret to the `neotags` container (`envFrom: secretRef`), so no chart value is needed. Name each key with the `LLM_` prefix (`apiKeyEnv` must match `^LLM_[A-Z0-9_]+$`), e.g. `LLM_CLAUDE_API_KEY`. A gateway key can also come from AWS Secrets Manager (`AWS_SECRETS_MANAGER_SECRET_IDS`; JSON keyed by the env var name, e.g. `LLM_CLAUDE_API_KEY`), read at startup like the other secrets.
-
-### LLM traces (OpenObserve / Langfuse)
-
-Each request becomes one OpenTelemetry trace, rooted at an `invoke_agent <entry>` span. `gen_ai.agent.name` and `gen_ai.agent.id` are both the entry (`slack`, `o2`, `job`), so entries can be told apart in one stream; the configured bot name is `neotags.bot.name`, kept out of the agent id because it is a display name and renaming the bot would split an agent's history. `gen_ai.conversation.id` (and `session.id`, which Langfuse groups by) is the conversation: the Slack channel and thread, or the O2 assistant session. Every chat and tool span repeats `gen_ai.conversation.id`, `gen_ai.agent.name` and `gen_ai.agent.id`: OpenObserve reads each span on its own, so its session list sums tokens over the spans that carry the conversation, and its agent views count a chat or tool span without an agent as an orphan. Every span also carries `gen_ai.agent.version`: the skill packs the entry starts with (`agent.entries`), as `name@metadata.version` sorted by name (e.g. `o2-query-assistant@0.4.0`), or neotags' own version for an entry without packs. Without it OpenObserve would take `service.version` (the image tag), and every deploy would be a new agent version even when the packs did not change. The environment comes from the resource (`deployment.environment.name`, below). Every span carries `gen_ai.operation.name` (`invoke_agent`, `chat`, `execute_tool`), which OpenObserve's LLM views filter on.
-
-- **Slack tasks:** `invoke_agent slack` (task id, Slack user, `neotags.route`) → `intent` (the router's choice: `neotags.intent.route`, `kind`, `via` trigger or llm, `matched`, `bound` to a triage, `files`, `invalid_replies`; `neotags.intent.skill` and the root's `neotags.skill` are the same name, kept for one release) and `route <name>`, each with one `chat <model>` span per gateway call under it.
-- **Agent runs** (RunManager; the O2 assistant): `invoke_agent o2` per run, with `neotags.run.id`, `user.id` when the asker is known, and on completion `neotags.run.state` (done, budget_exhausted, failed, cancelled), `neotags.run.reason`, `neotags.run.degraded` (answered by the context package instead of the model), steps, tool calls and token totals. Each finished run also logs one `agent run finished` summary line with `inputTokens`, `outputTokens`, `cacheReadTokens` and `cacheWriteTokens` (plus steps, tool calls, model and duration) for volume, cost and outcome dashboards. A failed run is an error span with `error.type` = `model_unavailable`, `model_error`, `deadline` or `error`; a cancelled one keeps an OK status with `error.type` = `cancelled` or `interrupted`. Under it, one `chat <model>` span per gateway request (`neotags.llm.phase`: `investigate` with tools, `final` for the tool-less answer at `finalEffort`) and one `execute_tool <tool>` span per tool call (`gen_ai.tool.name`, `gen_ai.tool.call.id`; failed with `error.type` = `tool_denied` when the tool guard refused it, `tool_error` when the tool failed). Run totals are `neotags.run.*`, not `gen_ai.usage.*`: backends sum tokens over a trace's spans, and the chat spans already carry them. A run's span is a trace root, whichever request started it, unless the caller sent a sampled `traceparent` (O2): then it is that trace's child, and an unsampled one becomes a span link, so the run is still recorded. The O2 panel gets the trace id with `complete` and sends it back with feedback.
-- **Alert triage:** one trace per triage, rooted at `triage` (`neotags.triage.record`, the firing, `neotags.alert.*`, whether it was requested; on completion each run's state, the verdict, confidence, urgency, revision, `neotags.triage.outcome` and the thread count; an event per reply shown). Under it, both runs' `invoke_agent triage` (`neotags.run.phase`: `first_look`, `full`) and one `triage.rate` span per 👍/👎 click (`neotags.triage.rating`, `user.id`): the buttons carry the triage's traceparent.
-
-Chat spans carry the GenAI attributes both backends read: `gen_ai.request.model`, `gen_ai.usage.input_tokens` / `output_tokens`, `gen_ai.response.finish_reasons`, plus `neotags.llm.purpose` (router, notes, summary, fileSummary, answer, ticket, agent), `neotags.llm.chain` and `neotags.llm.effort` (the `llm.chains` entry that served the call, so failover to the next model is visible), `neotags.llm.gateway` (`default` or the `llm.gateways` name) and `neotags.llm.attempt` (`neotags.llm.widened` marks the repeat with a larger output budget). Chat spans also carry `gen_ai.usage.cache_read.input_tokens` when the reply read cached prompt tokens and `neotags.llm.cost_usd` when the model has prices (`llm.models.<key>.cost`). Retries, budget widening and first-token timeouts each get their own span, so every billed call shows up. Latency is the span duration.
-
-Tracing is off unless an OTLP/HTTP endpoint is set with the standard env vars (protobuf; header values URL-encoded, so the space after `Basic` is `%20`):
-
-```sh
-# OpenObserve: Data Sources → Custom → Traces → OpenTelemetry shows the URL and the Basic token
-OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://o2.example.com/api/<org>/v1/traces
-OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<token>,stream-name=neotags"
-
-# Langfuse: Basic auth is base64("<public key>:<secret key>")
-OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://langfuse.example.com/api/public/otel/v1/traces
-OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20<base64>"
-
-OTEL_SERVICE_NAME=neotags   # default; a collector can route on it (e.g. one deployment's traces to their own stream)
-OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=prod,service.version=<image tag>   # optional: tells environments and releases apart (OpenObserve: the agent's env)
-```
-
-- **Quality.** Prompts and replies are left off spans by default. `telemetry.captureContent: true` (or `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`) adds them as `gen_ai.input.messages` / `gen_ai.output.messages` (one JSON attribute each, so a long run's prompt stays within the SDK's 128 attributes per span), which OpenObserve shows as a generation's input and output and runs evaluations on; a chat span's reply also has GenAI `parts` in order: the model's reasoning (`reasoning`), its text and its tool calls (`tool_call`), so each thinking round can be judged. Agent runs also get the question and answer on `invoke_agent`, a triage the alert context and the answer shown on `triage`, and each tool call its `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. Everything recorded, and every error message on a span, goes through the same secret redaction as the knowledge base first (an O2 question, its page context and tool output are not redacted upstream) and each value is capped at 32k characters; a chat span's prompt is capped at 256k in all, the oldest turns after the question replaced by a note. Redaction catches token shapes, not meaning: anyone who can read the traces can read the conversations, so restrict who can read the trace stream.
-- **Cost.** Set `llm.models.<key>.cost` (USD per 1M tokens) when you know a model's prices; unset models default to 0. The backend can also price tokens itself: in OpenObserve enable model pricing (`ZO_MODEL_PRICING_ENABLED`), in Langfuse define the model's price. Self-hosted model names need a custom price entry there.
-- In Kubernetes, put `OTEL_EXPORTER_OTLP_HEADERS` in `neotags-secrets` and the endpoint in `extraEnv`.
-- **Export failures never affect requests.** Batches are sent every 5s in the background; network errors, timeouts and HTTP 429/502/503/504 are retried with backoff within the 10s request timeout (`OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`). A batch that still fails is dropped (no disk buffer) and logged as `trace export failed; spans dropped`, at most once a minute with running counts, then `trace export recovered`. Up to 2048 spans queue while the backend is down; more are dropped and logged. For no loss across long outages, point neotags at an OTel Collector with a persistent queue.
-
-## Secret scanning
-
-Run `make hooks` once after cloning: `.githooks/pre-commit` runs `gitleaks git --staged` and blocks commits with secrets (skips with a warning if gitleaks is missing). CI re-scans full history. Config: `.gitleaks.toml`.
-
-## CI / deploy
-
-- `.github/workflows/ci.yml`: typecheck, tests, build, helm lint/template, docker build, gitleaks.
-- `.github/workflows/build-image.yml`: builds a multi-arch (amd64 + arm64) image on free GitHub-hosted runners and pushes it to GHCR (`ghcr.io/<owner>/<repo>`, tag `<git tag>-<sha7>`) with the built-in `GITHUB_TOKEN`; runs on push to `main` and manual dispatch; also reusable via `workflow_call`. Make the package public so the cluster pulls it without credentials.
-
-Deploy (manual): `helm upgrade --install neotags deploy/helm/neotags --set image.repository=ghcr.io/<owner>/<repo> --set image.tag=<tag> -f my-values.yaml`. The Secret `neotags-secrets` (SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, ONYX_API_KEY, LLM_API_KEY and any extra gateway keys with the `LLM_` prefix; O2_AGENT_API_KEY, the jobsApi callers' keys, O2_ADMISSION_KEY, the MCP header values for agent runs, and the peer keys `PEER_<NAME>_KEY` and `PEER_RELAY_SIGNING_KEY` when peers are configured; all keys in it reach the container through `envFrom`) must already exist in the namespace. Credentials can instead (or in part) come from AWS Secrets Manager: set `AWS_SECRETS_MANAGER_SECRET_IDS` to comma-separated secret names/ARNs (or use the chart's `awsSecretsManager.enabled`, `secretIds`, `region`). Each secret's `SecretString` is a JSON object mapping env var names to string values; multiple secrets merge in listed order, and environment variables (the Kubernetes Secret, `extraEnv`, chart-set vars) win over them. The Pod needs AWS credentials with `secretsmanager:GetSecretValue` (for example IRSA through `serviceAccount.annotations` or Pod Identity); set `existingSecret: ""` to drop the Kubernetes Secret entirely. Routines' `fire` Pods never use the bot's secrets: with no Secret they read a secret of their own (`routinesJob.awsSecretsManager.secretIds`, JSON `{"MOOSE_JOB_KEY": "..."}`) as their own role (`routinesJob.serviceAccount.annotations`). With restricted `networkPolicy.egress`, allow `secretsmanager.<region>` and `sts.<region>` on 443. `deploy/helm/neotags/ci/full-values.yaml` shows every optional part switched on:
-
-- **O2 assistant** (`config.o2Gateway.enabled`) and **internal API** (`config.jobsApi.enabled`): a container and Service port `o2` (3001), never on the Ingress; the Service must stay ClusterIP. `networkPolicy.enabled` renders a policy that lets only `networkPolicy.o2Gateway` (OpenObserve's namespace by default) reach it, and only `networkPolicy.slack` (required) reach the Slack port. With the internal API it also lets in Pods labelled `app.kubernetes.io/component: <bot name>-job` of the namespace (routines' CronJob Pods) and `networkPolicy.jobsApi`, and `networkPolicy.metrics` (none by default) to scrape `/metrics` on the same port; the top-level `routines` value is rendered into the config, and each routine into a CronJob (`fire <name>`, suspended while `enabled: false`; labels `app.kubernetes.io/component: <bot name>-job` and `<bot name>.neotags.io/routine: <name>` on the CronJob, Job and Pod; service account `<bot name>-job-fire` without a token; only the job caller's key from the Secret; `podFailurePolicy` fails the Job on exit 2 and ignores evictions). `networkPolicy.egress` also restricts the Pod's egress (DNS to `networkPolicy.dns` added), which is what bounds the executor's proxy: set it to the LLM gateway, MCP servers, Onyx, the OTLP collector and the hosts skill packs declare.
-- **Skill packs** (`skillPacks.configMap`, `skillPacks.items`): a ConfigMap made outside the chart, mounted read-only at `/etc/neotags/skills` (and at `/skills` in the executor); the chart sets `config.skillPacks.dir`. Packs are read at startup: `helm upgrade` rolls the Pod when the ConfigMap's data changed; with `helm template` or a GitOps tool, bump `skillPacks.revision` instead. Listing `config.skillPacks.packs` or `refs` without a ConfigMap and `items` fails the render.
-- **Executor sidecar** (`executor.enabled`, executor/README.md "Deploy as a sidecar"): a native sidecar (init container with `restartPolicy: Always`), so its socket is up before neotags starts and it keeps serving while agent runs drain on shutdown; its own image, non-root, read-only root filesystem, without the neotags Secret or a service account token (the Pod's token is mounted into the neotags container only, and EKS credential injection skips the sidecar). The Pod runs with `hostUsers: false` (Kubernetes 1.33+ with user namespaces on the nodes); the sidecar has `seccompProfile: Unconfined`, `procMount: Unmasked` and `EXECUTOR_REQUIRE_PROCFS=1`, so a Pod missing any of them refuses executions rather than running a weaker sandbox. The socket is shared on an `emptyDir` at `/run/executor` (`fsGroup` 65532); the chart sets `config.sandbox` to the local backend, with `maxConcurrency` from `executor.maxConcurrency`. `executor.maxConcurrency` x `executor.maxMemMib` + 256Mi must fit the sidecar's memory limit (the chart refuses to render otherwise); a command that declares no `mem` gets `executor.defaultMemMib` (default `min(512, maxMemMib)`, never above `maxMemMib`), and per-call directories are bounded by `executor.tmpSizeLimit`. Execution credentials (`executor.credentialsSecret`) are mounted at `/etc/executor/credentials`, outside the directory neotags shares with it.
-- **Replicas**: `replicaCount` above 1 needs `config.redis` (docs/design/004-shared-state.md), or the chart refuses to render. `podDisruptionBudget.enabled` adds a PodDisruptionBudget (`minAvailable`, default 1), which must be below `replicaCount`.
-- **Rollout**: `maxSurge: 1`, `maxUnavailable: 0`. `terminationGracePeriodSeconds` defaults to `config.agent.drainSec` + 20 (660) with agent runs (the O2 entry, the internal API or an agent route in `config.routes`) and 30 without; a set value must be at least `drainSec` + 15, or the chart refuses to render.
-- **Traces**: `otel.endpoint`, `otel.serviceName`, `otel.resourceAttributes` set the standard `OTEL_*` variables; `config.telemetry.captureContent` decides whether content is recorded.
+`npm run typecheck && npm test && npm run build`. Run `make hooks` once after cloning: the pre-commit hook runs `gitleaks` on staged changes and blocks commits with secrets (it skips with a warning if gitleaks is missing). CI re-scans the history; config: `.gitleaks.toml`. Conventions: [AGENTS.md](AGENTS.md).
 
 ## License
 

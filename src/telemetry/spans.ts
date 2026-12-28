@@ -17,13 +17,14 @@ import {
 } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { ARGS_REPAIRED, wasRepaired } from "../agent/executed.js";
 import { messageText, thinkingChars } from "../agent/message.js";
 import { recordLlmUsage } from "../entries/metrics.js";
 import { redact } from "../integrations/redact.js";
 import { PACKAGE_VERSION } from "../version.js";
 
 // A proxy until startTelemetry registers a provider; a no-op when tracing is off.
-const tracer = trace.getTracer("neotags");
+const tracer = trace.getTracer("moose");
 const NOOP_SPAN = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
 
 /** What every span of a task or run repeats from its root: the conversation and the agent (entry). */
@@ -38,7 +39,7 @@ export interface TraceScope {
  * the spans that carry `gen_ai.conversation.id`, and its agent registry and agent graph take the agent from the span
  * itself (a tool or model span without one is an orphan). So every chat and tool span repeats both, not only the root.
  */
-const SCOPE = createContextKey("neotags.scope");
+const SCOPE = createContextKey("moose.scope");
 const scopeAttrs = (ctx: Context = context.active()): Attributes => {
   const s = ctx.getValue(SCOPE) as TraceScope | undefined;
   return {
@@ -57,7 +58,7 @@ const agentVersions = new Map<string, string>();
 
 /**
  * The version of each entry's agent (its skill packs, `packsVersion`), set once at startup. An entry not listed is
- * neotags' own version. Without one OpenObserve takes the image tag (`service.version`), and every deploy would show
+ * Moose's own version. Without one OpenObserve takes the image tag (`service.version`), and every deploy would show
  * up as a new agent version even when nothing the agent does changed.
  */
 export function setAgentVersions(versions: Partial<Record<string, string>>): void {
@@ -86,7 +87,7 @@ export function guarded<T>(fn: () => T, fallback: T): T {
   } catch (err) {
     if (!reported) {
       reported = true;
-      diag.warn("neotags tracing failed; spans may be missing or incomplete", err);
+      diag.warn("moose tracing failed; spans may be missing or incomplete", err);
     }
     return fallback;
   }
@@ -246,17 +247,17 @@ function chatSpan(req: ChatRequest): Span {
     // The wire API, not the vendor: the gateway is OpenAI-compatible whatever model sits behind it.
     "gen_ai.system": "openai",
     "gen_ai.request.model": req.model,
-    "neotags.llm.gateway": gateway,
-    ...(req.attempt !== undefined && { "neotags.llm.attempt": req.attempt }),
-    ...(req.widened && { "neotags.llm.widened": true }),
-    ...(req.phase && { "neotags.llm.phase": req.phase }),
-    ...(req.purpose && { "neotags.llm.purpose": req.purpose }),
-    ...(req.chain && { "neotags.llm.chain": req.chain }),
-    ...(req.effort && { "neotags.llm.effort": req.effort }),
+    "moose.llm.gateway": gateway,
+    ...(req.attempt !== undefined && { "moose.llm.attempt": req.attempt }),
+    ...(req.widened && { "moose.llm.widened": true }),
+    ...(req.phase && { "moose.llm.phase": req.phase }),
+    ...(req.purpose && { "moose.llm.purpose": req.purpose }),
+    ...(req.chain && { "moose.llm.chain": req.chain }),
+    ...(req.effort && { "moose.llm.effort": req.effort }),
     ...(req.maxTokens !== undefined && { "gen_ai.request.max_tokens": req.maxTokens }),
     ...(req.temperature !== undefined && { "gen_ai.request.temperature": req.temperature }),
     ...(req.json && { "gen_ai.output.type": "json" }),
-    ...(req.images && { "neotags.input.images": req.images }),
+    ...(req.images && { "moose.input.images": req.images }),
     ...scopeAttrs(),
   };
   if (req.captureContent) attributes["gen_ai.input.messages"] = (req.input ?? recordedInput(req))();
@@ -307,8 +308,8 @@ function closeChatSpan(span: Span, outcome: ChatOutcome) {
     "gen_ai.usage.output_tokens": msg.usage.output,
     "llm.usage.total_tokens": msg.usage.totalTokens || msg.usage.input + msg.usage.output,
     ...(msg.usage.cacheRead > 0 && { "gen_ai.usage.cache_read.input_tokens": msg.usage.cacheRead }),
-    ...(typeof costUsd === "number" && { "neotags.llm.cost_usd": costUsd }),
-    ...(thinking > 0 && { "neotags.llm.thinking_chars": thinking }),
+    ...(typeof costUsd === "number" && { "moose.llm.cost_usd": costUsd }),
+    ...(thinking > 0 && { "moose.llm.thinking_chars": thinking }),
   });
   recordLlmUsage({
     model: meta?.model ?? msg.model,
@@ -347,16 +348,16 @@ export interface AgentRunSpan {
   sessionId: string;
   /** Who the trace shows (`user.id`): a display name when the entry has one, else the asker's id. Not unique. */
   user?: string;
-  /** The asker's stable id (`neotags.user.id`), when `user` is a label: group and join by this one. */
+  /** The asker's stable id (`moose.user.id`), when `user` is a label: group and join by this one. */
   userId?: string;
   queuedMs?: number;
   /** W3C `traceparent` of the caller (O2). */
   traceparent?: string;
-  /** O2 entry: whose identity the run queries O2 with (`neotags.o2.auth`). Never the credential itself. */
+  /** O2 entry: whose identity the run queries O2 with (`moose.o2.auth`). Never the credential itself. */
   o2Auth?: "user" | "service";
-  /** Which pass of a multi-run task this is (triage: first_look, full): `neotags.run.phase`. */
+  /** Which pass of a multi-run task this is (triage: first_look, full): `moose.run.phase`. */
   phase?: string;
-  /** Job runs: the routine and period (`neotags.routine.*`). */
+  /** Job runs: the routine and period (`moose.routine.*`). */
   routine?: { name: string; period: string };
 }
 
@@ -381,7 +382,7 @@ export function spanTraceId(span: Span): string | undefined {
 
 /**
  * One `invoke_agent` span per agent run, the root of its `chat` and `execute_tool` spans. Totals use
- * `neotags.run.*`, not `gen_ai.usage.*`: backends sum tokens over a trace's spans, so the chat spans already count them.
+ * `moose.run.*`, not `gen_ai.usage.*`: backends sum tokens over a trace's spans, so the chat spans already count them.
  */
 export function startRunSpan(run: AgentRunSpan): Span {
   return guarded(() => {
@@ -393,17 +394,17 @@ export function startRunSpan(run: AgentRunSpan): Span {
         attributes: {
           "gen_ai.operation.name": "invoke_agent",
           ...agentAttrs(run.agent),
-          ...(run.botName && { "neotags.bot.name": run.botName }),
-          "neotags.run.id": run.runId,
+          ...(run.botName && { "moose.bot.name": run.botName }),
+          "moose.run.id": run.runId,
           "gen_ai.conversation.id": run.sessionId,
           // Langfuse groups sessions by session.id; OpenObserve reads either.
           "session.id": run.sessionId,
           ...(run.user && { "user.id": run.user }),
-          ...(run.userId && { "neotags.user.id": run.userId }),
-          ...(run.queuedMs !== undefined && { "neotags.run.queued_ms": run.queuedMs }),
-          ...(run.o2Auth && { "neotags.o2.auth": run.o2Auth }),
-          ...(run.phase && { "neotags.run.phase": run.phase }),
-          ...(run.routine && { "neotags.routine.name": run.routine.name, "neotags.routine.period": run.routine.period }),
+          ...(run.userId && { "moose.user.id": run.userId }),
+          ...(run.queuedMs !== undefined && { "moose.run.queued_ms": run.queuedMs }),
+          ...(run.o2Auth && { "moose.o2.auth": run.o2Auth }),
+          ...(run.phase && { "moose.run.phase": run.phase }),
+          ...(run.routine && { "moose.routine.name": run.routine.name, "moose.routine.period": run.routine.period }),
         },
       },
       // The caller's trace or a root, never the active context: a queued run is started from whatever finished
@@ -434,15 +435,15 @@ export function endRunSpan(span: Span, o: RunSpanOutcome) {
   guarded(() => {
     try {
       span.setAttributes({
-        "neotags.run.state": o.state,
-        "neotags.run.degraded": o.degraded ?? false,
-        ...(o.reason && { "neotags.run.reason": recorded(o.reason) }),
-        "neotags.run.steps": o.steps,
-        "neotags.run.tool_calls": o.toolCalls,
-        "neotags.run.input_tokens": o.usage.inputTokens,
-        "neotags.run.output_tokens": o.usage.outputTokens,
-        ...(o.model && { "neotags.llm.model": o.model }),
-        ...(o.effort && { "neotags.llm.effort": o.effort }),
+        "moose.run.state": o.state,
+        "moose.run.degraded": o.degraded ?? false,
+        ...(o.reason && { "moose.run.reason": recorded(o.reason) }),
+        "moose.run.steps": o.steps,
+        "moose.run.tool_calls": o.toolCalls,
+        "moose.run.input_tokens": o.usage.inputTokens,
+        "moose.run.output_tokens": o.usage.outputTokens,
+        ...(o.model && { "moose.llm.model": o.model }),
+        ...(o.effort && { "moose.llm.effort": o.effort }),
       });
       if (o.captureContent) {
         span.setAttributes({
@@ -463,7 +464,7 @@ export function endRunSpan(span: Span, o: RunSpanOutcome) {
  * or the tool errors. Parented to `parent` (the run) when given, else to the active span at the call.
  */
 export class ToolSpans {
-  private open = new Map<string, { span: Span; denied?: string }>();
+  private open = new Map<string, { span: Span; args: unknown; denied?: string }>();
 
   constructor(private o: { captureContent: boolean; parent?: Context }) {}
 
@@ -478,7 +479,7 @@ export class ToolSpans {
       };
       if (this.o.captureContent) attributes["gen_ai.tool.call.arguments"] = recorded(JSON.stringify(call.args ?? null));
       const span = tracer.startSpan(`execute_tool ${call.name}`, { kind: SpanKind.INTERNAL, attributes }, this.o.parent ?? context.active());
-      this.open.set(call.id, { span });
+      this.open.set(call.id, { span, args: call.args });
     }, undefined);
   }
 
@@ -490,7 +491,7 @@ export class ToolSpans {
 
   /**
    * `args`: the arguments that ran, when the tool changed the model's (the MCP tool guard's defaults).
-   * `attributes`: metadata the tool reported (no content), e.g. `neotags.sandbox.queue_ms`.
+   * `attributes`: metadata the tool reported (no content), e.g. `moose.sandbox.queue_ms`.
    */
   end(call: { id: string; isError: boolean; output: string; args?: unknown; attributes?: Attributes }): void {
     const t = this.open.get(call.id);
@@ -499,6 +500,7 @@ export class ToolSpans {
     guarded(() => {
       try {
         if (call.attributes) t.span.setAttributes(call.attributes);
+        if (wasRepaired(t.args)) t.span.setAttribute(ARGS_REPAIRED, true);
         if (this.o.captureContent) {
           if (call.args !== undefined) t.span.setAttribute("gen_ai.tool.call.arguments", recorded(JSON.stringify(call.args)));
           t.span.setAttribute("gen_ai.tool.call.result", recorded(call.output));
@@ -537,11 +539,11 @@ export function startRoutineSpan(r: { name: string; period: string; kind: string
         {
           attributes: {
             ...agentAttrs("job"),
-            "neotags.routine.name": r.name,
-            "neotags.routine.period": r.period,
-            "neotags.routine.kind": r.kind,
-            "neotags.routine.dry_run": r.dryRun,
-            "neotags.routine.holder": r.holder,
+            "moose.routine.name": r.name,
+            "moose.routine.period": r.period,
+            "moose.routine.kind": r.kind,
+            "moose.routine.dry_run": r.dryRun,
+            "moose.routine.holder": r.holder,
           },
         },
         ROOT_CONTEXT,
@@ -561,7 +563,7 @@ export function traceparentOf(span: Span): string | undefined {
 export function endRoutineSpan(span: Span, o: { state: string; degraded: boolean; reason?: string }): void {
   guarded(() => {
     try {
-      span.setAttributes({ "neotags.routine.state": o.state, "neotags.routine.degraded": o.degraded, ...(o.reason && { "neotags.routine.reason": recorded(o.reason) }) });
+      span.setAttributes({ "moose.routine.state": o.state, "moose.routine.degraded": o.degraded, ...(o.reason && { "moose.routine.reason": recorded(o.reason) }) });
       if (o.state === "failed") fail(span, o.reason ?? "period failed", "error");
     } finally {
       span.end();
@@ -585,7 +587,7 @@ export function startRoutineStepSpan(parent: Span, r: { name: string; period: st
     () =>
       tracer.startSpan(
         `routine.step ${r.step}`,
-        { attributes: { ...agentAttrs("job"), "neotags.routine.name": r.name, "neotags.routine.period": r.period, "neotags.routine.step": r.step, "neotags.routine.step.pack": r.pack } },
+        { attributes: { ...agentAttrs("job"), "moose.routine.name": r.name, "moose.routine.period": r.period, "moose.routine.step": r.step, "moose.routine.step.pack": r.pack } },
         trace.setSpan(ROOT_CONTEXT, parent),
       ),
     NOOP_SPAN,
@@ -596,11 +598,11 @@ export function endRoutineStepSpan(span: Span, o: RoutineStepOutcome): void {
   guarded(() => {
     try {
       span.setAttributes({
-        "neotags.routine.step.attempts": o.attempts,
-        "neotags.routine.step.duration_ms": o.durationMs,
-        ...(o.exitCode !== undefined && { "neotags.sandbox.exit_code": o.exitCode }),
-        ...(o.stdoutBytes !== undefined && { "neotags.sandbox.stdout_bytes": o.stdoutBytes }),
-        ...(o.truncated !== undefined && { "neotags.sandbox.truncated": o.truncated }),
+        "moose.routine.step.attempts": o.attempts,
+        "moose.routine.step.duration_ms": o.durationMs,
+        ...(o.exitCode !== undefined && { "moose.sandbox.exit_code": o.exitCode }),
+        ...(o.stdoutBytes !== undefined && { "moose.sandbox.stdout_bytes": o.stdoutBytes }),
+        ...(o.truncated !== undefined && { "moose.sandbox.truncated": o.truncated }),
       });
       if (!o.ok) fail(span, o.reason ?? "step failed", "step_failed");
     } finally {
@@ -618,11 +620,11 @@ export function startDeliverySpan(parent: Span, r: { name: string; period: strin
         {
           attributes: {
             ...agentAttrs("job"),
-            "neotags.routine.name": r.name,
-            "neotags.routine.period": r.period,
-            "neotags.delivery.sink": r.sink,
-            "neotags.delivery.target": r.target,
-            "neotags.routine.dry_run": r.dryRun,
+            "moose.routine.name": r.name,
+            "moose.routine.period": r.period,
+            "moose.delivery.sink": r.sink,
+            "moose.delivery.target": r.target,
+            "moose.routine.dry_run": r.dryRun,
           },
         },
         trace.setSpan(ROOT_CONTEXT, parent),
@@ -636,11 +638,11 @@ export function endDeliverySpan(span: Span, o: { ok: boolean; steps: string[]; d
   guarded(() => {
     try {
       span.setAttributes({
-        "neotags.delivery.outcome": o.ok ? "ok" : "failed",
-        "neotags.delivery.steps": o.steps,
-        "neotags.delivery.duration_ms": o.durationMs,
-        ...(o.step && { "neotags.delivery.failed_step": o.step }),
-        ...(o.link && { "neotags.delivery.link": o.link }),
+        "moose.delivery.outcome": o.ok ? "ok" : "failed",
+        "moose.delivery.steps": o.steps,
+        "moose.delivery.duration_ms": o.durationMs,
+        ...(o.step && { "moose.delivery.failed_step": o.step }),
+        ...(o.link && { "moose.delivery.link": o.link }),
       });
       if (!o.ok) fail(span, o.reason ?? "delivery failed", "delivery_failed");
     } finally {
@@ -673,14 +675,14 @@ export function startAdmissionSpan(a: AdmissionSpan): Span {
         attributes: {
           "gen_ai.operation.name": "invoke_agent",
           ...agentAttrs("admission"),
-          "neotags.admission.org": a.org,
-          "neotags.admission.alert_id": a.alertId,
-          "neotags.admission.alert_name": a.alertName,
-          ...(a.priority !== null && { "neotags.admission.priority": a.priority }),
-          "neotags.admission.groups": a.groups,
-          "neotags.admission.mode": a.mode,
-          "neotags.admission.deadline_ms": a.deadlineMs,
-          "neotags.admission.budget_ms": a.budgetMs,
+          "moose.admission.org": a.org,
+          "moose.admission.alert_id": a.alertId,
+          "moose.admission.alert_name": a.alertName,
+          ...(a.priority !== null && { "moose.admission.priority": a.priority }),
+          "moose.admission.groups": a.groups,
+          "moose.admission.mode": a.mode,
+          "moose.admission.deadline_ms": a.deadlineMs,
+          "moose.admission.budget_ms": a.budgetMs,
         },
       },
       caller.parent ?? ROOT_CONTEXT,
@@ -701,7 +703,7 @@ export function admissionEvidenceEvent(attributes: Attributes): void {
 export function endAdmissionSpan(span: Span, o: { verdicts: string; source: string; shed?: string }): void {
   guarded(() => {
     try {
-      span.setAttributes({ "neotags.admission.verdicts": o.verdicts, "neotags.admission.source": o.source, ...(o.shed && { "neotags.admission.shed": o.shed }) });
+      span.setAttributes({ "moose.admission.verdicts": o.verdicts, "moose.admission.source": o.source, ...(o.shed && { "moose.admission.shed": o.shed }) });
     } finally {
       span.end();
     }
@@ -723,12 +725,12 @@ const triageAttrs = (t: Pick<TriageSpan, "record" | "sessionId">): Attributes =>
   ...agentAttrs("triage"),
   "gen_ai.conversation.id": t.sessionId,
   "session.id": t.sessionId,
-  "neotags.triage.record": t.record,
+  "moose.triage.record": t.record,
 });
 
 /**
  * The root span of one alert triage, `triage`: its own trace, the parent of its runs' `invoke_agent triage` (first
- * look, then full, told apart by `neotags.run.phase`) and of its ratings' `triage.rate`, so one trace holds all an
+ * look, then full, told apart by `moose.run.phase`) and of its ratings' `triage.rate`, so one trace holds all an
  * eval needs of a triage: the alert, both runs' thinking and tool calls, the verdict and how people rated it.
  */
 export function startTriageSpan(t: TriageSpan): Span {
@@ -739,16 +741,16 @@ export function startTriageSpan(t: TriageSpan): Span {
         {
           attributes: {
             ...triageAttrs(t),
-            "neotags.triage.firing": t.firing,
-            "neotags.triage.identity": t.alert.identity,
-            "neotags.triage.requested": t.requested,
-            "neotags.alert.name": t.alert.name,
-            ...(t.alert.id && { "neotags.alert.id": t.alert.id }),
-            "neotags.alert.org": t.alert.org,
-            "neotags.alert.status": t.alert.status,
-            ...(t.alert.priority !== null && { "neotags.alert.priority": t.alert.priority }),
-            "neotags.o2.base_url": t.alert.baseUrl,
-            "neotags.slack.channel": t.channel,
+            "moose.triage.firing": t.firing,
+            "moose.triage.identity": t.alert.identity,
+            "moose.triage.requested": t.requested,
+            "moose.alert.name": t.alert.name,
+            ...(t.alert.id && { "moose.alert.id": t.alert.id }),
+            "moose.alert.org": t.alert.org,
+            "moose.alert.status": t.alert.status,
+            ...(t.alert.priority !== null && { "moose.alert.priority": t.alert.priority }),
+            "moose.o2.base_url": t.alert.baseUrl,
+            "moose.slack.channel": t.channel,
           },
         },
         ROOT_CONTEXT,
@@ -763,8 +765,8 @@ export function triageEvent(span: Span, name: string, attributes: Attributes = {
 }
 
 export interface TriageSpanOutcome {
-  /** triaged (the full run's answer), first_look_only, failed (neither run answered). */
-  outcome: "triaged" | "first_look_only" | "failed";
+  /** triaged (the full run's answer), first_look_only, failed (neither run answered), grouped (another triage's). */
+  outcome: "triaged" | "first_look_only" | "failed" | "grouped";
   /** Each run's state, by phase (first_look, full); a phase that never started is absent. */
   phases: Record<string, string>;
   threads: number;
@@ -784,16 +786,16 @@ export function endTriageSpan(span: Span, o: TriageSpanOutcome): void {
   guarded(() => {
     try {
       span.setAttributes({
-        "neotags.triage.outcome": o.outcome,
-        "neotags.triage.threads": o.threads,
+        "moose.triage.outcome": o.outcome,
+        "moose.triage.threads": o.threads,
         // The count is the whole burst; the keys, the first 100 of it, so a storm can't grow one attribute unbounded.
-        ...(o.groupKeys && { "neotags.triage.groups": o.groupKeys.length, "neotags.triage.group_keys": o.groupKeys.slice(0, 100) }),
-        ...Object.fromEntries(Object.entries(o.phases).map(([phase, state]) => [`neotags.triage.${phase}.state`, state])),
+        ...(o.groupKeys && { "moose.triage.groups": o.groupKeys.length, "moose.triage.group_keys": o.groupKeys.slice(0, 100) }),
+        ...Object.fromEntries(Object.entries(o.phases).map(([phase, state]) => [`moose.triage.${phase}.state`, state])),
         ...(o.result && {
-          "neotags.triage.verdict": o.result.verdict,
-          "neotags.triage.confidence": o.result.confidence,
-          "neotags.triage.urgency": o.result.urgency,
-          ...(o.result.revision && { "neotags.triage.revision": o.result.revision }),
+          "moose.triage.verdict": o.result.verdict,
+          "moose.triage.confidence": o.result.confidence,
+          "moose.triage.urgency": o.result.urgency,
+          ...(o.result.revision && { "moose.triage.revision": o.result.revision }),
         }),
       });
       if (o.captureContent) {
@@ -820,7 +822,7 @@ export function recordTriageRating(r: { record: string; sessionId: string; ratin
         "triage.rate",
         {
           ...(caller.link && { links: [{ context: caller.link }] }),
-          attributes: { ...triageAttrs(r), "neotags.triage.rating": r.rating, "user.id": r.user, "neotags.slack.channel": r.channel },
+          attributes: { ...triageAttrs(r), "moose.triage.rating": r.rating, "user.id": r.user, "moose.slack.channel": r.channel },
         },
         caller.parent ?? ROOT_CONTEXT,
       )
@@ -838,9 +840,9 @@ export function startPeerSubmitSpan(p: { peer: string; skill: string; taskId: st
           kind: SpanKind.INTERNAL,
           attributes: {
             "gen_ai.operation.name": "peer_submit",
-            "neotags.peer.name": p.peer,
-            "neotags.peer.skill": p.skill,
-            "neotags.peer.task_id": p.taskId,
+            "moose.peer.name": p.peer,
+            "moose.peer.skill": p.skill,
+            "moose.peer.task_id": p.taskId,
             "gen_ai.conversation.id": p.contextId,
             "session.id": p.contextId,
           },
@@ -885,11 +887,11 @@ export function recordPeerTask(p: {
         attributes: {
           "gen_ai.operation.name": "invoke_agent",
           ...agentAttrs(p.peer),
-          "neotags.peer.name": p.peer,
-          "neotags.peer.skill": p.skill,
-          "neotags.peer.task_id": p.taskId,
-          "neotags.peer.state": p.state,
-          "neotags.peer.attempts": p.attempts,
+          "moose.peer.name": p.peer,
+          "moose.peer.skill": p.skill,
+          "moose.peer.task_id": p.taskId,
+          "moose.peer.state": p.state,
+          "moose.peer.attempts": p.attempts,
         },
       },
       parent,
@@ -919,9 +921,9 @@ export function startRelaySpan(op: string, p: { peer?: string; taskId?: string; 
         kind: SpanKind.SERVER,
         ...(caller.link && { links: [{ context: caller.link }] }),
         attributes: {
-          "neotags.peer.op": op,
-          ...(p.peer && { "neotags.peer.name": p.peer, ...agentAttrs(p.peer) }),
-          ...(p.taskId && { "neotags.peer.task_id": p.taskId }),
+          "moose.peer.op": op,
+          ...(p.peer && { "moose.peer.name": p.peer, ...agentAttrs(p.peer) }),
+          ...(p.taskId && { "moose.peer.task_id": p.taskId }),
         },
       },
       caller.parent ?? ROOT_CONTEXT,
@@ -933,8 +935,8 @@ export function endRelaySpan(span: Span, o: { status: number; code?: string }): 
   guarded(() => {
     try {
       span.setAttributes({
-        "neotags.peer.status": o.status,
-        ...(o.code && { "neotags.peer.code": o.code }),
+        "moose.peer.status": o.status,
+        ...(o.code && { "moose.peer.code": o.code }),
       });
       if (o.status >= 500) fail(span, o.code ?? `HTTP ${o.status}`, "relay_error");
     } finally {

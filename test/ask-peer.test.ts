@@ -71,7 +71,7 @@ function setup(o: { outcome?: PeerOutcome | ((c: PeerCall) => PeerOutcome); time
       return `E${added.length}`;
     }),
   };
-  const consult = createTriageConsult({ delegator: delegator as unknown as Delegator, botName: "neotags", now: () => clock.t });
+  const consult = createTriageConsult({ delegator: delegator as unknown as Delegator, botName: "moose", now: () => clock.t });
   const softDeadline = o.softDeadline ?? clock.t + 600_000;
   const make = async () => {
     const forRun = await consult.forRun({ channel: "C1", lang: "en", ledger, traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" });

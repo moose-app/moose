@@ -1,0 +1,102 @@
+import markdownit from "markdown-it";
+
+// What a GitLab comment asks of the bot. The text is any commenter's, up to GitLab's megabyte, and is read before any
+// permission check: markdown-it parses it in well under a second.
+
+export type GitlabCommand = "review" | "fix" | "useful" | "false_positive" | "question";
+
+// At the preset's 20 levels, a list nested ten deep drops the rest of the comment; `![` costs time per level.
+const markdown = markdownit("commonmark", { maxNesting: 40 }).enable("table");
+
+/** GitLab's `>>>` quote and `$$` math: from a marker on its own line to the next one. The parser emits nothing. */
+markdown.block.ruler.before(
+  "fence",
+  "gitlab_block",
+  (state, start, end, silent) => {
+    const at = (n: number) => state.src.slice(state.bMarks[n]! + state.tShift[n]!, state.eMarks[n]).trimEnd();
+    const indented = (n: number) => state.sCount[n]! - state.blkIndent >= 4;
+    const marker = at(start);
+    const math = marker === "$$";
+    if ((!math && !/^>{3,}$/.test(marker)) || indented(start)) return false;
+    // A longer quote marker closes a shorter one, so that `>>>>` can hold `>>>`.
+    const closes = (line: string) => (math ? line === marker : line.startsWith(marker) && /^>+$/.test(line));
+    let n = start + 1;
+    let closed = false;
+    for (; n < end && !closed; n++) {
+      const line = at(n);
+      // The enclosing list item ends here.
+      if (line && state.sCount[n]! < state.blkIndent) break;
+      closed = !indented(n) && closes(line);
+    }
+    // An unpaired `$$` is text. An unclosed quote runs on.
+    if (math && !closed) return false;
+    if (!silent) state.line = n;
+    return true;
+  },
+  { alt: ["paragraph", "reference", "blockquote", "list"] },
+);
+
+/** HTML tags around code or quoted text. */
+const HTML_TAG = /<(\/?)(pre|code|blockquote|q|samp|kbd|tt|script|style|textarea)(?=[\s/>])/gi;
+
+/**
+ * The comment's own words: no quotes, code, HTML or anything inside an element of `HTML_TAG`. One that never closes
+ * runs to the end.
+ */
+function ownWords(text: string): string {
+  const open = new Map<string, number>();
+  let depth = 0;
+  const readTags = (html: string) => {
+    for (const [, slash, tag] of html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").matchAll(HTML_TAG)) {
+      const name = tag!.toLowerCase();
+      const count = open.get(name) ?? 0;
+      if (slash && !count) continue;
+      open.set(name, count + (slash ? -1 : 1));
+      depth += slash ? -1 : 1;
+    }
+  };
+  const blocks: string[] = [];
+  let quoted = 0;
+  for (const token of markdown.parse(text, {})) {
+    if (token.type === "blockquote_open") quoted++;
+    else if (token.type === "blockquote_close") quoted--;
+    else if (quoted) continue;
+    else if (token.type === "html_block") readTags(token.content);
+    else if (token.type === "inline") {
+      let words = "";
+      for (const child of token.children!) {
+        if (child.type === "html_inline") readTags(child.content);
+        if (child.type === "html_inline" || child.type === "code_inline" || child.type === "image") words += " ";
+        else if (depth) continue;
+        else if (child.type === "softbreak" || child.type === "hardbreak") words += "\n";
+        else if (child.type === "text") words += child.content;
+      }
+      blocks.push(words);
+    }
+  }
+  return blocks.join("\n\n");
+}
+
+/**
+ * What a comment asks of the bot: undefined unless it mentions `@username` in its own words, not in quoted text or
+ * code.
+ */
+export function parseMention(text: string, username: string): GitlabCommand | undefined {
+  const own = ownWords(text);
+  const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mention = new RegExp(`(?<![\\w.@/-])@${name}(?![\\w-]|\\.\\w)`, "gi");
+  const review = /[^\S\n]*(?:[,:][^\S\n]*)?review\b/iy;
+  const fix = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(?:please[^\S\n]+)?fix\b|请?(?:帮忙修改|(?:帮忙)?(?:修一下|修改一下)))/iy;
+  // A rating of the comment replied to: nothing else on the line.
+  const rating = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(useful|有用)|(false[- ]?positive|误报))[^\S\n]*(?:[.!。！][^\S\n]*)?$/imy;
+  let found: GitlabCommand | undefined;
+  for (const m of own.matchAll(mention)) {
+    found ??= "question";
+    review.lastIndex = fix.lastIndex = rating.lastIndex = m.index + m[0].length;
+    if (review.test(own)) return "review";
+    const rated = rating.exec(own);
+    if (rated) found = rated[1] ? "useful" : "false_positive";
+    if (fix.test(own)) found = "fix";
+  }
+  return found;
+}

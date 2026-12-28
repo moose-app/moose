@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import type { Logger } from "pino";
-import { LIST_ALERTS, LIST_DASHBOARDS, type ListedAlert, type ListedData, type ListedDashboard } from "../guardrails/tools.js";
+import { LIST_ALERTS, LIST_DASHBOARDS, repairArgs, type ListedAlert, type ListedData, type ListedDashboard } from "../guardrails/tools.js";
 import type { AnswerLang } from "../lang.js";
 import type { RunHandle, RunObserver, RunResult } from "../runs/index.js";
 import {
@@ -104,7 +104,9 @@ export class O2Turn {
   readonly observer: RunObserver = {
     toolStart: (call) => {
       if (HIDDEN_TOOLS.has(call.name)) return;
-      const t = panelTool(call.name, call.args);
+      const asked = panelTool(call.name, call.args);
+      // The card shows the query the guard will run. `call.args` stays as it is: the span's repair mark is on that object.
+      const t = { ...asked, args: repairArgs(asked.tool, asked.args) };
       this.calls.set(call.id, { tool: t.tool, ...(t.server && { server: t.server }), args: call.args });
       this.toolSinceText = true;
       this.send({ type: "tool_call", tool: t.tool, call_id: call.id, message: callMessage(t, this.o.lang, this.otherOrg(t.server)), context: cardContext(t) });

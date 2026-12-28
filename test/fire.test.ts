@@ -92,6 +92,13 @@ describe("fire", () => {
     expect(b.elapsed()).toBe(0);
   });
 
+  it("warns, still exiting 1, when a stop or freeze refused the delivery", async () => {
+    const b = bot({ get: [status("failed", { reason: "delivery failed", refused: true })] });
+    expect(await b.run()).toBe(EXIT_FAILED);
+    expect(b.logs.filter((l) => l.level === "error")).toEqual([]);
+    expect(b.logs.at(-1)).toMatchObject({ level: "warn", msg: "period failed" });
+  });
+
   it("exits 1 when the period fails", async () => {
     const b = bot({ get: [status("running"), status("failed", { reason: "deadline" })] });
     expect(await b.run()).toBe(EXIT_FAILED);

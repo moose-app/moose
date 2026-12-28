@@ -3,7 +3,21 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
+import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
+import { reviewIssues, reviewSchema } from "./review.js";
+import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
+import { gitlabSchema } from "./gitlab.js";
+import { handoverSchema } from "./handover.js";
+import { incidentRecordSchema } from "./incident-record.js";
+import { identitySchema } from "./identity.js";
+import { catalogSchema } from "./catalog.js";
+import { inboxSchema } from "./inbox.js";
+import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
+import { codingSchema } from "./harness.js";
+import { jobQueueSchema, runnerAccess } from "./job-queue.js";
+import { tasksApiKeys, tasksApiSchema } from "./tasks.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
+import { writeControlsIssues, writeControlsSchema } from "./write-controls.js";
 
 export { ROUTINE_NAME, type Routine } from "./routines.js";
 
@@ -15,7 +29,7 @@ export type ChainName = (typeof CHAINS)[number];
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "admission", "ticket-create"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "triage-group", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "incident-record", "code-change", "action", "session"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -30,7 +44,7 @@ const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const effortSchema = z.enum(EFFORTS);
 
-const admissionReason = z.enum(["flapping", "collection_down", "duplicate", "known_case", "deferred", "model"]);
+const admissionReason = z.enum(["flapping", "collection_down", "duplicate", "recovered", "known_case", "deferred", "model", "recently_sent"]);
 const deferSchema = z.object({ enabled: z.boolean().default(false), sec: z.number().int().positive().default(300), p1Sec: z.number().int().positive().default(120), maxSec: z.number().int().positive().default(900) });
 const deferSec = z.number().int().positive();
 
@@ -123,7 +137,7 @@ const peerSchema = z.strictObject({
 });
 
 const fileSchema = z.object({
-  bot: z.object({ name: z.string().min(1).default("neotags") }).prefault({}),
+  bot: z.object({ name: z.string().min(1).default("moose") }).prefault({}),
   slack: z
     .object({
       // events-http: Slack POSTs events to /slack/events (public HTTPS URL; SLACK_SIGNING_SECRET).
@@ -279,6 +293,8 @@ const fileSchema = z.object({
           fileSummary: z.number().int().positive().default(1200), // description, contents, key facts of a file
           answer: z.number().int().positive().default(1200), // kb-ask answer
           ticket: z.number().int().positive().default(1500), // ticket-create: one draft (summary, description, labels)
+          handover: z.number().int().positive().default(1500), // handover: one note of seven short fields
+          incidentRecord: z.number().int().positive().default(3000), // incident record: one draft of five sections
         })
         .prefault({}),
       // Prompt budget for summaries and answers, in tokens. Default: half the context window minus the
@@ -558,8 +574,12 @@ const fileSchema = z.object({
           collectionDown: z
             .object({ enabled: z.boolean().default(true), alerts: z.array(z.string().min(1)).default(["*ScrapeTargetDown*", "*MetricsPipelineStale*"]) })
             .prefault({}),
-          // The same firing was already reported by triage.
-          duplicate: z.object({ enabled: z.boolean().default(true) }).prefault({}),
+          // The same firing was already reported by triage; one repeat is still sent every `remindSec`.
+          duplicate: z.object({ enabled: z.boolean().default(true), remindSec: z.number().int().positive().default(14400) }).prefault({}),
+          // The rule run again at the evaluation time: the group's value is back within the threshold.
+          recovered: z.object({ enabled: z.boolean().default(false) }).prefault({}),
+          // The group was sent recently and its level is not higher; a new firing is held until `holdSec` old (plus at most one evaluation; not by a slower rule), the same one for `duplicate.remindSec`.
+          recentlySent: z.object({ enabled: z.boolean().default(false), retriggerSec: z.number().int().positive().default(7200), holdSec: z.number().int().positive().default(600) }).prefault({}),
           // The trigger-history queries are reused per (org, alert_id) for this long.
           historyCacheSec: z.number().int().positive().default(60),
           queryTimeoutMs: z.number().int().positive().default(800),
@@ -588,12 +608,16 @@ const fileSchema = z.object({
         .prefault({}),
       policy: z
         .object({
-          suppressReasons: z.array(admissionReason).default(["flapping", "collection_down", "known_case", "duplicate", "deferred"]),
+          suppressReasons: z.array(admissionReason).default(["flapping", "collection_down", "known_case", "duplicate", "deferred", "recovered"]),
           // Whether a "likely false" from the model alone may suppress; off: it only annotates.
           modelOnlySuppress: z.boolean().default(false),
           // Hold a firing back for `sec` (`p1Sec` for priority 1), then let it through with a note; `maxSec` caps overrides.
           defer: deferSchema.prefault({}),
-          // Priority 1 is suppressed only for these reasons and only for these rules; empty `alerts`: never.
+          // Only alerts of these priorities are ever suppressed or held; empty: any priority. P1 also needs `p1.alerts`.
+          suppressPriorities: z.array(z.number().int().min(1).max(5)).default([]),
+          // Alerts in these folders are annotated, never suppressed or held.
+          annotateOnlyFolderIds: z.array(z.string().min(1)).default([]),
+          // Priority 1 is suppressed only for these reasons and only for these rules (`*` globs); empty `alerts`: never.
           p1: z.object({ suppressReasons: z.array(admissionReason).default(["known_case", "collection_down"]), alerts: z.array(z.string().min(1)).default([]) }).prefault({}),
           // By rule name: `suppress: false` never suppresses it; `defer` overrides the defaults above.
           rules: z.record(z.string().min(1), z.object({ suppress: z.boolean().optional(), defer: z.object({ enabled: z.boolean(), sec: deferSec, p1Sec: deferSec, maxSec: deferSec }).partial().optional() })).default({}),
@@ -610,6 +634,8 @@ const fileSchema = z.object({
   // Routines by name (src/config/routines.ts): tasks run on a schedule, each from its own CronJob, and delivered by
   // the Outbox. Every routine is checked in full at startup, enabled or not.
   routines: routinesSchema,
+  // Coding tasks (src/config/harness.ts): read by the coding runner, not by the bot.
+  coding: codingSchema.optional(),
   // Where routines may deliver (Slack channels, Confluence spaces), and where dry runs go instead.
   outbox: outboxSchema,
   // Where routines keep their period records (lease, run.json, data, bundle, delivery results), under jobs/.
@@ -618,6 +644,19 @@ const fileSchema = z.object({
   // Slack event dedupe and the one-run-per-session lock across replicas (docs/design/004-shared-state.md). The URL
   // (rediss:// for TLS, with the password) comes from the env var named here. Unset: both stay in this Pod's memory.
   redis: z.object({ urlFromEnv: z.string().min(1) }).optional(),
+  // PostgreSQL for process state (docs/design/019 §1, docs/database.md). The URL comes from the env var named here
+  // only. Unset: what needs the database stays off.
+  database: z
+    .object({
+      urlFromEnv: z.string().min(1),
+      poolSize: z.number().int().min(1).max(100).default(10),
+      queryTimeoutMs: z.number().int().min(100).max(60_000).default(2000),
+    })
+    .optional(),
+  writeControls: writeControlsSchema,
+  actions: actionsSchema,
+  inbox: inboxSchema,
+  identity: identitySchema,
   // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
   peers: z.record(z.string().regex(PEER_NAME), peerSchema).default({}),
   // The relay's own port and signing key (015 §8). JWT iss defaults to bot.name. pullWaitSec stays under the proxy timeout.
@@ -631,6 +670,15 @@ const fileSchema = z.object({
       maxQueued: z.number().int().positive().max(100).default(20),
     })
     .prefault({}),
+  // Clusters whose read-only component dials out to the relay port, for the k8s_read tool (docs/design/020-cluster-reader.md).
+  clusterReaders: clusterReadersSchema(RUN_SOURCES),
+  jobQueue: jobQueueSchema,
+  tasksApi: tasksApiSchema,
+  handover: handoverSchema,
+  incidentRecord: incidentRecordSchema,
+  gitlab: gitlabSchema.optional(),
+  codeChanges: codeChangesSchema.optional(),
+  review: reviewSchema.optional(),
   // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
   // metadata `o2_alert`; the bot answers in its thread, a first look and then the full triage in one reply.
   // Runs are source `triage`: packs from agent.entries.triage, wall clock agent.wallClockSec.triage.
@@ -677,6 +725,9 @@ const fileSchema = z.object({
           graceSec: z.number().nonnegative().default(5),
         })
         .prefault({}),
+      // Reason buttons (real issue, expected behaviour, wrong conclusion) with an optional note, in place of 👍/👎; the
+      // records then keep what `evalset export` needs to make eval cases (src/evalset/).
+      feedback: z.strictObject({ enabled: z.boolean().default(false) }).prefault({}),
       // The first look: a short run, posted as soon as it ends; the full run then replaces it in the same reply.
       firstLook: z
         .object({
@@ -696,8 +747,26 @@ const fileSchema = z.object({
           quietSec: z.number().nonnegative().default(10),
         })
         .prefault({}),
+      // Different alerts of one incident answered by one triage (docs/design/006 §3): the first alert's thread gets
+      // the conclusion, the others a line pointing to it, with a button that splits them out again. Needs database.
+      grouping: z
+        .strictObject({
+          enabled: z.boolean().default(false),
+          // How far an alert's onset may be from the incident's first.
+          windowSec: z.number().positive().default(900),
+          // Alerts of this O2 priority or more urgent (a lower number) are also announced in the incident's thread.
+          urgentPriority: z.number().int().nonnegative().default(2),
+          // Runs that bring a finished conclusion up to date as alerts join or leave; past it, only the list changes.
+          maxUpdates: z.number().int().nonnegative().default(3),
+          // Alerts that group across hosts and namespaces: a `parent` alert and its `children` (name globs) with the
+          // same value of the label `on`.
+          parents: z.array(z.strictObject({ parent: z.string().min(1), children: z.array(z.string().min(1)).min(1), on: z.string().min(1) })).default([]),
+        })
+        .prefault({}),
     })
     .prefault({}),
+  // Who owns which service, for the service-owner skill (docs/design/022-service-catalog.md).
+  catalog: catalogSchema,
   // LLM traces over OTLP (OpenObserve, Langfuse, an OTel collector). The exporter is configured with the standard
   // OTEL_EXPORTER_OTLP_* env vars; tracing is off unless an endpoint is set.
   telemetry: z
@@ -748,6 +817,8 @@ const fileSchema = z.object({
       ) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
       }
+      // Its two commands are told apart by their own patterns.
+      if (name === "triage-group" && r.triggers.length) ctx.addIssue({ code: "custom", path: at("triggers"), message: "triage-group takes no triggers" });
       continue;
     }
     if (!r.description) ctx.addIssue({ code: "custom", path: at("description"), message: "an agent route needs a description: the router chooses by it" });
@@ -819,7 +890,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of routineIssues(cfg)) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();
@@ -846,6 +917,8 @@ const fileSchema = z.object({
   if (t.enabled && !ro && t.platforms[0] && Object.keys(t.platforms[0].orgs).length > 1) {
     ctx.addIssue({ code: "custom", path: ["triage", "requestOrg"], message: `the first platform (${t.platforms[0].baseUrl}) has several orgs: set triage.requestOrg` });
   }
+  // Nothing else keeps labels and notes.
+  if (t.enabled && t.feedback.enabled && !cfg.artifacts.s3) ctx.addIssue({ code: "custom", path: ["triage", "feedback", "enabled"], message: "needs artifacts.s3.bucket: labels and notes are kept there" });
   if (t.enabled) {
     if (!t.channels.length) ctx.addIssue({ code: "custom", path: ["triage", "channels"], message: "triage.enabled needs at least one channel" });
     if (!t.platforms.length) ctx.addIssue({ code: "custom", path: ["triage", "platforms"], message: "triage.enabled needs at least one O2 platform" });
@@ -886,8 +959,34 @@ const fileSchema = z.object({
       seenSkills.add(s);
     });
   }
-  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer is active.
-  if (Object.values(cfg.peers).some((p) => p.state !== "off")) {
+  if (cfg.gitlab) {
+    if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
+    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0;
+    const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(relay ? [cfg.peerRelay.port] : [])];
+    if (taken.includes(cfg.gitlab.port)) ctx.addIssue({ code: "custom", path: ["gitlab", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
+  }
+  const runners = Object.keys(cfg.jobQueue.runners).length > 0;
+  for (const entry of ["slack", "triage"] as const) {
+    if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
+  }
+  if (cfg.triage.grouping.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["triage", "grouping"], message: "needs database: incidents are stored in PostgreSQL" });
+  if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
+  if (cfg.handover.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["handover", "enabled"], message: "needs database: tasks are in PostgreSQL" });
+  if (cfg.incidentRecord.enabled) {
+    const need = (message: string) => ctx.addIssue({ code: "custom", path: ["incidentRecord"], message });
+    const target = cfg.incidentRecord.confluence;
+    if (!cfg.database) need("needs database: drafts are in PostgreSQL");
+    if (!cfg.onyx.baseUrl) need("needs onyx.baseUrl: a confirmed record is saved there");
+    if (!cfg.outbox.confluence || !target) need("needs outbox.confluence and incidentRecord.confluence: a confirmed record becomes a page");
+    else if (!cfg.outbox.confluence.allowedSpaces.includes(target.space)) need(`space ${target.space} is not in outbox.confluence.allowedSpaces`);
+  }
+  if (Object.keys(cfg.tasksApi.callers).length > 0) {
+    if (!cfg.database) ctx.addIssue({ code: "custom", path: ["tasksApi", "callers"], message: "needs database: tasks are in PostgreSQL" });
+    // It is served on the in-cluster port.
+    if (cfg.o2Gateway.port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["o2Gateway", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
+  }
+  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or executor, or a runner uses it.
+  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
@@ -915,6 +1014,14 @@ export interface Secrets {
   admissionKey?: string;
   /** Bearer keys of each active peer (state not off): current key, then the next one when configured. */
   peerKeys?: Record<string, string[]>;
+  /** Bearer keys of each cluster's reader (clusterReaders): current key, then the next one when configured. */
+  clusterKeys?: Record<string, string[]>;
+  /** Bearer keys of each cluster's action executor (actions.clusters.<name>.executor). */
+  executorKeys?: Record<string, string[]>;
+  /** Keys and job kinds of each job queue runner (jobQueue.runners). */
+  runners?: ReturnType<typeof runnerAccess>;
+  /** Keys of the task API's callers (tasksApi.callers). */
+  tasksApiKeys?: Record<string, string[]>;
   /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
   peerSigning?: { key: string; nextKey?: string };
   /** MCP requester JWT signing key as PKCS#8 PEM (and its next rotation), from MCP_REQUESTER_SIGNING_KEY(_NEXT); set when a server has auth "requester". */
@@ -923,6 +1030,12 @@ export interface Secrets {
   confluence?: { email: string; token: string };
   /** From redis.urlFromEnv; set when redis is configured. */
   redisUrl?: string;
+  /** From database.urlFromEnv; set when the database is configured. */
+  databaseUrl?: string;
+  /** GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET; set when gitlab is configured. */
+  gitlab?: { token: string; webhookSecret: string };
+  /** GITLAB_PUBLISH_TOKEN, the account that pushes and opens merge requests; set when codeChanges is configured. */
+  gitlabPublishToken?: string;
 }
 
 export type Config = z.infer<typeof fileSchema> & { secrets: Secrets };
@@ -939,6 +1052,19 @@ function parseJsonEnv(key: string, value: string): unknown {
   } catch {
     throw new Error(`env var ${key} is not valid JSON`);
   }
+}
+
+function gitlabSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
+  const webhookSecret = required(env, "GITLAB_WEBHOOK_SECRET");
+  if (webhookSecret.length < 32) throw new Error("gitlab: the secret in GITLAB_WEBHOOK_SECRET must be at least 32 characters");
+  return { token: required(env, "GITLAB_TOKEN"), webhookSecret };
+}
+
+/** A second account: the one that comments must not be the one that pushes. */
+function publishToken(env: NodeJS.ProcessEnv): string {
+  const token = required(env, "GITLAB_PUBLISH_TOKEN");
+  if (token === env.GITLAB_TOKEN) throw new Error("codeChanges: GITLAB_PUBLISH_TOKEN must be another account's token than GITLAB_TOKEN");
+  return token;
 }
 
 /** Is any model configured, through `chains` or the single `model`? */
@@ -1067,7 +1193,11 @@ export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   read: (path: string) => string = (p) => readFileSync(p, "utf8"),
 ): Config {
-  const path = env.NEOTAGS_CONFIG;
+  // Ignoring an old name would drop the config file, allowlists included.
+  for (const name of ["CONFIG", "DISABLED_SKILLS"]) {
+    if (env[`NEOTAGS_${name}`] !== undefined) throw new Error(`NEOTAGS_${name} is now MOOSE_${name}: rename it`);
+  }
+  const path = env.MOOSE_CONFIG;
   const raw = path ? (parse(read(path)) ?? {}) : {};
   const llmEnv = {
     ...(env.LLM_BASE_URL && { baseUrl: env.LLM_BASE_URL }),
@@ -1080,8 +1210,8 @@ export function loadConfig(
   };
   // Comma-separated; set but empty means "none disabled" and overrides the file.
   const skillsEnv =
-    env.NEOTAGS_DISABLED_SKILLS !== undefined
-      ? { disabled: env.NEOTAGS_DISABLED_SKILLS.split(",").map((s) => s.trim()).filter(Boolean) }
+    env.MOOSE_DISABLED_SKILLS !== undefined
+      ? { disabled: env.MOOSE_DISABLED_SKILLS.split(",").map((s) => s.trim()).filter(Boolean) }
       : {};
   const capture = env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT;
   const telemetryEnv = capture !== undefined ? { captureContent: capture.trim().toLowerCase() === "true" } : {};
@@ -1110,12 +1240,19 @@ export function loadConfig(
   const activePeers = Object.entries(file.peers).filter(([, p]) => p.state !== "off");
   const peerKeyMap = activePeers.length ? peerKeys(env, activePeers, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue]) : undefined;
   const peerSigningKeys = activePeers.length ? peerSigning(env, file.peerRelay) : undefined;
+  const clusterKeyMap = clusterKeys(env, file.clusterReaders.clusters, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat()]);
+  const executorKeyMap = clusterKeys(
+    env,
+    executorClusters(file.actions),
+    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat()],
+    "actions.clusters",
+  );
   const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
   // Config warnings are not errors (e.g. delegate mode, not built in phase 1): emit them through Node's warning
   // channel (stderr, testable) instead of failing parse; the server's pino logger starts only after loadConfig.
-  for (const w of configWarnings(file)) process.emitWarning(w, "NeotagsConfigWarning");
+  for (const w of configWarnings(file)) process.emitWarning(w, "MooseConfigWarning");
   return {
     ...file,
     secrets: {
@@ -1131,9 +1268,24 @@ export function loadConfig(
       admissionKey: admissionKeyValue,
       peerKeys: peerKeyMap,
       peerSigning: peerSigningKeys,
+      clusterKeys: clusterKeyMap,
+      executorKeys: executorKeyMap,
+      runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat()]),
+      tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
+        o2AgentKey,
+        ...Object.values(jobKeyMap ?? {}),
+        admissionKeyValue,
+        ...Object.values(peerKeyMap ?? {}).flat(),
+        ...Object.values(clusterKeyMap).flat(),
+        ...Object.values(executorKeyMap).flat(),
+        ...Object.values(file.jobQueue.runners).flatMap((r) => [env[r.keyFromEnv], r.nextKeyFromEnv ? env[r.nextKeyFromEnv] : undefined]),
+      ]),
       requesterSigning: requesterSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
+      ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
+      ...(file.gitlab && { gitlab: gitlabSecrets(env) }),
+      ...(file.codeChanges && { gitlabPublishToken: publishToken(env) }),
     },
   };
 }

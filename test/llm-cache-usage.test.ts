@@ -62,7 +62,7 @@ describe("LiteLLM/Claude cache usage", () => {
 
   it("splits prompt tokens into uncached, cache-read and cache-write and prices each at its own rate", async () => {
     const baseUrl = await fakeGateway([CALL_1_USAGE, CALL_2_USAGE]);
-    const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+    const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
   baseUrl: ${baseUrl}
   models:
     sonnet:
@@ -85,16 +85,16 @@ describe("LiteLLM/Claude cache usage", () => {
     const spans = exporter.getFinishedSpans().filter((s) => s.name === "chat claude-sonnet");
     expect(spans).toHaveLength(2);
     // Call 1: (3*1 + 219*5 + 6815*1.25) / 1e6. Call 2: (3*1 + 194*5 + 6815*0.1) / 1e6.
-    expect(spans[0]!.attributes["neotags.llm.cost_usd"]).toBeCloseTo(0.00961675, 12);
-    expect(spans[1]!.attributes["neotags.llm.cost_usd"]).toBeCloseTo(0.0016545, 12);
+    expect(spans[0]!.attributes["moose.llm.cost_usd"]).toBeCloseTo(0.00961675, 12);
+    expect(spans[1]!.attributes["moose.llm.cost_usd"]).toBeCloseTo(0.0016545, 12);
 
     const page = metricsPage();
     const labels = 'model="claude-sonnet",gateway="default"';
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="input"}`)).toBe(6);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="output"}`)).toBe(413);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="cache_read"}`)).toBe(6815);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="cache_write"}`)).toBe(6815);
-    expect(metricValue(page, `neotags_llm_cost_usd_total{${labels}}`)).toBeCloseTo(0.01127125, 12);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="input"}`)).toBe(6);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="output"}`)).toBe(413);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="cache_read"}`)).toBe(6815);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="cache_write"}`)).toBe(6815);
+    expect(metricValue(page, `moose_llm_cost_usd_total{${labels}}`)).toBeCloseTo(0.01127125, 12);
   });
 
   it("logs cache read and write totals next to the uncached inputTokens of a run", async () => {

@@ -91,7 +91,7 @@ function expectContract(events: Event[]) {
 }
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: KEY };
-const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true }
@@ -309,6 +309,22 @@ describe("O2 entry: a full turn", () => {
     expect(first).toContain("The user is in O2 org default; query it with the o2__ tools");
     expect(first).toContain(`Other O2 orgs: ${PROD} (o2prod__ tools)`);
     expect(first).toContain("<page_context>");
+  });
+
+  it("shows the SQL on the card of a call whose request_body came as a string", async () => {
+    const args = { request_body: JSON.stringify({ query: { sql: SQL, start_time: T0, end_time: T1 } }).slice(0, -1) };
+    const { runner } = stubRunner(async (_input, ctx) => {
+      ctx.observer.toolStart?.({ id: "c1", name: "o2__SearchSQL", args });
+      ctx.observer.toolStart?.({ id: "c2", name: "o2__tools_call", args: { tool: "SearchSQL", args } });
+      return { state: "done", answer: "ok", steps: 1, toolCalls: 2, usage: { inputTokens: 1, outputTokens: 1 } };
+    });
+    const { url } = await serve(runner);
+    const cards = data(parse(await (await post(url)).text())).filter((e) => e.type === "tool_call");
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(card).toMatchObject({ tool: "SearchSQL", message: "Querying app_logs", context: { request_body: { query: { sql: SQL, start_time: T0, end_time: T1 } } } });
+    }
+    expect(typeof args.request_body).toBe("string");
   });
 
   it("starts a later turn with a ping, passes history, and separates text after a tool from text before it", async () => {
@@ -824,11 +840,11 @@ describe("answer language (D13)", () => {
 
 describe("config", () => {
   it("needs O2_AGENT_API_KEY when the O2 entry is on, and org servers that exist", () => {
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { enabled: true }")).toThrow(/O2_AGENT_API_KEY/);
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { orgs: { default: nope } }")).toThrow(/not in mcp.servers/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "o2Gateway: { enabled: true }")).toThrow(/O2_AGENT_API_KEY/);
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { orgs: { default: nope } }")).toThrow(/not in mcp.servers/);
     const twoOrgsOneServer = `mcp:\n  servers: [{ name: o2, url: "http://o2.test/mcp", allowTools: [SearchSQL] }]\no2Gateway: { orgs: { default: o2, other: o2 } }`;
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => twoOrgsOneServer)).toThrow(/already queries org default/);
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { maxQueued: 0 }")).toThrow();
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => twoOrgsOneServer)).toThrow(/already queries org default/);
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { maxQueued: 0 }")).toThrow();
     expect(loadConfig(base).o2Gateway).toMatchObject({ enabled: false, port: 3001 });
   });
 });
@@ -909,8 +925,8 @@ describe("O2 entry: as the user (o2Gateway.auth user)", () => {
   });
 
   it("needs orgs for auth user", () => {
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { enabled: true, auth: user }")).toThrow(/needs o2Gateway.orgs/);
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { auth: other }")).toThrow();
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { enabled: true, auth: user }")).toThrow(/needs o2Gateway.orgs/);
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { auth: other }")).toThrow();
   });
 });
 

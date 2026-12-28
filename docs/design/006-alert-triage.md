@@ -1,6 +1,6 @@
-# neotags — Design 006: Alert triage in the alert's Slack thread
+# Moose — Design 006: Alert triage in the alert's Slack thread
 
-Status: **step 1 built** (§11), step 2's alert bursts built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09
+Status: **step 1 built** (§11), step 2's alert bursts and incident groups built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09
 
 When an OpenObserve (O2) alert fires, the bot posts a first look in the alert's Slack thread within minutes and
 replaces it with a full triage when the investigation ends. It groups related alerts deterministically, remembers
@@ -58,7 +58,7 @@ its template (`"metadata": {...}` in the request body), from template variables 
 `metadata_subscriptions: [{app_id: <the posting app>, event_type: o2_alert}]` (the public manifest says `"*"`, since
 the posting app is whichever one O2 is configured with). The event carries `channel_id`, `message_ts` and the
 payload, so the bot neither parses message text nor searches history. The bot's own posts carry a different event
-type (`neotags_triage`), so it can never trigger itself.
+type (`moose_triage`), so it can never trigger itself.
 
 **Inbox.** `src/inbox/` turns the event into an `AlertEvent` and dedupes it on
 `(org, alert_id, group_key, firing_started_at, status)` with the existing `EventDedupe` (004). Only
@@ -247,7 +247,7 @@ with reasons: wrong verdict, wrong cause, missing evidence, broken link, noise. 
 one-line comment modal. 👍/👎 reactions on the reply count too, as a weaker signal.
 
 Each rating is stored three ways: an object `feedback/<ts>-<user>.json` in the run record (the last one per user
-counts), an event `neotags.feedback` on the run's trace, and a log line for dashboards. The clicker gets an
+counts), an event `moose.feedback` on the run's trace, and a log line for dashboards. The clicker gets an
 ephemeral "recorded". An export script turns rated runs into eval cases: the facts pack and alert as input, the
 verdict and rating as labels, and the reason as the rubric hint.
 
@@ -322,7 +322,7 @@ What step 1 implements, and where it differs from §2 to §7:
 - **Follow-ups** (`TriageService.onFollowUp`, `src/triage/followup.ts`): any other non-empty `@bot …` in a thread
   of a triage channel, from a user the Slack allowlists admit, reads the thread (`conversations.replies` with
   `include_all_metadata`, every page, deduplicated and sorted: the first message, the messages with metadata and
-  the latest 200). The bot's triage replies carry `neotags_triage` metadata: the thread's own `firing`, and the
+  the latest 200). The bot's triage replies carry `moose_triage` metadata: the thread's own `firing`, and the
   `record` (and, when it is another firing's, the `triage`) of the triage the reply showed when it was posted; only
   messages the bot itself posted count, since any app can post that metadata. The thread's latest such reply is the
   triage followed up; what it shows now is its firing's latest snapshot (`shows`), else what the metadata named (a
@@ -380,7 +380,29 @@ What step 1 implements, and where it differs from §2 to §7:
   with the firing (Redis across Pods). The bot's posts are spaced a second apart per channel
   (`src/triage/slack.ts`), Slack's rate for `chat.postMessage`, so a burst's replies queue instead of being retried
   after a rate limit; the pacing is per Pod, and edits aren't paced (`chat.update` has no per-channel limit). Bursts
-  group firings of one alert only; incident groups across alerts (§3) are still to come.
+  group firings of one alert only; incident groups across alerts are below.
+- **Incidents** (§3, `triage.grouping`, off by default, needs `database`): different alerts share one triage. Code
+  alone decides membership (`src/triage/group.ts`): O2 posts with metadata, one channel (another's readers may differ),
+  platform and org, onset within `windowSec` of the primary's, and a `parents` rule or the first identity both have:
+  `host` (or `node`; `cluster` and `dc`, when both name them, must not differ), else `cluster` (the alert may name no
+  `service`, the catalog's included, or `namespace` but the primary's), else `dc` with `service`. Anything else is not
+  grouped. The first alert triaged is the primary (the earliest onset when several match). A member's thread gets one
+  line and a split button; the primary's reply lists the members with split buttons, and, when the alerts differ from
+  those its conclusion covers, one full run replaces the conclusion in the same reply (at most `maxUpdates` per
+  incident) and joins the run record. Members the shown conclusion never saw are marked so: after a first look only,
+  a failed update or the last allowed one. A member of O2 priority `urgentPriority` or more urgent is also announced in
+  the primary's thread. A burst of several firings never joins another's incident, only leads one; a firing alone in
+  its burst ends the burst as it joins one. `@bot split` and `@bot merge <thread link>` do by hand what code
+  didn't; a rule split from an incident never joins it again, nor the one that takes it over. When the primary gets no
+  answer, its members are triaged alone. While its triage runs the primary renews a claim on the incident's row; an
+  incident with no conclusion and no live claim, or whose primary's reply state is gone, takes no more alerts, and each Pod looks every minute for one, of the last day, with
+  members and triages them alone (the dead primary's own triage is lost, as a burst's is, unless `inbox.triage` runs
+  its event again). The same claim lets one caller at a time edit a finished reply, and one that ran out tells the
+  others to finish the edit. Incidents are in PostgreSQL (`src/triage/incidents.ts`), one session
+  each, holding the members' alert keys, and kept 30 days; the threads stay in the triage state, so a split or merge
+  works for 24 hours (without Redis a restart loses that state: a split still triages the member, the primary's reply
+  stays as it was). Differs from §3: PostgreSQL, not Redis (019); resolved events aren't read, so a group closes by
+  its window alone; a later alert with an earlier onset doesn't take over.
 - **First look**: a short agent run (`triage.firstLook`, default 10 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
   deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.
@@ -416,12 +438,13 @@ What step 1 implements, and where it differs from §2 to §7:
 - **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`, then
   the triage's traceparent), the same in every thread of the firing. Each click is stored as
   `feedback/<epoch ms>-<user>.json` next to the run record, with the channel and message it came from, logged, and
-  traced as a `triage.rate` span in the triage's trace. Reasons, the comment modal and reactions are later.
+  traced as a `triage.rate` span in the triage's trace. With `triage.feedback.enabled`, reason labels and a note
+  modal replace the thumbs (§12). Reactions are later.
 - **Traces**: one trace per triage, for evals. Its root span `triage` carries the record key, the firing, the
   alert (name, id, org, status, priority, identity), whether it was requested, and at the end each run's state,
   the verdict, confidence, urgency and revision, the outcome, the thread count, and the group count and group keys
-  (`neotags.triage.groups`, `neotags.triage.group_keys`: one, unless a burst); events mark each reply shown.
-  Under it are both runs' `invoke_agent triage` (`neotags.run.phase` `first_look` or `full`), each with its
+  (`moose.triage.groups`, `moose.triage.group_keys`: one, unless a burst); events mark each reply shown.
+  Under it are both runs' `invoke_agent triage` (`moose.run.phase` `first_look` or `full`), each with its
   `chat` spans (one per model round, its reasoning as a `reasoning` part of `gen_ai.output.messages`) and
   `execute_tool` spans (arguments, results, the evidence id line), and the ratings' `triage.rate`. With
   `telemetry.captureContent` the root also has the alert context the runs got and the answer shown.
@@ -460,3 +483,30 @@ What step 1 implements, and where it differs from §2 to §7:
   and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too, and the bot's role
   needs `s3:GetObject` on `triage/*` next to `s3:PutObject`: a follow-up after a restart reads `run.json` back. A
   burst's record also lists its `groups` (group key and labels).
+
+## 12. Reason labels and eval cases
+
+With `triage.feedback.enabled` (off by default) the final reply has three buttons in place of 👍/👎: real issue,
+expected behaviour, wrong conclusion. It needs `artifacts.s3`. One click records `feedback/<epoch ms>-<user>.json`,
+with the verdict clicked on, and opens a modal for one
+optional sentence (`notes/`). The last label of a firing counts; earlier ones stay as its history. An O2 event of the
+firing with status `resolved` records `triage/outcomes/<day>/<name>/alert_resolved.json` (outside the record's
+directory, which the triage digest lists); a burst's case has its leader's recovery only. Nothing links a triage to a ticket or merge
+request, so a person records those with `evalset outcome`. The run record also keeps the alert post the runs read.
+
+The `evalset` command (`src/evalset/`) reads and replays:
+
+- `export --bucket B --dev DIR --holdout DIR --holdout-from DATE`: a case per labelled firing (no label, no case),
+  split by the firing's start. A case's `input` holds the alert, its burst's groups and its post: never an answer,
+  thread reply, note or outcome. A firing whose runs read more than that (an incident's alerts, a request's thread,
+  an incident update) is left out and counted. Its audience is the channels it was triaged in, taken as private. It refuses to write
+  inside a git checkout: real cases stay in internal storage. Prints the labelled share and both counts.
+- `replay --cases DIR --out FILE`: each case through this build's triage with `MOOSE_CONFIG` (the bot's env), with
+  no Slack, record store, peers, proposals or cluster readers. Tools query O2 as it is at replay time. A case whose
+  full run failed or never ran is an error, not an answer; an unavailable O2 server stops the replay.
+  It prints the summary and the failed cases, and exits 1 when there is one.
+- `compare A B`: acceptance, cost and time of two replays over the cases both ran. Accepted: the verdict is `real` or
+  `duplicate` for a real issue, `false_positive` for expected behaviour, and for a wrong conclusion another verdict
+  than the old one that isn't `unconfirmed` (`real` and `duplicate` counting as one). Failed cases are listed apart.
+
+The holdout set is a directory of its own: whoever proposes changes gets the dev directory alone.

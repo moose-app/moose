@@ -13,7 +13,7 @@ import { loadConfig, type Config } from "../src/config/index.js";
 import { say, scripted } from "./fake-stream.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfgFor = (yaml: string, env: Record<string, string> = {}) => loadConfig({ ...base, NEOTAGS_CONFIG: "f", ...env }, () => yaml);
+const cfgFor = (yaml: string, env: Record<string, string> = {}) => loadConfig({ ...base, MOOSE_CONFIG: "f", ...env }, () => yaml);
 
 const chains = (body: string) => `llm:\n  baseUrl: http://gw.test/v1\n${body}`;
 const flash = `  models:
@@ -34,8 +34,8 @@ describe("model chains config", () => {
     expect(routerModel).toBe(model);
   });
 
-  it("accepts the commented chains example in config/neotags.example.yaml", () => {
-    const lines = readFileSync("config/neotags.example.yaml", "utf8").split("\n");
+  it("accepts the commented chains example in config/moose.example.yaml", () => {
+    const lines = readFileSync("config/moose.example.yaml", "utf8").split("\n");
     const from = lines.findIndex((l) => l.startsWith("  # models:"));
     const to = lines.findIndex((l) => l.startsWith("  #   breaker:"));
     expect(from).toBeGreaterThan(0);

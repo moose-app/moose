@@ -8,7 +8,7 @@ import { inputBudgetTokens, loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 const cfgFor = (env: Record<string, string> = {}, yaml = "") =>
-  loadConfig({ ...base, ...(yaml && { NEOTAGS_CONFIG: "f" }), ...env }, () => yaml);
+  loadConfig({ ...base, ...(yaml && { MOOSE_CONFIG: "f" }), ...env }, () => yaml);
 
 describe("llm config", () => {
   it("defaults to the OpenAI base url with no model, and fails fast without one", () => {
@@ -33,7 +33,7 @@ describe("llm config", () => {
 describe("llm limits config", () => {
   it("defaults to the previously hard-coded values", () => {
     const { llm } = cfgFor();
-    expect(llm.outputTokens).toEqual({ router: 200, admission: 200, notes: 1500, summary: 3000, fileSummary: 1200, answer: 1200, ticket: 1500 });
+    expect(llm.outputTokens).toEqual({ router: 200, admission: 200, notes: 1500, summary: 3000, fileSummary: 1200, answer: 1200, ticket: 1500, handover: 1500, incidentRecord: 3000 });
     expect(llm).toMatchObject({ temperature: 0, charsPerToken: 4, contextWindow: 128_000, maxTokens: 8192 });
     expect(llm.extraBody).toEqual({});
   });

@@ -36,7 +36,8 @@ export interface ChannelInfo {
 }
 
 export interface SlackReader {
-  thread(channel: string, threadTs: string): Promise<SlackMessage[]>;
+  /** `truncated`: the thread has more messages than were read. */
+  thread(channel: string, threadTs: string): Promise<SlackMessage[] & { truncated?: boolean }>;
   permalink(channel: string, ts: string): Promise<string>;
   channel(channel: string): Promise<ChannelInfo>;
   userName(userId: string): Promise<string>;
@@ -52,6 +53,8 @@ export interface SlackReader {
   botWorkspace?(): Promise<{ teamId?: string; enterpriseId?: string } | undefined>;
   /** Fetch a file's bytes. Throws SlackFileError (message safe to show) when it can't be read or is over `maxBytes`. */
   download(file: SlackFile, maxBytes: number): Promise<Buffer>;
+  /** The bot's DM with a user, opened if need be (scope im:write): its channel id. */
+  openDm?(user: string): Promise<string>;
 }
 
 /** The parts of a Slack profile that decide whether the bot may act for a user. */
@@ -153,6 +156,10 @@ export async function resolveRequesterIdentity(
   return checkSlackIdentity(userId, identity, emailDomains, workspace);
 }
 
+/** A typed request as written: Slack sends `<url|label>` / `<url>` for links and escapes & < >. */
+export const slackText = (s: string) =>
+  s.replace(/<([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<([^<>|]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
 export class SlackFileError extends Error {
   constructor(message: string) {
     super(message);
@@ -187,6 +194,7 @@ interface RawFile {
 /** The slice of the Slack Web API we use (structural, so tests can fake it). */
 export interface SlackWebApi {
   conversations: {
+    open?(a: { users: string }): Promise<{ channel?: { id?: string } }>;
     replies(a: { channel: string; ts: string; cursor?: string; limit?: number; include_all_metadata?: boolean }): Promise<{
       messages?: RawMessage[];
       response_metadata?: { next_cursor?: string };
@@ -335,7 +343,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
           ...(m.metadata && { metadata: m.metadata }),
         });
       }
-      return out;
+      return Object.assign(out, (cursor || raw.length > MAX_MESSAGES) && { truncated: true });
     },
 
     async download(file, maxBytes) {
@@ -407,5 +415,10 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
       }
     },
     botWorkspace,
+    async openDm(user) {
+      const id = (await api.conversations.open!({ users: user })).channel?.id;
+      if (!id) throw new Error("conversations.open gave no channel");
+      return id;
+    },
   };
 }

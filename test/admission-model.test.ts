@@ -17,7 +17,7 @@ const telemetry = startTelemetry({ exporter })!;
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a", LLM_MODEL: "m1" };
 const cfgOf = (admission: string) =>
-  loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`);
+  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`);
 const log = { info: () => {}, warn: () => {} } as never;
 const history = { flappingGroups: async () => undefined, firingOnCluster: async () => undefined } as never;
 
@@ -213,6 +213,11 @@ describe("admission model step", () => {
       expect(text).not.toMatch(/description|condition|firing for/);
     });
 
+    it("writes the group's threshold in the condition when it has one", async () => {
+      const text = await input((r) => ((r.alert.threshold = { operator: ">", value: 9 }), withGroup(r, { value: 1, threshold: { operator: ">=", value: 0.5 } })));
+      expect(text).toContain("condition: value >= 0.5, current value 1");
+    });
+
     it("writes the condition with the value alone, or the threshold alone", async () => {
       expect(await input((r) => (delete r.alert.threshold, withGroup(r, { value: 2.5 })))).toContain("condition: current value 2.5");
       expect(await input((r) => (r.alert.threshold = { operator: ">", value: 0 }, withGroup(r, { value: null })))).toContain("condition: value > 0\n");
@@ -264,7 +269,7 @@ describe("admission model step", () => {
     const parent = spans.find((s) => s.spanContext().spanId === chat.parentSpanContext?.spanId);
     expect(parent?.name).toBe("invoke_agent admission");
     expect(parent?.attributes["gen_ai.agent.name"]).toBe("admission");
-    expect(chat.attributes).toMatchObject({ "neotags.llm.purpose": "admission", "neotags.llm.chain": "gate" });
+    expect(chat.attributes).toMatchObject({ "moose.llm.purpose": "admission", "moose.llm.chain": "gate" });
   });
 
   it("reads the clock again after the checks: a slow check leaves too little time for the model", async () => {
@@ -313,7 +318,7 @@ describe("admission model step", () => {
     expect(chat).not.toHaveBeenCalled();
     const first = await ask(request());
     expect(first.results[0]).toMatchObject({ verdict: "admit", reason: "degraded", source: "default" });
-    expect(metrics.render().join("\n")).toContain('neotags_admission_shed_total{reason="degraded"} 1');
+    expect(metrics.render().join("\n")).toContain('moose_admission_shed_total{reason="degraded"} 1');
     const again = await ask(request());
     expect(again.results[0]).toMatchObject({ reason: "degraded", source: "default" }); // not served from the cache
     expect(ModelUnavailableError).toBeDefined();

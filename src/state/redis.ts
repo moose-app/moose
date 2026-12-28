@@ -7,7 +7,8 @@ import type { SessionLock } from "../runs/manager.js";
 // Shared state across replicas (docs/design/004-shared-state.md). Every call fails within OP_TIMEOUT_MS when Redis
 // is down or slow, and the caller falls back to this Pod's own state: Redis never decides whether a question is answered.
 // One exception (004 §4, amended for peers): the peer task store has NO memory fallback while Redis is configured —
-// its methods throw `PeerStoreUnavailable` instead, because a task two Pods share must not fork onto one Pod's RAM.
+// its methods throw `PeerStoreUnavailable` instead, because a task two Pods share must not fork onto one Pod's RAM. The
+// cluster query store (020 §4) does the same.
 
 export const OP_TIMEOUT_MS = 500;
 // A TLS handshake can take longer than one command; commands still fail at once until it is done.
@@ -40,6 +41,20 @@ export function createRedis(url: string, bot: string, log: Log): Redis {
     down = false;
   });
   return client;
+}
+
+/** Waits for the first connection, at most the connect timeout: without an offline queue an earlier command fails. */
+export function redisReady(client: Pick<Redis, "status" | "once" | "off">, ms = CONNECT_TIMEOUT_MS): Promise<void> {
+  if (client.status === "ready") return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      client.off("ready", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    client.once("ready", done);
+  });
 }
 
 function fellBack(log: Log, op: SharedStateOp, err: unknown, what: string): void {

@@ -4,9 +4,10 @@ import type { OnyxDocument } from "../../integrations/onyx.js";
 import { redact } from "../../integrations/redact.js";
 import { SlackFileError, type SlackFile, type SlackMessage } from "../../integrations/slack.js";
 import type { SkillContext } from "../types.js";
+import { WriteRefused } from "../../write-controls/gate.js";
 
 /** Slack file ids are stable, so sharing or collecting the same file again updates the same KB entry. */
-export const fileDocId = (fileId: string) => `neotags-file-${fileId}`;
+export const fileDocId = (fileId: string) => `moose-file-${fileId}`;
 
 /** Input cap for one file summary, whatever the prompt budget allows. */
 const MAX_SUMMARY_INPUT_CHARS = 80_000;
@@ -65,7 +66,8 @@ export function sharedFiles(msgs: SlackMessage[]): SharedFile[] {
 
 /**
  * Download, extract, redact and upsert each file into Onyx, one at a time (bounded memory). A file that
- * can't be used is reported as skipped; an Onyx failure aborts, since nothing could be stored anyway.
+ * can't be used is reported as skipped; an Onyx failure aborts, since nothing could be stored anyway. A refused
+ * write ends the batch but returns it, so what was saved is reported and can be undone.
  */
 export async function collectFiles(files: SharedFile[], ctx: SkillContext, src: CollectSource): Promise<CollectResult> {
   const { maxFileBytes, maxFiles, maxTextChars } = ctx.attachments;
@@ -73,7 +75,7 @@ export async function collectFiles(files: SharedFile[], ctx: SkillContext, src: 
   const batch = files.slice(0, maxFiles);
   for (const f of files.slice(maxFiles)) result.skipped.push({ name: f.file.name, reason: `over the limit of ${maxFiles} files per request` });
 
-  for (const { file, sharedBy, ts, note: rawNote } of batch) {
+  for (const [i, { file, sharedBy, ts, note: rawNote }] of batch.entries()) {
     try {
       detectKind(file.name, file.mimetype); // refuse images/video/legacy formats before downloading them
       const bytes = await ctx.slack.download(file, maxFileBytes);
@@ -134,7 +136,7 @@ export async function collectFiles(files: SharedFile[], ctx: SkillContext, src: 
           shared_by: sharedBy,
           recorded_by: src.recordedBy,
           slack_user: src.actorId,
-          origin: "neotags",
+          origin: "moose",
           source_visibility: src.isPrivate ? "private-channel" : "public-channel",
           schema_version: FILE_SCHEMA_VERSION,
           truncated: String(ex.truncated),
@@ -158,6 +160,10 @@ export async function collectFiles(files: SharedFile[], ctx: SkillContext, src: 
       });
       ctx.log.info({ docId: doc.id, kind: ex.kind, sections: sections.length, redactions, truncated: ex.truncated }, "attachment indexed");
     } catch (err) {
+      if (err instanceof WriteRefused) {
+        for (const rest of batch.slice(i)) result.skipped.push({ name: rest.file.name, reason: err.message });
+        break;
+      }
       if (err instanceof UnsupportedFileError || err instanceof SlackFileError) {
         result.skipped.push({ name: file.name, reason: err.message });
         ctx.log.info({ fileId: file.id, reason: err.message }, "attachment skipped");

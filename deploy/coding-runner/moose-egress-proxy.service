@@ -1,0 +1,23 @@
+# The allowlisting proxy: the agent's only way to anything but the model. It holds no secret.
+[Unit]
+Description=Moose egress proxy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=moose-egress
+# Its socket is the group's.
+Group=moose-work
+UMask=0007
+ExecStart=/usr/bin/node /opt/moose/dist-runner/runner/main.js egress-proxy /etc/moose-egress/allow.yaml
+Restart=always
+RuntimeDirectory=moose-egress
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

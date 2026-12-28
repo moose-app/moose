@@ -1,3 +1,4 @@
+import type { ActionService } from "../src/actions/service.js";
 import { pino } from "pino";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -65,7 +66,7 @@ triage:
     - { baseUrl: ${BASE}/, orgs: { default: o2 } }
   burst: { quietSec: 0 }
 `;
-const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" };
 const cfg = loadConfig(env, () => cfgYaml);
 const PACKS = ["issue-triage-moose", "shared-pack", "extra-pack"];
 const log = pino({ level: "silent" });
@@ -227,6 +228,50 @@ describe("triage peers", () => {
     expect(full!.notes!.join("\n")).toContain(CONSULT_NOTE);
   });
 
+  it("keeps ask_peer beside propose_restart when actions are configured", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const { peers } = fakeConsult();
+    const { slack } = fakeSlack();
+    const t = new TriageService({ cfg, peers, proposals: {} as ActionService, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+
+    const [first, full] = runs.inputs;
+    expect(first!.runTools).toBeUndefined();
+    expect(full!.runTools!({ softDeadline: 1000 }).map((x) => x.name)).toEqual(["ask_peer", "propose_restart"]);
+    expect(full!.notes!.join("\n")).toContain("propose_restart");
+  });
+
+  it("proposes with the alert under triage, for the check after a restart", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const { slack } = fakeSlack();
+    const proposed: unknown[] = [];
+    const proposals = { propose: async (p: unknown) => (proposed.push(p), { ok: true, existing: false, action: { id: "a1", cluster: "c1" } }) } as unknown as ActionService;
+    const t = new TriageService({ cfg, proposals, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+
+    const full = runs.inputs[1]!;
+    full.annotateTool!({ id: "c1", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: false });
+    await full.runTools!({ softDeadline: 1000 })[0]!.execute("p", { namespace: "pay", deployment: "api", reason: "stuck", evidence: ["E1"] });
+    expect(proposed).toEqual([expect.objectContaining({ alert: { org: "default", baseUrl: BASE, alertId: alert.alertId, name: alert.alertName, groups: [alert.groupLabels] } })]);
+  });
+
+  it("proposes an ungrouped alert of a burst with no labels, not the placeholder its reply names it by", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
+    const { slack } = fakeSlack();
+    const proposed: any[] = [];
+    const proposals = { propose: async (p: unknown) => (proposed.push(p), { ok: true, existing: false, action: { id: "a1", cluster: "c1" } }) } as unknown as ActionService;
+    const t = new TriageService({ cfg, proposals, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert(parseAlertEvent(slackEvent(payload({ group_key: "all", group_labels: {} })))!);
+    await settle(t);
+
+    const full = runs.inputs[1]!;
+    full.annotateTool!({ id: "c1", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: false });
+    await full.runTools!({ softDeadline: 1000 })[0]!.execute("p", { namespace: "pay", deployment: "api", reason: "stuck", evidence: ["E1"] });
+    expect(proposed[0].alert.groups).toEqual([{}]);
+  });
+
   it("tells the full run which peer was unreachable when the store is down, with no ask_peer tool", async () => {
     const runs = fakeRuns([{ output: out() }, { output: observedOut() }]);
     const peers: TriageConsult = {
@@ -384,7 +429,7 @@ describe("triage peers", () => {
     expect(lines.filter(([m]) => m === "triage: answer cites only agent evidence; confidence lowered")).toHaveLength(1);
     const roots = (await flushed()).filter((s) => s.name === "triage");
     expect(roots).toHaveLength(1);
-    expect(roots[0]!.attributes["neotags.triage.confidence"]).toBe("low");
+    expect(roots[0]!.attributes["moose.triage.confidence"]).toBe("low");
     expect(roots[0]!.events.map((e) => e.name)).toContain("consult.agent_only");
   });
 

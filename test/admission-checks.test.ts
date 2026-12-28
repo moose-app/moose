@@ -22,7 +22,7 @@ const multi = () => request("multi-38-groups.request.json");
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "") => {
-  const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
   // Sampling would make these tests depend on the date.
   return { ...cfg, policy: { ...cfg.policy, holdout: { ratio: 0 } } };
 };
@@ -210,7 +210,9 @@ describe("duplicate check", () => {
     const g = req.groups[3]!;
     await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
     const { hub } = fakeHub(() => '{"hits":[]}');
-    const out = await ask(req, decider(history(hub), cfgFor(), { triage }));
+    const decide = decider(history(hub), cfgFor(), { triage });
+    await ask(req, decide); // the send a repeat is measured from
+    const out = await ask(req, decide);
     expect(out.results.filter((r) => r.verdict === "suppress").map((r) => [r.group_key, r.reason])).toEqual([[g.group_key, "duplicate"]]);
   });
 });
@@ -228,7 +230,10 @@ describe("duplicate check and escalated", () => {
     const body = escalated === undefined ? g : { ...g, escalated };
     const sent = { ...req, groups: req.groups.map((x) => (x === g ? body : x)) };
     const { hub } = fakeHub(() => '{"hits":[]}');
-    const out = await ask(AdmissionRequest.parse(JSON.parse(JSON.stringify(sent))), decider(history(hub), cfgFor(), { triage }));
+    const parsed = AdmissionRequest.parse(JSON.parse(JSON.stringify(sent)));
+    const decide = decider(history(hub), cfgFor(), { triage });
+    await ask(parsed, decide); // the send a repeat is measured from
+    const out = await ask(parsed, decide);
     return { out: out.results.find((r) => r.group_key === g.group_key)!, readKey: () => keys.includes(key) };
   };
 
@@ -250,15 +255,17 @@ describe("duplicate check and escalated", () => {
 });
 
 describe("duplicate check with an empty group_key", () => {
-  it("hits a firing triage reported under an empty group key", async () => {
+  it("hits a firing triage reported under an empty group key, and only annotates it", async () => {
     const r = request("single-admit.request.json");
     const g = { ...r.groups[0]!, group_key: "", labels: {} };
     const req = { ...r, groups: [g] };
     const triage = new MemoryTriageState();
     await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: "", firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
     const { hub } = fakeHub(() => '{"hits":[]}');
-    const out = await ask(req, decider(history(hub), cfgFor(), { triage }));
-    expect(out.results.map((x) => [x.group_key, x.reason])).toEqual([["", "duplicate"]]);
+    const decide = decider(history(hub), cfgFor(), { triage });
+    await ask(req, decide);
+    const out = await ask(req, decide);
+    expect(out.results.map((x) => [x.group_key, x.verdict, x.reason])).toEqual([["", "annotate", "duplicate"]]);
   });
 });
 
@@ -306,6 +313,37 @@ describe("tripwire", () => {
     const t = new Tripwire({ windowSec: 10, maxSuppressRatio: 0.5, minSamples: 2 });
     t.record(true, 0);
     expect(t.record(true, 20_000)).toBe(false);
+  });
+
+  it("does not count suppressed duplicates: a firing held back is asked about again at every evaluation", async () => {
+    const redis = fakeRedis();
+    const triage = new MemoryTriageState();
+    const req = multi();
+    for (const g of req.groups) await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
+    const cfg = cfgFor("policy: { tripwire: { minSamples: 10 } }");
+    const decide = decider(history(fakeHub(() => '{"hits":[]}').hub), cfg, { triage, state: new RedisAdmissionState(redis.client, log) });
+    await ask(req, decide, cfg, redis.client); // the send a repeat is measured from
+    for (let i = 0; i < 2; i++) {
+      const out = await ask(req, decide, cfg, redis.client);
+      expect(out.results.every((r) => r.verdict === "suppress" && r.reason === "duplicate")).toBe(true);
+    }
+    expect(redis.data.has("admission:tripwire")).toBe(false);
+  });
+
+  it("R1-1: annotated duplicates are sent, so they count as non-suppressed samples", async () => {
+    const redis = fakeRedis();
+    const triage = new MemoryTriageState();
+    const req = multi();
+    for (const g of req.groups) await triage.join(firingKey({ org: req.org, alertId: req.alert.id, groupKey: g.group_key, firingStartedAt: g.firing_started_at! }), { channel: "C1", ts: "1.1" });
+    const cfg = cfgFor("policy: { suppressReasons: [flapping], tripwire: { minSamples: 1 } }");
+    let flaps = false;
+    const { hub } = fakeHub((sql) => (flaps && sql.includes("lag(_timestamp)") ? flapRows : '{"hits":[]}'));
+    const decide = decider(history(hub), cfg, { triage, state: new RedisAdmissionState(redis.client, log) });
+    expect((await ask(req, decide, cfg, redis.client)).results.every((r) => r.verdict === "annotate" && r.reason === "duplicate")).toBe(true);
+    flaps = true;
+    const other = { ...req, alert: { ...req.alert, id: "OtherAlert1" }, groups: [req.groups[1]!] };
+    expect((await ask(other, decide, cfg, redis.client)).results[0]).toMatchObject({ verdict: "suppress", reason: "flapping" });
+    expect(redis.data.has("admission:tripwire")).toBe(false);
   });
 
   it("admits while the marker lives and resumes when it expires", async () => {
@@ -422,6 +460,7 @@ describe("review findings", () => {
     const decide = decider(history(plain().hub), cfgFor(), { triage });
     const handle = createAdmission({ cfg: cfgFor(), metrics: new AdmissionMetrics(), log, decide, override: (decide as any).override });
     const one = (r: AdmissionRequest) => handle(async () => r).then((x) => x.results.find((y) => y.group_key === g.group_key)!);
+    await one(req); // the send a repeat is measured from
     expect(await one(req)).toMatchObject({ verdict: "suppress", reason: "duplicate" });
     const next = { ...req, groups: req.groups.map((x) => (x === g ? { ...x, firing_started_at: g.firing_started_at! + 3_600_000_000 } : x)) };
     expect(await one(next)).toMatchObject({ verdict: "admit" });

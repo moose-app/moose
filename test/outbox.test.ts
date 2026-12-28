@@ -1,5 +1,6 @@
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { describe, expect, it } from "vitest";
+import { loadBundle } from "../src/outbox/bundle.js";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { periodMonth } from "../src/outbox/confluence.js";
@@ -10,6 +11,7 @@ import type { RoutineType } from "../src/routines/types.js";
 import type { ExecResult } from "../src/sandbox/types.js";
 import { Slots } from "../src/sandbox/slots.js";
 import { startTelemetry } from "../src/telemetry/index.js";
+import { gateFetch, WriteRefused } from "../src/write-controls/gate.js";
 
 const exporter = new InMemorySpanExporter();
 const telemetry = startTelemetry({ exporter })!;
@@ -28,7 +30,7 @@ const TEST_EN = "slack:C0TEST:all:en";
 const PAGE = "confluence:OPS:456";
 
 const cfgFor = () =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
+  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
 outbox:
   slack: { allowedChannels: [C0TEST, C0TEAM, C0OWNER], testChannel: C0TEST }
   confluence: { baseUrl: "https://wiki.example.com/wiki", allowedSpaces: [OPS], testParent: "999" }
@@ -387,10 +389,10 @@ describe("outbox: Slack", () => {
     const deliver = spans.filter((s) => s.name === "deliver slack" && s.spanContext().traceId === traceId);
     expect(deliver).toHaveLength(2);
     for (const s of deliver) expect(s.parentSpanContext?.spanId).toBe(root.spanContext().spanId);
-    const zh = deliver.find((s) => s.attributes["neotags.delivery.target"] === TEAM_ZH)!;
-    expect(zh.attributes).toMatchObject({ "neotags.delivery.sink": "slack", "neotags.delivery.outcome": "failed", "neotags.delivery.failed_step": "file", "neotags.delivery.steps": ["message"] });
-    const en = deliver.find((s) => s.attributes["neotags.delivery.target"] === TEST_EN)!;
-    expect(en.attributes).toMatchObject({ "neotags.delivery.outcome": "ok", "neotags.delivery.steps": ["message"], "neotags.delivery.link": expect.stringContaining("C0TEST") });
+    const zh = deliver.find((s) => s.attributes["moose.delivery.target"] === TEAM_ZH)!;
+    expect(zh.attributes).toMatchObject({ "moose.delivery.sink": "slack", "moose.delivery.outcome": "failed", "moose.delivery.failed_step": "file", "moose.delivery.steps": ["message"] });
+    const en = deliver.find((s) => s.attributes["moose.delivery.target"] === TEST_EN)!;
+    expect(en.attributes).toMatchObject({ "moose.delivery.outcome": "ok", "moose.delivery.steps": ["message"], "moose.delivery.link": expect.stringContaining("C0TEST") });
     const lines = h.logs.filter((l) => l.msg === "delivery target finished").map((l) => l.obj);
     expect(lines).toEqual([
       expect.objectContaining({ routine: "daily", period: P, target: TEAM_ZH, sink: "slack", outcome: "failed", step: "file", steps: ["message"] }),
@@ -419,6 +421,39 @@ describe("outbox: agent routines", () => {
     await h.fire("weekly");
     expect(h.slack.posts).toEqual([expect.objectContaining({ channel: "C0TEAM", text: `two new problems\n\n_period ${P} · run run-7_` })]);
     expect(h.slack.uploads.map((u) => [u.filename, u.file.toString()])).toEqual([["report.md", "*full report*"]]);
+  });
+
+  it("posts only the summary when the run wrote no report", async () => {
+    const store = new MemoryArtifactStore();
+    put(store, `${AGENT_DIR}output.json`, { notify: true, summary: "a tip" });
+    failedRun(store, AGENT_DIR, "agent");
+    const h = harness({ store });
+    await h.fire("weekly");
+    expect(h.json<RunRecord>(`${AGENT_DIR}run.json`)!.state).toBe("delivered");
+    expect(h.slack.posts).toHaveLength(1);
+    expect(h.slack.uploads).toEqual([]);
+  });
+
+  const agentBundle = (output: object) => {
+    const store = new MemoryArtifactStore();
+    put(store, `${AGENT_DIR}output.json`, output);
+    return loadBundle({ kind: "agent", dir: AGENT_DIR, store, routine: "weekly", period: P });
+  };
+
+  it("treats a blank report as none", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "a tip", report: " \n" });
+    expect((await bundle.part("all", "en"))!.attachments).toEqual({});
+    expect(await bundle.page()).toMatchObject({ body: "<p>a tip</p>", attachments: {} });
+  });
+
+  it("defuses mentions in the summary, keeping links and formatting", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "*Hi* <!channel> <@U123> <!subteam^S1|ops> <@x<!here> @everyone <https://example.com|docs>" });
+    expect((await bundle.part("all", "en"))!.slack).toBe("*Hi* &lt;!channel> &lt;@U123> &lt;!subteam^S1|ops> &lt;@x&lt;!here> @\u2060everyone <https://example.com|docs>");
+  });
+
+  it("keeps the summary's line breaks on the Confluence page", async () => {
+    const bundle = await agentBundle({ notify: true, summary: "Tip <1>\n\n• one\n• two\n" });
+    expect((await bundle.page())!.body).toBe("<p>Tip &lt;1&gt;</p><p>• one<br/>• two</p>");
   });
 });
 
@@ -574,5 +609,50 @@ describe("outbox: Confluence", () => {
   it("takes the month in the routine's time zone", () => {
     expect(periodMonth("2026-11-30T16:00:00Z", "Asia/Shanghai")).toBe("2026-12");
     expect(periodMonth("2026-11-30T16:00:00Z", "UTC")).toBe("2026-11");
+  });
+});
+
+describe("outbox: Confluence under a stop", () => {
+  it("forgets the title of a page it was refused, so a retry never takes another's", async () => {
+    const store = new MemoryArtifactStore();
+    rendered(store, PAGES_DIR);
+    const confluence = fakeConfluence();
+    let stopped = false;
+    // Stopped between the month folder and the page.
+    const gate = async () => {
+      if (stopped) throw new WriteRefused("stopped");
+      stopped = true;
+    };
+    const a = harness({ store, confluence: { ...confluence, fetch: gateFetch(gate, "page", confluence.fetch) } });
+    await a.fire("pages");
+    const detail = () => a.json<DeliveredRecord>(`${PAGES_DIR}delivered.json`)!.targets[PAGE]!;
+    expect(detail()).toMatchObject({ ok: false, step: "page", error: expect.stringContaining("I did not write that") });
+    expect(detail().detail).not.toHaveProperty("pendingTitle");
+    expect(confluence.pages).toHaveLength(0);
+  });
+
+  it("marks a period as refused only when a stop or freeze alone kept the report back", async () => {
+    const run = async (refusal: WriteRefused, slackDown = false) => {
+      const store = new MemoryArtifactStore();
+      rendered(store, PAGES_DIR);
+      const cfg = cfgFor();
+      cfg.routines.pages!.delivery.slack = cfg.routines.daily!.delivery.slack;
+      const confluence = fakeConfluence();
+      const slack = fakeSlack({
+        onPost: () => {
+          if (slackDown) throw new Error("slack is down");
+        },
+      });
+      const gate = async () => {
+        throw refusal;
+      };
+      const h = harness({ store, cfg, slack, confluence: { ...confluence, fetch: gateFetch(gate, "page", confluence.fetch) } });
+      await h.fire("pages");
+      return h.routines.status("pages", P, false);
+    };
+    const stop = new WriteRefused("stopped: writes, everything");
+    expect(await run(stop)).toMatchObject({ state: "failed", refused: true });
+    expect(await run(stop, true)).not.toHaveProperty("refused");
+    expect(await run(new WriteRefused("I cannot check", undefined, "unavailable"))).not.toHaveProperty("refused");
   });
 });

@@ -27,9 +27,9 @@ describe("peer spans", () => {
     expect(s!.kind).toBe(SpanKind.INTERNAL);
     expect(s!.attributes).toMatchObject({
       "gen_ai.operation.name": "peer_submit",
-      "neotags.peer.name": "net",
-      "neotags.peer.skill": "qa",
-      "neotags.peer.task_id": "t-1",
+      "moose.peer.name": "net",
+      "moose.peer.skill": "qa",
+      "moose.peer.task_id": "t-1",
       "gen_ai.conversation.id": "c-1",
     });
   });
@@ -67,11 +67,11 @@ describe("peer spans", () => {
     expect(s.attributes).toMatchObject({
       "gen_ai.operation.name": "invoke_agent",
       "gen_ai.agent.name": "net",
-      "neotags.peer.name": "net",
-      "neotags.peer.skill": "qa",
-      "neotags.peer.task_id": "t-1",
-      "neotags.peer.state": "completed",
-      "neotags.peer.attempts": 2,
+      "moose.peer.name": "net",
+      "moose.peer.skill": "qa",
+      "moose.peer.task_id": "t-1",
+      "moose.peer.state": "completed",
+      "moose.peer.attempts": 2,
     });
     // Without captureContent the question and answer never reach the span.
     expect(s.attributes["gen_ai.input.messages"]).toBeUndefined();
@@ -150,12 +150,12 @@ describe("peer spans", () => {
     expect(pull.kind).toBe(SpanKind.SERVER);
     expect(pull.spanContext().traceId).toBe(traceId);
     expect(pull.parentSpanContext?.spanId).toBe(spanId);
-    expect(pull.attributes).toMatchObject({ "neotags.peer.name": "net", "neotags.peer.status": 200 });
+    expect(pull.attributes).toMatchObject({ "moose.peer.name": "net", "moose.peer.status": 200 });
     expect(pull.status.code).not.toBe(SpanStatusCode.ERROR);
     const hello = spans.find((s) => s.name === "peer_relay hello")!;
     expect(hello.parentSpanContext).toBeUndefined();
     expect(hello.links.map((l) => l.context.spanId)).toEqual([spanId]);
-    expect(hello.attributes).toMatchObject({ "gen_ai.agent.name": "net", "neotags.peer.status": 422, "neotags.peer.code": "invalid_body" });
+    expect(hello.attributes).toMatchObject({ "gen_ai.agent.name": "net", "moose.peer.status": 422, "moose.peer.code": "invalid_body" });
   });
 
   it("marks a relay 5xx reply as an error with the code", async () => {
@@ -163,7 +163,7 @@ describe("peer spans", () => {
     endRelaySpan(s, { status: 503, code: "shutting_down" });
     const [span] = await flushed();
     expect(span!.status.code).toBe(SpanStatusCode.ERROR);
-    expect(span!.attributes).toMatchObject({ "neotags.peer.status": 503, "neotags.peer.code": "shutting_down", "error.type": "relay_error" });
-    expect(span!.attributes["neotags.peer.op"]).toBe("pull");
+    expect(span!.attributes).toMatchObject({ "moose.peer.status": 503, "moose.peer.code": "shutting_down", "error.type": "relay_error" });
+    expect(span!.attributes["moose.peer.op"]).toBe("pull");
   });
 });

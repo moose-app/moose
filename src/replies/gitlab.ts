@@ -1,0 +1,122 @@
+import { createHash } from "node:crypto";
+import { GitlabError, type GitlabApi, type GitlabPosition, type GitlabNote } from "../integrations/gitlab.js";
+import { redact } from "../integrations/redact.js";
+import type { Receipt, Reply } from "../store/replies.js";
+import { sessionKey } from "../store/sessions.js";
+import { SendError, type ReplySender } from "./sender.js";
+
+// GitLab merge request comments. The marker is an HTML comment, which GitLab does not show.
+
+export type GitlabTarget = {
+  kind: "gitlab";
+  project: string;
+  iid: number;
+  discussionId?: string;
+  channel: string;
+  /** A new discussion on this line of the diff. */
+  position?: GitlabPosition;
+  /** One comment kept up to date: the bot's comment with this key is edited, or posted if there is none. */
+  upsert?: string;
+  /** Of an upsert: a later text is not replaced by an earlier one that was retried. */
+  version?: number;
+  /** The reply's session is not the merge request's: bind no key to it. */
+  detached?: boolean;
+};
+/** `suggestion`: a suggestion block, appended as it is; its maker checks it, since `inert` would change the code. */
+export type GitlabBody = { text: string; suggestion?: string };
+
+const MAX_TEXT_CHARS = 100_000;
+
+export const marker = (key: string) => `<!-- moose_reply:${createHash("sha256").update(key).digest("hex")} -->`;
+
+/**
+ * A comment GitLab cannot act on: a line starting with `/` runs as a quick action (`/merge`, `/approve`) with the
+ * bot's permissions, and `@name` notifies people.
+ */
+export const inert = (text: string) =>
+  text
+    // No line end in the indent, or a run of U+2028 is read once from each of them.
+    .replace(/(^|[\n\r\u2028\u2029])([^\S\n\r\u2028\u2029]*)\//g, "$1$2\\/")
+    // After a backtick too: an unpaired one makes no code span.
+    // Not after `_`: emphasis underscores are gone when GitLab looks for names.
+    .replace(/(?<![A-Za-z0-9])@(?=\w)/g, "@\u200B");
+
+function parse(reply: Reply): { target: GitlabTarget; text: string; suggestion?: string } {
+  const t = reply.target as Partial<GitlabTarget>;
+  const text = (reply.body as Partial<GitlabBody> | null)?.text;
+  if (typeof t.project !== "string" || !Number.isInteger(t.iid)) throw new SendError("a GitLab target needs project and iid", "rejected");
+  if (typeof text !== "string") throw new SendError("a GitLab body needs text", "rejected");
+  const { suggestion } = reply.body as Partial<GitlabBody>;
+  return { target: t as GitlabTarget, text, ...(typeof suggestion === "string" && { suggestion }) };
+}
+
+function sendError(what: string, err: unknown): SendError {
+  const { status, retryAfterSec, message } = err as GitlabError;
+  const outcome = status === 429 ? "rate_limited" : status === 401 ? "retry" : status !== undefined && status < 500 ? "rejected" : "unsure";
+  return new SendError(`${what}: ${message}`, outcome, status === 429 ? (retryAfterSec ?? 30) * 1000 : 0);
+}
+
+export function gitlabReplySender(api: Pick<GitlabApi, "me" | "discussions" | "addNote" | "addDiffNote" | "editNote">, baseUrl: string): ReplySender {
+  const host = new URL(baseUrl).host;
+  const receipt = (t: GitlabTarget, noteId: number): Receipt => ({
+    ts: String(noteId),
+    url: `${baseUrl}/${t.project}/-/merge_requests/${t.iid}#note_${noteId}`,
+    ...(t.discussionId && { discussionId: t.discussionId }),
+  });
+
+  async function findNote(target: GitlabTarget, wanted: string, onPage?: () => Promise<unknown>): Promise<GitlabNote | undefined> {
+    const bot = await api.me();
+    for await (const page of api.discussions(target.project, target.iid)) {
+      // Only the bot's own note counts: anyone can type a marker.
+      const found = page.flatMap((d) => d.notes).find((n) => n.author.id === bot.id && n.body.includes(wanted));
+      if (found) return found;
+      await onPage?.();
+    }
+    return undefined;
+  }
+
+  async function find(target: GitlabTarget, wanted: string, onPage?: () => Promise<unknown>): Promise<Receipt | undefined> {
+    const note = await findNote(target, wanted, onPage);
+    return note && receipt(target, note.id);
+  }
+
+  return {
+    lane: (reply) => `gitlab:${parse(reply).target.project}!${parse(reply).target.iid}`,
+
+    async find(reply, onPage) {
+      try {
+        return await find(parse(reply).target, marker(reply.idempotencyKey), onPage);
+      } catch (err) {
+        if (!(err instanceof GitlabError)) throw err;
+        throw sendError("marker search", err);
+      }
+    },
+
+    async send(reply) {
+      const { target, text, suggestion } = parse(reply);
+      const clean = inert(redact(text).text);
+      const version = target.version !== undefined && `<!-- moose_version:${target.version} -->`;
+      const parts = [clean.length > MAX_TEXT_CHARS ? `${clean.slice(0, MAX_TEXT_CHARS)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version, target.upsert && marker(target.upsert)];
+      const body = parts.filter(Boolean).join("\n\n");
+      try {
+        const { project, iid } = target;
+        if (target.position) return receipt(target, (await api.addDiffNote(project, iid, target.position, body)).notes[0]!.id);
+        const existing = target.upsert ? await findNote(target, marker(target.upsert)) : undefined;
+        if (existing) {
+          // Moose's own marker is the last: a model's text comes before it.
+          const shown = Number([...existing.body.matchAll(/<!-- moose_version:(\d+) -->/g)].at(-1)?.[1] ?? 0);
+          if (target.version === undefined || shown <= target.version) await api.editNote(project, iid, existing.id, body);
+          return receipt(target, existing.id);
+        }
+        return receipt(target, (await api.addNote(project, iid, target.discussionId, body)).id);
+      } catch (err) {
+        throw sendError("comment", err);
+      }
+    },
+
+    sessionKeys: (reply) => {
+      const { target } = parse(reply);
+      return target.detached ? [] : [sessionKey.gitlabMr(host, target.project, target.iid)];
+    },
+  };
+}

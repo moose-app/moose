@@ -3,9 +3,11 @@ import type { Logger } from "pino";
 import type { ArtifactStore } from "../artifacts/index.js";
 import type { Config, JobCaller, Routine } from "../config/index.js";
 import { JobRequestError, type JobRunner } from "../runs/job.js";
+import { REPAIR_VALID } from "../runs/output.js";
 import type { SkillExecutor } from "../sandbox/exec.js";
 import { endRoutineSpan, spanTraceId, startRoutineSpan, traceparentOf } from "../telemetry/spans.js";
 import { PeriodFailed, runPipeline, Stop, type PeriodHandle } from "./engine.js";
+import { isDeliberate } from "../write-controls/gate.js";
 import { acquireLease, LEASE_TIMING, type Lease, type LeaseTiming } from "./lease.js";
 import { DeliveryError, deliveryTargets, type OwnerNotice, type Outbox } from "./delivery.js";
 import {
@@ -40,21 +42,33 @@ const DELIVERY_BUDGET_SEC = 600;
 /** An agent routine's memory: the previous period's summary and state, at most this long. */
 const MAX_SUMMARY_CHARS = 4000;
 const MAX_STATE_CHARS = 8000;
+const STATE_CUT = "\n[cut: the notes were over the limit]";
+/** An agent routine's message: the Outbox cuts a Slack text at 38,000 characters. */
+const MAX_MESSAGE_CHARS = 38_000;
 /** Periods looked at, newest first, for the previous completed one. */
 const MAX_PREVIOUS_SCAN = 60;
 const PREVIOUS_BATCH = 6;
 
-/** The output of an agent routine's run (S-D17): fixed, not configurable. */
+/** The output of an agent routine's run (S-D17): fixed; the instructions decide whether there is a report. */
 export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
     notify: { type: "boolean", description: "Whether there is anything worth posting (delivery.notify when_findings posts only then)" },
-    summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: "A short summary; the next period reads it as its memory" },
-    report: { type: "string", minLength: 1, description: "The full report, in Slack mrkdwn" },
-    state: { type: "string", maxLength: MAX_STATE_CHARS, description: "Optional notes for the next period (ids to keep, open items)" },
+    summary: {
+      type: "string",
+      minLength: 1,
+      maxLength: MAX_MESSAGE_CHARS,
+      description: `The whole message to post, in Slack mrkdwn, at most ${MAX_MESSAGE_CHARS} characters; the next period also reads its first ${MAX_SUMMARY_CHARS} as its memory`,
+    },
+    // No minLength: some models send "" for a field they leave out; the bundle ignores it.
+    report: { type: "string", description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
+    // No maxLength: notes that are too long must not cost the period its message; the next period cuts them.
+    state: { type: "string", description: `Optional notes for the next period (ids to keep, open items), which reads only their first ${MAX_STATE_CHARS} characters: most important first, without closed items` },
   },
-  required: ["notify", "summary", "report"],
+  required: ["notify", "summary"],
   additionalProperties: false,
+  // The report is optional, so the arguments are valid without one that leaked into another field.
+  [REPAIR_VALID]: true,
 };
 
 export class FireError extends Error {
@@ -79,6 +93,7 @@ export interface PeriodStatus {
   runIds: string[];
   delivered: string[];
   reason?: string;
+  refused?: boolean;
 }
 
 export interface RoutinesOptions {
@@ -390,7 +405,7 @@ export function createRoutines(o: RoutinesOptions) {
       } else {
         reason = stop?.kind === "deadline" ? "deadline" : errText(err);
         await p
-          .update(() => ({ state: "failed", reason, degraded: p.degraded }))
+          .update(() => ({ state: "failed", reason, degraded: p.degraded, ...(err instanceof PeriodFailed && err.refused && { refused: true }) }))
           .catch((e: unknown) => log.error({ ...fields, err: errText(e) }, "could not record the period's failure"));
         if (!(err instanceof PeriodFailed) && !stop) log.error({ ...fields, err }, "period failed");
         else log.warn({ ...fields, reason }, "period failed");
@@ -420,13 +435,16 @@ export function createRoutines(o: RoutinesOptions) {
     }
     const prev = prevDir ? parseJson<{ summary?: unknown; state?: unknown }>((await store.get(`${prevDir}output.json`))?.body) : undefined;
     const cut = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : null);
+    const stateChars = typeof prev?.state === "string" ? prev.state.length : 0;
+    const stateCut = stateChars > MAX_STATE_CHARS;
+    if (stateCut) log.warn({ routine: p.i.name, period: p.i.period, chars: stateChars, maxChars: MAX_STATE_CHARS }, "previous period's notes cut");
     const input = {
       routine: p.i.name,
       period: p.i.period,
       window,
       context: routine.context ?? {},
       // Untrusted like the rest of <job_input>: the model wrote it last time.
-      previous_period: prev ? { summary: cut(prev.summary, MAX_SUMMARY_CHARS), state: cut(prev.state, MAX_STATE_CHARS) } : null,
+      previous_period: prev ? { summary: cut(prev.summary, MAX_SUMMARY_CHARS), state: stateCut ? cut(prev.state, MAX_STATE_CHARS) + STATE_CUT : cut(prev.state, MAX_STATE_CHARS) } : null,
     };
     const budgetSec = routine.budget?.wallClockSec ?? o.cfg.agent.wallClockSec.job;
     await p.stepStarted("run", budgetSec);
@@ -484,6 +502,7 @@ export function createRoutines(o: RoutinesOptions) {
       return record.write(doc);
     };
     const failed: string[] = [];
+    let refused = true;
     const confirm = async () => {
       p.checkpoint();
       await p.i.lease.ensure();
@@ -527,6 +546,7 @@ export function createRoutines(o: RoutinesOptions) {
           throw reason;
         }
         const step = err instanceof DeliveryError ? err.step : undefined;
+        refused &&= isDeliberate((err as Error).cause);
         entry = { ok: false, at: iso(), error: errText(err).slice(0, 500), ...(step && { step }), ...(detail !== undefined && { detail }) };
         failed.push(`${t.key} (${step ? `${step}: ` : ""}${entry.error!.slice(0, 200)})`);
       }
@@ -534,7 +554,7 @@ export function createRoutines(o: RoutinesOptions) {
     }
     if (failed.length) {
       await p.stepEnded("deliver", { state: "failed", reason: `not delivered: ${failed.join("; ")}` });
-      throw new PeriodFailed(`delivery failed: ${failed.join("; ")}`);
+      throw new PeriodFailed(`delivery failed: ${failed.join("; ")}`, refused);
     }
     await p.stepEnded("deliver", { state: "done" });
     log.info({ ...fields, durationMs: now() - started, outcome: "ok", targets: targets.length }, "routine step finished");
@@ -582,6 +602,7 @@ export function createRoutines(o: RoutinesOptions) {
         .filter(([, v]) => v.ok)
         .map(([k]) => k),
       ...(trusted && run.reason && { reason: run.reason }),
+      ...(state === "failed" && run.refused && { refused: true }),
     };
   }
 

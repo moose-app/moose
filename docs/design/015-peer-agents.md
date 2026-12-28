@@ -1,4 +1,4 @@
-# neotags — Design 015: Team connectors: site runners and peer agents
+# Moose — Design 015: Team connectors: site runners and peer agents
 
 Status: **Phase 1 built** (relay, peer module, triage consult); phases 2–5 as §12 · Date: 2026-12-16 · Used by: 014 (Connected Moose: peers as capabilities and tool providers, §7 there) · Amends: 004 (§5.4)
 
@@ -75,7 +75,7 @@ flowchart LR
 
 **Skill and parameters are picked by the bot.** After the router picks `peer:<name>` (014), one tool-less `LlmClient` call (`purpose: peer_params`, its `chat` span) picks a skill from the peer's card and fills its parameters against the skill's JSON Schema; the card's text is untrusted in that prompt, as in the router's. For a follow-up ("and port 443?") the call also sees the context's last skill and parameters (`lastSkill`, `lastParams` on the work object's `peers[name]`, 014). A missing required parameter is asked in the thread by the bot; free-form questions go to the peer's Q&A skill as text. No bot model writes the answer.
 
-**Thread binding until 014's bindings exist.** A peer's reply carries message metadata (`neotags_peer: {peer, contextId}`). A mention in a thread whose latest bot reply has it, within 30 minutes, makes that peer's capability the default for the mention (as `triage-followup` is for triaged threads, `src/router/routes.ts`); the router still sees the other routes. 014's bindings replace this when they land.
+**Thread binding until 014's bindings exist.** A peer's reply carries message metadata (`moose_peer: {peer, contextId}`). A mention in a thread whose latest bot reply has it, within 30 minutes, makes that peer's capability the default for the mention (as `triage-followup` is for triaged threads, `src/router/routes.ts`); the router still sees the other routes. 014's bindings replace this when they land.
 
 ### 3.3 Consulting a peer from triage
 
@@ -367,7 +367,7 @@ Errors are `{detail: {code, message, ...}}`:
 
 004 keeps shared state out of the decision whether a question is answered, and builds no cross-Pod queue (004 §3, §4; `src/state/redis.ts`; AGENTS.md). Peer tasks are the exception: 004 and the comment in `redis.ts` carry this amendment; AGENTS.md names the peer task store under `src/peers/`.
 - The task store decides delivery, and its queues span Pods.
-- The peer task store (`op="peer_task"` in `SharedStateOp`) has **no memory fallback** when Redis is configured and failing: a task in one Pod's memory would never be pulled from another. Store methods throw `PeerStoreUnavailable` and count `neotags_shared_state_errors_total{op="peer_task"}`. `ask_peer` answers "unavailable" without submitting; the relay answers 503 `store_unavailable` (`Retry-After: 5`); waiters keep polling until their deadline and report a blind spot (`timeout`), trying a cancel; the sweeper skips the tick.
+- The peer task store (`op="peer_task"` in `SharedStateOp`) has **no memory fallback** when Redis is configured and failing: a task in one Pod's memory would never be pulled from another. Store methods throw `PeerStoreUnavailable` and count `moose_shared_state_errors_total{op="peer_task"}`. `ask_peer` answers "unavailable" without submitting; the relay answers 503 `store_unavailable` (`Retry-After: 5`); waiters keep polling until their deadline and report a blind spot (`timeout`), trying a cancel; the sweeper skips the tick.
 - When the store is unavailable at full-run start, the peer is not offered, the failure is not cached as absence (the next run or call tries again), and the run gets a blind-spot note naming the unreachable peer(s).
 - Without Redis configured: an in-memory store (`MemoryPeerTaskStore`) and one replica, as the chart enforces.
 - A failover can lose a queued or running task: the waiter reports a blind spot, and the peer's ledger (§10) keeps a redelivered task from running twice.
@@ -412,7 +412,7 @@ Startup checks as for `routes` and `mcp`: strict keys, names, keys present, ≥ 
 
 1. **Module**: the team ports §10 to its agent, lists its read-only skills with kinds and parameter schemas, and passes the conformance script: hello; one task per skill; a write skill refused; an `INPUT_REQUIRED` round trip; a lost `accepted` (the task adopted, not run twice); the agent killed mid-task (reported `FAILED` after restart); a deadline that runs out in the queue.
 2. **Entry and routing set**: a change to the private configuration with the entry, ≥ 20 requests that should reach the peer and ≥ 20 near misses. The routing harness lives in this repo; the sets and the model credentials come from the private configuration, and it runs there (this repo's CI has no secrets). A new entry may not lower another's score, and near-duplicate descriptions fail.
-3. **Shadow**: the router sees the peer; when it picks it, the bot logs the decision, routes again without the peer (one more router call, only on those requests) and answers that way. `neotags_route_decisions_total{route, mode}` (`mode`: `live`, `shadow`) counts both. The owner reviews a week.
+3. **Shadow**: the router sees the peer; when it picks it, the bot logs the decision, routes again without the peer (one more router call, only on those requests) and answers that way. `moose_route_decisions_total{route, mode}` (`mode`: `live`, `shadow`) counts both. The owner reviews a week.
 4. **On**: feedback and failures go to the owner channel; per-peer accuracy, latency and outcomes are on `/metrics`.
 
 Past about 20 peers, an embedding shortlist runs before the router call.
@@ -429,8 +429,8 @@ Past about 20 peers, an embedding shortlist runs before the router call.
 
 ## 9. Observability
 
-- Spans: `peer_submit <peer>` when the task is created; `invoke_agent <peer>` (kind `CLIENT`) recorded by the Pod that ends the task, with the stored start time and trace context, linked to the submit span, with `neotags.peer.skill`, `.task_id`, `.state`, `.attempts`; `peer_relay <op>` per relay operation, linked to the task's. `traceparent` in the envelope lets a traced peer continue the trace.
-- `/metrics` (new): `neotags_peer_tasks_total{peer, outcome}` (per Pod, sum them), `neotags_peer_tasks{peer, state}` and `neotags_peer_up{peer}` (from the shared store, the same on every Pod: use `max`), `neotags_route_decisions_total{route, mode}`. They are served on port 3001 through the `peers` option to `createMetrics` (never on the relay port); store-backed gauges are cached and refreshed on each sweeper tick, since `/metrics` renders synchronously.
+- Spans: `peer_submit <peer>` when the task is created; `invoke_agent <peer>` (kind `CLIENT`) recorded by the Pod that ends the task, with the stored start time and trace context, linked to the submit span, with `moose.peer.skill`, `.task_id`, `.state`, `.attempts`; `peer_relay <op>` per relay operation, linked to the task's. `traceparent` in the envelope lets a traced peer continue the trace.
+- `/metrics` (new): `moose_peer_tasks_total{peer, outcome}` (per Pod, sum them), `moose_peer_tasks{peer, state}` and `moose_peer_up{peer}` (from the shared store, the same on every Pod: use `max`), `moose_route_decisions_total{route, mode}`. They are served on port 3001 through the `peers` option to `createMetrics` (never on the relay port); store-backed gauges are cached and refreshed on each sweeper tick, since `/metrics` renders synchronously.
 - One log line per task end (`peer`, `skill`, `state`, `attempts`, `durationMs`, `taskId`), never the text.
 - Ownership: the bot's owners own routing, delivery and availability; the team owns the answer. Every delegated answer names both.
 

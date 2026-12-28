@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { classifyInput } from "../src/routines/engine.js";
 import { buildTriageDigest, lookupDays, parseTriageLookup, type TriageDigest } from "../src/routines/triage-context.js";
+import { outcomeDir } from "../src/triage/service.js";
 
 const log = { warn: () => {} } as unknown as Pick<Logger, "warn">;
 
@@ -112,6 +113,19 @@ describe("triage digest", () => {
     expect(e.summary.length).toBeLessThanOrEqual(500);
     expect(e.threads).toEqual([{ channel: "C0TEST", ts: "1797684840.123456" }]);
     expect(a.latest[0]!.threads).toEqual([]);
+    expect(d.notes).toEqual([]);
+  });
+
+  it("gives the last reason label, and reads nothing for a recovery without a record", async () => {
+    const store = new MemoryArtifactStore();
+    const rec = `triage/2026-12-19/${ALERT}-aaaaaaaaaaaaaaaa`;
+    put(store, `${rec}/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-19T05:00:00Z") * 1000, full: out("real") }));
+    put(store, `${rec}/feedback/1000-U1.json`, { v: 1, label: "wrong", user: "U1" });
+    put(store, `${rec}/feedback/2000-U2.json`, { v: 1, label: "normal", user: "U2" });
+    put(store, outcomeDir(`triage/2026-12-19/${ALERT}-ffffffffffffffff`) + "/alert_resolved.json", { kind: "alert_resolved" });
+    // Three reads: the record and its two labels.
+    const d = (await buildTriageDigest({ store, lookup, log, maxGets: 3 }))!;
+    expect(d.alerts[0]!.latest[0]).toMatchObject({ label: "normal", ratings: { up: 0, down: 0 } });
     expect(d.notes).toEqual([]);
   });
 

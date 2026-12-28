@@ -61,7 +61,7 @@ const baseFiles = (stepMd = STEP_MD) => ({
 const load = (files: Record<string, string>, packs = ["demo-steps", "demo-classify", "helper"]) => loadSkillPacks({ dir: packsDir(files), packs, refs: {}, maxFileBytes: 256 * 1024 });
 
 const cfgFor = (routine: string, extra = "") =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "k", NEOTAGS_CONFIG: "f" }, () => `skillPacks: { packs: [demo-steps, demo-classify, helper] }
+  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "k", MOOSE_CONFIG: "f" }, () => `skillPacks: { packs: [demo-steps, demo-classify, helper] }
 jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }
 outbox: { slack: { allowedChannels: [C0TEST], testChannel: C0TEST } }
 artifacts: { s3: { bucket: b } }

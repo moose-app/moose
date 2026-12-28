@@ -15,6 +15,7 @@ export const Reason = z.enum([
   "flapping",
   "collection_down",
   "duplicate",
+  "recovered",
   "known_case",
   "deferred",
   "model",
@@ -23,6 +24,7 @@ export const Reason = z.enum([
   "out_of_scope",
   "released",
   "disabled",
+  "recently_sent",
 ]);
 export type Reason = z.infer<typeof Reason>;
 
@@ -30,6 +32,8 @@ export const Source = z.enum(["cache", "case", "check", "model", "policy", "hold
 export type Source = z.infer<typeof Source>;
 
 const unique = (xs: { group_key: string }[]) => new Set(xs.map((x) => x.group_key)).size === xs.length;
+
+const threshold = z.object({ operator: z.string(), value: z.number() });
 
 const group = z.object({
   group_key: z.string(),
@@ -39,6 +43,8 @@ const group = z.object({
   value: z.number().nullable(),
   firing_started_at: micros.nullable(),
   escalated: z.boolean().default(false),
+  // Multi-group alerts only: the level this group fired on.
+  threshold: threshold.optional(),
 });
 
 export const AdmissionRequest = z.object({
@@ -57,13 +63,17 @@ export const AdmissionRequest = z.object({
     frequency_sec: z.number().int(),
     silence_sec: z.number().int().nonnegative().default(0),
     query_type: z.string(),
-    threshold: z.object({ operator: z.string(), value: z.number() }).optional(),
+    threshold: threshold.optional(),
   }),
   evaluation: z.object({ end_time: micros, scheduler_trace_id: z.string() }),
   groups: z.array(group).min(1).max(500).refine(unique, "group_key must be unique"),
   destinations: z.array(z.string()),
 });
 export type AdmissionRequest = z.infer<typeof AdmissionRequest>;
+
+// Who the service catalog says owns the group's alert (§11). `basis` may gain values: alert, runtime, not_found, conflict.
+const route = z.object({ team: z.string(), channel: z.string(), basis: z.string() });
+export type Route = z.infer<typeof route>;
 
 const result = z.object({
   group_key: z.string(),
@@ -72,6 +82,7 @@ const result = z.object({
   reason: Reason,
   note: z.string().max(300).optional(),
   source: Source,
+  route: route.optional(),
 });
 
 export const AdmissionResponse = z.object({

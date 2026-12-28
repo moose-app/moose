@@ -1,4 +1,4 @@
-"""neotags executor sidecar: sandboxed execution over a unix socket.
+"""moose executor sidecar: sandboxed execution over a unix socket.
 
 Two execution modes share one server:
 

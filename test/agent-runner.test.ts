@@ -9,7 +9,7 @@ import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfgFor = (yaml: string) => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => yaml);
+const cfgFor = (yaml: string) => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => yaml);
 const chainCfg = (agent = "{ model: flash, effort: high, finalEffort: max }", extra = "") =>
   cfgFor(`llm:
   baseUrl: http://gw.test/v1

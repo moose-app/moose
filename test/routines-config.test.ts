@@ -49,7 +49,7 @@ function base(): Record<string, any> {
 const load = (edit: (c: Record<string, any>) => void = () => {}) => () => {
   const c = base();
   edit(c);
-  return loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => stringify(c));
+  return loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => stringify(c));
 };
 
 describe("routines config", () => {
@@ -66,7 +66,7 @@ describe("routines config", () => {
   });
 
   it("needs nothing new without routines", () => {
-    const c = loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => "");
+    const c = loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => "");
     expect(c.routines).toEqual({});
     expect(c.outbox).toEqual({ slack: { allowedChannels: [] } });
   });

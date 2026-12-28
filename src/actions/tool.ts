@@ -1,0 +1,65 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { Evidence } from "../triage/ledger.js";
+import type { ActionService } from "./service.js";
+import type { AlertRef } from "./verify.js";
+
+// `propose_restart`: the one thing a model can do about an action. It names a Deployment and why; code picks the
+// cluster, posts the card and waits for a person.
+
+export const PROPOSE_TOOL = "propose_restart";
+const MAX_PROPOSALS = 2;
+
+export const PROPOSE_NOTE =
+  "If restarting a Deployment is the right next step and your evidence supports it, you may propose it with propose_restart. That only posts an approval card: an owner or on-call decides, and nothing has run. Never say it was restarted or will be.";
+
+export interface ProposalRun {
+  channel: string;
+  threadTs: string;
+  /** The person who asked for the triage, else "triage". */
+  requester: string;
+  /** The `cluster` labels of the alert's groups. */
+  clusters: readonly string[];
+  ledger: { get(id: string): Evidence | undefined };
+  /** The alert under triage, checked after a restart; absent when the thread has none. */
+  alert?: AlertRef | undefined;
+}
+
+export function proposeTool(service: ActionService, run: ProposalRun): AgentTool<any> {
+  let made = 0;
+  const reply = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError && { isError }) });
+  return {
+    name: PROPOSE_TOOL,
+    label: "Propose a Deployment restart",
+    executionMode: "sequential",
+    description: "Proposes restarting one Kubernetes Deployment, for a person to approve. It does not restart anything. You do not choose the cluster: code takes it from the alert and the service catalog.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["namespace", "deployment", "reason", "evidence"],
+      properties: {
+        namespace: { type: "string" },
+        deployment: { type: "string" },
+        reason: { type: "string", description: "One or two sentences: why a restart helps, from the evidence." },
+        evidence: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", pattern: "^E[0-9]{1,3}$" }, description: "Evidence ids of results you got in this run." },
+      },
+    },
+    execute: async (_id, args: unknown) => {
+      const a = (args ?? {}) as { namespace?: unknown; deployment?: unknown; reason?: unknown; evidence?: unknown };
+      if (typeof a.namespace !== "string" || typeof a.deployment !== "string" || typeof a.reason !== "string") return reply("namespace, deployment and reason are required.", true);
+      if (made >= MAX_PROPOSALS) return reply(`At most ${MAX_PROPOSALS} proposals a run.`, true);
+      const evidence = (Array.isArray(a.evidence) ? a.evidence : []).flatMap((id) => {
+        const e = typeof id === "string" ? run.ledger.get(id) : undefined;
+        const query = e?.sql?.request_body.query.sql ?? e?.promql?.query;
+        return e ? [{ id: e.id, label: `${e.server} ${e.tool}${query ? `: ${query}` : ""}`, ...(query && { query }) }] : [];
+      });
+      if (!evidence.length) return reply("Cite the id of a result you got in this run.", true);
+      // A peer agent's answer is a claim: it cannot carry a proposal alone.
+      if (evidence.every((e) => run.ledger.get(e.id)!.trust === "agent")) return reply("Cite at least one result you observed yourself, not only a peer agent's answer.", true);
+      made++;
+      const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert });
+      if (!p.ok) return reply(p.message, true);
+      const at = p.action.state === "executing" ? "running now." : `${p.action.state === "approved" ? "approved" : "awaiting approval"}. Nothing has run.`;
+      return reply(`${p.existing ? "Already proposed" : "Proposed"}: action ${p.action.id} on cluster ${p.action.cluster}, ${at}`);
+    },
+  };
+}

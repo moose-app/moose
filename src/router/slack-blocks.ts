@@ -33,7 +33,7 @@ interface Fence {
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** Slack resolves plain @here/@channel/@everyone in block mrkdwn; a word joiner after @ keeps them literal. */
-const defuseMentions = (s: string): string =>
+export const defuseMentions = (s: string): string =>
   s.replace(/(?<![\p{L}\p{N}])@(here|channel|everyone)(?![\p{L}\p{N}])/giu, "@\u2060$1");
 
 /** Cut a string to `max` chars without splitting a surrogate pair; returns the cut length. */

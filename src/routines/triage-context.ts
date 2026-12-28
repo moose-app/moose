@@ -38,6 +38,8 @@ export interface TriageDigestEntry {
   actions: { action: string; who: string }[];
   threads: { channel: string; ts: string }[];
   ratings: { up: number; down: number };
+  /** The latest reason label a person gave (triage.feedback). */
+  label?: string;
   ruleAtTriage?: TriageRuleAtTriage;
 }
 
@@ -113,6 +115,7 @@ interface StoredRun {
 }
 
 interface StoredFeedback {
+  label?: unknown;
   rating?: unknown;
   user?: unknown;
 }
@@ -240,6 +243,7 @@ export async function buildTriageDigest(o: {
 
   // Ratings: read the feedback objects of matched records (last 20 per record, last click per user counts).
   const ratings = new Map<string, { up: number; down: number }>();
+  const labels = new Map<string, string>();
   await mapPool(matched, CONCURRENCY, async (r) => {
     const base = `${r.record}/feedback/`;
     let keys: string[];
@@ -258,6 +262,7 @@ export async function buildTriageDigest(o: {
     keys.sort((a, b) => msOf(a) - msOf(b) || (a < b ? -1 : a > b ? 1 : 0));
     if (keys.length > MAX_RATINGS) note(`record ${r.record}: ${keys.length} ratings, the latest ${MAX_RATINGS} read`);
     const last = new Map<string, "up" | "down">();
+    let label: string | undefined;
     for (const key of keys.slice(-MAX_RATINGS)) {
       const got = await getOne(key);
       if (got.skipped || got.body === undefined) continue;
@@ -269,12 +274,14 @@ export async function buildTriageDigest(o: {
       } catch {
         continue;
       }
+      if (fb.label === "real" || fb.label === "normal" || fb.label === "wrong") label = fb.label;
       if (fb.rating !== "up" && fb.rating !== "down") continue;
       last.set(typeof fb.user === "string" ? fb.user : "", fb.rating);
     }
     const count = { up: 0, down: 0 };
     for (const v of last.values()) count[v]++;
     ratings.set(r.record, count);
+    if (label) labels.set(r.record, label);
   });
 
   const alerts: TriageDigestAlert[] = lookup.alerts.map((lookupAlert) => {
@@ -318,6 +325,7 @@ export async function buildTriageDigest(o: {
         actions,
         threads,
         ratings: ratings.get(r.record) ?? { up: 0, down: 0 },
+        ...(labels.has(r.record) && { label: labels.get(r.record) }),
         ...(ruleAtTriage && { ruleAtTriage }),
       });
     }

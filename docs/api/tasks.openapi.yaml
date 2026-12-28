@@ -1,0 +1,313 @@
+openapi: 3.1.0
+info:
+  title: Moose task API
+  version: "1"
+  description: >
+    What Moose is following, who owns it and what comes next. Served on the in-cluster port (o2Gateway.port) to the
+    callers in `config.tasksApi.callers`. Code derives a task's state from the records; nothing sets it. No answer
+    carries content that not everyone in the company may read; titles, owners and next steps are always shown.
+    Times are RFC 3339 in UTC. There is no CORS: a browser console needs a proxy on its own origin.
+security: [{ key: [] }]
+paths:
+  /api/v1/tasks:
+    get:
+      summary: Tasks, those waiting for a person first, then the latest changed
+      parameters:
+        - { name: state, in: query, description: Repeated or comma-separated, schema: { type: array, items: { $ref: "#/components/schemas/State" } } }
+        - { name: owner, in: query, schema: { type: string } }
+        - { name: team, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: One page
+          content: { application/json: { schema: { $ref: "#/components/schemas/TaskList" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      summary: One task and the keys of what it is about
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks/{id}/timeline:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      summary: The newest 500 records of the task, oldest first
+      responses:
+        "200":
+          description: Job specs and results, event payloads, reply bodies and timer data are never included
+          content: { application/json: { schema: { $ref: "#/components/schemas/Timeline" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks/{id}/notes:
+    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/actor" }]
+    post:
+      summary: Add a note and/or set the next step
+      description: >
+        Not safe to resend blindly: after a 503 read the task first.
+        A next step set here is a person's: an agent can then only suggest one. `nextStep: null` removes it. Everyone
+        who lists tasks reads both.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                note: { type: string, minLength: 1, maxLength: 4000 }
+                nextStep: { type: [string, "null"], minLength: 1, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks/{id}/cancel:
+    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/actor" }]
+    post:
+      summary: Cancel the task, its queued and running jobs and pending timers
+      description: A run in progress is not stopped. 409 for a done or cancelled task.
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks/{id}/retry:
+    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/actor" }]
+    post:
+      summary: Run a failed or cancelled task's last job, or dead event, again
+      description: 409 unless the task is failed or cancelled. Cancelled timers stay cancelled.
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/schedules:
+    get:
+      summary: Routines with their next firing, and pending one-off timers
+      responses:
+        "200":
+          description: nextRunAt is the planned time; a CronJob may start a little later
+          content: { application/json: { schema: { $ref: "#/components/schemas/Schedules" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/runners:
+    get:
+      summary: The configured job runners and the queues
+      responses:
+        "200":
+          description: online means seen in the last 90 seconds
+          content: { application/json: { schema: { $ref: "#/components/schemas/Runners" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/stream:
+    get:
+      summary: Changed tasks as server-sent events
+      description: >
+        `event: ready` once, then `event: task` with a Task as data whenever one is new or changed, within a few
+        seconds; `: ping` comments keep the connection open. Nothing is replayed: after (re)connecting, list again on
+        `ready`. The server ends a stream it can no longer keep complete. The key goes in the Authorization header, so read the stream with fetch, not EventSource.
+      responses:
+        "200": { description: The stream, content: { text/event-stream: { schema: { type: string } } } }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    key: { type: http, scheme: bearer }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    actor:
+      name: x-moose-actor
+      in: header
+      required: true
+      description: The person the caller writes for, e.g. their email; recorded as `<caller>:<actor>`
+      schema: { type: string, pattern: "^[A-Za-z0-9_.@+:-]{1,128}$" }
+  responses:
+    Task:
+      description: The task
+      content: { application/json: { schema: { $ref: "#/components/schemas/TaskDetail" } } }
+    Error:
+      description: 400, 401, 404, 405, 409 (not allowed in this state), 413, 429, 500 or 503
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    State:
+      type: string
+      enum: [queued, running, waiting_human, waiting_external, done, failed, cancelled]
+    Time: { type: string, format: date-time }
+    NullableTime: { type: [string, "null"], format: date-time }
+    NullableString: { type: [string, "null"] }
+    TaskProperties:
+      type: object
+      required: [id, title, state, owner, team, source, nextStep, suggestedNextStep, nextCheckAt, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        state: { $ref: "#/components/schemas/State" }
+        owner: { $ref: "#/components/schemas/NullableString" }
+        team: { $ref: "#/components/schemas/NullableString" }
+        source: { type: string }
+        nextStep:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [text, by]
+              additionalProperties: false
+              properties:
+                text: { type: string }
+                by: { type: string, enum: [person, agent, code] }
+        suggestedNextStep: { $ref: "#/components/schemas/NullableString" }
+        nextCheckAt: { $ref: "#/components/schemas/NullableTime" }
+        createdAt: { $ref: "#/components/schemas/Time" }
+        updatedAt: { $ref: "#/components/schemas/Time" }
+    Task:
+      allOf: [{ $ref: "#/components/schemas/TaskProperties" }]
+      unevaluatedProperties: false
+    TaskDetail:
+      allOf:
+        - { $ref: "#/components/schemas/TaskProperties" }
+        - type: object
+          required: [keys]
+          properties:
+            keys: { type: array, items: { type: string }, description: "Session keys: Slack threads, alerts, merge requests" }
+      unevaluatedProperties: false
+    TaskList:
+      type: object
+      required: [tasks]
+      additionalProperties: false
+      properties:
+        tasks: { type: array, items: { $ref: "#/components/schemas/Task" } }
+    Timeline:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            oneOf:
+              - type: object
+                required: [type, at, actor, action, before, after]
+                additionalProperties: false
+                properties:
+                  type: { const: change }
+                  at: { $ref: "#/components/schemas/Time" }
+                  actor: { type: string }
+                  action: { type: string, enum: [create, note, next_step, suggest, cancel, retry, reopen, handover] }
+                  before: {}
+                  after: {}
+              - type: object
+                required: [type, at, kind, restricted]
+                additionalProperties: false
+                properties:
+                  type: { const: entry }
+                  at: { $ref: "#/components/schemas/Time" }
+                  kind: { type: string }
+                  restricted: { type: boolean, description: "true: the body is hidden" }
+                  body: {}
+              - type: object
+                required: [type, at, id, kind, state, attempts, runner]
+                additionalProperties: false
+                properties:
+                  type: { const: job }
+                  at: { $ref: "#/components/schemas/Time" }
+                  id: { type: string }
+                  kind: { type: string }
+                  state: { type: string }
+                  attempts: { type: integer }
+                  runner: { $ref: "#/components/schemas/NullableString" }
+              - type: object
+                required: [type, at, source, kind, state, attempts]
+                additionalProperties: false
+                properties:
+                  type: { const: event }
+                  at: { $ref: "#/components/schemas/Time" }
+                  source: { type: string }
+                  kind: { type: string }
+                  state: { type: string }
+                  attempts: { type: integer }
+              - type: object
+                required: [type, at, platform, state, url]
+                additionalProperties: false
+                properties:
+                  type: { const: reply }
+                  at: { $ref: "#/components/schemas/Time" }
+                  platform: { type: string }
+                  state: { type: string }
+                  url: { $ref: "#/components/schemas/NullableString" }
+                  reason: { type: string, description: "Why nothing was sent (state skipped)" }
+              - type: object
+                required: [type, at, state, dueAt]
+                additionalProperties: false
+                properties:
+                  type: { const: timer }
+                  at: { $ref: "#/components/schemas/Time" }
+                  state: { type: string }
+                  dueAt: { $ref: "#/components/schemas/Time" }
+    Schedules:
+      type: object
+      required: [routines, timers]
+      additionalProperties: false
+      properties:
+        routines:
+          type: array
+          items:
+            type: object
+            required: [name, schedule, timeZone, enabled, nextRunAt, owner, targets]
+            additionalProperties: false
+            properties:
+              name: { type: string }
+              schedule: { type: string, description: "CronJob syntax, read in timeZone" }
+              timeZone: { type: string }
+              enabled: { type: boolean }
+              nextRunAt: { $ref: "#/components/schemas/NullableTime" }
+              owner: { type: string }
+              targets: { type: array, items: { type: string } }
+        timers:
+          type: array
+          items:
+            type: object
+            required: [id, dueAt, taskId, title]
+            additionalProperties: false
+            properties:
+              id: { type: string }
+              dueAt: { $ref: "#/components/schemas/Time" }
+              taskId: { $ref: "#/components/schemas/NullableString" }
+              title: { $ref: "#/components/schemas/NullableString" }
+    Runners:
+      type: object
+      required: [runners, queues]
+      additionalProperties: false
+      properties:
+        runners:
+          type: array
+          items:
+            type: object
+            required: [name, kinds, online, lastSeenAt, running]
+            additionalProperties: false
+            properties:
+              name: { type: string }
+              kinds: { type: array, items: { type: string, enum: [code, review] } }
+              online: { type: boolean }
+              lastSeenAt: { $ref: "#/components/schemas/NullableTime" }
+              running:
+                type: array
+                items:
+                  type: object
+                  required: [jobId, kind]
+                  additionalProperties: false
+                  properties:
+                    jobId: { type: string }
+                    kind: { type: string }
+        queues:
+          type: array
+          items:
+            type: object
+            required: [kind, queued, oldestQueuedAt]
+            additionalProperties: false
+            properties:
+              kind: { type: string, enum: [code, review] }
+              queued: { type: integer }
+              oldestQueuedAt: { $ref: "#/components/schemas/NullableTime" }
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }

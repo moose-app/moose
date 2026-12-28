@@ -206,7 +206,7 @@ class SandboxTest(_SandboxCase):
         got = self.up.requests[before]
         self.assertEqual(got["headers"]["Authorization"], f"Bearer {SECRET}")
         # The placeholder is replaced only in the declared header.
-        self.assertTrue(got["headers"]["X-Echo"].startswith("neotags-placeholder-api_token-"))
+        self.assertTrue(got["headers"]["X-Echo"].startswith("moose-placeholder-api_token-"))
         self.assertEqual(resp["egress"][0]["injected"], ["API_TOKEN"])
 
         # Inside the sandbox: only the placeholder, and no credential files.
@@ -217,7 +217,7 @@ class SandboxTest(_SandboxCase):
         )
         for text in (resp["stdout"], resp["stderr"], json.dumps(resp)):
             self.assertNotIn(SECRET, text)
-        self.assertIn("API_TOKEN=neotags-placeholder-api_token-", resp["stdout"])
+        self.assertIn("API_TOKEN=moose-placeholder-api_token-", resp["stdout"])
 
     def test_workdir_is_fresh_each_time(self):
         first = self.exec(["sh", "-c", "echo hi > marker; pwd; ls"])

@@ -1,7 +1,10 @@
 import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
+import { createActions, type ActionSlack } from "./actions/index.js";
+import { createActionQueue } from "./entries/action-queue.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
+import { createCodeChanges, JOB_DONE } from "./code-changes/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
 import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/index.js";
@@ -16,10 +19,28 @@ import { createAdmission } from "./admission/handler.js";
 import { createHistory } from "./admission/history.js";
 import { createLiveQueries } from "./admission/live.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
+import { createRouter } from "./admission/route.js";
 import { RedisAdmissionState } from "./admission/state.js";
+import { CatalogMetrics } from "./catalog/metrics.js";
+import { createCatalog } from "./catalog/store.js";
+import { Database } from "./db/index.js";
+import type { Poller } from "./db/poll.js";
+import { createInbox } from "./inbox/index.js";
+import { createDurableEntries } from "./entries/durable.js";
+import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
+import { IdentityCommands } from "./identity/commands.js";
+import { SessionCommands } from "./sessions/commands.js";
+import { PgSessions } from "./sessions/pg.js";
+import { startRetention } from "./sessions/retention.js";
+import { createTimerWorker } from "./timers/index.js";
+import { PgTimers } from "./timers/store.js";
+import { createGitlabEntry, GITLAB_EVENT, type GitlabEntry } from "./entries/gitlab.js";
 import { createO2Entry } from "./entries/o2.js";
+import { GitlabApi } from "./integrations/gitlab.js";
+import { gitlabReplySender } from "./replies/gitlab.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
+import { createReplyDelivery } from "./replies/index.js";
 import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
 import { Delegator } from "./peers/delegator.js";
 import { createRequesterSigner } from "./peers/jwt.js";
@@ -28,12 +49,18 @@ import { RedisPeerTaskStore } from "./peers/redis-store.js";
 import { MemoryPeerTaskStore } from "./peers/store.js";
 import type { PeerTaskStore } from "./peers/types.js";
 import { startPeerSweeper } from "./peers/sweeper.js";
-import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
+import { createConfluence, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
+import { createClusterReader } from "./cluster-reader/tool.js";
+import { jobDoneHandler } from "./job-queue/done.js";
+import { PgWorkspaceJobs } from "./job-queue/pg-store.js";
+import { createJobQueue } from "./job-queue/queue.js";
 import { createSlack } from "./entries/slack.js";
 import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
+import { createReview } from "./review/index.js";
+import { reviewRecords } from "./review/store.js";
 import { Router } from "./router/index.js";
 import { buildRoutes, hasAgentRoutes } from "./router/registry.js";
 import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPacks, type RunManager } from "./runs/index.js";
@@ -43,14 +70,26 @@ import { skillsFor } from "./skills/registry.js";
 import type { SkillContext } from "./skills/types.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
-import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
+import { createRedis, redisReady, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import { TriageService } from "./triage/service.js";
+import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
 import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
+import { PgInbox } from "./inbox/pg.js";
+import { createTasksApi, TASKS_PATH } from "./tasks/api.js";
+import { TaskCommands } from "./tasks/commands.js";
+import { PgTasks } from "./tasks/store.js";
+import { HandoverCommands } from "./handover/commands.js";
+import { createIncidentRecords } from "./incident-record/index.js";
+import { PgIncidentRecords } from "./incident-record/store.js";
 import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
+import { API_PREFIX } from "./write-controls/api.js";
+import { gateJira, gateOnyx } from "./write-controls/gate.js";
+import { routerCommands } from "./write-controls/commands.js";
+import { createWriteControls } from "./write-controls/index.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
 const DRAIN_TIMEOUT_MS = 20_000;
@@ -100,10 +139,142 @@ if (cfg.onyx.baseUrl) {
 // Shared across replicas when configured; otherwise dedupe and session locks stay in this Pod.
 const pod = process.env.POD_NAME || hostname();
 const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
+if (redis) await redisReady(redis);
 const sessionLock = redis && new RedisSessionLock(redis, log);
 
-const skills = skillsFor(cfg);
+// Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
+const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
+void database?.start();
+// Service catalog (docs/design/022-service-catalog.md): an invalid one stops startup here, except with admission, which
+// must keep answering without it (docs/design/013 §11).
+const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
+// Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
+const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog });
+if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
+const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
+const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
+const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords)];
+// Config validation has made sure GitLab comes with the database.
+const gitlabApi = cfg.gitlab && new GitlabApi({ baseUrl: cfg.gitlab.baseUrl, token: cfg.secrets.gitlab!.token });
+const replies =
+  database &&
+  createReplyDelivery({
+    db: database,
+    slackToken: cfg.secrets.slackBotToken,
+    holder: pod,
+    log,
+    sessions: new PgSessions(),
+    ...(gitlabApi && { senders: { gitlab: gitlabReplySender(gitlabApi, cfg.gitlab!.baseUrl) } }),
+  });
+let gitlab: GitlabEntry | undefined;
+let gitlabPort: PortServer | undefined;
+let gitlabReconciler: Poller | undefined;
+// Started once the handlers are registered; declared here for a shutdown that arrives first.
+let timers: Poller | undefined;
+
+// Slack mentions, DMs and alerts through the inbox (inbox.slack, inbox.triage); with the database, stored events are
+// run even with both off.
+const durable =
+  database &&
+  createDurableEntries({
+    db: database,
+    inbox: inbox!.inbox,
+    outbox: new PgReplyOutbox(),
+    sessions: new PgSessions(),
+    wake: () => replies!.wake(),
+    holder: pod,
+    switches: cfg.inbox,
+    triage: () => triage,
+    log,
+  });
+const gitlabMetrics = () => ({ render: () => [...gitlab!.render(), ...(review?.render() ?? [])] });
+const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.worker] : []) };
+
+// The task center: the Slack command, and the API the console and other callers read.
+const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(), timers: new PgTimers(), inbox: new PgInbox() });
+const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log, emailDomains: cfg.identity.emailDomains });
+
+const sessionCommands =
+  database &&
+  new SessionCommands({
+    db: database,
+    tasks: tasks!,
+    cfg,
+    log,
+  });
+
+// Change code on request (docs/code-changes.md). Config validation has made sure of the database, GitLab and SREs.
+const codeChanges =
+  cfg.codeChanges &&
+  createCodeChanges({
+    cfg: cfg.codeChanges,
+    botName: cfg.bot.name,
+    sre: cfg.writeControls.sre,
+    gitlabUrl: cfg.gitlab!.baseUrl,
+    api: new GitlabApi({ baseUrl: cfg.gitlab!.baseUrl, token: cfg.secrets.gitlabPublishToken! }),
+    commentBot: () => gitlabApi!.me(),
+    db: database!,
+    jobs: new PgWorkspaceJobs(),
+    sessions: new PgSessions(),
+    outbox: new PgReplyOutbox(),
+    mayWrite: writeControls!.mayClaim,
+    log,
+  });
+let pipelineWatch: Poller | undefined;
+let reviewWatch: Poller | undefined;
+const handover =
+  cfg.handover.enabled && database
+    ? new HandoverCommands({
+        db: database,
+        tasks: tasks!,
+        outbox: new PgReplyOutbox(),
+        wake: () => replies!.wake(),
+        ...(llm && { llm }),
+        memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId),
+        allowedUsers: cfg.slack.allowedUsers,
+        emailDomains: cfg.identity.emailDomains,
+        log,
+      })
+    : undefined;
+let reminders: Poller | undefined;
+const incidentRecords = createIncidentRecords({ cfg, db: database, llm, onyx: () => onyx, gate: writeControls?.gate, memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId), log });
+
+// Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
+const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
+const groupReader = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 2_500 }) as unknown as ActionSlack;
+const restarts = createActions({
+  cfg,
+  db: database,
+  writeControls,
+  catalog,
+  slack: () => slackEntry.app.client as unknown as ActionSlack,
+  poster: () => cardPoster,
+  groups: () => groupReader,
+  log,
+  verify: { reader: () => clusterReader, hub: () => mcp },
+});
+const actions = restarts?.service;
+let followUps: Poller | undefined;
+const skills = skillsFor(cfg, !!catalog);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
+
+// Merge request review (docs/code-review.md). Config validation has made sure of the database, GitLab and a runner.
+const review =
+  cfg.review && cfg.review.mode !== "off"
+    ? createReview({
+        cfg: cfg.review,
+        gitlabUrl: cfg.gitlab!.baseUrl,
+        api: gitlabApi!,
+        db: database!,
+        jobs: new PgWorkspaceJobs(),
+        sessions: new PgSessions(),
+        outbox: new PgReplyOutbox(),
+        mayWrite: writeControls!.mayClaim,
+        ...(catalog && { catalog }),
+        ...(cfg.jira.baseUrl && cfg.secrets.jira && { jira: new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token }) }),
+        log,
+      })
+    : undefined;
 
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
 // Slack entry on each alert event.
@@ -112,7 +283,7 @@ let triage: TriageService | undefined;
 let admissionCommands: AdmissionCommands | undefined;
 // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
 let runs: RunManager | undefined;
-const tickets: SkillContext["tickets"] =
+let tickets: SkillContext["tickets"] =
   cfg.jira.baseUrl && cfg.secrets.jira
     ? {
         jira: new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token }),
@@ -124,12 +295,14 @@ const tickets: SkillContext["tickets"] =
         maxDuplicates: cfg.jira.maxDuplicates,
       }
     : undefined;
+if (writeControls && tickets) tickets = { ...tickets, jira: gateJira(tickets.jira, writeControls.gate) };
 const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   new Router({
     botName: cfg.bot.name,
     notifier,
     llm: routerLlm,
     slack,
+    commands: routerCommands(writeControls),
     triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
     log,
     routes: buildRoutes({
@@ -138,6 +311,13 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
       notifier,
       triage: () => triage,
       admission: () => admissionCommands,
+      identity: () => identity,
+      tasks: () => taskCommands,
+      codeChanges: () => codeChanges,
+      ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
+      ...(sessionCommands && { session: () => ({ run: (t) => sessionCommands.run(t, slack) }) }),
+      ...(incidentRecords && { incidentRecord: () => ({ run: (t) => incidentRecords.run(t, slack) }) }),
+      actions: () => actions,
       runs: () => runs,
       slack,
       log,
@@ -148,6 +328,7 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
           llm,
           onyx,
           tickets,
+          catalog,
           log,
           botName: cfg.bot.name,
           allowPrivateChannels: cfg.slack.allowPrivateChannels,
@@ -166,6 +347,8 @@ const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   }),
   redis && new RedisDedupe(redis, pod, log),
   () => triage,
+  writeControls?.command,
+  durable,
 );
 // Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal
 // API share the in-cluster port (o2Gateway.port), routed by path.
@@ -177,8 +360,18 @@ let routines: Routines | undefined;
 // transport works without triage. Only triage's full run is offered consult, through triageConsult below.
 let relayPort: PortServer | undefined;
 let peerSweeper: { stop(): void } | undefined;
+let jobQueue: ReturnType<typeof createJobQueue> | undefined;
 let peerMetrics: PeerMetrics | undefined;
 let triageConsult: TriageConsult | undefined;
+
+// Config validation has made sure callers come with the database.
+const tasksApi =
+  Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, log }) : undefined;
+// The in-cluster port's APIs that need no agent run.
+const apiRoutes: Record<string, Route> = {
+  ...(writeControls?.api && { [API_PREFIX]: writeControls.api }),
+  ...(tasksApi && { [TASKS_PATH]: tasksApi.route }),
+};
 
 let shuttingDown = false;
 async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
@@ -187,8 +380,20 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
   peerSweeper?.stop();
+  actions?.stop();
+  // Not awaited: a check cut short is taken up again once its claim runs out.
+  void followUps?.stop();
+  jobQueue?.stop();
+  retention?.forEach((r) => r.stop());
   port?.drain();
+  tasksApi?.stop();
   relayPort?.drain();
+  gitlabPort?.drain();
+  void reminders?.stop();
+  // Not awaited: a pass can take long, and the next Pod's covers what it leaves.
+  void gitlabReconciler?.stop();
+  void pipelineWatch?.stop();
+  void reviewWatch?.stop();
   try {
     await slackEntry.stop(); // stop accepting new events
   } catch (err) {
@@ -199,11 +404,17 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
-  const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
+  const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone] = await Promise.all([
     slackEntry.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,
+    inbox?.worker.drain(DRAIN_TIMEOUT_MS) ?? true,
+    // Stops claiming at once: what the runs still write, another Pod delivers.
+    replies?.stop(DRAIN_TIMEOUT_MS) ?? true,
+    // Stored events' runs are triages and agent routes: they get as long as those.
+    durable?.worker.drain(runs ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS) ?? true,
+    timers?.stop(),
   ]);
   if (!tasksDone) {
     log.warn("timed out waiting for in-flight tasks");
@@ -217,14 +428,24 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.warn("agent runs still going after agent.drainSec were aborted");
     code = 1;
   }
+  if (!inboxDone || !eventsDone) {
+    log.warn("inbox runs still going after the drain timeout were handed back");
+    code = 1;
+  }
   if (!triagesDone) {
     log.warn("alert triages still going after agent.drainSec");
     code = 1;
   }
+  if (!repliesDone) {
+    log.warn("replies still being delivered after the drain timeout");
+    code = 1;
+  }
   await port?.close();
   await relayPort?.close();
+  await gitlabPort?.close();
   await sessionLock?.releaseAll();
   redis?.disconnect();
+  await database?.close().catch((err: unknown) => log.warn({ err }, "failed to close the database pool"));
   await mcp?.close().catch((err: unknown) => log.warn({ err }, "failed to close MCP clients"));
   if (telemetry) {
     const timeout = new Promise<"timeout">((r) => setTimeout(r, TRACE_FLUSH_TIMEOUT_MS, "timeout").unref());
@@ -239,6 +460,44 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
 // Registered before anything listens: a SIGTERM during startup (the agent API is already taking runs while Slack
 // connects) still drains instead of killing runs mid-flight.
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shutdown(sig));
+
+// The GitLab entry: its own port, so that exposing the webhook exposes nothing else.
+if (cfg.gitlab) {
+  gitlab = createGitlabEntry({
+    cfg: cfg.gitlab,
+    secret: cfg.secrets.gitlab!.webhookSecret,
+    api: gitlabApi!,
+    db: database!,
+    inbox: inbox!.inbox,
+    sessions: new PgSessions(),
+    outbox: new PgReplyOutbox(),
+    log,
+    ...(codeChanges && { fix: codeChanges.fix }),
+    ...(review && { review }),
+  });
+  inbox!.worker.handle(GITLAB_EVENT, gitlab.handler);
+}
+if (codeChanges || review) {
+  const byKind = { ...(codeChanges && { code: codeChanges.handler }), ...(review && { review: review.handler }) };
+  inbox!.worker.handle(JOB_DONE, jobDoneHandler({ db: database!, jobs: new PgWorkspaceJobs(), byKind, log }));
+}
+
+// Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the same port as the peers.
+const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
+const clusterRoutes: Record<string, Route> = clusterReader ? { "/clusters/v1/": clusterReader.route } : {};
+
+// The job queue's runners (docs/design/019 §2) dial out to that port too.
+const runnerNames = Object.keys(cfg.jobQueue.runners);
+// Config validation has made sure runners come with the database.
+if (runnerNames.length > 0) {
+  jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, log });
+}
+const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
+// The clusters' action executors (docs/actions.md) too.
+const executorKeys = cfg.secrets.executorKeys ?? {};
+const actionQueue = actions && Object.keys(executorKeys).length > 0 ? createActionQueue({ keys: executorKeys, actions, isDraining: () => shuttingDown, log }) : undefined;
+const executorRoutes: Record<string, Route> = actionQueue ? { "/executors/v1/": actionQueue.route } : {};
+const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes };
 
 const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
 if (relayPeers.length > 0) {
@@ -262,17 +521,27 @@ if (relayPeers.length > 0) {
     log,
   });
   // Shutdown 503s only pulls (the relay's own isDraining check); events, heartbeats and files go on until close.
-  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route }, log, name: "peer relay", drainAnswers503: false });
+  relayPort = createPortServer({ routes: { "/peers/v1/": relay.route, ...dialInRoutes }, log, name: "peer relay", drainAnswers503: false });
   await relayPort.listen(cfg.peerRelay.port);
   peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
   const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
   triageConsult = createTriageConsult({ delegator, botName: cfg.bot.name });
   log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
+} else if (Object.keys(dialInRoutes).length > 0) {
+  relayPort = createPortServer({ routes: dialInRoutes, log, name: "relay", drainAnswers503: false });
+  await relayPort.listen(cfg.peerRelay.port);
 }
+if (jobQueue) {
+  jobQueue.start();
+  log.info({ port: cfg.peerRelay.port, runners: runnerNames }, "job runners may connect");
+}
+if (actionQueue) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(executorKeys) }, "action executors may connect");
+if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
-  if (!llmModels) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
-  else {
+  if (!llmModels) {
+    log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
+  } else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
     if (packIssues.length) throw new Error(`invalid routines: ${packIssues.join("; ")}`);
@@ -281,8 +550,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     log.info({ versions }, "agent versions");
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
-    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
-    const routes: Record<string, Route> = {};
+    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }) });
+    const routes: Record<string, Route> = { ...apiRoutes };
     let jobSlots: Slots | undefined;
     let admissionMetrics: AdmissionMetrics | undefined;
     let admission: { key: string; handle: ReturnType<typeof createAdmission> } | undefined;
@@ -309,7 +578,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           cfg,
           // Its own client: a bounded retry, since a post retried after Slack got it shows up twice.
           slack: new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 2 }, timeout: 30_000, logger: boltLogger(log) }) as unknown as SlackApi,
-          ...(cfg.outbox.confluence && cfg.secrets.confluence && { confluence: new ConfluenceApi({ baseUrl: cfg.outbox.confluence.baseUrl, ...cfg.secrets.confluence }) }),
+          ...(cfg.outbox.confluence && cfg.secrets.confluence && { confluence: createConfluence({ baseUrl: cfg.outbox.confluence.baseUrl, ...cfg.secrets.confluence }, writeControls?.gate) }),
           log,
         });
         routines = createRoutines({
@@ -344,11 +613,11 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
           ...(triageState && { triage: triageState }),
           ...(cfg.admission.model.enabled && llm && { llm }),
           outputTokens: cfg.llm.outputTokens.admission,
-          ...(cfg.admission.model.liveCheck.enabled && { live: createLiveQueries({ hub: mcp, serverFor: (org) => cfg.o2Gateway.orgs[org], captureContent: cfg.telemetry.captureContent, log }) }),
+          ...((cfg.admission.model.liveCheck.enabled || cfg.admission.checks.recovered.enabled) && { live: createLiveQueries({ hub: mcp, serverFor: (org) => cfg.o2Gateway.orgs[org], captureContent: cfg.telemetry.captureContent, log }) }),
           onTripwire: () => m.tripwireOpened(),
           log,
         });
-        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, cache, ...(redis && { redis }) }) };
+        admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, cache, ...(redis && { redis }), ...(catalog && { route: createRouter({ catalog, log }) }) }) };
         admissionCommands = new AdmissionCommands({
           operators: cfg.admission.operators,
           cache,
@@ -364,13 +633,23 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       triage = new TriageService({
         cfg,
         runs,
-        slack: triageSlack(slackEntry.app.client as unknown as TriageWebApi),
+        slack: ((direct) => durable?.triageSlack(direct) ?? direct)(triageSlack(slackEntry.app.client as unknown as TriageWebApi)),
         state: triageState!,
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
         captureContent: cfg.telemetry.captureContent,
         shorten: o2Shortener(cfg.mcp.servers, process.env),
         ...(triageConsult && { peers: triageConsult }),
+        ...(clusterReader && { clusters: clusterReader }),
+        ...(cfg.triage.grouping.enabled && database && { incidents: new PgIncidents(database, new PgSessions()) }),
+        // Only counts in the catalog's metrics, as admission's routing does.
+        ...(catalog && {
+          serviceOf: (e) => {
+            const { lookup } = catalog.route({ ...e.groupLabels, alertname: e.alertName });
+            return lookup.matched ? lookup.service.name : undefined;
+          },
+        }),
+        ...(actions && { proposals: actions }),
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
@@ -381,6 +660,11 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       ...(jobSlots && { jobSlots }),
       ...(admissionMetrics && { admission: admissionMetrics }),
       ...(peerMetrics && { peers: peerMetrics }),
+      ...(cfg.catalog.path && { catalog: catalog?.metrics ?? new CatalogMetrics(true) }),
+      ...(database && { database }),
+      // Two workers, one set of series: counters summed.
+      ...(inbox && { inbox: inboxMetrics }),
+      ...(gitlab && { gitlab: gitlabMetrics() }),
       draining: () => shuttingDown,
     });
     port = createPortServer({ routes, log, name: "agent api", metrics });
@@ -389,5 +673,28 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   }
 }
 
+// Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
+if (!port && Object.keys(apiRoutes).length > 0) {
+  const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(gitlab && { gitlab: gitlabMetrics() }), draining: () => shuttingDown });
+  port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
+  await port.listen(cfg.o2Gateway.port);
+  log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");
+}
+if (tasksApi) log.info({ port: cfg.o2Gateway.port, callers: Object.keys(cfg.tasksApi.callers) }, "task api enabled");
+if (gitlab) {
+  gitlabPort = createPortServer({ routes: { "/gitlab/": gitlab.route }, log, name: "gitlab webhook" });
+  await gitlabPort.listen(cfg.gitlab!.port);
+  gitlabReconciler = gitlab.startReconciling();
+  log.info({ port: cfg.gitlab!.port, projects: cfg.gitlab!.projects }, "gitlab entry listening");
+}
+// After the handlers are registered.
+inbox?.worker.start();
+pipelineWatch = codeChanges?.startWatching();
+reviewWatch = review?.startWatching();
+durable?.worker.start();
+actions?.start();
+followUps = restarts?.followUps?.start();
+timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
+reminders = handover?.startReminders();
 await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
-log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");
+log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "moose started");

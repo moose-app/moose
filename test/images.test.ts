@@ -79,7 +79,7 @@ describe("imageNotes", () => {
 });
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfgFor = (yaml: string) => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => yaml);
+const cfgFor = (yaml: string) => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => yaml);
 const chains = (models: string, agent: string) => `llm:
   baseUrl: http://gw.test/v1
   models:

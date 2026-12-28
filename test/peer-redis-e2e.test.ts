@@ -1,7 +1,7 @@
 // The peer relay and the delegator end to end over a real Redis store (015 §2b, §5.2, §8): the delegator submits a
 // task, a fake peer polls it over HTTP, streams events with a table (rows: []) and a data artifact (a large integer
 // and an empty array), then a final, and the delegator maps the completed outcome. Skipped without
-// NEOTAGS_TEST_REDIS_URL.
+// MOOSE_TEST_REDIS_URL.
 
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
@@ -18,7 +18,7 @@ import { PeerMetrics } from "../src/peers/metrics.js";
 import { RedisPeerTaskStore } from "../src/peers/redis-store.js";
 import type { PeerTaskStore, TaskEnvelope } from "../src/peers/types.js";
 
-const url = process.env.NEOTAGS_TEST_REDIS_URL;
+const url = process.env.MOOSE_TEST_REDIS_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Pick<Logger, "info" | "warn" | "error">;
 const NET_KEY = "n".repeat(36);
 const NET_HEADERS = { authorization: `Bearer ${NET_KEY}` };
@@ -90,12 +90,12 @@ describe.runIf(url)("peer relay with Redis and the delegator (e2e)", () => {
   beforeEach(async () => {
     client = await connect(`e2e${randomUUID().slice(0, 8)}`);
     store = new RedisPeerTaskStore(client, { warn: quiet.warn });
-    const signer = createRequesterSigner({ issuer: "neotags", actor: "neotags", key: pem });
+    const signer = createRequesterSigner({ issuer: "moose", actor: "moose", key: pem });
     const relay = createPeerRelay({
       peers: { net: { keys: [NET_KEY], skills: ["qa", "path"] } },
       store,
       jwks: () => signer.jwks(),
-      issuer: "neotags",
+      issuer: "moose",
       pullWaitSec: 5,
       isDraining: () => false,
       pod: POD,
@@ -117,7 +117,7 @@ describe.runIf(url)("peer relay with Redis and the delegator (e2e)", () => {
       {
         SLACK_BOT_TOKEN: "x",
         SLACK_SIGNING_SECRET: "y",
-        NEOTAGS_CONFIG: "f",
+        MOOSE_CONFIG: "f",
         PEER_NET_KEY: "n".repeat(32),
         PEER_RELAY_SIGNING_KEY: pem,
       },
@@ -138,7 +138,7 @@ describe.runIf(url)("peer relay with Redis and the delegator (e2e)", () => {
           },
         }),
     );
-    const signer = createRequesterSigner({ issuer: "neotags", actor: "neotags", key: pem });
+    const signer = createRequesterSigner({ issuer: "moose", actor: "moose", key: pem });
     const delegator = new Delegator({
       cfg,
       store,

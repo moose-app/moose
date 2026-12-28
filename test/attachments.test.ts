@@ -14,6 +14,7 @@ import type { Notifier, Task } from "../src/task.js";
 import { assertSafeZip, cleanPages, detectKind, extract, htmlToText, UnsupportedFileError } from "../src/integrations/extract.js";
 import { HttpOnyxClient, OnyxError, type OnyxClient, type OnyxDocument, type OnyxSearchResult } from "../src/integrations/onyx.js";
 import { createSlackReader, SlackFileError, type SlackFile, type SlackMessage, type SlackReader, type SlackWebApi } from "../src/integrations/slack.js";
+import { WriteRefused } from "../src/write-controls/gate.js";
 
 const log = pino({ level: "silent" });
 const limits = { maxChars: 100_000 };
@@ -365,7 +366,7 @@ describe("kb-files", () => {
     expect(d1!.sections[0]!.text).toContain("report.pdf");
     expect(d1!.sections[0]!.text).toContain("password=[REDACTED]");
     expect(d1!.sections[0]!.link).toBe("https://slack.test/files/F1");
-    expect(d1!.metadata).toMatchObject({ type: "attachment", file_type: "pdf", file_name: "report.pdf", channel: "#ops", origin: "neotags", source_visibility: "public-channel" });
+    expect(d1!.metadata).toMatchObject({ type: "attachment", file_type: "pdf", file_name: "report.pdf", channel: "#ops", origin: "moose", source_visibility: "public-channel" });
     expect(d2!.sections[0]!.text).toContain("Root cause: cache");
 
     const blocks = f.sent[0]!.blocks!;
@@ -481,7 +482,7 @@ describe("file summaries", () => {
     const both = { ...JSON.parse(fileSummary), title: "Checkout 502s", type: "incident", summary: "502s.", problem: "p", root_cause: "cache", resolution: "warm", follow_ups: [], services: [], confidence: "high" };
     vi.mocked(f.llm.chat).mockResolvedValue({ text: JSON.stringify(both), usage: { promptTokens: 1, completionTokens: 1 } });
     await createKbCollect().run(task({ text: "record" }), f.ctx);
-    const thread = f.docs.find((d) => d.id.startsWith("neotags-slack"))!;
+    const thread = f.docs.find((d) => d.id.startsWith("moose-slack"))!;
     expect(thread.sections.at(-1)!.text).toContain("- ips.csv: Subnet and IP record for the Denver SRE bare-metal hosts.");
   });
 
@@ -514,19 +515,19 @@ describe("kb-collect with attachments", () => {
       llmReply: summary,
     });
     await createKbCollect().run(task({ text: "record the knowledge" }), f.ctx);
-    expect(f.docs.map((d) => d.id)).toEqual([fileDocId("F1"), "neotags-slack-C1-100"]);
-    expect(f.docs[0]!.metadata.thread_doc).toBe("neotags-slack-C1-100");
+    expect(f.docs.map((d) => d.id)).toEqual([fileDocId("F1"), "moose-slack-C1-100"]);
+    expect(f.docs[0]!.metadata.thread_doc).toBe("moose-slack-C1-100");
     const threadDoc = f.docs[1]!;
     expect(threadDoc.sections.some((s) => s.text.includes("graph.txt"))).toBe(true);
     const btn = f.sent[0]!.blocks!.at(-1).elements[0];
-    expect(btn.value).toBe(`neotags-slack-C1-100,${fileDocId("F1")}`);
+    expect(btn.value).toBe(`moose-slack-C1-100,${fileDocId("F1")}`);
   });
 
   it("still records the thread when a file fails to download or attachments are off", async () => {
     const msgs = [msg("100", [att("F1", "a.txt")], "checkout is 502ing again, error rate high"), msg("101", [], "fixed by flush"), msg("102", [], "<t>")];
     const bad = fakes({ messages: msgs, downloads: { F1: new SlackFileError("too large") }, llmReply: summary });
     await createKbCollect().run(task({ text: "record" }), bad.ctx);
-    expect(bad.docs.map((d) => d.id)).toEqual(["neotags-slack-C1-100"]);
+    expect(bad.docs.map((d) => d.id)).toEqual(["moose-slack-C1-100"]);
     expect(bad.sent[0]!.blocks![0].text.text).toContain("a.txt: skipped, too large");
 
     const off = fakes({ messages: msgs, enabled: false, llmReply: summary });
@@ -685,5 +686,83 @@ describe("router", () => {
     const f = fakes();
     await routerFor({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbAsk()] }).handle(task({ text: "thanks!", thread: undefined }));
     expect(f.sent[0]!.text).toMatch(/not sure what you need/);
+  });
+});
+
+describe("a refused write partway", () => {
+  const refused = () => new WriteRefused("stopped: writes, everything");
+  const summary = JSON.stringify({ title: "t", type: "incident", summary: "s", problem: "p", root_cause: "c", resolution: "r", follow_ups: [], services: [], tags: [], confidence: "high" });
+  const thread = [msg("100", [att("F1", "a.txt"), att("F2", "b.txt"), att("F3", "c.txt")], "checkout is failing"), msg("101", [], "fixed by flush"), msg("102", [], "<t>")];
+  const downloads = { F1: Buffer.from("one"), F2: Buffer.from("two"), F3: Buffer.from("three") };
+  const make = (refuseFrom: number) => {
+    const f = fakes({ messages: thread, downloads, llmReply: summary });
+    f.ctx.attachments.maxFiles = 5;
+    let n = 0;
+    vi.mocked(f.onyx!.upsert).mockImplementation(async (d) => {
+      if (++n >= refuseFrom) throw refused();
+      f.docs.push(d);
+      return { alreadyExisted: false };
+    });
+    return f;
+  };
+  const undo = (f: ReturnType<typeof make>) => f.sent[0]!.blocks!.at(-1).elements[0].value;
+
+  it("kb-files reports what was saved, with its Undo, and what was not", async () => {
+    const f = make(2);
+    await createKbFiles().run(task(), f.ctx);
+    const text = f.sent[0]!.blocks![0].text.text as string;
+    expect(text).toContain("Saved 1 file");
+    expect(text).toContain("b.txt: skipped, I did not write that");
+    expect(text).toContain("c.txt: skipped, I did not write that");
+    expect(undo(f)).toBe(fileDocId("F1"));
+    expect(f.onyx!.upsert).toHaveBeenCalledTimes(2);
+  });
+
+  it("kb-collect still warns that a private channel's files are visible", async () => {
+    const f = make(2);
+    f.ctx.allowPrivateChannels = true;
+    vi.mocked(f.ctx.slack.channel).mockResolvedValue({ id: "C1", name: "ops", kind: "private" });
+    await createKbCollect().run(task({ text: "record" }), f.ctx);
+    expect(f.sent[0]!.blocks![0].text.text).toContain("visible to everyone who can search");
+  });
+
+  it("kb-collect offers Undo for the files when the summary is refused", async () => {
+    const f = make(2);
+    await createKbCollect().run(task({ text: "record" }), f.ctx);
+    expect(f.sent[0]!.text).toContain("The thread summary is not saved");
+    expect(f.sent[0]!.blocks![0].text.text).toContain("a.txt");
+    expect(f.sent[0]!.blocks!.at(-1).elements[0]).toMatchObject({ action_id: "kb-collect:undo", value: fileDocId("F1") });
+  });
+
+  it("kb-collect lists in Undo the files saved before a passing refusal", async () => {
+    const f = fakes({ messages: thread, downloads, llmReply: summary });
+    f.ctx.attachments.maxFiles = 5;
+    let n = 0;
+    vi.mocked(f.onyx!.upsert).mockImplementation(async () => {
+      if (++n === 3) throw refused();
+      return { alreadyExisted: false };
+    });
+    await createKbCollect().run(task({ text: "record" }), f.ctx);
+    expect(undo(f as never)).toBe(["moose-slack-C1-100", fileDocId("F1"), fileDocId("F2")].join(","));
+  });
+
+  it("Undo says how far it got, and a second click passes what is gone", async () => {
+    const f = fakes();
+    const click = () => createKbFiles().onAction!({ id: "undo", value: "a,b,c", actor: { id: "U9" }, channel: "C1" }, f.ctx);
+    vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(refused());
+    await expect(click()).rejects.toThrow("I removed 1 of 3 entries");
+    // The cause survives the rethrow: an unreadable control store stays an error.
+    vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(new WriteRefused("I cannot check", undefined, "unavailable"));
+    await expect(click()).rejects.toMatchObject({ by: "unavailable" });
+    vi.mocked(f.onyx!.delete).mockRejectedValueOnce(new OnyxError("gone", 404));
+    const second = await click();
+    expect(second).toContain("Removed 2 files");
+    expect(second).toContain("1 could not be found");
+    // Nothing removed: a wrong route also answers 404, so no success and the button stays.
+    vi.mocked(f.onyx!.delete).mockRejectedValue(new OnyxError("no route", 404));
+    await expect(click()).rejects.toThrow("no route");
+    vi.mocked(f.onyx!.delete).mockReset();
+    vi.mocked(f.onyx!.delete).mockRejectedValueOnce(refused());
+    await expect(click()).rejects.toThrow("I did not write that");
   });
 });

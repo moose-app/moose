@@ -3,4 +3,4 @@
 misconfiguration:
   helm:
     values:
-      - deploy/helm/neotags/ci/full-values.yaml
+      - deploy/helm/moose/ci/full-values.yaml

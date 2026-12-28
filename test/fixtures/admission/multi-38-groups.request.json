@@ -29,7 +29,11 @@
         "job": "job0"
       },
       "value": 1.0,
-      "firing_started_at": 1796955840000000
+      "firing_started_at": 1796955840000000,
+      "threshold": {
+        "operator": ">",
+        "value": 0.5
+      }
     },
     {
       "group_key": "00000000000000000000000000000065",

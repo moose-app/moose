@@ -1,0 +1,341 @@
+# PostgreSQL: set up, migrate, back up, restore
+
+Moose keeps its process state in PostgreSQL ([design 019](design/019-state-store-and-coding-runners.md) §1). Without
+`config.database` it runs as before, and the features that need the database are off. Tested with PostgreSQL 17.
+
+## Accounts
+
+| Account | Used by | May |
+|---|---|---|
+| `moose_owner` | `node dist/index.js migrate` (`DATABASE_MIGRATION_URL`) | create and change tables |
+| `moose_app` | the bot (`DATABASE_URL`) | read and write rows |
+
+Create the database, then run [`deploy/postgres/roles.sql`](../deploy/postgres/roles.sql) in it as an administrator and
+set both passwords:
+
+The administrator needs no superuser: the database's owner with `CREATEROLE` will do, as managed servers give.
+
+```sh
+psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -f deploy/postgres/roles.sql
+psql "$ADMIN_URL" -c '\password moose_owner' -c '\password moose_app'
+```
+
+A change that makes a table append-only revokes `UPDATE` and `DELETE` on it from `moose_app` in its own migration.
+
+## Configuration
+
+```yaml
+config:
+  database: { urlFromEnv: DATABASE_URL, poolSize: 10 }   # queryTimeoutMs: 2000
+databaseMigration: { enabled: true, existingSecret: moose-db-migration }
+```
+
+- `DATABASE_URL` (`moose_app`) goes in the bot's Secret (or its AWS Secrets Manager secret). Require TLS with
+  `?sslmode=verify-full` in both URLs. If the server's CA is not a public one (Amazon RDS, Cloud SQL), put it in a
+  ConfigMap, set `databaseCA.configMap`, and add `&sslrootcert=/etc/moose/database-ca/<key>` to both URLs.
+- With `networkPolicy.egress` set, add the database server and port to it, or the bot cannot reach it (the migration
+  Job is not restricted and still succeeds).
+- `DATABASE_MIGRATION_URL` (`moose_owner`) goes in its own Secret, which only the migration Job reads.
+- The pool is per Pod: allow `replicaCount` (plus the rollout's surge) x `poolSize` connections on the server.
+- Connect directly. A pooler must be in session mode (migrations hold a session advisory lock), and the bot sends
+  `statement_timeout` and `idle_in_transaction_session_timeout` at connect: PgBouncer refuses those unless listed in
+  `ignore_startup_parameters`, which drops them, so then set both on the role (`ALTER ROLE moose_app SET ...`).
+
+## Migrations
+
+With `databaseMigration.enabled`, a Helm `pre-install,pre-upgrade` hook Job runs `migrate`; a failed migration fails the
+release and the running Pods stay. Without Helm, run `node dist/index.js migrate` with `DATABASE_MIGRATION_URL` before
+the new version. A run that starts while another migrates fails at once: run it again. Each file is applied once. Writing a
+migration: [migrations/README.md](../migrations/README.md).
+
+The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
+database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
+
+## Event inbox
+
+Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
+lease with a rising number (`session_leases`). The GitLab entry (`gitlab`) stores to it, and so does Slack when switched on
+(below). The worker claims only kinds it has a handler
+for: others stay queued and hold back their session (watch `moose_inbox_oldest_queued_seconds`).
+
+The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source
+`job`, payload `{jobId}`) with each finished job. [Code changes](code-changes.md) handles it; without `codeChanges`, the event stays queued, is never
+retried, dead-lettered or deleted, and holds back every later event of its session, timers too.
+`moose_inbox_oldest_queued_seconds` grows from the first one. The result is kept on the job (`workspace_jobs`). The
+change that adds a handler gets the queued events.
+
+```yaml
+config:
+  inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
+```
+
+Neither setting applies to Slack events: they run at once, up to 100 sessions per Pod for users' requests and 100 for
+alerts.
+
+A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`; a kind may set its own waits (GitLab
+comments: 6 retries over about two hours), and an error's `retryAfterMs` lengthens one, up to an hour. A run that was cut off by a
+lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `moose_inbox_events{state}`,
+`moose_inbox_oldest_queued_seconds`, `moose_inbox_wait_seconds`, `moose_inbox_retries_total` and
+`moose_inbox_dead_total`. Alert on `increase(moose_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
+dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
+
+A finished job whose feature is off dies too, and nothing revives it by itself. Once the feature is on again:
+
+```sql
+UPDATE inbox_events SET state = 'queued', attempts = 0, not_before = NULL, epoch = NULL
+WHERE kind = 'job_done' AND state = 'dead' AND payload->>'jobId' = '<job id>';
+```
+
+## Slack through the inbox
+
+Two switches, both off by default, each needing `database`:
+
+```yaml
+config:
+  inbox: { slack: true, triage: true }   # slack: mentions and DMs; triage: alert posts
+```
+
+An event is stored, then acked; its replies go to the reply outbox, keyed by the event, so a run repeated after a lost
+Pod posts nothing twice. A triage's edits, ephemeral replies, reactions and button clicks still go to Slack directly, and
+triage's claim and threads stay in Redis or the Pod (`src/triage/state.ts`), shared with the direct path. That is what
+lets a switch be turned on or off: events already stored are still run with it off, and an alert the other path took is
+not triaged again. Without Redis, a Pod that restarts has no claim to share, so switch with Redis configured.
+
+- A thread's mentions run one at a time. A triage or follow-up one of them asks for runs apart from the thread, and so
+  does each alert post's triage.
+- A repeated run repeats its LLM calls, and may repeat an ephemeral reply.
+- A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
+- A channel's replies go out up to ten at once, then about one a second (below).
+- When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
+  is told that triage is unavailable.
+- Inbox payloads hold the message text and are kept with the event.
+
+## Identities and sessions
+
+With the database, Slack users link their accounts to their company email (`src/identity/`):
+
+```yaml
+config:
+  identity: { admins: [U0123456789], emailDomains: [example.com] }
+```
+
+| Command (mention or DM) | Does |
+|---|---|
+| `identity whoami` | the email Slack returns for you (needs `users:read.email`), else your binding, else how to bind |
+| `identity link` | without an email: a one-time code, valid 10 minutes; an account a code already recorded gets no new one |
+| `identity link <code>` | in a DM: binds the account that got the code to your email. One in an `identity` command the bot takes in a channel is cancelled; a message it refuses or does not take as a command leaves the code valid until it expires |
+| `identity link <@user> <email>`, `identity link <platform> <account> <email>` | admins only |
+| `identity unlink <@user>`, `identity unlink <platform> <account>` | admins, or the person whose email it is |
+
+`identity resolved` log lines (`via`: `platform`, `link` or `none`) give the share recognized without a binding. The
+links grant no access yet. Only an email Slack verifies at the time of the command, or an admin's binding of an account
+Slack has no email for, lets the sender list, link or unlink accounts; a binding made by a code is a record that
+authorizes nothing. Guests, external, deactivated and app accounts and other domains are refused.
+
+Session content is deleted 180 days after it was written; each replica purges hourly.
+
+### Sessions
+
+With the database, company members (not guests, external or app accounts) manage a thread's session in that thread.
+Code reads the commands and answers the sender alone; no reply quotes content or names the session's other threads.
+
+| Command (mention) | Does | Who |
+|---|---|---|
+| `session merge <thread link>`, then the same with `confirm` | Joins that thread's session into this one's. The linked thread is of this channel or a public one | any member |
+| `session undo` | Takes back the latest merge into this thread's session | who confirmed it, or an admin |
+| `session delete`, then `session delete confirm` | Deletes the stored content of the session and of those merged into it. It can't be undone | any member who may be shown all of it here; else an admin |
+
+- An admin is one of `identity.admins` or `writeControls.sre`.
+- No merge when both sessions have a task, or the linked one has an incident record or an open code change, which the
+  merge would hide: merge from that thread instead, if this one can be linked from there and has neither.
+- No undo while a thread that would leave has an open code change. A task, an incident record and keys added since the
+  merge stay with the session that had absorbed the other.
+- A deletion covers the session's stored entries only: not Slack messages, stored events (inbox), replies, tasks,
+  handover notes or incident records. No entry records content yet, so today it finds none.
+- `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what, both as
+  `slack:<user id>`.
+- `session` is a built-in route name: an agent route or peer of that name stops startup.
+
+## Reply outbox and timers
+
+Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
+thread and at most ten at once per channel, counted across Pods. A channel may get ten posts in a burst, then one a
+second; a reply is claimed only when its channel may take it. That pacing is each Pod's own: with several Pods a channel can get more, and Slack's 429 then holds it back. A
+429 stops the channel for its `Retry-After`, after which it gets one a second again. A decision not to send is a row in
+state `skipped`, with the reason in `skip`; a task's timeline shows it (`reason`) when the row is on the task's session.
+Recorded so:
+
+- a mention or DM the allowlists refuse (with `inbox.slack`; it gets only the 🚫 reaction), once per thread and user,
+  and only in a thread that already has a session;
+- a GitLab comment from someone without permission in the project (once per merge request and user), or one given up;
+- a merge request review that is not posted (shadow mode, replaced, stale, stopped, failed), on the merge request's session;
+- no automatic fix of a failed pipeline, because the task was cancelled, or the merge request closed or its branch moved
+  while the fix was being queued. A stop, a freeze or a run still going only delays the fix: nothing is recorded.
+
+Not recorded: what has no session (alert admission's `suppress`, routines' reports) and posts that start nothing
+(alert edits, recoveries and re-fires).
+
+A rate limit is logged (`reply rate limited`) and retried without counting as an attempt; a reply still rate limited a
+day after it was written ends as `failed`, or `unknown` when it was the marker search that was limited.
+
+A reply in state `unknown` may or may not be in the channel: its marker (the message metadata `moose_reply`, naming the
+reply's `idempotency_key`) could not be searched for, and it is not sent again. Check the channel; the error is in
+`error`.
+
+```sql
+SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
+```
+
+A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
+marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
+
+## Tasks
+
+With the database, what is followed to completion is a task: at most one per session, its state derived by code from
+the session's jobs, inbox events, lease, unsent replies and pending timers. `tasks add [title]` in a Slack thread makes
+one; `tasks` lists the open ones, to the sender alone. The console and other callers read
+[the task API](api/tasks.openapi.yaml):
+
+`tasks add` records the requester's Slack email as a `platform` identity link (an admin's link stands) and makes it the task's owner.
+
+```yaml
+config:
+  tasksApi: { callers: { console: { keyFromEnv: MOOSE_TASKS_CONSOLE_KEY } } }   # served on o2Gateway.port
+networkPolicy:
+  tasksApi: [...]                                                               # who may reach it
+```
+
+A key is at least 32 characters. Everyone behind a caller sees every task's title, owner and next step; content that
+not everyone in the company may read is never returned. The Slack command refuses guests, external and app accounts.
+`tasks` is now a built-in route name: an agent route or peer of that name stops startup.
+
+| State | When (the first that holds) |
+|---|---|
+| `cancelled` | a person cancelled it |
+| `running` | a run holds the session, or a job runs |
+| `queued` | a job, event or unsent reply waits |
+| `waiting_external` | a timer is pending |
+| `failed` | the last job failed, or an event died since and none was done after it |
+| `done` | the last job succeeded |
+| `waiting_human` | otherwise |
+
+Cancelling leaves queued events and unsent replies in place, so a handler of queued events must check that the task is
+not cancelled before it acts.
+
+
+### Handover
+
+`config.handover.enabled: true` (needs `database`) lets a task's owner pass it to a colleague. Commands are read by
+code, answered to the sender alone, and work in a channel or a DM:
+
+| Command | Does |
+|---|---|
+| `handover @user [team=name]` | In a task's thread (or `handover <task id> @user`, or `handover all @user` for your open tasks, 10 a run, listed by id and title; skips those offered, or drafted for the same receiver and team, and withdraws your drafts for others): drafts a note. Nothing is sent |
+| `handover edit <id> <field> <text>` | Changes a draft: `goal`, `conclusion`, `done`, `ruled-out`, `questions`, `next`, `deadline` |
+| `handover send <id\|all>` | The owner confirms; the receiver gets the note in a DM |
+| `handover accept <id>` / `reject <id> [reason]` | The receiver answers. Only accept moves the owner (and the team, with `team=`) |
+| `handover withdraw <id>`, `list`, `show <id>` | |
+
+- The owner stays responsible until the receiver accepts, and is reminded once after 30 minutes without an answer;
+  if the task has ended by then, the offer is withdrawn instead.
+- The note is drafted by one model call with no tools from the task's **public-channel** threads and their triage,
+  citing only that triage's evidence ids. A thread of a private channel or a DM is neither read nor kept: the note
+  says how many are hidden. At most 3
+  public threads are read, the latest first; the note says how many were not. Without a model, code fills the goal, conclusion, next step and evidence from its records.
+- A follow-up question in a triaged thread answers with the triage's evidence, whoever asks.
+- The DMs are opened with `conversations.open`: the Slack app needs the `im:write` scope.
+- A handover moves the task's owner only. It grants no approval, stop or write permission.
+- The task's timeline records each step (drafted, offered, reminded, accepted, rejected, withdrawn), without the note
+  or the reason.
+
+`handover` is a built-in route name too.
+
+### Incident records
+
+`config.incidentRecord.enabled: true` drafts the record of an incident from a thread and, once its requester confirms
+it, writes it to Confluence and the knowledge base. It needs `database`, `onyx`, `outbox.confluence` (its Secret
+variables too) and the page's `confluence: { space, parent }`. Commands go in a thread of a **public channel**, are read
+by code and answered to the sender alone:
+
+| Command (mention) | Does |
+|---|---|
+| `write this up` (or `写复盘`) | Drafts impact, timeline, cause, handling and follow-ups. Again: updates the same draft, leaving sections a person changed |
+| `writeup show`, `writeup evidence` | The draft; the evidence ids |
+| `writeup edit <section> <n> <text>`, `writeup edit title <text>`, `writeup add <section> <text> [M2]`, `writeup remove <section> <n>` | Changes it. Sections: `impact`, `timeline`, `cause`, `handling`, `followups` |
+| `writeup cause confirmed` | Drops the cause's "to be confirmed" |
+| `writeup publish <revision>` | Writes the page and the knowledge entry. A later revision rewrites both |
+| `writeup discard` | Drops the draft |
+
+- Every statement cites evidence with a link: `M<n>`, a message of the session's public threads, or `E<n>`, a query the
+  thread's triage cited. Code drops a model's statement without one and takes each event's time from its evidence.
+  A person's statement, added or edited, cites the ids in brackets, else (not in the timeline) the message that made it.
+- Messages that mention the bot are not evidence, unless they open a thread.
+- At most 3 threads are read, sharing one budget; the draft says when messages were left out.
+- A record holding content of a channel that is no longer public is not shown, edited or published until
+  `write this up` drops that content.
+- Threads that are not public are neither read nor kept; the draft says how many.
+- Only who last asked for the draft may change, publish or discard it, and publishing names the revision shown.
+  Nothing is written outside Slack before that. A stop holds the writes; `publish` again finishes a failed one, and
+  `discard` removes what a failed first publication wrote. After a later publication failed with the page written,
+  `discard` is refused: publish again.
+- One record per session, kept 180 days after its last change.
+- `incident-record` is a built-in route name.
+## When the database fails
+
+| | |
+|---|---|
+| Alert admission, the O2 panel | answer as usual |
+| Asynchronous entries on the database | answer 503 (Slack: 500, or no ack in socket mode); the sender retries, or reconciliation finds the event |
+| Jobs | none is created, claimed or completed |
+| Production actions and other writes behind the [write controls](write-controls.md) (KB, Jira, Confluence) | refused |
+
+Each query is cut off after `queryTimeoutMs` (2 s), and waiting for a pool connection counts. `/metrics` has
+`moose_db_pool_connections`, `moose_db_pool_max`, `moose_db_errors_total` and `moose_db_schema_ready`.
+
+## Back up
+
+Use the server's continuous backups with point-in-time recovery where it has them (managed PostgreSQL: turn them on and
+keep at least 7 days). Also, or otherwise, a daily logical dump, stored encrypted outside the database host:
+
+```sh
+pg_dump "$ADMIN_URL" --format=custom --file=moose-$(date -u +%Y%m%dT%H%M%SZ).dump
+```
+
+## Restore
+
+Restore into a new, empty database, never over the live one.
+
+1. Stop the writers: scale the bot to 0 and stop the job runners. Alerts are still sent: the admission caller fails
+   open.
+2. Create the database. With point-in-time recovery, restore the server to the chosen time instead and go to step 4.
+3. Create the accounts, then load the dump:
+
+   ```sh
+   psql "$NEW_ADMIN_URL" -v ON_ERROR_STOP=1 -f deploy/postgres/roles.sql
+   pg_restore --dbname="$NEW_ADMIN_URL" --exit-on-error --single-transaction moose-<time>.dump
+   ```
+
+   On a new server, set the two passwords as above.
+4. Check: `migrate` against the new database reports the schema current (or applies what the dump predates); as
+   `moose_app`, `SELECT name FROM schema_migrations` lists the migrations and `CREATE TABLE x (id int)` is refused.
+   Compare row counts of the main tables with what you expect.
+5. A reply unsent at the backup may have been sent since. Make the worker look for its marker before posting:
+
+   ```sh
+   psql "$NEW_ADMIN_URL" -c "UPDATE reply_outbox SET maybe_sent = true WHERE state IN ('pending', 'sending')"
+   ```
+
+6. Point both Secrets at the new database, scale the bot up, check `moose_db_schema_ready` is 1, start the runners.
+
+State after the backup is lost, and older state acts again: replies may be sent again (despite step 5, when the marker
+cannot be found), timers may fire again, jobs may run again. Review pending actions and set the stops again before
+allowing production actions.
+
+### Rehearsals
+
+| Date | Where | What |
+|---|---|---|
+| 2026-12-26 | PostgreSQL 17 in local Docker, not staging | dump and `pg_restore` steps 2–4 into a second, new server, with a sample migration and rows |
+| 2026-12-26 | PostgreSQL 17 in local Docker, not staging | roles, dump and restore into a second database as a non-superuser administrator; `migrate` over TLS with a private CA |
+
+Rehearse on staging before production depends on the database. Point-in-time recovery has not been rehearsed.
