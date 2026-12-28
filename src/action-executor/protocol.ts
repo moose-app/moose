@@ -22,7 +22,13 @@ export const MAX_ROLLOUT_SEC = 480;
 /** How the detail of a result starts once the Deployment was patched: Moose checks what became of it. */
 export const RESTARTED = "restarted";
 
-/** `POST /executors/v1/claim`. */
+/**
+ * How the detail of a result starts when the executor found another version than the one recorded at the proposal:
+ * Moose voids the action.
+ */
+export const CHANGED = "nothing was changed: the Deployment's version changed since it was proposed";
+
+/** `POST /executors/v1/claim` sends `{checksVersion: true}`; an executor that does not is handed no version. */
 export const claimReplySchema = z.object({
   action: z
     .object({
@@ -35,10 +41,20 @@ export const claimReplySchema = z.object({
       approver: z.string().min(1),
       approvedAt: z.iso.datetime(),
       expiresAt: z.iso.datetime(),
+      // The Pod template at the proposal, hashed. Absent: from a Moose that records none.
+      version: z.string().optional(),
     })
     .nullable(),
 });
 export type ClaimedAction = NonNullable<z.infer<typeof claimReplySchema>["action"]>;
+
+/** `POST /executors/v1/versions`: the Deployments of proposals whose version Moose has yet to learn. */
+export const inspectReplySchema = z.object({
+  inspect: z.array(z.object({ id: z.uuid(), namespace: z.string(), name: z.string() })),
+});
+
+/** `POST /executors/v1/versions/{id}`. */
+export const versionSchema = z.strictObject({ version: z.string().regex(/^[0-9a-f]{64}$/) });
 
 /** `POST /executors/v1/results/{id}`. */
 export const resultSchema = z.strictObject({

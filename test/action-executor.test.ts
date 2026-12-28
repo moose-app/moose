@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { refusal } from "../src/action-executor/checks.js";
 import { executorEnv, runExecutor } from "../src/action-executor/executor.js";
 import { createKube } from "../src/action-executor/kube.js";
-import { paramsHash, type ClaimedAction } from "../src/action-executor/protocol.js";
-import { RESTARTED_AT } from "../src/action-executor/restart.js";
+import { CHANGED, paramsHash, type ClaimedAction } from "../src/action-executor/protocol.js";
+import { RESTARTED_AT, templateVersion } from "../src/action-executor/restart.js";
 import { createActionQueue } from "../src/entries/action-queue.js";
 import { createPortServer } from "../src/entries/http.js";
 
@@ -80,6 +80,8 @@ async function listen(handler: Handler): Promise<string> {
 }
 const json = (res: ServerResponse, body: unknown, status = 200) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 
+const noVersions = (req: IncomingMessage, res: ServerResponse) => req.url!.startsWith("/executors/v1/versions") && (json(res, {}, 404), true);
+
 const done = (generation: number) => ({ observedGeneration: generation, replicas: 2, updatedReplicas: 2, availableReplicas: 2 });
 
 /** Runs the executor on one claimed action against a fake API server; `patch` and `get` override its answers. */
@@ -99,6 +101,7 @@ async function execute(o: { action?: ClaimedAction; deployment?: object; patch?:
   const stop = new AbortController();
   const answers = [...(o.results ?? [])];
   const moose = await listen((req, body, res) => {
+    if (noVersions(req, res)) return;
     // Handed out twice: the executor must not run it twice.
     if (req.url === "/executors/v1/claim") return json(res, { action: ++claims <= 2 ? (o.action ?? action()) : null });
     const status = answers.shift();
@@ -139,6 +142,64 @@ describe("the executor against a fake API server", () => {
     expect(writes).toEqual([]);
   });
 
+  const template = (image: string, annotations?: Record<string, string>) => ({ metadata: { labels: { app: "api" }, ...(annotations && { annotations }) }, spec: { containers: [{ name: "api", image }] } });
+
+  it("tells a version from a scale and a restart", () => {
+    const at = (spec: object, generation = 1) => templateVersion({ metadata: { generation }, spec });
+    const one = at({ replicas: 2, template: template("api:1") });
+    expect(at({ replicas: 5, template: template("api:1", { [RESTARTED_AT]: "2026-01-01T00:00:00Z" }) }, 9)).toBe(one);
+    expect(at({ template: { spec: template("api:1").spec, metadata: template("api:1", {}).metadata } })).toBe(one);
+    expect(at({ template: template("api:2") })).not.toBe(one);
+    expect(at({ template: template("api:1", { config: "2" }) })).not.toBe(one);
+  });
+
+  it("restarts the proposed version, and changes nothing on another", async () => {
+    const deployment = { metadata: { generation: 1 }, spec: { replicas: 2, template: template("api:2") }, status: done(1) };
+    const same = await execute({ action: action({ version: templateVersion(deployment) }), deployment });
+    expect(same.writes).toHaveLength(1);
+    const other = await execute({ action: action({ version: templateVersion({ spec: { template: template("api:1") } }) }), deployment });
+    expect(other.result).toEqual({ outcome: "failed", detail: expect.stringContaining(CHANGED) });
+    expect(other.writes).toEqual([]);
+  });
+
+  it("records a proposal's version while a rollout is under watch, and reads nothing it would not restart", async () => {
+    const deployment = { spec: { replicas: 2, template: template("api:1") } };
+    const read: string[] = [];
+    // The claimed action's rollout never finishes.
+    const kube = await listen((req, _body, res) => {
+      read.push(req.url!);
+      json(res, { ...deployment, metadata: { generation: 2 }, status: { observedGeneration: 1 } });
+    });
+    const recorded: [string, unknown][] = [];
+    const claims: unknown[] = [];
+    let asked = false;
+    const stop = new AbortController();
+    const moose = await listen((req, body, res) => {
+      if (req.url === "/executors/v1/claim") {
+        claims.push(body);
+        return json(res, { action: claims.length === 1 ? action() : null });
+      }
+      if (req.url === "/executors/v1/versions") {
+        // Asked once the rollout is under watch.
+        const due = !asked && read.length >= 3;
+        asked ||= due;
+        const t = { id: "22222222-2222-4222-8222-222222222222", namespace: "pay", name: "worker" };
+        return json(res, { inspect: due ? [{ ...t, namespace: "web" }, t] : [] });
+      }
+      if (req.url!.startsWith("/executors/v1/versions/")) recorded.push([req.url!, body]);
+      json(res, {});
+    });
+    const tokenFile = join(await mkdtemp(join(tmpdir(), "exec-")), "token");
+    await writeFile(tokenFile, "sa-token");
+    const run = runExecutor({ ...allow, url: moose, key: "k", kube: createKube({ server: kube, tokenFile }), rolloutMs: 60_000, rolloutPollMs: 20, pollMs: 20, log: quiet, signal: stop.signal });
+    await vi.waitFor(() => expect(recorded).toHaveLength(1), { timeout: 5000 });
+    stop.abort();
+    await run;
+    expect(recorded).toEqual([["/executors/v1/versions/22222222-2222-4222-8222-222222222222", { version: templateVersion(deployment) }]]);
+    expect(claims).toEqual([{ checksVersion: true }]);
+    expect(read.filter((u) => u.includes("/web/"))).toEqual([]);
+  });
+
   it("sends nothing to the cluster for an action it refuses", async () => {
     const { result, calls } = await execute({ action: action({ cluster: "b" }) });
     expect(result).toMatchObject({ outcome: "failed" });
@@ -171,6 +232,7 @@ describe("the executor against a fake API server", () => {
     let posts = 0;
     const stop = new AbortController();
     const moose = await listen((req, _body, res) => {
+      if (noVersions(req, res)) return;
       if (req.url === "/executors/v1/claim") {
         if (++claims > 1) stop.abort();
         return json(res, { action: claims === 1 ? action({ cluster: "b" }) : null });
@@ -187,6 +249,7 @@ describe("the executor against a fake API server", () => {
     const reports: unknown[] = [];
     const calls: string[] = [];
     const moose = await listen((req, body, res) => {
+      if (noVersions(req, res)) return;
       if (req.url === "/executors/v1/claim") {
         stop.abort();
         return json(res, { action: action() });
@@ -206,13 +269,15 @@ describe("the action queue", () => {
   async function queue(over: { claim?: () => Promise<undefined>; draining?: boolean; log?: typeof quiet } = {}) {
     const claim = vi.fn(over.claim ?? (async () => undefined));
     const finish = vi.fn(async (_id: string, executor: string) => executor === "executor:a");
-    const port = createPortServer({ routes: { "/executors/v1/": createActionQueue({ keys, actions: { claim, finish }, isDraining: () => !!over.draining, log: over.log ?? quiet }).route }, log: quiet, name: "relay" });
+    const inspect = vi.fn(async (_cluster: string) => []);
+    const recordVersion = vi.fn(async (_id: string, cluster: string) => cluster === "a");
+    const port = createPortServer({ routes: { "/executors/v1/": createActionQueue({ keys, actions: { claim, finish, inspect, recordVersion }, isDraining: () => !!over.draining, log: over.log ?? quiet }).route }, log: quiet, name: "relay" });
     await port.listen(0, "127.0.0.1");
     servers.push({ close: () => void port.close(0) });
     const url = `http://127.0.0.1:${(port.server.address() as AddressInfo).port}/executors/v1`;
     const post = (path: string, key: string | undefined, body: unknown = {}) =>
       fetch(url + path, { method: "POST", headers: { ...(key && { authorization: `Bearer ${key}` }) }, body: JSON.stringify(body) });
-    return { claim, finish, post };
+    return { claim, finish, inspect, recordVersion, post };
   }
   const result = `/results/${action().id}`;
 
@@ -221,11 +286,26 @@ describe("the action queue", () => {
     expect((await post("/claim", undefined)).status).toBe(401);
     expect((await post("/claim", "c".repeat(32))).status).toBe(401);
     expect(await (await post("/claim", keys.b[0], { cluster: "a" })).json()).toEqual({ action: null });
-    expect(claim.mock.calls).toEqual([["b", "executor:b"]]);
+    // No body: an executor from before versions.
+    expect(claim.mock.calls).toEqual([["b", "executor:b", { checksVersion: false }]]);
     expect((await post(result, keys.b[0], { outcome: "succeeded" })).status).toBe(404);
     expect((await post(result, keys.a[0], { outcome: "succeeded" })).status).toBe(200);
     expect((await post(result, keys.a[0], { outcome: "done" })).status).toBe(400);
     expect(finish).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes versions for the key's cluster only, and tells who checks them", async () => {
+    const { claim, inspect, recordVersion, post } = await queue();
+    await post("/claim", keys.a[0], { checksVersion: true });
+    expect(claim.mock.calls).toEqual([["a", "executor:a", { checksVersion: true }]]);
+    expect((await post("/versions", undefined)).status).toBe(401);
+    expect(await (await post("/versions", keys.b[0])).json()).toEqual({ inspect: [] });
+    expect(inspect.mock.calls).toEqual([["b"]]);
+    const path = `/versions/${action().id}`;
+    expect((await post(path, keys.a[0], { version: "x" })).status).toBe(400);
+    expect((await post(path, keys.b[0], { version: "0".repeat(64) })).status).toBe(404);
+    expect((await post(path, keys.a[0], { version: "0".repeat(64) })).status).toBe(200);
+    expect(recordVersion.mock.calls.at(-1)).toEqual([action().id, "a", "executor:a", "0".repeat(64)]);
   });
 
   it("hands out nothing when the claim fails or it is shutting down", async () => {

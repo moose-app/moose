@@ -23,10 +23,15 @@ export interface Action extends Params {
   approver: string | null;
   decidedAt: Date | null;
   executor: string | null;
+  /** What the Deployment ran at the proposal (the executor's hash of its Pod template). */
+  version: string | null;
+  /** The version may still be recorded. */
+  versionDue: boolean;
 }
 
 export type AuditEvent =
   | "proposed"
+  | "recorded"
   | "approved"
   | "rejected"
   | "refused"
@@ -70,9 +75,12 @@ export interface AuditFilter {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Later, a rollout since the proposal would pass for the proposed version.
+const VERSION_DUE = "created_at > clock_timestamp() - interval '2 minutes'";
+
 const COLUMNS = `id, type, cluster, namespace, name, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
   thread_ts AS "threadTs", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
-  card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor`;
+  card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor, target_version AS version, ${VERSION_DUE} AS "versionDue"`;
 
 export type NewAction = Pick<Action, keyof Params | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs">;
 
@@ -89,6 +97,27 @@ export class PgActions {
   /** Has the checks after it run (actions.verify). */
   async followUp(tx: Tx, id: string, alert: Json | null): Promise<void> {
     await pgTx(tx).query("INSERT INTO action_follow_ups (action_id, alert) VALUES ($1, $2) ON CONFLICT DO NOTHING", [id, alert === null ? null : JSON.stringify(alert)]);
+  }
+
+  /** The cluster's open actions whose version is still awaited. */
+  async unversioned(tx: Tx, cluster: string): Promise<Pick<Action, "id" | "namespace" | "name">[]> {
+    const { rows } = await pgTx(tx).query<Pick<Action, "id" | "namespace" | "name">>(
+      `SELECT id, namespace, name FROM actions WHERE cluster = $1 AND state IN ('pending', 'approved') AND target_version IS NULL
+         AND expires_at > clock_timestamp() AND ${VERSION_DUE} ORDER BY created_at LIMIT 20`,
+      [cluster],
+    );
+    return rows;
+  }
+
+  /** Once: the database refuses a second value. */
+  async setVersion(tx: Tx, id: string, version: string): Promise<void> {
+    await pgTx(tx).query("UPDATE actions SET target_version = $2 WHERE id = $1", [id, version]);
+  }
+
+  /** Why a void action is void, as its audit row says. */
+  async voidReason(tx: Tx, id: string): Promise<string | undefined> {
+    const { rows } = await pgTx(tx).query<{ detail: string | null }>("SELECT detail FROM action_audit WHERE action_id = $1 AND event = 'voided' ORDER BY seq DESC LIMIT 1", [id]);
+    return rows[0]?.detail ?? undefined;
   }
 
   /** `lock`: the row is this transaction's until it ends. */

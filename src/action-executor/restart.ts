@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isProtected } from "./checks.js";
 import { KubeError, type Deployment, type Kube } from "./kube.js";
-import { RESTARTED, type ClaimedAction, type Result } from "./protocol.js";
+import { CHANGED, RESTARTED, type ClaimedAction, type Result } from "./protocol.js";
 
 // Restarting a Deployment as `kubectl rollout restart` does, after a look at its state, then watching the rollout.
 // `unknown` whenever it cannot tell whether the cluster did it, or whether the rollout finished.
@@ -12,6 +13,22 @@ const POLL_MS = 2_000;
 const failed = (detail: string): Result => ({ outcome: "failed", detail });
 const unknown = (detail: string): Result => ({ outcome: "unknown", detail });
 const why = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+
+const sorted = (_: string, v: unknown) =>
+  v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v;
+
+/**
+ * What a Deployment runs: its Pod template, hashed, without the restart annotation. A scale or a restart leaves it;
+ * `metadata.generation` would move on both.
+ */
+export function templateVersion(d: Deployment): string {
+  const template = structuredClone(d.spec?.template ?? {});
+  delete template.metadata?.annotations?.[RESTARTED_AT];
+  // Absent and empty are one.
+  if (template.metadata?.annotations && !Object.keys(template.metadata.annotations).length) delete template.metadata.annotations;
+  if (template.metadata && !Object.keys(template.metadata).length) delete template.metadata;
+  return createHash("sha256").update(JSON.stringify(template, sorted)).digest("hex");
+}
 
 /** Why the Deployment's state forbids the restart, or nothing. */
 function unfit(d: Deployment, approvedAt: string): string | undefined {
@@ -44,6 +61,7 @@ export async function restart(a: ClaimedAction, o: { kube: Kube; rolloutMs: numb
   }
   const no = unfit(before, a.approvedAt);
   if (no) return failed(`nothing was changed: ${no}`);
+  if (a.version && templateVersion(before) !== a.version) return failed(`${CHANGED} (a rollout or an edit of its Pod template); propose it again`);
   if (o.signal.aborted) return failed("nothing was changed: the executor is stopping");
 
   let patched: Deployment;

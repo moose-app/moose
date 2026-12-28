@@ -1,11 +1,11 @@
 import type { Logger } from "pino";
-import { LEASE_MS } from "../action-executor/protocol.js";
+import { CHANGED, LEASE_MS } from "../action-executor/protocol.js";
 import type { ActionsConfig } from "../config/actions.js";
 import { redact } from "../integrations/redact.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { WriteControls, WriteDecision, WriteTarget } from "../store/write-controls.js";
 import { Refused, type WriteControlService } from "../write-controls/service.js";
-import { renderCard, who, type Card } from "./card.js";
+import { quoted, renderCard, who, type Card } from "./card.js";
 import { PgActions, type Action, type AuditEntry, type AuditFilter } from "./store.js";
 import { DEPLOYMENT, NAMESPACE, paramsHash, resolveTarget, RESTART, type Catalogued, type Params } from "./targets.js";
 import type { AlertRef } from "./verify.js";
@@ -16,6 +16,8 @@ import type { AlertRef } from "./verify.js";
 const MAX_REASON = 1000;
 const SWEEP_MS = 60_000;
 const SHOW_WAIT_MS = 3_000;
+// With SHOW_WAIT_MS, inside the executor's 10 s wait for a claim: one answered later is taken and never run.
+const RIGHTS_WAIT_MS = 3_000;
 
 export interface Cards {
   /** Returns the message's ts. */
@@ -68,6 +70,8 @@ export interface Claimed extends Params {
   approver: string;
   approvedAt: Date;
   expiresAt: Date;
+  /** For an executor that checks it. */
+  version?: string;
 }
 
 export type Outcome = "succeeded" | "failed" | "unknown";
@@ -248,39 +252,82 @@ export class ActionService {
     return answer;
   }
 
+  /** The cluster's proposals whose Deployment version its executor is to record. */
+  async inspect(cluster: string): Promise<Pick<Action, "id" | "namespace" | "name">[]> {
+    return this.o.db.transaction((tx) => this.store.unversioned(tx, cluster));
+  }
+
+  /** What `cluster`'s executor saw the Deployment run; false when that is not awaited. */
+  async recordVersion(id: string, cluster: string, executor: string, version: string): Promise<boolean> {
+    return this.o.db.transaction(async (tx) => {
+      const a = await this.store.get(tx, id, true);
+      if (!a || a.cluster !== cluster || (a.state !== "pending" && a.state !== "approved") || a.expired || a.version || !a.versionDue) return false;
+      await this.store.setVersion(tx, a.id, version);
+      await this.store.audit(tx, a, "recorded", executor, `Pod template ${version.slice(0, 12)}`);
+      return true;
+    });
+  }
+
   /**
    * For the cluster's executor: takes the first approved action of `cluster` that may run now and marks it
    * running. The caller has authenticated the executor and bound it to `cluster`. Claimed once: never handed out again.
+   * `checksVersion`: the executor compares the Deployment's version with the recorded one.
    */
-  async claim(cluster: string, executor: string): Promise<Claimed | undefined> {
+  async claim(cluster: string, executor: string, { checksVersion = false } = {}): Promise<Claimed | undefined> {
     const changed: string[] = [];
-    const claimed = await this.o.db.transaction(async (tx): Promise<Claimed | undefined> => {
-      await this.store.lockCluster(tx, cluster);
-      for (const a of await this.store.approved(tx, cluster)) {
-        if (a.expired) {
-          await this.end(tx, a, "expired", "expired", executor);
-          changed.push(a.id);
-          continue;
-        }
-        if ((await this.store.sameTarget(tx, a)).some((b) => b.state === "executing" || b.state === "unknown")) continue;
-        const decision: WriteDecision = paramsHash(a) === a.paramsHash ? await this.o.controls.check(tx, target(a), a.decidedAt!) : { allowed: false, by: "stop", reason: "parameters do not match the approval" };
-        if (!decision.allowed) {
-          if (decision.by === "unavailable") throw new Error(decision.reason);
-          // A freeze ends; a stop voids the approval for good.
-          if (decision.by === "stop") {
-            await this.end(tx, a, "void", "voided", executor, decision.reason);
+    // Whether each approver still may approve: true, false, or undefined when that cannot be read.
+    const rights = new Map<string, boolean | undefined>();
+    const until = Date.now() + RIGHTS_WAIT_MS;
+    let claimed: Claimed | undefined;
+    for (;;) {
+      let ask: Action | undefined;
+      claimed = await this.o.db.transaction(async (tx): Promise<Claimed | undefined> => {
+        await this.store.lockCluster(tx, cluster);
+        for (const a of await this.store.approved(tx, cluster)) {
+          const drop = async (state: "expired" | "void", reason?: string) => {
+            await this.end(tx, a, state, state === "void" ? "voided" : state, executor, reason);
             changed.push(a.id);
+          };
+          if (a.expired) {
+            await drop("expired");
+            continue;
           }
-          continue;
+          if ((await this.store.sameTarget(tx, a)).some((b) => b.state === "executing" || b.state === "unknown")) continue;
+          const decision: WriteDecision = paramsHash(a) === a.paramsHash ? await this.o.controls.check(tx, target(a), a.decidedAt!) : { allowed: false, by: "stop", reason: "parameters do not match the approval" };
+          if (!decision.allowed) {
+            if (decision.by === "unavailable") throw new Error(decision.reason);
+            // A freeze ends; a stop voids the approval for good.
+            if (decision.by === "stop") await drop("void", decision.reason);
+            continue;
+          }
+          if (checksVersion && !a.version) {
+            if (!a.versionDue) await drop("void", "the Deployment's version was not recorded when it was proposed, so a change since cannot be ruled out (the executor was offline or older, or could not read it)");
+            continue;
+          }
+          if (!checksVersion && a.version) {
+            await drop("void", "the cluster's executor can no longer check the Deployment's version (it is older)");
+            continue;
+          }
+          // Asked outside the transaction: a user group is a Slack call.
+          if (!rights.has(a.id)) {
+            ask = a;
+            return undefined;
+          }
+          const may = rights.get(a.id);
+          if (may === false) await drop("void", `its approver is no longer an owner or on-call of ${a.service}`);
+          if (!may) continue;
+          await this.store.set(tx, a.id, "executing", { executor });
+          await this.store.audit(tx, a, "claimed", executor, a.version ? undefined : "the Deployment's version is not checked: the executor is older");
+          changed.push(a.id);
+          const { id, type, namespace, name, requester, expiresAt, version } = a;
+          return { id, type, cluster, namespace, name, paramsHash: a.paramsHash, requester, approver: a.approver!, approvedAt: a.decidedAt!, expiresAt, ...(version && { version }) };
         }
-        await this.store.set(tx, a.id, "executing", { executor });
-        await this.store.audit(tx, a, "claimed", executor);
-        changed.push(a.id);
-        const { id, type, namespace, name, requester, expiresAt } = a;
-        return { id, type, cluster, namespace, name, paramsHash: a.paramsHash, requester, approver: a.approver!, approvedAt: a.decidedAt!, expiresAt };
-      }
-      return undefined;
-    });
+        return undefined;
+      });
+      if (!ask) break;
+      const late = new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.max(0, until - Date.now())).unref());
+      rights.set(ask.id, await Promise.race([this.isApprover(ask.approver!, ask.service), late]));
+    }
     await this.showSoon(changed);
     return claimed;
   }
@@ -293,7 +340,8 @@ export class ActionService {
     const done = await this.o.db.transaction(async (tx) => {
       const a = await this.store.get(tx, id, true);
       if (!a || a.state !== "executing" || a.executor !== executor) return false;
-      await this.end(tx, a, outcome, outcome, executor, detail && redact(detail).text.slice(0, MAX_REASON));
+      const voids = outcome === "failed" && detail?.startsWith(CHANGED);
+      await this.end(tx, a, voids ? "void" : outcome, voids ? "voided" : outcome, executor, detail && redact(detail).text.slice(0, MAX_REASON));
       return true;
     });
     if (done) await this.showSoon([id]);
@@ -323,18 +371,20 @@ export class ActionService {
     return found.matched ? [...found.owner.owners.map((x) => x.slack), found.owner.oncall.slack].filter((x): x is string => !!x) : [];
   }
 
-  /** An owner or on-call of the service, as the catalog has it now. Whatever cannot be read is a no. */
-  private async isApprover(user: string, service: string): Promise<boolean> {
+  /** An owner or on-call of the service, as the catalog has it now; undefined, not a yes, when a group cannot be read. */
+  private async isApprover(user: string, service: string): Promise<boolean | undefined> {
     const listed = this.approvers(service);
     if (listed.includes(user)) return true;
+    let unread = false;
     for (const group of listed.filter((x) => x.startsWith("S"))) {
       try {
         if ((await this.o.groupMembers(group)).includes(user)) return true;
       } catch (err) {
+        unread = true;
         this.o.log.warn({ err, group, service }, "user group not read; its members cannot approve");
       }
     }
-    return false;
+    return unread ? undefined : false;
   }
 
   /** Rewrites cards, but an executor's answer does not wait long for Slack: it gives up after 10 s. */
@@ -356,6 +406,8 @@ export class ActionService {
     return this.o.db.transaction(async (tx) => {
       const a = (await this.store.get(tx, id))!;
       const notes: string[] = [];
+      const why = a.state === "void" ? await this.store.voidReason(tx, id) : undefined;
+      if (why) notes.push(`*Why:* ${quoted(why, 500)}`);
       if (!a.expired && (a.state === "pending" || a.state === "approved")) {
         const others = await this.store.sameTarget(tx, a);
         const decision = await this.o.controls.check(tx, target(a));
