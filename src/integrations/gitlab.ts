@@ -185,6 +185,17 @@ export class GitlabApi {
     return this.found(`${path(project)}/repository/files/${encodeURIComponent(file)}?ref=${encodeURIComponent(ref)}`);
   }
 
+  /** A file's git mode, which the files API leaves out. */
+  async fileMode(project: string, file: string, ref: string): Promise<string | undefined> {
+    const slash = file.lastIndexOf("/");
+    const dir = slash < 0 ? "" : `&path=${encodeURIComponent(file.slice(0, slash))}`;
+    for await (const page of this.pages<{ name: string; mode: string }>(`${path(project)}/repository/tree?ref=${encodeURIComponent(ref)}${dir}`)) {
+      const entry = page.find((e) => e.name === file.slice(slash + 1));
+      if (entry) return entry.mode;
+    }
+    return undefined;
+  }
+
   async commit(project: string, commit: { branch: string; start_sha?: string; commit_message: string; actions: GitlabCommitAction[] }): Promise<{ id: string }> {
     return (await this.call<{ id: string }>(`${path(project)}/repository/commits`, commit)).body;
   }
