@@ -8,7 +8,7 @@ import { redact } from "../src/integrations/redact.js";
 // Pod logs reach the redactor a megabyte at a time: a quadratic pattern would stall the process.
 
 describe("redact on long input", () => {
-  it.each(["a.", "a-", "eyJ-", "token-", "secrets_", "x://", "a://b:", "0://a ", "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA ", "mysql ", "--password ", "<password>", "authorization basic ", "x://a:b@", "@", 'cookie:"a=', "cookie:\\\"a=", '--password "', "mysql -p", "cookie:", "cookie: a", "cookie:a=1;", "set-cookie:['", "密码:", "密码是", "curl ", "curl -u a:", 'curl -u "a:', 'curl "', "curl '", 'curl \\"', 'curl "a" ', "curl a' ", "http_cookie:", "cookie:a;", "\\ncurl ", "\\ncookie:", "token: cookie: ", "token=a/", "token=$(", "token:a\\n", "\\n", "token=\\r\\n", "token=/x/", "token=cookie:", "Set-Cookie: a=1, ", "Cookie:[a=1 ", "redis-cli ", "<password><![CDATA[", '<a name="token" ', "<db.", "${a("])("stays fast on a long run of %j", (unit) => {
+  it.each(["a.", "a-", "eyJ-", "token-", "secrets_", "x://", "a://b:", "0://a ", "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA ", "mysql ", "--password ", "<password>", "authorization basic ", "x://a:b@", "@", 'cookie:"a=', "cookie:\\\"a=", '--password "', "mysql -p", "cookie:", "cookie: a", "cookie:a=1;", "set-cookie:['", "密码:", "密码是", "curl ", "curl -u a:", 'curl -u "a:', 'curl "', "curl '", 'curl \\"', 'curl "a" ', "curl a' ", "http_cookie:", "cookie:a;", "\\ncurl ", "\\ncookie:", "token: cookie: ", "token=a/", "token=$(", "token:a\\n", "\\n", "token=\\r\\n", "token=/x/", "token=cookie:", "Set-Cookie: a=1, ", "Cookie:[a=1 ", "redis-cli ", "<password><![CDATA[", '<a name="token" ', "<password ", '<password a="', "<db.", "${a("])("stays fast on a long run of %j", (unit) => {
     const text = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
     const started = performance.now();
     redact(text);
@@ -44,6 +44,9 @@ describe("redact on long input", () => {
     ["Set-Cookie: a=1", ", "],
     ["Set-Cookie:[a=1]", " cookie:"],
     ["<password><![CDATA[", "]]"],
+    ["<password ", "a "],
+    ["<password ", "\n"],
+    ["<password>x</password", " "],
   ])("stays fast on %j followed by a long run of %j", (head, unit) => {
     const started = performance.now();
     redact(head + unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
