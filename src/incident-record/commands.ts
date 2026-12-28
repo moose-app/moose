@@ -360,6 +360,7 @@ export class IncidentRecordCommands {
     let page: Page | undefined;
     try {
       page = await this.writePage(confluence, r, storageBody(r.doc, name, here.user));
+      await drop(onyx, oldKbId(r.id));
       await onyx.upsert({
         id: kbId(r.id),
         semantic_identifier: page.title,
@@ -367,7 +368,6 @@ export class IncidentRecordCommands {
         metadata: { type: "incident_record", origin: "moose", source_visibility: "public-channel", recorded_by: name(here.user), slack_user: here.user },
         doc_updated_at: new Date().toISOString(),
       });
-      await drop(onyx, oldKbId(r.id));
       await this.o.db.transaction((tx) => this.records.published(tx, r));
     } catch (err) {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));

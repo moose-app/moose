@@ -14,7 +14,7 @@ import { createActionQueue } from "../src/entries/action-queue.js";
 import { createPortServer } from "../src/entries/http.js";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
-const allow = { cluster: "a", actions: ["restart_deployment"], namespaces: ["pay", "moose", "ingress-nginx"], protectedNamespaces: ["chat"] };
+const allow = { cluster: "a", actions: ["restart_deployment"], namespaces: ["pay", "moose", "neotags", "ingress-nginx"], protectedNamespaces: ["chat"] };
 
 function action(over: Partial<ClaimedAction> = {}): ClaimedAction {
   const a = { id: "11111111-1111-4111-8111-111111111111", type: "restart_deployment", cluster: "a", namespace: "pay", name: "api", approver: "U1", approvedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(), ...over };
@@ -28,6 +28,7 @@ describe("what the executor refuses", () => {
     ["an action it does not list", action({ type: "delete_namespace" }), "not allowed"],
     ["a namespace it does not list", action({ namespace: "web" }), "namespace is not allowed"],
     ["Moose, even if listed", action({ namespace: "moose" }), "protected"],
+    ["the old namespace name, even if listed", action({ namespace: "neotags" }), "protected"],
     ["an ingress gateway, even if listed", action({ namespace: "ingress-nginx" }), "protected"],
     ["OpenObserve by name", action({ name: "openobserve-router" }), "protected"],
     ["a gateway by name", action({ name: "traefik" }), "protected"],
