@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyHunks, checkPatch, DENIED_PATHS, parsePatch, pathMatches, secretsIn } from "../src/code-changes/patch.js";
 import { createPublisher, type PublishApi } from "../src/code-changes/publisher.js";
 import type { CodeChange } from "../src/code-changes/store.js";
+import { GitlabApi } from "../src/integrations/gitlab.js";
 import { codeChangesSchema } from "../src/config/code-changes.js";
 import { loadConfig } from "../src/config/index.js";
 import { parseMention } from "../src/entries/gitlab-mention.js";
@@ -271,6 +272,74 @@ describe("publishing", () => {
     const { written, done } = run("values.yaml", { ci: { ".gitlab-ci.yml": "include:\n  - component: gitlab.example.com/group/app-templates/build@1.0\n" } });
     await done;
     expect(written).toHaveLength(2);
+  });
+});
+
+// GitLab's update keeps the mode, so new content for a link is a new target. The files API hides the mode.
+describe("publishing over an existing link", () => {
+  const cfg = codeChangesSchema.parse({ repos: { app: { project: "group/app" } } });
+  const change = { id: "c1", repo: "app", project: "group/app", branch: "moose/c1", targetBranch: "main", requester: "sre", instruction: "x", headSha: null } as CodeChange;
+
+  /** A repository with `conf/link` -> `a`, and the diff git makes when it points elsewhere. */
+  function repository() {
+    const dir = mkdtempSync(join(tmpdir(), "code-changes-link-"));
+    dirs.push(dir);
+    const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
+    const point = (to: string) => {
+      rmSync(join(dir, "conf/link"), { force: true });
+      symlinkSync(to, join(dir, "conf/link"));
+      git("add", "-A");
+    };
+    git("init", "-q");
+    execFileSync("mkdir", [join(dir, "conf")]);
+    point("a");
+    git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD").trim();
+    point("/etc/passwd");
+    const diff = git("diff-index", "--cached", "--no-renames", "--patch", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", base);
+    return { git, base, diff };
+  }
+
+  const index = /^index .*\n/m;
+  it.each([
+    ["as git writes it", (d: string) => d, "links"],
+    ["without the index line", (d: string) => d.replace(index, ""), "links"],
+    ["with a regular file's mode", (d: string) => d.replace(/ 120000$/m, " 100644"), "links"],
+    ["as a deletion of a regular file", (d: string) => d.replace(index, "deleted file mode 100644\n").replace(/^\+(?!\+).*\n\\.*\n/m, "").replace("+1 @@", "+0,0 @@"), "links"],
+  ])("is refused %s", async (_, forge, why) => {
+    const { git, base, diff } = repository();
+    const written: unknown[] = [];
+    const api = {
+      me: async () => ({ id: 1, username: "bot" }),
+      member: async () => ({ state: "active", access_level: 30 }),
+      project: async () => ({ default_branch: "main", visibility: "private" }),
+      branch: async () => undefined,
+      // As GitLab: a link's content is its target.
+      file: async (_p: string, file: string) => (file === "conf/link" ? { content: Buffer.from(git("cat-file", "blob", `${base}:${file}`)).toString("base64"), last_commit_id: base } : undefined),
+      fileMode: async (_p: string, file: string) => git("ls-tree", base, "--", file).split(" ")[0],
+      commit: async (_p: string, c: unknown) => (written.push(c), { id: "b".repeat(40) }),
+    } as unknown as PublishApi;
+    const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: 2 }) });
+    const patch = { base, diff: Buffer.from(forge(diff)).toString("base64") };
+    await expect(publisher.publish(change, { id: "j1", base }, { status: "finished", checks: [], patch }, { gate: async () => undefined, committed: async () => {} })).rejects.toThrow(why);
+    expect(written).toEqual([]);
+  });
+
+  it("reads a file's mode from its directory's tree", async () => {
+    const urls: string[] = [];
+    const api = new GitlabApi({
+      baseUrl: "https://gitlab.example.com",
+      token: "t",
+      fetch: async (url) => {
+        urls.push(String(url));
+        const second = String(url).endsWith("&page=2");
+        return new Response(JSON.stringify([second ? { name: "link", mode: "120000" } : { name: "a", mode: "100644" }]), { headers: { "x-next-page": second ? "" : "2" } });
+      },
+    });
+    expect(await api.fileMode("group/app", "conf/link", "abc")).toBe("120000");
+    expect(urls[0]).toBe("https://gitlab.example.com/api/v4/projects/group%2Fapp/repository/tree?ref=abc&path=conf&per_page=100&page=1");
+    expect(await api.fileMode("group/app", "gone", "abc")).toBeUndefined();
+    expect(urls[2]).toContain("/repository/tree?ref=abc&per_page=");
   });
 });
 
