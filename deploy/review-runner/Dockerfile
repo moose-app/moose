@@ -17,7 +17,7 @@ USER root
 # DEBIAN_ARCHIVE (.github/debian-archive.sh) rebuilds this layer when the archives change.
 ARG DEBIAN_ARCHIVE=unset
 RUN echo "Debian archive: ${DEBIAN_ARCHIVE}" && apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
- && python -m pip uninstall -y pip
+ && /usr/local/bin/python -m pip uninstall -y pip
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /app/package.json /opt/moose/
 COPY --from=build /app/node_modules /opt/moose/node_modules
