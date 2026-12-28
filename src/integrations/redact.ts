@@ -7,7 +7,7 @@ export interface RedactResult {
 const MARK = "[REDACTED]";
 
 // A whole variable or placeholder, nothing appended and no fallback or literal inside: not a secret.
-const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\{[A-Za-z_][\w.]*\((?:[A-Za-z_][\w.]*(?:, ?[A-Za-z_][\w.]*){0,5})?\)\}|\$\$?\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?:(?![^\s"'\x60,;|&<>)\]}\\。，、；！？：）】」』])|(?=[.!?:](?![^\s"'\x60)\]}\\])))`;
+const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\{[A-Za-z_][\w.]*\((?:[A-Za-z_][\w.]*(?:, ?[A-Za-z_][\w.]*){0,5})?\)\}|\$\$?\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
 /**
  * A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. The quote before it may close a
  * flag's string (`"--token " + x`), so a value that begins like the rest of an expression must reach its own quote
@@ -21,48 +21,48 @@ const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`
 /** An XML tag, with or without a namespace. */
 const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})>`;
 
-// The text between `curl` and its flag, on one command: it stops at an unquoted `|`, `;` or `&&`, and at the next
-// `curl`, to stay linear. Each quote is read one way only: as a quoted string if it closes, else as itself.
-const CURL_GAP = [
-  String.raw`(?!curl\b)[^\\"'|;&\r\n]`,
-  String.raw`&(?!&)`,
-  String.raw`"(?:(?:\\.|[^"\\\r\n])*"|(?!(?:\\.|[^"\\\r\n])*"))`,
-  String.raw`'(?:[^'\r\n]*'|(?![^'\r\n]*'))`,
-  String.raw`\\(?:\r?\n|"(?:[^"\\\r\n]*\\"|(?![^"\\\r\n]*\\"))|[^"\r\n])`,
-].join("|");
 const CURL_FLAG = String.raw`(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?:proxy-)?user)(?:[ \t]+|=|["'][ \t]*,[ \t]*)`;
 /** `uid:gid`, as `docker run -u` takes it, is no password. */
 const IDS = String.raw`(?!(?:\\?["'])?\d+(?:\\?["'])?:(?:\\?["'])?\d+(?![^\s"'\x60\\,\]]))`;
 
-/** `curl -u user:password`, the pair quoted whole or each half by itself; the user may be empty. */
+/**
+ * `curl -u user:password`, the pair quoted whole or each half by itself; the user may be empty. The text before the
+ * flag is not parsed, so a later command's `-u a:b` on the line is taken too. It stops at the next `curl`, to stay
+ * linear.
+ */
 const CURL_USERS = [
   // "user:password"
   ...['"', "'"].map((q) => [String.raw`\\?${q}[^\s:"']{0,100}:`, q] as const),
   // user:"password", "user":password
-  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"[^"\s:\\]{0,100}\\?"|\\?'[^'\s:\\]{0,100}\\?'|[^\s:"'\\]{0,100}):${q && String.raw`\\?${q}`}`, q] as const),
+  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"[^"\s:\\]{0,100}\\?"|\\?'[^'\s:\\]{0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const),
 ].map(([user, q]) => {
   const password = q ? String.raw`(?:(?!\\?${q})[^\r\n]){3,}` : String.raw`(?:(?!\\["'])[^\s"'\x60]){3,}`;
-  return new RegExp(String.raw`(\bcurl\b(?:${CURL_GAP}){0,300}?${CURL_FLAG}${IDS}${user})(?!${REFERENCE})${password}`, "g");
+  return new RegExp(String.raw`(\bcurl\b(?:(?!curl\b)(?:[^\r\n]|\\\r?\n)){0,300}?${CURL_FLAG}${IDS}${user})(?!${REFERENCE})${password}`, "g");
 });
 
 // A Chinese label for a password, key or token. The value is ASCII; a quote or comma ends it only where the text
 // around it goes on, and `<` where a Slack link begins.
 const ZH_LABEL = String.raw`(?:密码|口令|密钥|秘钥|令牌)`;
 const ZH_CHAR = String.raw`(?:(?!["'\x60](?:[,}\])\s]|$)|,["'\s]|\\["'nrt]|<(?:https?:|mailto:|[/#@!]))[!-~])`;
+/** Where a sentence goes on: Chinese punctuation, or `.,;:!?` with no more ASCII after it. */
+const ZH_END = String.raw`(?=$|[^!-~]|[.,;:!?](?![!-~]))`;
+/** A braced reference or an ALL_CAPS variable may end a sentence; `$ecret…!` may be a password. */
+const ZH_REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\{\{[^{}"'\r\n]{0,200}\}\}|#?\{[\w.]+\}|\$[A-Z][A-Z0-9_]*|[A-Z]+_[A-Z_]+)${ZH_END}`;
 /** Not a value: a variable or its name, a link, a string concatenation. */
-const ZH_SKIP = String.raw`(?!${REFERENCE}|https?:|["'\x60\\+]|[A-Z]+_[A-Z_]+(?![!-~]))`;
+const ZH_SKIP = String.raw`(?!${REFERENCE}|${ZH_REFERENCE}|https?:|["'\x60\\+])`;
 /** Without a colon, prose names algorithms and formats (`密钥是AES-256`): only a password's mix of characters counts. */
 const mixed = (s: string) => [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9._/:-]/].filter((r) => r.test(s)).length >= 3;
 
-// The pairs of a Cookie or Set-Cookie header: each begins the header (or a later one on the line), follows `;`, or
-// begins the next array item. Attributes, short values, references and code (`f(x)`) stay.
+// The pairs of a Cookie or Set-Cookie header: each begins the header, follows `;`, or begins the next array item.
+// Attributes, short values, references and code (`f(x)`) stay.
 const COOKIE_NAME = String.raw`[\w.[\]!#$%&*+^|~-]+`;
 /** Also `http_cookie`, not `sessionCookie`. */
 const COOKIE_KEY = String.raw`(?<![A-Za-z0-9])(?:set[-_])?cookie(?:\\?["'])?[ \t]*:[ \t]*`;
+const COOKIE_HEADERS = new RegExp(String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ \t]*)?)?)`, "i");
 // A space may separate only where the name follows it at once: skipping quotes and spaces after each would rescan a run.
 function cookiePair(separator: string, space = ""): RegExp {
   return new RegExp(
-    String.raw`((?:(?:^|;|["'\x60],|${COOKIE_KEY}\[?${separator})[\s\\"'\x60]*${space})(?!(?:path|domain|expires|max-age|samesite|str|string)=)${COOKIE_NAME}=(?:\\?")?)(?!${REFERENCE})[^\s"'\x60,;\\<>()[\]]{6,}(?![^\s"'\x60,;\\\]])`,
+    String.raw`((?:(?:^|;|["'\x60],${separator})[\s\\"'\x60]*${space})(?!(?:path|domain|expires|max-age|samesite|str|string)=)${COOKIE_NAME}=(?:\\?")?)(?!${REFERENCE})[^\s"'\x60,;\\<>()[\]]{6,}(?![^\s"'\x60,;\\\]])`,
     "gi",
   );
 }
@@ -71,12 +71,19 @@ const COOKIE_PAIR = cookiePair("");
 const SET_COOKIE_PAIR = cookiePair("|,");
 /** Go prints a header's values as `[a b]`. */
 const LISTED_PAIR = cookiePair("|,", String.raw`|[ \t]`);
-function redactCookies(header: string, rest: string, mark: (pair: string, prefix: string) => string): string {
-  const pair = /set[-_]cookie/i.test(header) ? SET_COOKIE_PAIR : COOKIE_PAIR;
-  if (!header.trimEnd().endsWith("[")) return rest.replace(pair, mark);
-  const close = rest.indexOf("]");
-  const end = close < 0 ? rest.length : close;
-  return rest.slice(0, end).replace(LISTED_PAIR, mark) + rest.slice(end).replace(pair, mark);
+function redactCookies(first: string, rest: string, mark: (pair: string, prefix: string) => string): string {
+  // [before, header, its values, header, …]; the match begins with a header.
+  const parts = (first + rest).split(COOKIE_HEADERS);
+  for (let i = 2; i < parts.length; i += 2) {
+    const header = parts[i - 1]!;
+    const values = parts[i]!;
+    const pair = /set[-_]cookie/i.test(header) ? SET_COOKIE_PAIR : COOKIE_PAIR;
+    const close = values.indexOf("]");
+    const listed = header.trimEnd().endsWith("[") && !/^\\?["'\x60]/.test(values);
+    const end = !listed ? 0 : close < 0 ? values.length : close;
+    parts[i] = values.slice(0, end).replace(LISTED_PAIR, mark) + values.slice(end).replace(pair, mark);
+  }
+  return parts.join("").slice(first.length);
 }
 
 // Ordered: specific token shapes first, then generic assignments, then entropy.
@@ -117,6 +124,18 @@ const PATTERNS: Pattern[] = [
     re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint[0f]?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
+  { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
+  {
+    // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
+    name: "assignment",
+    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,})?/gi,
+    replace: `$1$2${MARK}`,
+    needs: 2,
+  },
+  // The scheme is checked backwards from each `://`, not scanned for from every word.
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"<>|]*)*(@)/gi, replace: `$1${MARK}$2` },
+  // The forms below come last: one that ran earlier could take a key name, such as `password:`, and leave its value to
+  // no other pattern.
   {
     name: "redis-password",
     re: new RegExp(`\\b(redis-cli\\b[^\\r\\n]{0,200}?(?:[ \\t]|["'],[ \\t]*["'])(?:-a|--pass)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE})${value(3)}`, "g"),
@@ -144,7 +163,6 @@ const PATTERNS: Pattern[] = [
     replace: `$1${MARK}`,
     keep: (v) => !mixed(v),
   },
-  { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
   // CDATA may hold `<`. Without its end the match takes the rest of the line and leaves it.
   {
     name: "xml-element",
@@ -161,15 +179,6 @@ const PATTERNS: Pattern[] = [
     ),
     replace: `$1${MARK}`,
   },
-  {
-    // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
-    name: "assignment",
-    re: /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,})?/gi,
-    replace: `$1$2${MARK}`,
-    needs: 2,
-  },
-  // The scheme is checked backwards from each `://`, not scanned for from every word.
-  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"<>|]*)*(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {

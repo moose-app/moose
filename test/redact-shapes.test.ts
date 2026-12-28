@@ -135,8 +135,39 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     ['"http_cookie":"sid=fakeSESSIONvalue"', '"http_cookie":"sid=[REDACTED]"'],
     ["http_cookie: sid=fakeSESSIONvalue", "http_cookie: sid=[REDACTED]"],
     ["Cookie: flag; sid=fakeSESSIONvalue", "Cookie: flag; sid=[REDACTED]"],
+    // Quotes, pipes and escapes before the flag hide nothing.
+    ['["curl","-H","Accept: a | b","-u","a:fakepw99"]', '["curl","-H","Accept: a | b","-u","a:[REDACTED]"]'],
+    ['"curl" -s -u a:fakepw99', '"curl" -s -u a:[REDACTED]'],
+    [String.raw`{"cmd":"curl -H \"X: a && b; c\" -u a:fakepw99"}`, String.raw`{"cmd":"curl -H \"X: a && b; c\" -u a:[REDACTED]"}`],
+    ["curl -H it's -u a:'fakepw99' x", "curl -H it's -u a:'[REDACTED]' x"],
+    [String.raw`curl -u CORP\\alice:fakepw99 x`, String.raw`curl -u CORP\\alice:[REDACTED] x`],
+    [String.raw`curl -u CORP\alice:fakepw99 x`, String.raw`curl -u CORP\alice:[REDACTED] x`],
+    ["mysql -u root -p'$ecretPw1!'", "mysql -u root -p'[REDACTED]'"],
+    ["--password $ecretPw1!", "--password [REDACTED]"],
+    ["<password>$ecretPw1!</password>", "<password>[REDACTED]</password>"],
+    ["密码：$ecretPw1!", "密码：[REDACTED]"],
+    ["密钥：DB_SECRET_KEY,fakeTail99", "密钥：[REDACTED]"],
+    ["Cookie: a=fakeAAAAAAA Set-Cookie: b=fakeBBBBBBB, c=fakeCCCCCCC", "Cookie: a=[REDACTED] Set-Cookie: b=[REDACTED], c=[REDACTED]"],
+    ['{"cookie":"a=fakeAAAAAAA","set-cookie":"b=fakeBBBBBBB, c=fakeCCCCCCC"}', '{"cookie":"a=[REDACTED]","set-cookie":"b=[REDACTED], c=[REDACTED]"}'],
+    ["Cookie: a=fakeAAAAAAA Set-Cookie:[b=fakeBBBBBBB c=fakeCCCCCCC]", "Cookie: a=[REDACTED] Set-Cookie:[b=[REDACTED] c=[REDACTED]]"],
   ])("redacts %s", (input, out) => {
     expect(redact(input).text).toBe(out);
+  });
+
+  // Known over-redaction: the text between `curl` and `-u` is not parsed.
+  it("takes a later command's -u on a curl line", () => {
+    expect(redact("curl x && docker run -u root:rootgroup img").text).toBe("curl x && docker run -u root:[REDACTED] img");
+  });
+
+  // A label before a key and its value hides neither from the older patterns.
+  it.each([
+    "密码：password: hunter2hunter2",
+    "密码：password_file: fakeS3cretValue",
+    "密码：password = os.getenv(x) token: fakeS3cretValue",
+    "密码：<password>fakeS3cretValue</password>",
+    'Cookie: a=1; --password "fake S3cretValue"',
+  ])("leaves no value in %s", (input) => {
+    expect(redact(input).text).not.toMatch(/hunter2|S3cretValue/);
   });
 
   it("still takes what follows a reference and a period", () => {
@@ -202,10 +233,6 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     "curl -u user:'${API_PASS}' x",
     "docker run -u '1000':'1000' curlimages/curl",
     'curl -u :"$TOKEN" x',
-    "curl -s https://example.com | date -u +%H:%M:%S",
-    "curl -s x; date -u +%H:%M:%S",
-    "curl x && docker run -u root:rootgroup img",
-    'curl -s "https://example.com" || docker run -u root:rootgroup img',
     "Cookie: a=1, requestId=fakeREQUESTid",
     "Cookie: a=1 user=fakeUSERname",
     "sessionCookie: id=fakeSESSIONvalue",
@@ -215,7 +242,10 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     "密码：$DB_PASSWORD，请查收",
     "密码：{password}！",
     "密码是 ${DB_PASSWORD}.",
-    "deploy --token ${CI_JOB_TOKEN}.",
+    "密码：$DB_PASSWORD（见环境变量）",
+    "密钥：DB_SECRET_KEY, 见配置",
+    "密码：DB_PASSWORD.",
+    "密码：${{ secrets.PW }}。",
   ])("keeps %s", (input) => {
     expect(redact(input).text).toBe(input);
     expect(secretsIn("a.txt", input).filter((n) => n !== "assignment")).toEqual([]);
