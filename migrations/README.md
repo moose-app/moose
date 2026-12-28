@@ -14,3 +14,18 @@ name order, each in its own transaction, and records them in `schema_migrations`
 - A file runs inside a transaction, so no `CREATE INDEX CONCURRENTLY`.
 - A statement that waits 5 s for a table lock fails the run, so that the bot's queries do not queue behind it; the Job
   retries.
+- Every table keeps its rows' tenant ([design 025](../docs/design/025-tenancy.md)); `test/tenant.test.ts` fails
+  without it. A new table, with its keys starting at `tenant_id`:
+
+  ```sql
+  CREATE TABLE notes (
+    tenant_id text NOT NULL DEFAULT coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default')
+      CHECK (tenant_id ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
+    key text NOT NULL,
+    PRIMARY KEY (tenant_id, key)
+  );
+  ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY tenant ON notes
+    USING (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default'))
+    WITH CHECK (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), ''), 'default'));
+  ```

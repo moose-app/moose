@@ -29,6 +29,12 @@ export class DatabaseUnavailable extends Error {
 
 const open = new AsyncLocalStorage<{ owner: object; done: boolean }>();
 
+/** Whether this code runs inside a transaction that has not ended. */
+export function inOpenTransaction(): boolean {
+  const scope = open.getStore();
+  return !!scope && !scope.done;
+}
+
 /** For Transactor implementations: runs `fn` as `owner`'s transaction, refusing a nested one. */
 export function inTransaction<T>(owner: object, fn: () => Promise<T>): Promise<T> {
   const outer = open.getStore();

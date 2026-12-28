@@ -22,6 +22,22 @@ psql "$ADMIN_URL" -c '\password moose_owner' -c '\password moose_app'
 
 A change that makes a table append-only revokes `UPDATE` and `DELETE` on it from `moose_app` in its own migration.
 
+### Tenants
+
+Every table has a `tenant_id`, and row level security shows the bot only the rows of its transaction's tenant
+([design 025](design/025-tenancy.md)). Only the tenant `default` exists, so nothing changes in use.
+
+- The policies hold for `moose_app` because it does not own the tables. They do **nothing** for the tables' owner and the
+  members of its role, a superuser, or an account with `BYPASSRLS`. The bot logs `the database account bypasses row
+  level security` when it runs as one of those: give it `moose_app`.
+- `moose_owner`, and the administrator as its member, see every tenant's rows, as migrations and backups need.
+- An account of your own for reading, neither of those, sees the default tenant unless it sets `app.tenant_id`.
+  `pg_dump` with such an account fails rather than leave rows out.
+- The migration that adds this takes every table's lock at once, for a moment and without reading the tables. Under a
+  long transaction, such as a running `pg_dump`, it gives up after 5 s and the Job retries: run it outside the backup.
+- Afterwards, run `ANALYZE` once as `moose_owner`: until a table is analyzed, PostgreSQL underestimates how many rows
+  the policy lets through. Autovacuum gets there by itself on the tables that change.
+
 ## Configuration
 
 ```yaml
