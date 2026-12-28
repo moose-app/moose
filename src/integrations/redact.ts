@@ -21,8 +21,8 @@ function value(min: number): string {
 const ESCAPE = String.raw`(?<=\\[nrt])`;
 
 const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`;
-/** An XML tag, with or without a namespace. */
-const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})>`;
+/** An XML tag, with or without a namespace and attributes; the bound keeps it linear. */
+const XML_TAG = String.raw`<((?:[\w.-]{1,60}:)?${SECRET_TAG})(?:[ \t][^<>\r\n]{0,300})?(?<!/)>`;
 
 const CURL_FLAG = String.raw`(?:[ \t]|["'],[ \t]*["'])(?:-[A-Za-z]{0,6}[uU]|--(?:proxy-)?user)(?:[ \t]+|=|["'][ \t]*,[ \t]*)`;
 /** `uid:gid`, as `docker run -u` takes it, is no password. */
@@ -141,7 +141,7 @@ const PATTERNS: Pattern[] = [
     re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint[0f]?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
     replace: `$1${MARK}`,
   },
-  { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
+  { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2[ \\t]*>)`, "gi"), replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
@@ -186,7 +186,7 @@ const PATTERNS: Pattern[] = [
   // CDATA may hold `<`. Without its end the match takes the rest of the line and leaves it.
   {
     name: "xml-element",
-    re: new RegExp(String.raw`(${XML_TAG}<!\[CDATA\[)(?!${REFERENCE})(?:(?!\]\]>)[^\r\n])+(\]\]></\2>)?`, "gi"),
+    re: new RegExp(String.raw`(${XML_TAG}<!\[CDATA\[)(?!${REFERENCE})(?:(?!\]\]>)[^\r\n])+(\]\]></\2[ \t]*>)?`, "gi"),
     replace: `$1${MARK}$3`,
     needs: 3,
   },
