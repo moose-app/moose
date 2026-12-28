@@ -6,6 +6,17 @@ export interface RedactResult {
 
 const MARK = "[REDACTED]";
 
+// A whole variable or placeholder, nothing appended and no fallback or literal inside: not a secret.
+const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
+/**
+ * A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. The quote before it may close a
+ * flag's string (`"--token " + x`), so a value that begins like the rest of an expression must reach its own quote
+ * without a space.
+ */
+function value(min: number): string {
+  const quoted = (q: string) => String.raw`(?<=(?<!\\)${q})(?:(?![\s+),])[^${q}\r\n]{${min},}|[+),][^${q}\s]{${min - 1},}(?=${q}))`;
+  return String.raw`(?:(?<=\\")(?:[^"\\\r\n]|\\[^"\r\n]){${min},}|(?<=\\')[^'\\\r\n]{${min},}|${quoted('"')}|${quoted("'")}|(?<!["'])(?!-)(?:(?!\\["'])[^\s"'\x60]){${Math.max(min, 4)},})`;
+}
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
 // (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
@@ -21,6 +32,21 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
   { name: "gitlab-token", re: /\bgl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g },
   { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)?/g, needs: 1 },
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
+  // The next few skip a value that only names a variable or a placeholder: the publish check reads them too.
+  { name: "basic-auth", re: /\b(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/_-]{6,}={0,2}/gi, replace: `$1${MARK}` },
+  {
+    // A quoted value runs to its quote; `","` is the next item of an argv array.
+    name: "password-flag",
+    re: new RegExp(`(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=|[\\w-]{1,40}[:=](?![^\\s"']))${value(6)}`, "gi"),
+    replace: `$1${MARK}`,
+  },
+  {
+    // `-p<password>` means a password to the MySQL tools only; `-p3306:3306` publishes a port.
+    name: "mysql-password",
+    re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint0?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
+    replace: `$1${MARK}`,
+  },
+  { name: "xml-element", re: new RegExp(`(<(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)>)(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2>)`, "gi"), replace: `$1${MARK}` },
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
@@ -29,7 +55,7 @@ const PATTERNS: { name: string; re: RegExp; replace?: string; needs?: number }[]
     needs: 2,
   },
   // The scheme is checked backwards from each `://`, not scanned for from every word.
-  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(@)/gi, replace: `$1${MARK}$2` },
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"<>|]*)*(@)/gi, replace: `$1${MARK}$2` },
 ];
 
 function entropy(s: string): number {
