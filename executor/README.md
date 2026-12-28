@@ -250,7 +250,7 @@ All settings are environment variables.
 ## Deploy as a sidecar
 
 The neotags Helm chart adds it with `executor.enabled: true` and every
-setting below (README "CI / deploy"). To run it as a sidecar of the neotags
+setting below ([docs/deployment.md](../docs/deployment.md)). To run it as a sidecar of the neotags
 Pod in some other way, give it the following settings:
 
 - **Image:** this image, built for `linux/amd64` and `linux/arm64`.
