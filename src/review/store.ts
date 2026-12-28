@@ -1,3 +1,4 @@
+import { redact } from "../integrations/redact.js";
 import { randomUUID } from "node:crypto";
 import { pgTx } from "../db/index.js";
 import { PURGE_BATCH, RETENTION_DAYS } from "../sessions/pg.js";
@@ -61,12 +62,12 @@ export async function putReview(tx: Tx, r: Review): Promise<void> {
 }
 
 export async function findings(tx: Tx, project: string, iid: number): Promise<StoredFinding[]> {
-  return (
-    await pgTx(tx).query<StoredFinding>(
-      "SELECT id, path, line, header, content, code, head_sha AS sha, confidence, state, verdict FROM review_findings WHERE project = $1 AND mr_iid = $2 ORDER BY created_at, id",
-      [project, iid],
-    )
-  ).rows;
+  const { rows } = await pgTx(tx).query<StoredFinding>(
+    "SELECT id, path, line, header, content, code, head_sha AS sha, confidence, state, verdict FROM review_findings WHERE project = $1 AND mr_iid = $2 ORDER BY created_at, id",
+    [project, iid],
+  );
+  // Redacted again: a file is read with today's patterns, and a row may carry an older version's.
+  return rows.map((r) => ({ ...r, code: redact(r.code).text }));
 }
 
 export async function addFinding(tx: Tx, r: Pick<Review, "project" | "mrIid" | "headSha">, f: Omit<StoredFinding, "id" | "verdict" | "sha">): Promise<string> {
