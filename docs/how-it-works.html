@@ -208,7 +208,7 @@ html { scroll-padding-top: 64px; }
 <div class="wrap">
   <header>
     <button class="themebtn" id="theme" type="button">◐ Theme</button>
-    <h1>How Moose (neotags) works</h1>
+    <h1>How Moose works</h1>
     <p>Moose is a teammate bot. Requests come in from Slack, OpenObserve or a schedule, Moose decides what to do, does the work with an LLM and tools behind code-enforced guards, and posts the result back. Pick a flow to follow one request from start to finish, or click any box to see what it does.</p>
   </header>
 
@@ -386,7 +386,7 @@ html { scroll-padding-top: 64px; }
             <tr><td>Runner keys (<code>jobQueue.runners.&lt;name&gt;.keyFromEnv</code>, <code>nextKeyFromEnv</code> while rotating)</td><td>Each job runner's claims, heartbeats and results</td><td>One runner to Moose's relay</td></tr>
           </tbody>
         </table></div>
-        <p class="src">They come from the <code>neotags-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/neotags/values.yaml</code>.</p>
+        <p class="src">They come from the <code>moose-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/moose/values.yaml</code>.</p>
     </section>
     <section class="sub" id="llm-gateways" aria-labelledby="llm-gateways-h">
       <h3 id="llm-gateways-h"><a class="anchor" href="#llm-gateways">LLM gateways and cost</a></h3>
@@ -396,7 +396,7 @@ html { scroll-padding-top: 64px; }
           <li><b>Keys only from env.</b> The config file never holds a key. Startup fails when a model names a gateway not in <code>llm.gateways</code>, or when a gateway some model uses has an empty or missing key env var. An unused gateway needs no key.</li>
           <li><b>Providers and failover.</b> Each gateway actually used gets its own provider and key; the default keeps the keyless placeholder behaviour. Chains, circuit breakers and failover still work per model, so a failing model fails over to the next model in the chain, even on another gateway.</li>
           <li><b>Cost.</b> <code>llm.models.&lt;key&gt;.cost</code> is optional, USD per 1M tokens (<code>input</code>, <code>output</code>, <code>cacheRead</code>, <code>cacheWrite</code>), default all 0. It fills the model's price in the LLM client.</li>
-          <li><b>Kubernetes.</b> Put extra gateway keys in <code>neotags-secrets</code>; the chart exposes every key in that Secret to the <code>neotags</code> container (<code>envFrom: secretRef</code>), so no chart value is needed. Name each key with the <code>LLM_</code> prefix (<code>apiKeyEnv</code> must match <code>^LLM_[A-Z0-9_]+$</code>). A gateway key can also come from AWS Secrets Manager (<code>AWS_SECRETS_MANAGER_SECRET_IDS</code>; JSON keyed by the env var name), read at startup like the other secrets.</li>
+          <li><b>Kubernetes.</b> Put extra gateway keys in <code>moose-secrets</code>; the chart exposes every key in that Secret to the <code>moose</code> container (<code>envFrom: secretRef</code>), so no chart value is needed. Name each key with the <code>LLM_</code> prefix (<code>apiKeyEnv</code> must match <code>^LLM_[A-Z0-9_]+$</code>). A gateway key can also come from AWS Secrets Manager (<code>AWS_SECRETS_MANAGER_SECRET_IDS</code>; JSON keyed by the env var name), read at startup like the other secrets.</li>
         </ul>
         <p class="src">Code: <code>src/config/index.ts</code> (<code>llm.gateways</code>, <code>llm.models</code>), <code>src/llm/models.ts</code>.</p>
     </section>
@@ -404,7 +404,7 @@ html { scroll-padding-top: 64px; }
 
   <section class="doc" id="builtin" aria-labelledby="builtin-h">
     <h2 id="builtin-h"><a class="anchor" href="#builtin">Built-in flows</a></h2>
-    <p class="lede">What Moose does out of the box: how to turn each flow on, what you can change, and what stays in code. To add a capability of your own, see <a href="#extend">Extend Moose</a>. Config keys are in <code>config/neotags.example.yaml</code>; in the Helm chart they go under <code>config:</code>.</p>
+    <p class="lede">What Moose does out of the box: how to turn each flow on, what you can change, and what stays in code. To add a capability of your own, see <a href="#extend">Extend Moose</a>. Config keys are in <code>config/moose.example.yaml</code>; in the Helm chart they go under <code>config:</code>.</p>
     <ul class="subnav"><li><a href="#flows-summary">At a glance</a></li><li><a href="#flow-kb">Knowledge base</a></li><li><a href="#flow-ticket">Jira tickets</a></li><li><a href="#flow-o2">O2 panel</a></li><li><a href="#flow-triage">Alert triage</a></li><li><a href="#flow-peers">Team agents</a></li><li><a href="#flow-clusters">Cluster reads</a></li><li><a href="#flow-admission">Alert admission</a></li><li><a href="#flow-routines">Routines</a></li></ul>
 
     <section class="sub" id="flows-summary" aria-labelledby="flows-summary-h">
@@ -429,7 +429,7 @@ html { scroll-padding-top: 64px; }
       <h3 id="flow-kb-h"><a class="anchor" href="#flow-kb">Knowledge base: kb-collect, kb-files, kb-ask</a></h3>
       <p>Three code skills: save a thread, save its attached files, answer from what was saved. Code drives each one, and the LLM only writes text. Follow them in the <a href="#overview" data-flow="collect">📝 Save a thread</a> and <a href="#overview" data-flow="ask">❓ Ask the KB</a> flows.</p>
       <ul>
-        <li><b>On by default</b> once <code>onyx</code> and the LLM are set (<code>ONYX_API_KEY</code>; kb-ask needs the key's search permission). <code>skills.disabled</code> or env <code>NEOTAGS_DISABLED_SKILLS</code> leaves any of the three out.</li>
+        <li><b>On by default</b> once <code>onyx</code> and the LLM are set (<code>ONYX_API_KEY</code>; kb-ask needs the key's search permission). <code>skills.disabled</code> or env <code>MOOSE_DISABLED_SKILLS</code> leaves any of the three out.</li>
         <li><b>Files:</b> <code>attachments</code> sets the size and count limits; <code>attachments.enabled: false</code> turns kb-files off and kb-collect ignores files.</li>
         <li><b>Private channels</b> are recorded only with <code>slack.allowPrivateChannels</code>; DMs never.</li>
         <li><b>Model:</b> the <code>summary</code> chain in <code>llm.chains</code>, budgets in <code>llm.outputTokens</code> (<code>summary</code>, <code>fileSummary</code>, <code>answer</code>).</li>
@@ -632,19 +632,19 @@ Answer with what is wrong, the evidence, and what you could not check.</pre>
   credentials:                       <span class="c"># injected by the executor's proxy, never seen by the command</span>
     - { name: STATUS_TOKEN, hosts: [status.example.com], header: Authorization }
   limits: { cpu: 0.5, mem: 256Mi, timeoutSec: 30 }</pre>
-            <p>This also needs <code>executor.enabled: true</code> (which sets <code>sandbox.backend: local</code>), and the credential's value as a file in <code>executor.credentialsSecret</code>, never in <code>neotags-secrets</code>. The run gets a <code>run_skill_command</code> tool, called with <code>{ pack, argv, stdin }</code>. A declaration that breaks the rules is dropped at load, and the pack then can't run anything.</p>
+            <p>This also needs <code>executor.enabled: true</code> (which sets <code>sandbox.backend: local</code>), and the credential's value as a file in <code>executor.credentialsSecret</code>, never in <code>moose-secrets</code>. The run gets a <code>run_skill_command</code> tool, called with <code>{ pack, argv, stdin }</code>. A declaration that breaks the rules is dropped at load, and the pack then can't run anything.</p>
             <p class="src">Rules: <code>docs/agent-runs.md</code> "Command execution", <code>src/guardrails/sandbox.ts</code>, <code>executor/README.md</code>.</p>
           </li>
 
           <li id="pack-mount">
             <h4>Mount it</h4>
             <p>Packs come from a ConfigMap made outside the chart. ConfigMap keys can't hold <code>/</code>, so each file gets a flat key, mapped back to its path with <code>items</code>.</p>
-<pre>kubectl -n &lt;ns&gt; create configmap neotags-skills \
+<pre>kubectl -n &lt;ns&gt; create configmap moose-skills \
   --from-file=ops-check.SKILL.md=ops-check/SKILL.md \
   --from-file=ops-check.queries.md=ops-check/references/queries.md</pre>
 <pre><span class="c"># values.yaml</span>
 skillPacks:
-  configMap: neotags-skills
+  configMap: moose-skills
   items:
     - { key: ops-check.SKILL.md,   path: ops-check/SKILL.md }
     - { key: ops-check.queries.md, path: ops-check/references/queries.md }
@@ -652,7 +652,7 @@ skillPacks:
 config:
   skillPacks:
     packs: [ops-check]               <span class="c"># load the whole pack</span></pre>
-            <p>Packs are read once at startup, mounted read-only at <code>/etc/neotags/skills</code>. <code>helm upgrade</code> restarts the Pod when the ConfigMap changed; with a GitOps tool, bump <code>revision</code> instead.</p>
+            <p>Packs are read once at startup, mounted read-only at <code>/etc/moose/skills</code>. <code>helm upgrade</code> restarts the Pod when the ConfigMap changed; with a GitOps tool, bump <code>revision</code> instead.</p>
           </li>
 
           <li id="pack-data">
@@ -691,7 +691,7 @@ config:
               <li><b>Logs:</b> <code>skill packs loaded</code> lists <code>ops-check</code>; any <code>skill packs: …</code> warning says what was skipped.</li>
               <li><b>Help:</b> an empty <code>@moose</code> lists every offered route with its description.</li>
               <li><b>Try it:</b> <code>@moose health of checkout?</code> (trigger) and <code>@moose is checkout ok?</code> (LLM pick). Moose adds ⏳, then answers in the thread.</li>
-              <li><b>Traces:</b> the <code>intent</code> span shows <code>neotags.intent.route=ops-check</code> and <code>via=trigger|llm</code>; the run is under <code>route ops-check</code>, with an <code>execute_tool</code> span per tool call.</li>
+              <li><b>Traces:</b> the <code>intent</code> span shows <code>moose.intent.route=ops-check</code> and <code>via=trigger|llm</code>; the run is under <code>route ops-check</code>, with an <code>execute_tool</code> span per tool call.</li>
             </ul>
           </li>
         </ol>

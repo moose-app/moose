@@ -220,7 +220,7 @@ describe("propose_restart", () => {
 
 describe("the executors' keys in the config", () => {
   const [KEY_A, KEY_B] = ["a".repeat(40), "b".repeat(40)];
-  const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", DB: "postgres://x", A_KEY: KEY_A, A_NEXT: KEY_B, R_KEY: "r".repeat(40) };
+  const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", DB: "postgres://x", A_KEY: KEY_A, A_NEXT: KEY_B, R_KEY: "r".repeat(40) };
   const yaml = (more = "") => `
 database: { urlFromEnv: DB }
 catalog: { path: c.yaml }
@@ -246,7 +246,7 @@ ${more}`;
 });
 
 // Against a real PostgreSQL, as test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 
 describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
   const name = `act_${randomBytes(6).toString("hex")}`;

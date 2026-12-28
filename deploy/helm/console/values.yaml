@@ -1,12 +1,12 @@
 replicaCount: 1
 image:
-  repository: ""     # required: the image build-console-image.yml pushes (neotags-console)
+  repository: ""     # required: the image build-console-image.yml pushes (moose-console)
   tag: ""            # required
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
 publicUrl: ""        # required: the origin users open, e.g. https://console.example.com
-apiUrl: ""           # required: the bot's in-cluster port, e.g. http://neotags:3001
+apiUrl: ""           # required: the bot's in-cluster port, e.g. http://moose:3001
 oidc:
   issuer: ""         # required
   clientId: ""       # required; redirect URI <publicUrl>/auth/callback

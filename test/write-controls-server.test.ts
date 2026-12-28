@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "../src/db/migrate.js";
 
 // The wiring of src/server.ts: the bot as a process, against a real PostgreSQL, with fakes for what it calls.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 const freePort = () =>
@@ -95,13 +95,13 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
 `,
     );
     const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], {
-      env: { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, KEY_T: tasksKey, DATABASE_URL: url },
+      env: { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, KEY_T: tasksKey, DATABASE_URL: url },
     });
     bots.push(bot);
     let out = "";
     bot.stdout!.on("data", (d) => (out += d));
     bot.stderr!.on("data", (d) => (out += d));
-    await until(() => out.includes("neotags started"), () => out);
+    await until(() => out.includes("moose started"), () => out);
 
     const slack = async (body: string, type: string) => {
       const t = Math.floor(Date.now() / 1000);
@@ -153,6 +153,6 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
     expect(await bot.api("/stop", { reason: "r" })).toHaveProperty("stopId");
     // The task API shares the port and /api/v1/, and the port has metrics without agent runs.
     expect(await bot.tasks()).toBe(200);
-    expect(await bot.metrics()).toContain("neotags_db_schema_ready 1");
+    expect(await bot.metrics()).toContain("moose_db_schema_ready 1");
   }, 60_000);
 });

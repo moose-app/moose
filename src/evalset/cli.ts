@@ -12,7 +12,7 @@ import { compare, replayAll, type Results } from "./replay.js";
 const USAGE = `usage:
   evalset export --bucket B --dev DIR --holdout DIR --holdout-from YYYY-MM-DD
   evalset outcome --bucket B --record triage/DAY/NAME --kind ${OUTCOME_KINDS.join("|")} [--ref TEXT]
-  evalset replay --cases DIR --out FILE [--name VERSION]     (NEOTAGS_CONFIG and the bot's env: the version under test)
+  evalset replay --cases DIR --out FILE [--name VERSION]     (MOOSE_CONFIG and the bot's env: the version under test)
   evalset compare A.json B.json`;
 
 export async function evalsetMain(argv: string[]): Promise<number> {

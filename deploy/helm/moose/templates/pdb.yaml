@@ -8,11 +8,11 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "neotags.fullname" $ }}
-  labels: {{- include "neotags.labels" $ | nindent 4 }}
+  name: {{ include "moose.fullname" $ }}
+  labels: {{- include "moose.labels" $ | nindent 4 }}
 spec:
   minAvailable: {{ .minAvailable }}
   selector:
-    matchLabels: {{- include "neotags.selectorLabels" $ | nindent 6 }}
+    matchLabels: {{- include "moose.selectorLabels" $ | nindent 6 }}
 {{- end }}
 {{- end }}

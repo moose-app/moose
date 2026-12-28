@@ -136,7 +136,7 @@ describe("the executor against a fake API server", () => {
     ["scaled to zero", { spec: { replicas: 0 } }],
     ["being deleted", { metadata: { deletionTimestamp: "2026-01-01T00:00:00Z" } }],
     ["restarted after this was approved", { spec: { template: { metadata: { annotations: { [RESTARTED_AT]: new Date(Date.now() + 1000).toISOString() } } } } }],
-    ["protected", { metadata: { labels: { "app.kubernetes.io/name": "neotags" } } }],
+    ["protected", { metadata: { labels: { "app.kubernetes.io/name": "moose" } } }],
   ])("changes nothing on a Deployment that is %s", async (why, deployment) => {
     const { result, writes } = await execute({ deployment });
     expect(result).toMatchObject({ outcome: "failed", detail: expect.stringContaining(why) });

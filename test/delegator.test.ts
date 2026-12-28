@@ -40,7 +40,7 @@ const makeCfg = (over: Record<string, unknown> = {}, peersOver: Record<string, u
     {
       SLACK_BOT_TOKEN: "x",
       SLACK_SIGNING_SECRET: "y",
-      NEOTAGS_CONFIG: "f",
+      MOOSE_CONFIG: "f",
       PEER_NET_KEY: "n".repeat(32),
       PEER_A_KEY: "a".repeat(32),
       PEER_B_KEY: "b".repeat(32),
@@ -331,7 +331,7 @@ describe("Delegator.call", () => {
     expect(h.sign).toHaveBeenCalledWith(
       expect.objectContaining({ peer: "net", skill: "qa", taskId, contextId: baseCall().contextId, deadlineSec: 60 }),
     );
-    expect(h.metrics.render()).toContain('neotags_peer_tasks_total{peer="net",outcome="completed"} 1');
+    expect(h.metrics.render()).toContain('moose_peer_tasks_total{peer="net",outcome="completed"} 1');
     const serialised = JSON.stringify(h.lines);
     expect(serialised).not.toContain("AKIAIOSFODNN7EXAMPLE");
     expect(serialised).not.toContain("retry counter");
@@ -339,14 +339,14 @@ describe("Delegator.call", () => {
 
     const spans = await flushed();
     const submit = spans.find((s) => s.name === "peer_submit net")!;
-    expect(submit.attributes).toMatchObject({ "neotags.peer.task_id": taskId, "gen_ai.conversation.id": baseCall().contextId });
+    expect(submit.attributes).toMatchObject({ "moose.peer.task_id": taskId, "gen_ai.conversation.id": baseCall().contextId });
     const task = spans.find((s) => s.name === "invoke_agent net")!;
     expect(task.attributes).toMatchObject({
-      "neotags.peer.name": "net",
-      "neotags.peer.skill": "qa",
-      "neotags.peer.task_id": taskId,
-      "neotags.peer.state": "completed",
-      "neotags.peer.attempts": 1,
+      "moose.peer.name": "net",
+      "moose.peer.skill": "qa",
+      "moose.peer.task_id": taskId,
+      "moose.peer.state": "completed",
+      "moose.peer.attempts": 1,
     });
     expect(task.attributes["gen_ai.input.messages"]).toBeUndefined();
     expect(task.attributes["gen_ai.output.messages"]).toBeUndefined();
@@ -386,7 +386,7 @@ describe("Delegator.call outcomes", () => {
       choices: [{ label: "prod", params: { tenant: "prod" } }],
       durationMs: 500,
     });
-    expect(h.metrics.render()).toContain('neotags_peer_tasks_total{peer="net",outcome="needs_input"} 1');
+    expect(h.metrics.render()).toContain('moose_peer_tasks_total{peer="net",outcome="needs_input"} 1');
   });
 
   it("maps failed, rejected and canceled with their reason", async () => {
@@ -398,7 +398,7 @@ describe("Delegator.call outcomes", () => {
       const h = harness();
       const out = await runToFinal(h, kind, { payload: { reason: "bad token" } });
       expect(out).toMatchObject({ state, reason: "bad token", taskId: expect.any(String), durationMs: 500 });
-      expect(h.metrics.render()).toContain(`neotags_peer_tasks_total{peer="net",outcome="${state}"} 1`);
+      expect(h.metrics.render()).toContain(`moose_peer_tasks_total{peer="net",outcome="${state}"} 1`);
     }
   });
 
@@ -422,9 +422,9 @@ describe("Delegator.call outcomes", () => {
     expect(rec!.state).toBe("canceled");
     expect(rec!.reason).toBe("timeout");
     expect(h.lines.filter(([, m]) => m === "peer task ended")).toHaveLength(1);
-    expect(h.metrics.render()).toContain('neotags_peer_tasks_total{peer="net",outcome="timeout"} 1');
+    expect(h.metrics.render()).toContain('moose_peer_tasks_total{peer="net",outcome="timeout"} 1');
     const task = (await flushed()).find((s) => s.name === "invoke_agent net")!;
-    expect(task.attributes["neotags.peer.state"]).toBe("timeout");
+    expect(task.attributes["moose.peer.state"]).toBe("timeout");
   });
 
   it("reports the real attempt count on timeout even though polling only reads state", async () => {
@@ -439,7 +439,7 @@ describe("Delegator.call outcomes", () => {
     const [logFields] = h.lines.find(([, m]) => m === "peer task ended")!;
     expect(logFields).toMatchObject({ state: "timeout", attempts: 1 });
     const task = (await flushed()).find((s) => s.name === "invoke_agent net")!;
-    expect(task.attributes["neotags.peer.attempts"]).toBe(1);
+    expect(task.attributes["moose.peer.attempts"]).toBe(1);
   });
 
   it("cancels on abort and reports canceled", async () => {
@@ -454,13 +454,13 @@ describe("Delegator.call outcomes", () => {
     const rec = await h.store.get("net", taskId);
     expect(rec!.state).toBe("canceled");
     expect(rec!.reason).toBe("aborted");
-    expect(h.metrics.render()).toContain('neotags_peer_tasks_total{peer="net",outcome="canceled"} 1');
+    expect(h.metrics.render()).toContain('moose_peer_tasks_total{peer="net",outcome="canceled"} 1');
   });
 
   it("refuses as unavailable when the peer is down, busy when the queue is full, and context_busy on a live context", async () => {
     const down = harness();
     expect(await down.delegator.call(baseCall())).toEqual({ state: "unavailable", reason: expect.stringContaining("C-NET") });
-    expect(down.metrics.render()).toContain('neotags_peer_tasks_total{peer="net",outcome="unavailable"} 1');
+    expect(down.metrics.render()).toContain('moose_peer_tasks_total{peer="net",outcome="unavailable"} 1');
     expect(down.sleep).not.toHaveBeenCalled();
 
     const full = harness();
@@ -477,7 +477,7 @@ describe("Delegator.call outcomes", () => {
       sleep: full.sleep,
     });
     expect(await busyDelegator.call(baseCall({ contextId: "other-ctx" }))).toMatchObject({ state: "busy" });
-    expect(full.metrics.render()).toContain('neotags_peer_tasks_total{peer="net",outcome="busy"} 1');
+    expect(full.metrics.render()).toContain('moose_peer_tasks_total{peer="net",outcome="busy"} 1');
 
     const ctx = harness();
     await up(ctx.store);
@@ -528,7 +528,7 @@ describe("Delegator.call outcomes", () => {
     const h = harness();
     h.submitSpy.mockRejectedValueOnce(new PeerStoreUnavailable("redis down"));
     expect(await h.delegator.call(baseCall())).toEqual({ state: "unavailable", reason: "the peer task store is unavailable" });
-    expect(h.metrics.render()).toContain('neotags_peer_tasks_total{peer="net",outcome="unavailable"} 1');
+    expect(h.metrics.render()).toContain('moose_peer_tasks_total{peer="net",outcome="unavailable"} 1');
   });
 
   it("keeps polling through a store outage and reports a timeout at the local deadline", async () => {

@@ -10,7 +10,7 @@ import { PgWriteControls } from "../src/write-controls/postgres.js";
 import { writeControlsContract } from "./contracts/store.js";
 
 // Against a real PostgreSQL, as test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 describe.skipIf(!admin)("write controls on PostgreSQL", () => {

@@ -9,7 +9,7 @@ import type { NewEvent } from "../src/store/inbox.js";
 import { inboxContract } from "./contracts/store.js";
 
 // Against a real PostgreSQL, as test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const event = (sessionId: string, dedupeKey: string = randomUUID()): NewEvent => ({ source: "slack", dedupeKey, sessionId, kind: "message", payload: { text: "a\u0000b" } });

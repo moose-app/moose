@@ -3,7 +3,7 @@ dist
 dist-runner
 .env
 *.log
-config/neotags.yaml
+config/moose.yaml
 .claude/
 __pycache__/
 *.pyc

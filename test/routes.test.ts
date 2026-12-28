@@ -28,7 +28,7 @@ const log = pino({ level: "silent" });
 const BOT = "UBOT";
 const triageReply = (user = BOT): SlackMessage => ({
   ts: "101", userId: user, userName: "moose", text: "Verdict: real", files: [], bot: true,
-  metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: "f1", record: "triage/2026/12/10/f1" } },
+  metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: "f1", record: "triage/2026/12/10/f1" } },
 });
 const alertRoot: SlackMessage = {
   ts: "100", userName: "o2", text: "Alert: checkout 5xx", files: [], bot: true, metadata: { event_type: "o2_alert", event_payload: {} },
@@ -83,7 +83,7 @@ function setup(
   } as unknown as RunManager;
   const signingKey = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
   const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: signingKey },
+    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: signingKey },
     () =>
       `skillPacks:\n  packs: [ops-check]\nmcp:\n${o.mcp ?? '  servers: [{ name: o2-prod, url: "https://mcp.example.com/mcp", allowTools: [SearchSQL] }]'}\n${o.routes ?? ""}`,
   );
@@ -119,7 +119,7 @@ describe("route triggers", () => {
   });
 
   it("takes no configured triggers for triage-group, and no agent route of that name", () => {
-    const load = (yaml: string) => () => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => yaml);
+    const load = (yaml: string) => () => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => yaml);
     expect(load("routes:\n  triage-group: { triggers: ['^a$'] }\n")).toThrow(/triage-group takes no triggers/);
     expect(load("routes:\n  triage-group: { description: d, packs: [p] }\nskillPacks: { packs: [p] }\n")).toThrow(/a built-in route takes only triggers/);
   });
@@ -182,7 +182,7 @@ describe("routing in a triage channel's thread", () => {
   });
 
   it("doesn't bind a thread whose only bot reply is a follow-up's", async () => {
-    const followUpOnly: SlackMessage = { ...triageReply(), metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: "f1", followup: true } } };
+    const followUpOnly: SlackMessage = { ...triageReply(), metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: "f1", followup: true } } };
     const s = setup({ messages: [alertRoot, followUpOnly], llm: ['{"route":"none"}'] });
     await s.router.handle(s.task("why?"));
     expect(s.system()).not.toMatch(/triage-followup/);
@@ -558,7 +558,7 @@ describe("agent routes", () => {
 describe("routes config", () => {
   const load = (yaml: string) => () =>
     loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
       () => `skillPacks:\n  packs: [ops-check]\nmcp:\n  servers: [{ name: o2-prod, url: "https://mcp.example.com/mcp", allowTools: [SearchSQL] }]\n${yaml}`,
     );
 

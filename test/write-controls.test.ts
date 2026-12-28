@@ -315,7 +315,7 @@ describe("the write controls API", () => {
 
 describe("write controls configuration", () => {
   const load = (yaml: string) =>
-    loadConfig({ NEOTAGS_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x", READ_KEY: "r".repeat(32) }, () => yaml);
+    loadConfig({ MOOSE_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x", READ_KEY: "r".repeat(32) }, () => yaml);
   const db = "database: { urlFromEnv: DB }\n";
 
   it("reads freezes in their own time zone", () => {

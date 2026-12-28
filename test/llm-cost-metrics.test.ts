@@ -16,7 +16,7 @@ import { startTelemetry } from "../src/telemetry/index.js";
 const exporter = new InMemorySpanExporter();
 const telemetry = startTelemetry({ exporter })!;
 
-const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", LLM_CLAUDE_API_KEY: "sk-test" };
+const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", LLM_CLAUDE_API_KEY: "sk-test" };
 const yaml = `llm:
   baseUrl: https://llm.example.com/v1
   gateways:
@@ -89,16 +89,16 @@ describe("LLM gateway and cost telemetry", () => {
 
     await telemetry.flush();
     const [span] = exporter.getFinishedSpans().filter((s) => s.name === "chat claude-sonnet");
-    expect(span!.attributes["neotags.llm.gateway"]).toBe("claude");
-    expect(span!.attributes["neotags.llm.cost_usd"]).toBeCloseTo(0.00701);
+    expect(span!.attributes["moose.llm.gateway"]).toBe("claude");
+    expect(span!.attributes["moose.llm.cost_usd"]).toBeCloseTo(0.00701);
 
     const page = metricsPage();
     const labels = 'model="claude-sonnet",gateway="claude"';
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="input"}`)).toBe(1000);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="output"}`)).toBe(500);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="cache_read"}`)).toBe(100);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="cache_write"}`)).toBe(50);
-    expect(metricValue(page, `neotags_llm_cost_usd_total{${labels}}`)).toBeCloseTo(0.00701);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="input"}`)).toBe(1000);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="output"}`)).toBe(500);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="cache_read"}`)).toBe(100);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="cache_write"}`)).toBe(50);
+    expect(metricValue(page, `moose_llm_cost_usd_total{${labels}}`)).toBeCloseTo(0.00701);
   });
 
   it("counts tokens for an unpriced model without recording a cost attribute or series", async () => {
@@ -110,16 +110,16 @@ describe("LLM gateway and cost telemetry", () => {
 
     await telemetry.flush();
     const [span] = exporter.getFinishedSpans().filter((s) => s.name === "chat flash-model");
-    expect(span!.attributes["neotags.llm.gateway"]).toBe("default");
-    expect(span!.attributes["neotags.llm.cost_usd"]).toBeUndefined();
+    expect(span!.attributes["moose.llm.gateway"]).toBe("default");
+    expect(span!.attributes["moose.llm.cost_usd"]).toBeUndefined();
 
     const page = metricsPage();
     const labels = 'model="flash-model",gateway="default"';
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="input"}`)).toBe(40);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="output"}`)).toBe(4);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="cache_read"}`)).toBe(0);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="cache_write"}`)).toBe(0);
-    expect(metricValue(page, `neotags_llm_cost_usd_total{${labels}}`)).toBeUndefined();
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="input"}`)).toBe(40);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="output"}`)).toBe(4);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="cache_read"}`)).toBe(0);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="cache_write"}`)).toBe(0);
+    expect(metricValue(page, `moose_llm_cost_usd_total{${labels}}`)).toBeUndefined();
   });
 
   it("records a runner agent turn's model, gateway, tokens and cost on spans and /metrics", async () => {
@@ -173,13 +173,13 @@ describe("LLM gateway and cost telemetry", () => {
     await telemetry.flush();
     const [span] = exporter.getFinishedSpans().filter((s) => s.name === "chat agent-gw-model");
     expect(span!.attributes["gen_ai.request.model"]).toBe("agent-gw-model");
-    expect(span!.attributes["neotags.llm.gateway"]).toBe("claude");
-    expect(span!.attributes["neotags.llm.cost_usd"]).toBeCloseTo((100 * 2 + 20 * 10) / 1e6);
+    expect(span!.attributes["moose.llm.gateway"]).toBe("claude");
+    expect(span!.attributes["moose.llm.cost_usd"]).toBeCloseTo((100 * 2 + 20 * 10) / 1e6);
 
     const page = metricsPage();
     const labels = 'model="agent-gw-model",gateway="claude"';
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="input"}`)).toBe(100);
-    expect(metricValue(page, `neotags_llm_tokens_total{${labels},kind="output"}`)).toBe(20);
-    expect(metricValue(page, `neotags_llm_cost_usd_total{${labels}}`)).toBeCloseTo((100 * 2 + 20 * 10) / 1e6);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="input"}`)).toBe(100);
+    expect(metricValue(page, `moose_llm_tokens_total{${labels},kind="output"}`)).toBe(20);
+    expect(metricValue(page, `moose_llm_cost_usd_total{${labels}}`)).toBeCloseTo((100 * 2 + 20 * 10) / 1e6);
   }, 15_000);
 });

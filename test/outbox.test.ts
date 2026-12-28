@@ -30,7 +30,7 @@ const TEST_EN = "slack:C0TEST:all:en";
 const PAGE = "confluence:OPS:456";
 
 const cfgFor = () =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
+  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
 outbox:
   slack: { allowedChannels: [C0TEST, C0TEAM, C0OWNER], testChannel: C0TEST }
   confluence: { baseUrl: "https://wiki.example.com/wiki", allowedSpaces: [OPS], testParent: "999" }
@@ -389,10 +389,10 @@ describe("outbox: Slack", () => {
     const deliver = spans.filter((s) => s.name === "deliver slack" && s.spanContext().traceId === traceId);
     expect(deliver).toHaveLength(2);
     for (const s of deliver) expect(s.parentSpanContext?.spanId).toBe(root.spanContext().spanId);
-    const zh = deliver.find((s) => s.attributes["neotags.delivery.target"] === TEAM_ZH)!;
-    expect(zh.attributes).toMatchObject({ "neotags.delivery.sink": "slack", "neotags.delivery.outcome": "failed", "neotags.delivery.failed_step": "file", "neotags.delivery.steps": ["message"] });
-    const en = deliver.find((s) => s.attributes["neotags.delivery.target"] === TEST_EN)!;
-    expect(en.attributes).toMatchObject({ "neotags.delivery.outcome": "ok", "neotags.delivery.steps": ["message"], "neotags.delivery.link": expect.stringContaining("C0TEST") });
+    const zh = deliver.find((s) => s.attributes["moose.delivery.target"] === TEAM_ZH)!;
+    expect(zh.attributes).toMatchObject({ "moose.delivery.sink": "slack", "moose.delivery.outcome": "failed", "moose.delivery.failed_step": "file", "moose.delivery.steps": ["message"] });
+    const en = deliver.find((s) => s.attributes["moose.delivery.target"] === TEST_EN)!;
+    expect(en.attributes).toMatchObject({ "moose.delivery.outcome": "ok", "moose.delivery.steps": ["message"], "moose.delivery.link": expect.stringContaining("C0TEST") });
     const lines = h.logs.filter((l) => l.msg === "delivery target finished").map((l) => l.obj);
     expect(lines).toEqual([
       expect.objectContaining({ routine: "daily", period: P, target: TEAM_ZH, sink: "slack", outcome: "failed", step: "file", steps: ["message"] }),

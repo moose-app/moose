@@ -49,7 +49,7 @@ async function freePort(): Promise<number> {
 
 describe("job queue config", () => {
   const load = (config: string, env: Record<string, string> = {}) =>
-    loadConfig({ NEOTAGS_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://db", ...env }, () => config);
+    loadConfig({ MOOSE_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://db", ...env }, () => config);
   const config = "database: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] }, b: { keyFromEnv: B, kinds: [review] } } }";
 
   it("gives each runner its own key and kinds", () => {
@@ -67,8 +67,8 @@ describe("job queue config", () => {
   });
 });
 
-// As test/database.test.ts: NEOTAGS_TEST_DATABASE_URL, a superuser.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// As test/database.test.ts: MOOSE_TEST_DATABASE_URL, a superuser.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 
 const pgInbox = new PgInbox();
 /** The real inbox, whose `add` a test can make fail. */
@@ -174,7 +174,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     const relay = await freePort();
     const api = await freePort();
     writeFileSync(config, `slack: { port: ${await freePort()} }\npeerRelay: { port: ${relay} }\ndatabase: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }\no2Gateway: { port: ${api} }\ntasksApi: { callers: { console: { keyFromEnv: T } } }`);
-    const env = { PATH: process.env.PATH, NEOTAGS_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, A: KEYS.codeA, T: TASKS_KEY };
+    const env = { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, A: KEYS.codeA, T: TASKS_KEY };
     const server = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     cleanups.push(() => server.kill("SIGKILL"));
     const id = await enqueue();

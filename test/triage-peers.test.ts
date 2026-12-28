@@ -66,7 +66,7 @@ triage:
     - { baseUrl: ${BASE}/, orgs: { default: o2 } }
   burst: { quietSec: 0 }
 `;
-const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" };
 const cfg = loadConfig(env, () => cfgYaml);
 const PACKS = ["issue-triage-moose", "shared-pack", "extra-pack"];
 const log = pino({ level: "silent" });
@@ -429,7 +429,7 @@ describe("triage peers", () => {
     expect(lines.filter(([m]) => m === "triage: answer cites only agent evidence; confidence lowered")).toHaveLength(1);
     const roots = (await flushed()).filter((s) => s.name === "triage");
     expect(roots).toHaveLength(1);
-    expect(roots[0]!.attributes["neotags.triage.confidence"]).toBe("low");
+    expect(roots[0]!.attributes["moose.triage.confidence"]).toBe("low");
     expect(roots[0]!.events.map((e) => e.name)).toContain("consult.agent_only");
   });
 

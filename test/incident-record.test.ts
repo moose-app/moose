@@ -64,7 +64,7 @@ it("escapes what goes into the page", () => {
 });
 
 it("is off by default, needs its targets, and is never the model's choice", () => {
-  const load = (config: string) => loadConfig({ NEOTAGS_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://x" }, () => config);
+  const load = (config: string) => loadConfig({ MOOSE_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://x" }, () => config);
   expect(load("{}").incidentRecord.enabled).toBe(false);
   expect(() => load("incidentRecord: { enabled: true }")).toThrow(/needs database[\s\S]*onyx[\s\S]*outbox\.confluence/);
   const full = (space: string) => `
@@ -96,8 +96,8 @@ it("says when a thread is longer than one read gives", async () => {
   expect(got.truncated).toBe(true);
 });
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 
 describe.skipIf(!admin)("incident records on PostgreSQL", () => {
   const name = `t_${randomBytes(6).toString("hex")}`;

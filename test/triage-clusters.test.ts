@@ -20,7 +20,7 @@ import { MemoryArtifactStore } from "../src/artifacts/index.js";
 
 // A triage whose cluster could not be read says so in its reply, by code, whatever the model wrote.
 
-const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" };
 const cfg = loadConfig(env, () => `
 mcp: { servers: [{ name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] }] }
 o2Gateway: { enabled: true }

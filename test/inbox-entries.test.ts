@@ -17,12 +17,12 @@ import { FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
 
 // Slack mentions and alerts through the inbox, sessions and reply outbox. Against a real PostgreSQL, as
 // test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ALERT_TS = "1796549775.000001";
 
 describe("inbox config", () => {
-  const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" };
+  const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" };
   it("is off by default and needs the database when on", () => {
     expect(loadConfig(env, () => "bot: { name: moose }").inbox).toMatchObject({ slack: false, triage: false });
     expect(() => loadConfig(env, () => "inbox: { triage: true }")).toThrow(/needs database/);
@@ -119,7 +119,7 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     await idle();
     let all = await posts();
     expect(all).toHaveLength(1);
-    expect(all[0]).toMatchObject({ thread_ts: ALERT_TS, metadata: { event_type: "neotags_triage" } });
+    expect(all[0]).toMatchObject({ thread_ts: ALERT_TS, metadata: { event_type: "moose_triage" } });
     expect(all[0]!.text).toContain("summary from full");
     expect(all[0]!.blocks).toContain("triage.rate.up");
     expect(await sql(url, "SELECT key FROM session_keys WHERE key LIKE 'alert:%'")).toHaveLength(1);
@@ -404,8 +404,8 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     await p.mention("Ev1", "1796549901.000001", "hello");
     await idle();
     const other = new InboxWorker({ db: p.db, inbox: new PgInbox(), holder: "other", log: pino({ level: "silent" }), concurrency: 1, settleMs: 0 });
-    const count = () => other.render([p.durable.worker]).filter((l) => l.startsWith("neotags_inbox_wait_seconds_count"));
-    await expect.poll(count).toEqual(["neotags_inbox_wait_seconds_count 1"]);
+    const count = () => other.render([p.durable.worker]).filter((l) => l.startsWith("moose_inbox_wait_seconds_count"));
+    await expect.poll(count).toEqual(["moose_inbox_wait_seconds_count 1"]);
   });
 
   it("says triage is unavailable, once, when the database is down, and leaves a mention for Slack to resend", async () => {

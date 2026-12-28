@@ -13,8 +13,8 @@ import { fireDueTimers } from "../src/timers/index.js";
 import { PgTimers } from "../src/timers/store.js";
 import { replyOutboxContract, timersContract } from "./contracts/store.js";
 
-// The reply outbox and timers on a real PostgreSQL (see database.test.ts for NEOTAGS_TEST_DATABASE_URL).
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// The reply outbox and timers on a real PostgreSQL (see database.test.ts for MOOSE_TEST_DATABASE_URL).
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const log = { info: () => {}, warn: () => {}, error: () => {} };
 
 describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_000 }, () => {

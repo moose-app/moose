@@ -1,12 +1,12 @@
-# neotags — Design 001: Knowledge Collection (Slack → Onyx)
+# Moose — Design 001: Knowledge Collection (Slack → Onyx)
 
 Status: **Draft v2 (decisions in §12)** · Date: 2026-10-18
 
 ## 1. Context
 
-neotags is a self-hosted agent teammate (Slack + GitHub/GitLab bot) running in our EKS cluster, a self-hosted alternative to Claude Tag. It is the "Slack bot" box of the L2/L3 *Agentic SRE Platform* diagram: Slack events in, SRE Agent (pi-agent-core) in the middle, Onyx and observability tools behind it.
+Moose is a self-hosted agent teammate (Slack + GitHub/GitLab bot) running in our EKS cluster, a self-hosted alternative to Claude Tag. It is the "Slack bot" box of the L2/L3 *Agentic SRE Platform* diagram: Slack events in, SRE Agent (pi-agent-core) in the middle, Onyx and observability tools behind it.
 
-The bot's display name is configurable (`@neotags`, `@moose`, ...). Nothing in the code may hardcode it.
+The bot's display name is configurable (`@moose`, `@ops`, ...). Nothing in the code may hardcode it.
 
 Long-term capabilities (not in this design): incident triage, online troubleshooting, MR/PR review, daily summaries, general delegated tasks.
 
@@ -34,7 +34,7 @@ Non-goals (v1)
 ## 3. Architecture
 
 ```
- Slack ──Events API (HTTP)──▶ ┌──────────────── neotags (Deployment in EKS) ────────────────┐
+ Slack ──Events API (HTTP)──▶ ┌──────────────── moose (Deployment in EKS) ────────────────┐
  (mention, button click)      │ 1 Slack gateway   verify signature, ack <3s, dedupe event_id │
                               │        │ enqueue (in-process queue v1)                       │
                               │ 2 Router          strip mention, pick skill                  │
@@ -100,12 +100,12 @@ Document shape (**verified against Onyx `v5.0.0-beta.1` source**, `backend/onyx/
 ```jsonc
 {
   "document": {
-    "id": "neotags-slack-<channel_id>-<thread_ts>",   // deterministic ⇒ idempotent upsert
+    "id": "moose-slack-<channel_id>-<thread_ts>",   // deterministic ⇒ idempotent upsert
     "semantic_identifier": "<title>",
     "source": "ingestion_api",
     "sections": [{ "text": "<markdown>", "link": "<slack thread permalink>" }],
     "metadata": { "type": "incident", "services": [...], "tags": [...], "channel": "#sre-oncall",
-                  "recorded_by": "<display name>", "origin": "neotags" },
+                  "recorded_by": "<display name>", "origin": "moose" },
     "doc_updated_at": "<iso8601>"
   }
 }
@@ -115,7 +115,7 @@ Document shape (**verified against Onyx `v5.0.0-beta.1` source**, `backend/onyx/
 - **Undo** calls delete by the same ID.
 - Always include the Slack permalink so readers can reach the source discussion.
 - Verified API facts: `POST /onyx-api/ingestion` upserts by `document.id` and returns `{document_id, already_existed}`; `DELETE /onyx-api/ingestion/{id}` only deletes docs created via the ingestion API. `metadata` values must be strings or lists of strings (we stringify everything). `source` may be omitted. `doc_updated_at` defaults to now.
-- Auth: the endpoints require the **`MANAGE_CONNECTORS`** permission, so neotags needs an Onyx API key/service account holding it (least privilege: scoped to the target cc-pair if group scoping is available in 5.0).
+- Auth: the endpoints require the **`MANAGE_CONNECTORS`** permission, so Moose needs an Onyx API key/service account holding it (least privilege: scoped to the target cc-pair if group scoping is available in 5.0).
 - Target: `cc_pair_id` defaults to **1, the public default pair**, which matches "visible to everyone" for now. For OIDC-based ACLs later, create a dedicated cc-pair and set `cc_pair_id` in config. Delete/re-ingest must use a principal with EDIT access to the doc's cc-pair(s).
 - Visibility: ingestion-API docs land in a dedicated connector/cc-pair; document-set and who can see it is decided in Q3. Until ACLs exist, entries are visible to everyone who can search the KB, so v1 records **public channels** by default; private channels are an explicit opt-in (`slack.allowPrivateChannels`, see §8). DMs and group DMs are never recorded.
 
@@ -150,7 +150,7 @@ Mention detection uses the bot's **user ID**, so renaming the bot (Slack app dis
 - Ingress → Slack Events API endpoint (`slack.mode: events-http`, needs a public HTTPS URL; if that is not acceptable, `slack.mode: socket` needs only egress and keeps just `/healthz` on the port).
 - Secrets (Slack bot token, signing secret, Onyx key, LLM gateway key) via our existing secret mechanism; IRSA for any AWS access.
 - Stateless in v1: no database. Add Postgres/Redis when we need sessions, schedules or durable queues.
-- Observability: structured JSON logs, Prometheus metrics (`neotags_tasks_total{skill,status}`, latency, LLM tokens, Onyx errors), shipped through the existing L1 stack.
+- Observability: structured JSON logs, Prometheus metrics (`moose_tasks_total{skill,status}`, latency, LLM tokens, Onyx errors), shipped through the existing L1 stack.
 - Helm chart in `deploy/`; GitLab CI via the repo's standard pipeline.
 
 ## 8. Security & audit
@@ -259,21 +259,21 @@ Triggers (inbound)                          Outputs (outbound)
 
 ## 14. Onyx live check (2026-10-18)
 
-- Verified against a staging Onyx 5.0 beta instance (cc-pair `1`, same as our existing Confluence ingestor). The API key is kept out of the repo; neotags gets its own key via a K8s Secret.
+- Verified against a staging Onyx 5.0 beta instance (cc-pair `1`, same as our existing Confluence ingestor). The API key is kept out of the repo; Moose gets its own key via a K8s Secret.
 - Read-only `GET /api/ingestion` with the key returned **200** and lists existing Confluence docs, so the key has `MANAGE_CONNECTORS`.
 - The gateway exposes the ingestion API at **`/api/ingestion`** (`/onyx-api/ingestion` returns 404). The config therefore uses `onyx.ingestion_path: /api/ingestion`; POST/DELETE (`/api/ingestion/{id}`) follow the same prefix and will be confirmed by the milestone 3 write test.
-- Doc IDs from other ingestors are namespaced (`confluence-<id>`); ours are `neotags-slack-...`, so no collisions and they're easy to filter.
+- Doc IDs from other ingestors are namespaced (`confluence-<id>`); ours are `moose-slack-...`, so no collisions and they're easy to filter.
 
 ## 15. Remaining open questions
 
-- Ask for a **separate API key for neotags** (recommended, so it can be revoked independently).
+- Ask for a **separate API key for Moose** (recommended, so it can be revoked independently).
 - `kubectl` in my shell is broken (`_aws_sso_ensure` missing); not needed for v1 development.
 
 ## 16. Attachments and Q&A (added 2026-10-20)
 
 Two skills plus a hook into kb-collect; no gateway changes.
 
-- **Collect.** `kb-files` (explicit: "save these files") and `kb-collect` (automatically, for files in the recorded thread) call `collectFiles`: `SlackReader.download` -> `extract` -> `redact` -> Onyx upsert. One KB entry per file, id `neotags-file-<slack file id>` (idempotent). Sections carry a location label ("Page 3-4", "Sheet: Budget", "Slide 2"), and the link is the Slack file permalink. Metadata: `type: attachment`, `file_name`, `file_type`, `channel`, `shared_by`, `thread_doc` (when collected with a thread), plus the usual `origin`, `source_visibility`. Same channel policy as threads (`checkChannel`): public by default, private opt-in, never DMs. The thread entry lists its files; one Undo removes the thread entry and its files.
+- **Collect.** `kb-files` (explicit: "save these files") and `kb-collect` (automatically, for files in the recorded thread) call `collectFiles`: `SlackReader.download` -> `extract` -> `redact` -> Onyx upsert. One KB entry per file, id `moose-file-<slack file id>` (idempotent). Sections carry a location label ("Page 3-4", "Sheet: Budget", "Slide 2"), and the link is the Slack file permalink. Metadata: `type: attachment`, `file_name`, `file_type`, `channel`, `shared_by`, `thread_doc` (when collected with a thread), plus the usual `origin`, `source_visibility`. Same channel policy as threads (`checkChannel`): public by default, private opt-in, never DMs. The thread entry lists its files; one Undo removes the thread entry and its files.
 - **Searchable by meaning, not just by words.** Tables (XLSX sheets, CSV/TSV) are rendered as self-describing records (`Role: Compute6 | Inband: 100.82.3.4 | ...`, empty cells dropped, header repeated per row), so a hit on one row, or one chunk of a long sheet, still says which value is which column. Each file also gets a **catalogue entry** from one tool-less LLM call (`attachments.summarize`, default on): description, contents (sheets/sections/columns), key facts and tags, written from the redacted text plus the Slack message the file came with. It is stored as the entry's first section (with the sharing message) ahead of the file's own text; metadata carries `tags` and `summarized`. Long files are sampled evenly across their length (the summary says when it saw an excerpt). A failed summary never blocks indexing. The thread entry lists each file with its description.
 - **Extraction is in-process** (unpdf, mammoth, exceljs, jszip), so redaction and limits stay in our code and the ingestion API is unchanged. Supported: PDF, DOCX, XLSX/XLSM (visible sheets, formula results), PPTX (slides + speaker notes), text-like files, HTML (including pages that render from a script: JS object/array literals such as `const ITEMS = [...]` are *parsed, never executed*, and flattened to labelled records with their group path; positional rows take column names from a same-width `<thead>`). PDF text has running headers/footers (lines repeated on many pages) and table-of-contents lines removed, and keeps `[Page n]` markers; table structure and figures/diagrams are not preserved (no OCR). Unsupported types are refused *before* downloading, with a reason shown to the user.
 - **Safety.** The bot token is sent only to `https://*.slack.com`, redirects are not followed, downloads are size-capped while streaming, OOXML zip central directories are checked for absurd unpacked sizes, extracted text is capped (`attachments.maxTextChars`), and the Slack-supplied file name is escaped in replies. File content is untrusted: it is never given to an LLM with tools, and ask-time answers are escaped so documents cannot cause Slack pings.
@@ -288,7 +288,7 @@ One Onyx document per Slack file, written by `collectFiles` (`src/skills/kb-file
 
 ```jsonc
 {
-  "id": "neotags-file-F0ABC123",                    // Slack file id: stable, so re-saving updates; Undo deletes by it
+  "id": "moose-file-F0ABC123",                    // Slack file id: stable, so re-saving updates; Undo deletes by it
   "semantic_identifier": "Denver SRE subnet IP record.xlsx",   // title shown in Onyx and in our citations
   "sections": [
     { "text": "<file name>\nXLSX file shared by Ann in #sre-network (thread: <permalink>)\n\n"
@@ -299,9 +299,9 @@ One Onyx document per Slack file, written by `collectFiles` (`src/skills/kb-file
     { "text": "Sheet: VM\n...", "link": "<Slack file permalink>" }
   ],
   "metadata": { "type": "attachment", "file_name": "...", "file_type": "xlsx", "channel": "#sre-network",
-                "shared_by": "Ann", "recorded_by": "Ann", "slack_user": "U1", "origin": "neotags",
+                "shared_by": "Ann", "recorded_by": "Ann", "slack_user": "U1", "origin": "moose",
                 "source_visibility": "public-channel", "schema_version": "2", "truncated": "false",
-                "summarized": "true", "tags": ["network", "ip"], "thread_doc": "neotags-slack-C1-1760000000.000100" },
+                "summarized": "true", "tags": ["network", "ip"], "thread_doc": "moose-slack-C1-1760000000.000100" },
   "doc_updated_at": "<time of the Slack message that carried the file>"
 }
 ```
@@ -311,7 +311,7 @@ Rules that keep it retrievable:
 - **Sections are self-contained.** Onyx chunks and embeds each section on its own, so every section carries its own location and labels: `Sheet: <name>` with `Column: value` records (header repeated per row), `[Page n]` for PDF, `Slide n` for PPTX, `[Group > Subgroup]` for data embedded in HTML. A chunk never depends on a header that lives in another chunk.
 - **Section 0 is the catalogue** (file name, who shared it and where, summary, contents, key facts, the sharing message). Without a summary (disabled or failed) the same header line is prepended to the first text section instead, and `summarized` is `"false"`.
 - **Every section links to the Slack file**, which is what `kb-ask` cites.
-- **Metadata values are strings or lists of strings** (Onyx requirement). `tags` come from the summary; `thread_doc` is set only when the file was collected with `kb-collect`, and points at the thread entry `neotags-slack-<channel>-<thread_ts>`, which in turn lists its files and their descriptions. The link is informational: search does not follow it, and metadata is not yet used as a search filter.
+- **Metadata values are strings or lists of strings** (Onyx requirement). `tags` come from the summary; `thread_doc` is set only when the file was collected with `kb-collect`, and points at the thread entry `moose-slack-<channel>-<thread_ts>`, which in turn lists its files and their descriptions. The link is informational: search does not follow it, and metadata is not yet used as a search filter.
 - **`schema_version`** (now `2`) lets entries be found and re-generated when this layout changes. Version 1 had no catalogue section and rendered tables as pipe-joined rows.
 - **Redaction** is applied to every section and to the summary before upsert; file names and metadata are not scanned.
 - **Size limits:** extracted text is capped at `attachments.maxTextChars` (`truncated: "true"` when hit); files over `attachments.maxFileMb` are not read.

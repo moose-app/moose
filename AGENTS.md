@@ -4,7 +4,7 @@ Guidance for AI coding agents (and humans) working in this repo.
 
 ## What this is
 
-neotags is a self-hosted agent teammate for Slack (GitHub/GitLab later). Mention it (`@moose ...`, name is configurable) to delegate work. The first feature in progress is **knowledge collection**: summarize a Slack thread and store it in an Onyx knowledge base.
+Moose is a self-hosted agent teammate for Slack (GitHub/GitLab later). Mention it (`@moose ...`, name is configurable) to delegate work. The first feature in progress is **knowledge collection**: summarize a Slack thread and store it in an Onyx knowledge base.
 
 Read first: docs/design/*.md (architecture, decisions, open questions). `docs/architecture.html` is the current architecture diagram; update it (source: `docs/architecture.json`) when components or flows change. It is rendered by [archify](https://github.com/tt-a1i/archify) 3.2.0 (commit `a4065941f1` reproduces the committed HTML byte for byte): `node <archify>/archify/bin/archify.mjs finalize architecture architecture.json architecture.html --quality showcase --json`, run in a scratch directory on a copy whose `meta.output` is `architecture.html`, then copy the HTML back. Every gate must pass. `docs/how-it-works.html` is a hand-written explainer (flows, terms, how each part works, configuring the built-in flows, adding a skill pack); when a change makes it wrong, fix it in the same change, using the Vocabulary terms. Treat recorded "Decisions" as settled; don't re-litigate them. docs/plans/*.md are phased plans: pick a phase up when the work its "Pick up when" line names starts.
 
@@ -16,7 +16,7 @@ npm run typecheck      # tsc --noEmit
 npm test               # vitest
 npm run build          # tsc -> dist/ (bot), dist-runner/ (runner/)
 npm run dev            # tsx watch; needs SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (see docs/getting-started.md)
-helm lint deploy/helm/neotags --set image.repository=ghcr.io/neotags/neotags --set image.tag=lint
+helm lint deploy/helm/moose --set image.repository=ghcr.io/moose-app/moose --set image.tag=lint
 make hooks             # once per clone: enable gitleaks pre-commit
 make secrets           # gitleaks scan of history
 ```
@@ -33,7 +33,7 @@ src/replies/            the reply outbox (docs/design/019 §1): PostgreSQL store
 src/timers/             timers (019 §1): PostgreSQL store, the 5 min to 14 day rule, the worker that turns due timers into inbox events
 src/outbox/             the Outbox (docs/design/003 §8): delivers one target of a period from its bundle, every step recorded in delivered.json (Slack: message then thread files; Confluence: parent check, month folder, page, attachments), owner failure notices, a `deliver <sink>` span per target
 src/artifacts/          ArtifactStore (get, put/delete with If-Match / If-None-Match, list): S3 (default credential chain) and in-memory
-src/config/             YAML (NEOTAGS_CONFIG) + env secrets, validated with zod; aws-secrets.ts: AWS Secrets Manager values merged under env vars at startup (src/index.ts, before loadConfig and `fire`); routines.ts: routines and outbox schema and cross-checks; catalog.ts: where the service catalog is
+src/config/             YAML (MOOSE_CONFIG) + env secrets, validated with zod; aws-secrets.ts: AWS Secrets Manager values merged under env vars at startup (src/index.ts, before loadConfig and `fire`); routines.ts: routines and outbox schema and cross-checks; catalog.ts: where the service catalog is
 src/catalog/            service catalog (docs/design/022): schema.ts (its YAML format), match.ts (globs, specificity, overlap), catalog.ts (validation, conflicts, pure lookups by service, alert labels, repo path, cluster + namespace; the default owner on a miss), files.ts, store.ts (reload keeping the last good version; counts and logs gaps), metrics.ts, check.ts (`catalog-check`)
 src/review/             merge request review (docs/code-review.md): index.ts (`@bot review`, the watcher for new commits, what of a `review` job's result is posted, ratings), context.ts (CI plan, catalog, incidents, tickets), diff.ts (which lines may be commented on, exact-match suggestions), output.ts (the engine's JSON), store.ts
 src/write-controls/     stop switch and change freezes (docs/write-controls.md): PostgreSQL records, the `stop` / `resume` command (handled by code before routing), `/api/v1/write-controls`, and the gates in front of Onyx, Jira and Confluence writes and of job claims
@@ -66,16 +66,16 @@ src/identity/           one person's accounts by company email (PostgreSQL): sto
 src/sessions/           sessions in PostgreSQL (docs/design/019 §2): pg.ts (keys, confirmed and undoable merges, content filtered by audience, 180-day retention), attach.ts (one session for an alert and its threads), visibility.ts (who may be quoted what), commands.ts (Slack `session merge|undo|delete`); Slack on the inbox binds session keys and the GitLab entry keys a session per merge request; no entry records content yet
 src/task.ts             Task / Notifier: origin-agnostic interfaces; skills never see the transport
 src/lang.ts             answer language rule (D13), shared by every entry: answerLang() for code-written text, LANGUAGE_RULE for prompts
-src/version.ts          neotags' version (package.json): the agent version of an entry without skill packs
+src/version.ts          moose' version (package.json): the agent version of an entry without skill packs
 src/code-changes/       change code on request (docs/code-changes.md): Slack `fix` / MR `@bot fix` by an SRE -> `code` job -> patch checks -> draft MR through GitLab's API with the publishing account; never merges; fixes its own CI failures twice
 src/job-queue/          coding and review job queue (docs/design/019 §2): protocol.ts (the /runners/v1/ shapes, shared with runner/), pg-store.ts (WorkspaceJobs on PostgreSQL), queue.ts (the routes on the relay port, lost-job sweep, grace after an outage), done.ts (hands each finished job to the handler of its kind); on with jobQueue.runners; src/code-changes/ enqueues `code` jobs, src/review/ `review` jobs
 runner/                 coding harness runs (docs/design/021), the only TypeScript that may spawn a process and not part of the bot: run.ts (runHarness: limits, events, spans, checks), pi.ts (the Pi adapter), process.ts, patch.ts (git, never the checkout's config), queue-client.ts (claims jobs from Moose; no spawning, no bot config), and the coding host's programs: main.ts, coding-host.ts (a `code` job: mirror, checkout, report, cleanup), isolation.ts (commands as a second user), proxies.ts (egress allowlist, model proxy), with units in deploy/coding-runner/; review.ts runs the headless review engine for a `review` job (deploy/review-runner/); `npm run build` emits it to dist-runner/
-test/                   vitest; database.test.ts needs NEOTAGS_TEST_DATABASE_URL (a PostgreSQL superuser; skipped without)
+test/                   vitest; database.test.ts needs MOOSE_TEST_DATABASE_URL (a PostgreSQL superuser; skipped without)
 deploy/postgres/        roles.sql: the migration and runtime accounts
-deploy/helm/neotags/    Helm chart; deploy/helm/cluster-reader/: chart of a cluster's reader (its RBAC is pinned by test/cluster-reader-chart.test.ts); deploy/helm/action-executor/: chart of a cluster's executor (RBAC pinned by test/action-executor-chart.test.ts); deploy/slack-app-manifest.yaml
+deploy/helm/moose/    Helm chart; deploy/helm/cluster-reader/: chart of a cluster's reader (its RBAC is pinned by test/cluster-reader-chart.test.ts); deploy/helm/action-executor/: chart of a cluster's executor (RBAC pinned by test/action-executor-chart.test.ts); deploy/slack-app-manifest.yaml
 console/                read-only web console of the task API (its own package, image and gates: `cd console && npm ci && npm run typecheck && npm test && npm run build`): server/ (company SSO, forwards reads with the console's key; the browser never gets it), web/ (React); chart deploy/helm/console/; see console/README.md
 executor/               executor sidecar image (Python stdlib + bubblewrap): sandboxed /v1/exec over a unix socket, own unittest suite; see executor/README.md
-.github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR neotags-executor)
+.github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR moose-executor)
 ```
 
 Planned (don't pre-build): triage's memory and helper runs (docs/design/006 §6, §4); peer agent delegation in Slack and DMs (the relay, peer task store and triage consult are built; delegation is 015 §12 phase 2); the other entries recording into sessions, and tasks in PostgreSQL (the pool, migrations, the contracts in `src/store/`, the session store and the job queue are built) (docs/design/019).
@@ -92,7 +92,7 @@ Requests are meant to go entry -> route -> code skill or agent run -> delivery; 
 | **skill pack** | An Agent Skills bundle (`src/skillpacks/`): one an agent run may read and run commands from, or a step pack (front matter `pipeline`) whose commands only the routine pipeline engine runs | "skill" alone |
 | **agent run** | The model drives: it picks tools in a loop, behind the tool and sandbox guards (`src/runs/`: `RunManager`, `PiAgentRunner`) | "agent runtime" |
 | **delivery** | Posting the result: the Notifier (replies), the Outbox (routine reports), triage's replies, the O2 panel's SSE stream (`src/entries/o2-stream.ts`) | |
-| **harness** | A coding agent neotags runs as a subprocess on a checkout (`runner/`, docs/design/021): Pi, behind an adapter. Its output is its claim; the patch and check results are the runner's | "agent run" (that is pi-agent-core in the bot), "runtime" |
+| **harness** | A coding agent Moose runs as a subprocess on a checkout (`runner/`, docs/design/021): Pi, behind an adapter. Its output is its claim; the patch and check results are the runner's | "agent run" (that is pi-agent-core in the bot), "runtime" |
 | **LLM gateway** | The remote OpenAI-compatible endpoint only. `LlmModels` in `src/llm/models.ts` is the local model set, chains and breakers, not the gateway | |
 | **peer agent** | Another team's AI agent reached over the relay (`src/peers/`, docs/design/015): a team's `qa`, `path`, `topology`, `versions` skills, consulted from triage through `ask_peer`. Not a route in phase 1 (delegation in Slack is phase 2) | "agent route", "MCP server" |
 | **requester** | The Slack user an agent run acts for: identified from the Slack event's user via `users.info` (never from model text) and named per call in a signed JWT to MCP servers with `auth: requester` (`src/mcp/requester.ts`, docs/design/017) | "user" (the run's Slack actor can be a service caller), "peer" |
@@ -123,5 +123,5 @@ Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`,
 
 - Never commit secrets, tokens, internal hostnames, AWS account IDs, company names, or local paths. Use placeholders (`example.com`, `OWNER`). The gitleaks hook and CI scan enforce the secret part; the rest is on you.
 - Keep features general. Which channels, people, APIs and rules a deployment uses is configuration; how a team wants requests handled (triage steps, prompts, guidance) is a skill pack. Both live in the deployment's own private repositories, and design docs here use made-up examples.
-- Secrets come from env / a Kubernetes Secret (`neotags-secrets`) and, optionally, AWS Secrets Manager (`AWS_SECRETS_MANAGER_SECRET_IDS`; env wins). Don't read other projects' `.env` files into this repo.
+- Secrets come from env / a Kubernetes Secret (`moose-secrets`) and, optionally, AWS Secrets Manager (`AWS_SECRETS_MANAGER_SECRET_IDS`; env wins). Don't read other projects' `.env` files into this repo.
 - Workflows: pin third-party actions by commit SHA with a version comment; keep permissions minimal; don't add `pull_request` triggers that touch secrets or registries.

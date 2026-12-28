@@ -1,7 +1,7 @@
-# neotags executor
+# Moose executor
 
-The executor is the sidecar that runs skill-pack code for neotags. The
-neotags container never executes commands itself. It sends a request over a unix
+The executor is the sidecar that runs skill-pack code for Moose. The
+moose container never executes commands itself. It sends a request over a unix
 socket inside the Pod, and the executor runs the command under the constraints
 in that request and returns JSON with stdout, stderr, exit code, and duration.
 
@@ -12,7 +12,7 @@ filesystem and has no packages from PyPI.
 
 <!-- prettier-ignore -->
 > [!NOTE]
-> neotags calls `/v1/exec` through its `Sandbox` client (`src/sandbox/`,
+> Moose calls `/v1/exec` through its `Sandbox` client (`src/sandbox/`,
 > backend `local`). The client is off by default (`sandbox.backend: none`),
 > and its tool guard refuses every execution from a skill pack without a
 > `sandbox` declaration.
@@ -155,7 +155,7 @@ The fields have these rules:
 - `env` can't set `PATH`, proxy variables, `LD_*`, or a credential's name.
 - `files` are written under `/work` and must use relative paths.
 - `constraints` uses the same shape as the skill pack's `sandbox` front
-  matter. The neotags Tool Guard checks a request against that declaration before
+  matter. The Moose Tool Guard checks a request against that declaration before
   it forwards the request; the executor checks the request again.
 
 The response looks like this:
@@ -189,7 +189,7 @@ The endpoint can return these status codes:
 | 503 | `sandbox_unavailable` | The startup self-check failed; the reason is in `message` |
 
 The executor does not queue: a request beyond its limit gets `429 busy` at
-once. neotags queues instead. It holds at most `sandbox.maxConcurrency` calls
+once. Moose queues instead. It holds at most `sandbox.maxConcurrency` calls
 in flight (the chart sets it from `executor.maxConcurrency`), and the rest
 wait in arrival order. A `429 busy` it still gets is sent again with backoff.
 The wait is capped by `sandbox.queueTimeoutSec`; after that the call fails as
@@ -249,8 +249,8 @@ All settings are environment variables.
 
 ## Deploy as a sidecar
 
-The neotags Helm chart adds it with `executor.enabled: true` and every
-setting below ([docs/deployment.md](../docs/deployment.md)). To run it as a sidecar of the neotags
+The Moose Helm chart adds it with `executor.enabled: true` and every
+setting below ([docs/deployment.md](../docs/deployment.md)). To run it as a sidecar of the Moose
 Pod in some other way, give it the following settings:
 
 - **Image:** this image, built for `linux/amd64` and `linux/arm64`.
@@ -273,24 +273,24 @@ Pod in some other way, give it the following settings:
   user namespaces, and the self-check then refuses all executions. The
   executor applies its own seccomp filter inside every sandbox.
 - **Volumes:**
-  - an `emptyDir` at `/run/executor`, shared with the neotags container, for the
+  - an `emptyDir` at `/run/executor`, shared with the moose container, for the
     socket. Set `fsGroup` so both containers can use the socket (mode `660`);
   - an `emptyDir` at `/tmp` for per-call directories;
   - optionally, the executor's own Secret, holding only execution
     credentials, mounted read-only outside the shared socket directory (the
-    neotags container can write there), for example at
+    moose container can write there), for example at
     `/etc/executor/credentials` with `EXECUTOR_CREDENTIALS_DIR` pointing to
-    it, as the chart does. Never mount the neotags Secrets (bot token, LLM
+    it, as the chart does. Never mount the Moose Secrets (bot token, LLM
     gateway key, MCP credentials).
 - **Service account token:** set `automountServiceAccountToken: false` on the
-  Pod, and mount a projected token volume into the neotags container only.
+  Pod, and mount a projected token volume into the moose container only.
 - **Network:** with `net` declared, the sidecar's own egress is what the
   proxy uses. Limit it with a NetworkPolicy to the hosts that skill packs
   declare (the chart's `networkPolicy.egress`; a NetworkPolicy applies to the
-  whole Pod, so the list also covers what neotags itself needs).
+  whole Pod, so the list also covers what Moose itself needs).
 - **Lifecycle:** run it as a native sidecar (an init container with
-  `restartPolicy: Always`), so its socket is up before neotags starts and it
-  keeps serving while neotags drains agent runs on shutdown.
+  `restartPolicy: Always`), so its socket is up before Moose starts and it
+  keeps serving while Moose drains agent runs on shutdown.
 
 ### Measured on EKS
 
@@ -331,7 +331,7 @@ before you rely on per-call execution:
 3. In the cluster, check the executor's own result:
 
    ```bash
-   kubectl logs <neotags-pod> -c executor | grep -E 'sandbox_ready|sandbox_unavailable'
+   kubectl logs <moose-pod> -c executor | grep -E 'sandbox_ready|sandbox_unavailable'
    ```
 
 If the node check passes but the executor logs `sandbox_unavailable`, the Pod's
@@ -356,10 +356,10 @@ namespaces, so run them in the test image. Docker's default seccomp profile
 blocks user namespaces, so the test container needs `seccomp=unconfined`:
 
 ```bash
-docker build --target test -t neotags-executor:test .
+docker build --target test -t moose-executor:test .
 docker run --rm --read-only --tmpfs /tmp:exec \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-  -e EXECUTOR_REQUIRE_SANDBOX=1 neotags-executor:test
+  -e EXECUTOR_REQUIRE_SANDBOX=1 moose-executor:test
 ```
 
 `EXECUTOR_REQUIRE_SANDBOX=1` turns the sandbox tests' skip into a failure.
@@ -370,7 +370,7 @@ unmask the system paths and require it:
 docker run --rm --read-only --tmpfs /tmp:exec \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined \
-  -e EXECUTOR_REQUIRE_SANDBOX=1 -e EXECUTOR_REQUIRE_PROCFS=1 neotags-executor:test
+  -e EXECUTOR_REQUIRE_SANDBOX=1 -e EXECUTOR_REQUIRE_PROCFS=1 moose-executor:test
 ```
 
 Without the `--security-opt` flags, the same image shows the refusal path:
@@ -379,14 +379,14 @@ the sandbox tests skip with the self-check reason.
 To build both architectures:
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/neotags-executor:<tag> .
+docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/moose-executor:<tag> .
 ```
 
 ## Publish the image
 
 CI publishes the image to GitHub Container Registry as
-`ghcr.io/neotags/neotags-executor:<tag>`. The tag has the same form as the
-neotags image's: `<latest git tag>-<7-character commit SHA>`.
+`ghcr.io/moose-app/moose-executor:<tag>`. The tag has the same form as the
+Moose image's: `<latest git tag>-<7-character commit SHA>`.
 
 The image is published in two workflows:
 

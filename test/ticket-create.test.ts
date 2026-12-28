@@ -218,7 +218,7 @@ describe("jira client", () => {
 
 describe("jira config", () => {
   const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-  const load = (env: Record<string, string>, yaml: string) => loadConfig({ ...base, NEOTAGS_CONFIG: "f", ...env }, () => yaml);
+  const load = (env: Record<string, string>, yaml: string) => loadConfig({ ...base, MOOSE_CONFIG: "f", ...env }, () => yaml);
 
   it("is off without baseUrl and needs its secrets with one", () => {
     expect(loadConfig(base, () => "").secrets.jira).toBeUndefined();

@@ -89,7 +89,7 @@ export class AdmissionCommands {
     const bad = "error" in cmd;
     const command = bad ? "invalid" : cmd.kind;
     const target = bad ? "" : cmd.kind === "release" ? cmd.id : cmd.kind === "review" ? cmd.ids.join(",") : cmd.rule;
-    return inSpan("admission command", { "neotags.admission.command": command, "neotags.admission.target": target, "user.id": user }, async (span) => {
+    return inSpan("admission command", { "moose.admission.command": command, "moose.admission.target": target, "user.id": user }, async (span) => {
       let result = "ok";
       let text: string;
       try {
@@ -105,10 +105,10 @@ export class AdmissionCommands {
         text = "That failed: shared state is unavailable. Nothing was changed for sure; try again.";
         this.d.log.warn({ err: (err as Error).message }, "admission command failed");
       }
-      span.setAttribute("neotags.admission.result", result);
+      span.setAttribute("moose.admission.result", result);
       // Only a permitted review carries a conclusion, so a refused one is never counted.
       const review = !bad && cmd.kind === "review" && result === "ok" ? cmd.review : undefined;
-      if (review) span.setAttribute("neotags.admission.review", review);
+      if (review) span.setAttribute("moose.admission.review", review);
       this.d.log.info({ command, target, user, result, ...(review && { review }) }, "admission command");
       return text;
     });

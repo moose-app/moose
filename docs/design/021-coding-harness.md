@@ -1,8 +1,8 @@
-# neotags — Design 021: Coding harness interface and the Pi adapter
+# Moose — Design 021: Coding harness interface and the Pi adapter
 
 Status: **called by the coding host's runner; `code` jobs come from [code changes](../code-changes.md)** · Date: 2026-12-26 · Amends: none
 
-A coding task runs a coding agent (a **harness**) on a checkout and returns a patch. neotags is not tied to one: an
+A coding task runs a coding agent (a **harness**) on a checkout and returns a patch. Moose is not tied to one: an
 adapter builds the harness's launch command and config, and reads its output as unified events. Everything else is
 the same for every harness. The default, and only, adapter is [Pi](https://github.com/earendil-works/pi). The
 deployer installs it; the repository does not ship it.

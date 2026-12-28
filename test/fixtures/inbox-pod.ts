@@ -109,7 +109,7 @@ export function pod(o: PodOptions) {
     } },
   };
 
-  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f", DATABASE_URL: o.url }, () => `
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f", DATABASE_URL: o.url }, () => `
 database: { urlFromEnv: DATABASE_URL }
 inbox: { slack: ${on}, triage: ${on} }
 slack: { port: 0, allowedUsers: ${JSON.stringify(o.allowedUsers ?? [])} }

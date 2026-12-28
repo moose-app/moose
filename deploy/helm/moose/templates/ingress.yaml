@@ -2,8 +2,8 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "neotags.fullname" . }}
-  labels: {{- include "neotags.labels" . | nindent 4 }}
+  name: {{ include "moose.fullname" . }}
+  labels: {{- include "moose.labels" . | nindent 4 }}
   {{- with .Values.ingress.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -22,6 +22,6 @@ spec:
             pathType: Exact
             backend:
               service:
-                name: {{ include "neotags.fullname" . }}
+                name: {{ include "moose.fullname" . }}
                 port: { name: http }
 {{- end }}

@@ -7,12 +7,12 @@ podDisruptionBudget:
   minAvailable: 1
 
 image:
-  repository: ghcr.io/neotags/neotags   # image pushed by build-image.yml (lowercase)
+  repository: ghcr.io/moose-app/moose   # image pushed by build-image.yml (lowercase)
   tag: ""            # required: a tag pushed by build-image.yml, e.g. v0.0.0-abc1234
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
-# Rendered into /etc/neotags/neotags.yaml (see config/neotags.example.yaml).
+# Rendered into /etc/moose/moose.yaml (see config/moose.example.yaml).
 config:
   bot:
     name: moose
@@ -42,7 +42,7 @@ config:
   # The relay peers dial out to (docs/design/015 §5); its port must differ from slack.port and o2Gateway.port.
   # peerRelay:
   #   port: 3002                     # default
-  #   issuer: neotags                # JWT iss; default bot.name
+  #   issuer: moose                # JWT iss; default bot.name
   #   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY    # Secret; Ed25519 PKCS#8 PEM; optional nextSigningKeyFromEnv
   onyx:
     baseUrl: https://onyx.example.com
@@ -64,7 +64,7 @@ config:
     # routerModel: <fast model>   # optional smaller/faster model for intent routing (default: model)
     # models: + chains: { agent, job, gate, summary }   # per-use models with reasoning effort; replace model/routerModel
     # failover: { breaker: { failures: 5, windowSec: 60, cooldownSec: 120 } }
-    # Limits and request tweaks (all optional; see config/neotags.example.yaml for the full list):
+    # Limits and request tweaks (all optional; see config/moose.example.yaml for the full list):
     # contextWindow: 128000       # the model's context size; the prompt budget follows it
     # maxTokens: 8192             # ceiling for one reply
     # outputTokens: { router: 200, summary: 3000, fileSummary: 1200, answer: 1200, ticket: 1500, handover: 1500, incidentRecord: 3000 }   # raise for reasoning models
@@ -136,12 +136,12 @@ databaseMigration:
     limits: { memory: 256Mi }
 
 # The CA of a database whose certificate Node does not already trust (managed servers' private CAs): a ConfigMap made
-# outside the chart, mounted into the bot and the migration Job at /etc/neotags/database-ca. Name the file in both URLs:
-# ?sslmode=verify-full&sslrootcert=/etc/neotags/database-ca/<key>
+# outside the chart, mounted into the bot and the migration Job at /etc/moose/database-ca. Name the file in both URLs:
+# ?sslmode=verify-full&sslrootcert=/etc/moose/database-ca/<key>
 databaseCA:
   configMap: ""
 
-# Routines by name (config.routines; config/neotags.example.yaml has the fields): rendered into the config file next
+# Routines by name (config.routines; config/moose.example.yaml has the fields): rendered into the config file next
 # to config, and each one into a CronJob of the same name that runs `fire <name>` on trigger.schedule in
 # trigger.timeZone (suspended while enabled: false). Its Pod gets only the jobsApi job caller's key from the Secret
 # and calls the bot's internal API; it needs config.jobsApi.enabled. The bot checks every routine at startup.
@@ -164,7 +164,7 @@ routinesJob:
   # config.jobsApi.callers.job.keyFromEnv is) and a role that can read only it, so a Job never reaches the bot's
   # secrets. The bot's own secret needs the same key under keyFromEnv.
   awsSecretsManager:
-    secretIds: []    # e.g. [neotags/moose-job-key]
+    secretIds: []    # e.g. [moose/moose-job-key]
     region: ""       # empty: awsSecretsManager.region
   serviceAccount:
     annotations: {}  # e.g. eks.amazonaws.com/role-arn for IRSA (not needed with EKS Pod Identity)
@@ -179,9 +179,9 @@ routinesJob:
 # each runner's (keyFromEnv, and nextKeyFromEnv while rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET,
 # and with config.codeChanges GITLAB_PUBLISH_TOKEN, and with config.actions each executor's key
 # (clusters.<name>.executor.keyFromEnv, and nextKeyFromEnv while rotating).
-# Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the neotags container gets it.
-# Empty: no Secret is mounted (neotags then needs awsSecretsManager or extraEnv for its credentials).
-existingSecret: neotags-secrets
+# Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the moose container gets it.
+# Empty: no Secret is mounted (Moose then needs awsSecretsManager or extraEnv for its credentials).
+existingSecret: moose-secrets
 
 # Credentials from AWS Secrets Manager, merged under env vars (env wins). Each secret's SecretString is a JSON object
 # mapping env var names to string values, e.g. { "SLACK_BOT_TOKEN": "xoxb-..." }; multiple secrets merge in listed
@@ -190,10 +190,10 @@ existingSecret: neotags-secrets
 # and the chart still take priority. The routines' Pods do not use this: see routinesJob.awsSecretsManager.
 awsSecretsManager:
   enabled: false
-  secretIds: []      # secret names or ARNs; e.g. [neotags/moose]
+  secretIds: []      # secret names or ARNs; e.g. [moose/moose]
   region: ""         # AWS_SECRETS_MANAGER_REGION, for these secrets only; empty: AWS_REGION (e.g. injected by IRSA)
 
-# Skill packs (Agent Skills) mounted read-only at /etc/neotags/skills. The ConfigMap is made outside the chart (its keys
+# Skill packs (Agent Skills) mounted read-only at /etc/moose/skills. The ConfigMap is made outside the chart (its keys
 # are paths, which ConfigMap keys cannot hold, so it is mapped with `items`): one item per file, key -> path, e.g.
 #   items: [{ key: o2-query-assistant.SKILL.md, path: o2-query-assistant/SKILL.md }, ...]
 skillPacks:
@@ -204,31 +204,31 @@ skillPacks:
   # whenever the ConfigMap changes.
   revision: ""
 
-# The service catalog (docs/design/022-service-catalog.md), mounted read-only at /etc/neotags/catalog. The ConfigMap is made
+# The service catalog (docs/design/022-service-catalog.md), mounted read-only at /etc/moose/catalog. The ConfigMap is made
 # outside the chart: one key per file, named *.yaml (config/catalog.example.yaml has the format). A change is picked up
 # without a restart; a missing ConfigMap keeps the Pod from starting.
 catalog:
   configMap: ""      # empty: no catalog
 
 # Command execution for skill packs (executor/README.md "Deploy as a sidecar"). When enabled it runs as a native
-# sidecar (an init container with restartPolicy: Always: up before neotags, stopped after it), the Pod runs in its own
+# sidecar (an init container with restartPolicy: Always: up before Moose, stopped after it), the Pod runs in its own
 # user namespace (hostUsers: false, Kubernetes >= 1.33 with user namespaces on the nodes), the service account token
-# is mounted into the neotags container only, and config.sandbox is set to the local backend on the shared socket.
+# is mounted into the moose container only, and config.sandbox is set to the local backend on the shared socket.
 executor:
   enabled: false
   image:
-    repository: ghcr.io/neotags/neotags-executor
+    repository: ghcr.io/moose-app/moose-executor
     tag: ""          # required when enabled: a tag pushed by build-executor-image.yml
     pullPolicy: IfNotPresent
   socketDir: /run/executor
-  # Execution credentials only (never the neotags Secret), mounted read-only at /etc/executor/credentials.
+  # Execution credentials only (never the Moose Secret), mounted read-only at /etc/executor/credentials.
   credentialsSecret: ""
   tmpSizeLimit: 1Gi  # per-call directories of sandboxed commands (emptyDir sizeLimit)
   # Every sandboxed command runs inside the container's limits below. maxConcurrency x maxMemMib plus 256Mi for the
   # executor itself must fit the memory limit (the chart checks): past it the kernel kills the whole sidecar. The check
   # covers each command's address space only, not files a command writes to its in-memory /tmp, nor resident workers
   # (EXECUTOR_WORKERS); leave headroom for those.
-  maxConcurrency: 2  # EXECUTOR_MAX_CONCURRENCY, and config.sandbox.maxConcurrency: neotags queues calls beyond it
+  maxConcurrency: 2  # EXECUTOR_MAX_CONCURRENCY, and config.sandbox.maxConcurrency: Moose queues calls beyond it
   maxMemMib: 768     # EXECUTOR_MAX_MEM_MIB: the most one command may declare
   defaultMemMib: ""  # EXECUTOR_DEFAULT_MEM_MIB: a command that declares no mem; empty: min(512, maxMemMib)
   env: []            # other EXECUTOR_* settings, e.g. { name: EXECUTOR_MAX_TIMEOUT_SEC, value: "120" }; not the ones the chart sets
@@ -317,7 +317,7 @@ ingress:
   enabled: false
   className: ""
   annotations: {}
-  host: neotags.example.com
+  host: moose.example.com
   tls: []            # [{secretName: ..., hosts: [...]}]
 
 resources:
@@ -332,7 +332,7 @@ affinity: {}
 # belongs in the Secret. config.telemetry.captureContent decides whether prompts and replies are recorded.
 otel:
   endpoint: ""       # e.g. http://otel-collector.monitoring.svc:4318 (OTEL_EXPORTER_OTLP_ENDPOINT)
-  serviceName: ""    # OTEL_SERVICE_NAME; default neotags. Collectors often route on it
+  serviceName: ""    # OTEL_SERVICE_NAME; default moose. Collectors often route on it
   resourceAttributes: ""   # OTEL_RESOURCE_ATTRIBUTES, e.g. deployment.environment.name=staging
-# More env for the neotags container.
+# More env for the moose container.
 extraEnv: []

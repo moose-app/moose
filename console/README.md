@@ -20,7 +20,7 @@ bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the 
 | Variable | |
 |---|---|
 | `CONSOLE_PUBLIC_URL` | the origin users open; https (plain http only on localhost) |
-| `MOOSE_API_URL` | the bot's in-cluster port, e.g. `http://neotags:3001` |
+| `MOOSE_API_URL` | the bot's in-cluster port, e.g. `http://moose:3001` |
 | `MOOSE_API_KEY` | secret: this caller's key in the bot's `config.tasksApi.callers` |
 | `CONSOLE_OIDC_ISSUER`, `CONSOLE_OIDC_CLIENT_ID`, `CONSOLE_OIDC_CLIENT_SECRET` | the SSO client (the last is secret) |
 | `CONSOLE_SESSION_SECRET` | secret, 32 characters or more; the same on every replica |

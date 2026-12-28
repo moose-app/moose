@@ -37,7 +37,7 @@ export interface FireOptions {
   dryRun: boolean;
   /** Run the period again even past its deadline (resets it). By hand only; only on the first submit. */
   force: boolean;
-  /** The bot's internal API, e.g. http://neotags.bots:3001. */
+  /** The bot's internal API, e.g. http://moose.bots:3001. */
   url: string;
   key: string;
 }

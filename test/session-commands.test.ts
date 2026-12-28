@@ -17,8 +17,8 @@ import { sessionKey } from "../src/store/sessions.js";
 import { PgTasks } from "../src/tasks/store.js";
 import type { Task } from "../src/task.js";
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const cfg = { identity: { admins: ["UADMIN"], emailDomains: [] }, writeControls: { sre: ["USRE"] } };
 

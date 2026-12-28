@@ -27,12 +27,12 @@ A change that makes a table append-only revokes `UPDATE` and `DELETE` on it from
 ```yaml
 config:
   database: { urlFromEnv: DATABASE_URL, poolSize: 10 }   # queryTimeoutMs: 2000
-databaseMigration: { enabled: true, existingSecret: neotags-db-migration }
+databaseMigration: { enabled: true, existingSecret: moose-db-migration }
 ```
 
 - `DATABASE_URL` (`moose_app`) goes in the bot's Secret (or its AWS Secrets Manager secret). Require TLS with
   `?sslmode=verify-full` in both URLs. If the server's CA is not a public one (Amazon RDS, Cloud SQL), put it in a
-  ConfigMap, set `databaseCA.configMap`, and add `&sslrootcert=/etc/neotags/database-ca/<key>` to both URLs.
+  ConfigMap, set `databaseCA.configMap`, and add `&sslrootcert=/etc/moose/database-ca/<key>` to both URLs.
 - With `networkPolicy.egress` set, add the database server and port to it, or the bot cannot reach it (the migration
   Job is not restricted and still succeeds).
 - `DATABASE_MIGRATION_URL` (`moose_owner`) goes in its own Secret, which only the migration Job reads.
@@ -56,12 +56,12 @@ database is unreachable) its database features refuse, and it checks again every
 Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
 lease with a rising number (`session_leases`). The GitLab entry (`gitlab`) stores to it, and so does Slack when switched on
 (below). The worker claims only kinds it has a handler
-for: others stay queued and hold back their session (watch `neotags_inbox_oldest_queued_seconds`).
+for: others stay queued and hold back their session (watch `moose_inbox_oldest_queued_seconds`).
 
 The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source
 `job`, payload `{jobId}`) with each finished job. [Code changes](code-changes.md) handles it; without `codeChanges`, the event stays queued, is never
 retried, dead-lettered or deleted, and holds back every later event of its session, timers too.
-`neotags_inbox_oldest_queued_seconds` grows from the first one. The result is kept on the job (`workspace_jobs`). The
+`moose_inbox_oldest_queued_seconds` grows from the first one. The result is kept on the job (`workspace_jobs`). The
 change that adds a handler gets the queued events.
 
 ```yaml
@@ -74,9 +74,9 @@ alerts.
 
 A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`; a kind may set its own waits (GitLab
 comments: 6 retries over about two hours), and an error's `retryAfterMs` lengthens one, up to an hour. A run that was cut off by a
-lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `neotags_inbox_events{state}`,
-`neotags_inbox_oldest_queued_seconds`, `neotags_inbox_wait_seconds`, `neotags_inbox_retries_total` and
-`neotags_inbox_dead_total`. Alert on `increase(neotags_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
+lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `moose_inbox_events{state}`,
+`moose_inbox_oldest_queued_seconds`, `moose_inbox_wait_seconds`, `moose_inbox_retries_total` and
+`moose_inbox_dead_total`. Alert on `increase(moose_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
 dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
 
 A finished job whose feature is off dies too, and nothing revives it by itself. Once the feature is on again:
@@ -290,7 +290,7 @@ by code and answered to the sender alone:
 | Production actions and other writes behind the [write controls](write-controls.md) (KB, Jira, Confluence) | refused |
 
 Each query is cut off after `queryTimeoutMs` (2 s), and waiting for a pool connection counts. `/metrics` has
-`neotags_db_pool_connections`, `neotags_db_pool_max`, `neotags_db_errors_total` and `neotags_db_schema_ready`.
+`moose_db_pool_connections`, `moose_db_pool_max`, `moose_db_errors_total` and `moose_db_schema_ready`.
 
 ## Back up
 
@@ -325,7 +325,7 @@ Restore into a new, empty database, never over the live one.
    psql "$NEW_ADMIN_URL" -c "UPDATE reply_outbox SET maybe_sent = true WHERE state IN ('pending', 'sending')"
    ```
 
-6. Point both Secrets at the new database, scale the bot up, check `neotags_db_schema_ready` is 1, start the runners.
+6. Point both Secrets at the new database, scale the bot up, check `moose_db_schema_ready` is 1, start the runners.
 
 State after the backup is lost, and older state acts again: replies may be sent again (despite step 5, when the marker
 cannot be found), timers may fire again, jobs may run again. Review pending actions and set the stops again before

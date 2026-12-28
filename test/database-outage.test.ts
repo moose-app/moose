@@ -25,7 +25,7 @@ admission: { enabled: true }
 `;
 
 describe("without the database", () => {
-  const cfg = loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => yaml);
+  const cfg = loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => yaml);
   const database = new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database!.poolSize, queryTimeoutMs: cfg.database!.queryTimeoutMs, log });
   let server: PortServer;
   let url: string;
@@ -102,7 +102,7 @@ describe("without the database", () => {
     expect(r.status).toBe(503);
     expect(r.headers.get("retry-after")).toBe("5");
     const page = await (await fetch(`${url}/metrics`)).text();
-    expect(page).toContain("neotags_db_schema_ready 0");
-    expect(page).toContain("neotags_db_pool_max 10");
+    expect(page).toContain("moose_db_schema_ready 0");
+    expect(page).toContain("moose_db_pool_max 10");
   });
 });

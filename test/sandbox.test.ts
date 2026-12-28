@@ -349,7 +349,7 @@ describe("LocalSandbox (executor over a unix socket)", () => {
 
   it("logs a warning at startup when /healthz answers 200 but per-call execution is unavailable", async () => {
     const f = await fakeExecutor(() => ({ status: 200, body: { exec: { available: false, reason: "bubblewrap probe failed" } } }));
-    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => `sandbox: { backend: local, socket: "${f.socketPath}" }\n`);
+    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => `sandbox: { backend: local, socket: "${f.socketPath}" }\n`);
     const { lines, log } = memLog();
     createSkillExecutor(cfg, index, log);
     await vi.waitFor(() => expect(lines).toHaveLength(1));
@@ -475,7 +475,7 @@ describe("LocalSandbox queueing (executor at its concurrency limit)", () => {
     const ex = new SkillExecutor({ sandbox: new LocalSandbox({ socketPath: f.socketPath, busyBackoffMs: 10 }), index, log: memLog().log });
     const tool = skillExecTool(ex, ["runner"], 200)!;
     const out = await tool.execute("call-1", { pack: "runner", argv: ["example-cli"] } as never);
-    expect(spanAttributes(out)).toEqual({ "neotags.sandbox.queue_ms": expect.any(Number), "neotags.sandbox.busy_retries": 1 });
+    expect(spanAttributes(out)).toEqual({ "moose.sandbox.queue_ms": expect.any(Number), "moose.sandbox.busy_retries": 1 });
   });
 
   it("a failed call reports its wait too: run_skill_command returns the error with the span attributes", async () => {
@@ -484,7 +484,7 @@ describe("LocalSandbox queueing (executor at its concurrency limit)", () => {
     const tool = skillExecTool(ex, ["runner"], 200)!;
     const out = await tool.execute("call-1", { pack: "runner", argv: ["example-cli"] } as never);
     expect(out).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("did not run") }] });
-    expect(spanAttributes(out)).toEqual({ "neotags.sandbox.queue_ms": expect.any(Number), "neotags.sandbox.busy_retries": f.bodies.length - 1 });
+    expect(spanAttributes(out)).toEqual({ "moose.sandbox.queue_ms": expect.any(Number), "moose.sandbox.busy_retries": f.bodies.length - 1 });
   });
 
   it("a call that ended without an answer keeps its slot until its deadline: the executor may still run it", async () => {
@@ -533,7 +533,7 @@ describe("LocalSandbox queueing (executor at its concurrency limit)", () => {
     const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" });
     expect(cfg.sandbox).toMatchObject({ maxConcurrency: 4, queueTimeoutSec: 30 });
     // setTimeout fires at once past 2^31-1 ms, so an over-long wait would mean no wait at all.
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => "sandbox: { queueTimeoutSec: 99999999 }\n")).toThrow();
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "sandbox: { queueTimeoutSec: 99999999 }\n")).toThrow();
   });
 });
 
@@ -666,7 +666,7 @@ routes:
   ask: { description: d, packs: [runner], mcp: [files], ephemeral: true }
 `;
   const cfgFor = (yaml: string, extra: Record<string, string> = {}) =>
-    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f", ...extra }, () => yaml);
+    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", ...extra }, () => yaml);
   const KEY = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 
   it("refuses a pack whose sandbox.net reaches a requester server's host, even with the sandbox backend off", () => {

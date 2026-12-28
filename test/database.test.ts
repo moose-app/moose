@@ -9,10 +9,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Database, DatabaseUnavailable, pgTx, type Tx } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
 
-// Against a real PostgreSQL: NEOTAGS_TEST_DATABASE_URL, a superuser (CI runs one as a service), e.g.
+// Against a real PostgreSQL: MOOSE_TEST_DATABASE_URL, a superuser (CI runs one as a service), e.g.
 // docker run --rm -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17-alpine
-// NEOTAGS_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const run = promisify(execFile);
 
@@ -98,7 +98,7 @@ describe.skipIf(!admin)("PostgreSQL", () => {
       }),
     ).rejects.toThrow("rolled back");
     expect(await count(db)).toBe(2);
-    expect(db.render()).toContain('neotags_db_errors_total{kind="query"} 1');
+    expect(db.render()).toContain('moose_db_errors_total{kind="query"} 1');
   });
 
   it("runs nothing a branch queues after the transaction has failed", async () => {
@@ -143,7 +143,7 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     const before = await pid(db);
     await expect(db.transaction((tx) => pgTx(tx).query("SELECT $1::jsonb", [{ n: 1n }]))).rejects.toThrow(TypeError);
     expect(await pid(db)).toBe(before);
-    expect(db.render()).toContain('neotags_db_errors_total{kind="unavailable"} 0');
+    expect(db.render()).toContain('moose_db_errors_total{kind="unavailable"} 0');
   });
 
   it("ends a query past the timeout and keeps serving", async () => {
@@ -180,8 +180,8 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     const db = open("postgres://u:p@127.0.0.1:1/none", { queryTimeoutMs: 300 });
     await db.start();
     await expect(db.transaction(async () => {})).rejects.toBeInstanceOf(DatabaseUnavailable);
-    expect(db.render()).toContain("neotags_db_schema_ready 0");
-    expect(db.render()).toContain('neotags_db_errors_total{kind="unavailable"} 2');
+    expect(db.render()).toContain("moose_db_schema_ready 0");
+    expect(db.render()).toContain('moose_db_errors_total{kind="unavailable"} 2');
   });
 
   it("refuses an old schema until it is migrated, and runs on a newer one", async () => {
@@ -192,7 +192,7 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     // A later version's migration too: this Pod does not mind.
     await migrate({ url: u, dir: migrations({ ...files, "20260301000000_c.sql": "CREATE TABLE c (id int)" }), log: quiet });
     await db.transaction((tx) => q(tx, "SELECT * FROM a"));
-    expect(db.render()).toContain("neotags_db_schema_ready 1");
+    expect(db.render()).toContain("moose_db_schema_ready 1");
   });
 
   it("applies an earlier-named file merged later and undoes a failing one", async () => {

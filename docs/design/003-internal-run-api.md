@@ -1,8 +1,8 @@
-# neotags — Design 003: Internal run API (routines)
+# Moose — Design 003: Internal run API (routines)
 
 Status: **v1** · Date: 2026-11-19
 
-Routines are tasks neotags runs on its own, on a schedule (later on events), from configuration: `routines.<name>` names the skill packs a routine's runs may use, and later its trigger, steps and delivery targets. A Kubernetes CronJob only triggers a routine; the work, the model calls and the delivery happen in neotags. This document covers the first piece: one agent run for a routine, with a structured result, through `runJob` in process and `POST /internal/v1/runs` over HTTP. §6 adds the routines' configuration, their CronJobs and the `fire` command; §7 the `fire` endpoint, period records, leases and the pipeline engine; §8 delivery (the Outbox) and the owner's failure notices; §9 the port's `/metrics`.
+Routines are tasks Moose runs on its own, on a schedule (later on events), from configuration: `routines.<name>` names the skill packs a routine's runs may use, and later its trigger, steps and delivery targets. A Kubernetes CronJob only triggers a routine; the work, the model calls and the delivery happen in Moose. This document covers the first piece: one agent run for a routine, with a structured result, through `runJob` in process and `POST /internal/v1/runs` over HTTP. §6 adds the routines' configuration, their CronJobs and the `fire` command; §7 the `fire` endpoint, period records, leases and the pipeline engine; §8 delivery (the Outbox) and the owner's failure notices; §9 the port's `/metrics`.
 
 ## 1. Transport and authentication
 
@@ -67,13 +67,13 @@ A run with an `outputSchema` gets a `submit_output` tool whose parameters are th
 
 ## 5. Traces
 
-A job run's `invoke_agent job` span has `gen_ai.agent.name = job`, `neotags.routine.name` and `neotags.routine.period`, and is the child of the `traceparent` given to `runJob` when that is sampled (a link otherwise), so a routine's runs hang under the routine's own root span.
+A job run's `invoke_agent job` span has `gen_ai.agent.name = job`, `moose.routine.name` and `moose.routine.period`, and is the child of the `traceparent` given to `runJob` when that is sampled (a link otherwise), so a routine's runs hang under the routine's own root span.
 
 ## 6. Routines: configuration, CronJobs and `fire`
 
 ### Configuration
 
-`routines.<name>` (`src/config/routines.ts`; every field in `config/neotags.example.yaml`). The name is the CronJob's: lowercase letters, digits and dashes, starting with a letter and not ending in a dash, at most 52 (the Job controller appends `-<minutes>`, and a Job name is at most 63). Every routine is checked in full at startup, enabled or not, and the process refuses to start on any problem; keys are strict, so a misspelt one fails instead of being dropped.
+`routines.<name>` (`src/config/routines.ts`; every field in `config/moose.example.yaml`). The name is the CronJob's: lowercase letters, digits and dashes, starting with a letter and not ending in a dash, at most 52 (the Job controller appends `-<minutes>`, and a Job name is at most 63). Every routine is checked in full at startup, enabled or not, and the process refuses to start on any problem; keys are strict, so a misspelt one fails instead of being dropped.
 
 | Field | Rule |
 |---|---|
@@ -94,7 +94,7 @@ A period is a scheduled time in UTC, RFC 3339 to the minute (`2026-11-18T01:00:0
 
 ### CronJobs (chart)
 
-One CronJob per routine, named after it, on the bot's image: `node dist/index.js fire <name>`. `concurrencyPolicy: Forbid`, `startingDeadlineSeconds: 600`, history 3 and 3. `backoffLimit: 1` (fire already waits and takes over within one run; the retry re-runs a failed period), `activeDeadlineSeconds: 4500` (the bot's hour per period, plus 5 minutes for a dead holder's lease to expire, plus polling), so the Job never outlives the bot's decision by being killed first. `podFailurePolicy`: exit code 2 fails the Job at once; a Pod with a `DisruptionTarget` condition (evicted, node drained) does not count against the backoff limit. The labels `app.kubernetes.io/component: <bot>-job` and `<bot>.neotags.io/routine: <name>` are on the CronJob, the Job and the Pod (the NetworkPolicy selects Pods by the first); the Pod does not carry the bot's selector labels. Its service account `<bot>-job-fire` mounts no token; its env is `JOB_NAME`, `MOOSE_URL` (the bot's Service) and `MOOSE_JOB_KEY` (a `secretKeyRef` to the job caller's `keyFromEnv` key, never `envFrom`).
+One CronJob per routine, named after it, on the bot's image: `node dist/index.js fire <name>`. `concurrencyPolicy: Forbid`, `startingDeadlineSeconds: 600`, history 3 and 3. `backoffLimit: 1` (fire already waits and takes over within one run; the retry re-runs a failed period), `activeDeadlineSeconds: 4500` (the bot's hour per period, plus 5 minutes for a dead holder's lease to expire, plus polling), so the Job never outlives the bot's decision by being killed first. `podFailurePolicy`: exit code 2 fails the Job at once; a Pod with a `DisruptionTarget` condition (evicted, node drained) does not count against the backoff limit. The labels `app.kubernetes.io/component: <bot>-job` and `<bot>.moose.io/routine: <name>` are on the CronJob, the Job and the Pod (the NetworkPolicy selects Pods by the first); the Pod does not carry the bot's selector labels. Its service account `<bot>-job-fire` mounts no token; its env is `JOB_NAME`, `MOOSE_URL` (the bot's Service) and `MOOSE_JOB_KEY` (a `secretKeyRef` to the job caller's `keyFromEnv` key, never `envFrom`).
 
 ### `fire`
 
@@ -162,7 +162,7 @@ An agent routine is one `runJob` with its `instructions`, `budget`, and `{routin
 
 ### Observability
 
-One log line at each step's start and end (`routine`, `period`, `step`, `durationMs`, outcome, `exitCode`, `stdoutBytes`); a failed step attempt's stderr, redacted, in `steps/<step>-<attempt>.stderr.txt`. The root span `routine <name>` (`gen_ai.agent.name = job`, `neotags.routine.name`, `.period`, `.state`, `.degraded`) has a child `routine.step <step>` per sandbox step (attempts, duration, exit code, stdout bytes, `truncated`) and the classify run's `invoke_agent job` (a link instead when the root span is not sampled).
+One log line at each step's start and end (`routine`, `period`, `step`, `durationMs`, outcome, `exitCode`, `stdoutBytes`); a failed step attempt's stderr, redacted, in `steps/<step>-<attempt>.stderr.txt`. The root span `routine <name>` (`gen_ai.agent.name = job`, `moose.routine.name`, `.period`, `.state`, `.degraded`) has a child `routine.step <step>` per sandbox step (attempts, duration, exit code, stdout bytes, `truncated`) and the classify run's `invoke_agent job` (a link instead when the root span is not sampled).
 
 ## 8. Delivery: the Outbox
 
@@ -178,7 +178,7 @@ One log line at each step's start and end (`routine`, `period`, `step`, `duratio
 
 **Failure notices.** Each time a period's attempt fails (a step, the run, a delivery target, the deadline; the Job's retry and a `--force` are attempts of their own), and when it is delivered degraded (the classify run failed), one message in the routine's `owner.slack`: the routine, period, step, reason and run ids. A superseded or interrupted period sends none; a notice that cannot be sent is logged. When the bot itself is unreachable, only the CronJob's alerts tell.
 
-**Observability.** A span `deliver <sink>` per target under the period's root span (`neotags.delivery.target`, `.sink`, `.outcome`, `.steps` done in this attempt, `.failed_step`, `.link`), and one log line per target, `delivery target finished` (`routine`, `period`, `target`, `sink`, `outcome`, `steps`, `step`, `durationMs`, `link`, `reason`).
+**Observability.** A span `deliver <sink>` per target under the period's root span (`moose.delivery.target`, `.sink`, `.outcome`, `.steps` done in this attempt, `.failed_step`, `.link`), and one log line per target, `delivery target finished` (`routine`, `period`, `target`, `sink`, `outcome`, `steps`, `step`, `durationMs`, `link`, `reason`).
 
 ## 9. Metrics: `GET /metrics`
 
@@ -186,15 +186,15 @@ The agent port (`o2Gateway.port`, 3001) serves `GET /metrics` in the Prometheus 
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `neotags_runs` | gauge | `pool` (`agent` \| `job`), `state` (`running` \| `queued`) | `agent`: runs holding or waiting for one of `agent.concurrency.total` (the O2 entry). `job`: `jobsApi.concurrency` slots held or waited for; routine engine steps hold them too |
-| `neotags_run_capacity` | gauge | `pool` | `agent.concurrency.total`; `jobsApi.concurrency`, 0 with jobsApi off |
-| `neotags_draining` | gauge | | 1 from SIGTERM until exit |
-| `neotags_shared_state_errors_total` | counter | `op` (`dedupe` \| `session_lock`) | shared-state (Redis) errors the Pod fell back on (004 §4); 0 without `redis` |
-| `neotags_llm_tokens_total` | counter | `model`, `gateway` (`default` or an `llm.gateways` name), `kind` (`input` \| `output` \| `cache_read` \| `cache_write`) | tokens used by LLM calls on this Pod; `input` is uncached prompt tokens, cache hits are `cache_read`/`cache_write` |
-| `neotags_llm_cost_usd_total` | counter | `model`, `gateway` | LLM cost in USD, from `llm.models.<key>.cost`; only priced models add to it |
+| `moose_runs` | gauge | `pool` (`agent` \| `job`), `state` (`running` \| `queued`) | `agent`: runs holding or waiting for one of `agent.concurrency.total` (the O2 entry). `job`: `jobsApi.concurrency` slots held or waited for; routine engine steps hold them too |
+| `moose_run_capacity` | gauge | `pool` | `agent.concurrency.total`; `jobsApi.concurrency`, 0 with jobsApi off |
+| `moose_draining` | gauge | | 1 from SIGTERM until exit |
+| `moose_shared_state_errors_total` | counter | `op` (`dedupe` \| `session_lock`) | shared-state (Redis) errors the Pod fell back on (004 §4); 0 without `redis` |
+| `moose_llm_tokens_total` | counter | `model`, `gateway` (`default` or an `llm.gateways` name), `kind` (`input` \| `output` \| `cache_read` \| `cache_write`) | tokens used by LLM calls on this Pod; `input` is uncached prompt tokens, cache hits are `cache_read`/`cache_write` |
+| `moose_llm_cost_usd_total` | counter | `model`, `gateway` | LLM cost in USD, from `llm.models.<key>.cost`; only priced models add to it |
 
-With `admission.enabled` the page also carries the `neotags_admission_*` metrics (013 §5).
+With `admission.enabled` the page also carries the `moose_admission_*` metrics (013 §5).
 
 On SIGTERM the port keeps listening until the drain ends, so the drain shows on `/metrics`: `/metrics` and `/healthz` answer as before, every other path that has a route gets `503` `{"detail": {"code": "shutting_down", ...}}` with `Retry-After: 5`, and requests already open go on until their runs finish. Idle connections are closed, and every connection is closed when its response ends, also for a request open before the drain (whose headers went out without `Connection: close`), so a client's next request opens a new connection, to a live Pod. `fire` treats the 503 as the bot being down and submits again.
 
-A Pod that stays full shows as `max(neotags_runs{pool="agent", state="queued"}) > 0` over several minutes.
+A Pod that stays full shows as `max(moose_runs{pool="agent", state="queued"}) > 0` over several minutes.

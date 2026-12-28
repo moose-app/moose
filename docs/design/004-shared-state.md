@@ -1,4 +1,4 @@
-# neotags — Design 004: Shared state across replicas (Redis)
+# Moose — Design 004: Shared state across replicas (Redis)
 
 Status: **v1** · Date: 2026-12-01 · Amended by: [019](019-state-store-and-coding-runners.md) (§1 there: events that go through its inbox are deduped in PostgreSQL, and every run that writes to a session takes its lock there, not in Redis)
 
@@ -49,17 +49,17 @@ A command that fails or times out (500 ms) never stops a question being answered
 - Session lock: the run goes ahead under this Pod's own lock. At worst the session runs on two Pods at once. The run holds the lock as if granted, since a `SET` that timed out may still land: renewal and release then clear it, and touch nothing if it did not. Failed renewals and releases are logged; the lock expires within its TTL.
 - Shutdown does not wait for a lock request still in flight: if its `SET` lands after the connection closes, that session is locked on the other Pods until the TTL ends.
 
-Each fallback logs a warning and increments `neotags_shared_state_errors_total{op="dedupe"|"session_lock"|"admission"}` (003 §9). The peer task store is the exception: no fallback (see §6).
+Each fallback logs a warning and increments `moose_shared_state_errors_total{op="dedupe"|"session_lock"|"admission"}` (003 §9). The peer task store is the exception: no fallback (see §6).
 
 ## 5. Tests
 
-`test/shared-state.test.ts` runs against a real Redis or Valkey at `NEOTAGS_TEST_REDIS_URL`; CI starts one as a service and fails without it, locally the Redis tests are skipped when it is unset. They cover two "Pods" (two clients, one Redis) handling an event once and again after `forget`, a session running on one Pod while the other's run waits and then starts, a killed holder's lock expiring within its TTL, releasing only one's own lock, a lost lock no longer renewed, `releaseAll`, and both fallbacks (an unreachable Redis and a paused one, whose late `SET` is still released) with their counts.
+`test/shared-state.test.ts` runs against a real Redis or Valkey at `MOOSE_TEST_REDIS_URL`; CI starts one as a service and fails without it, locally the Redis tests are skipped when it is unset. They cover two "Pods" (two clients, one Redis) handling an event once and again after `forget`, a session running on one Pod while the other's run waits and then starts, a killed holder's lock expiring within its TTL, releasing only one's own lock, a lost lock no longer renewed, `releaseAll`, and both fallbacks (an unreachable Redis and a paused one, whose late `SET` is still released) with their counts.
 
 ## 6. Peer task store (amendment for design 015 §5.4)
 
 The peer task store (`src/peers/redis-store.ts`, `src/peers/store.ts`) is shared state that decides an outcome, so it has **no memory fallback** when `redis` is configured and failing: a task in one Pod's memory would never be pulled from another Pod. Its `SharedStateOp` is `peer_task` (015 §5.4).
 
-- Every store method throws `PeerStoreUnavailable` and increments `neotags_shared_state_errors_total{op="peer_task"}`; it is not counted as a fallback.
+- Every store method throws `PeerStoreUnavailable` and increments `moose_shared_state_errors_total{op="peer_task"}`; it is not counted as a fallback.
 - `ask_peer` answers "unavailable" without submitting; the relay answers 503 `store_unavailable` with `Retry-After: 5`; the sweeper skips the tick.
 - A waiter (the run's tool call) keeps polling until its local deadline and then reports a blind spot (`timeout`), trying a cancel.
 - When `redis` is not configured, the same state machine runs in memory (`MemoryPeerTaskStore`), and the chart forces a single replica. On SIGTERM the relay answers pulls with 503 while events, heartbeats and files keep being accepted until the port closes; tasks are not cancelled.

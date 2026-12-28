@@ -1,6 +1,6 @@
-image: { repository: ghcr.io/neotags/neotags-console, tag: ci }
+image: { repository: ghcr.io/moose-app/moose-console, tag: ci }
 publicUrl: https://console.example.com
-apiUrl: http://neotags:3001
+apiUrl: http://moose:3001
 oidc: { issuer: https://sso.example.com, clientId: console, scopes: openid email groups, groupsClaim: groups }
 allowedEmailDomains: [example.com]
 allowedGroups: [sre]

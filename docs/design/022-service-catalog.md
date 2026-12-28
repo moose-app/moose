@@ -1,4 +1,4 @@
-# neotags — Design 022: Service catalog
+# Moose — Design 022: Service catalog
 
 Status: **built** · Date: 2026-12-26 · Amends: none · Related: 006 (alert triage), 013 (alert admission)
 
@@ -9,7 +9,7 @@ payment-api`) and alert admission, which records an alert's owner without routin
 
 ```yaml
 catalog:
-  path: /etc/neotags/catalog   # a YAML file, or a directory of them; unset (default): no catalog
+  path: /etc/moose/catalog   # a YAML file, or a directory of them; unset (default): no catalog
   reloadSec: 30                # how often the files are checked for a change
 ```
 
@@ -81,23 +81,23 @@ Metrics, on `GET /metrics` (served with the agent port, so only with agent runs;
 
 | Metric | Labels |
 |---|---|
-| `neotags_catalog_lookups_total` | `by` (service, alert, repo, runtime, route), `outcome` (matched, not_found, conflict) |
-| `neotags_catalog_reloads_total` | `result` (ok, failed) |
-| `neotags_catalog_services`, `neotags_catalog_stale` | none; stale is 1 while a changed version is refused |
-| `neotags_catalog_load_failed` | none; 1 while the bot runs without its configured catalog (§5) |
+| `moose_catalog_lookups_total` | `by` (service, alert, repo, runtime, route), `outcome` (matched, not_found, conflict) |
+| `moose_catalog_reloads_total` | `result` (ok, failed) |
+| `moose_catalog_services`, `moose_catalog_stale` | none; stale is 1 while a changed version is refused |
+| `moose_catalog_load_failed` | none; 1 while the bot runs without its configured catalog (§5) |
 
 ## 5. Loading, reloading, checking
 
 - **Startup** fails on a catalog that is unreadable or not valid, with every problem in the message. With
   `admission.enabled` it is logged instead, and the bot runs without a catalog until restarted, with
-  `neotags_catalog_load_failed` 1 (013 §11).
+  `moose_catalog_load_failed` 1 (013 §11).
 - **Reload:** the files are read every `reloadSec`. A changed, valid version replaces the one in use at once; a bad or
   unreadable one is logged and counted once, and the last good version keeps answering. A Pod restarted while the
   files are bad does not start, or with `admission.enabled` runs without them, which is why the check belongs in CI. In a ConfigMap mount all files are read from one
   version of it.
 - **CI:** `node dist/index.js catalog-check <file or directory>` runs the same code, reads only those files (no bot
   configuration, secrets or network) and exits 0 or 1. With the published image, mount the files and run that command.
-- **Chart:** `catalog.configMap` mounts a ConfigMap made outside the chart at `/etc/neotags/catalog` and sets
+- **Chart:** `catalog.configMap` mounts a ConfigMap made outside the chart at `/etc/moose/catalog` and sets
   `config.catalog.path`. It is mounted as a directory, since a `subPath` mount never updates.
 
 ## 6. The `service-owner` skill

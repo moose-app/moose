@@ -15,7 +15,7 @@ vi.mock("../src/telemetry/spans.js", async (actual) => ({ ...(await actual<objec
 
 const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgOf = (policy = "", rest = "checks: { recentlySent: { enabled: true } }") =>
-  loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: { holdout: { ratio: 0 }${policy && `, ${policy}`} }${rest && `, ${rest}`} }\n`).admission;
+  loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: { holdout: { ratio: 0 }${policy && `, ${policy}`} }${rest && `, ${rest}`} }\n`).admission;
 const SUPPRESS = "suppressReasons: [recently_sent]";
 const log = { info: () => {}, warn: () => {} } as never;
 const history = { flappingGroups: async () => undefined, firingOnCluster: async () => undefined } as never;

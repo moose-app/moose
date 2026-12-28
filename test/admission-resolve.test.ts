@@ -16,7 +16,7 @@ const multi = () => fixture("multi-38-groups.request.json");
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "{ enabled: true }") =>
-  loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: ${admission}\n`).admission;
+  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: ${admission}\n`).admission;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const infos: Record<string, unknown>[] = [];
@@ -221,7 +221,7 @@ describe("verdict cache", () => {
     expect(performance.now() - t).toBeLessThan(25);
     expect(d.total()).toBe(1);
     expect(again.results[0]).toMatchObject({ id: first.results[0]!.id, source: "cache" });
-    expect(metrics.render().join("\n")).toContain('neotags_admission_decisions_total{verdict="admit",source="cache",mode="shadow"} 1');
+    expect(metrics.render().join("\n")).toContain('moose_admission_decisions_total{verdict="admit",source="cache",mode="shadow"} 1');
   });
 
   it("caches and echoes a group with an empty group_key", async () => {
@@ -313,7 +313,7 @@ describe("degraded", () => {
     const { ask, metrics } = pod(decide);
     const res = await ask(multi());
     expect(res.results.every((r) => r.reason === "degraded")).toBe(true);
-    expect(metrics.render().join("\n")).toContain('neotags_admission_shed_total{reason="degraded"} 1');
+    expect(metrics.render().join("\n")).toContain('moose_admission_shed_total{reason="degraded"} 1');
   });
 
   it("does not count a rejection caused by the deadline", async () => {
@@ -325,7 +325,7 @@ describe("degraded", () => {
     await sleep(20);
     const page = metrics.render().join("\n");
     expect(page).not.toContain('reason="degraded"');
-    expect(page).toContain('neotags_admission_shed_total{reason="deadline"} 1');
+    expect(page).toContain('moose_admission_shed_total{reason="deadline"} 1');
   });
 });
 
@@ -340,7 +340,7 @@ describe("deadline", () => {
     expect(performance.now() - t).toBeLessThan(600);
     expect(res.results).toHaveLength(38);
     expect(res.results.every((r) => r.verdict === "admit" && r.reason === "busy")).toBe(true);
-    expect(metrics.render().join("\n")).toContain('neotags_admission_shed_total{reason="deadline"} 1');
+    expect(metrics.render().join("\n")).toContain('moose_admission_shed_total{reason="deadline"} 1');
   });
 
   it("answers within the deadline when Redis does not answer", async () => {

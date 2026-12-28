@@ -35,7 +35,7 @@ const request = (name: string, labels: Record<string, string>[], extra: object =
 });
 
 const fakeLog = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
-const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", K: "k", O2_ADMISSION_KEY: "a", NEOTAGS_CONFIG: "f" }, () => "jobsApi: { enabled: true, callers: { job: { keyFromEnv: K } } }\nadmission: { enabled: true }").admission;
+const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", K: "k", O2_ADMISSION_KEY: "a", MOOSE_CONFIG: "f" }, () => "jobsApi: { enabled: true, callers: { job: { keyFromEnv: K } } }\nadmission: { enabled: true }").admission;
 
 function setup(o: Partial<AdmissionOptions> = {}, now?: () => number) {
   let text = CATALOG;

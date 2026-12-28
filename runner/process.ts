@@ -5,7 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 
 /** Marks the processes of a run: inherited through setsid and reparenting, which leave the group and the tree. */
-const TAG = "NEOTAGS_HARNESS_RUN";
+const TAG = "MOOSE_HARNESS_RUN";
 /** How long SIGKILL may take, and then the pipes of dead processes to drain. */
 const REAP_MS = 5_000;
 const AGE_SLACK_MS = 1_500;

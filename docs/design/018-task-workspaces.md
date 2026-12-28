@@ -1,4 +1,4 @@
-# neotags — Design 018: Tasks and workspaces
+# Moose — Design 018: Tasks and workspaces
 
 Status: **Draft**, nothing built, partly replaced by [019](019-state-store-and-coding-runners.md) (§5 there lists what stays) · Date: 2026-12-22 · Builds on: 003 (S3 records and leases), 017 (requester identity) · Changes: 014's read-only rule, for coding tasks only (§8)
 

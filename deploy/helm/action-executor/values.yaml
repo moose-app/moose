@@ -1,5 +1,5 @@
 # One release per cluster (docs/actions.md), from that cluster's GitOps: what is listed here is all Moose can ever make
-# this cluster do, and Moose cannot change it. It runs the neotags image with another command.
+# this cluster do, and Moose cannot change it. It runs the Moose image with another command.
 image:
   repository: ""             # required, e.g. ghcr.io/<owner>/<repo>
   tag: ""                    # required

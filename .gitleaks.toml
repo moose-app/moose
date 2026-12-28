@@ -1,4 +1,4 @@
-title = "neotags gitleaks configuration"
+title = "moose gitleaks configuration"
 
 [extend]
 useDefault = true

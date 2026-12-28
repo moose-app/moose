@@ -54,21 +54,21 @@ describe("metrics", () => {
     const runs = manager(4);
     const page = createMetrics({ runs, capacity: 4, jobSlots: new Slots(2), draining: () => false })();
     expect(samples(page)).toEqual({
-      'neotags_runs{pool="agent",state="running"}': 0,
-      'neotags_runs{pool="agent",state="queued"}': 0,
-      'neotags_runs{pool="job",state="running"}': 0,
-      'neotags_runs{pool="job",state="queued"}': 0,
-      'neotags_run_capacity{pool="agent"}': 4,
-      'neotags_run_capacity{pool="job"}': 2,
-      neotags_draining: 0,
-      'neotags_shared_state_errors_total{op="dedupe"}': 0,
-      'neotags_shared_state_errors_total{op="session_lock"}': 0,
-      'neotags_shared_state_errors_total{op="triage"}': 0,
-      'neotags_shared_state_errors_total{op="admission"}': 0,
-      'neotags_shared_state_errors_total{op="peer_task"}': 0,
-      'neotags_shared_state_errors_total{op="cluster_read"}': 0,
+      'moose_runs{pool="agent",state="running"}': 0,
+      'moose_runs{pool="agent",state="queued"}': 0,
+      'moose_runs{pool="job",state="running"}': 0,
+      'moose_runs{pool="job",state="queued"}': 0,
+      'moose_run_capacity{pool="agent"}': 4,
+      'moose_run_capacity{pool="job"}': 2,
+      moose_draining: 0,
+      'moose_shared_state_errors_total{op="dedupe"}': 0,
+      'moose_shared_state_errors_total{op="session_lock"}': 0,
+      'moose_shared_state_errors_total{op="triage"}': 0,
+      'moose_shared_state_errors_total{op="admission"}': 0,
+      'moose_shared_state_errors_total{op="peer_task"}': 0,
+      'moose_shared_state_errors_total{op="cluster_read"}': 0,
     });
-    expect(page).toContain("# TYPE neotags_shared_state_errors_total counter");
+    expect(page).toContain("# TYPE moose_shared_state_errors_total counter");
     expect(page.endsWith("\n")).toBe(true);
   });
 
@@ -86,17 +86,17 @@ describe("metrics", () => {
     const runs = manager(1);
     const page = samples(createMetrics({ runs, capacity: 1, draining: () => false, peers })());
     for (const [outcome, value] of [["completed", 2], ["needs_input", 0], ["failed", 1], ["rejected", 0], ["canceled", 0], ["timeout", 0], ["unavailable", 0], ["busy", 0]] as const) {
-      expect(page[`neotags_peer_tasks_total{peer="net",outcome="${outcome}"}`]).toBe(value);
+      expect(page[`moose_peer_tasks_total{peer="net",outcome="${outcome}"}`]).toBe(value);
     }
-    expect(page['neotags_peer_tasks_total{peer="storage",outcome="busy"}']).toBe(1);
-    expect(page['neotags_peer_tasks{peer="net",state="queued"}']).toBe(2);
-    expect(page['neotags_peer_tasks{peer="net",state="leased"}']).toBe(1);
-    expect(page['neotags_peer_tasks{peer="net",state="running"}']).toBe(0);
-    expect(page['neotags_peer_tasks{peer="net",state="canceling"}']).toBe(0);
-    expect(page['neotags_peer_up{peer="net"}']).toBe(1);
+    expect(page['moose_peer_tasks_total{peer="storage",outcome="busy"}']).toBe(1);
+    expect(page['moose_peer_tasks{peer="net",state="queued"}']).toBe(2);
+    expect(page['moose_peer_tasks{peer="net",state="leased"}']).toBe(1);
+    expect(page['moose_peer_tasks{peer="net",state="running"}']).toBe(0);
+    expect(page['moose_peer_tasks{peer="net",state="canceling"}']).toBe(0);
+    expect(page['moose_peer_up{peer="net"}']).toBe(1);
     // A configured peer with no store counts yet renders zeros and down.
-    expect(page['neotags_peer_tasks{peer="qa",state="queued"}']).toBe(0);
-    expect(page['neotags_peer_up{peer="storage"}']).toBe(0);
+    expect(page['moose_peer_tasks{peer="qa",state="queued"}']).toBe(0);
+    expect(page['moose_peer_up{peer="storage"}']).toBe(0);
   });
 
   it("keeps the last counts when the store read fails, and renders without peers by default", async () => {
@@ -111,16 +111,16 @@ describe("metrics", () => {
       ["net"],
     );
     const lines = peers.render().join("\n");
-    expect(lines).toContain('neotags_peer_tasks{peer="net",state="queued"} 5');
-    expect(lines).toContain('neotags_peer_tasks{peer="net",state="running"} 1');
-    expect(lines).toContain('neotags_peer_up{peer="net"} 1');
-    expect(createMetrics({ runs: manager(1), capacity: 1, draining: () => false })()).not.toContain("neotags_peer");
+    expect(lines).toContain('moose_peer_tasks{peer="net",state="queued"} 5');
+    expect(lines).toContain('moose_peer_tasks{peer="net",state="running"} 1');
+    expect(lines).toContain('moose_peer_up{peer="net"} 1');
+    expect(createMetrics({ runs: manager(1), capacity: 1, draining: () => false })()).not.toContain("moose_peer");
   });
 
   it("has an empty job pool without jobsApi", () => {
     const s = samples(createMetrics({ runs: manager(), capacity: 1, draining: () => false })());
-    expect(s['neotags_run_capacity{pool="job"}']).toBe(0);
-    expect(s['neotags_runs{pool="job",state="running"}']).toBe(0);
+    expect(s['moose_run_capacity{pool="job"}']).toBe(0);
+    expect(s['moose_runs{pool="job",state="running"}']).toBe(0);
   });
 
   it("counts running and queued runs of both pools", async () => {
@@ -134,10 +134,10 @@ describe("metrics", () => {
     await slots.acquire(1000);
     const waiting = slots.acquire(10_000).catch(() => {});
     const s = samples(createMetrics({ runs, capacity: 1, jobSlots: slots, draining: () => false })());
-    expect(s['neotags_runs{pool="agent",state="running"}']).toBe(1);
-    expect(s['neotags_runs{pool="agent",state="queued"}']).toBe(1);
-    expect(s['neotags_runs{pool="job",state="running"}']).toBe(1);
-    expect(s['neotags_runs{pool="job",state="queued"}']).toBe(1);
+    expect(s['moose_runs{pool="agent",state="running"}']).toBe(1);
+    expect(s['moose_runs{pool="agent",state="queued"}']).toBe(1);
+    expect(s['moose_runs{pool="job",state="running"}']).toBe(1);
+    expect(s['moose_runs{pool="job",state="queued"}']).toBe(1);
     slots.release();
     await waiting;
     slots.release();
@@ -146,9 +146,9 @@ describe("metrics", () => {
   it("shows the drain", () => {
     let draining = false;
     const metrics = createMetrics({ runs: manager(), capacity: 1, draining: () => draining });
-    expect(samples(metrics()).neotags_draining).toBe(0);
+    expect(samples(metrics()).moose_draining).toBe(0);
     draining = true;
-    expect(samples(metrics()).neotags_draining).toBe(1);
+    expect(samples(metrics()).moose_draining).toBe(1);
   });
 
   it("names no session or user", () => {
@@ -188,14 +188,14 @@ describe("GET /metrics on the port server", () => {
     const res = await fetch(`${url}/metrics`);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("text/plain; version=0.0.4; charset=utf-8");
-    expect(samples(await res.text()).neotags_draining).toBe(0);
+    expect(samples(await res.text()).moose_draining).toBe(0);
   });
 
   it("keeps answering /metrics and /healthz while draining; routes get 503", async () => {
     const { url, drain } = await serve();
     drain();
     const metrics = await fetch(`${url}/metrics`);
-    expect(samples(await metrics.text()).neotags_draining).toBe(1);
+    expect(samples(await metrics.text()).moose_draining).toBe(1);
     expect((await fetch(`${url}/healthz`)).status).toBe(200);
     const routed = await fetch(`${url}/internal/v1/runs`, { method: "POST" });
     expect(routed.status).toBe(503);

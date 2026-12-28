@@ -1,4 +1,4 @@
-# neotags — Design 006: Alert triage in the alert's Slack thread
+# Moose — Design 006: Alert triage in the alert's Slack thread
 
 Status: **step 1 built** (§11), step 2's alert bursts and incident groups built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09
 
@@ -58,7 +58,7 @@ its template (`"metadata": {...}` in the request body), from template variables 
 `metadata_subscriptions: [{app_id: <the posting app>, event_type: o2_alert}]` (the public manifest says `"*"`, since
 the posting app is whichever one O2 is configured with). The event carries `channel_id`, `message_ts` and the
 payload, so the bot neither parses message text nor searches history. The bot's own posts carry a different event
-type (`neotags_triage`), so it can never trigger itself.
+type (`moose_triage`), so it can never trigger itself.
 
 **Inbox.** `src/inbox/` turns the event into an `AlertEvent` and dedupes it on
 `(org, alert_id, group_key, firing_started_at, status)` with the existing `EventDedupe` (004). Only
@@ -247,7 +247,7 @@ with reasons: wrong verdict, wrong cause, missing evidence, broken link, noise. 
 one-line comment modal. 👍/👎 reactions on the reply count too, as a weaker signal.
 
 Each rating is stored three ways: an object `feedback/<ts>-<user>.json` in the run record (the last one per user
-counts), an event `neotags.feedback` on the run's trace, and a log line for dashboards. The clicker gets an
+counts), an event `moose.feedback` on the run's trace, and a log line for dashboards. The clicker gets an
 ephemeral "recorded". An export script turns rated runs into eval cases: the facts pack and alert as input, the
 verdict and rating as labels, and the reason as the rubric hint.
 
@@ -322,7 +322,7 @@ What step 1 implements, and where it differs from §2 to §7:
 - **Follow-ups** (`TriageService.onFollowUp`, `src/triage/followup.ts`): any other non-empty `@bot …` in a thread
   of a triage channel, from a user the Slack allowlists admit, reads the thread (`conversations.replies` with
   `include_all_metadata`, every page, deduplicated and sorted: the first message, the messages with metadata and
-  the latest 200). The bot's triage replies carry `neotags_triage` metadata: the thread's own `firing`, and the
+  the latest 200). The bot's triage replies carry `moose_triage` metadata: the thread's own `firing`, and the
   `record` (and, when it is another firing's, the `triage`) of the triage the reply showed when it was posted; only
   messages the bot itself posted count, since any app can post that metadata. The thread's latest such reply is the
   triage followed up; what it shows now is its firing's latest snapshot (`shows`), else what the metadata named (a
@@ -443,8 +443,8 @@ What step 1 implements, and where it differs from §2 to §7:
 - **Traces**: one trace per triage, for evals. Its root span `triage` carries the record key, the firing, the
   alert (name, id, org, status, priority, identity), whether it was requested, and at the end each run's state,
   the verdict, confidence, urgency and revision, the outcome, the thread count, and the group count and group keys
-  (`neotags.triage.groups`, `neotags.triage.group_keys`: one, unless a burst); events mark each reply shown.
-  Under it are both runs' `invoke_agent triage` (`neotags.run.phase` `first_look` or `full`), each with its
+  (`moose.triage.groups`, `moose.triage.group_keys`: one, unless a burst); events mark each reply shown.
+  Under it are both runs' `invoke_agent triage` (`moose.run.phase` `first_look` or `full`), each with its
   `chat` spans (one per model round, its reasoning as a `reasoning` part of `gen_ai.output.messages`) and
   `execute_tool` spans (arguments, results, the evidence id line), and the ratings' `triage.rate`. With
   `telemetry.captureContent` the root also has the alert context the runs got and the answer shown.
@@ -501,7 +501,7 @@ The `evalset` command (`src/evalset/`) reads and replays:
   thread reply, note or outcome. A firing whose runs read more than that (an incident's alerts, a request's thread,
   an incident update) is left out and counted. Its audience is the channels it was triaged in, taken as private. It refuses to write
   inside a git checkout: real cases stay in internal storage. Prints the labelled share and both counts.
-- `replay --cases DIR --out FILE`: each case through this build's triage with `NEOTAGS_CONFIG` (the bot's env), with
+- `replay --cases DIR --out FILE`: each case through this build's triage with `MOOSE_CONFIG` (the bot's env), with
   no Slack, record store, peers, proposals or cluster readers. Tools query O2 as it is at replay time. A case whose
   full run failed or never ran is an error, not an answer; an unavailable O2 server stops the replay.
   It prints the summary and the failed cases, and exits 1 when there is one.

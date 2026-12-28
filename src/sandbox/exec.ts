@@ -16,7 +16,7 @@ const ID_CHARS = /[^A-Za-z0-9._:/-]/g;
 
 /** `execute_tool` span attributes of a call's wait for a slot, as tool result details. */
 function waitDetails(w: SlotWait | undefined) {
-  return w && { [SPAN_ATTRIBUTES]: { "neotags.sandbox.queue_ms": w.queueMs, "neotags.sandbox.busy_retries": w.busyRetries } };
+  return w && { [SPAN_ATTRIBUTES]: { "moose.sandbox.queue_ms": w.queueMs, "moose.sandbox.busy_retries": w.busyRetries } };
 }
 
 /** Audit fields of a call's wait for a slot, when the backend queued it. */
@@ -31,7 +31,7 @@ export interface SkillExecutorOptions {
 }
 
 /**
- * The only way neotags executes anything: every call passes the sandbox tool guard (`checkExec`), goes to the
+ * The only way Moose executes anything: every call passes the sandbox tool guard (`checkExec`), goes to the
  * backend with the pack's declared constraints, and writes one audit line whatever happens. Like the executor's own
  * audit, the line has names (pack, tool, hosts, credentials) and the outcome, never arguments, input or output.
  */
@@ -67,7 +67,7 @@ export class SkillExecutor {
    */
   async exec(entry: ExecEntry, opts: { signal?: AbortSignal; packs?: readonly string[]; pipelineStep?: boolean } = {}): Promise<ExecResult> {
     const { signal, packs } = opts;
-    const id = (entry.id ?? `neotags-${randomUUID()}`).replace(ID_CHARS, "_").slice(0, 128);
+    const id = (entry.id ?? `moose-${randomUUID()}`).replace(ID_CHARS, "_").slice(0, 128);
     const audit = { audit: "sandbox_exec", id, backend: this.o.sandbox.backend };
     const d = checkExec(this.o.index, entry, packs, { pipelineStep: opts.pipelineStep === true });
     if (!d.ok) {
@@ -146,7 +146,7 @@ export function skillExecTool(executor: SkillExecutor, packs: readonly string[],
     execute: async (toolCallId, { pack, argv, stdin }, signal) => {
       let r: ExecResult;
       try {
-        r = await executor.exec({ id: `neotags/${toolCallId}`, pack, argv, ...(stdin !== undefined && { stdin }) }, { ...(signal && { signal }), packs });
+        r = await executor.exec({ id: `moose/${toolCallId}`, pack, argv, ...(stdin !== undefined && { stdin }) }, { ...(signal && { signal }), packs });
       } catch (err) {
         // The same error result the agent loop makes of a throw, plus the wait for the span (a busy timeout is
         // exactly the call worth finding there). exec() only throws SandboxErrors.

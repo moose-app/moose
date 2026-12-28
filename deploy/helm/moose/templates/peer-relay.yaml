@@ -1,18 +1,18 @@
-{{- if include "neotags.peerRelayEnabled" . }}
+{{- if include "moose.peerRelayEnabled" . }}
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "neotags.fullname" . }}-relay
-  labels: {{- include "neotags.labels" . | nindent 4 }}
+  name: {{ include "moose.fullname" . }}-relay
+  labels: {{- include "moose.labels" . | nindent 4 }}
 spec:
   type: ClusterIP
-  selector: {{- include "neotags.selectorLabels" . | nindent 4 }}
+  selector: {{- include "moose.selectorLabels" . | nindent 4 }}
   ports:
     - name: relay
       port: {{ .Values.peerRelay.service.port }}
       targetPort: relay
 {{- end }}
-{{- if and (include "neotags.peerRelayEnabled" .) .Values.peerRelay.ingress.enabled }}
+{{- if and (include "moose.peerRelayEnabled" .) .Values.peerRelay.ingress.enabled }}
 ---
 # The public entry peers dial out to (docs/design/015 §5.3): only /peers/v1/ and, with cluster
 # readers (docs/design/020), /clusters/v1/ and, with job runners (docs/design/019), /runners/v1/ and, with action
@@ -22,8 +22,8 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "neotags.fullname" . }}-relay
-  labels: {{- include "neotags.labels" . | nindent 4 }}
+  name: {{ include "moose.fullname" . }}-relay
+  labels: {{- include "moose.labels" . | nindent 4 }}
   {{- with .Values.peerRelay.ingress.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -42,30 +42,30 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "neotags.fullname" . }}-relay
+                name: {{ include "moose.fullname" . }}-relay
                 port: { name: relay }
-          {{- if include "neotags.clusterReadersEnabled" . }}
+          {{- if include "moose.clusterReadersEnabled" . }}
           - path: /clusters/v1/
             pathType: Prefix
             backend:
               service:
-                name: {{ include "neotags.fullname" . }}-relay
+                name: {{ include "moose.fullname" . }}-relay
                 port: { name: relay }
           {{- end }}
-          {{- if include "neotags.actionExecutorsEnabled" . }}
+          {{- if include "moose.actionExecutorsEnabled" . }}
           - path: /executors/v1/
             pathType: Prefix
             backend:
               service:
-                name: {{ include "neotags.fullname" . }}-relay
+                name: {{ include "moose.fullname" . }}-relay
                 port: { name: relay }
           {{- end }}
-          {{- if include "neotags.jobRunnersEnabled" . }}
+          {{- if include "moose.jobRunnersEnabled" . }}
           - path: /runners/v1/
             pathType: Prefix
             backend:
               service:
-                name: {{ include "neotags.fullname" . }}-relay
+                name: {{ include "moose.fullname" . }}-relay
                 port: { name: relay }
           {{- end }}
 {{- end }}

@@ -15,8 +15,8 @@ import type { Task } from "../src/task.js";
 import { PgTasks } from "../src/tasks/store.js";
 import { PgTimers } from "../src/timers/store.js";
 
-// NEOTAGS_TEST_DATABASE_URL: see test/database.test.ts.
-const admin = process.env.NEOTAGS_TEST_DATABASE_URL;
+// MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
+const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 describe.skipIf(!admin)("code changes on PostgreSQL", () => {

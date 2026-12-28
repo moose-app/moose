@@ -1,7 +1,7 @@
 {
-  "name": "neotags-console",
+  "name": "moose-console",
   "version": "0.1.0",
-  "description": "Read-only web console of neotags",
+  "description": "Read-only web console of moose",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",

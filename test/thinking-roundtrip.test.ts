@@ -71,7 +71,7 @@ describe("thinking_blocks round trip in agent runs", () => {
     });
     await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () =>
+    const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () =>
       `llm:
   baseUrl: ${url}
   maxRetries: 0

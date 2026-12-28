@@ -364,7 +364,7 @@ export class IncidentRecordCommands {
         id: kbId(r.id),
         semantic_identifier: page.title,
         sections: [{ text: markdown(r.doc, name), link: page.url! }],
-        metadata: { type: "incident_record", origin: "neotags", source_visibility: "public-channel", recorded_by: name(here.user), slack_user: here.user },
+        metadata: { type: "incident_record", origin: "moose", source_visibility: "public-channel", recorded_by: name(here.user), slack_user: here.user },
         doc_updated_at: new Date().toISOString(),
       });
       await this.o.db.transaction((tx) => this.records.published(tx, r));
@@ -469,7 +469,7 @@ export class IncidentRecordCommands {
   }
 }
 
-const kbId = (recordId: string) => `neotags-incident-${recordId}`;
+const kbId = (recordId: string) => `moose-incident-${recordId}`;
 
 const errorText = (err: unknown) => redact(err instanceof Error ? err.message : String(err)).text;
 

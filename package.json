@@ -1,5 +1,5 @@
 {
-  "name": "neotags",
+  "name": "moose",
   "version": "0.1.0",
   "description": "Self-hosted agent teammate for Slack (and later GitHub/GitLab)",
   "license": "Apache-2.0",

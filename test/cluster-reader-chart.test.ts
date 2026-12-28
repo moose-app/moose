@@ -107,7 +107,7 @@ describe.skipIf(!helm)("cluster-reader chart, rendered", () => {
   it("opens the bot's relay port and routes /clusters/v1/ with a cluster configured and no peer", () => {
     const bot = (...set: string[]) =>
       parseAllDocuments(
-        execFileSync("helm", ["template", "t", "deploy/helm/neotags", "--set", "image.repository=r,image.tag=t,existingSecret=s,peerRelay.ingress.enabled=true", ...set.flatMap((s) => ["--set", s])], { encoding: "utf8" }),
+        execFileSync("helm", ["template", "t", "deploy/helm/moose", "--set", "image.repository=r,image.tag=t,existingSecret=s,peerRelay.ingress.enabled=true", ...set.flatMap((s) => ["--set", s])], { encoding: "utf8" }),
       )
         .map((d) => d.toJS() as Record<string, any> | null)
         .filter((d) => d?.metadata?.name?.endsWith("-relay")) as Record<string, any>[];

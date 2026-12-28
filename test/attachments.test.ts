@@ -366,7 +366,7 @@ describe("kb-files", () => {
     expect(d1!.sections[0]!.text).toContain("report.pdf");
     expect(d1!.sections[0]!.text).toContain("password=[REDACTED]");
     expect(d1!.sections[0]!.link).toBe("https://slack.test/files/F1");
-    expect(d1!.metadata).toMatchObject({ type: "attachment", file_type: "pdf", file_name: "report.pdf", channel: "#ops", origin: "neotags", source_visibility: "public-channel" });
+    expect(d1!.metadata).toMatchObject({ type: "attachment", file_type: "pdf", file_name: "report.pdf", channel: "#ops", origin: "moose", source_visibility: "public-channel" });
     expect(d2!.sections[0]!.text).toContain("Root cause: cache");
 
     const blocks = f.sent[0]!.blocks!;
@@ -482,7 +482,7 @@ describe("file summaries", () => {
     const both = { ...JSON.parse(fileSummary), title: "Checkout 502s", type: "incident", summary: "502s.", problem: "p", root_cause: "cache", resolution: "warm", follow_ups: [], services: [], confidence: "high" };
     vi.mocked(f.llm.chat).mockResolvedValue({ text: JSON.stringify(both), usage: { promptTokens: 1, completionTokens: 1 } });
     await createKbCollect().run(task({ text: "record" }), f.ctx);
-    const thread = f.docs.find((d) => d.id.startsWith("neotags-slack"))!;
+    const thread = f.docs.find((d) => d.id.startsWith("moose-slack"))!;
     expect(thread.sections.at(-1)!.text).toContain("- ips.csv: Subnet and IP record for the Denver SRE bare-metal hosts.");
   });
 
@@ -515,19 +515,19 @@ describe("kb-collect with attachments", () => {
       llmReply: summary,
     });
     await createKbCollect().run(task({ text: "record the knowledge" }), f.ctx);
-    expect(f.docs.map((d) => d.id)).toEqual([fileDocId("F1"), "neotags-slack-C1-100"]);
-    expect(f.docs[0]!.metadata.thread_doc).toBe("neotags-slack-C1-100");
+    expect(f.docs.map((d) => d.id)).toEqual([fileDocId("F1"), "moose-slack-C1-100"]);
+    expect(f.docs[0]!.metadata.thread_doc).toBe("moose-slack-C1-100");
     const threadDoc = f.docs[1]!;
     expect(threadDoc.sections.some((s) => s.text.includes("graph.txt"))).toBe(true);
     const btn = f.sent[0]!.blocks!.at(-1).elements[0];
-    expect(btn.value).toBe(`neotags-slack-C1-100,${fileDocId("F1")}`);
+    expect(btn.value).toBe(`moose-slack-C1-100,${fileDocId("F1")}`);
   });
 
   it("still records the thread when a file fails to download or attachments are off", async () => {
     const msgs = [msg("100", [att("F1", "a.txt")], "checkout is 502ing again, error rate high"), msg("101", [], "fixed by flush"), msg("102", [], "<t>")];
     const bad = fakes({ messages: msgs, downloads: { F1: new SlackFileError("too large") }, llmReply: summary });
     await createKbCollect().run(task({ text: "record" }), bad.ctx);
-    expect(bad.docs.map((d) => d.id)).toEqual(["neotags-slack-C1-100"]);
+    expect(bad.docs.map((d) => d.id)).toEqual(["moose-slack-C1-100"]);
     expect(bad.sent[0]!.blocks![0].text.text).toContain("a.txt: skipped, too large");
 
     const off = fakes({ messages: msgs, enabled: false, llmReply: summary });
@@ -743,7 +743,7 @@ describe("a refused write partway", () => {
       return { alreadyExisted: false };
     });
     await createKbCollect().run(task({ text: "record" }), f.ctx);
-    expect(undo(f as never)).toBe(["neotags-slack-C1-100", fileDocId("F1"), fileDocId("F2")].join(","));
+    expect(undo(f as never)).toBe(["moose-slack-C1-100", fileDocId("F1"), fileDocId("F2")].join(","));
   });
 
   it("Undo says how far it got, and a second click passes what is gone", async () => {

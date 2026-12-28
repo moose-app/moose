@@ -19,7 +19,7 @@ Every call passes the tool guard first (`src/guardrails/tools.ts`), in code:
 
 ## Command execution (agent runs)
 
-neotags never runs a command in its own process. Skill-pack commands run in the executor sidecar ([executor/README.md](../executor/README.md)), which starts a fresh bubblewrap sandbox for each one. With `sandbox.backend: none` (the default) every execution is refused; `sandbox.backend: local` sends executions to the sidecar's unix socket (`sandbox.socket`, default `/run/executor/exec.sock`).
+Moose never runs a command in its own process. Skill-pack commands run in the executor sidecar ([executor/README.md](../executor/README.md)), which starts a fresh bubblewrap sandbox for each one. With `sandbox.backend: none` (the default) every execution is refused; `sandbox.backend: local` sends executions to the sidecar's unix socket (`sandbox.socket`, default `/run/executor/exec.sock`).
 
 Every execution passes the sandbox guard first (`src/guardrails/sandbox.ts`), in code:
 
@@ -29,7 +29,7 @@ Every execution passes the sandbox guard first (`src/guardrails/sandbox.ts`), in
 - If the executor is unreachable or its self-check failed (`503 sandbox_unavailable`), the execution fails; there is no fallback that runs it some other way. If the request was sent but no answer came (deadline, cancelled run), the outcome is reported as unknown: the command may have run.
 - At most `sandbox.maxConcurrency` executions are in flight (default 4; the chart sets it from `executor.maxConcurrency`), the executor's own limit. More wait in arrival order, and a `429 busy` from the executor is sent again with backoff. A call that has no slot after `sandbox.queueTimeoutSec` (default 30) fails as `busy` and did not run; a cancelled run leaves the queue at once. The command's own deadline starts when it is sent, so waiting never shortens it. A call that got no answer (deadline, or cancelled after it was sent) keeps its slot until its deadline: the executor does not stop a command when the client goes away, and reports no in-flight count to release on sooner.
 
-Each execution, refused or not, writes one `sandbox_exec` audit log line with the pack, tool, declared hosts and credential names, the outcome (a refusal's rule or error code), exit code, duration and the wait for a slot (`queueMs`, `busyRetries`; also `neotags.sandbox.queue_ms` / `busy_retries` on the `execute_tool` span), never arguments, input, output or the refusal's text. A run gets the `run_skill_command` tool only when the backend is `local` and one of its packs declares tools. A non-zero exit is returned as an answer (`[exit code 1]`); only a timeout or a signal is a tool error. Its output is redacted and cut at `agent.toolOutputChars`. The executor is created when agent runs start.
+Each execution, refused or not, writes one `sandbox_exec` audit log line with the pack, tool, declared hosts and credential names, the outcome (a refusal's rule or error code), exit code, duration and the wait for a slot (`queueMs`, `busyRetries`; also `moose.sandbox.queue_ms` / `busy_retries` on the `execute_tool` span), never arguments, input, output or the refusal's text. A run gets the `run_skill_command` tool only when the backend is `local` and one of its packs declares tools. A non-zero exit is returned as an answer (`[exit code 1]`); only a timeout or a signal is a tool error. Its output is redacted and cut at `agent.toolOutputChars`. The executor is created when agent runs start.
 
 ## Team agents (peers)
 
@@ -53,10 +53,10 @@ peerRelay:
 ```
 
 - Each peer authenticates with its own key (`PEER_<NAME>_KEY`, e.g. `PEER_NETWORKING_KEY`, plus `PEER_<NAME>_KEY_NEXT` during a rotation); the key is at least 32 characters and distinct from every other peer key and the bot's other keys.
-- The relay signs each task's requester as an EdDSA (Ed25519) JWT, published as a JWKS on the relay port. Make the PKCS#8 PEM key with `openssl genpkey -algorithm ed25519` and put it in `PEER_RELAY_SIGNING_KEY` in `neotags-secrets`; `PEER_RELAY_SIGNING_KEY_NEXT` is optional for rotation. On the team side, the module needs `PEER_KEY` and `PEER_RELAY_URL` (015 §10).
+- The relay signs each task's requester as an EdDSA (Ed25519) JWT, published as a JWKS on the relay port. Make the PKCS#8 PEM key with `openssl genpkey -algorithm ed25519` and put it in `PEER_RELAY_SIGNING_KEY` in `moose-secrets`; `PEER_RELAY_SIGNING_KEY_NEXT` is optional for rotation. On the team side, the module needs `PEER_KEY` and `PEER_RELAY_URL` (015 §10).
 - `triage.channelPacks` gives a team's channels the triage pack that says which questions to ask. Answers enter the triage ledger as `agent` trust, and a verdict with no observed entry is capped at `confidence: "low"`.
 - The peer task store lives in Redis and has no memory fallback: with Redis configured and failing, `ask_peer` answers unavailable and the relay answers 503. Without Redis, it runs in memory on one replica (`docs/design/004-shared-state.md` §6).
-- Metrics: `/metrics` on port 3001 gains `neotags_peer_*` series; the relay port serves no metrics. The example config documents every key under `peers` and `peerRelay` (`config/neotags.example.yaml`).
+- Metrics: `/metrics` on port 3001 gains `moose_peer_*` series; the relay port serves no metrics. The example config documents every key under `peers` and `peerRelay` (`config/moose.example.yaml`).
 
 ## Kubernetes clusters (read-only)
 
