@@ -1,4 +1,4 @@
-{{- if ne .Values.auth "port-forward" }}
+{{- if ne (.Values.auth | default "oidc") "port-forward" }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -9,7 +9,7 @@ spec:
   ports:
     - { name: http, port: 80, targetPort: http }
 {{- end }}
-{{- if .Values.ingress.enabled }}
+{{- if and .Values.ingress.enabled (ne (.Values.auth | default "oidc") "port-forward") }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -37,7 +37,7 @@ spec:
                 name: {{ include "console.fullname" . }}
                 port: { name: http }
 {{- end }}
-{{- if eq .Values.auth "port-forward" }}
+{{- if eq (.Values.auth | default "oidc") "port-forward" }}
 # No ingress from anywhere; a port-forward does not pass through the network policy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

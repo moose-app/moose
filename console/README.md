@@ -18,7 +18,8 @@ bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the 
 ## Without sign-in (port-forward only)
 
 For a deployment with no SSO client. **Whoever can reach the port reads every task**, so the only way in is
-`kubectl port-forward`: who may do that is decided by the cluster's RBAC (`pods/portforward` in the namespace).
+`kubectl port-forward`. The cluster's RBAC decides who can read: whoever holds `pods/portforward`, `pods/exec` or
+`pods/ephemeralcontainers` (update or patch) in the namespace.
 
 ```yaml
 auth: port-forward
@@ -36,7 +37,8 @@ open http://localhost:8080
   machine can read it while the forward runs.
 - The server listens on 127.0.0.1 and answers only a `localhost` or `127.0.0.1` Host (DNS rebinding). The chart renders
   no Service or Ingress and a NetworkPolicy that admits nothing; probes run inside the container.
-- Do not add a proxy sidecar (a service mesh's, for one) to this Pod: it may offer the loopback port to the network.
+- Do not add a proxy sidecar to this Pod: it may offer the loopback port to the network. The chart opts the Pod out of
+  Istio's and Linkerd's injection; check any other injector yourself.
 - No writes: notes are off. No email, so no "My tasks".
 - It is on only with `CONSOLE_AUTH=port-forward`. The console refuses to start if that comes with any SSO setting,
   `CONSOLE_NOTES=true` or a public URL that is not localhost.

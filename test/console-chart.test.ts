@@ -21,15 +21,36 @@ describe.skipIf(!helm)("console chart", () => {
   });
 
   it.each([
-    "ingress.enabled=true", "notes=true", "publicUrl=https://console.example.com", "oidc.issuer=https://sso.example.com",
-    "allowedGroups={sre}", "networkPolicy.from[0].podSelector.matchLabels.app=x", "auth=none",
-  ])("fails a render without sign-in that sets %s", (set) => {
-    expect(portForward(set).status).not.toBe(0);
+    ["ingress.enabled=true", "unset ingress.enabled"],
+    ["notes=true", "unset notes"],
+    ["publicUrl=https://console.example.com", "unset publicUrl"],
+    ["oidc.issuer=https://sso.example.com", "unset oidc.issuer"],
+    ["oidc.clientId=console", "unset oidc.clientId"],
+    ["oidc.scopes=openid", "unset oidc.scopes"],
+    ["oidc.groupsClaim=groups", "unset oidc.groupsClaim"],
+    ["allowedEmailDomains={example.com}", "unset allowedEmailDomains"],
+    ["allowedGroups={sre}", "unset allowedGroups"],
+    ["networkPolicy.from[0].podSelector.matchLabels.app=x", "unset networkPolicy.from"],
+    ["auth=none", "auth must be oidc or port-forward"],
+  ])("fails a render without sign-in that sets %s", (set, why) => {
+    const { status, stderr } = portForward(set);
+    expect(status).not.toBe(0);
+    expect(stderr).toContain(why);
   });
 
-  it("keeps sign-in unless asked", () => {
-    expect(render()).not.toContain("CONSOLE_AUTH");
-    expect(render()).toContain("kind: Service");
+  it("keeps sidecar proxies out of a Pod without sign-in only", () => {
+    const { stdout } = portForward();
+    for (const optOut of ['sidecar.istio.io/inject: "false"', "istio.io/dataplane-mode: none", "linkerd.io/inject: disabled"]) {
+      expect(stdout).toContain(optOut);
+      expect(render()).not.toContain(optOut);
+    }
+  });
+
+  it.each([[[]], [["auth=null"]]])("keeps sign-in unless asked (%j)", (set) => {
+    const out = render(...set);
+    expect(out).not.toContain("CONSOLE_AUTH");
+    expect(out).toContain("kind: Service");
+    expect(out).toContain("CONSOLE_OIDC_ISSUER");
   });
 
   it("sets how long a sign-in lasts", () => {

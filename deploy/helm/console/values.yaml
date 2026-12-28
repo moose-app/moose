@@ -6,8 +6,8 @@ image:
 imagePullSecrets: []
 
 # oidc: sign in with the company's SSO.
-# port-forward: NO SIGN-IN. No Service or Ingress; the Pod listens on loopback only, so whoever may port-forward to it
-# reads every task. Set only apiUrl, existingSecret, image (and traceUrl); see console/README.md.
+# port-forward: NO SIGN-IN. No Service or Ingress; the Pod listens on loopback only. Whoever may port-forward to it,
+# exec into it or add an ephemeral container to it reads every task. Set only apiUrl, existingSecret, image (and traceUrl); see console/README.md.
 auth: oidc
 
 publicUrl: ""        # required: the origin users open, e.g. https://console.example.com

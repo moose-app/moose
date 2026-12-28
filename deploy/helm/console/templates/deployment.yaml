@@ -1,5 +1,7 @@
-{{- $portForward := eq .Values.auth "port-forward" -}}
-{{- if not (or $portForward (eq .Values.auth "oidc")) -}}
+{{- /* `helm upgrade --reuse-values` from an older chart leaves auth unset. */ -}}
+{{- $auth := .Values.auth | default "oidc" -}}
+{{- $portForward := eq $auth "port-forward" -}}
+{{- if not (or $portForward (eq $auth "oidc")) -}}
 {{- fail "auth must be oidc or port-forward" -}}
 {{- end -}}
 {{- if $portForward -}}
@@ -22,7 +24,15 @@ spec:
     matchLabels: {{- include "console.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "console.selectorLabels" . | nindent 8 }}
+      labels:
+        {{- include "console.selectorLabels" . | nindent 8 }}
+        {{- if $portForward }}
+        # No mesh sidecar: its proxy could offer the loopback port to the network.
+        sidecar.istio.io/inject: "false"
+        istio.io/dataplane-mode: none
+      annotations:
+        linkerd.io/inject: disabled
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
