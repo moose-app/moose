@@ -93,7 +93,7 @@ function redactCookies(first: string, rest: string, mark: (pair: string, prefix:
 }
 
 // Where a form below begins: `Cookie:` (not `cookie:opaque`), or curl or redis-cli, also in `$(…)` or by its path.
-const COMMAND = String.raw`(?:\$\(|\x60)?(?:[^\s"'\x60,;/=:\\]{0,100}\/){0,20}(?:curl|redis-cli)(?![\w-])`;
+const COMMAND = String.raw`(?:\$\(|\x60)?(?:[^\s"'\x60,;/=:\\]{0,100}\/){0,20}(?:curl|redis-cli)(?:\.exe)?(?![^\s"'\x60,;\\)])`;
 const ANCHOR = String.raw`(?:(?:(?:set|http)[-_]){0,2}cookie:(?:(?![^\s"'\x60,;])|(?=[\w.[\]-]{1,100}[=;]))|${COMMAND})`;
 /** A character of an assigned value, which ends before an anchor on the next line of escaped text (`\r\nCookie:`). */
 const ASSIGNED = String.raw`(?!(?:\\{1,4}[nrt]){1,2}${ANCHOR})[^\s"'\x60,;]`;

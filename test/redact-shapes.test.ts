@@ -190,6 +190,10 @@ describe("redact cookies, Chinese labels and more command forms", () => {
     [String.raw`token=abc123\\ncurl -u a:fakepw99 x`, String.raw`token=[REDACTED]\\ncurl -u a:[REDACTED] x`],
     ["invalid token: Cookie:a=1; sid=fakeSESSIONvalue", "invalid token: Cookie:a=1; sid=[REDACTED]"],
     ["token=curlfakeS3cret", "token=[REDACTED]"],
+    ["password=curl@2024Fake!", "password=[REDACTED]"],
+    ["api_key=Curl.fakeS3cret99", "api_key=[REDACTED]"],
+    ["password=redis-cli#fake99", "password=[REDACTED]"],
+    ["TOKEN=$(curl.exe -s -u admin:fakepw99 x)", "TOKEN=$(curl.exe -s -u admin:[REDACTED] x)"],
     [String.raw`token=fakeS3cret\nmore`, "token=[REDACTED]"],
     [`curl -u "+15551234567":'fakepw99' x`, `curl -u "+15551234567":'[REDACTED]' x`],
   ])("redacts %s", (input, out) => {
