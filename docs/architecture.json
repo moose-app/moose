@@ -903,7 +903,7 @@
       "fromSide": "right",
       "toSide": "left"
     },
-    {"id": "ax1", "from": "actionexecutor", "to": "peerrelay", "label": "claim · result", "variant": "security"},
+    {"id": "ax1", "from": "actionexecutor", "to": "peerrelay", "label": "versions · claim · result", "variant": "security"},
     {
       "id": "cr1",
       "from": "clusterreader",

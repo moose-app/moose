@@ -51,6 +51,8 @@ export function createActions(o: {
   slack: () => ActionSlack;
   /** Posts the cards: give up well within a minute, no retry, or a second card can follow (claimCard). */
   poster?: () => ActionSlack;
+  /** Reads user groups for a claim: give up within 3 s, no retry, or abandoned reads pile up. */
+  groups?: () => ActionSlack;
   log: Logger;
   /** What the checks after a restart read; both are read on each call, started after this. */
   verify: { reader: () => Pick<ClusterReader, "read"> | undefined; hub: () => McpHub | undefined };
@@ -69,6 +71,7 @@ export function createActions(o: {
     catalog: o.catalog,
     cards,
     groupMembers: async (usergroup) => (await o.slack().usergroups.users.list({ usergroup })).users ?? [],
+    groupMembersNow: async (usergroup) => (await (o.groups ?? o.slack)().usergroups.users.list({ usergroup })).users ?? [],
     auditors: o.cfg.writeControls.sre,
     log: o.log,
   });

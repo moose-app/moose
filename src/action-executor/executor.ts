@@ -1,15 +1,16 @@
 import { setTimeout as realSleep } from "node:timers/promises";
 import { pino, type Logger } from "pino";
 import { inClusterKube } from "../cluster-reader/kube.js";
-import { refusal, type Allowed } from "./checks.js";
+import { refusal, targetRefusal, type Allowed } from "./checks.js";
 import { createKube, type Kube } from "./kube.js";
-import { claimReplySchema, LEASE_MS, MAX_ROLLOUT_SEC, NAMESPACE, RESTART, type ClaimedAction, type Result } from "./protocol.js";
-import { restart } from "./restart.js";
+import { claimReplySchema, inspectReplySchema, LEASE_MS, MAX_ROLLOUT_SEC, NAMESPACE, RESTART, type ClaimedAction, type Result } from "./protocol.js";
+import { restart, templateVersion } from "./restart.js";
 
 // `node dist/index.js action-executor`: the one component that writes to a cluster (docs/actions.md). It dials out to
-// Moose, takes one approved action at a time, checks it against its own configuration and restarts the Deployment
-// with its own ServiceAccount. It listens on nothing, has no model, runs no command and never reads the bot's
-// configuration. A claimed action it does not report on is `unknown` in Moose, and nobody runs it again.
+// Moose, says which version a proposed Deployment runs, takes one approved action at a time, checks it against its own
+// configuration and restarts the Deployment with its own ServiceAccount. It listens on nothing, has no model, runs no
+// command and never reads the bot's configuration. A claimed action it does not report on is `unknown` in Moose, and
+// nobody runs it again.
 
 /** Past this the claim is given up; Moose then holds it as running until its lease ends. */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -28,7 +29,7 @@ export interface ExecutorOptions extends Allowed {
   fetch?: typeof fetch;
 }
 
-/** Claims and runs until `signal` aborts. */
+/** Claims and runs, and records proposals' versions, until `signal` aborts. */
 export async function runExecutor(o: ExecutorOptions): Promise<void> {
   const base = `${o.url.replace(/\/+$/, "")}/executors/v1`;
   const doFetch = o.fetch ?? fetch;
@@ -36,6 +37,8 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
   const sleep = (ms: number) => realSleep(ms, undefined, { signal: o.signal }).catch(() => {});
   // Ids run by this process: none twice, whatever Moose sends.
   const seen = new Set<string>();
+  // Proposals refused a version, so that each is logged once.
+  const unread = new Set<string>();
   let backoff = pollMs;
 
   // A redirect is an error: the key goes to the configured host only.
@@ -43,7 +46,7 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
     doFetch(`${base}${path}`, { method: "POST", redirect: "error", headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 
   async function claim(): Promise<ClaimedAction | null> {
-    const res = await post("/claim", {});
+    const res = await post("/claim", { checksVersion: true });
     if (!res.ok) {
       await res.body?.cancel();
       throw new Error(res.status === 401 ? "HTTP 401: Moose does not know this key" : `HTTP ${res.status}`);
@@ -85,6 +88,48 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
     }
   }
 
+  /** Tells Moose what each new proposal's Deployment runs, so that a later version voids it. */
+  async function inspect(): Promise<number> {
+    const res = await post("/versions", {});
+    if (!res.ok) {
+      await res.body?.cancel();
+      // A Moose from before versions.
+      if (res.status === 404) return BACKOFF_MAX_MS;
+      throw new Error(`HTTP ${res.status}`);
+    }
+    for (const t of inspectReplySchema.parse(await res.json()).inspect) {
+      const no = targetRefusal(t, o);
+      if (no) {
+        if (!unread.has(t.id)) o.log.warn({ id: t.id, namespace: t.namespace.slice(0, 100), name: t.name.slice(0, 260), reason: no }, "version not read: refused by the executor");
+        unread.add(t.id);
+        continue;
+      }
+      try {
+        const version = templateVersion(await o.kube.get(t.namespace, t.name));
+        const sent = await post(`/versions/${t.id}`, { version });
+        await sent.body?.cancel();
+        // 404: no longer asked for.
+        if (!sent.ok && sent.status !== 404) o.log.warn({ id: t.id, status: sent.status }, "version not taken by Moose");
+      } catch (err) {
+        // Asked again for as long as Moose waits for it.
+        o.log.warn({ id: t.id, namespace: t.namespace, name: t.name, error: reason(err) }, "version not recorded");
+      }
+    }
+    return pollMs;
+  }
+
+  // Beside the claims: a rollout under watch must not delay a proposal's version.
+  async function versions(): Promise<void> {
+    while (!o.signal.aborted) {
+      const wait = await inspect().catch((err: unknown) => {
+        o.log.warn({ error: reason(err) }, "versions not asked for");
+        return BACKOFF_MAX_MS;
+      });
+      await sleep(wait);
+    }
+  }
+
+  const inspecting = versions();
   while (!o.signal.aborted) {
     try {
       const claimedAt = Date.now();
@@ -104,6 +149,7 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
       backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
     }
   }
+  await inspecting;
 }
 
 /** fetch hides the reason (ECONNREFUSED, a certificate) in `cause`. */

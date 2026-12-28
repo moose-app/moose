@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createActions } from "../src/actions/index.js";
+import { CHANGED, NO_VERSION, UNRECORDED } from "../src/action-executor/protocol.js";
 import { actionRoute, parseActionCommand, renderLog, TRIGGERS } from "../src/actions/route.js";
 import { ActionService, type ActionServiceOptions } from "../src/actions/service.js";
 import { PgActions, type Action } from "../src/actions/store.js";
@@ -279,7 +280,7 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     notices = [];
   });
 
-  function make(freezes: unknown[] = [], over: { cards?: Partial<ActionServiceOptions["cards"]>; store?: PgActions } = {}) {
+  function make(freezes: unknown[] = [], over: { cards?: Partial<ActionServiceOptions["cards"]>; store?: PgActions; groupMembers?: ActionServiceOptions["groupMembers"]; groupMembersNow?: ActionServiceOptions["groupMembers"]; log?: ActionServiceOptions["log"]; catalog?: ActionServiceOptions["catalog"] } = {}) {
     const wc = writeControlsSchema.parse({ sre: [SRE, "U0SRE2"], onCall: [ONCALL, OTHER], freezes });
     const controls = new PgWriteControls(wc.freezes);
     const control = new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet });
@@ -288,7 +289,7 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
       db,
       controls,
       exemptions: control,
-      catalog,
+      catalog: over.catalog ?? catalog,
       cards: {
         post: async (_c, _t, card) => {
           cards.push({ ts: String(cards.length + 1), blocks: JSON.stringify(card.blocks) });
@@ -298,9 +299,10 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
         notice: async (_c, _t, _u, text) => void notices.push(text),
         ...over.cards,
       },
-      groupMembers: async () => [MEMBER],
+      groupMembers: over.groupMembers ?? (async () => [MEMBER]),
+      ...(over.groupMembersNow && { groupMembersNow: over.groupMembersNow }),
       auditors: wc.sre,
-      log: quiet,
+      log: over.log ?? quiet,
       ...(over.store && { store: over.store }),
     };
     return { service: new ActionService(options), control };
@@ -643,6 +645,229 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
       await sql("ALTER TABLE write_controls_away RENAME TO write_controls");
     }
     expect(await state(a.id)).toBe("approved");
+  });
+
+  const CHECKS = { checksVersion: true };
+  const V1 = "1".repeat(64);
+  const approved = async (s: ActionService, user = OWNER, thread = "1.0") => {
+    const a = await propose(s, OWNER, thread);
+    expect(await s.approve(a.id, a.paramsHash, user, "C1")).toMatchObject({ ok: true });
+    return a;
+  };
+  const older = (id: string) =>
+    sql(`ALTER TABLE actions DISABLE TRIGGER actions_fixed; UPDATE actions SET created_at = created_at - interval '3 minutes' WHERE id = '${id}'; ALTER TABLE actions ENABLE TRIGGER actions_fixed`);
+
+  it("records a proposal's version once, and hands it to an executor that checks it", async () => {
+    const { service } = make();
+    const a = await propose(service);
+    expect(await service.inspect("prod-1")).toEqual([{ id: a.id, namespace: "pay", name: "payment-api" }]);
+    expect(await service.inspect("stage-1")).toEqual([]);
+    expect(await service.recordVersion(a.id, "stage-1", "x", V1)).toBe(false);
+    expect(await service.recordVersion(a.id, "prod-1", "x", V1)).toBe(true);
+    expect(await service.recordVersion(a.id, "prod-1", "x", "2".repeat(64))).toBe(false);
+    await expect(sql(`UPDATE actions SET target_version = 'other' WHERE id = '${a.id}'`)).rejects.toThrow("cannot change");
+    expect(await service.inspect("prod-1")).toEqual([]);
+    await service.approve(a.id, a.paramsHash, OWNER, "C1");
+    expect(await service.claim("prod-1", "x", CHECKS)).toMatchObject({ id: a.id, version: V1 });
+    expect(await events(a.id)).toEqual(["proposed", "recorded", "approved", "claimed"]);
+  });
+
+  it("voids an action whose Deployment changed, saying so on the card, and takes a new proposal", async () => {
+    const { service } = make();
+    const a = await approved(service);
+    await service.recordVersion(a.id, "prod-1", "x", V1);
+    await service.claim("prod-1", "x", CHECKS);
+    expect(await service.finish(a.id, "x", "failed", `${CHANGED}; propose it again`)).toBe(true);
+    expect(await state(a.id)).toBe("void");
+    expect(card(await fresh(a.id))).toContain("version changed since it was proposed");
+    expect((await propose(service)).id).not.toBe(a.id);
+  });
+
+  it("waits for the version, then hands out what never got one for the executor to say why", async () => {
+    const { service } = make();
+    const a = await approved(service);
+    expect(await service.claim("prod-1", "x", CHECKS)).toBeUndefined();
+    expect(await state(a.id)).toBe("approved");
+    // Proposed before the upgrade, or never recorded: too late to record.
+    await older(a.id);
+    expect(await service.inspect("prod-1")).toEqual([]);
+    expect(await service.recordVersion(a.id, "prod-1", "x", V1)).toBe(false);
+    expect(await service.claim("prod-1", "x", CHECKS)).toMatchObject({ id: a.id, version: NO_VERSION });
+    await service.finish(a.id, "x", "failed", "refused by the executor: that namespace is not allowed here");
+    expect(await state(a.id)).toBe("failed");
+    expect(card(await fresh(a.id))).toContain("that namespace is not allowed here");
+
+    const b = await approved(service, OWNER, "2.0");
+    await older(b.id);
+    await service.claim("prod-1", "x", CHECKS);
+    await service.finish(b.id, "x", "failed", `${UNRECORDED}; propose it again`);
+    expect(await state(b.id)).toBe("void");
+    expect(card(await fresh(b.id))).toContain("version was not recorded");
+  });
+
+  it("keeps restarts running with an older executor, but runs no recorded version unchecked", async () => {
+    const { service } = make();
+    const a = await approved(service);
+    await older(a.id);
+    const got = await service.claim("prod-1", "x");
+    expect(got).toMatchObject({ id: a.id });
+    expect(got).not.toHaveProperty("version");
+    expect(String((await sql(`SELECT detail FROM action_audit WHERE action_id = '${a.id}' AND event = 'claimed'`))[0]!.detail)).toContain("not checked");
+    await service.finish(a.id, "x", "succeeded");
+
+    const b = await approved(service, OWNER, "2.0");
+    await service.recordVersion(b.id, "prod-1", "x", V1);
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(await state(b.id)).toBe("void");
+  });
+
+  it("voids an approval whose approver is no longer an owner or on-call", async () => {
+    let members = [MEMBER];
+    let owners = true;
+    const { service } = make([], {
+      groupMembers: async () => members,
+      catalog: { ...catalog, byService: (n) => (owners ? catalog.byService(n) : catalog.byService("web")) },
+    });
+    const byGroup = await approved(service, MEMBER);
+    members = [];
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(await state(byGroup.id)).toBe("void");
+    expect(card(await fresh(byGroup.id))).toContain("no longer an owner or on-call");
+
+    const byName = await approved(service, OWNER, "2.0");
+    owners = false;
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(await state(byName.id)).toBe("void");
+  });
+
+  it("holds, and voids nothing, while the approver's group cannot be read", async () => {
+    let read: () => Promise<string[]> = async () => [MEMBER];
+    const warn = vi.fn();
+    const { service } = make([], { groupMembers: () => read(), log: { ...quiet, warn } });
+    const a = await approved(service, MEMBER);
+    read = () => Promise.reject(new Error("ratelimited"));
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    // Slack that does not answer: the claim does not wait for it.
+    let giveUp!: () => void;
+    read = () => new Promise((_, reject) => (giveUp = () => reject(new Error("timeout"))));
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    // As the client does in the end.
+    giveUp();
+    expect(await state(a.id)).toBe("approved");
+    expect(card(await fresh(a.id))).toContain("Held earlier");
+    expect((await events(a.id)).filter((e) => e === "held")).toHaveLength(1);
+    expect(warn.mock.calls.filter(([o]) => o.actionId === a.id)).toHaveLength(1);
+    read = async () => [MEMBER];
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+    expect(card(await fresh(a.id))).not.toContain("Held earlier");
+  }, 15_000);
+
+  /** `catalog`, with these user groups as a service's only owners. */
+  const owned = (service: string, ...groups: string[]): ActionServiceOptions["catalog"] => ({
+    ...catalog,
+    byService: (n) => {
+      const found = catalog.byService(n);
+      return n === service && found.matched ? { ...found, owner: { ...found.owner, owners: groups.map((slack) => ({ name: slack, slack })) } } : found;
+    },
+  });
+
+  it("reads a hanging group once at a time, and lets it starve no other action", async () => {
+    let asked = 0;
+    let hang = false;
+    const now = async (group: string) => {
+      if (hang && group === "S0GROUP") return (asked++, new Promise<string[]>(() => {}));
+      await pause(100);
+      return [MEMBER];
+    };
+    const { service } = make([], { groupMembersNow: now, catalog: owned("web", "S0WEB") });
+    const held = await approved(service, MEMBER);
+    // Its approver too is known only through a group, one that answers.
+    const other = await service.propose({ namespace: "web", name: "web", cluster: "prod-1", requester: OTHER, reason: "", channel: "C1", threadTs: "2.0" });
+    if (!other.ok) throw new Error(other.message);
+    expect(await service.approve(other.action.id, other.action.paramsHash, MEMBER, "C1")).toMatchObject({ ok: true });
+    hang = true;
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: other.action.id });
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(asked).toBe(1);
+    expect(await state(held.id)).toBe("approved");
+  }, 15_000);
+
+  it("takes one group's yes without waiting for another", async () => {
+    let hang = false;
+    const now = async (group: string) => (hang && group === "S0SLOW" ? new Promise<string[]>(() => {}) : [MEMBER]);
+    const { service } = make([], { groupMembersNow: now, catalog: owned("payment-api", "S0SLOW", "S0GROUP") });
+    const a = await approved(service, MEMBER);
+    hang = true;
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+  });
+
+  it("writes no held entry for an approver it had no time left to check", async () => {
+    let slow = false;
+    class Slow extends PgActions {
+      override async approved(...args: Parameters<PgActions["approved"]>) {
+        const found = await super.approved(...args);
+        if (slow) await pause(3200);
+        return found;
+      }
+    }
+    const { service } = make([], { store: new Slow(), groupMembersNow: async () => (await pause(50), [MEMBER]) });
+    const a = await approved(service, MEMBER);
+    slow = true;
+    expect(await service.claim("prod-1", "x")).toBeUndefined();
+    expect(await events(a.id)).not.toContain("held");
+    // One the catalog names needs no time.
+    const b = await approved(service, OWNER, "2.0");
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: b.id });
+    slow = false;
+    await service.finish(b.id, "x", "succeeded");
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+  }, 20_000);
+
+  it("says on a card resolved as failed what the person saw", async () => {
+    const { service } = make();
+    const a = await approved(service);
+    await service.claim("prod-1", "x");
+    await service.finish(a.id, "x", "unknown", "connection lost");
+    expect((await service.resolve(OWNER, a.id, "failed", "the old Pods still run")).ok).toBe(true);
+    expect(card(await fresh(a.id))).toContain("failed: the old Pods still run");
+  });
+
+  it("reads a claim's user groups through `groups`", async () => {
+    const reads = () => vi.fn(async () => ({ users: [MEMBER] }));
+    const [patient, quick] = [reads(), reads()];
+    const slack = (list: ReturnType<typeof reads>) => ({ chat: { postMessage: async () => ({ ts: "1" }), update: async () => {}, postEphemeral: async () => {} }, usergroups: { users: { list } } });
+    const wc = writeControlsSchema.parse({ sre: [SRE, "U0SRE2"] });
+    const controls = new PgWriteControls(wc.freezes);
+    const made = createActions({
+      cfg: { actions: cfg, writeControls: wc } as never,
+      db,
+      writeControls: { controls, service: new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet }) },
+      catalog: catalog as never,
+      slack: () => slack(patient),
+      groups: () => slack(quick),
+      log: quiet as never,
+      verify: { reader: () => undefined, hub: () => undefined },
+    })!;
+    const a = await approved(made.service, MEMBER);
+    expect([patient.mock.calls.length, quick.mock.calls.length]).toEqual([1, 0]);
+    expect(await made.service.claim("prod-1", "x")).toMatchObject({ id: a.id });
+    expect([patient.mock.calls.length, quick.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("shows what a claim voided before a later step failed", async () => {
+    const { service } = make();
+    const a = await approved(service);
+    await service.recordVersion(a.id, "prod-1", "x", V1);
+    const b = await propose(service, OWNER, "2.0");
+    await service.approve(b.id, b.paramsHash, OWNER, "C1");
+    await sql("CREATE FUNCTION trap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event = 'claimed' THEN RAISE EXCEPTION 'no audit'; END IF; RETURN NEW; END $$; CREATE TRIGGER trap BEFORE INSERT ON action_audit FOR EACH ROW EXECUTE FUNCTION trap()");
+    try {
+      await expect(service.claim("prod-1", "x")).rejects.toThrow("no audit");
+    } finally {
+      await sql("DROP TRIGGER trap ON action_audit; DROP FUNCTION trap");
+    }
+    expect(await state(a.id)).toBe("void");
+    expect(card(await fresh(a.id))).toContain("Void");
   });
 
   it("lets the app account add audit rows and never change them", async () => {

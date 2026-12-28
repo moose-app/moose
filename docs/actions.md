@@ -48,9 +48,40 @@ click carries their hash.
 - An action on the same Deployment that runs first (running, unknown, or approved earlier) is named on the card.
 - The reason and evidence are quoted on one line: text a model or a person wrote cannot pose as the card's own.
 - An expired proposal or approval is recorded and its card rewritten within a minute.
+- A void or failed card says why.
 - A `stop` voids every proposal and approval made before it, resumed or not.
 - During a change freeze an approved action is held until the freeze ends, or someone on call other than the requester
   types `action exempt <id> reason=<text>`.
+
+## Version and approver, checked again
+
+**The version** is the Deployment's Pod template, hashed, without the annotation a restart sets. A scale or a restart
+leaves it; a new image, or any other edit of the template, changes it. Moose holds no Kubernetes credential, so the
+executor records it: it asks Moose every few seconds for new proposals, reads each Deployment and reports the hash
+(`recorded` in the audit log). Just before the write it compares again. If the template changed, nothing is written and
+the action is `void`: propose it again.
+
+The version is recorded once, within 2 minutes of the proposal; later, a rollout in between would pass for the proposed
+version. A rollout between the proposal and the recording, seconds as a rule and up to 2 minutes, is not seen.
+
+An action with no version by then (the executor was away, refused the target or could not read the Deployment, or the
+action is older than this check) is still claimed, as `unrecorded`: the executor makes its other checks, so that a
+refusal or an unreadable Deployment is named as such (`failed`), and if all pass it changes nothing and the action is
+`void`. Either way the card says why: propose it again.
+
+**The approver** must still be an owner or on-call when the action is claimed, as the catalog and the user group have
+it then; a rotation that ends their on-call voids an approval not yet run. If the group cannot be read, or Slack takes
+over 3 s, the action waits and nothing is voided: its card says it was held, and the audit log has `held`.
+
+**Upgrades.** Bot and executor deploy separately; neither order stops restarts.
+
+| Pair | What happens |
+|---|---|
+| Executor older than the bot | It records and checks no version: restarts run as before, and the audit log's `claimed` entry says so. An action that already has a version (the executor was rolled back) is voided; its next proposal records none |
+| Bot older than the executor | No version is recorded or compared. The executor asks for proposals again every 30 s |
+
+Run the database migration and upgrade the bot first, then the executors: the version check starts with the second.
+Actions then more than 2 minutes old change nothing and are voided when claimed.
 
 ## Audit log
 
@@ -75,7 +106,9 @@ To add one:
 
 | Route | Does |
 |---|---|
-| `POST /executors/v1/claim` | `{action}`, or `{action: null}`: the first approved action of the key's cluster that is not expired, stopped or frozen, has the approved parameters and a free target. It is `executing` from then on and handed out to nobody again. 503, and nothing claimed, when the write controls or the database cannot be read |
+| `POST /executors/v1/claim` | `{checksVersion: true}` → `{action}`, or `{action: null}`: the first approved action of the key's cluster that is not expired, stopped or frozen, has the approved parameters, an approver who still may approve, a recorded version (or none, past 2 minutes) and a free target. It is `executing` from then on and handed out to nobody again. 503, and nothing claimed, when the write controls or the database cannot be read |
+| `POST /executors/v1/versions` | `{inspect: [{id, namespace, name}]}`: the cluster's proposals whose version is awaited |
+| `POST /executors/v1/versions/{id}` | `{version}`, 64 hex digits; 404 when the key's cluster is not asked for it |
 | `POST /executors/v1/results/{id}` | `{outcome: succeeded\|failed\|unknown, detail?}`; 404 when the key's cluster is not running it |
 
 The executor sends a result again until Moose answers 200, 400 or 404, or the lease below ends; a rate limit, a key
@@ -83,8 +116,8 @@ being rotated or a server error is retried, as long as `Retry-After` asks.
 
 The key names the cluster; no request can name another one.
 
-Moose checks the stop switch, change freezes, expiry, the parameter hash and the target lock when the executor claims an
-action. **A `stop` or a freeze that starts after the claim does not cancel that restart**: nothing asks Moose again.
+Moose checks the stop switch, change freezes, expiry, the parameter hash, the target lock and the approver's right when
+the executor claims an action. **A `stop` or a freeze that starts after the claim does not cancel that restart**: nothing asks Moose again.
 
 Before writing, the executor checks by its own configuration and refuses (`failed`, nothing changed):
 
@@ -94,6 +127,7 @@ Before writing, the executor checks by its own configuration and refuses (`faile
   Linkerd, Consul, Kuma), Moose, OpenObserve and ingress gateways, by namespace, Deployment name and `app.kubernetes.io/*` labels
   (`src/action-executor/checks.ts`);
 - a Deployment that is paused, scaled to zero, being deleted, or restarted after the approval;
+- a Deployment whose Pod template changed since the proposal (the action becomes `void`);
 - anything claimed while it is stopping.
 
 Then it sets the annotation `kubectl rollout restart` sets and watches the rollout, `rolloutSeconds` at most:
@@ -106,6 +140,8 @@ Then it sets the annotation `kubectl rollout restart` sets and watches the rollo
 
 `unknown` keeps the target locked until a person resolves it. So does an executor that goes silent: 10 minutes after the
 claim with no result, Moose records `unknown` itself and never hands the action out again.
+
+The executor reads only Deployments it would restart, for their version as for a restart.
 
 Permissions: a Role in each listed namespace with `get` and `patch` on Deployments, nothing else
 (`test/action-executor-chart.test.ts`). RBAC cannot limit which fields a patch changes: whoever takes over the executor's
