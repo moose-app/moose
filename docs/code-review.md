@@ -62,6 +62,48 @@ To rate a comment, reply in its thread with a mention and `useful` or `false-pos
 the false-positive rate is `verdict = 'false_positive'` over the rated ones, and `state` `fixed` (by Moose) or
 `resolved` (by a person) counts the findings acted on. Rows are deleted after 180 days. Shadow findings have `state = 'shadow'`: read them there to judge the stage.
 
+## Asking about a change
+
+With `review.commands: [ask]`, a comment that mentions the bot with `ask <question>` right after is answered in its
+thread (on a GitHub conversation comment, as a new comment) ([design 030](design/030-pr-commands.md)). Who may ask is
+who may ask for a review. In a thread on a diff line of the current head, the question is about those lines; a range
+across both sides of the diff is cut to its last line.
+
+- Each question stands alone: no thread history, and none of the CI logs, incidents or tickets a review is given. The
+  engine sees the diff, title, description, branch and `AGENTS.md` (on lines: no description); it does not explore the
+  repository.
+- One question at a time per merge request, 10 an hour per user, 20 waiting over all projects. A question over 4,000
+  characters is refused, as is one on a merged or closed merge request, or under a write stop or freeze.
+- A run gets 10 minutes. A question no runner takes within 15 minutes is cancelled. Whoever asked is told, as of a run
+  that fails.
+- The answer names the commit it is about, and is posted though new commits have arrived. It is redacted; HTML, images,
+  quick actions, mentions and references are neutralised, and no code block keeps a language, so none is an applicable
+  `suggestion`. At most 20,000 characters, then up to 10 names of files that did not fit.
+- It is a model's text over a change anyone may have written: it may be wrong, or claim the change is safe. Do not let
+  comment-driven automation obey Moose's account.
+- Questions and answers are deleted with their jobs after 180 days, as is Moose's stored copy of the posted answer; the
+  comment stays on the merge or pull request. `GET /metrics` counts
+  `moose_commands_total{command,outcome}`; cost and duration are in the log.
+
+`ask` runs on runners of its own, so that a long review holds no question up: a second Deployment of the
+[review runner](../deploy/review-runner/README.md) image with `kind: command` in its configuration, its own key and
+cost limit, and the same egress rules. The engine must support `--command ask`.
+
+```yaml
+config:
+  review:
+    mode: manual # or auto
+    projects: [group/app]
+    commands: [ask]
+  jobQueue:
+    runners:
+      review01: { keyFromEnv: MOOSE_REVIEW01_KEY, kinds: [review] }
+      command01: { keyFromEnv: MOOSE_COMMAND01_KEY, kinds: [command] }
+```
+
+To turn it on: release the engine, upgrade Moose with `commands` unset, deploy the command runner, then set `commands`
+in a second rollout. To downgrade, unset `commands` and let queued and running `command` jobs end first.
+
 ## What the engine is told
 
 The diff, and: the logs of the head pipeline's `planJobs` that have ended (redacted; an automatic review waits up to
@@ -88,6 +130,7 @@ config:
       # hosts: [github] or [gitlab] limits a runner to one code host's jobs; default both, and required with gitlab.via
 ```
 
+- `commands` needs `mode` `manual` or `auto` and a runner of kind `command` for each project's host; startup says so.
 - It needs `database`, `gitlab` or `github`, and a `jobQueue` runner of kind `review`. `projects` names GitLab projects
   and GitHub `owner/repo`s alike; a path on both is refused.
 - `GITLAB_TOKEN` is Moose's comment account. It must **not** be able to merge: protect the target branches so that only

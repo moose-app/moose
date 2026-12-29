@@ -65,6 +65,7 @@ import { createJobQueue } from "./job-queue/queue.js";
 import { createSlack } from "./entries/slack.js";
 import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
+import { commandRecords } from "./review/commands.js";
 import { byProject } from "./review/hosts.js";
 import { createReview } from "./review/index.js";
 import { reviewRecords } from "./review/store.js";
@@ -204,7 +205,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords)];
+  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords)];
   opened.push(() => retention?.forEach((r) => r.stop()));
   // Private network connectors (docs/design/027): a GitLab behind one is called through it, with its token.
   const connectors =
@@ -601,7 +602,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     inbox!.worker.handle(GITHUB_EVENT, github.handler);
   }
   if (codeChanges || review) {
-    const byKind = { ...(codeChanges && { code: codeChanges.handler }), ...(review && { review: review.handler }) };
+    const byKind = { ...(codeChanges && { code: codeChanges.handler }), ...(review && { review: review.handler, command: review.commandHandler }) };
     inbox!.worker.handle(JOB_DONE, jobDoneHandler({ db: database!, jobs: new PgWorkspaceJobs(), byKind, log }));
   }
 

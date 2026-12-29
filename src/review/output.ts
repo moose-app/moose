@@ -29,6 +29,16 @@ export const engineOutputSchema = z.object({
 });
 export type EngineOutput = z.infer<typeof engineOutputSchema>;
 
+/** Of `--command ask` (docs/design/030 §3): `review` is null, and cost and duration are logged. */
+export const commandOutputSchema = engineOutputSchema.extend({
+  command: z.string().nullish(),
+  answer: z.string().nullish(),
+  skip_reason: z.string().nullish(),
+  cost: z.object({ usd: z.number().nullish() }).nullish().catch(undefined),
+  duration_sec: z.number().nullish().catch(undefined),
+});
+export type CommandOutput = z.infer<typeof commandOutputSchema>;
+
 /** A slice may cut a surrogate pair, and PostgreSQL refuses a lone half. */
 export const wellFormed = (s: string): string => s.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
 

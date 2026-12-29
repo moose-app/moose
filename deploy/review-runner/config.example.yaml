@@ -1,4 +1,5 @@
 # /etc/moose-review/config.yaml. No secrets here: they are in the environment.
+# kind: command # claims `ask` jobs instead of reviews: a runner of its own
 moose:
   url: https://relay.example.com # Moose's relay port; its jobQueue.runners needs a `review` entry for this key
 gitlab:
@@ -6,4 +7,4 @@ gitlab:
 # github: {} # github.com; Enterprise Server: { url: https://host, apiUrl: https://host/api/v3 }
 projects: [group/project] # the only projects (GitHub: owner/repo) a job may name; GitLab's may be group/*
 # engine:
-#   timeoutSec: 1800
+#   timeoutSec: 1800 # a command runner: 600, its most

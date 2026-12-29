@@ -21,7 +21,15 @@ export interface GitlabNote {
   author: GitlabUser;
   created_at: string;
   /** Of a comment on a diff line. */
-  position?: { new_path?: string; new_line?: number | null } | null;
+  position?: {
+    position_type?: string;
+    head_sha?: string;
+    old_path?: string;
+    new_path?: string;
+    old_line?: number | null;
+    new_line?: number | null;
+    line_range?: { start?: { type?: string | null; old_line?: number | null; new_line?: number | null; line_code?: string | null } | null } | null;
+  } | null;
   resolved?: boolean;
   resolved_by?: { id: number } | null;
 }

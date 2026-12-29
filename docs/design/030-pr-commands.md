@@ -1,6 +1,6 @@
 # Moose — Design 030: ask, improve and describe on merge and pull requests
 
-Status: **proposed** · Date: 2026-12-29 · Builds on: 019 §2 and §4 (job queue, review jobs), [code
+Status: **`ask` built** (stage 1, Moose side); `improve` and `describe` proposed · Date: 2026-12-29 · Builds on: 019 §2 and §4 (job queue, review jobs), [code
 review](../code-review.md) · Amends: none
 
 The review engine can answer questions about a change and describe it; Moose only offers its review. This adds
@@ -12,7 +12,7 @@ each. `ask` is designed in full; the other two as far as its interfaces must fit
 | # | Decision |
 |---|---|
 | P1 | On demand only: a comment that mentions the bot. Never on a new commit. |
-| P2 | Off by default: `review.commands: []`, each of `ask`, `improve`, `describe` named to turn it on. Needs `review.mode` `manual` or `auto`, and works on `review.projects`. |
+| P2 | Off by default: `review.commands: []`, each of `ask`, `improve`, `describe` named to turn it on. Needs `review.mode` `manual` or `auto`, which startup checks, and works on `review.projects`. A name is accepted once its command is built. |
 | P3 | Same shape as review: a resident runner claims a job and starts the engine as one subprocess. Runner and engine hold read-only tokens; Moose posts. |
 | P4 | `ask` and `describe` are a new job kind, `command`, served by its own runner processes, so a 30-minute review never blocks a question. `improve` is a review run and uses the review runner. |
 | P5 | The question, and the lines asked about, reach the engine in a file, never in its arguments or environment. |
@@ -28,7 +28,8 @@ only Moose's own account, as for review, and the limits below bound another bot.
 
 Only the word `ask` (`improve`, `describe`) right after the mention is a command; other comments are answered as today,
 now naming the commands that are on. The question is the whole comment. It is refused, with the reason, when nothing
-follows the mention and `ask`, or when it is over 4,000 characters; it is never cut.
+follows the mention and `ask`, or when it is over 4,000 characters (or, redacted, over the engine's 16 KB input); it is
+never cut. A merged or closed merge request is refused too, as for `review`.
 
 | Limit | Value | When reached |
 |---|---|---|
@@ -36,7 +37,7 @@ follows the mention and `ask`, or when it is over 4,000 characters; it is never 
 | commands per user | 10 an hour | reply saying so |
 | queued commands, all projects | 20 | reply saying so |
 | engine run | 10 minutes | reply: it did not finish |
-| time waiting for a runner | 15 minutes | the job is cancelled; reply: no runner took it |
+| time waiting for a runner | 15 minutes | the job is cancelled; reply: no runner took it (also a job whose runner was lost and that none took up; after a start or an outage such a job first gets the queue's 2 minute grace) |
 | cost | the command runner's `HEADLESS_REVIEW__MAX_COST_USD` and model key budget | reply: it did not finish (`over_budget`) |
 
 Counts come from `workspace_jobs`, taken under an advisory lock together with the enqueue, so they hold across replicas.
@@ -82,10 +83,11 @@ reply says to ask on the current diff or in an ordinary comment.
 - Same gates as a review result: writes not stopped or frozen, the project still configured, `ask` still on, and
   Moose's account unable to merge. Each refusal is told.
 - The answer is the model's text: redacted; raw HTML, HTML comments and images broken as in review's `safe()`; quick
-  actions, `@mentions` and references to issues and merge requests neutralised on both hosts. Code fences stay, but the
-  info string after any run of three backticks or tildes is removed, so no answer can hold an applicable `suggestion`
-  block. Code in an answer may therefore carry `\/` or zero-width spaces, as review's text does. The question is not
-  repeated in it.
+  actions, `@mentions` and references to issues and merge requests neutralised on both hosts. Code fences stay, but every
+  run of three or more backticks or tildes ends its line: a fence line loses its info string and a run elsewhere is
+  broken up, so no parser finds an applicable `suggestion` block. The reply sender does this again, last, over what its
+  own redaction rewrote. Code in an answer may therefore carry `\/` or zero-width spaces, as review's text does. The
+  question is not repeated in it.
 - At most 20,000 characters; a longer answer ends with a line saying it was cut. An open code fence is closed before
   anything is appended.
 - Files the engine could not read in full are listed under the answer (at most 10 names and the count), each name made
@@ -114,8 +116,8 @@ Repository `moose-app/agentic-code-review`. Today `python -m pr_agent.headless` 
 - The output keeps schema major 1 and adds `command` and `answer` (string or null). `review` is null. Exit codes,
   error types, commit pinning, the refusal of every write request to the code host and the limits are unchanged.
 
-`ask` sees the diff, title, description, branch, commit messages and the repository instruction files it already
-reads (`AGENTS.md`). It does not clone or explore the repository: only review does.
+`ask` sees the diff, title, description, branch and the repository instruction files it already reads (`AGENTS.md`);
+`ask_line` sees the lines' hunk and not the description. It does not clone or explore the repository: only review does.
 
 ### Runner and configuration
 
@@ -141,7 +143,7 @@ writes the input file to the job's temporary directory and sets the answer's lan
 - The task API, its OpenAPI schema and the console list the `command` queue beside `code` and `review`.
 - One migration widens the `kind` check of `workspace_jobs` to `command`. No table: the job holds what posting needs.
 - The spec and result hold the question and the answer. Ended `command` jobs are deleted after 180 days, as findings
-  are.
+  are, and the copy of the answer in `reply_outbox` is blanked with them.
 - `moose_commands_total{command, outcome="posted|refused|failed|not_posted"}`. Cost and duration are logged per run.
 - Upgrade: release the engine; upgrade Moose with `commands` unset; deploy the command runner; then set `commands`, in
   a second rollout, so that no Pod of the old version handles a command's `job_done`. Review jobs and their specs do

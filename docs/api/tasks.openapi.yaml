@@ -279,7 +279,7 @@ components:
             additionalProperties: false
             properties:
               name: { type: string }
-              kinds: { type: array, items: { type: string, enum: [code, review] } }
+              kinds: { type: array, items: { type: string, enum: [code, review, command] } }
               online: { type: boolean }
               lastSeenAt: { $ref: "#/components/schemas/NullableTime" }
               running:
@@ -298,7 +298,7 @@ components:
             required: [kind, queued, oldestQueuedAt]
             additionalProperties: false
             properties:
-              kind: { type: string, enum: [code, review] }
+              kind: { type: string, enum: [code, review, command] }
               queued: { type: integer }
               oldestQueuedAt: { $ref: "#/components/schemas/NullableTime" }
     Error:

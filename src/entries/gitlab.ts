@@ -13,7 +13,9 @@ import type { Transactor, Tx } from "../store/index.js";
 import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
-import { parseMention } from "./gitlab-mention.js";
+import type { AskRequest } from "../review/commands.js";
+import { gitlabThread } from "../review/lines.js";
+import { bareAsk, parseMention } from "./gitlab-mention.js";
 import { noteOf } from "./gitlab-note.js";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "./http.js";
 
@@ -51,10 +53,16 @@ export interface GitlabEntryOptions {
   fix?: (c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }) => Promise<string>;
   /** Reviews (src/review/): `@bot review`, and ratings of their comments. Undefined: answered as without them. */
   review?: {
+    /** Whether `ask` is on for the project (docs/design/030). */
+    asks(project: string): boolean;
+    ask(c: AskRequest): Promise<string | undefined>;
     request(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }): Promise<string | undefined>;
     verdict(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion; verdict: "useful" | "false_positive" }): Promise<string | undefined>;
   };
 }
+
+/** Without the bot's name: the reply sender would break a mention, and a copy of it would not work. */
+export const askHint = (zh: boolean) => (zh ? "如需针对本次改动提问，请 @ 我并紧接着写 `ask <问题>`。" : "To ask about this change, mention me with `ask <question>` right after.");
 
 export function createGitlabEntry(o: GitlabEntryOptions) {
   const { cfg, api, db, log } = o;
@@ -122,7 +130,8 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     if (!found || found.note.system) return undefined;
     const { note, discussion } = found;
     const bot = await api.me();
-    const command = note.author.id === bot.id ? undefined : parseMention(note.body, bot.username);
+    const asks = !!o.review?.asks(ref.project);
+    const command = note.author.id === bot.id ? undefined : parseMention(note.body, bot.username, "gitlab", asks);
     if (!command) return undefined;
     const member = await api.member(ref.project, note.author.id);
     if (member?.state !== "active" || member.access_level < GITLAB_ACCESS_LEVELS[cfg.minAccessLevel]) {
@@ -138,6 +147,8 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     const reviewed =
       command === "review" ? await o.review?.request(at)
       : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
+      // The thread's lines are its first note's.
+      : command === "ask" ? await o.review?.ask({ ...at, thread: gitlabThread(discussion.notes[0]?.position), bare: bareAsk(note.body, bot.username) })
       : undefined;
     const text =
       reviewed !== undefined
@@ -146,6 +157,8 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
         ? await o.fix(at)
         : command === "review"
         ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
+        : asks
+        ? askHint(zh)
         : zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.";
     const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };
     const body: GitlabBody = { text };

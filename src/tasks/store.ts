@@ -452,7 +452,7 @@ export class PgTasks {
           running: running.rows.filter((j) => j.runner_id === name).map((j) => ({ jobId: j.id, kind: j.kind })),
         };
       }),
-      queues: (["code", "review"] as const).map((kind) => {
+      queues: (["code", "review", "command"] as const).map((kind) => {
         const q = queued.rows.find((x) => x.kind === kind);
         return { kind, queued: q?.n ?? 0, oldestQueuedAt: q?.oldest.toISOString() ?? null };
       }),

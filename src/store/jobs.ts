@@ -1,11 +1,11 @@
 import type { Json, Tx } from "./index.js";
 
-// The coding and review job queue (docs/design/019 §2). Runners reach it through Moose's routes, never the database.
+// The job queue of coding, review and command runs (docs/design/019 §2). Runners reach it through Moose's routes, never the database.
 // A finished job and the inbox event that wakes its session are one transaction.
 
 export const MAX_JOB_ATTEMPTS = 2;
 
-export type JobKind = "code" | "review";
+export type JobKind = "code" | "review" | "command";
 /** The code host a job reads: its spec's `provider`, and GitLab when the spec names none. */
 export const JOB_HOSTS = ["github", "gitlab"] as const;
 export type JobHost = (typeof JOB_HOSTS)[number];

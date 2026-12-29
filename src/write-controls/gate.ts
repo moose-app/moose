@@ -43,7 +43,7 @@ export function createGate(db: Transactor, controls: WriteControls, log: Pick<Lo
 const JOB: WriteTarget = { kind: "write", actionType: "code" };
 
 /**
- * Whether a runner may be handed a job, of either kind: each ends in code or a review comment. A `writes` stop holds
+ * Whether a runner may be handed a job, of any kind: each ends in code or a comment. A `writes` stop holds
  * it, and so does a freeze, unlike other writes. Ask in the claim's transaction, so a stop waits for it.
  */
 export const createJobGate =

@@ -326,8 +326,9 @@ html { scroll-padding-top: 64px; }
           <li><b>Missed webhooks.</b> A scheduled pass over recently updated merge requests queues what did not arrive; a comment is handled once.</li>
           <li><b>Code changes.</b> With <code>config.codeChanges</code>, an SRE's <code>@bot fix …</code> in Slack starts a coding job whose patch Moose publishes as a draft merge request on its own branch; on that merge request <code>@bot fix …</code> revises it, and a failed pipeline is fixed at most twice. Moose never merges (<code>docs/code-changes.md</code>).</li>
           <li><b>Code review.</b> With <code>config.review</code> (stages <code>off</code>, <code>shadow</code>, <code>manual</code>, <code>auto</code>), a <code>review</code> job runs the headless review engine in the review runner, and code decides what of its result is posted: up to 10 comments on lines of the diff and one summary, which says while a run goes that the commit is being reviewed; a fixed comment is resolved. Moose never approves or merges (<code>docs/code-review.md</code>).</li>
+          <li><b>Asking about a change.</b> With <code>config.review.commands: [ask]</code>, <code>@bot ask &lt;question&gt;</code> on a merge or pull request starts a <code>command</code> job, served by runners of its own. The engine reads the change (and, in a diff thread, those lines) and Moose posts its answer in the thread, made harmless; no review context is given to it (<code>docs/code-review.md</code>).</li>
           <li><b>GitHub.</b> With <code>config.github</code>, Moose is a GitHub App: a signed webhook (<code>X-Hub-Signature-256</code>) says which pull request comment to read, people with write permission are answered, and each token is narrowed so that it cannot merge. Review works as above, except that pull requests from forks wait to be asked for, CI logs are not read, and a fixed comment is marked rather than resolved. No code changes yet (<code>docs/github.md</code>).</li>
-          <li><b>Not built yet.</b> Answers about code, and reviews where <code>config.review</code> is off: the reply, in the same discussion, says so.</li>
+          <li><b>Not built or off.</b> Questions without <code>ask</code> (or with it off), and reviews where <code>config.review</code> is off: the reply, in the same discussion, says so.</li>
         </ul>
         <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>, <code>src/entries/github.ts</code>, <code>src/replies/github.ts</code>, <code>src/connector/</code>, <code>src/entries/connector-queue.ts</code>.</p>
     </section>
@@ -728,7 +729,7 @@ config:
           <h4>🛠 Planned</h4>
           <ul>
             <li>Alert triage: grouping across alerts, memory, helper runs</li>
-            <li>Routines triggered by alert webhooks; questions about code, and code changes on GitHub</li>
+            <li>Routines triggered by alert webhooks; questions about code outside a merge or pull request, and code changes on GitHub</li>
           </ul>
         </div>
       </div>

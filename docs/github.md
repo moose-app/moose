@@ -3,8 +3,9 @@
 Off without `config.github`. Related: [code review](code-review.md), [GitLab](gitlab.md).
 
 With `config.github`, Moose answers pull request comments that mention it, in the conversation and on diff lines, and
-with `review` reviews pull requests. It needs `database`. **Not built yet on GitHub:** `fix` (changing code) and
-questions about code; a member gets a reply saying so.
+with `review` reviews pull requests. It needs `database`. It also answers `ask` there
+([code review](code-review.md#asking-about-a-change)). **Not built yet on GitHub:** `fix` (changing code); a member gets
+a reply saying so.
 
 ## Why a GitHub App
 

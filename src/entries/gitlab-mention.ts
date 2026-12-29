@@ -5,7 +5,7 @@ import markdownit from "markdown-it";
 
 type Host = "gitlab" | "github";
 
-export type GitlabCommand = "review" | "fix" | "useful" | "false_positive" | "question";
+export type GitlabCommand = "review" | "ask" | "fix" | "useful" | "false_positive" | "question";
 
 // At the preset's 20 levels, a list nested ten deep drops the rest of the comment; `![` costs time per level.
 const markdown = markdownit("commonmark", { maxNesting: 40 }).enable("table");
@@ -80,13 +80,23 @@ function ownWords(text: string, host: Host): string {
   return blocks.join("\n\n");
 }
 
+const escaped = (username: string) => username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const ASK = String.raw`[^\S\n]*(?:[,:，：][^\S\n]*)?ask\b`;
+
+/** Whether nothing follows the mention and `ask`: the raw text, so that a question in code counts. */
+export function bareAsk(text: string, username: string): boolean {
+  const m = new RegExp(`@${escaped(username)}${ASK}`, "i").exec(text);
+  return !!m && !text.slice(m.index + m[0].length).trim();
+}
+
 /**
  * What a comment asks of the bot: undefined unless it mentions `@username` in its own words, not in quoted text or
- * code.
+ * code. `asks`: whether `ask` is a command here; otherwise it is a word like any other.
  */
-export function parseMention(text: string, username: string, host: Host = "gitlab"): GitlabCommand | undefined {
+export function parseMention(text: string, username: string, host: Host = "gitlab", asks = false): GitlabCommand | undefined {
   const own = ownWords(text, host);
-  const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const name = escaped(username);
+  const ask = new RegExp(ASK, "iy");
   const mention = new RegExp(`(?<![\\w.@/-])@${name}(?![\\w-]|\\.\\w)`, "gi");
   const review = /[^\S\n]*(?:[,:][^\S\n]*)?review\b/iy;
   const fix = /[^\S\n]*(?:[,:，：][^\S\n]*)?(?:(?:please[^\S\n]+)?fix\b|请?(?:帮忙修改|(?:帮忙)?(?:修一下|修改一下)))/iy;
@@ -97,6 +107,8 @@ export function parseMention(text: string, username: string, host: Host = "gitla
     found ??= "question";
     review.lastIndex = fix.lastIndex = rating.lastIndex = m.index + m[0].length;
     if (review.test(own)) return "review";
+    ask.lastIndex = m.index + m[0].length;
+    if (asks && ask.test(own)) return "ask";
     const rated = rating.exec(own);
     if (rated) found = rated[1] ? "useful" : "false_positive";
     if (fix.test(own)) found = "fix";

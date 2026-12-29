@@ -16,7 +16,7 @@ export const GRACE_MS = 2 * 60_000;
 /** Holds a patch of the default coding.limits.maxPatchBytes (5 MB), which JSON escapes can double. A proxy in between must take as much. */
 export const MAX_RESULT_BYTES = 16 * 1024 * 1024;
 
-export const jobKindSchema = z.enum(["code", "review"]);
+export const jobKindSchema = z.enum(["code", "review", "command"]);
 const epoch = z.number().int().positive();
 
 export const claimRequestSchema = z.object({ kind: jobKindSchema });
@@ -58,5 +58,19 @@ export const reviewJobSpecSchema = z.strictObject({
   minConfidence: z.number().int().min(1).max(10),
 });
 export type ReviewJobSpec = z.infer<typeof reviewJobSpecSchema>;
+
+/**
+ * The `spec` of a `command` job (docs/design/030). `question` and `lines` reach the engine in a file; the runner ignores
+ * `reply`, which is where Moose answers and whom it counts.
+ */
+export const commandJobSpecSchema = z.strictObject({
+  ...reviewJobSpecSchema.pick({ provider: true, project: true, iid: true, headSha: true }).shape,
+  command: z.literal("ask"),
+  question: z.string().min(1).max(8_000),
+  lines: z.strictObject({ path: z.string().min(1), start: z.number().int().positive(), end: z.number().int().positive(), side: z.enum(["LEFT", "RIGHT"]) }).optional(),
+  lang: z.enum(["en", "zh"]),
+  reply: z.strictObject({ discussionId: z.string().min(1), user: z.number().int() }),
+});
+export type CommandJobSpec = z.infer<typeof commandJobSpecSchema>;
 
 export type ClaimedJob = NonNullable<z.infer<typeof claimReplySchema>["job"]>;

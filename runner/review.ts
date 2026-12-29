@@ -5,17 +5,22 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { apiOfItsHost } from "../src/config/github.js";
 import { isProjectEntry, projectList } from "../src/gitlab-projects.js";
-import { MAX_RESULT_BYTES, reviewJobSpecSchema, type ClaimedJob } from "../src/job-queue/protocol.js";
+import { commandJobSpecSchema, MAX_RESULT_BYTES, reviewJobSpecSchema, type ClaimedJob } from "../src/job-queue/protocol.js";
 import type { Json } from "../src/store/index.js";
 import { Supervised } from "./process.js";
 import type { JobOutcome } from "./queue-client.js";
 
-// Review jobs (docs/code-review.md): each one runs the headless review engine once, which reads the merge request and
-// publishes nothing. No code of the merge request runs.
+// Review and command jobs (docs/code-review.md): each one runs the headless review engine once, which reads the merge
+// request and publishes nothing. No code of the merge request runs.
 
 const secure = z.url({ protocol: /^https$/ }).transform((u) => u.replace(/\/+$/, ""));
 
+/** An answer is waited for: a `command` runner's engine gets no longer. */
+const COMMAND_TIMEOUT_SEC = 600;
+
 export const reviewHostSchema = z.strictObject({
+  // Which of Moose's jobs it claims. `command` (`ask`) runs apart, so that a long review holds no question up.
+  kind: z.enum(["review", "command"]).default("review"),
   moose: z.strictObject({ url: z.url(), allowHttp: z.boolean().default(false) }),
   // The engine reads from here alone, with GITLAB__PERSONAL_ACCESS_TOKEN (read_api, read_repository).
   gitlab: z
@@ -33,10 +38,12 @@ export const reviewHostSchema = z.strictObject({
   engine: z
     .strictObject({
       command: z.array(z.string().min(1)).min(1).default(["python", "-m", "pr_agent.headless"]),
-      timeoutSec: z.number().int().min(1).max(7200).default(1800),
+      // Absent: 1800, and 600 for `command`, which takes no more.
+      timeoutSec: z.number().int().min(1).max(7200).optional(),
     })
     .prefault({}),
-}).refine((c) => c.gitlab || c.github, { path: ["gitlab"], message: "needs gitlab or github" });
+}).refine((c) => c.gitlab || c.github, { path: ["gitlab"], message: "needs gitlab or github" })
+  .refine((c) => c.kind !== "command" || (c.engine.timeoutSec ?? 0) <= COMMAND_TIMEOUT_SEC, { path: ["engine", "timeoutSec"], message: `at most ${COMMAND_TIMEOUT_SEC} for a command runner` });
 export type ReviewHostConfig = z.infer<typeof reviewHostSchema>;
 
 /** More than Moose lists, so that its summary can name what it does not comment on. */
@@ -52,7 +59,9 @@ export function reviewHost(o: { config: ReviewHostConfig; env: NodeJS.ProcessEnv
 
   return {
     async execute(job: ClaimedJob, signal: AbortSignal): Promise<JobOutcome> {
-      const spec = reviewJobSpecSchema.parse(job.spec);
+      const command = job.kind === "command" ? commandJobSpecSchema.parse(job.spec) : undefined;
+      const spec = command ?? reviewJobSpecSchema.parse(job.spec);
+      const timeoutSec = cfg.engine.timeoutSec ?? (command ? COMMAND_TIMEOUT_SEC : 1800);
       const provider = spec.provider ?? "gitlab";
       if (!listed.exact.includes(spec.project) && !(provider === "gitlab" && listed.underGroup(spec.project))) throw new Error(`project ${spec.project} is not configured on this runner`);
       if (!cfg[provider]) throw new Error(`${provider} is not configured on this runner`);
@@ -66,11 +75,15 @@ export function reviewHost(o: { config: ReviewHostConfig; env: NodeJS.ProcessEnv
         Object.assign(env, {
           ...(provider === "github" ? { GITHUB__BASE_URL: cfg.github!.apiUrl, GITHUB__DEPLOYMENT_TYPE: "user" } : { GITLAB__URL: cfg.gitlab!.url }),
           CONFIG__GIT_PROVIDER: provider,
-          HEADLESS_REVIEW__TOTAL_TIMEOUT_SEC: String(cfg.engine.timeoutSec),
+          HEADLESS_REVIEW__TOTAL_TIMEOUT_SEC: String(timeoutSec),
           // Clones and indexes go with the job.
           TMPDIR: dir,
         });
-        if (spec.context) {
+        // The question is anyone's text: in a file, never an argument or a variable.
+        const input = join(dir, "input.json");
+        if (command) await writeFile(input, JSON.stringify({ question: command.question, lines: command.lines }));
+        // A `command` job brings no context: the commenter steers the model, and could have it quoted.
+        if ("context" in spec && spec.context) {
           const context = join(dir, "context.md");
           await writeFile(context, spec.context);
           env.PR_AGENT_ARTIFACT_PATH = context;
@@ -82,15 +95,17 @@ export function reviewHost(o: { config: ReviewHostConfig; env: NodeJS.ProcessEnv
           `--pr_url=${url}`,
           `--head-commit=${spec.headSha}`,
           `--json-output=${out}`,
+          ...("command" in spec ? [`--command=${spec.command}`, `--input-file=${input}`] : []),
           "--",
-          `--pr_reviewer.min_finding_confidence=${spec.minConfidence}`,
-          `--pr_reviewer.num_max_findings=${MAX_FINDINGS}`,
+          ...("command" in spec
+            ? [`--config.response_language=${spec.lang === "zh" ? "zh-CN" : "en-US"}`]
+            : [`--pr_reviewer.min_finding_confidence=${spec.minConfidence}`, `--pr_reviewer.num_max_findings=${MAX_FINDINGS}`]),
         ];
         const exit = await new Supervised({
           argv,
           cwd: dir,
           env,
-          timeoutMs: cfg.engine.timeoutSec * 1000 + GRACE_MS,
+          timeoutMs: timeoutSec * 1000 + GRACE_MS,
           killGraceMs: 10_000,
           signal,
           tailChars: 4_000,

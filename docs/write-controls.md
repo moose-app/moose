@@ -33,7 +33,7 @@ The writes behind the `writes` level today, by action type:
 | `ticket` | creating a Jira issue |
 | `page` | routines' Confluence folders, pages and attachments |
 
-### Coding and review jobs
+### Coding, review and command jobs
 
 A `writes` stop and a change freeze both hold the job queue: no runner is handed a job, of either kind, until it ends.
 A job names no cluster or service, so a stop or freeze scoped to one holds it too; one scoped to an `action` other than

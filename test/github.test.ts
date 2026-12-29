@@ -15,6 +15,7 @@ import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { createGithubEntry, GITHUB_EVENT, GITHUB_WEBHOOK_PATH } from "../src/entries/github.js";
 import { parseMention } from "../src/entries/gitlab-mention.js";
 import { createPortServer, type PortServer } from "../src/entries/http.js";
+import { jobDoneHandler } from "../src/job-queue/done.js";
 import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { GithubApi, GithubError } from "../src/integrations/github.js";
 import type { GitlabApi } from "../src/integrations/gitlab.js";
@@ -233,12 +234,12 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
   afterAll(() => port?.close());
 
   /** The GitHub entry and review over a fake GitHub, wired as the server wires them. */
-  async function setup() {
+  async function setup(commands: string[] = []) {
     await port?.close();
     const gh = fakeGithub();
     const api = apiOf(gh);
     const review = createReview({
-      cfg: reviewSchema.parse({ mode: "manual", projects: [REPO] }),
+      cfg: reviewSchema.parse({ mode: "manual", projects: [REPO], commands }),
       github: CFG,
       api: byProject({ github: api, githubRepos: CFG.repos }),
       db,
@@ -256,7 +257,7 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     const work = async () => {
       const worker = new InboxWorker({ db, inbox, holder: "t", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
       worker.handle(GITHUB_EVENT, entry.handler);
-      worker.handle("job_done", review.handler);
+      worker.handle("job_done", jobDoneHandler({ db, jobs, byKind: { review: review.handler, command: review.commandHandler }, log: quiet }));
       worker.start();
       await expect.poll(async () => (await rows<{ n: number }>("SELECT count(*)::int AS n FROM inbox_events WHERE state <> 'done'"))[0]!.n, { timeout: 5000, interval: 10 }).toBe(0);
       await worker.drain(1000);
@@ -377,6 +378,36 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     });
   };
 
+  it("answers `ask` once, in a review thread about its lines and in the conversation", async () => {
+    const { gh, send, work } = await setup(["ask"]);
+    const head = (await apiOf(gh).mergeRequest(REPO, 7))!.sha!;
+    const inline = gh.comment(DEV, "@moose-app ask why this line?", { path: "app.py", line: 3 });
+    Object.assign(inline, { side: "RIGHT", start_line: 1, start_side: "LEFT", commit_id: head });
+    await send(inline);
+    await send(inline);
+    await work();
+    const spec = (await rows<{ spec: { lines?: unknown; reply: { discussionId: string } } }>("SELECT spec FROM workspace_jobs"))[0]!.spec;
+    expect(spec).toMatchObject({ provider: "github", command: "ask", lines: { path: "app.py", start: 3, end: 3, side: "RIGHT" }, reply: { discussionId: `r${inline.id}` } });
+    const finish = async () => {
+      const claimed = (await tx((t) => jobs.claim(t, { kind: "command", runnerId: "runner", ttlMs: 60_000 })))!;
+      await tx(async (t) => {
+        await jobs.complete(t, claimed.lease, { state: "succeeded", result: { schema_version: "1.0", status: "ok", command: "ask", answer: "Because of #12, @dev.", reviewed_commit: head, warnings: [] } });
+        await inbox.add(t, { source: "job", dedupeKey: claimed.job.id, sessionId: claimed.job.sessionId, kind: "job_done", payload: { jobId: claimed.job.id } });
+      });
+    };
+    await finish();
+    await work();
+    const thread = gh.review.filter((c) => c.user === BOT);
+    expect(thread).toMatchObject([{ in_reply_to_id: inline.id, body: expect.stringContaining("I will answer here") }, { in_reply_to_id: inline.id, body: expect.stringContaining("**Answer** about") }]);
+    expect(thread[1]!.body).not.toMatch(/#1|@dev/);
+    // A conversation comment has no thread: the answer is a new comment.
+    await send(gh.comment(DEV, "@moose-app ask and overall?"));
+    await work();
+    await finish();
+    await work();
+    expect(gh.issue.filter((c) => c.user === BOT).map((c) => c.body)).toEqual([expect.stringContaining("I will answer here"), expect.stringContaining("**Answer** about")]);
+  });
+
   it("reviews new commits on both hosts by itself", async () => {
     await autoReview(fakeGithub(), [REPO]).watch();
     const specs = await rows<{ spec: { project: string; provider?: string } }>("SELECT spec FROM workspace_jobs ORDER BY spec->>'project'");
@@ -408,6 +439,31 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     expect({ requests: gh.requests.length, comments: gh.issue.length }).toEqual(before);
     expect(await rows("SELECT askers FROM merge_reviews")).toEqual([{ askers: [] }]);
     expect(await rows("SELECT skip, target->>'kind' AS kind FROM reply_outbox WHERE state = 'skipped'")).toEqual([{ skip: "the repository is no longer configured", kind: "github" }]);
+  });
+
+  it.each(["run", "dead"] as const)("drops the answer of a repository that is no longer configured (%s)", async (path) => {
+    const { gh, send, work } = await setup(["ask"]);
+    await send(gh.comment(DEV, "@moose-app ask why?"));
+    await work();
+    const claimed = (await tx((t) => jobs.claim(t, { kind: "command", runnerId: "runner", ttlMs: 60_000 })))!;
+    await tx((t) => jobs.complete(t, claimed.lease, { state: "succeeded", result: {} }));
+    const later = createReview({
+      cfg: reviewSchema.parse({ mode: "manual", projects: ["owner/other"], commands: ["ask"] }),
+      github: { webUrl: CFG.webUrl, repos: ["owner/other"] },
+      api: byProject({ github: apiOf(gh), githubRepos: ["owner/other"] }),
+      db,
+      jobs,
+      sessions,
+      outbox,
+      mayWrite: async () => true,
+      log: quiet,
+    });
+    const before = { requests: gh.requests.length, comments: gh.issue.length };
+    const events = [{ payload: { jobId: claimed.job.id } }] as never;
+    if (path === "run") await later.commandHandler.run({ events, signal: new AbortController().signal, complete: async (_: unknown, commit: (t: Tx) => Promise<void>) => tx(commit) } as never);
+    else await tx((t) => later.commandHandler.dead!(t, events, "boom"));
+    expect({ requests: gh.requests.length, comments: gh.issue.length }).toEqual(before);
+    expect(await rows("SELECT skip FROM reply_outbox WHERE state = 'skipped'")).toEqual([{ skip: "the repository is no longer configured" }]);
   });
 
   it("reviews on request: inline with a suggestion, one summary, rating, and marks a fixed finding", async () => {

@@ -13,6 +13,7 @@ import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { Reply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
+import { createCommands } from "./commands.js";
 import { gather, planPending, type ContextApi, type ContextSources } from "./context.js";
 import { anchor, gone, movedTo, parseDiffs, position, significant, suggestion, type Anchor, type FileDiff } from "./diff.js";
 import { engineOutputSchema, findingsDropped, wellFormed, type EngineFinding, type EngineOutput } from "./output.js";
@@ -719,6 +720,8 @@ export function createReview(o: ReviewOptions) {
     }
   }
 
+  const commands = createCommands(o, { onGithub, hostOf, mrKey, hosted, wording, find: (p) => projects.find(p) });
+
   async function watch(now = Date.now()): Promise<void> {
     if (cfg.mode === "off") return;
     const since = new Date(now - ACTIVE_LOOKBACK_MS);
@@ -751,8 +754,17 @@ export function createReview(o: ReviewOptions) {
     request,
     verdict,
     handler,
+    asks: commands.asks,
+    ask: commands.request,
+    commandHandler: commands.handler,
     watch,
-    startWatching: (): Poller | undefined => (cfg.mode === "off" ? undefined : poll("merge request reviews", cfg.pollSec * 1000, () => watch(), log)),
+    expireCommands: commands.expire,
+    startWatching: (): Poller | undefined => {
+      if (cfg.mode === "off") return undefined;
+      // Commands on their own clock: `pollSec` may be an hour, and they are waited for.
+      const pollers = [poll("merge request reviews", cfg.pollSec * 1000, () => watch(), log), poll("waiting commands", 60_000, () => commands.expire(), log)];
+      return { stop: async () => void (await Promise.all(pollers.map((p) => p.stop()))) };
+    },
     /** Prometheus lines for GET /metrics. */
     render: (): string[] => [
       "# HELP moose_review_findings_total Review findings, by what became of them.",
@@ -768,6 +780,7 @@ export function createReview(o: ReviewOptions) {
       "# TYPE moose_review_runs_dropped_total counter",
       `moose_review_runs_dropped_total{reason="failed"} ${counts.failed}`,
       `moose_review_runs_dropped_total{reason="not_posted"} ${counts.discarded}`,
+      ...commands.render(),
     ],
   };
 }

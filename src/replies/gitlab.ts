@@ -30,7 +30,8 @@ export type GitlabTarget = {
   detached?: boolean;
 };
 /** `suggestion`: a suggestion block, appended as it is; its maker checks it, since `inert` would change the code. */
-export type GitlabBody = { text: string; suggestion?: string };
+/** `bareFences`: the posted text keeps no fence's info string (`bareFences` below). */
+export type GitlabBody = { text: string; suggestion?: string; bareFences?: boolean };
 
 const MAX_TEXT_CHARS = 100_000;
 
@@ -71,13 +72,27 @@ export const inert = (text: string) =>
     // Not after `_`: emphasis underscores are gone when GitLab looks for names.
     .replace(/(?<![A-Za-z0-9])@(?=\w)/g, "@\u200B");
 
-function parse(reply: Reply): { target: GitlabTarget; text: string; suggestion?: string } {
+/** A line that may open a fence: only indent, quote and list markers before its first run. */
+const FENCE_LINE = /^((?:[ \t]|>|[-*+][ \t]|\d{1,9}[.)][ \t])*(?:`{3,}|~{3,}))([^`]*)$/;
+
+/**
+ * Leaves every run of three or more backticks or tildes at its line's end, so that no fence, however a host parses the
+ * text, has an info string such as `suggestion`, which a person could apply. A fence line loses its info string; a run
+ * anywhere else is broken up. Linear.
+ */
+export const bareFences = (text: string) =>
+  text
+    .split(/\r\n?|\n/)
+    .map((line) => FENCE_LINE.exec(line)?.[1] ?? line.replace(/`{3,}|~{3,}/g, (run) => [...run].join("\u200B")))
+    .join("\n");
+
+function parse(reply: Reply): { target: GitlabTarget; text: string; suggestion?: string; bare: boolean } {
   const t = reply.target as Partial<GitlabTarget>;
   const text = (reply.body as Partial<GitlabBody> | null)?.text;
   if (typeof t.project !== "string" || !Number.isInteger(t.iid)) throw new SendError("a GitLab target needs project and iid", "rejected");
   if (typeof text !== "string") throw new SendError("a GitLab body needs text", "rejected");
-  const { suggestion } = reply.body as Partial<GitlabBody>;
-  return { target: t as GitlabTarget, text, ...(typeof suggestion === "string" && { suggestion }) };
+  const { suggestion, bareFences: bare } = reply.body as Partial<GitlabBody>;
+  return { target: t as GitlabTarget, text, bare: bare === true, ...(typeof suggestion === "string" && { suggestion }) };
 }
 
 function sendError(what: string, err: unknown): SendError {
@@ -142,12 +157,14 @@ export function commentReplySender(api: CommentApi, flavor: Flavor): ReplySender
     },
 
     async send(reply) {
-      const { target, text, suggestion } = parse(reply);
+      const { target, text, suggestion, bare } = parse(reply);
       const clean = flavor.inert(redact(text).text);
       const version =
         target.version !== undefined &&
         (target.status ? `<!-- moose_status:${target.version}:${target.status === "ended" ? 1 : 0} -->` : `<!-- moose_version:${target.version} -->`);
-      const parts = [clean.length > flavor.maxChars ? `${clean.slice(0, flavor.maxChars)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version];
+      const clipped = clean.length > flavor.maxChars ? `${clean.slice(0, flavor.maxChars)}\n…` : clean;
+      // Last: redaction can remove the backtick that kept a line from being a fence, and clipping too.
+      const parts = [bare ? bareFences(clipped) : clipped, suggestion, marker(reply.idempotencyKey), version];
       const upsert = target.upsert && marker(target.upsert);
       // A status line alone: the upsert's marker is the text under it, which a later status keeps.
       const body = [...parts, upsert].filter(Boolean).join("\n\n");

@@ -1,4 +1,5 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import type { GithubDiffLines } from "../review/lines.js";
 import { ForgeError } from "./forge-error.js";
 import type { GitlabDiff, GitlabDiscussion, GitlabMergeRequest, GitlabNote, GitlabPosition, GitlabUser } from "./gitlab.js";
 
@@ -34,6 +35,8 @@ export interface GithubComment {
   rootId?: number;
   /** Of a diff line comment: the review it came with. */
   reviewId?: number;
+  /** Of a comment on diff lines: where they are now; no `line` once the diff has moved on. */
+  diff?: GithubDiffLines;
 }
 
 interface Comment {
@@ -45,6 +48,13 @@ interface Comment {
   pull_request_url?: string;
   in_reply_to_id?: number;
   pull_request_review_id?: number | null;
+  path?: string;
+  line?: number | null;
+  start_line?: number | null;
+  side?: string | null;
+  start_side?: string | null;
+  commit_id?: string;
+  subject_type?: string;
 }
 
 export const threadId = (rootId: number) => `r${rootId}`;
@@ -60,7 +70,8 @@ const note = (c: Comment): GitlabNote => ({
 
 function parsed(kind: CommentKind, c: Comment): GithubComment {
   const pr = kind === "review" ? /\/pulls\/(\d+)$/.exec(c.pull_request_url ?? "")?.[1] : /\/pull\/(\d+)#/.exec(c.html_url ?? "")?.[1];
-  return { kind, pr: pr ? Number(pr) : undefined, note: note(c), bot: c.user?.type !== "User", ...(c.in_reply_to_id && { rootId: c.in_reply_to_id }), ...(c.pull_request_review_id && { reviewId: c.pull_request_review_id }) };
+  const diff = kind === "review" && c.path && c.subject_type !== "file" && { path: c.path, line: c.line, startLine: c.start_line, side: c.side, startSide: c.start_side, commit: c.commit_id };
+  return { ...(diff && { diff }), kind, pr: pr ? Number(pr) : undefined, note: note(c), bot: c.user?.type !== "User", ...(c.in_reply_to_id && { rootId: c.in_reply_to_id }), ...(c.pull_request_review_id && { reviewId: c.pull_request_review_id }) };
 }
 
 export interface GithubApiOptions {

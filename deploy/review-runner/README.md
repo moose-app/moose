@@ -3,6 +3,12 @@
 Claims Moose's `review` jobs and runs the headless review engine once per job ([code review](../../docs/code-review.md)).
 One job at a time; scale with replicas. The image runs as user 65532.
 
+With `kind: command` in its configuration it claims `command` jobs instead
+([`ask`](../../docs/code-review.md#asking-about-a-change)): run it as a second Deployment of the same image, with its own
+key (`jobQueue.runners`, kind `command`), its own cost limit, a model key of its own if wanted, and the same egress
+rules. The question reaches the engine in a file in the job's temporary directory. A run gets 10 minutes
+(`engine.timeoutSec` may only lower it). The engine must support `--command ask`.
+
 CI builds it from a commit of the engine's repository, as `ghcr.io/<owner>/<repo>-review-runner:<moose>-<engine>`:
 
 ```sh
@@ -13,11 +19,11 @@ Environment:
 
 | Variable | |
 |---|---|
-| `MOOSE_RUNNER_KEY` | this runner's key (`jobQueue.runners`, kind `review`). Not passed to the engine |
+| `MOOSE_RUNNER_KEY` | this runner's key (`jobQueue.runners`, of its `kind`). Not passed to the engine |
 | `GITLAB__PERSONAL_ACCESS_TOKEN` | read-only: `read_api` and `read_repository`, the reviewed projects only (for a `group/*` in `projects`, that group) |
 | `GITHUB__USER_TOKEN` | for GitHub: a fine-grained token with **Contents** and **Pull requests** read-only, the reviewed repositories only |
 | `OPENAI__KEY`, `OPENAI__API_BASE`, `CONFIG__MODEL`, ... | the engine's model, a key with a budget |
-| `HEADLESS_REVIEW__MAX_COST_USD` | the engine's cost limit per review |
+| `HEADLESS_REVIEW__MAX_COST_USD` | the engine's cost limit per run |
 
 Every other variable reaches the engine as it is, except those starting with `MOOSE_`, and the other host's
 (`GITLAB__*` for a GitHub job, `GITHUB__*` for a GitLab one). A review runner claims any review job of its `hosts`

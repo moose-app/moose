@@ -13,7 +13,7 @@ import { bridge, EGRESS_PORT, EGRESS_SOCKET, egressProxy, MODEL_PORT, MODEL_SOCK
 //   run <config.yaml>          claims jobs, as the runner's user; holds the secrets
 //   agent-exec                 one command, as the agent's user, in a network namespace of its own
 //   egress-proxy <allow.yaml>  the allowlisting proxy
-//   review <config.yaml>       claims review jobs and runs the review engine
+//   review <config.yaml>       claims review or command jobs and runs the review engine
 
 const log = pino(pino.destination(2));
 
@@ -94,7 +94,7 @@ async function runReview(path: string): Promise<void> {
     url: config.moose.url,
     allowHttp: config.moose.allowHttp,
     key: env("MOOSE_RUNNER_KEY"),
-    kind: "review",
+    kind: config.kind,
     execute: reviewHost({ config, env: process.env, log }).execute,
     signal: stop.signal,
     log,

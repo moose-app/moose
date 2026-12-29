@@ -11,8 +11,10 @@ import type { Transactor } from "../store/index.js";
 import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
-import { parseMention } from "./gitlab-mention.js";
-import { commentHandler, setWatermark, watermark } from "./gitlab.js";
+import type { AskRequest } from "../review/commands.js";
+import { githubThread } from "../review/lines.js";
+import { bareAsk, parseMention } from "./gitlab-mention.js";
+import { askHint, commentHandler, setWatermark, watermark } from "./gitlab.js";
 import { header, HttpError, keyMatches, parseBody, readRaw, sendJson, type Route } from "./http.js";
 
 // The GitHub entry: pull request comments that mention the App. A signed webhook (or the reconciliation that finds a
@@ -53,6 +55,9 @@ export interface GithubEntryOptions {
   log: Pick<Logger, "info" | "warn" | "error">;
   /** Reviews (src/review/): `review`, and ratings of their comments. Undefined: answered as without them. */
   review?: {
+    /** Whether `ask` is on for the repository (docs/design/030). */
+    asks(project: string): boolean;
+    ask(c: AskRequest): Promise<string | undefined>;
     request(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }): Promise<string | undefined>;
     verdict(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion; verdict: "useful" | "false_positive" }): Promise<string | undefined>;
   };
@@ -131,7 +136,9 @@ export function createGithubEntry(o: GithubEntryOptions) {
     const found = await api.comment(project, ref.kind, ref.commentId);
     if (!found || found.bot || found.pr !== ref.number) return undefined;
     const { note, rootId } = found;
-    const command = parseMention(note.body, (await api.me()).username, "github");
+    const bot = await api.me();
+    const asks = !!o.review?.asks(project);
+    const command = parseMention(note.body, bot.username, "github", asks);
     if (!command) return undefined;
     if (!allowed.includes(await api.permission(project, note.author.username))) {
       counts.denied++;
@@ -148,6 +155,7 @@ export function createGithubEntry(o: GithubEntryOptions) {
     const reviewed =
       command === "review" ? await o.review?.request(at)
       : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
+      : command === "ask" ? await o.review?.ask({ ...at, thread: githubThread(found.diff), bare: bareAsk(note.body, bot.username) })
       : undefined;
     const text =
       reviewed ??
@@ -155,6 +163,8 @@ export function createGithubEntry(o: GithubEntryOptions) {
         ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
         : command === "fix"
         ? zh ? "GitHub 上暂时还不能修改代码。" : "I can't change code on GitHub yet."
+        : asks
+        ? askHint(zh)
         : zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.");
     const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };
     const body: GitlabBody = { text };
