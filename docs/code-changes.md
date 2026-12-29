@@ -36,7 +36,8 @@ config:
 ```
 
 - `repos` keys are the names in the coding runner's own `repos`; `project` is one of `gitlab.projects`.
-- It needs `database`, `gitlab`, a `jobQueue` runner of kind `code` and `writeControls.sre`.
+- It needs `database`, `gitlab`, a `jobQueue` runner of kind `code` that serves `gitlab` (`hosts`, default both) and
+  `writeControls.sre`.
 - `GITLAB_PUBLISH_TOKEN` (`api` scope) is a **second** bot account, a **Developer** of each project, neither more nor
   less: Moose refuses to publish otherwise, and refuses the same token or the same account as `GITLAB_TOKEN`.
 

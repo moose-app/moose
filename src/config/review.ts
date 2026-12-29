@@ -31,7 +31,7 @@ export function reviewIssues(cfg: {
   database?: unknown;
   gitlab?: { projects: readonly string[] } | undefined;
   github?: { repos: readonly string[] } | undefined;
-  jobQueue: { runners: Record<string, { kinds: readonly string[] }> };
+  jobQueue: { runners: Record<string, { kinds: readonly string[]; hosts?: readonly string[] }> };
   jira: { baseUrl?: string | undefined };
 }): { path: string[]; message: string }[] {
   const c = cfg.review;
@@ -40,12 +40,16 @@ export function reviewIssues(cfg: {
   const add = (path: string[], message: string) => issues.push({ path: ["review", ...path], message });
   if (!cfg.database) add([], "needs database");
   if (!cfg.gitlab && !cfg.github) add([], "needs gitlab or github");
-  if (!Object.values(cfg.jobQueue.runners).some((r) => r.kinds.includes("review"))) add([], "needs a jobQueue runner of kind review");
+  const runners = Object.values(cfg.jobQueue.runners).filter((r) => r.kinds.includes("review"));
+  if (!runners.length) add([], "needs a jobQueue runner of kind review");
   if (!c.projects.length) add(["projects"], "needs at least one project");
   // Records and jobs name a project by its path alone.
   const [gitlab, github] = [cfg.gitlab?.projects ?? [], cfg.github?.repos ?? []];
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   for (const p of c.projects) {
+    // A job no runner serves would stay queued for good.
+    const host = github.includes(p) ? "github" : gitlab.includes(p) ? "gitlab" : undefined;
+    if (host && runners.length && !runners.some((r) => r.hosts?.includes(host) ?? true)) add(["projects"], `${p} is on ${host}, which no jobQueue runner of kind review serves (hosts)`);
     if ((cfg.gitlab || cfg.github) && !gitlab.includes(p) && !github.includes(p)) add(["projects"], `${p} is not one of gitlab.projects or github.repos`);
     else if (gitlab.some((g) => same(g, p)) && github.some((g) => same(g, p))) add(["projects"], `${p} is both on GitLab and on GitHub, which review cannot tell apart`);
   }

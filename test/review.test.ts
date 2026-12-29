@@ -104,6 +104,17 @@ it("review is off by default, and on needs its parts", () => {
   expect(reviewIssues({ ...cfg, review: reviewSchema.parse({}) })).toEqual([]);
 });
 
+it("review refuses a project whose host no review runner serves", () => {
+  const issues = (runners: Record<string, { kinds: string[]; hosts?: string[] }>) =>
+    reviewIssues({ review: reviewSchema.parse({ mode: "auto", projects: ["a/lab", "a/hub"] }), database: {}, gitlab: { projects: ["a/lab"] }, github: { repos: ["a/hub"] }, jobQueue: { runners }, jira: {} }).map((i) => i.message);
+  const review = (...hosts: string[]) => ({ kinds: ["review"], hosts });
+  expect(issues({ r: review("github") })).toEqual(["a/lab is on gitlab, which no jobQueue runner of kind review serves (hosts)"]);
+  // A code runner does not count.
+  expect(issues({ r: review("gitlab"), c: { kinds: ["code"] } })).toEqual(["a/hub is on github, which no jobQueue runner of kind review serves (hosts)"]);
+  expect(issues({ r: review("gitlab"), s: review("github") })).toEqual([]);
+  expect(issues({ r: { kinds: ["review"] } })).toEqual([]);
+});
+
 it("posts a diff comment, and keeps one summary comment up to date", async () => {
   const notes: { id: number; body: string; author: { id: number } }[] = [];
   const positions: unknown[] = [];

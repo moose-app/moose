@@ -32,7 +32,7 @@ export function codeChangesIssues(cfg: {
   codeChanges?: CodeChangesConfig | undefined;
   database?: unknown;
   gitlab?: { projects: readonly string[] } | undefined;
-  jobQueue: { runners: Record<string, { kinds: readonly string[] }> };
+  jobQueue: { runners: Record<string, { kinds: readonly string[]; hosts?: readonly string[] }> };
   writeControls: { sre: readonly string[] };
 }): { path: string[]; message: string }[] {
   const c = cfg.codeChanges;
@@ -41,7 +41,8 @@ export function codeChangesIssues(cfg: {
   const add = (path: string[], message: string) => issues.push({ path: ["codeChanges", ...path], message });
   if (!cfg.database) add([], "needs database");
   if (!cfg.gitlab) add([], "needs gitlab");
-  if (!Object.values(cfg.jobQueue.runners).some((r) => r.kinds.includes("code"))) add([], "needs a jobQueue runner of kind code");
+  // Code jobs are GitLab's.
+  if (!Object.values(cfg.jobQueue.runners).some((r) => r.kinds.includes("code") && (r.hosts?.includes("gitlab") ?? true))) add([], "needs a jobQueue runner of kind code that serves gitlab");
   if (!cfg.writeControls.sre.length) add([], "needs writeControls.sre: only they may ask for changes");
   for (const [name, r] of Object.entries(c.repos)) {
     if (cfg.gitlab && !cfg.gitlab.projects.includes(r.project)) add(["repos", name, "project"], "must be one of gitlab.projects");
