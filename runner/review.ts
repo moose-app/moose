@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 import { apiOfItsHost } from "../src/config/github.js";
+import { isProjectEntry, projectList } from "../src/gitlab-projects.js";
 import { MAX_RESULT_BYTES, reviewJobSpecSchema, type ClaimedJob } from "../src/job-queue/protocol.js";
 import type { Json } from "../src/store/index.js";
 import { Supervised } from "./process.js";
@@ -27,8 +28,8 @@ export const reviewHostSchema = z.strictObject({
     .strictObject({ url: secure.default("https://github.com"), apiUrl: secure.default("https://api.github.com") })
     .refine(apiOfItsHost, { path: ["apiUrl"], message: "set both addresses or neither: one host's token must not reach the other" })
     .optional(),
-  // A job may name these projects (GitHub: owner/repo) only.
-  projects: z.array(z.string().min(1)).min(1),
+  // A job may name these projects (GitHub: owner/repo) only. GitLab's may be group/*: every project under the group.
+  projects: z.array(z.string().min(1).refine((p) => !p.includes("*") || isProjectEntry(p), "a wildcard is group/* alone, at the end")).min(1),
   engine: z
     .strictObject({
       command: z.array(z.string().min(1)).min(1).default(["python", "-m", "pr_agent.headless"]),
@@ -47,12 +48,13 @@ const failure = (type: string): JobOutcome => ({ state: "failed", result: { sche
 
 export function reviewHost(o: { config: ReviewHostConfig; env: NodeJS.ProcessEnv; log: Pick<Logger, "info" | "warn"> }) {
   const { config: cfg } = o;
+  const listed = projectList(cfg.projects);
 
   return {
     async execute(job: ClaimedJob, signal: AbortSignal): Promise<JobOutcome> {
       const spec = reviewJobSpecSchema.parse(job.spec);
-      if (!cfg.projects.includes(spec.project)) throw new Error(`project ${spec.project} is not configured on this runner`);
       const provider = spec.provider ?? "gitlab";
+      if (!listed.exact.includes(spec.project) && !(provider === "gitlab" && listed.underGroup(spec.project))) throw new Error(`project ${spec.project} is not configured on this runner`);
       if (!cfg[provider]) throw new Error(`${provider} is not configured on this runner`);
       const dir = await mkdtemp(join(tmpdir(), "review-"));
       try {

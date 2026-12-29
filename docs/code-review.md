@@ -54,7 +54,9 @@ The diff, and: the logs of the head pipeline's `planJobs` that have ended (redac
 after a push), the services of the changed paths
 from the [service catalog](design/022-service-catalog.md), and, when turned on, published incident records naming them
 (`context.incidents`) and open Jira tickets (`context.jiraProjects`). A comment may quote any of it, so turn these on
-only where whoever reads the repository may read them. A public project gets none of the internal sources.
+only where whoever reads the repository may read them. Under a `group/*` entry that includes members of projects created
+later: review comments quote incident titles and Jira ticket summaries with links. A public project gets none of the
+internal sources.
 
 ## Configure
 
@@ -62,7 +64,7 @@ only where whoever reads the repository may read them. A public project gets non
 config:
   review:
     mode: shadow
-    projects: [group/app] # each one of gitlab.projects
+    projects: [group/app] # each one of or within gitlab.projects; "group/*" too (gitlab.md, "Projects and groups")
     # minConfidence: 7, pollSec: 60, planJobs: ["*plan*"]
     # context: { incidents: true, jiraProjects: [OPS] }
   jobQueue:

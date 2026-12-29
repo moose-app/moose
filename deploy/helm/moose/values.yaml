@@ -111,7 +111,7 @@ config:
   # database: { urlFromEnv: DATABASE_URL, poolSize: 10 }
   # GitLab merge request comments (docs/gitlab.md). Needs database; Secret: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET. Set
   # networkPolicy.gitlab with it, and add GitLab to networkPolicy.egress when that is set. With gitlab.via, a connector
-  # reaches GitLab instead: see docs/gitlab.md.
+  # reaches GitLab instead: see docs/gitlab.md. A project may be group/*: every project under the group.
   # gitlab: { baseUrl: "https://gitlab.example.com", projects: [group/project] }
   # GitHub pull request comments and review, as a GitHub App (docs/github.md). Needs database; Secret:
   # GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET. Set networkPolicy.github with it, and add GitHub to

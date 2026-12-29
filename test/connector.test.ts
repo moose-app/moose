@@ -96,7 +96,7 @@ function connector(url: string, gl: ReturnType<typeof fakeGitlab>, o: { key?: st
 }
 
 describe("the route table", () => {
-  const to = { base: `${INSIDE}/api/v4`, projects: ["group/app"], allow: ["read", "comment"] as const };
+  const to = { base: `${INSIDE}/api/v4`, projects: ["group/app", "wild/*"], allow: ["read", "comment"] as const };
   /** The query Moose's fetch would make of a GitlabApi call. */
   async function calls(run: (api: GitlabApi) => Promise<unknown>): Promise<ConnectorQuery[]> {
     const seen: ConnectorQuery[] = [];
@@ -122,6 +122,8 @@ describe("the route table", () => {
     member: (a) => a.member(P, 2),
     updatedMergeRequests: (a) => a.updatedMergeRequests(P, new Date()),
     openMergeRequests: (a) => a.openMergeRequests(P, new Date()),
+    updatedGroupMergeRequests: (a) => a.updatedGroupMergeRequests("wild/sub", new Date()),
+    openGroupMergeRequests: (a) => a.openGroupMergeRequests("wild", new Date()),
     mergeRequest: (a) => a.mergeRequest(P, 7),
     diffs: (a) => a.diffs(P, 7),
     discussions: (a) => drain(a.discussions(P, 7)),
@@ -151,7 +153,7 @@ describe("the route table", () => {
   };
 
   it("knows every method of GitlabApi", () => {
-    const methods = Object.getOwnPropertyNames(GitlabApi.prototype).filter((m) => !["constructor", "call", "found", "pages"].includes(m));
+    const methods = Object.getOwnPropertyNames(GitlabApi.prototype).filter((m) => !["constructor", "call", "found", "pages", "groupMergeRequests"].includes(m));
     expect([...Object.keys(USED), ...Object.keys(PUBLISH)].sort()).toEqual(methods.sort());
   });
 
@@ -687,8 +689,9 @@ describe.skipIf(!admin)("a connector with PostgreSQL", () => {
     const n = gl.note(DEV, "@moose review, the password is hunter2");
     expect(await deliver(one.c, hook(n, DEV, { project: "Group/App" }))).toBe(200);
     expect(await deliver(two.c, hook(n, DEV))).toBe(200);
-    expect(one.sent).toEqual([{ project: "group/app", iid: 7, noteId: n.id }]);
-    expect(two.sent).toEqual(one.sent);
+    // GitLab's spelling is relayed, and Moose stores its own.
+    expect(one.sent).toEqual([{ project: "Group/App", iid: 7, noteId: n.id }]);
+    expect(two.sent).toEqual([{ project: "group/app", iid: 7, noteId: n.id }]);
     expect(await stored()).toEqual([[GITLAB_EVENT, { project: "group/app", iid: 7, noteId: n.id }]]);
   });
 

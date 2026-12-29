@@ -8,7 +8,7 @@ import { connectorsIssues, connectorsSchema } from "./connectors.js";
 import { reviewIssues, reviewSchema } from "./review.js";
 import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
 import { githubSchema } from "./github.js";
-import { gitlabSchema } from "./gitlab.js";
+import { gitlabSchema, spellingIssues } from "./gitlab.js";
 import { handoverSchema } from "./handover.js";
 import { incidentRecordSchema } from "./incident-record.js";
 import { identitySchema } from "./identity.js";
@@ -895,7 +895,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...connectorsIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...connectorsIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg), ...spellingIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();

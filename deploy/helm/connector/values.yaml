@@ -19,7 +19,8 @@ config:
     allowHttp: false         # true only for a bot on the same network: the key and the data travel in the clear
   gitlab:
     url: ""                  # required, https only, e.g. https://gitlab.example.com
-    projects: []             # required: no other project exists for the bot
+    projects: []             # required: no other project exists for the bot. group/project, or group/* for every
+                             # project under a group (docs/gitlab.md, "Projects and groups")
     allow: [read, comment]
     webhook:                 # POST /gitlab/webhook on this port; `webhook: null` for polling only
       port: 3003

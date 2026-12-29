@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { projectList } from "../gitlab-projects.js";
 import type { ConnectorQuery } from "./protocol.js";
 
 // Every call the connector makes for Moose (docs/design/027 §3). Deny by default: a method and path must match one
@@ -45,18 +46,22 @@ const MR = "/projects/{project}/merge_requests";
 const get = (path: string, query: z.ZodRawShape = {}): Row => ({ level: "read", method: "GET", path, query: z.strictObject(query) as never });
 const write = (method: "POST" | "PUT", path: string, body: z.ZodType): Row => ({ level: "comment", method, path, body });
 
+const MR_LIST = {
+  scope: z.literal("all"),
+  state: z.enum(["all", "opened"]),
+  order_by: z.literal("updated_at"),
+  sort: z.literal("asc"),
+  updated_after: z.iso.datetime(),
+  ...page,
+};
+
 export const ROUTES: readonly Row[] = [
   get("/user"),
   get("/projects/{project}"),
   get("/projects/{project}/members/all/{id}"),
-  get(MR, {
-    scope: z.literal("all"),
-    state: z.enum(["all", "opened"]),
-    order_by: z.literal("updated_at"),
-    sort: z.literal("asc"),
-    updated_after: z.iso.datetime(),
-    ...page,
-  }),
+  get(MR, MR_LIST),
+  // Under a `group/*` entry only; the connector filters what it answers.
+  get("/groups/{group}/merge_requests", MR_LIST),
   get(`${MR}/{id}`),
   get(`${MR}/{id}/diffs`, page),
   get(`${MR}/{id}/discussions`, page),
@@ -81,7 +86,7 @@ const SEGMENTS: Record<string, (value: string) => boolean> = {
 };
 
 export type Checked =
-  | { ok: true; row: string; project?: string; iid?: number; url: string; body?: string; trace: boolean }
+  | { ok: true; row: string; project?: string; group?: string; iid?: number; url: string; body?: string; trace: boolean }
   | { ok: false; reason: string };
 
 /** The request a query becomes, under `base` (…/api/v4) and on `projects` only; or why it is refused. */
@@ -99,7 +104,7 @@ export function checkCall(q: ConnectorQuery, o: { base: string; projects: readon
 
   const row = ROUTES.find((r) => {
     const want = r.path.slice(1).split("/");
-    return r.method === q.method && want.length === parts.length && want.every((w, i) => (w === "{project}" ? true : SEGMENTS[w] ? SEGMENTS[w](parts[i]!) : w === parts[i]));
+    return r.method === q.method && want.length === parts.length && want.every((w, i) => (w === "{project}" || w === "{group}" ? true : SEGMENTS[w] ? SEGMENTS[w](parts[i]!) : w === parts[i]));
   });
   if (!row) return no("no such call");
   if (!o.allow.includes(row.level)) return no(`${row.level} is not allowed`);
@@ -107,10 +112,17 @@ export function checkCall(q: ConnectorQuery, o: { base: string; projects: readon
   const want = row.path.slice(1).split("/");
   let project: string | undefined;
   let iid: number | undefined;
+  const listed = projectList(o.projects);
+  let group: string | undefined;
+  const g = want.indexOf("{group}");
+  if (g >= 0) {
+    group = parts[g]!;
+    if (!listed.coversGroup(group)) return no("the group is not listed");
+  }
   const at = want.indexOf("{project}");
   if (at >= 0) {
-    // The URL takes the spelling of the connector's own list.
-    project = o.projects.find((p) => p.toLowerCase() === parts[at]!.toLowerCase());
+    // The URL takes the spelling of an exact entry.
+    project = listed.find(parts[at]!);
     if (!project) return no("the project is not listed");
     parts[at] = project;
     if (want[at + 1] === "merge_requests" && want[at + 2] === "{id}") iid = Number(parts[at + 2]);
@@ -130,5 +142,5 @@ export function checkCall(q: ConnectorQuery, o: { base: string; projects: readon
 
   const search = new URLSearchParams(query.data as Record<string, string>).toString();
   const url = `${o.base}/${parts.map(encodeURIComponent).join("/")}${search && `?${search}`}`;
-  return { ok: true, row: `${row.method} ${row.path}`, ...(project && { project }), ...(iid !== undefined && { iid }), url, ...(body !== undefined && { body }), trace: row.path.endsWith("/trace") };
+  return { ok: true, row: `${row.method} ${row.path}`, ...(project && { project }), ...(group !== undefined && { group }), ...(iid !== undefined && { iid }), url, ...(body !== undefined && { body }), trace: row.path.endsWith("/trace") };
 }

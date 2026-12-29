@@ -4,6 +4,6 @@ moose:
 gitlab:
   url: https://gitlab.example.com # https only: every request carries the token (allowHttp for a test)
 # github: {} # github.com; Enterprise Server: { url: https://host, apiUrl: https://host/api/v3 }
-projects: [group/project] # the only projects (GitHub: owner/repo) a job may name
+projects: [group/project] # the only projects (GitHub: owner/repo) a job may name; GitLab's may be group/*
 # engine:
 #   timeoutSec: 1800

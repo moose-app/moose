@@ -3,8 +3,10 @@ import { pino, type Logger } from "pino";
 import { parse } from "yaml";
 import { z } from "zod";
 import { dialOut, keyedPost, reason } from "../dial-out.js";
+import { gitlabProject } from "../config/gitlab.js";
 import { noteOf } from "../entries/gitlab-note.js";
 import { createPortServer, header, HttpError, keyMatches, readBody, sendJson, type Route } from "../entries/http.js";
+import { projectList, projectOfReference, type ProjectList } from "../gitlab-projects.js";
 import type { GitlabUser } from "../integrations/gitlab.js";
 import { CONNECTOR_PATH, type ConnectorResult, MAX_RESPONSE_BYTES, MAX_RESULT_BYTES, MAX_SLOTS, MAX_TRACE_BYTES, pollReplySchema, querySchema } from "./protocol.js";
 import { checkCall, LEVELS } from "./routes.js";
@@ -21,7 +23,6 @@ const CALLS_PER_MINUTE = 600;
 /** For `/user` and for Moose, under GitLab's webhook timeout. */
 const WEBHOOK_CALL_MS = 4_000;
 
-const project = z.string().regex(/^[\w.-]+(\/[\w.-]+)+$/, "a project path such as group/project");
 const url = (protocol: RegExp) => z.url({ protocol }).transform((u) => u.replace(/\/+$/, ""));
 
 export const connectorSchema = z
@@ -32,7 +33,7 @@ export const connectorSchema = z
       // https only: every request carries the token.
       url: url(/^https$/),
       // No other project exists for Moose.
-      projects: z.array(project).min(1),
+      projects: z.array(gitlabProject).min(1),
       // The webhook's filter reads the bot's name, so `read` is always among them.
       allow: z.array(z.enum(LEVELS)).refine((a) => a.includes("read"), "needs read"),
       // Absent: Moose finds comments by polling alone.
@@ -68,7 +69,7 @@ export function createConnector(o: ConnectorOptions) {
   const now = o.now ?? Date.now;
   const base = `${cfg.gitlab.url}/api/v4`;
   const moose = `${cfg.moose.url}${CONNECTOR_PATH}`;
-  const projects = new Map(cfg.gitlab.projects.map((p) => [p.toLowerCase(), p]));
+  const projects = projectList(cfg.gitlab.projects);
   let windowStart = 0;
   let calls = 0;
 
@@ -82,7 +83,7 @@ export function createConnector(o: ConnectorOptions) {
       return { status: 403, body: "" };
     }
     const method = parsed.data!.method;
-    const report = (status: number, extra: object = {}) => log.info({ method, row: call.row, project: call.project, mr: call.iid, status, ...extra }, "gitlab call");
+    const report = (status: number, extra: object = {}) => log.info({ method, row: call.row, project: call.project, ...(call.group !== undefined && { group: call.group }), mr: call.iid, status, ...extra }, "gitlab call");
     if (now() - windowStart >= 60_000) [windowStart, calls] = [now(), 0];
     if (++calls > CALLS_PER_MINUTE) {
       report(429);
@@ -110,8 +111,10 @@ export function createConnector(o: ConnectorOptions) {
         // Under 200 and 3xx do not get here: a redirect throws.
         return { status: res.status >= 400 ? res.status : 502, ...extra, body: "" };
       }
-      const body = await read(res, call.trace);
+      let body = await read(res, call.trace);
       if (body === undefined) return tooLarge;
+      // A group's listing may name projects shared with the group.
+      if (call.group !== undefined) body = onlyListed(body, projects, log);
       const result = { status: res.status, ...extra, body };
       return Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES ? tooLarge : result;
     } catch (err) {
@@ -137,7 +140,9 @@ export function createConnector(o: ConnectorOptions) {
       if ((req.url ?? "/").split("?")[0] !== WEBHOOK_PATH) throw new HttpError(404, "not_found", "not found");
       if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
       if (!secrets.webhookSecret || !keyMatches(header(req, "x-gitlab-token"), secrets.webhookSecret)) throw new HttpError(401, "unauthorized", "missing or wrong X-Gitlab-Token");
-      const ref = await noteOf(await readBody(req, MAX_WEBHOOK_BODY_BYTES, 413), projects, me);
+      // GitLab's spelling goes to Moose, not this file's: Moose keys records by it under its own wildcard.
+      const listed = (path: string) => (projects.find(path) === undefined ? undefined : path);
+      const ref = await noteOf(await readBody(req, MAX_WEBHOOK_BODY_BYTES, 413), listed, me);
       // 200 even when Moose cannot take it: GitLab disables a webhook that keeps failing, and Moose's reconciliation
       // finds the comment.
       if (ref) {
@@ -179,6 +184,15 @@ export function createConnector(o: ConnectorOptions) {
     });
 
   return { webhook, run, answer };
+}
+
+/** A group's merge requests of listed projects alone. Throws on anything but a list. */
+function onlyListed(body: string, projects: ProjectList, log: Pick<Logger, "info">): string {
+  const all = JSON.parse(body) as unknown;
+  if (!Array.isArray(all)) throw new Error("not a list");
+  const kept = all.filter((mr) => projects.find(projectOfReference(mr) ?? "") !== undefined);
+  if (kept.length < all.length) log.info({ dropped: all.length - kept.length }, "merge requests of unlisted projects left out of a group's list");
+  return JSON.stringify(kept);
 }
 
 /** The body of a response; undefined when it is over the limit. A job's log keeps its end. */

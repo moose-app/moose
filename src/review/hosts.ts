@@ -19,6 +19,11 @@ export function byProject(o: { gitlab?: GitlabApi; github?: GithubApi; githubRep
     jobTrace: (p, id) => of(p).jobTrace(p, id),
     commitParents: (p, sha) => of(p).commitParents(p, sha),
     openMergeRequests: (p, since) => of(p).openMergeRequests(p, since),
+    // Wildcards are GitLab's alone.
+    openGroupMergeRequests: (group, since) => {
+      if (!o.gitlab) throw new ForgeError("no GitLab is configured", 422);
+      return o.gitlab.openGroupMergeRequests(group, since);
+    },
     diffs: (p, n) => of(p).diffs(p, n),
     discussions: (p, n) => of(p).discussions(p, n),
     resolveDiscussion: (p, n, id) => of(p).resolveDiscussion(p, n, id),

@@ -1,3 +1,4 @@
+import { projectOfReference } from "../gitlab-projects.js";
 import { ForgeError } from "./forge-error.js";
 
 // The part of GitLab's REST API (v4) the GitLab entry needs. Errors name the status, never a response body.
@@ -112,6 +113,11 @@ export class GitlabApi {
     return all;
   }
 
+  /** The merge requests of the projects under a group touched since then. */
+  updatedGroupMergeRequests(group: string, since: Date): Promise<{ project: string; iid: number; updated_at?: string }[]> {
+    return this.groupMergeRequests(group, "all", since);
+  }
+
   discussions(project: string, iid: number): AsyncGenerator<GitlabDiscussion[]> {
     return this.pages<GitlabDiscussion>(`${path(project)}/merge_requests/${iid}/discussions`);
   }
@@ -129,6 +135,23 @@ export class GitlabApi {
     const all: { iid: number; sha: string; draft?: boolean; title: string }[] = [];
     const q = `scope=all&state=opened&order_by=updated_at&sort=asc&updated_after=${encodeURIComponent(since.toISOString())}`;
     for await (const page of this.pages<(typeof all)[number]>(`${path(project)}/merge_requests?${q}`)) all.push(...page);
+    return all;
+  }
+
+  openGroupMergeRequests(group: string, since: Date): Promise<{ project: string; iid: number; sha: string; draft?: boolean; title: string }[]> {
+    return this.groupMergeRequests(group, "opened", since);
+  }
+
+  /** May name projects outside the group (shared with it): the caller filters by its allowlist. */
+  private async groupMergeRequests<T>(group: string, state: "all" | "opened", since: Date): Promise<(T & { project: string })[]> {
+    const all: (T & { project: string })[] = [];
+    const q = `scope=all&state=${state}&order_by=updated_at&sort=asc&updated_after=${encodeURIComponent(since.toISOString())}`;
+    for await (const page of this.pages<T>(`/groups/${encodeURIComponent(group)}/merge_requests?${q}`)) {
+      for (const mr of page) {
+        const project = projectOfReference(mr);
+        if (project) all.push({ ...mr, project });
+      }
+    }
     return all;
   }
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isProjectEntry, projectList } from "../gitlab-projects.js";
 
 /**
  * Merge and pull request review (docs/code-review.md). Off without this block; needs `database`, `gitlab` or `github`,
@@ -7,8 +8,9 @@ import { z } from "zod";
 export const reviewSchema = z.strictObject({
   // shadow: reviews run and are recorded, nothing is posted. manual: `@bot review`. auto: also new commits.
   mode: z.enum(["off", "shadow", "manual", "auto"]).default("off"),
-  // The operating team's own repositories, each one of gitlab.projects or github.repos. No other is reviewed.
-  projects: z.array(z.string().min(1)).default([]),
+  // The operating team's own repositories, each one of or within gitlab.projects, or one of github.repos. No other is
+  // reviewed. `group/*` is GitLab's alone.
+  projects: z.array(z.string().min(1).refine((p) => !p.includes("*") || isProjectEntry(p), "a wildcard is group/* alone, at the end")).default([]),
   // A finding below this confidence (0 to 10, the engine's) is not posted.
   minConfidence: z.number().int().min(1).max(10).default(7),
   // How often open merge requests are looked at for new commits.
@@ -46,12 +48,17 @@ export function reviewIssues(cfg: {
   // Records and jobs name a project by its path alone.
   const [gitlab, github] = [cfg.gitlab?.projects ?? [], cfg.github?.repos ?? []];
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const listed = projectList(gitlab);
   for (const p of c.projects) {
+    const [group] = projectList([p]).groups;
+    const onGitlab = group === undefined ? gitlab.includes(p) || listed.underGroup(p) : listed.coversGroup(group);
     // A job no runner serves would stay queued for good.
-    const host = github.includes(p) ? "github" : gitlab.includes(p) ? "gitlab" : undefined;
+    const host = github.includes(p) ? "github" : onGitlab ? "gitlab" : undefined;
     if (host && runners.length && !runners.some((r) => r.hosts?.includes(host) ?? true)) add(["projects"], `${p} is on ${host}, which no jobQueue runner of kind review serves (hosts)`);
-    if ((cfg.gitlab || cfg.github) && !gitlab.includes(p) && !github.includes(p)) add(["projects"], `${p} is not one of gitlab.projects or github.repos`);
-    else if (gitlab.some((g) => same(g, p)) && github.some((g) => same(g, p))) add(["projects"], `${p} is both on GitLab and on GitHub, which review cannot tell apart`);
+    if ((cfg.gitlab || cfg.github) && !onGitlab && !github.includes(p)) add(["projects"], `${p} is not one of gitlab.projects or github.repos`);
+    else if ((gitlab.some((g) => same(g, p)) || listed.underGroup(p)) && github.some((g) => same(g, p))) add(["projects"], `${p} is both on GitLab and on GitHub, which review cannot tell apart`);
+    // Under the wildcard, the GitHub repository would be reviewed unlisted.
+    for (const repo of github) if (projectList([p]).underGroup(repo)) add(["projects"], `${p} covers ${repo} on GitHub, which review cannot tell apart`);
   }
   if (c.context.jiraProjects.length && !cfg.jira.baseUrl) add(["context", "jiraProjects"], "needs jira.baseUrl");
   return issues;

@@ -15,6 +15,23 @@ config:
 2. In each project add a webhook to `https://<host>/gitlab/webhook` with **Comments** events and, as its secret token, `GITLAB_WEBHOOK_SECRET` (at least 32 characters).
 3. In the chart set `networkPolicy.gitlab`, and `gitlabIngress` if GitLab cannot reach the `-gitlab` Service.
 
+### Projects and groups
+
+An entry of `gitlab.projects` (here, in the connector's file, in `review.projects` and in a review runner's `projects`) is one of:
+
+- `group/project`, the full path of one project;
+- `group/*` or `group/sub/*`: every project under that group path, at any depth, also those created or moved there later. It matches whole path segments, ignoring case: `a/b/*` covers `a/b/c/d`, neither `a/bc/x` nor `a/b` itself.
+
+No other form is accepted: not `*`, `a/*/c` or `a/b*`. GitHub repositories are always exact. `codeChanges.repos.*.project` stays one path, which a wildcard may cover. Write a path the same way in `gitlab.projects`, `review.projects` and `codeChanges`: spellings that differ only in case are refused at start. There is no exclusion: to leave a project of a group out, list the others.
+
+**What a wildcard delegates.** Whoever can create a project in the group, or transfer one into it, puts it on the list: its merge requests get answers, `review.mode: auto` reviews them, and their code and CI logs reach Moose. The token's own permissions still apply. Data also flows the other way: with `review.context` on, review comments quote incident titles and Jira ticket summaries with links ([code-review.md](code-review.md)), so members of projects created later see them too.
+
+- Under a wildcard, a project must be named by its path: a number, `.` or `..`, an empty or encoded segment is refused.
+- A project merely shared with the group has its path elsewhere and is not covered. Group lists are filtered by path, by Moose and by the connector.
+- A renamed or moved project: GitLab redirects reads of the old path and refuses writes; neither Moose nor the connector follows a redirect, so the old path reaches nothing.
+- The account of `GITLAB_TOKEN` (and the runner's) must be a member of the group, not only of its projects: Moose reads `GET /groups/{group}/merge_requests` for new comments and commits.
+- Add the Comments webhook to each project, or once to the group where GitLab offers group webhooks. Without one, polling finds comments.
+
 Only listed projects are answered, and only for active members with `minAccessLevel`; others get silence and a log line. The webhook says only which comment to read: its author and text come from GitLab's API. Every `reconcileSec`, Moose also reads recently updated merge requests for comments whose webhook never arrived (up to 24 hours back after an outage). A comment is handled once; editing it does not run it again. `/metrics` has `moose_gitlab_events_total{via}` (`reconcile` counts missed webhooks), `moose_gitlab_denied_total`, `moose_gitlab_dead_total` and `moose_gitlab_reconcile_failures_total`; the time from arrival to handling is `moose_inbox_wait_seconds`. `/metrics` is on the agent port only, which exists with `o2Gateway`, `jobsApi` or an agent route and an LLM, or with the task or write-control API; without it these counts are only in the log. A comment whose handling fails (GitLab down or rate limiting) is retried for about two hours, then given up without a reply (at once if GitLab answers 400, 403, 413 or 422); later comments on that merge request wait behind it.
 
 ## A GitLab in a private network

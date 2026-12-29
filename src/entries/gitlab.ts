@@ -3,6 +3,7 @@ import { poll, type Poller } from "../db/poll.js";
 import { pgTx } from "../db/index.js";
 import type { NoteRef } from "../connector/protocol.js";
 import { GITLAB_ACCESS_LEVELS, type GitlabConfig } from "../config/gitlab.js";
+import { projectList } from "../gitlab-projects.js";
 import { ForgeError } from "../integrations/forge-error.js";
 import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
 import { PermanentError, type Handler } from "../inbox/worker.js";
@@ -38,7 +39,9 @@ export interface GitlabEntryOptions {
   cfg: GitlabConfig;
   /** Absent with `gitlab.via` and no direct webhook: the route then refuses all, and is not served. */
   secret?: string | undefined;
-  api: Pick<GitlabApi, "me" | "member" | "updatedMergeRequests" | "discussions">;
+  api: Pick<GitlabApi, "me" | "member" | "updatedMergeRequests" | "updatedGroupMergeRequests" | "discussions">;
+  /** Project paths as the config writes them elsewhere, for those a `group/*` covers. */
+  spelled?: readonly string[];
   db: Transactor;
   inbox: Inbox;
   sessions: Pick<Sessions, "resolve">;
@@ -56,7 +59,7 @@ export interface GitlabEntryOptions {
 export function createGitlabEntry(o: GitlabEntryOptions) {
   const { cfg, api, db, log } = o;
   const host = new URL(cfg.baseUrl).host;
-  const projects = new Map(cfg.projects.map((p) => [p.toLowerCase(), p]));
+  const projects = projectList(cfg.projects, o.spelled);
   const counts = { webhook: 0, reconcile: 0, denied: 0, dead: 0, failures: 0 };
 
   /** Stores the note once, however often and by whichever way it arrives. */
@@ -72,7 +75,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
 
   /** A webhook a connector relayed (docs/design/027 §6): only which note it was. False: an unlisted project. */
   async function relayed(ref: NoteRef): Promise<boolean> {
-    const project = projects.get(ref.project.toLowerCase());
+    const project = projects.find(ref.project);
     if (!project) return false;
     await store({ ...ref, project }, "webhook");
     return true;
@@ -83,7 +86,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
       if ((req.url ?? "/").split("?")[0] !== WEBHOOK_PATH) throw new HttpError(404, "not_found", "not found");
       if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
       if (!o.secret || !keyMatches(header(req, "x-gitlab-token"), o.secret)) throw new HttpError(401, "unauthorized", "missing or wrong X-Gitlab-Token");
-      const ref = await noteOf(await readBody(req, MAX_BODY_BYTES, 413), projects, () => api.me());
+      const ref = await noteOf(await readBody(req, MAX_BODY_BYTES, 413), projects.find, () => api.me());
       // DatabaseUnavailable reaches the server, which answers 503.
       if (ref) await store(ref, "webhook");
       sendJson(res, { ok: true });
@@ -113,7 +116,8 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
 
   /** The reply a stored note gets, if any. */
   async function answer(ref: NoteRef, sessionId: string): Promise<NewReply | undefined> {
-    if (!projects.has(ref.project.toLowerCase())) return undefined;
+    const project = projects.find(ref.project);
+    if (!project) return undefined;
     const found = await discussionOf(ref);
     if (!found || found.note.system) return undefined;
     const { note, discussion } = found;
@@ -130,7 +134,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     log.info({ ...ref, user: note.author.id, command }, "gitlab command");
     const zh = answerLang(note.body) === "zh";
     // Nothing runs reviews or reads code yet: say so where it was asked.
-    const at = { project: projects.get(ref.project.toLowerCase())!, iid: ref.iid, note, discussion };
+    const at = { project, iid: ref.iid, note, discussion };
     const reviewed =
       command === "review" ? await o.review?.request(at)
       : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
@@ -164,13 +168,15 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     },
   });
 
-  async function reconcileProject(project: string, now: number): Promise<void> {
-    const key = `${host}:${project}`;
-    const last = await db.transaction((tx) => watermark(tx, key));
-    const since = new Date(last ? Math.max(last.getTime() - OVERLAP_MS, now - MAX_LOOKBACK_MS) : now - OVERLAP_MS);
+  const sinceAfter = (last: Date | undefined, now: number) => new Date(last ? Math.max(last.getTime() - OVERLAP_MS, now - MAX_LOOKBACK_MS) : now - OVERLAP_MS);
+  const lastPass = (key: string) => db.transaction((tx) => watermark(tx, key));
+
+  /** Stores the missed comments on a project's merge requests; false when one could not be read. */
+  async function readNotes(project: string, iids: number[], since: Date, now: number): Promise<{ ok: boolean; limited: boolean }> {
     const bot = await api.me();
-    let failed = false;
-    for (const iid of await api.updatedMergeRequests(project, since)) {
+    let ok = true;
+    let limited = false;
+    for (const iid of iids) {
       // One merge request that cannot be read must not hide those after it.
       try {
         for await (const page of api.discussions(project, iid)) {
@@ -181,25 +187,71 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
           }
         }
       } catch (err) {
-        failed = true;
+        ok = false;
         log.warn({ project, iid, err: (err as Error).message }, "gitlab reconciliation failed for a merge request; the next pass covers it");
         // The rest would be refused too.
-        if (err instanceof GitlabError && err.status === 429) break;
+        limited = err instanceof GitlabError && err.status === 429;
+        if (limited) break;
       }
     }
-    if (failed) counts.failures++;
-    // Held back, so that the next pass reads what this one could not; before the first good pass, from where it began.
-    if (!failed || !last) await db.transaction((tx) => setWatermark(tx, key, failed ? since : new Date(now)));
+    if (!ok) counts.failures++;
+    return { ok, limited };
+  }
+
+  /** Held back after a failure, so that the next pass reads what this one could not; before the first good pass, from where it began. */
+  async function settle(key: string, ok: boolean, last: Date | undefined, since: Date, now: number): Promise<void> {
+    if (ok || !last) await db.transaction((tx) => setWatermark(tx, key, ok ? new Date(now) : since));
+  }
+
+  async function reconcileProject(project: string, now: number): Promise<void> {
+    const key = `${host}:${project}`;
+    const last = await lastPass(key);
+    const since = sinceAfter(last, now);
+    const { ok } = await readNotes(project, await api.updatedMergeRequests(project, since), since, now);
+    await settle(key, ok, last, since, now);
+  }
+
+  /**
+   * One list call for a group, progress kept for each project: a project read in full is not read again. The group's
+   * watermark, which the list starts from, waits for all of them.
+   */
+  async function reconcileGroup(group: string, exact: ReadonlySet<string>, now: number): Promise<void> {
+    const key = `${host}:${group}/*`;
+    const last = await lastPass(key);
+    // A group newly listed starts where the furthest behind of its projects stopped.
+    const since = sinceAfter(last ?? (await db.transaction((tx) => oldestWatermark(tx, `${host}:${group}/`))), now);
+    const listed = new Map<string, { iid: number; updated_at?: string }[]>();
+    for (const mr of await api.updatedGroupMergeRequests(group, since)) {
+      const project = projects.find(mr.project);
+      // Off the list, or read as an exact entry.
+      if (!project || exact.has(project.toLowerCase())) continue;
+      const of = listed.get(project);
+      if (of) of.push(mr);
+      else listed.set(project, [mr]);
+    }
+    let ok = true;
+    // The smallest first: one project too large for a rate limit must not starve the rest.
+    for (const [project, mrs] of [...listed].sort(([, a], [, b]) => a.length - b.length)) {
+      const own = await lastPass(`${host}:${project}`);
+      const from = own ? new Date(Math.max(since.getTime(), own.getTime() - OVERLAP_MS)) : since;
+      const iids = mrs.flatMap((mr) => (Date.parse(mr.updated_at ?? "") < from.getTime() ? [] : [mr.iid]));
+      const read = await readNotes(project, iids, from, now);
+      if (read.ok) await db.transaction((tx) => setWatermark(tx, `${host}:${project}`, new Date(now)));
+      else ok = false;
+      if (read.limited) break;
+    }
+    await settle(key, ok, last, since, now);
   }
 
   /** Finds the comments whose webhook never arrived. Every replica may run it: a note is stored once. */
   async function reconcile(now = Date.now()): Promise<void> {
-    for (const project of cfg.projects) {
-      await reconcileProject(project, now).catch((err: unknown) => {
-        counts.failures++;
-        log.warn({ project, err: (err as Error).message }, "gitlab reconciliation failed; the next pass covers it");
-      });
-    }
+    const failed = (project: string) => (err: unknown) => {
+      counts.failures++;
+      log.warn({ project, err: (err as Error).message }, "gitlab reconciliation failed; the next pass covers it");
+    };
+    for (const project of projects.exact) await reconcileProject(project, now).catch(failed(project));
+    const exact = new Set(projects.exact.map((p) => p.toLowerCase()));
+    for (const group of projects.groups) await reconcileGroup(group, exact, now).catch(failed(`${group}/*`));
   }
 
   return {
@@ -275,6 +327,12 @@ export function commentHandler<Ref>(o: {
 export async function watermark(tx: Tx, project: string): Promise<Date | undefined> {
   const { rows } = await pgTx(tx).query<{ reconciled_at: Date }>("SELECT reconciled_at FROM gitlab_reconcile WHERE project = $1", [project]);
   return rows[0]?.reconciled_at;
+}
+
+/** The earliest watermark of the projects whose key starts so, ignoring case. */
+async function oldestWatermark(tx: Tx, prefix: string): Promise<Date | undefined> {
+  const { rows } = await pgTx(tx).query<{ at: Date | null }>("SELECT min(reconciled_at) AS at FROM gitlab_reconcile WHERE starts_with(lower(project), lower($1))", [prefix]);
+  return rows[0]?.at ?? undefined;
 }
 
 export async function setWatermark(tx: Tx, project: string, at: Date): Promise<void> {

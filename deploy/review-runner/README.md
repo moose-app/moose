@@ -14,7 +14,7 @@ Environment:
 | Variable | |
 |---|---|
 | `MOOSE_RUNNER_KEY` | this runner's key (`jobQueue.runners`, kind `review`). Not passed to the engine |
-| `GITLAB__PERSONAL_ACCESS_TOKEN` | read-only: `read_api` and `read_repository`, the reviewed projects only |
+| `GITLAB__PERSONAL_ACCESS_TOKEN` | read-only: `read_api` and `read_repository`, the reviewed projects only (for a `group/*` in `projects`, that group) |
 | `GITHUB__USER_TOKEN` | for GitHub: a fine-grained token with **Contents** and **Pull requests** read-only, the reviewed repositories only |
 | `OPENAI__KEY`, `OPENAI__API_BASE`, `CONFIG__MODEL`, ... | the engine's model, a key with a budget |
 | `HEADLESS_REVIEW__MAX_COST_USD` | the engine's cost limit per review |

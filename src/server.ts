@@ -234,6 +234,9 @@ const sessionCommands =
     log,
   });
 
+// One spelling per project for those only a `group/*` covers: records and session keys are by path.
+const gitlabSpelled = [...(cfg.gitlab?.projects ?? []), ...Object.values(cfg.codeChanges?.repos ?? {}).map((r) => r.project), ...(cfg.review?.projects ?? [])];
+
 // Change code on request (docs/code-changes.md). Config validation has made sure of the database, GitLab and SREs.
 const codeChanges =
   cfg.codeChanges &&
@@ -297,6 +300,7 @@ const review =
         ...(cfg.gitlab && { gitlabUrl: cfg.gitlab.baseUrl }),
         ...(cfg.github && { github: cfg.github }),
         api: byProject({ gitlab: gitlabApi, github: githubApi, githubRepos: cfg.github?.repos ?? [] }),
+        spelled: gitlabSpelled,
         db: database!,
         jobs: new PgWorkspaceJobs(),
         sessions: new PgSessions(),
@@ -502,6 +506,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shu
 if (cfg.gitlab) {
   gitlab = createGitlabEntry({
     cfg: cfg.gitlab,
+    spelled: gitlabSpelled,
     secret: cfg.secrets.gitlab!.webhookSecret,
     api: gitlabApi!,
     db: database!,

@@ -13,7 +13,7 @@ Where a network path from Moose to GitLab is allowed, it is the better choice: i
 | # | Decision |
 |---|---|
 | C1 | `node dist/index.js connector`, from the bot's image. It never loads the bot's configuration and dials out to the relay port, as the cluster reader does (020). Its one port takes GitLab's webhook and is reachable only inside the private network (§6). |
-| C2 | It is not an HTTP proxy. It makes only the calls of a route table in its code, on projects in its own configuration, and builds each URL itself. |
+| C2 | It is not an HTTP proxy. It makes only the calls of a route table in its code, on projects and groups in its own configuration, and builds each URL itself. |
 | C3 | It holds the GitLab token. Moose holds none for that GitLab. |
 | C4 | The seam is `GitlabApi`'s existing `fetch` option (`src/integrations/gitlab.ts`). Review, the entry and the reply outbox do not change how they call GitLab. |
 | C5 | Jobs go to a runner that declares it serves their code host. The review and coding runners for the private GitLab run inside the network and use git and GitLab directly. |
@@ -63,7 +63,7 @@ The connector's own file, deployed by whoever owns the private network:
 moose: { url: https://relay.example.com }
 gitlab:
   url: https://gitlab.example.com          # https only
-  projects: [group/app]                    # no other project exists for Moose
+  projects: [group/app, team/*]            # no other project exists for Moose
   allow: [read, comment]                   # publish: phase 3
   webhook: { port: 3003 }                  # /gitlab/webhook; absent: polling only
 # moose.allowHttp: true for a Moose on the same network
@@ -72,7 +72,7 @@ gitlab:
 
 | Level | Calls (under `/api/v4`; `{p}` is a listed project) |
 |---|---|
-| `read` | GET `/user`, `/projects/{p}`, `…/members/all/{user}`, `…/merge_requests`, `…/merge_requests/{iid}`, `…/{iid}/diffs`, `…/{iid}/discussions`, `…/pipelines/{id}/jobs`, `…/jobs/{id}/trace`, `…/repository/files/{file}`, `…/repository/commits/{sha}` |
+| `read` | GET `/groups/{g}/merge_requests` (`{g}` under a `/*` entry), `/user`, `/projects/{p}`, `…/members/all/{user}`, `…/merge_requests`, `…/merge_requests/{iid}`, `…/{iid}/diffs`, `…/{iid}/discussions`, `…/pipelines/{id}/jobs`, `…/jobs/{id}/trace`, `…/repository/files/{file}`, `…/repository/commits/{sha}` |
 | `comment` | POST `…/{iid}/discussions`, `…/{iid}/notes`, `…/discussions/{id}/notes`; PUT `…/{iid}/notes/{note}` (`body`), `…/{iid}/discussions/{id}` (`resolved`) |
 | `publish` (phase 3) | GET `…/repository/branches/{name}`, `…/repository/tree`; POST `…/repository/commits`, `…/merge_requests`; PUT `…/merge_requests/{iid}` (`description`) |
 
@@ -80,11 +80,13 @@ No level has a route that approves, merges, deletes, or changes members, setting
 
 Checks, in code, deny by default:
 
-- The method and path match one row. Each path segment is decoded, validated for its kind (number, sha, listed project) and encoded again; `.` and `..` segments are refused. The URL is the configured `gitlab.url` plus that result, so no request names a host.
+- The method and path match one row. Each path segment is decoded, validated for its kind (number, sha, listed project or group) and encoded again; `.` and `..` segments are refused. The URL is the configured `gitlab.url` plus that result, so no request names a host.
 - Only the query and body fields of the row are accepted, with strict schemas. Headers from Moose are ignored.
 - **No quick action.** GitLab runs a line such as `/merge` or `/approve` in a comment or description with the token's permissions. A text with a line starting `/` and a letter is refused. Moose already escapes such lines (`inert` in `src/replies/gitlab.ts`); the connector does not rely on that.
 - At most 600 calls a minute in each connector process: replicas do not share the count. One local log line per call: method, row, project, merge request, status. Never bodies or the token.
 - No redirect is followed.
+
+**Wildcards** (`src/gitlab-projects.ts`, shared by Moose, the connector and the review runner). `group/*` and `group/sub/*` cover every project under that path at any depth, by whole segments and ignoring case; the group itself, `*`, `a/*/c`, `a/b*` and a group that is a number are not entries. Under a wildcard a project is named by a plain path: GitLab's numeric ids, `.`, `..`, empty and encoded segments are refused. The one group call, `GET /groups/{g}/merge_requests`, may name projects shared with the group, so the connector drops every merge request whose `references.full` is not on its list (an answer that is not a list is 502), and Moose filters again. A project moved or renamed away answers reads of its old path with a redirect, which is not followed, and refuses writes. The boundary a wildcard moves is who decides the list: whoever can create a project in the group or transfer one into it. So a compromised Moose reaches every project under the group, present and future, within the token's permissions. The connector's entries must cover Moose's: Moose's group call is refused unless a connector wildcard covers that group.
 
 `allow` must include `read`: the webhook's filter reads the bot's name. `publish` is refused until phase 3.
 
@@ -140,7 +142,7 @@ While the connector is down, inbox events and `job_done` handlers retry for abou
 
 1. Checks `X-Gitlab-Token`. The secret stays inside; Moose does not have it.
 2. Reads at most 5 MB, and applies the route's filter: a comment on a merge request, not a system note, in a listed project, by someone other than the bot, that mentions it (`parseMention`; the bot's name from `GET /user`). The filter (`noteOf`) moves to a module both import.
-3. Sends Moose only `{project, iid, noteId}`: no text and no author. Moose checks the project and the connector's key (the one `gitlab.via` names) and stores it as a webhook note. The handler reads the note from GitLab again, as now.
+3. Sends Moose only `{project, iid, noteId}`, `project` as GitLab's webhook spells it: no text and no author. Moose checks the project and the connector's key (the one `gitlab.via` names) and stores it as a webhook note. The handler reads the note from GitLab again, as now.
 
 | Case | GitLab gets |
 |---|---|
@@ -194,7 +196,7 @@ The connector does not redact: review compares exact file content (`src/review/i
 
 ## 9. What can go wrong
 
-**A compromised Moose** can, on listed projects only:
+**A compromised Moose** can, on listed projects and groups only:
 
 | It can | Limit |
 |---|---|

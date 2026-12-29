@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import type { ReviewConfig } from "../config/review.js";
 import { poll, type Poller } from "../db/poll.js";
 import { PermanentError, type Handler } from "../inbox/worker.js";
+import { projectList } from "../gitlab-projects.js";
 import { ForgeError } from "../integrations/forge-error.js";
 import { type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
@@ -36,7 +37,7 @@ export type Verdict = NonNullable<StoredFinding["verdict"]>;
 
 /** What review calls on a code host; `me` takes the project whose host is meant. */
 export type ReviewApi = ContextApi &
-  Pick<GitlabApi, "openMergeRequests" | "diffs" | "discussions" | "resolveDiscussion" | "file"> & { me(project: string): ReturnType<GitlabApi["me"]> };
+  Pick<GitlabApi, "openMergeRequests" | "openGroupMergeRequests" | "diffs" | "discussions" | "resolveDiscussion" | "file"> & { me(project: string): ReturnType<GitlabApi["me"]> };
 
 export interface ReviewOptions {
   cfg: ReviewConfig;
@@ -45,6 +46,8 @@ export interface ReviewOptions {
   /** The repositories on GitHub, by their names in `cfg.projects`. */
   github?: { webUrl: string; repos: readonly string[] };
   api: ReviewApi;
+  /** Project paths as the config writes them elsewhere, for those a `group/*` covers. */
+  spelled?: readonly string[];
   db: Transactor;
   jobs: WorkspaceJobs;
   sessions: Pick<Sessions, "resolve">;
@@ -121,7 +124,7 @@ export function createReview(o: ReviewOptions) {
   const hosted = (spec: Pick<ReviewJobSpec, "provider" | "project">) => (spec.provider === "github" ? onGithub(spec.project) : !onGithub(spec.project) && !!o.gitlabUrl);
   /** A notice of Moose's own (never a model's text) in the host's words. */
   const wording = (project: string, text: string) => (onGithub(project) ? text.replace(/merge request/g, "pull request").replace(/\bMR\b/g, "PR").replace(/GitLab/g, "GitHub") : text);
-  const projects = new Map(cfg.projects.map((p) => [p.toLowerCase(), p]));
+  const projects = projectList(cfg.projects, o.spelled);
   const counts = { posted: 0, resolved: 0, shadow: 0, discarded: 0, failed: 0, useful: 0, false_positive: 0 };
   const posting = cfg.mode === "manual" || cfg.mode === "auto";
 
@@ -196,7 +199,7 @@ export function createReview(o: ReviewOptions) {
 
   /** `@bot review`; undefined where reviews are not asked for this way, so the entry answers as without them. */
   async function request(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }): Promise<string | undefined> {
-    const project = projects.get(c.project.toLowerCase());
+    const project = projects.find(c.project);
     if (!posting || !project) return undefined;
     const lang = answerLang(c.note.body);
     const zh = lang === "zh";
@@ -219,7 +222,7 @@ export function createReview(o: ReviewOptions) {
   async function verdict(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion; verdict: Verdict }): Promise<string | undefined> {
     const first = c.discussion.notes[0];
     if (!first || first.author.id !== (await api.me(c.project)).id) return undefined;
-    const project = projects.get(c.project.toLowerCase()) ?? c.project;
+    const project = projects.find(c.project) ?? c.project;
     const found = await db.transaction(async (tx) => {
       const f = (await findings(tx, project, c.iid)).find((f) => first.body.includes(marker(`review:${f.id}`)));
       if (f) await setVerdict(tx, f.id, c.verdict, c.note.author.id);
@@ -423,7 +426,7 @@ export function createReview(o: ReviewOptions) {
       log.warn({ ...mine, reviewed: output.reviewed_commit }, "review discarded: the engine reviewed another commit");
       return withhold(r, job, "the engine reviewed another commit", "The review looked at another commit, so I did not post it. Please ask again.", "评审看的不是这个提交，结果没有发布。请重新发起。");
     }
-    const post = r.post && posting && projects.has(r.project.toLowerCase());
+    const post = r.post && posting && projects.find(r.project) !== undefined;
     if (!post) {
       // Someone asked, and the configuration has changed since.
       const told = (why: string) =>
@@ -656,9 +659,11 @@ export function createReview(o: ReviewOptions) {
 
   async function watch(now = Date.now()): Promise<void> {
     if (cfg.mode === "off") return;
-    for (const project of cfg.projects) {
+    const since = new Date(now - ACTIVE_LOOKBACK_MS);
+    type Open = Awaited<ReturnType<ReviewApi["openMergeRequests"]>>[number];
+    const look = async (project: string, list: () => Promise<(Open & { project: string })[]>) => {
       try {
-        for (const mr of await api.openMergeRequests(project, new Date(now - ACTIVE_LOOKBACK_MS))) {
+        for (const { project, ...mr } of await list()) {
           if (!mr.sha) continue;
           // One merge request that cannot be read must not hide those after it.
           await check(project, { ...mr, sha: mr.sha, title: mr.title ?? "" }, now).catch((err: unknown) => log.warn({ project, iid: mr.iid, err: (err as Error).message }, "could not check for new commits; the next pass does"));
@@ -666,6 +671,17 @@ export function createReview(o: ReviewOptions) {
       } catch (err) {
         log.warn({ project, err: (err as Error).message }, "could not list merge requests; the next pass does");
       }
+    };
+    for (const project of projects.exact) await look(project, async () => (await api.openMergeRequests(project, since)).map((mr) => ({ ...mr, project })));
+    const exact = new Set(projects.exact.map((p) => p.toLowerCase()));
+    for (const group of projects.groups) {
+      await look(`${group}/*`, async () =>
+        (await api.openGroupMergeRequests(group, since)).flatMap((mr) => {
+          // Off the list, or looked at above.
+          const project = projects.find(mr.project);
+          return project && !exact.has(project.toLowerCase()) ? [{ ...mr, project }] : [];
+        }),
+      );
     }
   }
 

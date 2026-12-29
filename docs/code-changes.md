@@ -35,7 +35,7 @@ config:
     # maxFiles: 20, maxPatchBytes: 200000, ciCheckSec: 60
 ```
 
-- `repos` keys are the names in the coding runner's own `repos`; `project` is one of `gitlab.projects`.
+- `repos` keys are the names in the coding runner's own `repos`; `project` is one path, on `gitlab.projects` or under a `group/*` there, written as GitLab writes it.
 - It needs `database`, `gitlab`, a `jobQueue` runner of kind `code` that serves `gitlab` (`hosts`, default both) and
   `writeControls.sre`.
 - `GITLAB_PUBLISH_TOKEN` (`api` scope) is a **second** bot account, a **Developer** of each project, neither more nor
