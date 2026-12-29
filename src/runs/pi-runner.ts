@@ -3,8 +3,9 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { context as otelContext } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
+import { isBudgetExceeded } from "../llm/breaker.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
-import { isPriced, type LlmModels } from "../llm/models.js";
+import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
 import { endChatSpan, startChatSpan, ToolSpans } from "../telemetry/spans.js";
@@ -73,8 +74,12 @@ const packView = (index: SkillPackIndex, keep: (p: SkillPack) => boolean) =>
 const lastAssistant =(messages: AgentMessage[]): AssistantMessage | undefined =>
   [...messages].reverse().find((m): m is AssistantMessage => (m as { role?: string }).role === "assistant");
 
+/** The model's budget was used up before it answered anything, so another model can take the run from the start. */
+class BudgetExceededError extends RunError {}
+
 /**
- * AgentRunner on pi-agent-core. One run = one model from the agent chain (one breaker lease): investigation
+ * AgentRunner on pi-agent-core. One run = one model from the agent chain (one breaker lease; if its first request
+ * finds the model's budget used up, the run starts over on the next model): investigation
  * turns at the chain's `effort` with tools, then, when tools were used and `finalEffort` differs, one more turn
  * without tools at `finalEffort` that writes the answer. A budget running out (steps, time, context) ends the
  * investigation the same way, and the run is reported as budget_exhausted.
@@ -95,16 +100,38 @@ export class PiAgentRunner implements AgentRunner {
 
   async run(input: RunInput, ctx: RunContext): Promise<RunOutcome> {
     const { o } = this;
-    const now = () => o.now?.() ?? Date.now();
     const chain = input.source === "job" ? "job" : "agent";
     // Images go only to a model that takes them; the entry has checked that one exists and said so when not.
     const images = input.images?.length && o.llmModels.policy.sees(chain) ? input.images : undefined;
-    const picked = o.llmModels.policy.pick(chain, { vision: !!images });
-    if (!picked) {
-      const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
-      throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
+    const tried: LlmModel[] = [];
+    let budgetError: BudgetExceededError | undefined;
+    for (;;) {
+      const picked = o.llmModels.policy.pick(chain, { vision: !!images, skip: tried });
+      if (!picked) {
+        if (budgetError) throw budgetError;
+        const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
+        throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
+      }
+      try {
+        return await this.attempt(input, ctx, picked, images);
+      } catch (err) {
+        // Past the soft deadline no tool may run, so a fresh start could not investigate.
+        if (!(err instanceof BudgetExceededError) || ctx.signal.aborted || (o.now?.() ?? Date.now()) >= ctx.budget.softDeadline) throw err;
+        budgetError = err;
+        tried.push(picked.step.model);
+      }
     }
-    const { step, lease } = picked;
+  }
+
+  /** The run on one model, from the start. */
+  private async attempt(
+    input: RunInput,
+    ctx: RunContext,
+    { step, lease }: NonNullable<ReturnType<ModelPolicy["pick"]>>,
+    images: RunInput["images"],
+  ): Promise<RunOutcome> {
+    const { o } = this;
+    const now = () => o.now?.() ?? Date.now();
     const usage = {
       inputTokens: 0,
       outputTokens: 0,
@@ -308,7 +335,7 @@ export class PiAgentRunner implements AgentRunner {
       if (ended.kind === "aborted") return this.stopped(ctx, stats, undefined);
       if (ended.kind === "error") {
         ({ outcome, failure } = ended);
-        throw new RunError(ended.message, "model_error", stats);
+        throw new (!answered && isBudgetExceeded(ended.message) ? BudgetExceededError : RunError)(ended.message, "model_error", stats);
       }
       if (invalidSubmits >= MAX_INVALID_SUBMITS) {
         outcome = "success";

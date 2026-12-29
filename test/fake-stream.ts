@@ -40,10 +40,10 @@ export function transcriptText(context: TranscriptContext): string {
 }
 
 /** A StreamFn that plays `replies` in order and records every request. */
-export function scripted(replies: Reply[]): StreamFn & { calls: { context: TranscriptContext; options: SimpleStreamOptions | undefined }[] } {
-  const calls: { context: TranscriptContext; options: SimpleStreamOptions | undefined }[] = [];
-  const fn = ((_model, context, options) => {
-    calls.push({ context, options });
+export function scripted(replies: Reply[]): StreamFn & { calls: { model: string; context: TranscriptContext; options: SimpleStreamOptions | undefined }[] } {
+  const calls: { model: string; context: TranscriptContext; options: SimpleStreamOptions | undefined }[] = [];
+  const fn = ((model, context, options) => {
+    calls.push({ model: model.id, context, options });
     const reply = replies.shift();
     const s = createAssistantMessageEventStream();
     void (async () => {

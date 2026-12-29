@@ -68,8 +68,10 @@ let routerLlm: LlmClient | undefined;
 let llmModels: LlmModels | undefined;
 if (llmConfigured(cfg.llm)) {
   const g = createLlmModels(cfg, {
-    onBreakerChange: (model, state) =>
-      state === "closed" ? log.info({ model, breaker: state }, "llm model available again") : log.warn({ model, breaker: state }, "llm model circuit breaker"),
+    onBreakerChange: (model, state, cause) =>
+      state === "closed"
+        ? log.info({ model, breaker: state }, "llm model available again")
+        : log.warn({ model, breaker: state }, cause === "budget" ? "llm model budget exceeded" : "llm model circuit breaker"),
   });
   llmModels = g;
   llm = createLlm(cfg, { llmModels: g });

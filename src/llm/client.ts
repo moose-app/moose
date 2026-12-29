@@ -1,5 +1,6 @@
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { ChainName, Config, Effort } from "../config/index.js";
+import { isBudgetExceeded } from "./breaker.js";
 import { endChatSpan, recordedInput, startChatSpan } from "../telemetry/spans.js";
 import { thinkingChars } from "../agent/message.js";
 import { createLlmModels, isPriced, type ChainStep, type LlmModels, type ModelPolicy } from "./models.js";
@@ -116,8 +117,8 @@ const TRANSIENT = /\b(408|409|425|429|500|502|503|504)\b|timed? ?out|took too lo
 const REQUEST_ERROR =
   /context[ _-]?(length|window)|maximum context|(?<!took[ _])too[ _-]long|too many tokens|content[ _-]?(filter|policy|management)|response_format/i;
 
-/** A gateway error worth retrying (rate limit, 5xx, timeout, ...). */
-export const isTransientError = (message: string): boolean => TRANSIENT.test(message);
+/** A gateway error worth retrying (rate limit, 5xx, timeout, ...). A used-up budget is a 429 too, but stays used up. */
+export const isTransientError = (message: string): boolean => TRANSIENT.test(message) && !isBudgetExceeded(message);
 /** The gateway rejected this request's content, which says nothing about the model's health. */
 export const isRequestError = (message: string): boolean => REQUEST_ERROR.test(message);
 
