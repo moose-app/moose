@@ -6,6 +6,9 @@ import type { Json, Tx } from "./index.js";
 export const MAX_JOB_ATTEMPTS = 2;
 
 export type JobKind = "code" | "review";
+/** The code host a job reads: its spec's `provider`, and GitLab when the spec names none. */
+export const JOB_HOSTS = ["github", "gitlab"] as const;
+export type JobHost = (typeof JOB_HOSTS)[number];
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export class JobActive extends Error {
@@ -44,9 +47,9 @@ export interface WorkspaceJobs {
   list(tx: Tx, sessionId: string): Promise<Job[]>;
   /**
    * The oldest job of the kind that is queued, or running with an expired lease and attempts left; undefined when none.
-   * Concurrent callers get different jobs.
+   * Concurrent callers get different jobs. With `hosts`, only a job of one of them.
    */
-  claim(tx: Tx, o: { kind: JobKind; runnerId: string; ttlMs: number }): Promise<{ job: Job; lease: JobLease } | undefined>;
+  claim(tx: Tx, o: { kind: JobKind; runnerId: string; ttlMs: number; hosts?: readonly JobHost[] | undefined }): Promise<{ job: Job; lease: JobLease } | undefined>;
   /** Extends the lease; `cancelled` tells the runner to stop. LeaseLost for a taken or finished job. */
   heartbeat(tx: Tx, lease: JobLease, ttlMs: number): Promise<{ cancelled: boolean }>;
   /**
