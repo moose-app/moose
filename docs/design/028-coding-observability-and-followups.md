@@ -36,7 +36,7 @@ Anything else gets 403: every other method and path, so every alert, dashboard a
 
 - The job's token is compared as the model proxy does it, and dies when the harness exits, before checks run.
 - The URL is built from the configured server. Only `Content-Type` is taken from the request. No redirect is followed.
-- A time range is required: at most `maxRangeDays` long, none older than `lookbackDays`. `size` is at most 1,000 rows. PromQL reaches past its parameters, so `@`, `offset` and any bracketed duration over `maxRangeDays` are refused.
+- A time range is required: at most `maxRangeDays` long, none older than `lookbackDays`. `size` is at most 1,000 rows. PromQL reaches past its parameters, so `@`, `offset`, subqueries (they nest, adding their reach) and any range selector over `maxRangeDays` are refused, and `start` (or `time`) minus the largest range selector must be within `lookbackDays`.
 - A response over `maxResponseBytes` is refused with a message to narrow the query.
 - At most `maxRequests` a job, 2 at once, 60 s each.
 - Each call is logged on the host: job, org, path, query text (scrubbed), time range, status, bytes.
@@ -147,7 +147,7 @@ GitHub needs nothing from 027. For a private GitLab, Moose reads the discussion 
 |---|---|---|---|---|
 | F-1 | engine question mode | explores a given older commit on both hosts; publishes nothing; a budget ends it with an answer or an error | the command writes an answer citing files of a sample repository | |
 | F-2 | `review.followUps`, job spec, entry, handler | not a finding thread or no permission: no job; the sixth question and a second concurrent one are refused; a lost post result replies once; new head is stated; a review runs alongside | `@bot drill deep` under a finding is answered in that thread, on GitHub and GitLab | F-1; private GitLab: 027 phases 1 and 2 |
-| O-1 | proxy, CLI on the host, runner config | each other path and method gets 403; range, PromQL lookback, size, response and count limits; the token fails after the harness exits and from a check; the credential is in no file or variable of the agent's user | against a real OpenObserve, the CLI's queries of §1.2 work and `alert update` is refused | |
+| O-1 | proxy, CLI on the host, runner config | each other path and method gets 403; range, PromQL lookback (a range selector at the `lookbackDays` boundary, nested subqueries), size, response and count limits; the token fails after the harness exits and from a check; the credential is in no file or variable of the agent's user | against a real OpenObserve, the CLI's queries of §1.2 work and `alert update` is refused | |
 | O-2 | Moose flag, visibility check, alert block, description line | public or unreadable visibility, or either side off: no access; a private channel adds no thread and no alert block | `@bot fix` in a public alert thread gives a draft merge request that states the replayed expression, window and counts, and the host's log shows the queries | O-1; GitLab only through the connector: 027 phase 3 |
 
 ## Open questions
