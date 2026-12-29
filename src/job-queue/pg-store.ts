@@ -1,6 +1,6 @@
 import { pgTx } from "../db/index.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
-import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
+import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
 
 // WorkspaceJobs on PostgreSQL (migrations/*_workspace_jobs.sql). Leases run on the database's clock.
 
@@ -84,16 +84,17 @@ export class PgWorkspaceJobs implements JobStore {
     return rows.map(jobOf);
   }
 
-  async claim(tx: Tx, o: { kind: JobKind; runnerId: string; ttlMs: number }) {
+  async claim(tx: Tx, o: { kind: JobKind; runnerId: string; ttlMs: number; hosts?: readonly JobHost[] | undefined }) {
     const { rows } = await pgTx(tx).query<Row & { epoch: number }>(
       `UPDATE workspace_jobs SET state = 'running', runner_id = $2, attempts = attempts + 1, epoch = epoch + 1,
          lease_expires_at = now() + $3 * interval '1 millisecond'
        WHERE id = (
          SELECT id FROM workspace_jobs
          WHERE kind = $1 AND (state = 'queued' OR (state = 'running' AND lease_expires_at <= now() AND attempts < $4))
+           AND ($5::text[] IS NULL OR coalesce(spec->>'provider', 'gitlab') = ANY($5))
          ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED)
        RETURNING ${COLUMNS}, epoch`,
-      [o.kind, o.runnerId, o.ttlMs, MAX_JOB_ATTEMPTS],
+      [o.kind, o.runnerId, o.ttlMs, MAX_JOB_ATTEMPTS, o.hosts ?? null],
     );
     return rows[0] && { job: jobOf(rows[0]), lease: { jobId: rows[0].id, epoch: rows[0].epoch } };
   }

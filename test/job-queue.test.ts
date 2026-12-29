@@ -7,6 +7,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runQueueRunner, type QueueRunnerOptions } from "../runner/queue-client.js";
+import { codeChangesIssues, codeChangesSchema } from "../src/config/code-changes.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database, DatabaseUnavailable, pgTx } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
@@ -53,7 +54,22 @@ describe("job queue config", () => {
   const config = "database: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] }, b: { keyFromEnv: B, kinds: [review] } } }";
 
   it("gives each runner its own key and kinds", () => {
-    expect(load(config, { A: KEYS.codeA, B: KEYS.review }).secrets.runners).toEqual({ a: { keys: [KEYS.codeA], kinds: ["code"] }, b: { keys: [KEYS.review], kinds: ["review"] } });
+    expect(load(config, { A: KEYS.codeA, B: KEYS.review }).secrets.runners).toEqual({
+      a: { keys: [KEYS.codeA], kinds: ["code"], hosts: ["github", "gitlab"] },
+      b: { keys: [KEYS.review], kinds: ["review"], hosts: ["github", "gitlab"] },
+    });
+  });
+
+  it("refuses an unknown or empty hosts list", () => {
+    for (const hosts of ["[bitbucket]", "[]"]) {
+      expect(() => load(config.replace("kinds: [review]", `kinds: [review], hosts: ${hosts}`), { A: KEYS.codeA, B: KEYS.review })).toThrow("hosts");
+    }
+  });
+
+  it("refuses code changes when no code runner serves GitLab", () => {
+    const runners = { c: { kinds: ["code"], hosts: ["github"] } };
+    const issues = codeChangesIssues({ codeChanges: codeChangesSchema.parse({ repos: { app: { project: "a/b" } } }), database: {}, gitlab: { projects: ["a/b"] }, jobQueue: { runners }, writeControls: { sre: ["U1"] } });
+    expect(issues.map((i) => i.message)).toEqual(["needs a jobQueue runner of kind code that serves gitlab"]);
   });
 
   it("refuses a shared or short key, and runners without the database", () => {
@@ -204,6 +220,21 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     const ids = [await enqueue(), await enqueue()].sort();
     const replies = await Promise.all([KEYS.codeA, KEYS.codeB, KEYS.codeA].map((k) => m.post(k, "/claim", { kind: "code" })));
     expect(replies.map((r) => r.body.job?.id).filter(Boolean).sort()).toEqual(ids);
+  });
+
+  it("sends each host's review job to the runner that serves it", async () => {
+    const yaml = "database: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { cloud: { keyFromEnv: A, kinds: [review], hosts: [github] }, site: { keyFromEnv: B, kinds: [review], hosts: [gitlab] } } }";
+    const env = { MOOSE_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://db", A: KEYS.codeA, B: KEYS.codeB };
+    const m = await moose({ runners: loadConfig(env, () => yaml).secrets.runners! });
+    const review = async (spec: NewJob["spec"]) =>
+      (await db.transaction((tx) => jobs.enqueue(tx, { idempotencyKey: randomUUID(), sessionId: randomUUID(), kind: "review", spec }))).id;
+    // The GitLab job is the older one, so a claim by age alone would give it to the first caller.
+    const gitlab = await review({ project: "group/app" });
+    const github = await review({ provider: "github", project: "owner/repo" });
+    const claim = async (key: string) => (await m.post(key, "/claim", { kind: "review" })).body.job?.id;
+    expect(await claim(KEYS.codeA)).toBe(github);
+    expect(await claim(KEYS.codeA)).toBeUndefined();
+    expect(await claim(KEYS.codeB)).toBe(gitlab);
   });
 
   it("does not wait behind a job another transaction has claimed", async () => {

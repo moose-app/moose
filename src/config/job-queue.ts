@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { jobKindSchema } from "../job-queue/protocol.js";
+import { JOB_HOSTS } from "../store/jobs.js";
 
 // The runners of the job queue (docs/design/019 §2). Strict keys: a typo must fail at startup.
 
@@ -18,6 +19,8 @@ export const jobQueueSchema = z
           nextKeyFromEnv: z.string().regex(ENV_NAME).optional(),
           // The kinds of job this key may claim.
           kinds: z.array(jobKindSchema).min(1),
+          // The code hosts whose jobs it may claim.
+          hosts: z.array(z.enum(JOB_HOSTS)).min(1).default([...JOB_HOSTS]),
         }),
       )
       .default({}),
@@ -40,7 +43,7 @@ export function keyReader(env: NodeJS.ProcessEnv, section: string, others: (stri
 }
 
 /**
- * Each runner's keys (the current one, then the next one when its env var is set) and kinds. A key names one runner,
+ * Each runner's keys (the current one, then the next one when its env var is set), kinds and hosts. A key names one runner,
  * so it must differ from every other runner's and from `others`, the keys of the relay port's and the bot's callers.
  */
 export function runnerAccess(env: NodeJS.ProcessEnv, runners: Runners, others: (string | undefined)[]) {
@@ -48,7 +51,7 @@ export function runnerAccess(env: NodeJS.ProcessEnv, runners: Runners, others: (
   return Object.fromEntries(
     Object.entries(runners).map(([name, r]) => [
       name,
-      { keys: [read(name, r.keyFromEnv), ...(r.nextKeyFromEnv && env[r.nextKeyFromEnv] ? [read(name, r.nextKeyFromEnv)] : [])], kinds: r.kinds },
+      { keys: [read(name, r.keyFromEnv), ...(r.nextKeyFromEnv && env[r.nextKeyFromEnv] ? [read(name, r.nextKeyFromEnv)] : [])], kinds: r.kinds, hosts: r.hosts },
     ]),
   );
 }

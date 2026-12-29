@@ -20,8 +20,8 @@ Environment:
 | `HEADLESS_REVIEW__MAX_COST_USD` | the engine's cost limit per review |
 
 Every other variable reaches the engine as it is, except those starting with `MOOSE_`, and the other host's
-(`GITLAB__*` for a GitHub job, `GITHUB__*` for a GitLab one). Every review runner claims any review job, so each
-must serve every host Moose reviews. GitHub needs an engine whose headless mode supports it.
+(`GITLAB__*` for a GitHub job, `GITHUB__*` for a GitLab one). A review runner claims any review job of its `hosts`
+(`jobQueue.runners.<name>.hosts`, default both), so it must have the settings of each of them. GitHub needs an engine whose headless mode supports it.
 
 The Pod gets no service account token, cloud role or other credential; egress is denied except DNS, Moose's relay, the
 GitLab host (GitHub: its API and web hosts) and the model gateway. Give it a size-limited volume at `/tmp`, and read access to the config file for the
