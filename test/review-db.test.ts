@@ -56,7 +56,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
   });
 
   /** Moose with a GitLab of merge requests that each add app.py. */
-  function setup(o: { mode?: string; visibility?: string } = {}) {
+  function setup(o: { mode?: string; visibility?: string; github?: boolean } = {}) {
     const gl = {
       content: V1,
       head: "a".repeat(40),
@@ -111,6 +111,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     const review = createReview({
       cfg: reviewSchema.parse({ mode: o.mode ?? "auto", projects: ["a/b"], context: { incidents: true } }),
       gitlabUrl: "https://gitlab.example.com",
+      ...(o.github && { github: { webUrl: "https://github.com", repos: ["a/b"] } }),
       api: api as never,
       db,
       jobs,
@@ -165,7 +166,10 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     s.api.diffs = async () => {
       throw new GitlabError("GitLab: HTTP 413", 413);
     };
-    expect(await s.ask()).toMatch(/too large for me to read/);
+    expect(await s.ask()).toMatch(/merge request is too large for me to read/);
+    const github = setup({ github: true });
+    github.api.diffs = s.api.diffs;
+    expect(await github.ask()).toMatch(/pull request is too large for me to read/);
   });
 
   it("comments on two problems that share a line, and on each only once", async () => {

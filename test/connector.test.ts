@@ -298,6 +298,23 @@ describe("a page too large for the connector", () => {
     expect((await gitlab(1).diffs("group/app", 7)).map((d) => d.new_path)).toEqual(Array.from({ length: 250 }, (_, i) => `f${i}`));
   });
 
+  it("is bounded by the items read, not by the requests", async () => {
+    let requests = 0;
+    const api = new GitlabApi({
+      baseUrl: MOOSE_SIDE,
+      token: "",
+      fetch: async (input) => {
+        const q = new URL(String(input)).searchParams;
+        requests++;
+        if (Number(q.get("per_page")) > 20) return new Response(null, { status: 413 });
+        return Response.json([{ new_path: "f" }], { headers: { "x-next-page": String(Number(q.get("page")) + 1) } });
+      },
+    });
+    await expect(api.diffs("group/app", 7)).rejects.toMatchObject({ status: 413, permanent: true, message: "GitLab: HTTP 413 (more than 10000 items)" });
+    // 500 pages of 20, and a refused try at 100 first and wherever the pages line up.
+    expect(requests).toBeGreaterThan(500);
+  });
+
   it("is given up for good when one item is too large", async () => {
     await expect(gitlab(0).diffs("group/app", 7)).rejects.toMatchObject({ status: 413, permanent: true });
   });
@@ -420,6 +437,25 @@ describe("Moose and a connector", () => {
     expect(await poll.json()).toEqual({ queries: [] });
     expect(await sent).toMatchObject({ status: 429, retryAfterSec: 30 });
     expect(m.connectors.render()).toContain('moose_connector_calls_total{connector="site1",outcome="not_sent"} 1');
+  });
+
+  it("counts a 429 from GitLab or the connector's limit as rejected", async () => {
+    const m = await moose();
+    const stop = new AbortController();
+    stoppers.push(() => stop.abort());
+    const c = createConnector({
+      cfg: cfgFor(m.url),
+      secrets: { key: KEY, token: "t" },
+      log: quiet,
+      signal: stop.signal,
+      fetch: async (input, init) => (new URL(String(input)).origin === INSIDE ? new Response(null, { status: 429 }) : fetch(input, init)),
+    });
+    const running = c.run();
+    stoppers.push(async () => (stop.abort(), await running));
+    await until(() => m.connectors.render().includes('moose_connector_up{connector="site1"} 1'));
+    await expect(m.api.me()).rejects.toMatchObject({ status: 429 });
+    expect(m.connectors.render()).toContain('moose_connector_calls_total{connector="site1",outcome="rejected"} 1');
+    expect(m.connectors.render()).toContain('moose_connector_calls_total{connector="site1",outcome="not_sent"} 0');
   });
 
   it("says a GET was not sent when the store fails, and that a write may have been", async () => {

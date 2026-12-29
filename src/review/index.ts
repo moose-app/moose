@@ -209,7 +209,7 @@ export function createReview(o: ReviewOptions) {
       // Otherwise the comment is given up, and whoever asked hears nothing.
       if (!(err instanceof ForgeError && err.status === 413)) throw err;
       log.warn({ project, iid: c.iid, err: err.message }, "review not started: the merge request is too large to read");
-      return zh ? "这个 MR 太大，我读不下来，没有启动评审。" : "This merge request is too large for me to read, so I started no review.";
+      return wording(project, zh ? "这个 MR 太大，我读不下来，没有启动评审。" : "This merge request is too large for me to read, so I started no review.");
     }
     if (queued === "running") return zh ? "当前提交的评审已经在进行中。" : "A review of this commit is already running.";
     return zh ? `开始评审 \`${mr.sha.slice(0, 8)}\`，完成后在这里给出结果。` : `Reviewing \`${mr.sha.slice(0, 8)}\`; the result will be posted here.`;

@@ -21,7 +21,9 @@ import { createQueryQueue } from "./query-queue.js";
 // Moose's side of the private network connectors (docs/design/027): /connectors/v1/ on the relay port, and the
 // `fetch` that GitlabApi calls a GitLab behind a connector with.
 
-export type ConnectorStore = QueryStore<ConnectorQuery, ConnectorResult>;
+/** `notRun` is Moose's own mark: the connector's results cannot carry it. */
+type Stored = ConnectorResult & { notRun?: true };
+export type ConnectorStore = QueryStore<ConnectorQuery, Stored>;
 
 const RESULT_TICK_MS = 100;
 /** How often the connectors' gauge is read: a connector may poll another Pod. */
@@ -53,7 +55,7 @@ export function createConnectors(o: ConnectorsOptions) {
   const redis = o.store ? undefined : o.redis?.duplicate({ commandTimeout: REDIS_TIMEOUT_MS });
   // The store logs what fails; without a listener ioredis prints every reconnect.
   redis?.on("error", () => {});
-  const store = o.store ?? (redis ? new RedisQueryStore<ConnectorQuery, ConnectorResult>(redis, o.log, { prefix: "connector", op: "connector", what: "connector" }) : new MemoryQueryStore<ConnectorQuery, ConnectorResult>());
+  const store = o.store ?? (redis ? new RedisQueryStore<ConnectorQuery, Stored>(redis, o.log, { prefix: "connector", op: "connector", what: "connector" }) : new MemoryQueryStore<ConnectorQuery, Stored>());
   const names = Object.keys(o.keys);
   const up = new Map(names.map((n) => [n, false]));
   const counts = new Map(names.map((n) => [n, Object.fromEntries(OUTCOMES.map((k) => [k, 0])) as Record<(typeof OUTCOMES)[number], number>]));
@@ -62,7 +64,7 @@ export function createConnectors(o: ConnectorsOptions) {
   };
   const timer = setInterval(() => void refresh(), UP_EVERY_MS).unref();
 
-  const queue = createQueryQueue({
+  const queue = createQueryQueue<ConnectorQuery, Stored>({
     prefix: CONNECTOR_PATH,
     who: "connector",
     keys: o.keys,
@@ -71,7 +73,7 @@ export function createConnectors(o: ConnectorsOptions) {
     maxResultBytes: MAX_RESULT_BYTES,
     // One connector's slots, so a lone one is never refused; each result is held in several copies.
     maxUploads: MAX_SLOTS,
-    tooLate: { status: 429, retryAfterSec: RETRY_AFTER_SEC, body: "" },
+    tooLate: { status: 429, retryAfterSec: RETRY_AFTER_SEC, body: "", notRun: true },
     pollWaitSec: o.pollWaitSec,
     isDraining: o.isDraining,
     log: o.log,
@@ -139,7 +141,7 @@ export function createConnectors(o: ConnectorsOptions) {
         const result = await store.result(connector, id).catch(() => undefined);
         if (result) {
           await store.forget(connector, id).catch(() => {});
-          count(result.status < 400 ? "ok" : result.status === 429 ? "not_sent" : "rejected");
+          count(result.notRun ? "not_sent" : result.status < 400 ? "ok" : "rejected");
           const headers = {
             ...(result.nextPage !== undefined && { "x-next-page": result.nextPage }),
             ...(result.retryAfterSec !== undefined && { "retry-after": String(result.retryAfterSec) }),

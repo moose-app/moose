@@ -343,4 +343,12 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     await tx((t) => m.changes.handler.dead!(t, [{ payload: { jobId } }] as never, "GitLab: HTTP 403"));
     expect((await replies()).at(-1)).toContain("GitLab refused it (HTTP 403)");
   });
+
+  it("says a publish too large to read will not mend by asking again", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    const { jobId } = (await rows<{ jobId: string }>('SELECT job_id AS "jobId" FROM code_changes'))[0]!;
+    await tx((t) => m.changes.handler.dead!(t, [{ payload: { jobId } }] as never, "GitLab: HTTP 413"));
+    expect((await replies()).at(-1)).toContain("GitLab refused it (HTTP 413)");
+  });
 });
