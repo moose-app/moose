@@ -1,6 +1,6 @@
 # Moose — Design 027: Private network connector
 
-Status: **proposed**, nothing built · Date: 2026-12-28 · Builds on: 019 (job queue, reply outbox), 020 (cluster reader), 023 §6 (executors) · Amends: 024 §4, §10 (proposed)
+Status: **phase 1 built** (§11), phases 2 to 4 proposed · Date: 2026-12-28 · Builds on: 019 (job queue, reply outbox), 020 (cluster reader), 023 §6 (executors) · Amends: 024 §4, §10 (proposed)
 
 One Moose instance runs in a public cloud. It should review merge requests on a GitLab that only a private network reaches, next to pull requests on github.com, and later use admin APIs in private networks. No inbound port may be opened there, and no VPN or peering is assumed.
 
@@ -66,7 +66,8 @@ gitlab:
   projects: [group/app]                    # no other project exists for Moose
   allow: [read, comment]                   # publish: phase 3
   webhook: { port: 3003 }                  # /gitlab/webhook; absent: polling only
-# Env: MOOSE_CONNECTOR_KEY, GITLAB_TOKEN (read_api for read alone, api for comment), GITLAB_WEBHOOK_SECRET
+# moose.allowHttp: true for a Moose on the same network
+# Env: MOOSE_CONNECTOR_CONFIG (this file's path), MOOSE_CONNECTOR_KEY, GITLAB_TOKEN (read_api for read alone, api for comment), GITLAB_WEBHOOK_SECRET
 ```
 
 | Level | Calls (under `/api/v4`; `{p}` is a listed project) |
@@ -84,6 +85,8 @@ Checks, in code, deny by default:
 - **No quick action.** GitLab runs a line such as `/merge` or `/approve` in a comment or description with the token's permissions. A text with a line starting `/` and a letter is refused. Moose already escapes such lines (`inert` in `src/replies/gitlab.ts`); the connector does not rely on that.
 - At most 600 calls a minute. One local log line per call: method, row, project, merge request, status. Never bodies or the token.
 - No redirect is followed.
+
+`allow` must include `read`: the webhook's filter reads the bot's name. `publish` is refused until phase 3.
 
 A refusal answers 403, which `ForgeError` (`src/integrations/forge-error.ts`) treats as permanent.
 
@@ -104,7 +107,7 @@ In Moose, a `fetch` for the connector submits the request, waits for the result 
 | Limit | Value |
 |---|---|
 | Time for one call, end to end | 10 s, as `GitlabApi` allows now; the connector's own GitLab request gets 1 s less than what is left |
-| Response body | 8 MB; a job trace is cut to its last 2 MB; more answers 422 for a GET, 502 for a write (it may have happened) |
+| Response body | 8 MB, and 16 MB as the result's JSON; a job trace is cut to its last 2 MB; more answers 422 for a GET, 502 for a write (it may have happened) |
 | Request body | 512 KB (8 MB from phase 3) |
 | Queries waiting per connector | 20 |
 
@@ -119,10 +122,11 @@ The fetch tells "not sent" from "maybe sent", which the reply outbox already han
 | What happened | Moose's fetch gives | Existing effect |
 |---|---|---|
 | Connector has not polled for 60 s, queue full, store down, or the query was still queued at timeout | a 429 with `Retry-After: 30` | not sent: `rate_limited`, no attempt counted, given up after a day |
+| The store fails while queueing a write | a network error: it may have been queued, the answer lost | `unsure` |
 | Handed out, no result in time | a network error | `unsure`: search for the marker, post only if absent |
 | GitLab answered | that status | as today |
 
-`forget` in the store must report whether the query was still queued.
+`forget` in the store reports whether the query was still queued. Moose stops waiting after 9.5 s, before the store drops the query at 10 s, so that it can still tell.
 
 **Exactly once.** If the result of a post is lost, the lease lapses, the next claim searches the discussions for the reply's marker through the connector, and finds the note. The search matches the bot's own user id, so someone else's marker does not count. Editing a summary and resolving a discussion are safe to repeat. So phases 1 and 2 need no new delivery logic.
 
@@ -221,7 +225,7 @@ With `via`, `GITLAB_TOKEN` and `GITLAB_PUBLISH_TOKEN` in Moose are refused at st
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
 | 1 | `connector` command, `read` and `comment`, `/connectors/v1/`, webhook relay, `gitlab.via` | every `GitlabApi` call of these levels matches one row; an unlisted project, method, field, `..` segment or quick action reaches no GitLab; a lost POST result posts once; a query never handed out gives 429; two replicas with Redis; wrong key. Webhook: a wrong token or oversize body forwards nothing; so do other events, system notes, unlisted projects and the bot's own notes; only the three fields are sent; with Moose down GitLab gets 200 and reconciliation stores the note; the same delivery to two connectors stores once | a mention in a private project is answered, by relayed webhook and by polling alone |
-| 2 | `hosts` on runners; a review runner inside | a runner never claims another host's job; startup refuses a runner without `hosts` | reviews of a private merge request and a public pull request run side by side |
+| 2 | `hosts` on runners; a review runner inside. Until then a `review` job may go to any review runner, so with `gitlab.via` every one of them must reach the private GitLab | a runner never claims another host's job; startup refuses a runner without `hosts` | reviews of a private merge request and a public pull request run side by side |
 | 3 | `publish`, with `GITLAB_PUBLISH_TOKEN` in the connector as a second token | the connector itself refuses a branch outside its `branchPrefix`, a commit that forces or starts anywhere but a new such branch, and CI files (`DENIED_PATHS`, `src/code-changes/patch.ts`) | one `fix` ends in a draft merge request |
 | 4 | admin API reads for 024 | an operation the connector's rules refuse, or a credential field, never leaves it | one private API is read from Slack |
 

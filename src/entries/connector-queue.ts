@@ -15,7 +15,7 @@ import {
   resultSchema,
 } from "../connector/protocol.js";
 import { MemoryQueryStore, type QueryStore, RedisQueryStore } from "../query-store.js";
-import { HttpError, readBody, type Route } from "./http.js";
+import { HttpError, readBody } from "./http.js";
 import { createQueryQueue } from "./query-queue.js";
 
 // Moose's side of the private network connectors (docs/design/027): /connectors/v1/ on the relay port, and the
@@ -142,7 +142,7 @@ export function createConnectors(o: ConnectorsOptions) {
   }
 
   return {
-    route: queue.route as Route,
+    route: queue.route,
     fetchVia,
     stop: () => clearInterval(timer),
     /** Prometheus lines for GET /metrics. */

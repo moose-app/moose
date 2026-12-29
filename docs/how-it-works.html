@@ -321,6 +321,7 @@ html { scroll-padding-top: 64px; }
       <h3 id="gitlab-h"><a class="anchor" href="#gitlab">GitLab and GitHub: comments and review</a></h3>
 <ul>
           <li><b>What starts work.</b> With <code>config.gitlab</code>, a comment on a merge request of a listed project that mentions the bot's GitLab user. The webhook's secret token is checked first; the event is stored before it is answered.</li>
+          <li><b>A GitLab in a private network.</b> With <code>gitlab.via</code>, a <b>connector</b> installed inside (<code>deploy/helm/connector</code>) dials out to the relay port (3002), makes only the calls of its route table (read and comment) on its listed projects with its own token, and relays a comment webhook as project, merge request and note ids. Moose holds no GitLab token. A call never handed to the connector counts as not sent; one handed out and unanswered is looked up by its marker before it is posted again (<code>docs/gitlab.md</code>).</li>
           <li><b>Who may ask.</b> Active members with <code>minAccessLevel</code> (default developer). The author and text are read from GitLab's API, not from the webhook.</li>
           <li><b>Missed webhooks.</b> A scheduled pass over recently updated merge requests queues what did not arrive; a comment is handled once.</li>
           <li><b>Code changes.</b> With <code>config.codeChanges</code>, an SRE's <code>@bot fix …</code> in Slack starts a coding job whose patch Moose publishes as a draft merge request on its own branch; on that merge request <code>@bot fix …</code> revises it, and a failed pipeline is fixed at most twice. Moose never merges (<code>docs/code-changes.md</code>).</li>
@@ -328,7 +329,7 @@ html { scroll-padding-top: 64px; }
           <li><b>GitHub.</b> With <code>config.github</code>, Moose is a GitHub App: a signed webhook (<code>X-Hub-Signature-256</code>) says which pull request comment to read, people with write permission are answered, and each token is narrowed so that it cannot merge. Review works as above, except that pull requests from forks wait to be asked for, CI logs are not read, and a fixed comment is marked rather than resolved. No code changes yet (<code>docs/github.md</code>).</li>
           <li><b>Not built yet.</b> Answers about code, and reviews where <code>config.review</code> is off: the reply, in the same discussion, says so.</li>
         </ul>
-        <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>, <code>src/entries/github.ts</code>, <code>src/replies/github.ts</code>.</p>
+        <p class="src">Code: <code>src/entries/gitlab.ts</code>, <code>src/replies/gitlab.ts</code>, <code>src/entries/github.ts</code>, <code>src/replies/github.ts</code>, <code>src/connector/</code>, <code>src/entries/connector-queue.ts</code>.</p>
     </section>
     <section class="sub" id="sessions" aria-labelledby="sessions-h">
       <h3 id="sessions-h"><a class="anchor" href="#sessions">Conversations and isolation</a></h3>
@@ -376,6 +377,7 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>SLACK_APP_TOKEN</code></td><td>Slack entry, socket mode</td><td>Moose to Slack (opens the socket)</td></tr>
             <tr><td><code>GITHUB_APP_PRIVATE_KEY</code>, <code>GITHUB_WEBHOOK_SECRET</code></td><td>GitHub entry (<code>config.github</code>)</td><td>Moose to GitHub; GitHub to Moose</td></tr>
             <tr><td><code>GITLAB_TOKEN</code>, <code>GITLAB_WEBHOOK_SECRET</code></td><td>GitLab entry (<code>config.gitlab</code>)</td><td>Moose to GitLab; GitLab to Moose</td></tr>
+            <tr><td>Connector keys (<code>connectors.&lt;name&gt;.keyFromEnv</code>); <code>MOOSE_CONNECTOR_KEY</code>, <code>GITLAB_TOKEN</code> and <code>GITLAB_WEBHOOK_SECRET</code> inside the private network</td><td>A GitLab behind a connector (<code>gitlab.via</code>)</td><td>The connector to Moose's relay; the connector to GitLab</td></tr>
             <tr><td><code>O2_AGENT_API_KEY</code></td><td>O2 panel entry</td><td>The OpenObserve panel to Moose</td></tr>
             <tr><td>Internal API keys</td><td>Routines' CronJobs; alert admission (<code>O2_ADMISSION_KEY</code>)</td><td>The caller inside the cluster to Moose</td></tr>
             <tr><td><code>ONYX_API_KEY</code>, <code>LLM_API_KEY</code></td><td>Knowledge base; LLM gateway</td><td>Moose to those services</td></tr>
