@@ -528,6 +528,92 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     }
   });
 
+  it("lists pending timers by due time, each with the task of its merged sessions", async () => {
+    const session = async (n: number) => (await tx((t) => sessions.resolve(t, sessionKey.slack("T1", "C1", `${n}.1`)))).sessionId;
+    const merge = (from: string, into: string) => tx((t) => sessions.merge(t, { from, into, confirmedBy: "alex" }));
+    const a = await task("a");
+    const b = await task("b");
+    const [mid, leaf, sibling, alone] = [await session(1), await session(2), await session(3), await session(4)];
+    await merge(leaf, mid);
+    await merge(mid, a.sessionId);
+    await merge(sibling, a.sessionId);
+    const on = [a.sessionId, leaf, sibling, b.sessionId, alone, "not-a-session", a.sessionId.toUpperCase()];
+    for (const [i, sessionId] of [...on.entries()].reverse()) await tx((t) => timers.schedule(t, { sessionId, key: `k${i}`, dueAt: new Date(Date.UTC(2030, 0, i + 1)), purpose: "check", data: {} }));
+    const listed = async () => (await tx((t) => tasks.timers(t))).map((x) => x.title);
+    expect(await listed()).toEqual(["a", "a", "a", "b", null, null, null]);
+    // Two tasks in one tree: the lower id.
+    await merge(b.sessionId, a.sessionId);
+    const first = a.id < b.id ? "a" : "b";
+    expect(await listed()).toEqual([first, first, first, first, null, null, null]);
+  });
+
+  it("gives a timer the lower-id task from below a root that has none", async () => {
+    const session = async (n: number) => (await tx((t) => sessions.resolve(t, sessionKey.slack("T1", "C1", `${n}.1`)))).sessionId;
+    const merge = (from: string, into: string) => tx((t) => sessions.merge(t, { from, into, confirmedBy: "alex" }));
+    const [root, mid, leaf] = [await session(1), await session(2), await session(3)];
+    const [high, low] = [await session(4), await session(5)];
+    // Fixed ids, and the higher one made and merged first: only the id picks "low".
+    for (const [id, sid, title] of [["ffffffff-ffff-4fff-8fff-ffffffffffff", high, "high"], ["00000000-0000-4000-8000-000000000001", low, "low"]]) {
+      await sql(`INSERT INTO tasks (id, session_id, title, source) VALUES ('${id}', '${sid}', '${title}', 'slack')`);
+    }
+    await merge(high, mid);
+    await merge(mid, root);
+    await tx((t) => timers.schedule(t, { sessionId: root, key: "k", dueAt: new Date(Date.UTC(2030, 0, 1)), purpose: "check", data: {} }));
+    const listed = async () => (await tx((t) => tasks.timers(t))).map((x) => x.title);
+    expect(await listed()).toEqual(["high"]);
+    await merge(low, leaf);
+    await merge(leaf, root);
+    expect(await listed()).toEqual(["low"]);
+  });
+
+  it("reads for the timers only the tasks and sessions they belong to", async () => {
+    await sql("INSERT INTO sessions (id) SELECT md5(i::text)::uuid FROM generate_series(1, 12000) i");
+    // 2,000 chains of merges, leaf to middle to root, and timers on 500 of the leaves. A recursive term joined flat
+    // reads every merged session, not only those 500 chains.
+    await sql("UPDATE sessions SET merged_into = md5((i - 1)::text)::uuid FROM generate_series(1, 6000) i WHERE id = md5(i::text)::uuid AND i % 3 <> 1");
+    await sql("INSERT INTO tasks (session_id, title, source) SELECT id, 'x', 'slack' FROM sessions WHERE merged_into IS NULL");
+    await sql("INSERT INTO timers (key, session_id, due_at, purpose, data) SELECT i::text, md5(i::text)::uuid::text, now(), 'x', '{}' FROM generate_series(3, 1500, 3) i");
+    await sql("ANALYZE");
+    const read = await tx(async (t) => {
+      // The counters also hold what this connection has not reported yet, so take the difference.
+      const rowsRead = async () => {
+        const { rows } = await pgTx(t).query<{ n: number }>(
+          "SELECT sum(seq_tup_read + coalesce(idx_tup_fetch, 0))::int AS n FROM pg_stat_xact_user_tables WHERE relname IN ('tasks', 'sessions')",
+        );
+        return rows[0]!.n;
+      };
+      const before = await rowsRead();
+      expect((await tasks.timers(t)).filter((x) => x.title === "x")).toHaveLength(500);
+      return (await rowsRead()) - before;
+    });
+    // Lookups read 3,000: each chain up, its two merged sessions down again, its task.
+    expect(read).toBeLessThan(4500);
+  });
+
+  it("streams a task from below a changed root, until the merge is undone", async () => {
+    const session = async (n: number) => (await tx((t) => sessions.resolve(t, sessionKey.slack("T1", "C1", `${n}.1`)))).sessionId;
+    const merge = (from: string, into: string) => tx((t) => sessions.merge(t, { from, into, confirmedBy: "alex" }));
+    const a = await task("a");
+    const [mid, root] = [await session(1), await session(2)];
+    const { mergeId } = await merge(a.sessionId, mid);
+    const top = await merge(mid, root);
+    const age = async () => {
+      await sql("UPDATE tasks SET updated_at = now() - interval '1 hour'");
+      await sql("UPDATE session_merges SET merged_at = now() - interval '1 hour', undone_at = undone_at - interval '1 hour'");
+      await sql("UPDATE inbox_events SET changed_at = now() - interval '1 hour'");
+    };
+    const changed = async () => (await tx((t) => tasks.changed(t))).map((x) => x.id);
+    await age();
+    expect(await changed()).toEqual([]);
+    await event(root);
+    expect(await changed()).toEqual([a.id]);
+    await tx((t) => sessions.unmerge(t, { mergeId: top.mergeId, actor: "alex" }));
+    await tx((t) => sessions.unmerge(t, { mergeId, actor: "alex" }));
+    await age();
+    await event(root);
+    expect(await changed()).toEqual([]);
+  });
+
   it("reads for the stream only what changed lately", async () => {
     const quietOne = await task("quiet");
     const busy = await task("busy");

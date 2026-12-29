@@ -259,7 +259,7 @@ export class PgTasks {
          UNION SELECT s.id, s.merged_into FROM up CROSS JOIN LATERAL (SELECT id, merged_into FROM sessions WHERE id = up.parent OFFSET 0) s
        ), tree(id) AS (
          SELECT id FROM up WHERE parent IS NULL
-         UNION SELECT s.id FROM tree t JOIN sessions s ON s.merged_into = t.id
+         UNION SELECT s.id FROM tree t CROSS JOIN LATERAL (SELECT id FROM sessions WHERE merged_into = t.id OFFSET 0) s
        )
        SELECT id FROM tasks WHERE session_id IN (SELECT id FROM tree)
        UNION SELECT t.id FROM tasks t, cut WHERE t.updated_at > cut.at`,
@@ -407,11 +407,29 @@ export class PgTasks {
   async timers(tx: Tx): Promise<{ id: string; dueAt: string; taskId: string | null; title: string | null }[]> {
     await this.noJit(tx);
     const { rows } = await pgTx(tx).query<{ id: string; due_at: Date; task_id: string | null; title: string | null }>(
-      `WITH RECURSIVE picked AS (SELECT * FROM tasks), ${MEMBERS}
-       SELECT t.id, t.due_at, p.id AS task_id, p.title FROM timers t
-       LEFT JOIN (SELECT DISTINCT ON (sid) sid::text AS sid, task_id FROM member ORDER BY sid, task_id) m ON m.sid = t.session_id
-       LEFT JOIN picked p ON p.id = m.task_id
-       WHERE t.state = 'pending' ORDER BY t.due_at LIMIT $1`,
+      // Starts from the timers returned, not from the tasks: each one's session, up to its root, then that root's
+      // sessions once. The CASE admits only a uuid in the form `sid::text` gives.
+      `WITH RECURSIVE due AS MATERIALIZED (
+         SELECT id, session_id, due_at FROM timers WHERE state = 'pending' ORDER BY due_at LIMIT $1
+       ), up(sid, id, parent) AS (
+         -- As in changed(), OFFSET 0 keeps the sessions joins one index lookup per row.
+         SELECT d.session_id, s.id, s.merged_into FROM (SELECT DISTINCT session_id FROM due) d
+         CROSS JOIN LATERAL (SELECT id, merged_into FROM sessions
+           WHERE id = CASE WHEN d.session_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN d.session_id::uuid END OFFSET 0) s
+         UNION ALL SELECT up.sid, s.id, s.merged_into FROM up CROSS JOIN LATERAL (SELECT id, merged_into FROM sessions WHERE id = up.parent OFFSET 0) s
+       ), tree(root, id) AS (
+         SELECT DISTINCT id, id FROM up WHERE parent IS NULL
+         UNION ALL SELECT tree.root, s.id FROM tree CROSS JOIN LATERAL (SELECT id FROM sessions WHERE merged_into = tree.id OFFSET 0) s
+       ), task AS (
+         SELECT DISTINCT ON (tree.root) tree.root, k.id, k.title FROM tree
+         -- OFFSET 0 keeps it one index lookup per session: a join reads every task.
+         CROSS JOIN LATERAL (SELECT id, title FROM tasks WHERE session_id = tree.id OFFSET 0) k
+         ORDER BY tree.root, k.id
+       )
+       SELECT d.id, d.due_at, task.id AS task_id, task.title FROM due d
+       LEFT JOIN up ON up.sid = d.session_id AND up.parent IS NULL
+       LEFT JOIN task ON task.root = up.id
+       ORDER BY d.due_at`,
       [MAX_TIMELINE],
     );
     return rows.map((r) => ({ id: r.id, dueAt: r.due_at.toISOString(), taskId: r.task_id, title: r.title }));
