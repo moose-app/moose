@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Redis } from "ioredis";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectorEnv, connectorSchema, createConnector } from "../src/connector/connector.js";
 import { MAX_TRACE_BYTES, type ConnectorQuery } from "../src/connector/protocol.js";
 import { checkCall } from "../src/connector/routes.js";
@@ -56,7 +56,7 @@ async function moose(o: Partial<Parameters<typeof createConnectors>[0]> = {}) {
   const server = createPortServer({ routes: { "/connectors/v1/": connectors.route }, log: quiet, name: "relay" });
   await server.listen(0, "127.0.0.1");
   const url = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}`;
-  stoppers.push(() => (connectors.stop(), server.close(0)));
+  stoppers.push(() => (connectors.stop(), server.close(0), connectors.close()));
   const api = new GitlabApi({ baseUrl: MOOSE_SIDE, token: "", fetch: connectors.fetchVia("site1", MOOSE_SIDE) });
   return { connectors, url, api };
 }
@@ -300,12 +300,21 @@ ${more}`;
 
   it("refuses code changes, an unknown connector, and a key that is another's or short", () => {
     const changes = `writeControls: { sre: [U1, U2] }
-jobQueue: { runners: { code: { keyFromEnv: RUNNER, kinds: [code] } } }
+jobQueue: { runners: { code: { keyFromEnv: RUNNER, kinds: [code], hosts: [gitlab] } } }
 codeChanges: { repos: { app: { project: group/app } } }`;
     expect(() => load({ RUNNER: KEY2 }, yaml(changes))).toThrow("not available with gitlab.via");
     expect(() => load({}, yaml("", "elsewhere"))).toThrow("not in connectors");
-    expect(() => load({ RUNNER: KEY }, yaml("jobQueue: { runners: { r: { keyFromEnv: RUNNER, kinds: [review] } } }"))).toThrow("also");
+    expect(() => load({ RUNNER: KEY }, yaml("jobQueue: { runners: { r: { keyFromEnv: RUNNER, kinds: [review], hosts: [gitlab] } } }"))).toThrow("also");
     expect(() => load({ KEY: "short" })).toThrow("32");
+  });
+
+  it.each(["review", "code"])("refuses a %s runner that does not state hosts", (kind) => {
+    const runner = (hosts: string) => yaml(`jobQueue: { runners: { r: { keyFromEnv: RUNNER, kinds: [${kind}]${hosts} } } }`);
+    expect(() => load({ RUNNER: KEY2 }, runner(""))).toThrow("must be stated with gitlab.via");
+    expect(load({ RUNNER: KEY2 }, runner(", hosts: [github]")).secrets.runners!.r!.hosts).toEqual(["github"]);
+    // Without via, both hosts as before.
+    const direct = runner("").replace(", via: site1", "");
+    expect(load({ RUNNER: KEY2, GITLAB_TOKEN: "t", GITLAB_WEBHOOK_SECRET: SECRET }, direct).secrets.runners!.r!.hosts).toEqual(["github", "gitlab"]);
   });
 });
 
@@ -380,19 +389,62 @@ describe("Moose and a connector", () => {
     expect(gl.calls).toEqual([]);
   });
 
-  async function replicas(a: Redis | undefined, b: Redis | undefined) {
-    const store = (r: Redis | undefined) => (r ? { store: new RedisQueryStore<ConnectorQuery, never>(r, quiet, { prefix: "connector-test", op: "connector", what: "connector" }) as never } : {});
-    return { a: await moose(store(a)), b: await moose(store(b)) };
-  }
+  it("receives four results of a connector at once, and a refused one is sent again", async () => {
+    const m = await moose();
+    const post = (body: BodyInit, key = KEY) =>
+      fetch(`${m.url}/connectors/v1/results/${randomUUID()}`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body, duplex: "half" } as RequestInit).then((r) => r.status);
+    const held: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const slow = Array.from({ length: 4 }, () => post(new ReadableStream<Uint8Array>({ start: (c) => (held.push(c), c.enqueue(new TextEncoder().encode('{"status":200,'))) })));
+    const result = JSON.stringify({ status: 200, body: "x".repeat(2 * 1024 * 1024) });
+    await until(async () => (await post(result)) === 429);
+    // Another connector is not held up: nobody waits for its id.
+    expect(await post(result, KEY2)).toBe(404);
+    for (const c of held) (c.enqueue(new TextEncoder().encode('"body":""}')), c.close());
+    expect(await Promise.all(slow)).toEqual([404, 404, 404, 404]);
+    expect(await post(result)).toBe(404);
+
+    // The connector's side of a 429.
+    const gl = fakeGitlab();
+    let asked = false;
+    let refused = 0;
+    let delivered = 0;
+    const stop = new AbortController();
+    const c = createConnector({
+      cfg: cfgFor("http://relay.example.com"),
+      secrets: { key: KEY, token: "t" },
+      log: quiet,
+      signal: stop.signal,
+      fetch: async (input, init) => {
+        const at = String(input);
+        if (at.startsWith(INSIDE)) return gl.handle("GET", new URL(at), "t", undefined);
+        if (at.endsWith("/poll")) {
+          const queries = asked ? [] : [{ id: randomUUID(), query: { method: "GET", path: "/user", search: "" }, timeoutMs: 1000 }];
+          asked = true;
+          // A poll that answers at once would leave no time for anything else.
+          if (!queries.length) await new Promise((r) => setTimeout(r, 20));
+          return Response.json({ queries });
+        }
+        if (!refused++) return new Response("{}", { status: 429 });
+        delivered++;
+        stop.abort();
+        return Response.json({});
+      },
+    });
+    await c.run();
+    expect([refused > 0, delivered]).toEqual([true, 1]);
+  });
 
   it.skipIf(!redisUrl)("serves a call of one replica by a connector polling the other, with Redis", async () => {
     const clients = [new Redis(redisUrl!), new Redis(redisUrl!)] as const;
     stoppers.push(() => clients.forEach((c) => c.disconnect()));
-    await clients[0].del("connector-test:{site1}:q", "connector-test:{site1}:seen");
-    const { a, b } = await replicas(...clients);
+    await clients[0].del("connector:{site1}:q", "connector:{site1}:seen");
+    const own = clients.map((c) => vi.spyOn(c, "duplicate"));
+    const [a, b] = [await moose({ redis: clients[0] }), await moose({ redis: clients[1] })];
+    // Results of up to 16 MB do not fit the shared client's 500 ms.
+    for (const spy of own) expect(spy).toHaveBeenCalledWith({ commandTimeout: 3_000 });
     const gl = fakeGitlab();
     connector(b.url, gl);
-    await until(async () => (await clients[0].exists("connector-test:{site1}:seen")) === 1);
+    await until(async () => (await clients[0].exists("connector:{site1}:seen")) === 1);
     expect(await a.api.me()).toEqual(BOT);
     expect((await a.api.addNote("group/app", 7, undefined, "from the other Pod")).body).toBe("from the other Pod");
     await expect(a.api.project("group/other")).rejects.toMatchObject({ status: 403 });

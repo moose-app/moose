@@ -26,6 +26,11 @@ export type ConnectorStore = QueryStore<ConnectorQuery, ConnectorResult>;
 const RESULT_TICK_MS = 100;
 /** How often the connectors' gauge is read: a connector may poll another Pod. */
 const UP_EVERY_MS = 15_000;
+/**
+ * A result is up to 16 MB, more than the shared client's 500 ms allows: four at once took up to 505 ms to read from a
+ * local Redis. Its own connection also keeps them from delaying dedupe and locks.
+ */
+const REDIS_TIMEOUT_MS = 3_000;
 /** When a call that was not sent may be tried again. */
 const RETRY_AFTER_SEC = 30;
 const OUTCOMES = ["ok", "rejected", "not_sent", "unsure"] as const;
@@ -45,7 +50,10 @@ export interface ConnectorsOptions {
 }
 
 export function createConnectors(o: ConnectorsOptions) {
-  const store = o.store ?? (o.redis ? new RedisQueryStore<ConnectorQuery, ConnectorResult>(o.redis, o.log, { prefix: "connector", op: "connector", what: "connector" }) : new MemoryQueryStore<ConnectorQuery, ConnectorResult>());
+  const redis = o.store ? undefined : o.redis?.duplicate({ commandTimeout: REDIS_TIMEOUT_MS });
+  // The store logs what fails; without a listener ioredis prints every reconnect.
+  redis?.on("error", () => {});
+  const store = o.store ?? (redis ? new RedisQueryStore<ConnectorQuery, ConnectorResult>(redis, o.log, { prefix: "connector", op: "connector", what: "connector" }) : new MemoryQueryStore<ConnectorQuery, ConnectorResult>());
   const names = Object.keys(o.keys);
   const up = new Map(names.map((n) => [n, false]));
   const counts = new Map(names.map((n) => [n, Object.fromEntries(OUTCOMES.map((k) => [k, 0])) as Record<(typeof OUTCOMES)[number], number>]));
@@ -61,6 +69,8 @@ export function createConnectors(o: ConnectorsOptions) {
     store,
     maxSlots: MAX_SLOTS,
     maxResultBytes: MAX_RESULT_BYTES,
+    // One connector's slots, so a lone one is never refused; each result is held in several copies.
+    maxUploads: MAX_SLOTS,
     pollWaitSec: o.pollWaitSec,
     isDraining: o.isDraining,
     log: o.log,
@@ -145,6 +155,8 @@ export function createConnectors(o: ConnectorsOptions) {
     route: queue.route,
     fetchVia,
     stop: () => clearInterval(timer),
+    /** After the drain: calls under way need the store until then. */
+    close: () => redis?.disconnect(),
     /** Prometheus lines for GET /metrics. */
     render: (): string[] => [
       "# HELP moose_connector_up 1 while the connector has polled within the last minute.",

@@ -1,6 +1,6 @@
 # Moose — Design 027: Private network connector
 
-Status: **phase 1 built** (§11), phases 2 to 4 proposed · Date: 2026-12-28 · Builds on: 019 (job queue, reply outbox), 020 (cluster reader), 023 §6 (executors) · Amends: 024 §4, §10 (proposed)
+Status: **phases 1 and 2 built** (§11), 3 and 4 proposed · Date: 2026-12-28 · Builds on: 019 (job queue, reply outbox), 020 (cluster reader), 023 §6 (executors) · Amends: 024 §4, §10 (proposed)
 
 One Moose instance runs in a public cloud. It should review merge requests on a GitLab that only a private network reaches, next to pull requests on github.com, and later use admin APIs in private networks. No inbound port may be opened there, and no VPN or peering is assumed.
 
@@ -107,13 +107,14 @@ In Moose, a `fetch` for the connector submits the request, waits for the result 
 | Limit | Value |
 |---|---|
 | Time for one call, end to end | 10 s, as `GitlabApi` allows now; the connector's own GitLab request gets 1 s less than what is left |
+| Results received at once, per connector and Pod | 4; more answers 429, which the connector sends again |
 | Response body | 8 MB, and 16 MB as the result's JSON; a job trace is cut to its last 2 MB; more answers 422 for a GET, 502 for a write (it may have happened) |
 | Request body | 512 KB (8 MB from phase 3) |
 | Queries waiting per connector | 20 |
 
 The connector never repeats a call, and drops a query whose poll it sent more than 30 s ago, so no write starts after the reply's 60 s lease (`src/replies/delivery.ts`).
 
-**Replicas.** With several Moose replicas the query store is Redis, with no memory fallback, as for clusters (020 §4): the Pod that waits need not be the Pod polled. Two connectors may run at once; a query is handed out once.
+**Replicas.** With several Moose replicas the query store is Redis, on a connection of its own with a 3 s command timeout (a result of 16 MB does not fit the shared client's 500 ms), with no memory fallback, as for clusters (020 §4): the Pod that waits need not be the Pod polled. Two connectors may run at once; a query is handed out once.
 
 ## 5. Failures and writes
 
@@ -225,7 +226,7 @@ With `via`, `GITLAB_TOKEN` and `GITLAB_PUBLISH_TOKEN` in Moose are refused at st
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
 | 1 | `connector` command, `read` and `comment`, `/connectors/v1/`, webhook relay, `gitlab.via` | every `GitlabApi` call of these levels matches one row; an unlisted project, method, field, `..` segment or quick action reaches no GitLab; a lost POST result posts once; a query never handed out gives 429; two replicas with Redis; wrong key. Webhook: a wrong token or oversize body forwards nothing; so do other events, system notes, unlisted projects and the bot's own notes; only the three fields are sent; with Moose down GitLab gets 200 and reconciliation stores the note; the same delivery to two connectors stores once | a mention in a private project is answered, by relayed webhook and by polling alone |
-| 2 | `hosts` on runners; a review runner inside. Until then a `review` job may go to any review runner, so with `gitlab.via` every one of them must reach the private GitLab | a runner never claims another host's job; startup refuses a runner without `hosts` | reviews of a private merge request and a public pull request run side by side |
+| 2 | `hosts` on runners; a review runner inside | a runner never claims another host's job; startup refuses a runner without `hosts` | reviews of a private merge request and a public pull request run side by side |
 | 3 | `publish`, with `GITLAB_PUBLISH_TOKEN` in the connector as a second token | the connector itself refuses a branch outside its `branchPrefix`, a commit that forces or starts anywhere but a new such branch, and CI files (`DENIED_PATHS`, `src/code-changes/patch.ts`) | one `fix` ends in a draft merge request |
 | 4 | admin API reads for 024 | an operation the connector's rules refuse, or a credential field, never leaves it | one private API is read from Slack |
 

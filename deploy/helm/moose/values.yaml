@@ -189,7 +189,7 @@ routinesJob:
 # nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
 # and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating), and with config.jobQueue
 # each runner's (keyFromEnv, and nextKeyFromEnv while rotating; a runner claims jobs of the code hosts in its hosts,
-# [github, gitlab] when unset), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET,
+# [github, gitlab] when unset, and stated with config.gitlab.via), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET,
 # with config.github GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET,
 # and with config.codeChanges GITLAB_PUBLISH_TOKEN, and with config.actions each executor's key
 # (clusters.<name>.executor.keyFromEnv, and nextKeyFromEnv while rotating).

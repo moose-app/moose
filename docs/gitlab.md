@@ -52,6 +52,14 @@ networkPolicy:
 
 A private certificate authority goes in `caConfigMap`; an outbound proxy in `extraEnv` (`NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY`). Point the project's **Comments** webhook at `https://<connector>/gitlab/webhook` with `GITLAB_WEBHOOK_SECRET` as its secret token. Only the project, merge request and note ids go on to Moose. If Moose does not take one, GitLab still gets 200 (so that it does not disable the webhook) and reconciliation finds the comment within `reconcileSec`.
 
-`review` runners must reach GitLab themselves. Until runners can be limited to a code host (design 027 phase 2), every `review` runner must, since any of them may claim the job.
+Jobs do not go through the connector: a runner reaches GitLab itself. With `via`, every `jobQueue` runner must state its `hosts`, or Moose does not start, so that no runner outside takes a private job by default. Give `gitlab` to runners inside the private network only:
+
+```yaml
+config:
+  jobQueue:
+    runners:
+      review-cloud: { keyFromEnv: MOOSE_REVIEW_CLOUD_KEY, kinds: [review], hosts: [github] }
+      review-site: { keyFromEnv: MOOSE_REVIEW_SITE_KEY, kinds: [review], hosts: [gitlab] }
+```
 
 `/metrics` has `moose_connector_up{connector}` and `moose_connector_calls_total{connector,outcome}` (`ok`, `rejected`, `not_sent`, `unsure`); the connector logs one line per call: method, route, project, merge request and status.

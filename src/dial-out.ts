@@ -52,6 +52,11 @@ export async function dialOut<Q extends { id: string }>(o: DialOutOptions<Q>): P
         await res.body?.cancel();
         // 404: Moose stopped waiting for it.
         if (res.ok || res.status === 404) return;
+        // Busy with other results: soon, within the query's time.
+        if (res.status === 429 && attempt < BUSY_ATTEMPTS) {
+          await realSleep(BUSY_MS);
+          continue;
+        }
         why = `HTTP ${res.status}`;
         if (res.status < 500) attempt = 2;
       } catch (err) {
@@ -96,6 +101,8 @@ export async function dialOut<Q extends { id: string }>(o: DialOutOptions<Q>): P
 }
 
 const POST_TIMEOUT_MS = 5_000;
+const BUSY_ATTEMPTS = 10;
+const BUSY_MS = 500;
 
 /** fetch hides the reason (ECONNREFUSED, a certificate) in `cause`. */
 export function reason(err: unknown): string {

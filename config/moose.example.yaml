@@ -258,6 +258,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   runners: {}                   # Off while empty; codeChanges enqueues `code` jobs. One entry per runner, for example:
 #                                 # coder-1: { keyFromEnv: CODE_RUNNER_KEY, kinds: [code] }   # >= 32 chars, its own
 #                                 #   nextKeyFromEnv: optional, for rotation; kinds: code | review
+#                                 #   hosts: [github] | [gitlab]; default both, required with gitlab.via
 # outbox:                         # where routines may deliver; every routine needs slack.testChannel
 #   slack:
 #     allowedChannels: [C0123456789]   # channel ids delivery.slack and owner.slack may name

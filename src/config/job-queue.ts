@@ -19,8 +19,8 @@ export const jobQueueSchema = z
           nextKeyFromEnv: z.string().regex(ENV_NAME).optional(),
           // The kinds of job this key may claim.
           kinds: z.array(jobKindSchema).min(1),
-          // The code hosts whose jobs it may claim.
-          hosts: z.array(z.enum(JOB_HOSTS)).min(1).default([...JOB_HOSTS]),
+          // The code hosts whose jobs it may claim; absent: all. Not a schema default: gitlab.via asks for it.
+          hosts: z.array(z.enum(JOB_HOSTS)).min(1).optional(),
         }),
       )
       .default({}),
@@ -51,7 +51,7 @@ export function runnerAccess(env: NodeJS.ProcessEnv, runners: Runners, others: (
   return Object.fromEntries(
     Object.entries(runners).map(([name, r]) => [
       name,
-      { keys: [read(name, r.keyFromEnv), ...(r.nextKeyFromEnv && env[r.nextKeyFromEnv] ? [read(name, r.nextKeyFromEnv)] : [])], kinds: r.kinds, hosts: r.hosts },
+      { keys: [read(name, r.keyFromEnv), ...(r.nextKeyFromEnv && env[r.nextKeyFromEnv] ? [read(name, r.nextKeyFromEnv)] : [])], kinds: r.kinds, hosts: r.hosts ?? [...JOB_HOSTS] },
     ]),
   );
 }

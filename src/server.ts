@@ -480,6 +480,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   await gitlabPort?.close();
   await githubPort?.close();
   await sessionLock?.releaseAll();
+  connectors?.close();
   redis?.disconnect();
   await database?.close().catch((err: unknown) => log.warn({ err }, "failed to close the database pool"));
   await mcp?.close().catch((err: unknown) => log.warn({ err }, "failed to close MCP clients"));

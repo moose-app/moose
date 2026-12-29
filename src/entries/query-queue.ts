@@ -28,6 +28,8 @@ export interface QueryQueueOptions<Q, R> {
   /** Queries one poll may ask for. */
   maxSlots: number;
   maxResultBytes: number;
+  /** Results being received at once per component and Pod; without it, any number. */
+  maxUploads?: number;
   /** The result to store; throws HttpError for one that is not. */
   parseResult: (body: unknown) => R;
   /** Other POSTs under the prefix, by path: what each answers. */
@@ -41,6 +43,7 @@ export interface QueryQueueOptions<Q, R> {
 
 export function createQueryQueue<Q, R>(o: QueryQueueOptions<Q, R>): { route: Route } {
   const polls = new Map<string, number>();
+  const uploads = new Map<string, number>();
 
   function authenticate(authorization: string | undefined): string | undefined {
     const given = /^bearer\s+(\S+)\s*$/i.exec(authorization ?? "")?.[1];
@@ -78,6 +81,22 @@ export function createQueryQueue<Q, R>(o: QueryQueueOptions<Q, R>): { route: Rou
     }
   };
 
+  async function complete(name: string, id: string, req: IncomingMessage): Promise<void> {
+    const active = uploads.get(name) ?? 0;
+    if (active >= (o.maxUploads ?? Infinity)) {
+      // Read and dropped, so that the sender gets the answer and not a closed connection.
+      for await (const _ of req);
+      throw new HttpError(429, "too_many_uploads", `at most ${o.maxUploads} results at once per ${o.who}`, 1);
+    }
+    uploads.set(name, active + 1);
+    try {
+      const result = o.parseResult(await readBody(req, o.maxResultBytes, 413));
+      if (!(await o.store.complete(name, id, result))) throw new HttpError(404, "unknown_query", "nobody waits for this query");
+    } finally {
+      uploads.set(name, uploads.get(name)! - 1);
+    }
+  }
+
   const route: Route = async (req, res) => {
     let name: string | undefined;
     try {
@@ -99,8 +118,7 @@ export function createQueryQueue<Q, R>(o: QueryQueueOptions<Q, R>): { route: Rou
         if (reply !== undefined) sendJson(res, reply);
         return;
       }
-      const result = o.parseResult(await readBody(req, o.maxResultBytes, 413));
-      if (!(await o.store.complete(name, id, result))) throw new HttpError(404, "unknown_query", "nobody waits for this query");
+      await complete(name, id, req);
       sendJson(res, {});
     } catch (err) {
       if (res.destroyed) return;

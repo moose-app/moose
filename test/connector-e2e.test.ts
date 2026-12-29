@@ -100,7 +100,7 @@ database: { urlFromEnv: DATABASE_URL }
 connectors: { site1: { keyFromEnv: CONNECTOR_KEY } }
 gitlab: { baseUrl: "https://gitlab.invalid", projects: [group/app], via: site1, port: ${directPort} }
 review: { mode: manual, projects: [group/app] }
-jobQueue: { runners: { review: { keyFromEnv: RUNNER_KEY, kinds: [review] } } }
+jobQueue: { runners: { review: { keyFromEnv: RUNNER_KEY, kinds: [review], hosts: [gitlab] } } }
 writeControls: { sre: [UAAA, UBBB], notifyChannel: CSRE }
 tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
 `,

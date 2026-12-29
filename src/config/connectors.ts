@@ -13,6 +13,7 @@ export function connectorsIssues(cfg: {
   connectors: Record<string, unknown>;
   gitlab?: { via?: string | undefined } | undefined;
   codeChanges?: unknown;
+  jobQueue: { runners: Record<string, { hosts?: readonly string[] | undefined }> };
 }): { path: string[]; message: string }[] {
   const via = cfg.gitlab?.via;
   if (via === undefined) return [];
@@ -20,5 +21,9 @@ export function connectorsIssues(cfg: {
   if (!Object.hasOwn(cfg.connectors, via)) issues.push({ path: ["gitlab", "via"], message: `"${via}" is not in connectors` });
   // The connector has no call that publishes.
   if (cfg.codeChanges) issues.push({ path: ["codeChanges"], message: "is not available with gitlab.via yet (docs/design/027 phase 3)" });
+  // A private GitLab's job and its context go to no runner by default.
+  for (const [name, r] of Object.entries(cfg.jobQueue.runners)) {
+    if (!r.hosts) issues.push({ path: ["jobQueue", "runners", name, "hosts"], message: "must be stated with gitlab.via: only a runner inside the private network takes gitlab" });
+  }
   return issues;
 }
