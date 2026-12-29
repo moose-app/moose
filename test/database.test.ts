@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Database, DatabaseUnavailable, pgTx, type Tx } from "../src/db/index.js";
-import { migrate } from "../src/db/migrate.js";
+import { migrate, pendingMigrations } from "../src/db/migrate.js";
 
 // Against a real PostgreSQL: MOOSE_TEST_DATABASE_URL, a superuser (CI runs one as a service), e.g.
 // docker run --rm -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17-alpine
@@ -22,6 +22,18 @@ function migrations(files: Record<string, string>): string {
   for (const [name, sql] of Object.entries(files)) writeFileSync(join(dir, name), sql);
   return dir;
 }
+
+describe("closing while the schema check runs", () => {
+  afterEach(() => void vi.useRealTimers());
+
+  it("sets no retry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const db = new Database({ url: "postgres://u:p@127.0.0.1:1/none", poolSize: 1, queryTimeoutMs: 2000, log: quiet });
+    const checking = db.start();
+    await Promise.all([checking, db.close()]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe.skipIf(!admin)("PostgreSQL", () => {
   const dbs: Database[] = [];
@@ -204,6 +216,21 @@ describe.skipIf(!admin)("PostgreSQL", () => {
     const bad = { "20260301000000_c.sql": "CREATE TABLE c (id int); SELECT nope" };
     await expect(migrate({ url: u, dir: migrations({ ...a, ...b, ...bad }), log: quiet })).rejects.toThrow("nope");
     expect((await sql(u, "SELECT to_regclass('c') AS c")).rows[0].c).toBeNull();
+  });
+
+  it("keeps an extension's migrations apart from the bot's", async () => {
+    const u = await fresh();
+    const ext = { dir: migrations({ "20260101000000_x.sql": "CREATE TABLE ext_x (id int)" }), table: "ext_x_migrations" };
+    await migrate({ url: u, log: quiet });
+    const core = (await sql(u, "SELECT * FROM schema_migrations ORDER BY id")).rows;
+    const db = open(u);
+    const pending = () => db.transaction((tx) => pendingMigrations(pgTx(tx), ext.dir, ext.table));
+    expect(await pending()).toEqual(["20260101000000_x"]);
+    expect(await migrate({ url: u, log: quiet, ...ext })).toEqual(["20260101000000_x"]);
+    expect(await migrate({ url: u, log: quiet, ...ext })).toEqual([]);
+    expect(await pending()).toEqual([]);
+    expect((await sql(u, "SELECT * FROM schema_migrations ORDER BY id")).rows).toEqual(core);
+    expect(await migrate({ url: u, log: quiet })).toEqual([]);
   });
 
   it("runs the shipped migrations directory, whose README is not a migration", async () => {

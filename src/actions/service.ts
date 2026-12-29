@@ -84,6 +84,7 @@ const no = (message: string): Answer => ({ ok: false, message });
 export class ActionService {
   private store: PgActions;
   private timer: NodeJS.Timeout | undefined;
+  private sweeping: Promise<void> = Promise.resolve();
   /** A claim's group reads under way: one per group, however often claims ask. */
   private reading = new Map<string, Promise<string[]>>();
 
@@ -93,12 +94,14 @@ export class ActionService {
 
   /** Sweeps expired actions until `stop`. */
   start(ms = SWEEP_MS): void {
-    this.timer = setInterval(() => void this.sweep().catch((err) => this.o.log.error({ err }, "expired actions not swept")), ms);
+    this.timer = setInterval(() => void (this.sweeping = this.sweep().catch((err) => this.o.log.error({ err }, "expired actions not swept"))), ms);
     this.timer.unref();
   }
 
-  stop(): void {
+  /** Resolves once the sweep under way has ended. */
+  stop(): Promise<void> {
     clearInterval(this.timer);
+    return this.sweeping;
   }
 
   /**

@@ -16,7 +16,12 @@ export function startRetention(db: Transactor, log: Pick<Logger, "info" | "warn"
       log.warn({ err: (err as Error).message }, "could not delete expired session content");
     }
   };
-  void run();
-  const timer = setInterval(() => void run(), EVERY_MS).unref();
-  return { stop: () => clearInterval(timer) };
+  let running = run();
+  const timer = setInterval(() => void (running = run()), EVERY_MS).unref();
+  /** Resolves once the pass under way has ended. */
+  const stop = (): Promise<void> => {
+    clearInterval(timer);
+    return running;
+  };
+  return { stop };
 }

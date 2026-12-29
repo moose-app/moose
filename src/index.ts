@@ -40,5 +40,6 @@ if (process.argv[2] === "migrate") {
   process.exit(await clusterReaderMain(process.argv.slice(3), env));
 } else {
   for (const [key, value] of Object.entries(env)) if (value !== undefined && process.env[key] === undefined) process.env[key] = value;
-  await import("./server.js");
+  const { runApp } = await import("./app/index.js");
+  await runApp();
 }

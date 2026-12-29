@@ -87,6 +87,7 @@ Actions then more than 2 minutes old change nothing and are voided when claimed.
 
 `action log [<id>] [user=<mention>] [cluster=<name>] [service=<name>]`, for `writeControls.sre`: the latest 30 entries.
 `action_audit` in the database holds them all, with parameters and evidence, and the app account cannot change them.
+An extension can copy it elsewhere without missing an entry ([design 026](design/026-extensions.md) §5).
 A step whose entry cannot be written does not happen.
 
 ## The executor

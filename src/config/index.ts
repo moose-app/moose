@@ -782,6 +782,9 @@ const fileSchema = z.object({
       captureContent: z.boolean().default(false),
     })
     .prefault({}),
+  // Settings of the extensions the bot was started with (docs/design/026-extensions.md), by extension name; each checks
+  // its own section at startup, and a name that is no extension is refused then. The published image has none.
+  extensions: z.record(z.string(), z.unknown()).default({}),
   logLevel: z.string().default("info"),
 }).superRefine((cfg, ctx) => {
   const servers = new Set(cfg.mcp.servers.map((s) => s.name));

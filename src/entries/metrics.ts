@@ -77,6 +77,8 @@ export interface MetricsOptions {
   inbox?: Pick<InboxWorker, "render">;
   /** The GitLab and GitHub entries, and review. */
   forge?: { render(): string[] };
+  /** The extensions' lines, last (src/app/extensions.ts). */
+  extensions?: { render(): string[] };
 }
 
 /** Renders the metrics page on each call. */
@@ -109,6 +111,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.database?.render() ?? []),
       ...(o.inbox?.render() ?? []),
       ...(o.forge?.render() ?? []),
+      ...(o.extensions?.render() ?? []),
       "",
     ].join("\n");
   };

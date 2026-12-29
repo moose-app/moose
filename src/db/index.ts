@@ -68,6 +68,7 @@ export class Database implements Transactor {
   private ready = false;
   private checking: Promise<void> | undefined;
   private retry: NodeJS.Timeout | undefined;
+  private closed = false;
   private errors = { unavailable: 0, query: 0 };
 
   constructor(private o: DatabaseOptions) {
@@ -91,6 +92,8 @@ export class Database implements Transactor {
       await this.checkSchema();
       this.o.log.info("database ready");
     } catch (err) {
+      // `close` came while this check ran: a retry would fail on the ended pool, again and again.
+      if (this.closed) return;
       this.o.log.error({ err: (err as Error).message }, "database not ready; the features that need it are off");
       this.retry = setTimeout(() => void this.start(), SCHEMA_RETRY_MS).unref();
     }
@@ -104,6 +107,7 @@ export class Database implements Transactor {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     clearTimeout(this.retry);
     await this.pool.end();
   }

@@ -61,6 +61,8 @@ migration: [migrations/README.md](../migrations/README.md).
 The bot never migrates. At startup it checks that every migration it ships is applied; until then (or while the
 database is unreachable) its database features refuse, and it checks again every 30 s and on each use.
 
+An extension has migrations of its own, in its own directory and migrations table ([design 026](design/026-extensions.md) §6).
+
 ## Event inbox
 
 Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a

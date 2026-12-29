@@ -99,3 +99,16 @@ describe("mayQuote", () => {
     expect(allowed.filter((p) => p.startsWith("public>"))).toHaveLength(5);
   });
 });
+
+describe("retention's stop", () => {
+  it("resolves once the pass under way has ended", async () => {
+    let end!: () => void;
+    const pass = new Promise<number>((resolve) => (end = () => resolve(0)));
+    let stopped = false;
+    const done = startRetention(new MemoryDatabase(), log, { purge: () => pass }).stop().then(() => (stopped = true));
+    await new Promise((r) => setImmediate(r));
+    expect(stopped).toBe(false);
+    end();
+    await done;
+  });
+});
