@@ -73,11 +73,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/* The relay port is open while a cluster reader (config.clusterReaders.clusters), an action executor (an executor key in
-config.actions.clusters) or a job runner (config.jobQueue.runners) may connect, or any config.peers entry has a state other than "off" (absent means off). */}}
+config.actions.clusters), a job runner (config.jobQueue.runners) or a private network connector (config.connectors)
+may connect, or any config.peers entry has a state other than "off" (absent means off). */}}
 {{- define "moose.peerRelayEnabled" -}}
 {{- if include "moose.actionExecutorsEnabled" . -}}true{{- end -}}
 {{- if include "moose.clusterReadersEnabled" . -}}true{{- end -}}
 {{- if include "moose.jobRunnersEnabled" . -}}true{{- end -}}
+{{- if include "moose.connectorsEnabled" . -}}true{{- end -}}
 {{- range $name, $peer := (.Values.config.peers | default dict) -}}
 {{- if kindIs "map" $peer -}}
 {{- $state := get $peer "state" -}}
@@ -101,6 +103,10 @@ config.actions.clusters) or a job runner (config.jobQueue.runners) may connect, 
 
 {{- define "moose.jobRunnersEnabled" -}}
 {{- if (default dict .Values.config.jobQueue).runners -}}true{{- end -}}
+{{- end }}
+
+{{- define "moose.connectorsEnabled" -}}
+{{- if .Values.config.connectors -}}true{{- end -}}
 {{- end }}
 
 {{- define "moose.gitlabPort" -}}

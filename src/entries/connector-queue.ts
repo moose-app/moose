@@ -1,0 +1,158 @@
+import type { Redis } from "ioredis";
+import type { Logger } from "pino";
+import {
+  CALL_TTL_MS,
+  CALL_WAIT_MS,
+  CONNECTOR_PATH,
+  type ConnectorQuery,
+  type ConnectorResult,
+  MAX_REQUEST_BYTES,
+  MAX_RESULT_BYTES,
+  MAX_SLOTS,
+  MAX_WEBHOOK_BYTES,
+  type NoteRef,
+  noteRefSchema,
+  resultSchema,
+} from "../connector/protocol.js";
+import { MemoryQueryStore, type QueryStore, RedisQueryStore } from "../query-store.js";
+import { HttpError, readBody, type Route } from "./http.js";
+import { createQueryQueue } from "./query-queue.js";
+
+// Moose's side of the private network connectors (docs/design/027): /connectors/v1/ on the relay port, and the
+// `fetch` that GitlabApi calls a GitLab behind a connector with.
+
+export type ConnectorStore = QueryStore<ConnectorQuery, ConnectorResult>;
+
+const RESULT_TICK_MS = 100;
+/** How often the connectors' gauge is read: a connector may poll another Pod. */
+const UP_EVERY_MS = 15_000;
+/** When a call that was not sent may be tried again. */
+const RETRY_AFTER_SEC = 30;
+const OUTCOMES = ["ok", "rejected", "not_sent", "unsure"] as const;
+
+export interface ConnectorsOptions {
+  /** Each connector's keys: the current one and, during a rotation, the next. */
+  keys: Readonly<Record<string, readonly string[]>>;
+  redis?: Redis | undefined;
+  store?: ConnectorStore;
+  /** A webhook the connector relayed; false when its project is not one of `gitlab.projects`. */
+  webhook?: { connector: string; store: (ref: NoteRef) => Promise<boolean> };
+  pollWaitSec: number;
+  isDraining: () => boolean;
+  log: Pick<Logger, "info" | "warn" | "error">;
+  /** Tests only. */
+  waitMs?: number;
+}
+
+export function createConnectors(o: ConnectorsOptions) {
+  const store = o.store ?? (o.redis ? new RedisQueryStore<ConnectorQuery, ConnectorResult>(o.redis, o.log, { prefix: "connector", op: "connector", what: "connector" }) : new MemoryQueryStore<ConnectorQuery, ConnectorResult>());
+  const names = Object.keys(o.keys);
+  const up = new Map(names.map((n) => [n, false]));
+  const counts = new Map(names.map((n) => [n, Object.fromEntries(OUTCOMES.map((k) => [k, 0])) as Record<(typeof OUTCOMES)[number], number>]));
+  const refresh = async () => {
+    for (const name of names) up.set(name, await store.up(name).catch(() => false));
+  };
+  const timer = setInterval(() => void refresh(), UP_EVERY_MS).unref();
+
+  const queue = createQueryQueue({
+    prefix: CONNECTOR_PATH,
+    who: "connector",
+    keys: o.keys,
+    store,
+    maxSlots: MAX_SLOTS,
+    maxResultBytes: MAX_RESULT_BYTES,
+    pollWaitSec: o.pollWaitSec,
+    isDraining: o.isDraining,
+    log: o.log,
+    onPoll: (name) => up.set(name, true),
+    parseResult(body) {
+      const parsed = resultSchema.safeParse(body);
+      if (!parsed.success) throw new HttpError(400, "bad_result", "not a result");
+      return parsed.data;
+    },
+    posts: {
+      "/webhook": async (name, req) => {
+        const parsed = noteRefSchema.safeParse(await readBody(req, MAX_WEBHOOK_BYTES, 413));
+        if (!parsed.success) throw new HttpError(400, "bad_request", "expected {project, iid, noteId}");
+        // Only the connector `gitlab.via` names speaks for that GitLab.
+        if (name !== o.webhook?.connector) throw new HttpError(403, "not_this_connector", "gitlab.via does not name this connector");
+        if (!(await o.webhook.store(parsed.data))) throw new HttpError(403, "unknown_project", "the project is not one of gitlab.projects");
+        return { ok: true };
+      },
+    },
+  });
+
+  /**
+   * `fetch` for a GitlabApi whose baseUrl only `connector` reaches. It tells a call that was not sent (429) from one
+   * that may have been (a thrown error), which the reply outbox treats differently (docs/design/027 §5). The request's
+   * headers go nowhere.
+   */
+  function fetchVia(connector: string, baseUrl: string): typeof fetch {
+    const api = `${baseUrl}/api/v4`;
+    const count = (outcome: (typeof OUTCOMES)[number]) => void counts.get(connector)![outcome]++;
+    return async (input, init) => {
+      const url = String(input);
+      if (!url.startsWith(`${api}/`)) throw new Error("not a call to this GitLab's API");
+      const rest = url.slice(api.length);
+      const at = rest.indexOf("?");
+      const method = (init?.method ?? "GET") as ConnectorQuery["method"];
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      const notSent = () => {
+        count("not_sent");
+        return new Response(null, { status: 429, headers: { "retry-after": String(RETRY_AFTER_SEC) } });
+      };
+      if (body !== undefined && Buffer.byteLength(body) > MAX_REQUEST_BYTES) {
+        count("rejected");
+        return new Response(null, { status: 422 });
+      }
+      const query: ConnectorQuery = { method, path: at < 0 ? rest : rest.slice(0, at), search: at < 0 ? "" : rest.slice(at + 1), ...(body !== undefined && { body: JSON.parse(body) as unknown }) };
+      try {
+        if (!(await store.up(connector))) return notSent();
+      } catch {
+        return notSent();
+      }
+      const until = Date.now() + (o.waitMs ?? CALL_WAIT_MS);
+      let id: string | undefined;
+      try {
+        id = await store.submit(connector, query, CALL_TTL_MS);
+      } catch (err) {
+        // The store may have queued it and lost the answer: a write is then "maybe sent".
+        if (method === "GET") return notSent();
+        count("unsure");
+        throw err;
+      }
+      if (id === undefined) return notSent();
+      while (Date.now() < until && !init?.signal?.aborted) {
+        const result = await store.result(connector, id).catch(() => undefined);
+        if (result) {
+          await store.forget(connector, id).catch(() => {});
+          count(result.status < 400 ? "ok" : "rejected");
+          const headers = {
+            ...(result.nextPage !== undefined && { "x-next-page": result.nextPage }),
+            ...(result.retryAfterSec !== undefined && { "retry-after": String(result.retryAfterSec) }),
+          };
+          return new Response(result.body || null, { status: result.status, headers });
+        }
+        await new Promise((r) => setTimeout(r, RESULT_TICK_MS));
+      }
+      if (await store.forget(connector, id).catch(() => false)) return notSent();
+      count("unsure");
+      throw new Error("the connector did not answer in time");
+    };
+  }
+
+  return {
+    route: queue.route as Route,
+    fetchVia,
+    stop: () => clearInterval(timer),
+    /** Prometheus lines for GET /metrics. */
+    render: (): string[] => [
+      "# HELP moose_connector_up 1 while the connector has polled within the last minute.",
+      "# TYPE moose_connector_up gauge",
+      ...names.map((n) => `moose_connector_up{connector="${n}"} ${up.get(n) ? 1 : 0}`),
+      "# HELP moose_connector_calls_total Calls made through a connector, by outcome.",
+      "# TYPE moose_connector_calls_total counter",
+      ...names.flatMap((n) => OUTCOMES.map((k) => `moose_connector_calls_total{connector="${n}",outcome="${k}"} ${counts.get(n)![k]}`)),
+    ],
+  };
+}

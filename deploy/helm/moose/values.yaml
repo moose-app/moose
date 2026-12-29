@@ -299,7 +299,8 @@ networkPolicy:
   # Required while any peer's state is not off or a cluster reader is configured (add the readers' sources): an empty
   # list would block them all.
   peerRelay: []
-  # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab.
+  # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab, unless config.gitlab.via is set
+  # and GitLab does not post here directly.
   gitlab: []
   # Peers of the GitHub webhook port, likewise. Required with config.github.
   github: []

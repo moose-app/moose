@@ -40,6 +40,7 @@ import { createGitlabEntry, GITLAB_EVENT, type GitlabEntry } from "./entries/git
 import { createO2Entry } from "./entries/o2.js";
 import { GithubApi } from "./integrations/github.js";
 import { GitlabApi } from "./integrations/gitlab.js";
+import { createConnectors } from "./entries/connector-queue.js";
 import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
@@ -158,8 +159,27 @@ if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
 const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
 const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
 const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords)];
+// Private network connectors (docs/design/027): a GitLab behind one is called through it, with its token.
+const connectors =
+  Object.keys(cfg.connectors).length > 0
+    ? createConnectors({
+        keys: cfg.secrets.connectorKeys!,
+        redis,
+        // The entry is made below; the port listens after that.
+        ...(cfg.gitlab?.via !== undefined && { webhook: { connector: cfg.gitlab.via, store: (ref) => gitlab!.relayed(ref) } }),
+        pollWaitSec: cfg.peerRelay.pullWaitSec,
+        isDraining: () => shuttingDown,
+        log,
+      })
+    : undefined;
 // Config validation has made sure GitLab comes with the database.
-const gitlabApi = cfg.gitlab && new GitlabApi({ baseUrl: cfg.gitlab.baseUrl, token: cfg.secrets.gitlab!.token });
+const gitlabApi =
+  cfg.gitlab &&
+  new GitlabApi({
+    baseUrl: cfg.gitlab.baseUrl,
+    token: cfg.secrets.gitlab!.token ?? "",
+    ...(cfg.gitlab.via !== undefined && { fetch: connectors!.fetchVia(cfg.gitlab.via, cfg.gitlab.baseUrl) }),
+  });
 const githubApi = cfg.github && new GithubApi({ ...cfg.github, privateKey: cfg.secrets.github!.privateKey });
 const replies =
   database &&
@@ -198,7 +218,7 @@ const durable =
     triage: () => triage,
     log,
   });
-const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? [])] });
+const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? [])] });
 const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.worker] : []) };
 
 // The task center: the Slack command, and the API the console and other callers read.
@@ -396,6 +416,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // Not awaited: a check cut short is taken up again once its claim runs out.
   void followUps?.stop();
   jobQueue?.stop();
+  connectors?.stop();
   retention?.forEach((r) => r.stop());
   port?.drain();
   tasksApi?.stop();
@@ -527,7 +548,8 @@ const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.r
 const executorKeys = cfg.secrets.executorKeys ?? {};
 const actionQueue = actions && Object.keys(executorKeys).length > 0 ? createActionQueue({ keys: executorKeys, actions, isDraining: () => shuttingDown, log }) : undefined;
 const executorRoutes: Record<string, Route> = actionQueue ? { "/executors/v1/": actionQueue.route } : {};
-const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes };
+const connectorRoutes: Record<string, Route> = connectors ? { "/connectors/v1/": connectors.route } : {};
+const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes, ...connectorRoutes };
 
 const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
 if (relayPeers.length > 0) {
@@ -566,6 +588,7 @@ if (jobQueue) {
   log.info({ port: cfg.peerRelay.port, runners: runnerNames }, "job runners may connect");
 }
 if (actionQueue) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(executorKeys) }, "action executors may connect");
+if (connectors) log.info({ port: cfg.peerRelay.port, connectors: Object.keys(cfg.connectors), via: cfg.gitlab?.via }, "connectors may connect");
 if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
@@ -712,10 +735,13 @@ if (!port && Object.keys(apiRoutes).length > 0) {
 }
 if (tasksApi) log.info({ port: cfg.o2Gateway.port, callers: Object.keys(cfg.tasksApi.callers) }, "task api enabled");
 if (gitlab) {
-  gitlabPort = createPortServer({ routes: { "/gitlab/": gitlab.route }, log, name: "gitlab webhook" });
-  await gitlabPort.listen(cfg.gitlab!.port);
+  // With `gitlab.via` and no webhook secret, comments arrive through the connector alone.
+  if (cfg.secrets.gitlab!.webhookSecret) {
+    gitlabPort = createPortServer({ routes: { "/gitlab/": gitlab.route }, log, name: "gitlab webhook" });
+    await gitlabPort.listen(cfg.gitlab!.port);
+  }
   gitlabReconciler = gitlab.startReconciling();
-  log.info({ port: cfg.gitlab!.port, projects: cfg.gitlab!.projects }, "gitlab entry listening");
+  log.info({ ...(gitlabPort && { port: cfg.gitlab!.port }), ...(cfg.gitlab!.via !== undefined && { via: cfg.gitlab!.via }), projects: cfg.gitlab!.projects }, "gitlab entry listening");
 }
 if (github) {
   githubPort = createPortServer({ routes: { "/github/": github.route }, log, name: "github webhook" });

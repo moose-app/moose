@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import { poll, type Poller } from "../db/poll.js";
 import { pgTx } from "../db/index.js";
+import type { NoteRef } from "../connector/protocol.js";
 import { GITLAB_ACCESS_LEVELS, type GitlabConfig } from "../config/gitlab.js";
 import { ForgeError } from "../integrations/forge-error.js";
 import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } from "../integrations/gitlab.js";
@@ -12,12 +13,14 @@ import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import { parseMention } from "./gitlab-mention.js";
+import { noteOf } from "./gitlab-note.js";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "./http.js";
 
 // The GitLab entry: merge request comments that mention the bot. A webhook (or the reconciliation that finds a missed
 // one) stores only which note it was. The handler reads that note from GitLab again: the author and text it acts on
 // are GitLab's, never the webhook's, so a leaked webhook secret cannot speak for a member.
 
+export type { NoteRef };
 export const GITLAB_EVENT = "gitlab_note";
 export const WEBHOOK_PATH = "/gitlab/webhook";
 
@@ -31,15 +34,10 @@ const WEBHOOK_HEAD_START_MS = 60_000;
 /** About two hours of retries, to outlast an upgrade: a dead note is never queued again. */
 const BACKOFF_MS = [10_000, 60_000, 300_000, 900_000, 1_800_000, 3_600_000];
 
-export interface NoteRef {
-  project: string;
-  iid: number;
-  noteId: number;
-}
-
 export interface GitlabEntryOptions {
   cfg: GitlabConfig;
-  secret: string;
+  /** Absent with `gitlab.via` and no direct webhook: the route then refuses all, and is not served. */
+  secret?: string | undefined;
   api: Pick<GitlabApi, "me" | "member" | "updatedMergeRequests" | "discussions">;
   db: Transactor;
   inbox: Inbox;
@@ -72,32 +70,20 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     log.info({ ...ref, via }, "gitlab comment queued");
   }
 
-  /** The note a webhook body names, if it is one to store. Untrusted: it only selects what to read from GitLab. */
-  async function noteOf(body: unknown): Promise<NoteRef | undefined> {
-    const b = body as {
-      object_kind?: unknown;
-      user?: { id?: unknown };
-      project?: { path_with_namespace?: unknown };
-      object_attributes?: { id?: unknown; note?: unknown; noteable_type?: unknown; system?: unknown };
-      merge_request?: { iid?: unknown };
-    } | null;
-    const a = b?.object_attributes;
-    if (b?.object_kind !== "note" || a?.noteable_type !== "MergeRequest" || a.system) return undefined;
-    const path = b.project?.path_with_namespace;
-    const project = typeof path === "string" ? projects.get(path.toLowerCase()) : undefined;
-    const iid = b.merge_request?.iid;
-    if (!project || !Number.isSafeInteger(iid) || !Number.isSafeInteger(a.id) || typeof a.note !== "string") return undefined;
-    const bot = await api.me();
-    if (b.user?.id === bot.id || !parseMention(a.note, bot.username)) return undefined;
-    return { project, iid: iid as number, noteId: a.id as number };
+  /** A webhook a connector relayed (docs/design/027 §6): only which note it was. False: an unlisted project. */
+  async function relayed(ref: NoteRef): Promise<boolean> {
+    const project = projects.get(ref.project.toLowerCase());
+    if (!project) return false;
+    await store({ ...ref, project }, "webhook");
+    return true;
   }
 
   const route: Route = async (req, res) => {
     try {
       if ((req.url ?? "/").split("?")[0] !== WEBHOOK_PATH) throw new HttpError(404, "not_found", "not found");
       if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
-      if (!keyMatches(header(req, "x-gitlab-token"), o.secret)) throw new HttpError(401, "unauthorized", "missing or wrong X-Gitlab-Token");
-      const ref = await noteOf(await readBody(req, MAX_BODY_BYTES, 413));
+      if (!o.secret || !keyMatches(header(req, "x-gitlab-token"), o.secret)) throw new HttpError(401, "unauthorized", "missing or wrong X-Gitlab-Token");
+      const ref = await noteOf(await readBody(req, MAX_BODY_BYTES, 413), projects, () => api.me());
       // DatabaseUnavailable reaches the server, which answers 503.
       if (ref) await store(ref, "webhook");
       sendJson(res, { ok: true });
@@ -218,6 +204,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
 
   return {
     route,
+    relayed,
     handler,
     reconcile,
     startReconciling: (): Poller => poll("gitlab reconciliation", cfg.reconcileSec * 1000, () => reconcile(), log),

@@ -44,12 +44,13 @@ spec:
     {{- end }}
     {{- if include "moose.peerRelayEnabled" . }}
     {{- /* An empty `from` would let every source in; the relay is the one port peers reach from outside. */}}
-    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge or the peers' egress) while a peer is not off or a cluster reader, action executor or job runner is configured" }}{{ end }}
+    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge or the peers' egress) while a peer is not off or a cluster reader, action executor, job runner or connector is configured" }}{{ end }}
     - from: {{- toYaml .Values.networkPolicy.peerRelay | nindent 8 }}
       ports:
         - { port: {{ include "moose.peerRelayPort" . }}, protocol: TCP }
     {{- end }}
-    {{- if .Values.config.gitlab }}
+    {{- /* With gitlab.via a connector relays the webhooks: GitLab reaches this port only for direct delivery. */}}
+    {{- if and .Values.config.gitlab (or .Values.networkPolicy.gitlab (not .Values.config.gitlab.via)) }}
     {{- if not .Values.networkPolicy.gitlab }}{{ fail "networkPolicy.gitlab needs at least one peer (the edge that forwards GitLab's webhooks) with config.gitlab" }}{{ end }}
     - from: {{- toYaml .Values.networkPolicy.gitlab | nindent 8 }}
       ports:

@@ -1,0 +1,15 @@
+image: { repository: ghcr.io/moose-app/moose, tag: ci }
+existingSecret: moose-connector
+config:
+  moose: { url: https://relay.example.com }
+  gitlab:
+    url: https://gitlab.example.com
+    projects: [group/app]
+caConfigMap: internal-ca
+extraEnv:
+  - { name: LOG_LEVEL, value: debug }
+ingress: { enabled: true, host: connector.example.com }
+networkPolicy:
+  webhookFrom:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: ingress }
