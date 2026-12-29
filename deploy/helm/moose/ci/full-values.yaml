@@ -48,7 +48,9 @@ skillPacks:
     - { key: o2-query-assistant.SKILL.md, path: o2-query-assistant/SKILL.md }
     - { key: example-classify.SKILL.md, path: example-classify/SKILL.md }
 catalog: { configMap: moose-catalog }
-databaseMigration: { enabled: true, existingSecret: moose-db-migration }
+databaseMigration: { enabled: true, existingSecret: moose-db-migration, args: [node, example/index.js, migrate] }
+extraVolumes: [{ name: extra-files, configMap: { name: moose-extra-files } }]
+extraVolumeMounts: [{ name: extra-files, mountPath: /etc/extra-files, readOnly: true }]
 executor: { enabled: true, image: { tag: v0.0.0-abc1234 }, credentialsSecret: executor-creds }
 networkPolicy:
   enabled: true

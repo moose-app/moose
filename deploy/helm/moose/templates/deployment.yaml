@@ -227,6 +227,9 @@ spec:
             - { name: executor-run, mountPath: {{ $exec.socketDir }} }
             - { name: sa-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
             {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       {{- if $exec.enabled }}
       initContainers:
         # A native sidecar: started (socket up) before Moose, and stopped only after Moose has exited, so agent
@@ -341,6 +344,9 @@ spec:
           secret:
             secretName: {{ . }}
         {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}

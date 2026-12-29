@@ -280,7 +280,7 @@ describe.skipIf(!helm)("chart: database", () => {
     const job = docs.find((d) => d.kind === "Job")!;
     expect(job.metadata.annotations["helm.sh/hook"]).toBe("pre-install,pre-upgrade");
     const container = job.spec.template.spec.containers[0];
-    expect(container.args).toEqual(["node", "dist/index.js", "migrate"]);
+    expect(container.args).toEqual(["node", "example/index.js", "migrate"]);
     expect(container.env).toEqual([{ name: "DATABASE_MIGRATION_URL", valueFrom: { secretKeyRef: { name: "moose-db-migration", key: "DATABASE_MIGRATION_URL" } } }]);
     expect(container).not.toHaveProperty("envFrom");
     expect(job.spec.template.metadata.labels).not.toHaveProperty("app.kubernetes.io/name");
@@ -301,9 +301,41 @@ describe.skipIf(!helm)("chart: database", () => {
     expect(render("databaseMigration=null", "databaseCA=null").filter((d) => d.kind === "Job")).toEqual([]);
   });
 
+  it("runs the bot's own migrate command unless databaseMigration.args says otherwise", () => {
+    // null drops the key, as in an upgrade with --reuse-values from before it.
+    const job = render("databaseMigration.args=null").find((d) => d.kind === "Job")!;
+    expect(job.spec.template.spec.containers[0].args).toEqual(["node", "dist/index.js", "migrate"]);
+  });
+
+  it("runs the bot's migrate command with the chart's own values", () => {
+    const set = ["image.repository=r", "image.tag=t", "existingSecret=s", "databaseMigration.enabled=true", "databaseMigration.existingSecret=m"];
+    const out = execFileSync("helm", ["template", "t", "deploy/helm/moose", ...set.flatMap((s) => ["--set", s])], { encoding: "utf8" });
+    const job = parseAllDocuments(out).map((d) => d.toJS() as Record<string, any> | null).find((d) => d?.kind === "Job")!;
+    expect(job.spec.template.spec.containers[0].args).toEqual(["node", "dist/index.js", "migrate"]);
+  });
+
   it("renders no Job by default, and needs the Secret when enabled", () => {
     expect(render("databaseMigration.enabled=false").filter((d) => d.kind === "Job")).toEqual([]);
     expect(renderError("databaseMigration.existingSecret=")).toContain("DATABASE_MIGRATION_URL");
+  });
+});
+
+describe.skipIf(!helm)("chart: extra volumes", () => {
+  const volume = { name: "extra-files", configMap: { name: "moose-extra-files" } };
+  const mount = { name: "extra-files", mountPath: "/etc/extra-files", readOnly: true };
+
+  it("adds them to the Pod and the moose container only", () => {
+    const docs = render();
+    const pod = docs.find((d) => d.kind === "Deployment")!.spec.template.spec;
+    expect(pod.volumes).toContainEqual(volume);
+    expect(pod.containers.find((c: any) => c.name === "moose").volumeMounts).toContainEqual(mount);
+    const others = [...pod.containers.filter((c: any) => c.name !== "moose"), ...pod.initContainers, ...docs.filter((d) => d.kind === "Job" || d.kind === "CronJob")];
+    expect(JSON.stringify(others)).not.toContain("extra-files");
+  });
+
+  it("renders with values from a release that had no such keys", () => {
+    const docs = render("extraVolumes=null", "extraVolumeMounts=null");
+    expect(JSON.stringify(docs)).not.toContain("extra-files");
   });
 });
 

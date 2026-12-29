@@ -144,6 +144,8 @@ githubIngress:
 databaseMigration:
   enabled: false
   existingSecret: ""   # required with enabled; create it before the release
+  # The Job's command. An image built on this one (docs/design/026-extensions.md) sets its own, to migrate its tables too.
+  args: [node, dist/index.js, migrate]
   resources:
     requests: { cpu: 10m, memory: 64Mi }
     limits: { memory: 256Mi }
@@ -356,3 +358,10 @@ otel:
   resourceAttributes: ""   # OTEL_RESOURCE_ATTRIBUTES, e.g. deployment.environment.name=staging
 # More env for the moose container.
 extraEnv: []
+# More volumes for the Pod and mounts for the moose container, e.g. a file an extension reads from a ConfigMap or Secret:
+#   extraVolumes: [{ name: my-files, configMap: { name: my-files } }]
+#   extraVolumeMounts: [{ name: my-files, mountPath: /etc/my-files, readOnly: true }]
+# Only the moose container mounts them: not the executor sidecar, the migration Job or the routines' CronJobs. Use names
+# the chart does not (config, tmp, skills, catalog, database-ca, sa-token, executor-*).
+extraVolumes: []
+extraVolumeMounts: []

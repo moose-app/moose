@@ -36,7 +36,7 @@ spec:
         - name: migrate
           image: "{{ required "image.repository is required (e.g. ghcr.io/<owner>/<repo>)" .Values.image.repository }}:{{ required "image.tag is required (a tag pushed by build-image.yml)" .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: [node, dist/index.js, migrate]
+          args: {{- toYaml (default (list "node" "dist/index.js" "migrate") .Values.databaseMigration.args) | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

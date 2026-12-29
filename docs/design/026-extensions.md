@@ -103,7 +103,7 @@ It takes no lock, so it never delays an approval. The cost is that a transaction
 
 ## 6. Tables
 
-An extension brings its own migrations: a directory, and a migrations table to record them in. `migrate({ url, dir, table, log })` applies them with the migration account, after the bot's own, and `pendingMigrations(tx, dir, table)` tells the running extension whether they are applied ([`src/db/migrate.ts`](../../src/db/migrate.ts)). The bot's `migrate` command and its schema check see only the bot's.
+An extension brings its own migrations: a directory, and a migrations table to record them in. `migrate({ url, dir, table, log })` applies them with the migration account, after the bot's own, and `pendingMigrations(tx, dir, table)` tells the running extension whether they are applied ([`src/db/migrate.ts`](../../src/db/migrate.ts)). The bot's `migrate` command and its schema check see only the bot's. With the chart, set `databaseMigration.args` to the image's own migrate command, or the hook Job applies only the bot's.
 
 - Its tables start with a prefix of its own.
 - They do not alter, reference or put triggers on the bot's tables. The bot's migrations do not know about them, so a foreign key would make a later change of the bot fail.
