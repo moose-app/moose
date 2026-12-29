@@ -68,7 +68,7 @@ config:
   jobQueue:
     runners:
       review01: { keyFromEnv: MOOSE_REVIEW01_KEY, kinds: [review] }
-      # hosts: [github] or [gitlab] limits a runner to one code host's jobs; default both
+      # hosts: [github] or [gitlab] limits a runner to one code host's jobs; default both, and required with gitlab.via
 ```
 
 - It needs `database`, `gitlab` or `github`, and a `jobQueue` runner of kind `review`. `projects` names GitLab projects

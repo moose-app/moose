@@ -1,0 +1,235 @@
+import { readFileSync } from "node:fs";
+import { pino, type Logger } from "pino";
+import { parse } from "yaml";
+import { z } from "zod";
+import { dialOut, keyedPost, reason } from "../dial-out.js";
+import { noteOf } from "../entries/gitlab-note.js";
+import { createPortServer, header, HttpError, keyMatches, readBody, sendJson, type Route } from "../entries/http.js";
+import type { GitlabUser } from "../integrations/gitlab.js";
+import { CONNECTOR_PATH, type ConnectorResult, MAX_RESPONSE_BYTES, MAX_RESULT_BYTES, MAX_SLOTS, MAX_TRACE_BYTES, pollReplySchema, querySchema } from "./protocol.js";
+import { checkCall, LEVELS } from "./routes.js";
+
+// `node dist/index.js connector`: the private network connector (docs/design/027). It runs beside a GitLab that Moose
+// cannot reach, dials out to Moose, makes the calls of its route table with its own token and relays GitLab's webhook
+// as three fields. It never reads the bot's configuration.
+
+const WEBHOOK_PATH = "/gitlab/webhook";
+const MAX_WEBHOOK_BODY_BYTES = 5 * 1024 * 1024;
+/** A query whose poll was sent longer ago is dropped: no write may start after the reply's lease (60 s). */
+const STALE_POLL_MS = 30_000;
+const CALLS_PER_MINUTE = 600;
+/** For `/user` and for Moose, under GitLab's webhook timeout. */
+const WEBHOOK_CALL_MS = 4_000;
+
+const project = z.string().regex(/^[\w.-]+(\/[\w.-]+)+$/, "a project path such as group/project");
+const url = (protocol: RegExp) => z.url({ protocol }).transform((u) => u.replace(/\/+$/, ""));
+
+export const connectorSchema = z
+  .strictObject({
+    // allowHttp: a Moose on the same network. The key and the GitLab data travel in the clear.
+    moose: z.strictObject({ url: url(/^https?$/), allowHttp: z.boolean().default(false) }),
+    gitlab: z.strictObject({
+      // https only: every request carries the token.
+      url: url(/^https$/),
+      // No other project exists for Moose.
+      projects: z.array(project).min(1),
+      // The webhook's filter reads the bot's name, so `read` is always among them.
+      allow: z.array(z.enum(LEVELS)).refine((a) => a.includes("read"), "needs read"),
+      // Absent: Moose finds comments by polling alone.
+      webhook: z.strictObject({ port: z.number().int().min(0).max(65535).default(3003) }).optional(),
+    }),
+  })
+  .refine((c) => c.moose.allowHttp || c.moose.url.startsWith("https:"), {
+    path: ["moose", "url"],
+    message: "must be an https URL, or the key and GitLab's data travel in the clear (moose.allowHttp: true for a Moose on the same network)",
+  });
+
+export type ConnectorConfig = z.infer<typeof connectorSchema>;
+
+export interface ConnectorSecrets {
+  key: string;
+  token: string;
+  webhookSecret?: string;
+}
+
+export interface ConnectorOptions {
+  cfg: ConnectorConfig;
+  secrets: ConnectorSecrets;
+  log: Pick<Logger, "info" | "warn" | "error">;
+  signal: AbortSignal;
+  /** Tests only, as is `now`. */
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+export function createConnector(o: ConnectorOptions) {
+  const { cfg, secrets, log } = o;
+  const doFetch = o.fetch ?? fetch;
+  const now = o.now ?? Date.now;
+  const base = `${cfg.gitlab.url}/api/v4`;
+  const moose = `${cfg.moose.url}${CONNECTOR_PATH}`;
+  const projects = new Map(cfg.gitlab.projects.map((p) => [p.toLowerCase(), p]));
+  let windowStart = 0;
+  let calls = 0;
+
+  /** Makes one call, or refuses it. Never repeats it. */
+  async function answer(query: unknown, timeoutMs: number): Promise<ConnectorResult> {
+    const parsed = querySchema.safeParse(query);
+    const call = parsed.success ? checkCall(parsed.data, { base, projects: cfg.gitlab.projects, allow: cfg.gitlab.allow }) : { ok: false as const, reason: "not a query this version knows" };
+    if (!call.ok) {
+      // JSON keeps a path of the caller's choice on one line.
+      log.warn({ method: parsed.data?.method, path: parsed.data?.path.slice(0, 200), reason: call.reason, status: 403 }, "call refused");
+      return { status: 403, body: "" };
+    }
+    const method = parsed.data!.method;
+    const report = (status: number, extra: object = {}) => log.info({ method, row: call.row, project: call.project, mr: call.iid, status, ...extra }, "gitlab call");
+    if (now() - windowStart >= 60_000) [windowStart, calls] = [now(), 0];
+    if (++calls > CALLS_PER_MINUTE) {
+      report(429);
+      return { status: 429, retryAfterSec: Math.ceil((windowStart + 60_000 - now()) / 1000), body: "" };
+    }
+    // A write's answer that cannot be passed on may have happened: 502, which Moose takes for "maybe".
+    const tooLarge: ConnectorResult = { status: method === "GET" ? 413 : 502, body: "" };
+    try {
+      const res = await doFetch(call.url, {
+        method,
+        headers: { "private-token": secrets.token, ...(call.body !== undefined && { "content-type": "application/json" }) },
+        ...(call.body !== undefined && { body: call.body }),
+        // The token must not follow a redirect elsewhere.
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      report(res.status);
+      const retryAfter = Number(res.headers.get("retry-after"));
+      const extra = {
+        ...(/^\d{1,9}$/.test(res.headers.get("x-next-page") ?? "") && { nextPage: res.headers.get("x-next-page")! }),
+        ...(Number.isInteger(retryAfter) && retryAfter > 0 && retryAfter <= 86_400 && { retryAfterSec: retryAfter }),
+      };
+      if (!res.ok) {
+        await res.body?.cancel();
+        // Under 200 and 3xx do not get here: a redirect throws.
+        return { status: res.status >= 400 ? res.status : 502, ...extra, body: "" };
+      }
+      const body = await read(res, call.trace);
+      if (body === undefined) return tooLarge;
+      const result = { status: res.status, ...extra, body };
+      return Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES ? tooLarge : result;
+    } catch (err) {
+      report(502, { error: reason(err) });
+      return { status: 502, body: "" };
+    }
+  }
+
+  let self: Promise<GitlabUser> | undefined;
+  /** The token's account, for the webhook's filter. */
+  const me = () =>
+    (self ??= (async () => {
+      const res = await doFetch(`${base}/user`, { headers: { "private-token": secrets.token }, redirect: "error", signal: AbortSignal.timeout(WEBHOOK_CALL_MS) });
+      if (!res.ok) throw new Error(`GitLab: HTTP ${res.status}`);
+      return (await res.json()) as GitlabUser;
+    })().catch((err: unknown) => {
+      self = undefined;
+      throw new HttpError(503, "unavailable", `GitLab's API did not answer: ${reason(err)}`);
+    }));
+
+  const webhook: Route = async (req, res) => {
+    try {
+      if ((req.url ?? "/").split("?")[0] !== WEBHOOK_PATH) throw new HttpError(404, "not_found", "not found");
+      if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
+      if (!secrets.webhookSecret || !keyMatches(header(req, "x-gitlab-token"), secrets.webhookSecret)) throw new HttpError(401, "unauthorized", "missing or wrong X-Gitlab-Token");
+      const ref = await noteOf(await readBody(req, MAX_WEBHOOK_BODY_BYTES, 413), projects, me);
+      // 200 even when Moose cannot take it: GitLab disables a webhook that keeps failing, and Moose's reconciliation
+      // finds the comment.
+      if (ref) {
+        try {
+          const sent = await keyedPost(moose, secrets.key, doFetch)("/webhook", ref, AbortSignal.timeout(WEBHOOK_CALL_MS));
+          await sent.body?.cancel();
+          if (!sent.ok) throw new Error(`HTTP ${sent.status}`);
+          log.info({ ...ref }, "comment relayed");
+        } catch (err) {
+          log.warn({ ...ref, error: reason(err) }, "Moose did not take the comment; its polling finds it");
+        }
+      }
+      sendJson(res, { ok: true });
+    } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
+      if (err.status === 503) log.warn({ error: err.message }, "webhook not handled");
+      // The body may be unread.
+      res.setHeader("connection", "close");
+      sendJson(res, { detail: { code: err.code, message: err.message } }, err.status);
+    }
+  };
+
+  /** Polls Moose until `signal` aborts, then waits for the calls under way. */
+  const run = () =>
+    dialOut({
+      base: moose,
+      url: cfg.moose.url,
+      key: secrets.key,
+      slots: MAX_SLOTS,
+      reply: pollReplySchema,
+      log,
+      signal: o.signal,
+      now,
+      ...(o.fetch && { fetch: o.fetch }),
+      async handle(q, deliver, polledAt) {
+        if (now() - polledAt > STALE_POLL_MS) return log.warn({ id: q.id }, "query dropped: its poll was sent too long ago");
+        await deliver(q.id, await answer(q.query, q.timeoutMs));
+      },
+    });
+
+  return { webhook, run, answer };
+}
+
+/** The body of a response; undefined when it is over the limit. A job's log keeps its end. */
+async function read(res: Response, trace: boolean): Promise<string | undefined> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    chunks.push(chunk);
+    size += chunk.length;
+    if (!trace && size > MAX_RESPONSE_BYTES) return undefined;
+    while (trace && chunks.length > 1 && size - chunks[0]!.length >= MAX_TRACE_BYTES) size -= chunks.shift()!.length;
+  }
+  const all = Buffer.concat(chunks);
+  return (trace ? all.subarray(-MAX_TRACE_BYTES) : all).toString("utf8");
+}
+
+/** The config and secrets from the file and env; a string is what is wrong with them. */
+export function connectorEnv(env: NodeJS.ProcessEnv, readFile = (path: string) => readFileSync(path, "utf8")): { cfg: ConnectorConfig; secrets: ConnectorSecrets } | string {
+  if (!env.MOOSE_CONNECTOR_CONFIG) return "MOOSE_CONNECTOR_CONFIG is not set: the path of the connector's YAML file";
+  let file: unknown;
+  try {
+    file = parse(readFile(env.MOOSE_CONNECTOR_CONFIG));
+  } catch (err) {
+    return `cannot read ${env.MOOSE_CONNECTOR_CONFIG}: ${(err as Error).message}`;
+  }
+  const cfg = connectorSchema.safeParse(file);
+  if (!cfg.success) return `invalid connector config: ${cfg.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`;
+  const { MOOSE_CONNECTOR_KEY: key, GITLAB_TOKEN: token, GITLAB_WEBHOOK_SECRET: webhookSecret } = env;
+  if (!key || key.length < 32) return "MOOSE_CONNECTOR_KEY must be set, at least 32 characters";
+  if (!token) return "GITLAB_TOKEN is not set";
+  if (cfg.data.gitlab.webhook && (!webhookSecret || webhookSecret.length < 32)) return "gitlab.webhook needs GITLAB_WEBHOOK_SECRET, at least 32 characters";
+  return { cfg: cfg.data, secrets: { key, token, ...(webhookSecret && { webhookSecret }) } };
+}
+
+/** The `connector` command: runs until SIGTERM. */
+export async function connectorMain(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const log = pino({ level: env.LOG_LEVEL || "info" });
+  const usage = (message: string) => {
+    log.error({ exitCode: 2 }, message);
+    return 2;
+  };
+  if (argv.length) return usage("connector takes no arguments; it reads the environment");
+  const o = connectorEnv(env);
+  if (typeof o === "string") return usage(o);
+  const stop = new AbortController();
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => stop.abort());
+  const connector = createConnector({ ...o, log, signal: stop.signal });
+  const server = o.cfg.gitlab.webhook && createPortServer({ routes: { "/gitlab/": connector.webhook }, log, name: "gitlab webhook" });
+  await server?.listen(o.cfg.gitlab.webhook!.port);
+  log.info({ url: o.cfg.moose.url, projects: o.cfg.gitlab.projects, allow: o.cfg.gitlab.allow, webhookPort: o.cfg.gitlab.webhook?.port }, "connector started");
+  await connector.run();
+  await server?.close();
+  return 0;
+}

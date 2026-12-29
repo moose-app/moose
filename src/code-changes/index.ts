@@ -316,8 +316,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
         const zh = change.replyTo.lang === "zh";
         const status = /^GitLab: HTTP (\d{3})/.exec(error)?.[1];
         const code = status ? ` (HTTP ${status})` : "";
-        // As GitlabError.permanent: another attempt meets the same answer.
-        const why = ["400", "403", "422"].includes(status ?? "")
+        const why = new GitlabError("", Number(status)).permanent
           ? zh ? `GitLab 拒绝了发布${code}，修复原因之前再试也没有用` : `GitLab refused it${code}; asking again will not help until the cause is fixed`
           : error.startsWith("GitLab")
             ? zh ? `GitLab 持续失败${code}，请稍后再试` : `GitLab kept failing${code}; ask again later`

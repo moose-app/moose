@@ -16,9 +16,10 @@ spec:
 ---
 # The public entry peers dial out to (docs/design/015 §5.3): only /peers/v1/ and, with cluster
 # readers (docs/design/020), /clusters/v1/ and, with job runners (docs/design/019), /runners/v1/ and, with action
-# executors (docs/actions.md), /executors/v1/, never the Slack or O2 routes. The edge
+# executors (docs/actions.md), /executors/v1/ and, with private network connectors (docs/design/027),
+# /connectors/v1/, never the Slack or O2 routes. The edge
 # needs a proxy read timeout of at least 30 s (pull holds up to 20 s), a source allowlist and a per-key rate limit,
-# and with job runners to take request bodies of 16 MB on /runners/v1/.
+# and with job runners or connectors to take request bodies of 16 MB on /runners/v1/ and /connectors/v1/results/.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -46,6 +47,14 @@ spec:
                 port: { name: relay }
           {{- if include "moose.clusterReadersEnabled" . }}
           - path: /clusters/v1/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "moose.fullname" . }}-relay
+                port: { name: relay }
+          {{- end }}
+          {{- if include "moose.connectorsEnabled" . }}
+          - path: /connectors/v1/
             pathType: Prefix
             backend:
               service:

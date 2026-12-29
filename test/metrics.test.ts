@@ -67,6 +67,7 @@ describe("metrics", () => {
       'moose_shared_state_errors_total{op="admission"}': 0,
       'moose_shared_state_errors_total{op="peer_task"}': 0,
       'moose_shared_state_errors_total{op="cluster_read"}': 0,
+      'moose_shared_state_errors_total{op="connector"}': 0,
     });
     expect(page).toContain("# TYPE moose_shared_state_errors_total counter");
     expect(page.endsWith("\n")).toBe(true);

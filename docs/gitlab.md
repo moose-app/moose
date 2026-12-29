@@ -15,4 +15,53 @@ config:
 2. In each project add a webhook to `https://<host>/gitlab/webhook` with **Comments** events and, as its secret token, `GITLAB_WEBHOOK_SECRET` (at least 32 characters).
 3. In the chart set `networkPolicy.gitlab`, and `gitlabIngress` if GitLab cannot reach the `-gitlab` Service.
 
-Only listed projects are answered, and only for active members with `minAccessLevel`; others get silence and a log line. The webhook says only which comment to read: its author and text come from GitLab's API. Every `reconcileSec`, Moose also reads recently updated merge requests for comments whose webhook never arrived (up to 24 hours back after an outage). A comment is handled once; editing it does not run it again. `/metrics` has `moose_gitlab_events_total{via}` (`reconcile` counts missed webhooks), `moose_gitlab_denied_total`, `moose_gitlab_dead_total` and `moose_gitlab_reconcile_failures_total`; the time from arrival to handling is `moose_inbox_wait_seconds`. `/metrics` is on the agent port only, which exists with `o2Gateway`, `jobsApi` or an agent route and an LLM, or with the task or write-control API; without it these counts are only in the log. A comment whose handling fails (GitLab down or rate limiting) is retried for about two hours, then given up without a reply (at once if GitLab answers 400, 403 or 422); later comments on that merge request wait behind it.
+Only listed projects are answered, and only for active members with `minAccessLevel`; others get silence and a log line. The webhook says only which comment to read: its author and text come from GitLab's API. Every `reconcileSec`, Moose also reads recently updated merge requests for comments whose webhook never arrived (up to 24 hours back after an outage). A comment is handled once; editing it does not run it again. `/metrics` has `moose_gitlab_events_total{via}` (`reconcile` counts missed webhooks), `moose_gitlab_denied_total`, `moose_gitlab_dead_total` and `moose_gitlab_reconcile_failures_total`; the time from arrival to handling is `moose_inbox_wait_seconds`. `/metrics` is on the agent port only, which exists with `o2Gateway`, `jobsApi` or an agent route and an LLM, or with the task or write-control API; without it these counts are only in the log. A comment whose handling fails (GitLab down or rate limiting) is retried for about two hours, then given up without a reply (at once if GitLab answers 400, 403, 413 or 422); later comments on that merge request wait behind it.
+
+## A GitLab in a private network
+
+Where Moose cannot reach GitLab, a **connector** runs inside the private network, dials out to Moose's relay and makes a fixed set of calls for it: read, and comment ([design 027](design/027-private-network-connector.md)). It holds the GitLab token; Moose holds none. It cannot approve, merge, push or change settings, and code changes (`fix`) are not available through it yet. Diffs, files and CI plan logs of reviewed merge requests reach Moose: use it only where they may.
+
+In Moose:
+
+```yaml
+config:
+  connectors:
+    site1: { keyFromEnv: MOOSE_CONNECTOR_SITE1_KEY }     # >= 32 characters; nextKeyFromEnv while rotating
+  gitlab:
+    baseUrl: https://gitlab.example.com                  # for links; Moose does not connect
+    projects: [group/project]
+    via: site1
+    # reconcileSec: 60                                   # without a webhook
+```
+
+`GITLAB_TOKEN` and `GITLAB_PUBLISH_TOKEN` must be unset. The relay port (3002) opens: set `networkPolicy.peerRelay` and, if the connector comes from outside the cluster, `peerRelay.ingress`, whose edge must allow the site's address, hold a request for 30 s and take 16 MB on `/connectors/v1/results/`.
+
+Inside, install `deploy/helm/connector` (the Moose image) with a Secret holding `MOOSE_CONNECTOR_KEY` (the same value), `GITLAB_TOKEN` (`api`, or `read_api` with `allow: [read]`) and `GITLAB_WEBHOOK_SECRET`:
+
+```yaml
+config:
+  moose: { url: https://relay.example.com }
+  gitlab:
+    url: https://gitlab.example.com                      # https only
+    projects: [group/project]                            # no other project exists for Moose
+    allow: [read, comment]
+    webhook: { port: 3003 }                              # `webhook: null`: polling alone
+networkPolicy:
+  webhookFrom: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress } } }]
+```
+
+A private certificate authority goes in `caConfigMap`; an outbound proxy in `extraEnv` (`NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY`, and `NO_PROXY` with the GitLab host, or calls to GitLab go to the proxy too). Point the project's **Comments** webhook at `https://<connector>/gitlab/webhook` with `GITLAB_WEBHOOK_SECRET` as its secret token. Only the project, merge request and note ids go on to Moose. If Moose does not take one, GitLab still gets 200 (so that it does not disable the webhook) and reconciliation finds the comment within `reconcileSec`.
+
+Run the same version as Moose: the route table is shared code, and a call the connector does not know is refused for good. To upgrade, upgrade the connector first, then Moose; roll back in the reverse order. Each connector Pod makes at most 600 GitLab calls a minute, so two replicas allow 1200. A list page over 8 MB is read again in smaller pages. If one diff is still over it, `@moose review` answers that the merge request is too large; a review context source that cannot be read is left out. A single discussion that large blocks its merge request: comments in it and in later discussions get no reply, and a review cannot be posted there.
+
+Jobs do not go through the connector: a runner reaches GitLab itself. With `via`, every `jobQueue` runner must state its `hosts`, or Moose does not start, so that no runner outside takes a private job by default. Give `gitlab` to runners inside the private network only:
+
+```yaml
+config:
+  jobQueue:
+    runners:
+      review-cloud: { keyFromEnv: MOOSE_REVIEW_CLOUD_KEY, kinds: [review], hosts: [github] }
+      review-site: { keyFromEnv: MOOSE_REVIEW_SITE_KEY, kinds: [review], hosts: [gitlab] }
+```
+
+`/metrics` has `moose_connector_up{connector}` and `moose_connector_calls_total{connector,outcome}` (`ok`, `rejected`, `not_sent`, `unsure`); the connector logs one line per call: method, route, project, merge request and status.

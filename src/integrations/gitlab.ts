@@ -5,6 +5,8 @@ import { ForgeError } from "./forge-error.js";
 const TIMEOUT_MS = 10_000;
 const PER_PAGE = 100;
 const MAX_PAGES = 100;
+/** Tried in turn when a page is too large (413, docs/design/027 §4). Each divides the one before. */
+const PAGE_SIZES = [PER_PAGE, 20, 5, 1];
 
 export interface GitlabUser {
   id: number;
@@ -216,11 +218,27 @@ export class GitlabApi {
   }
 
   private async *pages<T>(url: string): AsyncGenerator<T[]> {
-    for (let page = "1", n = 0; page; n++) {
-      if (n >= MAX_PAGES) throw new GitlabError(`GitLab: more than ${MAX_PAGES} pages`, undefined, undefined, true);
-      const r = await this.call<T[]>(`${url}${url.includes("?") ? "&" : "?"}per_page=${PER_PAGE}&page=${page}`);
+    let size = 0;
+    // A page counts as its full size, however many items it held; a 413 and its retry count as nothing.
+    for (let page = "1", asked = 0; page; ) {
+      // Named as too large, so that whoever asked is told.
+      if (asked >= MAX_PAGES * PER_PAGE) throw new GitlabError(`GitLab: HTTP 413 (more than ${MAX_PAGES * PER_PAGE} items)`, 413);
+      let r: { body: T[]; nextPage: string };
+      try {
+        r = await this.call<T[]>(`${url}${url.includes("?") ? "&" : "?"}per_page=${PAGE_SIZES[size]}&page=${page}`);
+      } catch (err) {
+        if (!(err instanceof GitlabError && err.status === 413) || size === PAGE_SIZES.length - 1) throw err;
+        // The same first item, in smaller pages.
+        page = String((Number(page) - 1) * (PAGE_SIZES[size]! / PAGE_SIZES[++size]!) + 1);
+        continue;
+      }
+      asked += PAGE_SIZES[size]!;
       yield r.body;
       page = r.nextPage;
+      // Past the large items: back to a larger size where its pages line up.
+      const larger = PAGE_SIZES[size - 1];
+      const read = (Number(page) - 1) * PAGE_SIZES[size]!;
+      if (page && larger && read % larger === 0) [page, size] = [String(read / larger + 1), size - 1];
     }
   }
 

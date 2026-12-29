@@ -202,7 +202,15 @@ export function createReview(o: ReviewOptions) {
     const zh = lang === "zh";
     const mr = await api.mergeRequest(project, c.iid);
     if (mr?.state !== "opened" || !mr.sha) return wording(project, zh ? "这个 MR 已经合并或关闭。" : "This merge request is merged or closed.");
-    const queued = await enqueue({ project, iid: c.iid, sha: mr.sha, title: mr.title ?? "", ask: { discussionId: c.discussion.id, lang, noteId: c.note.id } });
+    let queued: "queued" | "running";
+    try {
+      queued = await enqueue({ project, iid: c.iid, sha: mr.sha, title: mr.title ?? "", ask: { discussionId: c.discussion.id, lang, noteId: c.note.id } });
+    } catch (err) {
+      // Otherwise the comment is given up, and whoever asked hears nothing.
+      if (!(err instanceof ForgeError && err.status === 413)) throw err;
+      log.warn({ project, iid: c.iid, err: err.message }, "review not started: the merge request is too large to read");
+      return wording(project, zh ? "这个 MR 太大，我读不下来，没有启动评审。" : "This merge request is too large for me to read, so I started no review.");
+    }
     if (queued === "running") return zh ? "当前提交的评审已经在进行中。" : "A review of this commit is already running.";
     return zh ? `开始评审 \`${mr.sha.slice(0, 8)}\`，完成后在这里给出结果。` : `Reviewing \`${mr.sha.slice(0, 8)}\`; the result will be posted here.`;
   }

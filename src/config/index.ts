@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
 import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
+import { connectorsIssues, connectorsSchema } from "./connectors.js";
 import { reviewIssues, reviewSchema } from "./review.js";
 import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
 import { githubSchema } from "./github.js";
@@ -674,6 +675,8 @@ const fileSchema = z.object({
   // Clusters whose read-only component dials out to the relay port, for the k8s_read tool (docs/design/020-cluster-reader.md).
   clusterReaders: clusterReadersSchema(RUN_SOURCES),
   jobQueue: jobQueueSchema,
+  // Private network connectors that dial out to the relay port (docs/design/027).
+  connectors: connectorsSchema,
   tasksApi: tasksApiSchema,
   handover: handoverSchema,
   incidentRecord: incidentRecordSchema,
@@ -892,7 +895,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...connectorsIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();
@@ -963,13 +966,13 @@ const fileSchema = z.object({
   }
   if (cfg.gitlab) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
-    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0;
+    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.gitlab.port)) ctx.addIssue({ code: "custom", path: ["gitlab", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
   if (cfg.github) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["github"], message: "needs database: events are queued in PostgreSQL" });
-    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0;
+    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(cfg.gitlab ? [cfg.gitlab.port] : []), ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.github.port)) ctx.addIssue({ code: "custom", path: ["github", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
@@ -994,7 +997,7 @@ const fileSchema = z.object({
     if (cfg.o2Gateway.port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["o2Gateway", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
   }
   // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or executor, or a runner uses it.
-  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0) {
+  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
@@ -1028,6 +1031,8 @@ export interface Secrets {
   executorKeys?: Record<string, string[]>;
   /** Keys and job kinds of each job queue runner (jobQueue.runners). */
   runners?: ReturnType<typeof runnerAccess>;
+  /** Each private network connector's keys. */
+  connectorKeys?: Record<string, string[]>;
   /** Keys of the task API's callers (tasksApi.callers). */
   tasksApiKeys?: Record<string, string[]>;
   /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
@@ -1040,8 +1045,8 @@ export interface Secrets {
   redisUrl?: string;
   /** From database.urlFromEnv; set when the database is configured. */
   databaseUrl?: string;
-  /** GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET; set when gitlab is configured. */
-  gitlab?: { token: string; webhookSecret: string };
+  /** GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET; set when gitlab is configured. With `gitlab.via`: no token. */
+  gitlab?: { token?: string; webhookSecret?: string };
   /** GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET; set when github is configured. */
   github?: { privateKey: string; webhookSecret: string };
   /** GITLAB_PUBLISH_TOKEN, the account that pushes and opens merge requests; set when codeChanges is configured. */
@@ -1064,10 +1069,23 @@ function parseJsonEnv(key: string, value: string): unknown {
   }
 }
 
-function gitlabSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
+function webhookSecretFrom(env: NodeJS.ProcessEnv): string {
   const webhookSecret = required(env, "GITLAB_WEBHOOK_SECRET");
   if (webhookSecret.length < 32) throw new Error("gitlab: the secret in GITLAB_WEBHOOK_SECRET must be at least 32 characters");
+  return webhookSecret;
+}
+
+function gitlabSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
+  const webhookSecret = webhookSecretFrom(env);
   return { token: required(env, "GITLAB_TOKEN"), webhookSecret };
+}
+
+/** The connector holds the tokens: one here would be a way into the private GitLab that its limits do not cover. */
+function viaSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
+  for (const name of ["GITLAB_TOKEN", "GITLAB_PUBLISH_TOKEN"]) {
+    if (env[name]) throw new Error(`gitlab.via: ${name} must not be set for Moose; the connector holds GitLab's token`);
+  }
+  return env.GITLAB_WEBHOOK_SECRET ? { webhookSecret: webhookSecretFrom(env) } : {};
 }
 
 function githubSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["github"]> {
@@ -1269,6 +1287,12 @@ export function loadConfig(
     [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat()],
     "actions.clusters",
   );
+  const connectorKeyMap = clusterKeys(
+    env,
+    file.connectors,
+    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat()],
+    "connectors",
+  );
   const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
@@ -1292,7 +1316,8 @@ export function loadConfig(
       peerSigning: peerSigningKeys,
       clusterKeys: clusterKeyMap,
       executorKeys: executorKeyMap,
-      runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat()]),
+      runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),
+      connectorKeys: connectorKeyMap,
       tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
         o2AgentKey,
         ...Object.values(jobKeyMap ?? {}),
@@ -1300,13 +1325,14 @@ export function loadConfig(
         ...Object.values(peerKeyMap ?? {}).flat(),
         ...Object.values(clusterKeyMap).flat(),
         ...Object.values(executorKeyMap).flat(),
+        ...Object.values(connectorKeyMap).flat(),
         ...Object.values(file.jobQueue.runners).flatMap((r) => [env[r.keyFromEnv], r.nextKeyFromEnv ? env[r.nextKeyFromEnv] : undefined]),
       ]),
       requesterSigning: requesterSigningKeys,
       ...(confluence && { confluence }),
       ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
       ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
-      ...(file.gitlab && { gitlab: gitlabSecrets(env) }),
+      ...(file.gitlab && { gitlab: file.gitlab.via === undefined ? gitlabSecrets(env) : viaSecrets(env) }),
       ...(file.github && { github: githubSecrets(env) }),
       ...(file.codeChanges && { gitlabPublishToken: publishToken(env) }),
     },

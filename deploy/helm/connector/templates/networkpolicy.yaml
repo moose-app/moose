@@ -1,0 +1,39 @@
+{{- if .Values.networkPolicy.enabled }}
+# Ingress: only the webhook port, from those listed. Egress: DNS, GitLab and the relay.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "connector.fullname" . }}
+  labels: {{- include "connector.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "connector.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- with .Values.config.gitlab.webhook }}
+  ingress:
+    {{- /* An empty `from` would let every source in. */}}
+    {{- if not $.Values.networkPolicy.webhookFrom }}{{ fail "networkPolicy.webhookFrom needs at least one peer (who posts GitLab's webhooks) with config.gitlab.webhook" }}{{ end }}
+    - from: {{- toYaml $.Values.networkPolicy.webhookFrom | nindent 8 }}
+      ports:
+        - { port: {{ .port }}, protocol: TCP }
+  {{- end }}
+  egress:
+    {{- /* An empty `to` or `ports` would allow every one. */}}
+    {{- if or (not .Values.networkPolicy.dns) (not .Values.networkPolicy.egressCidrs) (not .Values.networkPolicy.egressPorts) }}{{ fail "networkPolicy.dns, egressCidrs and egressPorts need at least one entry each" }}{{ end }}
+    - to: {{- toYaml .Values.networkPolicy.dns | nindent 8 }}
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        {{- range .Values.networkPolicy.egressCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+            {{- if eq . "0.0.0.0/0" }}
+            except: [169.254.0.0/16]
+            {{- end }}
+        {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.egressPorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+{{- end }}

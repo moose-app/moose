@@ -538,8 +538,8 @@
     {
       "id": "clusterreader",
       "type": "external",
-      "label": "Cluster reader",
-      "sublabel": "one per cluster · read-only",
+      "label": "Reader · connector",
+      "sublabel": "clusters · private GitLab",
       "pos": [
         220,
         720

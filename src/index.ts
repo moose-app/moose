@@ -1,7 +1,8 @@
 // `node dist/index.js fire <routine> ...` is a routine's CronJob: it only calls the bot's internal API and never
 // reads the bot's configuration, so nothing of the bot is loaded for it. `catalog-check <path>` validates a service
 // catalog in CI and reads only its files. `cluster-reader` is a cluster's read-only component
-// (docs/design/020-cluster-reader.md) and `action-executor` its one writer (docs/actions.md), just as separate, and `migrate` applies the database migrations. Without
+// (docs/design/020-cluster-reader.md) and `action-executor` its one writer (docs/actions.md), just as separate, `connector` is a private network's
+// way to Moose (docs/design/027), and `migrate` applies the database migrations. Without
 // arguments: the bot.
 import { pino } from "pino";
 import { loadAwsSecretsEnv } from "./config/aws-secrets.js";
@@ -31,6 +32,9 @@ if (process.argv[2] === "migrate") {
 } else if (process.argv[2] === "action-executor") {
   const { actionExecutorMain } = await import("./action-executor/executor.js");
   process.exit(await actionExecutorMain(process.argv.slice(3), env));
+} else if (process.argv[2] === "connector") {
+  const { connectorMain } = await import("./connector/connector.js");
+  process.exit(await connectorMain(process.argv.slice(3), env));
 } else if (process.argv[2] === "cluster-reader") {
   const { clusterReaderMain } = await import("./cluster-reader/reader.js");
   process.exit(await clusterReaderMain(process.argv.slice(3), env));

@@ -110,7 +110,8 @@ config:
   # PostgreSQL for process state (docs/database.md). The URL, of the runtime account, comes from the Secret.
   # database: { urlFromEnv: DATABASE_URL, poolSize: 10 }
   # GitLab merge request comments (docs/gitlab.md). Needs database; Secret: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET. Set
-  # networkPolicy.gitlab with it, and add GitLab to networkPolicy.egress when that is set.
+  # networkPolicy.gitlab with it, and add GitLab to networkPolicy.egress when that is set. With gitlab.via, a connector
+  # reaches GitLab instead: see docs/gitlab.md.
   # gitlab: { baseUrl: "https://gitlab.example.com", projects: [group/project] }
   # GitHub pull request comments and review, as a GitHub App (docs/github.md). Needs database; Secret:
   # GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET. Set networkPolicy.github with it, and add GitHub to
@@ -189,7 +190,9 @@ routinesJob:
 # nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
 # and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating), and with config.jobQueue
 # each runner's (keyFromEnv, and nextKeyFromEnv while rotating; a runner claims jobs of the code hosts in its hosts,
-# [github, gitlab] when unset), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET,
+# [github, gitlab] when unset, and stated with config.gitlab.via), with config.connectors each connector's key (keyFromEnv, and nextKeyFromEnv while
+# rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET (with config.gitlab.via: no GITLAB_TOKEN, and
+# GITLAB_WEBHOOK_SECRET only if GitLab also posts to Moose directly),
 # with config.github GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET,
 # and with config.codeChanges GITLAB_PUBLISH_TOKEN, and with config.actions each executor's key
 # (clusters.<name>.executor.keyFromEnv, and nextKeyFromEnv while rotating).
@@ -300,7 +303,8 @@ networkPolicy:
   # Required while any peer's state is not off or a cluster reader is configured (add the readers' sources): an empty
   # list would block them all.
   peerRelay: []
-  # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab.
+  # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab, unless config.gitlab.via is set
+  # and GitLab does not post here directly.
   gitlab: []
   # Peers of the GitHub webhook port, likewise. Required with config.github.
   github: []

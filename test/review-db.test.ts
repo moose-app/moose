@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { reviewSchema } from "../src/config/review.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
-import type { GitlabNote } from "../src/integrations/gitlab.js";
+import { GitlabError, type GitlabNote } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { gitlabReplySender } from "../src/replies/gitlab.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
@@ -56,7 +56,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
   });
 
   /** Moose with a GitLab of merge requests that each add app.py. */
-  function setup(o: { mode?: string; visibility?: string } = {}) {
+  function setup(o: { mode?: string; visibility?: string; github?: boolean } = {}) {
     const gl = {
       content: V1,
       head: "a".repeat(40),
@@ -111,6 +111,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     const review = createReview({
       cfg: reviewSchema.parse({ mode: o.mode ?? "auto", projects: ["a/b"], context: { incidents: true } }),
       gitlabUrl: "https://gitlab.example.com",
+      ...(o.github && { github: { webUrl: "https://github.com", repos: ["a/b"] } }),
       api: api as never,
       db,
       jobs,
@@ -159,6 +160,17 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     const states = async () => (await rows<{ header: string; state: string }>("SELECT header, state FROM review_findings ORDER BY header, state")).map((r) => `${r.header}:${r.state}`);
     return { gl, api, review, ask, push, run, complete, handle, deliver, bodies, inline, summary, replies, states };
   }
+
+  it("tells whoever asked that a merge request is too large to read", async () => {
+    const s = setup();
+    s.api.diffs = async () => {
+      throw new GitlabError("GitLab: HTTP 413", 413);
+    };
+    expect(await s.ask()).toMatch(/merge request is too large for me to read/);
+    const github = setup({ github: true });
+    github.api.diffs = s.api.diffs;
+    expect(await github.ask()).toMatch(/pull request is too large for me to read/);
+  });
 
   it("comments on two problems that share a line, and on each only once", async () => {
     const s = setup();
