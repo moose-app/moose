@@ -109,7 +109,7 @@ In Moose, a `fetch` for the connector submits the request, waits for the result 
 | Time for one call, end to end | 10 s, as `GitlabApi` allows now; the connector's own GitLab request gets 1 s less than what is left |
 | Results received at once, per connector and Pod | 4; more answers 429, which the connector sends again |
 | Response body | 8 MB, and 16 MB as the result's JSON; a job trace is cut to its last 2 MB; more answers 413 for a GET, 502 for a write (it may have happened) |
-| A list page answered 413 | asked for again with `per_page` 20, 5, then 1, from the same item; still too large is permanent, as are more than 10,000 items. For diffs and review context, `@bot review` says the merge request is too large; a comment whose own discussion cannot be read gets no reply |
+| A list page answered 413 | asked for again with `per_page` 20, 5, then 1, from the same item; still too large is permanent, as are more than 10,000 items. For diffs, `@bot review` says the merge request is too large; a review context source is left out. One oversized discussion blocks replies to it and every later discussion, and posting a review |
 | Request body | 512 KB (8 MB from phase 3) |
 | Queries waiting per connector | 20 |
 
