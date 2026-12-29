@@ -1,12 +1,13 @@
 import { PgIdentities } from "../src/identity/store.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { ServerResponse } from "node:http";
+import { EventEmitter } from "node:events";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import formatsPlugin from "ajv-formats";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { loadConfig } from "../src/config/index.js";
 import { Database, DatabaseUnavailable, pgTx } from "../src/db/index.js";
@@ -79,6 +80,71 @@ it("answers `tasks` by trigger, to the sender alone, and never by the model", as
   expect(sent).toEqual([["U1", "ran tasks"]]);
 });
 
+it("reads nothing once the last stream left, and misses no change for one that joins before the next read", async () => {
+  vi.useFakeTimers();
+  let reads = 0;
+  let changed: unknown[] = [];
+  const api = createTasksApi({
+    keys: { console: [KEY] },
+    cfg: { routines: {}, jobQueue: { runners: {} } } as never,
+    db: { transaction: async (fn) => fn({} as Tx) },
+    tasks: { changed: async () => (reads++, changed) } as never,
+    log: quiet,
+    streamMs: 100,
+  });
+  const open = async () => {
+    const sent: string[] = [];
+    const res = Object.assign(new EventEmitter(), { headersSent: false, writeHead: () => (res.headersSent = true), write: (text: string) => sent.push(text), end: () => {} });
+    await api.route({ url: "/api/v1/stream", method: "GET", headers: { authorization: `Bearer ${KEY}` } } as IncomingMessage, res as never);
+    expect(sent).toEqual(["event: ready\ndata: {}\n\n"]);
+    return { sent, leave: () => res.emit("close") };
+  };
+  try {
+    const first = await open();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reads).toBe(2);
+    first.leave();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toBe(2);
+
+    const second = await open();
+    second.leave();
+    const third = await open();
+    changed = [{ id: "a" }];
+    await vi.advanceTimersByTimeAsync(100);
+    expect(third.sent.slice(1)).toEqual(['event: task\ndata: {"id":"a"}\n\n']);
+    expect(second.sent).toHaveLength(1);
+  } finally {
+    api.stop();
+    vi.useRealTimers();
+  }
+});
+
+it("reads again for the next stream when the only client left during the first read", async () => {
+  let reads = 0;
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const api = createTasksApi({
+    keys: { console: [KEY] },
+    cfg: { routines: {}, jobQueue: { runners: {} } } as never,
+    db: { transaction: async (fn) => fn({} as Tx) },
+    tasks: { changed: async () => (++reads === 1 && (await held), []) } as never,
+    log: quiet,
+  });
+  const open = () => {
+    const res = Object.assign(new EventEmitter(), { headersSent: false, destroyed: false, writeHead: () => (res.headersSent = true), write: () => true, end: () => {} });
+    return { res, done: api.route({ url: "/api/v1/stream", method: "GET", headers: { authorization: `Bearer ${KEY}` } } as IncomingMessage, res as never) };
+  };
+  const first = open();
+  first.res.destroyed = true;
+  first.res.emit("close");
+  release();
+  await first.done;
+  await open().done;
+  expect(reads).toBe(2);
+  api.stop();
+});
+
 // MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
 const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
@@ -135,7 +201,6 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       db,
       tasks,
       log: quiet,
-      streamMs: 100,
     });
     port = createPortServer({ routes: { "/api/v1/": api.route }, log: quiet, name: "test" });
     await port.listen(0, "127.0.0.1");
@@ -320,21 +385,24 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
 
   it("pushes a changed task to the stream within seconds", async () => {
     const { id, sessionId } = await task();
-    const abort = new AbortController();
-    const res = await fetch(`${base}/stream`, { headers: { authorization: `Bearer ${KEY}` }, signal: abort.signal });
-    const reader = res.body!.getReader();
-    let text = "";
-    const until = async (part: string) => {
-      while (!text.includes(part)) text += new TextDecoder().decode((await reader.read()).value);
-    };
-    await until("event: ready");
-    const started = Date.now();
-    await enqueue(sessionId);
-    await until("event: task");
-    await until('"state":"queued"');
-    expect(text).toContain(id);
-    expect(Date.now() - started).toBeLessThan(5000);
-    abort.abort();
+    await withApi(
+      (_n, run) => run(),
+      async (at) => {
+        const res = await fetch(`${at}/stream`, { headers });
+        const reader = res.body!.getReader();
+        let text = "";
+        const until = async (part: string) => {
+          while (!text.includes(part)) text += new TextDecoder().decode((await reader.read()).value);
+        };
+        await until("event: ready");
+        const started = Date.now();
+        await enqueue(sessionId);
+        await until("event: task");
+        await until('"state":"queued"');
+        expect(text).toContain(id);
+        expect(Date.now() - started).toBeLessThan(5000);
+      },
+    );
   });
 
   /** `tasks` commands from a Slack account with `identity`, a company member unless told otherwise. */
@@ -509,13 +577,22 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     expect((await sql("SELECT state FROM inbox_events WHERE session_id = $1 ORDER BY seq", [b.sessionId])).rows.map((r) => r.state)).toEqual(["dead", "done"]);
   });
 
-  /** An API of its own on a database whose transactions a test can hold back or fail. */
+  /**
+   * An API of its own on a database whose transactions a test can hold back or fail. It returns with its streams ended
+   * and no read running: one left over would deadlock with the next test's TRUNCATE.
+   */
   async function withApi(transaction: <T>(n: number, run: () => Promise<T>) => Promise<T>, test: (base: string, api: ReturnType<typeof createTasksApi>) => Promise<void>) {
     let n = 0;
+    const running = new Set<Promise<unknown>>();
+    const tracked = <T>(fn: (t: Tx) => Promise<T>) => {
+      const done = db.transaction(fn);
+      running.add(done);
+      return done.finally(() => running.delete(done));
+    };
     const own = createTasksApi({
       keys: { console: [KEY] },
       cfg: { routines: {}, jobQueue: { runners: {} } },
-      db: { transaction: <T>(fn: (t: Tx) => Promise<T>) => transaction(++n, () => db.transaction(fn)) },
+      db: { transaction: <T>(fn: (t: Tx) => Promise<T>) => transaction(++n, () => tracked(fn)) },
       tasks,
       log: quiet,
       streamMs: 20,
@@ -527,6 +604,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     } finally {
       own.stop();
       await server.close(10);
+      await Promise.allSettled(running);
     }
   }
   const headers = { authorization: `Bearer ${KEY}`, "x-moose-actor": "alex" };

@@ -87,7 +87,8 @@ export function createTasksApi(o: TasksApiOptions) {
     if (timer || stopped || streams.size === 0) return;
     timer = setTimeout(async () => {
       try {
-        await push();
+        // The last stream may have left since the timer was set.
+        if (streams.size > 0) await push();
       } catch (err) {
         log.warn({ err: (err as Error).message }, "task stream could not read the tasks");
         // Changes older than the window are not read again: the clients reconnect and list.
@@ -118,6 +119,8 @@ export function createTasksApi(o: TasksApiOptions) {
       snapshot = undefined;
       throw err;
     }
+    // No timer runs to clear it when the only client left during the first read.
+    if (streams.size === 0 && !timer) snapshot = undefined;
     if (res.destroyed || stopped) return void (streams.delete(res), res.destroyed || sendJson(res, { detail: { code: "shutting_down", message: "shutting down; ask again" } }, 503));
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no" });
     res.write("event: ready\ndata: {}\n\n");
