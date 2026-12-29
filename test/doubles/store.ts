@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseUnavailable, inTransaction, Tx, type Transactor } from "../../src/db/tx.js";
 import { LeaseLost, type Json } from "../../src/store/index.js";
 import type { Inbox, InboxEvent, NewEvent, SessionLease } from "../../src/store/inbox.js";
-import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobKind, type JobLease, type NewJob, type WorkspaceJobs } from "../../src/store/jobs.js";
+import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type NewJob, type WorkspaceJobs } from "../../src/store/jobs.js";
 import type { ChannelRoom, NewReply, Reply, ReplyLease, ReplyOutbox, Receipt } from "../../src/store/replies.js";
 import { KeyTaken, type Sessions } from "../../src/store/sessions.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timer, type Timers } from "../../src/store/timers.js";
@@ -369,11 +369,12 @@ export class MemoryWorkspaceJobs implements WorkspaceJobs {
     return [...this.rows.values()].filter((r) => r.sessionId === sessionId).map(jobOf);
   }
 
-  async claim(tx: Tx, o: { kind: JobKind; runnerId: string; ttlMs: number }) {
+  async claim(tx: Tx, o: { kind: JobKind; runnerId: string; ttlMs: number; hosts?: readonly JobHost[] | undefined }) {
     this.db.use(tx);
     const now = Date.now();
+    const host = (spec: Json) => ((spec as { provider?: JobHost } | null)?.provider ?? "gitlab");
     const row = [...this.rows.values()].find(
-      (r) => r.kind === o.kind && (r.state === "queued" || (r.state === "running" && r.expiresAt <= now && r.attempts < MAX_JOB_ATTEMPTS)),
+      (r) => r.kind === o.kind && (o.hosts?.includes(host(r.spec)) ?? true) && (r.state === "queued" || (r.state === "running" && r.expiresAt <= now && r.attempts < MAX_JOB_ATTEMPTS)),
     );
     if (!row) return undefined;
     Object.assign(row, { state: "running", runnerId: o.runnerId, attempts: row.attempts + 1, epoch: row.epoch + 1, expiresAt: now + o.ttlMs });

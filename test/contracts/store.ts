@@ -497,6 +497,33 @@ export function workspaceJobsContract(make: Make<WorkspaceJobs>) {
       expect(got.every((c) => c.job.kind === "code")).toBe(true);
     });
 
+    it("gives a runner only jobs of its hosts, on a retry and to concurrent callers too", async () => {
+      const { run } = await open(make);
+      const review = (spec: NewJob["spec"]) => run((s, tx) => s.enqueue(tx, { ...job(randomUUID(), "review"), spec }));
+      const of = (hosts: ("github" | "gitlab")[], ttlMs = TTL) => run((s, tx) => s.claim(tx, { kind: "review", runnerId: hosts.join(), ttlMs, hosts }));
+      // The older job is GitHub's; a spec without a provider is GitLab's.
+      const github = await review({ provider: "github" });
+      const gitlab = await review({ goal: "review" });
+      expect((await of(["gitlab"], SHORT))!.job.id).toBe(gitlab.id);
+      expect(await of(["gitlab"])).toBeUndefined();
+      expect((await of(["github"], SHORT))!.job.id).toBe(github.id);
+      await lapse();
+      // Both leases ran out: each is retried by its own host's runner.
+      expect((await of(["github"]))!.job.id).toBe(github.id);
+      expect(await of(["github"])).toBeUndefined();
+      expect((await of(["gitlab"]))!.job.id).toBe(gitlab.id);
+
+      const more = [await review({}), await review({ provider: "github" })];
+      const claims = await Promise.all([of(["github"]), of(["github"]), of(["gitlab"]), of(["gitlab"])]);
+      expect(claims.map((c) => c?.job.id).filter(Boolean).sort()).toEqual(more.map((j) => j.id).sort());
+      expect(claims.slice(0, 2).map((c) => c?.job.id)).toContain(more[1]!.id);
+
+      // Both hosts, or none named: any job, oldest first.
+      const last = [await review({ provider: "github" }), await review({})];
+      expect((await of(["github", "gitlab"]))!.job.id).toBe(last[0]!.id);
+      expect((await run((s, tx) => s.claim(tx, { kind: "review", runnerId: "r", ttlMs: TTL })))!.job.id).toBe(last[1]!.id);
+    });
+
     it("keeps a job whose runner heartbeats", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.enqueue(tx, job(randomUUID())));

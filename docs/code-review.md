@@ -68,6 +68,7 @@ config:
   jobQueue:
     runners:
       review01: { keyFromEnv: MOOSE_REVIEW01_KEY, kinds: [review] }
+      # hosts: [github] or [gitlab] limits a runner to one code host's jobs; default both
 ```
 
 - It needs `database`, `gitlab` or `github`, and a `jobQueue` runner of kind `review`. `projects` names GitLab projects
@@ -75,6 +76,7 @@ config:
 - `GITLAB_TOKEN` is Moose's comment account. It must **not** be able to merge: protect the target branches so that only
   people's roles merge. To resolve its own discussions it needs the Developer role.
 - The runner has its own read-only GitLab token and model key, and for GitHub a read-only token too.
+- A runner claims only jobs of its `hosts`. Startup refuses a project whose host no `review` runner serves. It does not check jobs already queued: before you narrow `hosts` or remove a host, let its queue drain, or cancel those tasks.
 
 ## On GitHub
 

@@ -131,7 +131,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     db = new Database({ url: url.href, poolSize: 8, queryTimeoutMs: 20_000, log: quiet, migrationsDir: MIGRATIONS_DIR });
     api = createTasksApi({
       keys: { console: [KEY] },
-      cfg: { routines: {}, jobQueue: { runners: { "coder-1": { keyFromEnv: "X", kinds: ["code"] } } } },
+      cfg: { routines: {}, jobQueue: { runners: { "coder-1": { keyFromEnv: "X", kinds: ["code"], hosts: ["gitlab"] } } } },
       db,
       tasks,
       log: quiet,

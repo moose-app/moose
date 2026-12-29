@@ -6,7 +6,7 @@ import { header, HttpError, keyMatches, readBody, sendJson, type Route } from ".
 import { DatabaseUnavailable } from "../db/tx.js";
 import type { Inbox } from "../store/inbox.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
-import type { Job, JobKind } from "../store/jobs.js";
+import type { Job, JobHost, JobKind } from "../store/jobs.js";
 import type { JobStore } from "./pg-store.js";
 import { claimRequestSchema, completeRequestSchema, GRACE_MS, HEARTBEAT_SEC, heartbeatRequestSchema, LEASE_MS, MAX_RESULT_BYTES, POLL_WAIT_MS, RUNNER_PATH } from "./protocol.js";
 
@@ -27,6 +27,8 @@ export interface RunnerAccess {
   /** The current key and, during a rotation, the next. */
   keys: readonly string[];
   kinds: readonly JobKind[];
+  /** Absent: every host. */
+  hosts?: readonly JobHost[];
 }
 
 export interface JobQueueOptions {
@@ -130,7 +132,7 @@ export function createJobQueue(o: JobQueueOptions) {
       // Checked before each claim: a job handed to a closed connection would sit out its lease.
       if (closed()) return undefined;
       if (o.isDraining()) throw new HttpError(503, "shutting_down", "shutting down; ask again", 1);
-      const got = await takeover(async (tx) => ((await o.mayClaim(tx)) ? jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs }) : undefined));
+      const got = await takeover(async (tx) => ((await o.mayClaim(tx)) ? jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs, hosts: o.runners[runner]!.hosts }) : undefined));
       if (got) {
         const { job, lease } = got;
         log.info({ jobId: job.id, kind, runner, attempt: job.attempts }, "job claimed");
