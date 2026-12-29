@@ -41,12 +41,13 @@ config:
     repos: [owner/repo] # all of one owner
     # minPermission: write, port: 3004, reconcileSec: 300
     # GitHub Enterprise Server: apiUrl: https://host/api/v3, webUrl: https://host (both or neither, or it does not start)
+databaseMigration: { enabled: true, existingSecret: moose-db-migration } # create its Secret first: database.md
 networkPolicy:
   github: [...] # who may reach the webhook port, e.g. the edge
 githubIngress: { enabled: true, host: hooks.example.com } # if GitHub cannot reach the -github Service
 ```
 
-4. Add to the Secret: `GITHUB_APP_PRIVATE_KEY` (the PEM file) and `GITHUB_WEBHOOK_SECRET`.
+4. Add to [the Secret](deployment.md#the-secret): `DATABASE_URL`, `GITHUB_WEBHOOK_SECRET` and `GITHUB_APP_PRIVATE_KEY` (the PEM file: `--from-file=GITHUB_APP_PRIVATE_KEY=app.pem`).
 5. For review, set up [code review](code-review.md) and its [runner](../deploy/review-runner/README.md).
 
 ## Network

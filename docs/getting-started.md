@@ -92,6 +92,8 @@ helm upgrade --install moose deploy/helm/moose -n moose -f my-values.yaml
 kubectl -n moose logs deploy/moose -f
 ```
 
+A Pod in `CrashLoopBackOff` usually refused its config: find it with `kubectl -n moose get pods`, run `kubectl -n moose logs <pod> -c moose --previous`, then look for `env var`, `at least 32 characters` or `needs …` ([what to do](deployment.md#a-pod-that-does-not-start)). Which Secret keys each feature needs: [the Secret](deployment.md#the-secret).
+
 For events over HTTP, leave `config.slack.mode` out, put `SLACK_SIGNING_SECRET` in the Secret and set `ingress: { enabled: true, host: moose.example.com }` (plus `className` and `tls` for your controller); the manifest's `request_url` is `https://<host>/slack/events`.
 
 The config under `config:` is the same as the local file. More on the chart (AWS Secrets Manager, network policies, replicas): [deployment.md](deployment.md).

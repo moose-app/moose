@@ -1,3 +1,6 @@
+{{- if and (.Values.gitlabIngress | default dict).enabled (not .Values.config.gitlab) }}
+{{- fail "gitlabIngress.enabled needs config.gitlab (baseUrl, projects): without it there is no webhook to route to (docs/gitlab.md)" }}
+{{- end }}
 {{- if .Values.config.gitlab }}
 apiVersion: v1
 kind: Service

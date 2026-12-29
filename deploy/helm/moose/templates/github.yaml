@@ -1,3 +1,6 @@
+{{- if and (.Values.githubIngress | default dict).enabled (not .Values.config.github) }}
+{{- fail "githubIngress.enabled needs config.github (appId, installationId, repos): without it there is no webhook to route to (docs/github.md)" }}
+{{- end }}
 {{- if .Values.config.github }}
 apiVersion: v1
 kind: Service

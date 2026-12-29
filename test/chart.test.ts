@@ -168,7 +168,19 @@ describe.skipIf(!helm)("chart: peers", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: NetworkPolicy", () => {
+  it("asks for a Slack-port peer in the words of the Slack mode", () => {
+    expect(renderError("networkPolicy.slack=null")).toMatch(/networkPolicy\.slack needs at least one peer \(the ingress controller/);
+    const socket = renderError("networkPolicy.slack=null", "config.slack.mode=socket");
+    expect(socket).toMatch(/networkPolicy\.slack needs at least one peer: with config\.slack\.mode socket/);
+  });
+});
+
 describe.skipIf(!helm)("chart: github", () => {
+  it("refuses its Ingress without config.github", () => {
+    expect(renderError("githubIngress.enabled=true", "githubIngress.host=hooks.example.com")).toMatch(/githubIngress\.enabled needs config\.github/);
+  });
+
   const on = ["config.github.appId=1", "config.github.installationId=2", "config.github.repos[0]=owner/repo", "networkPolicy.github[0].ipBlock.cidr=10.0.0.0/8"];
 
   it("adds nothing without config.github", () => {
@@ -186,6 +198,10 @@ describe.skipIf(!helm)("chart: github", () => {
 });
 
 describe.skipIf(!helm)("chart: gitlab", () => {
+  it("refuses its Ingress without config.gitlab", () => {
+    expect(renderError("gitlabIngress.enabled=true", "gitlabIngress.host=hooks.example.com")).toMatch(/gitlabIngress\.enabled needs config\.gitlab/);
+  });
+
   const on = ["config.gitlab.baseUrl=https://gitlab.example.com", "config.gitlab.projects[0]=group/project", "networkPolicy.gitlab[0].ipBlock.cidr=10.0.0.0/8"];
 
   it("renders nothing of it unless configured", () => {

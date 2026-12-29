@@ -40,6 +40,13 @@ config:
 databaseMigration: { enabled: true, existingSecret: moose-db-migration }
 ```
 
+Create the migration Job's Secret before the release (the Job runs before it installs):
+
+```sh
+kubectl -n moose create secret generic moose-db-migration \
+  --from-literal=DATABASE_MIGRATION_URL='postgres://moose_owner:<password>@db.example.com:5432/moose?sslmode=verify-full'
+```
+
 - `DATABASE_URL` (`moose_app`) goes in the bot's Secret (or its AWS Secrets Manager secret). Require TLS with
   `?sslmode=verify-full` in both URLs. If the server's CA is not a public one (Amazon RDS, Cloud SQL), put it in a
   ConfigMap, set `databaseCA.configMap`, and add `&sslrootcert=/etc/moose/database-ca/<key>` to both URLs.

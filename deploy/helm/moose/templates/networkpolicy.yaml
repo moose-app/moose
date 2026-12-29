@@ -14,7 +14,10 @@ spec:
   ingress:
     {{- /* The Slack port also carries the health probes; without peers the Pod gets no events (and, where the CNI
     applies policy to node traffic, never becomes Ready). */}}
-    {{- if not .Values.networkPolicy.slack }}{{ fail "networkPolicy.slack needs at least one peer (the ingress controller that forwards Slack events)" }}{{ end }}
+    {{- if not .Values.networkPolicy.slack }}
+    {{- if eq (default "events-http" (default dict .Values.config.slack).mode) "socket" }}{{ fail "networkPolicy.slack needs at least one peer: with config.slack.mode socket the port serves only the health checks, so no ingress controller is needed; name the nodes (ipBlock) if your CNI applies policy to kubelet probes, else a narrow peer such as { podSelector: {} }" }}{{ end }}
+    {{- fail "networkPolicy.slack needs at least one peer (the ingress controller that forwards Slack events)" }}
+    {{- end }}
     - from: {{- toYaml .Values.networkPolicy.slack | nindent 8 }}
       ports:
         - { port: {{ .Values.config.slack.port }}, protocol: TCP }

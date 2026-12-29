@@ -8,12 +8,19 @@ With `config.gitlab`, Moose answers merge request comments that mention it (`@mo
 
 ```yaml
 config:
+  database: { urlFromEnv: DATABASE_URL }
   gitlab: { baseUrl: "https://gitlab.example.com", projects: [group/project] }   # minAccessLevel: developer, port: 3003, reconcileSec: 300
+databaseMigration: { enabled: true, existingSecret: moose-db-migration }
+networkPolicy:
+  gitlab: [...] # who may reach the webhook port, e.g. the edge
+gitlabIngress: { enabled: true, host: hooks.example.com } # if GitLab cannot reach the -gitlab Service
 ```
+
+Create the [database](database.md) and the migration Job's Secret before the release, and put `DATABASE_URL` in [the Secret](deployment.md#the-secret) with the two below.
 
 1. Make a user for the bot (its username is what people mention), add it to each project as Reporter or higher, and give it a token with the `api` scope: `GITLAB_TOKEN`.
 2. In each project add a webhook to `https://<host>/gitlab/webhook` with **Comments** events and, as its secret token, `GITLAB_WEBHOOK_SECRET` (at least 32 characters).
-3. In the chart set `networkPolicy.gitlab`, and `gitlabIngress` if GitLab cannot reach the `-gitlab` Service.
+3. In the chart set `networkPolicy.gitlab`, and `gitlabIngress` if GitLab cannot reach the `-gitlab` Service (as above).
 
 ### Projects and groups
 

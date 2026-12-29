@@ -184,21 +184,9 @@ routinesJob:
   serviceAccount:
     annotations: {}  # e.g. eks.amazonaws.com/role-arn for IRSA (not needed with EKS Pod Identity)
 
-# Secret holding SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with config.jira.baseUrl), LLM_API_KEY (optional), O2_AGENT_API_KEY (with
-# config.o2Gateway.enabled), the jobsApi callers' keys (config.jobsApi.callers[].keyFromEnv), O2_ADMISSION_KEY (with
-# config.admission.enabled), the MCP header values
-# named in config.mcp.servers[].headersFromEnv, with a server of auth: requester MCP_REQUESTER_SIGNING_KEY (+ MCP_REQUESTER_NEXT_SIGNING_KEY
-# while rotating; a different Ed25519 PKCS#8 PEM from the peer relay's), and with config.peers the peers' keys (keyFromEnv, and
-# nextKeyFromEnv while rotating) and PEER_RELAY_SIGNING_KEY (config.peerRelay.signingKeyFromEnv, + nextSigningKeyFromEnv),
-# and with config.clusterReaders each cluster's key (keyFromEnv, and nextKeyFromEnv while rotating), and with config.jobQueue
-# each runner's (keyFromEnv, and nextKeyFromEnv while rotating; a runner claims jobs of the code hosts in its hosts,
-# [github, gitlab] when unset, and stated with config.gitlab.via), with config.connectors each connector's key (keyFromEnv, and nextKeyFromEnv while
-# rotating), and with config.gitlab GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET (with config.gitlab.via: no GITLAB_TOKEN, and
-# GITLAB_WEBHOOK_SECRET only if GitLab also posts to Moose directly),
-# with config.github GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET,
-# and with config.codeChanges GITLAB_PUBLISH_TOKEN, and with config.actions each executor's key
-# (clusters.<name>.executor.keyFromEnv, and nextKeyFromEnv while rotating).
-# Create it out of band (External Secrets, sealed secrets, ...) and reference it here. Only the moose container gets it.
+# Secret holding the bot's credentials, one key per env var. Which keys, and when each is needed: docs/deployment.md
+# "The Secret". A missing key mostly stops the Pod at startup. Create it out of band (kubectl, External Secrets, sealed
+# secrets, ...) and reference it here; a PEM key goes in with --from-file. Only the moose container gets it.
 # Empty: no Secret is mounted (Moose then needs awsSecretsManager or extraEnv for its credentials).
 existingSecret: moose-secrets
 
@@ -295,8 +283,10 @@ peerRelay:
 # Ingress NetworkPolicy for the Pod (off: the cluster's own policies apply). Only the listed peers reach each port.
 networkPolicy:
   enabled: false
-  # Peers of the Slack port (also the health probes), e.g. the ingress controller:
-  # [{ namespaceSelector: {...}, podSelector: {...} }]. Required when enabled: an empty list would block Slack events.
+  # Peers of the Slack port, which also serves the health probes. Required when enabled. events-http: the ingress
+  # controller that forwards Slack events, e.g. [{ namespaceSelector: {...}, podSelector: {...} }]. socket: Slack does
+  # not connect in, so the port serves only /healthz; name the nodes (ipBlock) if your CNI applies policy to kubelet
+  # probes, else any narrow peer, e.g. [{ podSelector: {} }] (this namespace's Pods).
   slack: []
   o2Gateway:         # peers of the O2 entry port: OpenObserve
     - namespaceSelector:
@@ -320,11 +310,15 @@ networkPolicy:
   metrics: []
   # Egress of the Pod, one list for all its containers (a NetworkPolicy cannot tell containers apart): the executor's
   # sandboxes reach only their declared hosts through its proxy, and that proxy's own reach is what this allows.
-  # Empty: egress is not restricted by this chart. Set it to the LLM gateway, MCP servers, Onyx, the OTLP collector
-  # and the hosts skill packs declare, e.g. [{ to: [{ namespaceSelector: {...} }], ports: [{ port: 443 }] }].
+  # Empty: egress is not restricted by this chart. Set, it must cover Slack, the LLM gateway, MCP servers, Onyx, the
+  # OTLP collector and the hosts skill packs declare, e.g. [{ to: [{ namespaceSelector: {...} }], ports: [{ port: 443 }] }].
+  # Slack, on 443: slack.com, files.slack.com, hooks.slack.com and, in socket mode, the WebSocket hosts wss-*.slack.com.
+  # Per feature: config.github.apiUrl (default api.github.com), config.gitlab.baseUrl (not with gitlab.via),
+  # config.jira.baseUrl, config.outbox.confluence.baseUrl; with config.redis also the Redis port. A NetworkPolicy
+  # matches addresses, not host names: for public hosts use your CNI's DNS-name policy or allow their port by CIDR.
   # With config.database also allow the database server on its port (5432); the migration Job is not restricted.
   # With awsSecretsManager (or S3 artifacts) also allow the regional AWS endpoints on 443: secretsmanager.<region>,
-  # sts.<region> (IRSA's AssumeRoleWithWebIdentity), s3.<region>; EKS Pod Identity adds the agent at 169.254.170.23:80.
+  # sts.<region> (IRSA's AssumeRoleWithWebIdentity), <bucket>.s3.<region> (s3.<region> for a dotted name); EKS Pod Identity adds the agent at 169.254.170.23:80.
   # DNS (port 53 to networkPolicy.dns) is added when this list is set.
   egress: []
   # Where DNS goes when egress is restricted: CoreDNS pods in any namespace by default. With NodeLocal DNSCache add
