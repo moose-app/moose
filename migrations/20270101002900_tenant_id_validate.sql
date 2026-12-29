@@ -1,0 +1,24 @@
+-- Reads the old rows. VALIDATE takes SHARE UPDATE EXCLUSIVE, which reads and writes do not wait for.
+ALTER TABLE session_leases VALIDATE CONSTRAINT session_leases_tenant_id_check;
+ALTER TABLE timers VALIDATE CONSTRAINT timers_tenant_id_check;
+ALTER TABLE workspace_jobs VALIDATE CONSTRAINT workspace_jobs_tenant_id_check;
+ALTER TABLE identities VALIDATE CONSTRAINT identities_tenant_id_check;
+ALTER TABLE identity_accounts VALIDATE CONSTRAINT identity_accounts_tenant_id_check;
+ALTER TABLE identity_link_codes VALIDATE CONSTRAINT identity_link_codes_tenant_id_check;
+ALTER TABLE sessions VALIDATE CONSTRAINT sessions_tenant_id_check;
+ALTER TABLE session_keys VALIDATE CONSTRAINT session_keys_tenant_id_check;
+ALTER TABLE session_merges VALIDATE CONSTRAINT session_merges_tenant_id_check;
+ALTER TABLE write_controls VALIDATE CONSTRAINT write_controls_tenant_id_check;
+ALTER TABLE gitlab_reconcile VALIDATE CONSTRAINT gitlab_reconcile_tenant_id_check;
+ALTER TABLE tasks VALIDATE CONSTRAINT tasks_tenant_id_check;
+ALTER TABLE runner_seen VALIDATE CONSTRAINT runner_seen_tenant_id_check;
+ALTER TABLE actions VALIDATE CONSTRAINT actions_tenant_id_check;
+ALTER TABLE alert_incidents VALIDATE CONSTRAINT alert_incidents_tenant_id_check;
+ALTER TABLE alert_incident_members VALIDATE CONSTRAINT alert_incident_members_tenant_id_check;
+ALTER TABLE task_handovers VALIDATE CONSTRAINT task_handovers_tenant_id_check;
+ALTER TABLE code_changes VALIDATE CONSTRAINT code_changes_tenant_id_check;
+ALTER TABLE incident_records VALIDATE CONSTRAINT incident_records_tenant_id_check;
+ALTER TABLE action_follow_ups VALIDATE CONSTRAINT action_follow_ups_tenant_id_check;
+ALTER TABLE merge_reviews VALIDATE CONSTRAINT merge_reviews_tenant_id_check;
+ALTER TABLE review_findings VALIDATE CONSTRAINT review_findings_tenant_id_check;
+ALTER TABLE session_erasures VALIDATE CONSTRAINT session_erasures_tenant_id_check;

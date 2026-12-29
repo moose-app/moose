@@ -22,6 +22,16 @@ psql "$ADMIN_URL" -c '\password moose_owner' -c '\password moose_app'
 
 A change that makes a table append-only revokes `UPDATE` and `DELETE` on it from `moose_app` in its own migration.
 
+### The tenant column
+
+Every table of Moose's (not `schema_migrations`) has a `tenant_id` text column ([design 029](design/029-tenant-column.md)).
+It does **not** separate anything yet: no query or key uses it, and there is nothing to configure. Every row is tenant
+`0`, unless a connection sets `app.tenant_id` itself.
+
+The upgrade that adds it applies one file per table, without rewriting any. A file that waits 5 s for its table fails the
+run; the files before it stay applied and the next run continues. The last files read every table to validate the new
+checks, while reads and writes go on. On large tables those files take the longest, inside the migration Job's 10 minutes.
+
 ## Configuration
 
 ```yaml

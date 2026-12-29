@@ -14,3 +14,16 @@ name order, each in its own transaction, and records them in `schema_migrations`
 - A file runs inside a transaction, so no `CREATE INDEX CONCURRENTLY`.
 - A statement that waits 5 s for a table lock fails the run, so that the bot's queries do not queue behind it; the Job
   retries.
+- Every table has the tenant of each row ([design 029](../docs/design/029-tenant-column.md)); `test/tenant.test.ts` fails
+  without it. A new table:
+
+  ```sql
+  CREATE TABLE notes (
+    tenant_id text NOT NULL DEFAULT coalesce(nullif(current_setting('app.tenant_id', true), ''), '0')
+      CHECK (tenant_id ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
+    ...
+  );
+  ```
+- A change to tables the bot already uses takes one table per file: a transaction that holds one table's lock while it
+  waits for another's can deadlock with the bot. A file that only validates constraints may take several small tables:
+  its lock stops no read or write.
