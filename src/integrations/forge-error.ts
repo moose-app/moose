@@ -12,7 +12,7 @@ export class ForgeError extends Error {
 
   /** Another attempt meets the same answer. Not 401: a token being rotated. */
   get permanent(): boolean {
-    return this.capped || this.status === 400 || this.status === 403 || this.status === 422;
+    return this.capped || this.status === 400 || this.status === 403 || this.status === 413 || this.status === 422;
   }
 
   /** The host is rate limiting or not answering, so further calls now are wasted. */

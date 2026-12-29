@@ -2,11 +2,11 @@
 
 Status: **phases 1 and 2 built** (§11), 3 and 4 proposed · Date: 2026-12-28 · Builds on: 019 (job queue, reply outbox), 020 (cluster reader), 023 §6 (executors) · Amends: 024 §4, §10 (proposed)
 
-One Moose instance runs in a public cloud. It should review merge requests on a GitLab that only a private network reaches, next to pull requests on github.com, and later use admin APIs in private networks. No inbound port may be opened there, and no VPN or peering is assumed.
+A Moose instance may run where it cannot reach a GitLab that serves only a private network. It should still review that GitLab's merge requests, next to pull requests on github.com, and later use admin APIs in private networks. The design opens no inbound port there and assumes no VPN or peering.
 
 Moose's service itself calls GitLab, not only the runner: the comment entry and its reconciliation (`src/entries/gitlab.ts`), review (`src/review/`), comments (`src/replies/gitlab.ts`). So a small **connector** runs inside the private network and dials out to Moose. It makes those calls for Moose, and receives GitLab's webhook on Moose's behalf.
 
-Where a network path from the cloud to GitLab is allowed, it may still be the better choice: it needs none of this. A second Moose instance inside was rejected: it splits state, sessions and approvals.
+Where a network path from Moose to GitLab is allowed, it is the better choice: it needs none of this. A second Moose instance inside was rejected: it splits state, sessions and approvals.
 
 ## 1. Decisions
 
@@ -17,25 +17,25 @@ Where a network path from the cloud to GitLab is allowed, it may still be the be
 | C3 | It holds the GitLab token. Moose holds none for that GitLab. |
 | C4 | The seam is `GitlabApi`'s existing `fetch` option (`src/integrations/gitlab.ts`). Review, the entry and the reply outbox do not change how they call GitLab. |
 | C5 | Jobs go to a runner that declares it serves their code host. The review and coding runners for the private GitLab run inside the network and use git and GitLab directly. |
-| C6 | Private code reaches the cloud instance (§8). Where that is not allowed, this design does not fit. |
+| C6 | Private code reaches the Moose instance (§8). Where that is not allowed, this design does not fit. |
 
 The token stays with the connector (C3) for the reason an executor keeps its write credential (023 §6): the limits are enforced next to the credential, by configuration Moose cannot change, and a copy of Moose's Secret or database gives no access to GitLab.
 
 ## 2. Shape
 
-The connector and the review runner can run on a cluster already inside, such as one that hosts a review bot now.
+The connector and the review runner run inside the private network; a cluster there is enough for both.
 
 ```mermaid
 flowchart LR
   subgraph P["Private network: no inbound from outside"]
     GL["GitLab"]
     G["internal model gateway"]
-    subgraph K["inside cluster"]
+    subgraph K["workloads"]
       C["connector (GitLab token, webhook secret)"]
       R["review runner"]
     end
   end
-  subgraph M["Moose (public cloud)"]
+  subgraph M["Moose (outside)"]
     S["review, entry, reply outbox"]
     Q["relay port: /connectors/v1/ and /runners/v1/"]
     ST[("query store: Redis, or memory with one replica")]
@@ -83,7 +83,7 @@ Checks, in code, deny by default:
 - The method and path match one row. Each path segment is decoded, validated for its kind (number, sha, listed project) and encoded again; `.` and `..` segments are refused. The URL is the configured `gitlab.url` plus that result, so no request names a host.
 - Only the query and body fields of the row are accepted, with strict schemas. Headers from Moose are ignored.
 - **No quick action.** GitLab runs a line such as `/merge` or `/approve` in a comment or description with the token's permissions. A text with a line starting `/` and a letter is refused. Moose already escapes such lines (`inert` in `src/replies/gitlab.ts`); the connector does not rely on that.
-- At most 600 calls a minute. One local log line per call: method, row, project, merge request, status. Never bodies or the token.
+- At most 600 calls a minute in each connector process: replicas do not share the count. One local log line per call: method, row, project, merge request, status. Never bodies or the token.
 - No redirect is followed.
 
 `allow` must include `read`: the webhook's filter reads the bot's name. `publish` is refused until phase 3.
@@ -108,11 +108,12 @@ In Moose, a `fetch` for the connector submits the request, waits for the result 
 |---|---|
 | Time for one call, end to end | 10 s, as `GitlabApi` allows now; the connector's own GitLab request gets 1 s less than what is left |
 | Results received at once, per connector and Pod | 4; more answers 429, which the connector sends again |
-| Response body | 8 MB, and 16 MB as the result's JSON; a job trace is cut to its last 2 MB; more answers 422 for a GET, 502 for a write (it may have happened) |
+| Response body | 8 MB, and 16 MB as the result's JSON; a job trace is cut to its last 2 MB; more answers 413 for a GET, 502 for a write (it may have happened) |
+| A list page answered 413 | asked for again with `per_page` 20, 5, then 1, from the same item; still too large is permanent, and `@bot review` says the merge request is too large |
 | Request body | 512 KB (8 MB from phase 3) |
 | Queries waiting per connector | 20 |
 
-The connector never repeats a call, and drops a query whose poll it sent more than 30 s ago, so no write starts after the reply's 60 s lease (`src/replies/delivery.ts`).
+The connector never repeats a call, and drops a query whose poll it sent more than 30 s ago, so no write starts after the reply's 60 s lease (`src/replies/delivery.ts`). A query still queued with 2 s or less left is answered for the connector as not sent.
 
 **Replicas.** With several Moose replicas the query store is Redis, on a connection of its own with a 3 s command timeout (a result of 16 MB does not fit the shared client's 500 ms), with no memory fallback, as for clusters (020 §4): the Pod that waits need not be the Pod polled. Two connectors may run at once; a query is handed out once.
 
@@ -171,9 +172,9 @@ The claim filters on the job's spec (`provider`, absent meaning GitLab; a `code`
 
 This assumes one private GitLab, which `config.gitlab` already does. One runner inside that can also reach github.com may instead serve both, with no routing.
 
-**Inside the network.** The runner calls the internal model gateway (`OPENAI__API_BASE`, `deploy/review-runner/`).
+**Inside the network.** The runner calls the model gateway it is configured with (`OPENAI__API_BASE`, `deploy/review-runner/`), which can be one inside the network.
 
-**Reaching Moose.** A runner already dials out (`runner/queue-client.ts`). The relay's edge must allow the site's egress address, take 16 MB on `/runners/v1/` and `/connectors/v1/results/`, and hold a poll for 30 s. Behind an outbound HTTP proxy, set `NODE_USE_ENV_PROXY=1` and `HTTPS_PROXY`.
+**Reaching Moose.** A runner already dials out (`runner/queue-client.ts`). The relay's edge must allow the site's egress address, take 16 MB on `/runners/v1/` and `/connectors/v1/results/`, and hold a poll for 30 s. Behind an outbound HTTP proxy, set `NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY`, and `NO_PROXY` with the private hosts (GitLab, the model gateway).
 
 ## 8. What leaves the private network
 
@@ -184,10 +185,10 @@ This assumes one private GitLab, which `config.gitlab` already does. One runner 
 | Diffs and files of reviewed merge requests | Moose's memory; Redis in transit | seconds |
 | CI plan logs (`review.planJobs`) | Moose, then the job's spec in PostgreSQL, then the runner | with the job; redacted |
 | Findings, with the code lines they are about | Moose's PostgreSQL (job result, `review_findings`, reply outbox) | findings 180 days; redacted |
-| Diff, code the engine reads, CI logs | the internal model gateway: they do not leave for the model | the gateway's policy |
+| Diff, code the engine reads, CI logs | the runner's model gateway: with one inside the network, they do not leave for the model | the gateway's policy |
 | Patches (phase 3) | Moose's PostgreSQL | with the job |
 
-So the cloud still stores the CI plan logs, the findings with their code lines, and from phase 3 the patches. Traces carry content only with `captureContent`.
+So Moose still stores the CI plan logs, the findings with their code lines, and from phase 3 the patches. Traces carry content only with `captureContent`.
 
 The connector does not redact: review compares exact file content (`src/review/index.ts`), and publishing needs it. Moose redacts before storing and posting, as now.
 
@@ -234,16 +235,18 @@ Before phase 3: the connector cannot follow every file a CI configuration includ
 
 **Admin APIs (phase 4).** 024 §10 leaves open that the bot needs a network path to each API. Changes are already covered: 024's `api-executor` dials out. For reads, an API gets `via: site1` and the connector gains `api_document` and `api_read {operation, path, query, header}`. It loads the API's rules file, holds the read-only credential, and applies 024 §4 itself, removing credential fields before the result leaves. The base URL and credential are only in the connector's configuration. It offers no free URL, so C2 holds.
 
-## 12. Moving off a webhook-server review bot
+## 12. Running beside another review bot
 
-1. Give Moose its own GitLab account, and add a second webhook (Comments) on the project, to the connector. The old bot's webhook stays.
-2. Run both: their commands differ. Keep `review.mode` at `shadow` or `manual`, and turn off the old bot's automatic reviews before `auto`, or authors get two sets of comments.
-3. When Moose's reviews are good enough, remove the old webhook, then the old bot and its token.
+A project may already have a bot that a webhook triggers. To move to Moose without a gap:
 
-## 13. Open questions
+1. Give Moose its own GitLab account, and add a second webhook (Comments) on the project, to the connector. Leave the other bot's webhook.
+2. Run both, with commands that differ. Keep `review.mode` at `shadow` or `manual`, and turn off the other bot's automatic reviews before `auto`, or authors get two sets of comments.
+3. When Moose's reviews are good enough, remove the other webhook, then that bot and its token.
 
-1. May source code and CI logs of the private projects be processed and stored by the cloud instance, and sent to which model gateway? If not, C6 fails.
-2. Is a network path from the cloud to GitLab allowed after all? Then use it instead.
-3. Can the inside cluster reach Moose's relay (directly or through a proxy), and github.com? Whether GitLab reaches the internet is unknown; only direct delivery needs it.
-4. Who runs and updates the connector? It must not be newer than Moose: the route table is shared code, and a call an older connector does not know is refused.
-5. MCP servers inside private networks are not covered. Are any needed, or do 024's APIs suffice?
+## 13. Before deploying
+
+- **Data.** Decide that the private projects' code and CI logs may be processed and stored by the Moose instance (§8), and which model gateway may see them. If not, C6 fails.
+- **A direct path.** If a network path from Moose to GitLab is allowed, use it instead.
+- **Reach.** The connector and runners need Moose's relay, directly or through a proxy; a runner serving both code hosts also needs github.com. Direct webhook delivery (§6) also needs GitLab to reach Moose.
+- **Versions.** Someone owns the connector's updates. Run the same version as Moose: the route table is shared code, and a call the connector does not know is refused. Upgrade the connector first, then Moose; roll back in the reverse order.
+- **Not covered:** MCP servers inside private networks.

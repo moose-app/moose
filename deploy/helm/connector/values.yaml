@@ -1,7 +1,7 @@
 # One release per private network (docs/design/027). It runs the Moose image with another command.
 image:
   repository: ""             # required, e.g. ghcr.io/<owner>/<repo>
-  tag: ""                    # required; not newer than the bot: the route table is shared code
+  tag: ""                    # required; the bot's version (upgrade this first): the route table is shared code
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 # Several may run behind one Service: they keep no state.
@@ -26,7 +26,8 @@ config:
 
 # A ConfigMap with ca.crt, for a GitLab whose certificate a private authority signed.
 caConfigMap: ""
-# e.g. NODE_USE_ENV_PROXY and HTTPS_PROXY, behind an outbound proxy (add its port to networkPolicy.egressPorts).
+# e.g. NODE_USE_ENV_PROXY and HTTPS_PROXY, behind an outbound proxy (add its port to networkPolicy.egressPorts), with
+# NO_PROXY for the GitLab host.
 extraEnv: []
 
 # GitLab posts over TLS: put an internal ingress in front.

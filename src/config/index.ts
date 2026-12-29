@@ -997,7 +997,7 @@ const fileSchema = z.object({
     if (cfg.o2Gateway.port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["o2Gateway", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
   }
   // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or executor, or a runner uses it.
-  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0) {
+  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });

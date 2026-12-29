@@ -5,7 +5,7 @@ import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectorEnv, connectorSchema, createConnector } from "../src/connector/connector.js";
-import { MAX_TRACE_BYTES, type ConnectorQuery } from "../src/connector/protocol.js";
+import { MAX_TRACE_BYTES, type ConnectorQuery, type ConnectorResult } from "../src/connector/protocol.js";
 import { checkCall } from "../src/connector/routes.js";
 import { gitlabSchema } from "../src/config/gitlab.js";
 import { loadConfig } from "../src/config/index.js";
@@ -75,7 +75,7 @@ function connector(url: string, gl: ReturnType<typeof fakeGitlab>, o: { key?: st
   const lost = new Set<string>();
   const doFetch: typeof fetch = async (input, init) => {
     const at = String(input);
-    if (at.startsWith(INSIDE)) {
+    if (new URL(at).origin === INSIDE) {
       expect(init?.redirect).toBe("error");
       return gl.handle(init?.method ?? "GET", new URL(at), (init?.headers as Record<string, string>)["private-token"], init?.body as string | undefined);
     }
@@ -249,7 +249,7 @@ describe("the connector's calls", () => {
   it("refuses an answer over 8 MB, a write's as maybe done, and keeps the end of a long job log", async () => {
     const big = "x".repeat(8 * 1024 * 1024 + 1);
     const c = make(async () => new Response(big));
-    expect(await c.answer(get, 5000)).toEqual({ status: 422, body: "" });
+    expect(await c.answer(get, 5000)).toEqual({ status: 413, body: "" });
     expect(await c.answer(post, 5000)).toEqual({ status: 502, body: "" });
     const log = `start${"y".repeat(9 * 1024 * 1024)}the end`;
     const trace = await make(async () => new Response(log)).answer({ method: "GET", path: "/projects/group%2Fapp/jobs/1/trace", search: "" }, 5000);
@@ -275,6 +275,31 @@ describe("the connector's calls", () => {
     expect(load(file("https://relay.example.com", undefined, "[read, publish]"))).toContain("allow");
     expect(load(file("https://relay.example.com"), { MOOSE_CONNECTOR_KEY: "short" })).toContain("32");
     expect(load(file("https://relay.example.com"), { GITLAB_WEBHOOK_SECRET: "short" })).toContain("GITLAB_WEBHOOK_SECRET");
+  });
+});
+
+describe("a page too large for the connector", () => {
+  /** 250 diffs; a page that holds the 150th is too large while it holds more than `most`. */
+  const gitlab = (most: number) =>
+    new GitlabApi({
+      baseUrl: MOOSE_SIDE,
+      token: "",
+      fetch: async (input) => {
+        const q = new URL(String(input)).searchParams;
+        const [size, page] = [Number(q.get("per_page")), Number(q.get("page"))];
+        const from = (page - 1) * size;
+        if (from <= 149 && 149 < from + size && size > most) return new Response(null, { status: 413 });
+        const items = Array.from({ length: Math.min(size, 250 - from) }, (_, i) => ({ new_path: `f${from + i}` }));
+        return Response.json(items, { headers: { "x-next-page": from + size < 250 ? String(page + 1) : "" } });
+      },
+    });
+
+  it("is asked for again in smaller pages, each item once", async () => {
+    expect((await gitlab(1).diffs("group/app", 7)).map((d) => d.new_path)).toEqual(Array.from({ length: 250 }, (_, i) => `f${i}`));
+  });
+
+  it("is given up for good when one item is too large", async () => {
+    await expect(gitlab(0).diffs("group/app", 7)).rejects.toMatchObject({ status: 413, permanent: true });
   });
 });
 
@@ -306,6 +331,10 @@ codeChanges: { repos: { app: { project: group/app } } }`;
     expect(() => load({}, yaml("", "elsewhere"))).toThrow("not in connectors");
     expect(() => load({ RUNNER: KEY }, yaml("jobQueue: { runners: { r: { keyFromEnv: RUNNER, kinds: [review], hosts: [gitlab] } } }"))).toThrow("also");
     expect(() => load({ KEY: "short" })).toThrow("32");
+  });
+
+  it("keeps the relay port apart from the Slack and O2 ports with connectors alone", () => {
+    expect(() => load({}, yaml("peerRelay: { port: 3000 }"))).toThrow("must differ from slack.port");
   });
 
   it.each(["review", "code"])("refuses a %s runner that does not state hosts", (kind) => {
@@ -367,7 +396,7 @@ describe("Moose and a connector", () => {
       signal: stop.signal,
       now: () => now,
       fetch: async (input) => {
-        if (String(input).startsWith(INSIDE)) return (made++, Response.json({}));
+        if (new URL(String(input)).origin === INSIDE) return (made++, Response.json({}));
         now += 31_000;
         stop.abort();
         return Response.json({ queries: [{ id: randomUUID(), query: { method: "GET", path: "/user", search: "" }, timeoutMs: 1000 }] });
@@ -375,6 +404,37 @@ describe("Moose and a connector", () => {
     });
     await c.run();
     expect(made).toBe(0);
+  });
+
+  it("says a query polled too late to run was not sent", async () => {
+    let skew = 0;
+    const store = new MemoryQueryStore<ConnectorQuery, ConnectorResult>(() => Date.now() + skew);
+    const m = await moose({ store });
+    await store.seen("site1");
+    const submit = vi.spyOn(store, "submit");
+    const sent = m.api.addNote("group/app", 7, undefined, "x").catch((e: unknown) => e);
+    await until(() => submit.mock.calls.length);
+    // 1.5 s of its 10 are left.
+    skew = 8_500;
+    const poll = await fetch(`${m.url}/connectors/v1/poll`, { method: "POST", headers: { authorization: `Bearer ${KEY}` }, body: JSON.stringify({ slots: 1 }) });
+    expect(await poll.json()).toEqual({ queries: [] });
+    expect(await sent).toMatchObject({ status: 429, retryAfterSec: 30 });
+    expect(m.connectors.render()).toContain('moose_connector_calls_total{connector="site1",outcome="not_sent"} 1');
+  });
+
+  it("says a GET was not sent when the store fails, and that a write may have been", async () => {
+    const down = () => Promise.reject(new Error("down"));
+    const store = new MemoryQueryStore<ConnectorQuery, ConnectorResult>();
+    vi.spyOn(store, "up").mockImplementation(down);
+    const m = await moose({ store });
+    await expect(m.api.me()).rejects.toMatchObject({ status: 429 });
+    await expect(m.api.addNote("group/app", 7, undefined, "x")).rejects.toMatchObject({ status: 429 });
+    vi.mocked(store.up).mockResolvedValue(true);
+    vi.spyOn(store, "submit").mockImplementation(down);
+    await expect(m.api.me()).rejects.toMatchObject({ status: 429 });
+    // No status: the reply outbox searches before it posts again.
+    await expect(m.api.addNote("group/app", 7, undefined, "x")).rejects.toMatchObject({ status: undefined });
+    expect(m.connectors.render()).toContain('moose_connector_calls_total{connector="site1",outcome="unsure"} 1');
   });
 
   it("refuses a wrong key, and a key's queries stay its own", async () => {
@@ -416,7 +476,7 @@ describe("Moose and a connector", () => {
       signal: stop.signal,
       fetch: async (input, init) => {
         const at = String(input);
-        if (at.startsWith(INSIDE)) return gl.handle("GET", new URL(at), "t", undefined);
+        if (new URL(at).origin === INSIDE) return gl.handle("GET", new URL(at), "t", undefined);
         if (at.endsWith("/poll")) {
           const queries = asked ? [] : [{ id: randomUUID(), query: { method: "GET", path: "/user", search: "" }, timeoutMs: 1000 }];
           asked = true;
@@ -573,7 +633,7 @@ describe.skipIf(!admin)("a connector with PostgreSQL", () => {
       log: quiet,
       signal: new AbortController().signal,
       fetch: async (input, init) => {
-        if (String(input).startsWith(INSIDE)) return gl.handle("GET", new URL(String(input)), "t", undefined);
+        if (new URL(String(input)).origin === INSIDE) return gl.handle("GET", new URL(String(input)), "t", undefined);
         sent.push(JSON.parse(String(init!.body)));
         return fetch(input, init);
       },

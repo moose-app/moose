@@ -71,6 +71,7 @@ export function createConnectors(o: ConnectorsOptions) {
     maxResultBytes: MAX_RESULT_BYTES,
     // One connector's slots, so a lone one is never refused; each result is held in several copies.
     maxUploads: MAX_SLOTS,
+    tooLate: { status: 429, retryAfterSec: RETRY_AFTER_SEC, body: "" },
     pollWaitSec: o.pollWaitSec,
     isDraining: o.isDraining,
     log: o.log,
@@ -132,17 +133,20 @@ export function createConnectors(o: ConnectorsOptions) {
         throw err;
       }
       if (id === undefined) return notSent();
-      while (Date.now() < until && !init?.signal?.aborted) {
+      for (;;) {
+        // Read once more at the deadline: forgetting drops a result that has just arrived.
+        const last = Date.now() >= until || !!init?.signal?.aborted;
         const result = await store.result(connector, id).catch(() => undefined);
         if (result) {
           await store.forget(connector, id).catch(() => {});
-          count(result.status < 400 ? "ok" : "rejected");
+          count(result.status < 400 ? "ok" : result.status === 429 ? "not_sent" : "rejected");
           const headers = {
             ...(result.nextPage !== undefined && { "x-next-page": result.nextPage }),
             ...(result.retryAfterSec !== undefined && { "retry-after": String(result.retryAfterSec) }),
           };
           return new Response(result.body || null, { status: result.status, headers });
         }
+        if (last) break;
         await new Promise((r) => setTimeout(r, RESULT_TICK_MS));
       }
       if (await store.forget(connector, id).catch(() => false)) return notSent();

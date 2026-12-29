@@ -89,7 +89,7 @@ export function createConnector(o: ConnectorOptions) {
       return { status: 429, retryAfterSec: Math.ceil((windowStart + 60_000 - now()) / 1000), body: "" };
     }
     // A write's answer that cannot be passed on may have happened: 502, which Moose takes for "maybe".
-    const tooLarge: ConnectorResult = { status: method === "GET" ? 422 : 502, body: "" };
+    const tooLarge: ConnectorResult = { status: method === "GET" ? 413 : 502, body: "" };
     try {
       const res = await doFetch(call.url, {
         method,

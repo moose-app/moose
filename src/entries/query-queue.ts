@@ -30,6 +30,8 @@ export interface QueryQueueOptions<Q, R> {
   maxResultBytes: number;
   /** Results being received at once per component and Pod; without it, any number. */
   maxUploads?: number;
+  /** Stored for a query left too little time to run: its caller learns that it was not sent. */
+  tooLate?: R;
   /** The result to store; throws HttpError for one that is not. */
   parseResult: (body: unknown) => R;
   /** Other POSTs under the prefix, by path: what each answers. */
@@ -72,6 +74,7 @@ export function createQueryQueue<Q, R>(o: QueryQueueOptions<Q, R>): { route: Rou
           const t = await o.store.take(cluster);
           if (!t) break;
           if (t.leftMs > 2 * DELIVERY_MS) queries.push({ id: t.id, query: t.query, timeoutMs: t.leftMs - DELIVERY_MS });
+          else if (o.tooLate !== undefined) await o.store.complete(cluster, t.id, o.tooLate);
         }
         if (queries.length || Date.now() >= until) return { queries };
         await new Promise((r) => setTimeout(r, TICK_MS));
