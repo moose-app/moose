@@ -76,7 +76,7 @@ config:
 - `GITLAB_TOKEN` is Moose's comment account. It must **not** be able to merge: protect the target branches so that only
   people's roles merge. To resolve its own discussions it needs the Developer role.
 - The runner has its own read-only GitLab token and model key, and for GitHub a read-only token too.
-- A runner claims only jobs of its `hosts`. Startup refuses a project whose host no `review` runner serves.
+- A runner claims only jobs of its `hosts`. Startup refuses a project whose host no `review` runner serves. It does not check jobs already queued: before you narrow `hosts` or remove a host, let its queue drain, or cancel those tasks.
 
 ## On GitHub
 
