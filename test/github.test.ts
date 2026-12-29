@@ -431,7 +431,9 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     expect(inline[0]!.body).toContain("```suggestion\n    run('select ?', user)\n```");
     expect(inline[0]!.body).not.toMatch(/@octocat|#3/);
     const said = () => gh.issue.filter((c) => c.user === BOT).map((c) => c.body);
-    expect(said()).toEqual([expect.stringContaining("Reviewing `aaaaaaaa`"), expect.stringContaining("**Code review** of `aaaaaaaa`"), expect.stringContaining("Done")]);
+    // The summary comment is there from the start, saying the review is running.
+    expect(said()).toEqual([expect.stringContaining("**Code review** of `aaaaaaaa`"), expect.stringContaining("Reviewing `aaaaaaaa`"), expect.stringContaining("Done")]);
+    expect(said()[0]).toContain("New comments: 1");
 
     await send(gh.comment(DEV, "@moose-app false-positive", { replyTo: inline[0]!.id }));
     await work();

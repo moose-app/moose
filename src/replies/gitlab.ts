@@ -21,6 +21,11 @@ export type GitlabTarget = {
   upsert?: string;
   /** Of an upsert: a later text is not replaced by an earlier one that was retried. */
   version?: number;
+  /**
+   * Of a versioned upsert: a line kept above the comment's text, until a text of its `version` or later replaces the
+   * comment. `ended` outranks `running` of the same version.
+   */
+  status?: "running" | "ended";
   /** The reply's session is not the merge request's: bind no key to it. */
   detached?: boolean;
 };
@@ -30,6 +35,29 @@ export type GitlabBody = { text: string; suggestion?: string };
 const MAX_TEXT_CHARS = 100_000;
 
 export const marker = (key: string) => `<!-- moose_reply:${createHash("sha256").update(key).digest("hex")} -->`;
+
+/** Closes the status line, which opens the comment. A model's text holds no HTML comment. */
+const STATUS_END = /<!-- moose_status:(\d+):([01]) -->/;
+
+/**
+ * The comment to write over `old`, so that a status line and a text may arrive in either order; undefined when `old`
+ * already says something later.
+ */
+function merged(old: string, body: string, { version, status, upsert }: GitlabTarget): string | undefined {
+  if (version === undefined) return body;
+  const tag = STATUS_END.exec(old);
+  const end = tag ? tag.index + tag[0].length : 0;
+  const line = old.slice(0, end);
+  const text = old.slice(end).trim();
+  // Moose's own marker is the last: a model's text comes before it.
+  const shown = Number([...text.matchAll(/<!-- moose_version:(\d+) -->/g)].at(-1)?.[1] ?? 0);
+  const at = Number(tag?.[1] ?? 0);
+  if (!status) return shown > version ? undefined : [at > version && line, body].filter(Boolean).join("\n\n");
+  const later = at > version || (at === version && tag?.[2] === "1" && status === "running");
+  if (later || shown > version || (shown === version && status === "running")) return undefined;
+  // A run that ends so has no result: a text of its version is its running line, posted by a Moose that knew no status.
+  return `${body}\n\n${shown === version ? marker(upsert!) : text}`;
+}
 
 /**
  * A comment GitLab cannot act on: a line starting with `/` runs as a quick action (`/merge`, `/approve`) with the
@@ -116,17 +144,21 @@ export function commentReplySender(api: CommentApi, flavor: Flavor): ReplySender
     async send(reply) {
       const { target, text, suggestion } = parse(reply);
       const clean = flavor.inert(redact(text).text);
-      const version = target.version !== undefined && `<!-- moose_version:${target.version} -->`;
-      const parts = [clean.length > flavor.maxChars ? `${clean.slice(0, flavor.maxChars)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version, target.upsert && marker(target.upsert)];
-      const body = parts.filter(Boolean).join("\n\n");
+      const version =
+        target.version !== undefined &&
+        (target.status ? `<!-- moose_status:${target.version}:${target.status === "ended" ? 1 : 0} -->` : `<!-- moose_version:${target.version} -->`);
+      const parts = [clean.length > flavor.maxChars ? `${clean.slice(0, flavor.maxChars)}\n…` : clean, suggestion, marker(reply.idempotencyKey), version];
+      const upsert = target.upsert && marker(target.upsert);
+      // A status line alone: the upsert's marker is the text under it, which a later status keeps.
+      const body = [...parts, upsert].filter(Boolean).join("\n\n");
       try {
         const { project, iid } = target;
         if (target.position) return receipt(target, (await api.addDiffNote(project, iid, target.position, body)).notes[0]!.id);
         const existing = target.upsert ? await findNote(target, marker(target.upsert)) : undefined;
         if (existing) {
-          // Moose's own marker is the last: a model's text comes before it.
-          const shown = Number([...existing.body.matchAll(/<!-- moose_version:(\d+) -->/g)].at(-1)?.[1] ?? 0);
-          if (target.version === undefined || shown <= target.version) await api.editNote(project, iid, existing.id, body);
+          // Over an existing comment, a status line brings no text of its own.
+          const next = merged(existing.body, target.status ? parts.filter(Boolean).join("\n\n") : body, target);
+          if (next !== undefined) await api.editNote(project, iid, existing.id, next);
           return receipt(target, existing.id);
         }
         return receipt(target, (await api.addNote(project, iid, target.discussionId, body)).id);

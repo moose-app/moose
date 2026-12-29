@@ -156,13 +156,15 @@ gitlab:
         return { state: "succeeded", result: { schema_version: "1.0", status: "ok", reviewed_commit: HEAD, review: { key_issues_to_review: [finding] }, warnings: [] } };
       },
     });
-    await until(() => gl.posted.some((p) => p.body.startsWith("Done")) && gl.posted.some((p) => p.body.startsWith("**Code review**")) && gl.posted.some((p) => p.position), all);
+    // Posted when the run is queued, and edited to hold the result.
+    const summary = () => gl.discussions.flatMap((d) => d.notes).find((n) => n.body.startsWith("**Code review**"))?.body;
+    await until(() => gl.posted.some((p) => p.body.startsWith("Done")) && summary()?.includes("New comments") === true && gl.posted.some((p) => p.position), all);
 
     expect(jobs).toEqual([expect.objectContaining({ project: "group/app", iid: 7, headSha: HEAD })]);
     const inline = gl.posted.find((p) => p.position)!;
     expect(inline.position).toMatchObject({ new_path: "app.py", new_line: 3 });
     expect(inline.body).toContain("SQL injection");
-    expect(gl.posted.find((p) => p.body.startsWith("**Code review**"))!.body).toContain("New comments: 1");
+    expect(summary()).toContain("New comments: 1");
     // Each once, and every request with the connector's token.
     expect(gl.posted).toHaveLength(4);
     expect([...gl.tokens]).toEqual(["glpat-inside"]);

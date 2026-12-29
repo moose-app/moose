@@ -42,7 +42,8 @@ out. Queued jobs wait and run after the stop; cancelling its [task](database.md#
 
 A job already running is not interrupted: its heartbeats extend the lease and its result is stored and wakes its
 session. A lost one is not handed to another runner while held. Whatever publishes a result (a push, a merge request, a
-comment) asks the controls itself.
+comment) asks the controls itself. What says that there is no result still goes out: [review](code-review.md) answers
+whoever asked, and edits a "review is running" line it posted before the stop.
 
 Not gated: what an operator's MCP servers or skill pack commands can do, which Moose's allowlists bound.
 

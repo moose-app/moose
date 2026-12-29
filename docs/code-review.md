@@ -24,6 +24,20 @@ good enough. **Before `manual`, turn off any other review bot on these projects*
   own). Lower ones are dropped.
 - One summary comment per merge request, edited by each review: what was found, the rest of the findings, the services
   touched (service catalog), past incidents and tickets. With nothing to raise, only the summary.
+- In `manual` and `auto`, that comment says from the start that the commit is being reviewed: on the first review it
+  holds only this line, later the line goes above the earlier result. The result replaces both. A run that posts no
+  review changes the line to say why; a newer run puts its own there. No line is started in `shadow` or `off`, or
+  while writes are stopped or frozen.
+- A line already posted is still edited when its run ends without a review, also under a stop or a freeze, and after
+  the mode has changed to `shadow`: like the answer to whoever asked, it says why nothing is posted.
+- During an upgrade from a version without these lines, an old Pod that posts one replaces the earlier result with it,
+  until this run's result or the reason it has none arrives. Such a line may stay under a newer run's line until the next
+  result. A run queued before the upgrade is dated from when it was queued, so its result is skipped if the comment got
+  an earlier run's result after that.
+- The line can stay while a job waits for a runner (none online, or writes stopped or frozen after it was queued). It
+  also stays if the host refuses the later edit, if a GitHub repository is taken out of `github.repos` or a code host
+  out of the configuration (nothing is posted there), or if `review.mode` is turned `off` with runs in flight. A project
+  taken only out of `review.projects` still gets the line saying the configuration changed.
 - A one-click suggestion only when the code the engine quoted is exactly the lines it would replace, and the
   replacement holds no code fence and no line starting with `/` and a letter (a quick action, to GitLab).
 - A later review does not comment again under the same header on mostly the same lines. Nearly the same lines under
@@ -36,9 +50,10 @@ good enough. **Before `manual`, turn off any other review bot on these projects*
   automatic resolving of outdated diff threads** on these projects: it counts as the pusher's own resolving, which
   silences the finding. A file that is missing (renamed, or
   deleted) resolves nothing.
-- Nothing, when the head has moved since the review started (the job is cancelled), when writes are
+- No review, when the head has moved since the review started (the job is cancelled), when writes are
   [stopped or frozen](write-controls.md), or when Moose's account could merge the merge request.
-- Whoever asked is told when nothing is posted, and why. A failed run blocks nothing; an automatic one is only logged.
+- Whoever asked is told when nothing is posted, and why. A failed run blocks nothing; of an automatic one, the summary
+  comment's line says why, and where it has none, only the log does.
 - Not built yet: the check for internal names that design 019 §4 asks for. Comments are redacted for secrets only.
 
 To rate a comment, reply in its thread with a mention and `useful` or `false-positive` (`有用`, `误报`).

@@ -11,7 +11,7 @@ import { answerLang, type AnswerLang } from "../lang.js";
 import { marker, type GitlabBody, type GitlabTarget } from "../replies/gitlab.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
-import type { ReplyOutbox } from "../store/replies.js";
+import type { Reply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import { gather, planPending, type ContextApi, type ContextSources } from "./context.js";
 import { anchor, gone, movedTo, parseDiffs, position, significant, suggestion, type Anchor, type FileDiff } from "./diff.js";
@@ -146,6 +146,52 @@ export function createReview(o: ReviewOptions) {
   const say = (tx: Tx, key: string, r: Review, body: GitlabBody, at: Partial<GitlabTarget> = {}) =>
     o.outbox.add(tx, { idempotencyKey: key, sessionId: r.sessionId, target: target(r, at), body });
 
+  // ---- The summary comment's status line, while a run goes and when it posts nothing ----
+
+  const summaryKey = (project: string, iid: number) => `review-summary:${hostOf(project)}:${project}!${iid}`;
+  const statusKey = (jobId: string) => `review-status:${jobId}`;
+  const versionOf = (reply: Reply) => (reply.target as Partial<GitlabTarget>).version;
+
+  /**
+   * The new job's status line, on the review's session. Every run that may post gets this row, which holds its version;
+   * while writes are off it is skipped. True when a line goes out.
+   */
+  async function announce(tx: Tx, r: Review): Promise<boolean> {
+    const writes = await o.mayWrite(tx);
+    // Above every earlier one of this comment, whatever the Pods' clocks say.
+    const version = Math.max(Date.now(), ...(await o.outbox.list(tx, r.sessionId)).map((x) => (versionOf(x) ?? 0) + 1));
+    const sha = r.headSha.slice(0, 8);
+    const text = r.lang === "zh" ? `**评审中**（提交 \`${sha}\`），完成后在这里给出结果。` : `**Code review** of \`${sha}\` is running; the result will be posted here.`;
+    await o.outbox.add(tx, {
+      idempotencyKey: statusKey(r.jobId),
+      sessionId: r.sessionId,
+      target: target(r, { upsert: summaryKey(r.project, r.mrIid), version, status: "running" }),
+      body: { text },
+      ...(!writes && { skip: "writes are stopped or frozen" }),
+    });
+    return writes;
+  }
+
+  const announced = async (tx: Tx, job: Pick<Job, "id" | "sessionId">) => (await o.outbox.list(tx, job.sessionId)).find((x) => x.idempotencyKey === statusKey(job.id));
+
+  /** Says why the run posts no review, where its status line says it is running. */
+  async function close(tx: Tx, job: Job, en: string, zh: string) {
+    const running = await announced(tx, job);
+    if (!running || running.state === "skipped") return;
+    const { project, iid, headSha } = reviewJobSpecSchema.parse(job.spec);
+    const sha = headSha.slice(0, 8);
+    const text = answerLang((running.body as GitlabBody).text) === "zh" ? `**代码评审** \`${sha}\`：${zh}` : `**Code review** of \`${sha}\`: ${en}`;
+    await o.outbox.add(tx, {
+      idempotencyKey: `review-ended:${job.id}`,
+      sessionId: job.sessionId,
+      target: target({ project, mrIid: iid }, { upsert: summaryKey(project, iid), version: versionOf(running)!, status: "ended" }),
+      body: { text: wording(project, text) },
+    });
+  }
+
+  /** For a run a later one has replaced, whose status line may be none or older. */
+  const replaced = (tx: Tx, job: Job) => close(tx, job, "A later review replaced this run, so I did not post it.", "后续的评审替代了这次运行，结果没有发布。");
+
   /** Queues a review of the head, in place of one still going. */
   const enqueue = (req: Request): Promise<"queued" | "running"> =>
     queue(req).catch((err: unknown) => {
@@ -181,7 +227,7 @@ export function createReview(o: ReviewOptions) {
       const job = await jobs.enqueue(tx, { idempotencyKey: key, sessionId, kind: "review", spec });
       // This note again: thrown, so that the cancel above is not kept.
       if (job.duplicate) throw new JobActive(job.id);
-      await putReview(tx, {
+      const review: Review = {
         project,
         mrIid: iid,
         sessionId,
@@ -191,7 +237,11 @@ export function createReview(o: ReviewOptions) {
         askers,
         lang: req.ask?.lang ?? askers[0]?.lang ?? answerLang(req.title),
         refs: context.refs,
-      });
+      };
+      await putReview(tx, review);
+      // The new run's status line takes the old one's place; without one, the old one is closed.
+      const announcing = posting && (await announce(tx, review));
+      if (!announcing && going) await replaced(tx, going);
       log.info({ project, iid, sha, jobId: job.id, mode: cfg.mode }, "review queued");
       return "queued";
     });
@@ -398,6 +448,7 @@ export function createReview(o: ReviewOptions) {
   /** Records that the review is not posted, and why, and tells whoever asked. */
   const withhold = (r: Review, job: Job, why: string, en: string, zh: string) => async (tx: Tx) => {
     await unsent(tx, r, job.id, why);
+    await close(tx, job, en, zh);
     await tell(r, job, en, zh)(tx);
   };
 
@@ -429,10 +480,16 @@ export function createReview(o: ReviewOptions) {
     const post = r.post && posting && projects.find(r.project) !== undefined;
     if (!post) {
       // Someone asked, and the configuration has changed since.
-      const told = (why: string) =>
-        r.askers.length
-          ? withhold(r, job, "reviews are no longer posted here", "The configuration changed and reviews are no longer posted here, so I posted none.", "配置已变更，这里不再发布评审，结果没有发布。")
-          : (tx: Tx) => unsent(tx, r, job.id, why);
+      const told = (why: string) => {
+        const en = "The configuration changed and reviews are no longer posted here, so I posted none.";
+        const zh = "配置已变更，这里不再发布评审，结果没有发布。";
+        return r.askers.length
+          ? withhold(r, job, "reviews are no longer posted here", en, zh)
+          : async (tx: Tx) => {
+              await unsent(tx, r, job.id, why);
+              await close(tx, job, en, zh);
+            };
+      };
       const files = parseDiffs(await api.diffs(r.project, r.mrIid));
       // Lines of a later head would be recorded under this one.
       if ((await api.mergeRequest(r.project, r.mrIid))?.sha !== spec.headSha) {
@@ -553,8 +610,11 @@ export function createReview(o: ReviewOptions) {
         await say(tx, `review:${id}`, r, comment(c, files.get(c.path)!), { position: position(files.get(c.path)!, c.at.line, mr.diff_refs!) });
       }
       // Overflow and lines outside the diff are listed only: a later review may still comment on them.
-      const upsert = `review-summary:${hostOf(r.project)}:${r.project}!${r.mrIid}`;
-      await say(tx, `review-summary:${job.id}`, r, { text: summary(r, output, { inline: inline.length, open, resolved, listed }) }, { upsert, version: Date.now() });
+      // The run's own version: a later run's status line stays above this result.
+      const running = await announced(tx, job);
+      // No row: an older Moose queued it. Not the time now, which may be after a later run's.
+      const version = (running && versionOf(running)) ?? job.createdAt.getTime();
+      await say(tx, `review-summary:${job.id}`, r, { text: summary(r, output, { inline: inline.length, open, resolved, listed }) }, { upsert: summaryKey(r.project, r.mrIid), version });
       await tell(r, job, "Done: see the summary comment.", "评审完成，结果见汇总评论。")(tx);
       counts.posted += inline.length;
       counts.resolved += resolved;
@@ -580,6 +640,7 @@ export function createReview(o: ReviewOptions) {
           if (job && !review) {
             const { project, iid } = reviewJobSpecSchema.parse(job.spec);
             await unsent(tx, { project, mrIid: iid }, job.id, "a later review replaced this run");
+            await replaced(tx, job);
           }
           return job && review ? { job, review } : undefined;
         });
@@ -605,6 +666,7 @@ export function createReview(o: ReviewOptions) {
         const review = job && (await reviewOfJob(tx, job.id));
         const en = "The review did not finish (could not post it). It does not block the merge request.";
         if (job && review) await withhold(review, job, "the review could not be posted", en, "评审没有完成（could not post it），不影响合并。")(tx);
+        else if (job) await replaced(tx, job);
       }
     },
   };

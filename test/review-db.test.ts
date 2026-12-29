@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { reviewSchema } from "../src/config/review.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
@@ -56,7 +56,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
   });
 
   /** Moose with a GitLab of merge requests that each add app.py. */
-  function setup(o: { mode?: string; visibility?: string; github?: boolean } = {}) {
+  function setup(o: { mode?: string; visibility?: string; github?: boolean; projects?: string[] } = {}) {
     const gl = {
       content: V1,
       head: "a".repeat(40),
@@ -109,7 +109,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       editNote: async (_p: string, iid: number, id: number, body: string) => void (of(iid).flatMap((d) => d.notes).find((n) => n.id === id)!.body = body),
     };
     const review = createReview({
-      cfg: reviewSchema.parse({ mode: o.mode ?? "auto", projects: ["a/b"], context: { incidents: true } }),
+      cfg: reviewSchema.parse({ mode: o.mode ?? "auto", projects: o.projects ?? ["a/b"], context: { incidents: true } }),
       gitlabUrl: "https://gitlab.example.com",
       ...(o.github && { github: { webUrl: "https://github.com", repos: ["a/b"] } }),
       api: api as never,
@@ -282,7 +282,6 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     auto.gl.writes = false;
     await auto.run([]);
     expect((await skipped()).at(-1)).toBe("writes are stopped or frozen");
-    expect(auto.bodies()).toEqual([]);
   });
 
   it("records why a discarded or replaced run posts nothing", async () => {
@@ -298,7 +297,8 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     await auto.push();
     await auto.handle(done.id);
     expect((await skipped()).at(-1)).toBe("a later review replaced this run");
-    expect(auto.bodies()).toEqual([]);
+    // The later run's status line, and nothing of the replaced one.
+    expect(auto.bodies()).toEqual([expect.stringContaining(`\`${auto.gl.head.slice(0, 8)}\` is running`)]);
   });
 
   it("tells whoever asked when it gives up", async () => {
@@ -452,6 +452,307 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     const [row] = await rows<{ header: string; code: string; content: string }>("SELECT header, code, content FROM review_findings");
     expect(JSON.stringify(row)).not.toContain("hunter2");
     expect(s.inline()).toHaveLength(1);
+  });
+
+  describe("the summary comment's status line", () => {
+    type S = ReturnType<typeof setup>;
+    const short = (s: S) => s.gl.head.slice(0, 8);
+    /** The summary comment, the only comment of its kind. */
+    const comment = (s: S) => {
+      const found = s.bodies().filter((b) => b.startsWith("**Code review") || b.startsWith("**代码评审") || b.startsWith("**评审中"));
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    /** A review of the head, queued and its status line delivered. */
+    const start = async (o?: Parameters<typeof setup>[0]) => {
+      const s = setup(o);
+      await s.push();
+      await s.deliver();
+      return s;
+    };
+    const fail = async (s: S) => {
+      const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "review", runnerId: "r", ttlMs: 60_000 })))!;
+      await tx((t) => jobs.complete(t, lease, { state: "failed", result: { error: "timeout" } }));
+      await s.handle(job.id);
+    };
+
+    it("says a review is running, then holds its result, in one comment", async () => {
+      const s = await start();
+      expect(comment(s)).toMatch(new RegExp(`^\\*\\*Code review\\*\\* of \`${short(s)}\` is running`));
+      await s.run([]);
+      expect(comment(s)).toContain("No issues");
+      expect(comment(s)).not.toContain("is running");
+    });
+
+    it("goes above the earlier result, which stays until the next one", async () => {
+      const s = await start();
+      await s.run([finding("First", 40)]);
+      const first = short(s);
+      await s.push();
+      await s.deliver();
+      expect(comment(s).split("\n")[0]).toBe(`**Code review** of \`${short(s)}\` is running; the result will be posted here.`);
+      expect(comment(s)).toContain("First");
+      await fail(s);
+      expect(comment(s).split("\n")[0]).toContain(`\`${short(s)}\`: The review did not finish`);
+      expect(comment(s)).toContain(`of \`${first}\``);
+      expect(comment(s)).toContain("First");
+      // A newer run's line takes the older one's place.
+      await s.push();
+      await s.deliver();
+      expect(comment(s)).not.toContain("did not finish");
+      await s.run([]);
+      expect(comment(s)).not.toContain("First");
+      expect(comment(s)).not.toMatch(/is running|did not finish|moose_status/);
+    });
+
+    it("is written in the asker's language", async () => {
+      const s = setup({ mode: "manual" });
+      await s.review.request({ project: "a/b", iid: 1, note: { id: 1, body: "@moose 评审", system: false, author: { id: 5, username: "dev" }, created_at: "" }, discussion: { id: "ask", notes: [] } });
+      await s.deliver();
+      expect(comment(s)).toContain(`**评审中**（提交 \`${short(s)}\`）`);
+      await fail(s);
+      expect(comment(s)).toContain(`**代码评审** \`${short(s)}\`：评审没有完成`);
+    });
+
+    it.each<[string, (s: S) => Promise<unknown>, string]>([
+      ["the job fails or times out", fail, "did not finish"],
+      [
+        "the runner is lost",
+        async (s) => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            await tx((t) => jobs.claim(t, { kind: "review", runnerId: "r", ttlMs: 60_000 }));
+            await rows("UPDATE workspace_jobs SET lease_expires_at = now() - interval '1 second'");
+          }
+          const [lost] = await tx((t) => jobs.reap(t, 10));
+          await s.handle(lost!.id);
+        },
+        "did not finish",
+      ],
+      [
+        "there is nothing to review",
+        async (s) => {
+          const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "review", runnerId: "r", ttlMs: 60_000 })))!;
+          await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: { schema_version: "1.0", status: "skipped" } }));
+          await s.handle(job.id);
+        },
+        "nothing to review",
+      ],
+      ["the engine reviewed another commit", (s) => s.run([], { commit: "f".repeat(40) }), "another commit"],
+      ["the head moved", (s) => ((s.gl.head = "e".repeat(40)), s.run([])), "new commits or was closed"],
+      [
+        "the merge request was merged",
+        async (s) => {
+          const open = s.api.mergeRequest;
+          s.api.mergeRequest = async (p, iid) => ({ ...(await open(p, iid)), state: "merged" });
+          await s.run([]);
+        },
+        "new commits or was closed",
+      ],
+      ["writes were stopped", (s) => ((s.gl.writes = false), s.run([])), "stopped or frozen"],
+      ["Moose's account could merge", (s) => ((s.gl.canMerge = true), s.run([])), "could merge"],
+      [
+        "posting is given up",
+        async (s) => {
+          const job = await s.complete([]);
+          await tx((t) => s.review.handler.dead!(t, [{ payload: { jobId: job.id } }] as never, "403"));
+          await s.deliver();
+        },
+        "could not post it",
+      ],
+      [
+        "a push cancels it while the CI plan is awaited",
+        async (s) => {
+          s.gl.planStatus = "running";
+          await s.push();
+          await s.deliver();
+        },
+        "cancelled that review",
+      ],
+    ])("says why nothing is posted when %s", async (_, end, said) => {
+      const s = await start();
+      const sha = short(s);
+      await end(s);
+      expect(comment(s)).toContain(`**Code review** of \`${sha}\`: `);
+      expect(comment(s)).toContain(said);
+      expect(comment(s)).not.toContain("is running");
+    });
+
+    it.each([
+      ["in shadow mode", { mode: "shadow" }],
+      ["without the project in review.projects", { projects: ["c/d"] }],
+    ])("is closed by a Pod %s that handles the run", async (_, config) => {
+      const before = await start();
+      const s = setup(config);
+      Object.assign(s.api, { discussions: before.api.discussions, editNote: before.api.editNote });
+      s.gl.head = before.gl.head;
+      await s.run([]);
+      expect(comment(before)).toContain("configuration changed");
+    });
+
+    it.each([
+      ["queued while writes were stopped", false],
+      ["queued by a version without status lines", true],
+    ])("keeps a later run's line and result, when the earlier run was %s", async (_, older) => {
+      const s = setup();
+      s.gl.writes = false;
+      await s.push();
+      s.gl.writes = true;
+      if (older) await rows("DELETE FROM reply_outbox WHERE idempotency_key LIKE 'review-status:%'");
+      const first = await s.complete([finding("First", 40)]);
+      // A later run is queued while the earlier result is being posted.
+      const list = s.api.discussions;
+      let later: Promise<unknown> | undefined;
+      s.api.discussions = async function* (p, iid) {
+        await (later ??= s.ask("second"));
+        yield* list(p, iid);
+      };
+      await s.handle(first.id);
+      expect(comment(s).split("\n")[0]).toContain("is running");
+      expect(comment(s)).toContain("First");
+      await s.run([finding("Second", 50)]);
+      expect(comment(s)).toContain("Second");
+      expect(comment(s)).not.toMatch(/First|is running/);
+    });
+
+    it("is above the earlier one though this Pod's clock is behind", async () => {
+      const s = await start();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 3_600_000);
+      try {
+        await s.push();
+      } finally {
+        clock.mockRestore();
+      }
+      await s.deliver();
+      expect(comment(s)).toContain(`\`${short(s)}\` is running`);
+    });
+
+    it("replaces an earlier result though the Pods' clocks are ahead of the database's", async () => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+      let s: S;
+      try {
+        s = await start();
+        await s.run([finding("First", 40)]);
+      } finally {
+        clock.mockRestore();
+      }
+      // The next run gets no line: its version is above the earlier one all the same.
+      s.gl.writes = false;
+      await s.push();
+      s.gl.writes = true;
+      await s.run([finding("Second", 50)]);
+      expect(comment(s)).toContain("Second");
+    });
+
+    it("is closed though a version without status lines posted it", async () => {
+      const s = setup();
+      await s.push();
+      const sender = gitlabReplySender(s.api as never, "https://gitlab.example.com");
+      for (const { reply, lease } of await tx((t) => outbox.claim(t, { holder: "old", ttlMs: 60_000, limit: 100 }))) {
+        const { status: _, ...target } = reply.target as Record<string, unknown>;
+        const receipt = await sender.send({ ...reply, target: target as never });
+        await tx((t) => outbox.sent(t, lease, receipt));
+      }
+      expect(comment(s)).toContain("moose_version");
+      await fail(s);
+      expect(comment(s)).toContain("did not finish");
+      expect(comment(s)).not.toContain("is running");
+    });
+
+    it("is closed when the run that replaces it gets none", async () => {
+      const s = await start();
+      s.gl.writes = false;
+      await s.push();
+      await s.deliver();
+      expect(comment(s)).toContain("A later review replaced this run");
+    });
+
+    it("is closed when a finished run is replaced before it is handled, by one that gets none", async () => {
+      const s = await start();
+      const done = await s.complete([]);
+      s.gl.writes = false;
+      await s.push();
+      await s.handle(done.id);
+      expect(comment(s)).toContain("A later review replaced this run");
+    });
+
+    it("is not posted while writes are stopped, nor its end", async () => {
+      const s = setup();
+      s.gl.writes = false;
+      await s.push();
+      await s.deliver();
+      await s.run([]);
+      expect(s.bodies()).toEqual([]);
+    });
+
+    it("never replaces what came after it, in whatever order replies arrive", async () => {
+      const s = setup();
+      const claim = () => tx((t) => outbox.claim(t, { holder: "late", ttlMs: 60_000, limit: 100 }));
+      const sender = gitlabReplySender(s.api as never, "https://gitlab.example.com");
+      // The first status line is held back until its run's result is up.
+      await s.push();
+      const [held] = await claim();
+      await s.run([finding("First", 40)]);
+      await sender.send(held!.reply);
+      expect(comment(s)).toContain("First");
+      expect(comment(s)).not.toContain("is running");
+
+      // A result held back while a later run starts: it goes in under that run's line.
+      await s.push();
+      await s.deliver();
+      const done = await s.complete([finding("Second", 50)]);
+      await s.review.handler.run({ events: [{ payload: { jobId: done.id } }] as never, signal: new AbortController().signal, complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))) } as never);
+      const late = await claim();
+      await s.push();
+      await s.deliver();
+      const head = short(s);
+      for (const { reply } of late) await sender.send(reply);
+      expect(comment(s).split("\n")[0]).toContain(`\`${head}\` is running`);
+      expect(comment(s)).toContain("Second");
+
+      // Its end, then the line it ends.
+      s.gl.planStatus = "running";
+      const running = (await tx(async (t) => outbox.list(t, (await sessions.find(t, "gitlab:gitlab.example.com:a/b:mr:1:review"))!))).filter((r) => r.idempotencyKey.startsWith("review-status:")).at(-1)!;
+      await s.push();
+      await s.deliver();
+      await sender.send(running);
+      expect(comment(s)).toContain("cancelled that review");
+      expect(comment(s)).not.toContain("is running");
+    });
+
+    it("leaves a later run's result alone when an earlier run's end arrives after it", async () => {
+      const s = await start();
+      const done = await s.complete([], { commit: "f".repeat(40) });
+      // The end is written and held back.
+      await s.review.handler.run({ events: [{ payload: { jobId: done.id } }] as never, signal: new AbortController().signal, complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))) } as never);
+      const held = await tx((t) => outbox.claim(t, { holder: "late", ttlMs: 60_000, limit: 100 }));
+      expect(held.map((h) => h.reply.idempotencyKey)).toEqual([`review-ended:${done.id}`]);
+      await s.push();
+      await s.deliver();
+      await s.run([finding("Second", 50)]);
+      const before = comment(s);
+      expect(before).toContain("Second");
+      await gitlabReplySender(s.api as never, "https://gitlab.example.com").send(held[0]!.reply);
+      expect(comment(s)).toBe(before);
+    });
+
+    it("that GitLab refuses holds up no review", async () => {
+      const s = setup();
+      const add = s.api.addNote;
+      s.api.addNote = async () => {
+        throw new GitlabError("GitLab: HTTP 403", 403);
+      };
+      await s.push();
+      await s.deliver();
+      s.api.addNote = add;
+      await s.run([]);
+      expect(comment(s)).toContain("No issues");
+    });
+
+    it("is posted once when two Pods see the same push", async () => {
+      const [one, two] = [setup(), setup()];
+      await Promise.all([one.review.watch(), two.review.watch()]);
+      expect(await rows("SELECT 1 FROM reply_outbox WHERE idempotency_key LIKE 'review-status:%'")).toHaveLength(1);
+    });
   });
 
   it("tells the engine of incidents, unless the project is public", async () => {
