@@ -70,8 +70,13 @@ who may ask for a review. In a thread on a diff line of the current head, the qu
 across both sides of the diff is cut to its last line.
 
 - Each question stands alone: no thread history, and none of the CI logs, incidents or tickets a review is given. The
-  engine sees the diff, title, description, branch and `AGENTS.md` (on lines: no description); it does not explore the
-  repository.
+  engine sees the diff, title, description, branch and `AGENTS.md` (on lines: no description).
+- With the engine's exploration on (`AGENTIC_REVIEW__ENABLED` and `AGENTIC_REVIEW__PRODUCER=explore`, set in its
+  `headless` image), it also reads what the question needs from the repository at the commit. A fork's change, or an
+  author the engine does not trust (`AGENTIC_REVIEW__ALLOWED_AUTHOR_ASSOCIATIONS`), is not explored; the answer then
+  says it is from the change alone, as after a failed or slow exploration. The answer may quote any file of the
+  repository: use `ask` only where whoever reads a merge request may read the code, or set
+  `AGENTIC_REVIEW__ENABLED=false` on the command runner.
 - One question at a time per merge request, 10 an hour per user, 20 waiting over all projects. A question over 4,000
   characters is refused, as is one on a merged or closed merge request, or under a write stop or freeze.
 - A run gets 10 minutes. A question no runner takes within 15 minutes is cancelled. Whoever asked is told, as of a run
@@ -102,7 +107,8 @@ config:
 ```
 
 To turn it on: release the engine, upgrade Moose with `commands` unset, deploy the command runner, then set `commands`
-in a second rollout. To downgrade, unset `commands` and let queued and running `command` jobs end first.
+in a second rollout. An engine whose `headless` image explores does so for `ask` as soon as the command runner runs
+it: where a merge request's readers may not read its code, set `AGENTIC_REVIEW__ENABLED=false` there first. To downgrade, unset `commands` and let queued and running `command` jobs end first.
 
 ## What the engine is told
 

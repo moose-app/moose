@@ -350,6 +350,21 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
     expect(s.review.render()).toContain('moose_commands_total{command="ask",outcome="posted"} 1');
   });
 
+  it.each([
+    ["en", "@moose ask who calls it?", null, false],
+    ["en", "@moose ask who calls it?", { outcome: "ok" }, false],
+    ["en", "@moose ask who calls it?", { outcome: "skipped:fork" }, true],
+    ["zh", "@moose ask 谁调用了它？", { outcome: "failed:clone" }, true],
+  ])("says so when the engine explored to no avail (%s, %s, %j)", async (lang, body, exploration, told) => {
+    const s = setup();
+    const c = await s.say(body);
+    await s.work();
+    await s.finish(s.ok("Only the caller.", { exploration }));
+    await s.work();
+    const line = lang === "zh" ? "仅基于本次改动" : "Answered from the change alone";
+    expect(s.replies(c)[1]!.includes(line)).toBe(told);
+  });
+
   it("posts no info string where the sender's redaction removes a later backtick", async () => {
     const s = setup();
     const c = await s.say("@moose ask why?");

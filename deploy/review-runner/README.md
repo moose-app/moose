@@ -9,6 +9,11 @@ key (`jobQueue.runners`, kind `command`), its own cost limit, a model key of its
 rules. The question reaches the engine in a file in the job's temporary directory. A run gets 10 minutes
 (`engine.timeoutSec` may only lower it). The engine must support `--command ask`.
 
+An engine that explores for questions does so with the image's settings, so give a command runner what a review runner
+has: memory for the codegraph indexer, the `/tmp` volume for the clone, `read_repository` (GitHub: **Contents**) on its
+token and, for a gateway model LiteLLM does not know, `AGENTIC_REVIEW__TOOL_CALLING=on`. Exploring takes at most half
+of the run. `AGENTIC_REVIEW__ENABLED=false` turns it off.
+
 CI builds it from a commit of the engine's repository, as `ghcr.io/<owner>/<repo>-review-runner:<moose>-<engine>`:
 
 ```sh

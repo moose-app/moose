@@ -36,6 +36,8 @@ export const commandOutputSchema = engineOutputSchema.extend({
   skip_reason: z.string().nullish(),
   cost: z.object({ usd: z.number().nullish() }).nullish().catch(undefined),
   duration_sec: z.number().nullish().catch(undefined),
+  // Null where the engine does not explore; "ok" when what it found reached the answer's prompt.
+  exploration: z.object({ outcome: z.string() }).nullish().catch(undefined),
 });
 export type CommandOutput = z.infer<typeof commandOutputSchema>;
 

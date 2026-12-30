@@ -117,7 +117,18 @@ Repository `moose-app/agentic-code-review`. Today `python -m pr_agent.headless` 
   error types, commit pinning, the refusal of every write request to the code host and the limits are unchanged.
 
 `ask` sees the diff, title, description, branch and the repository instruction files it already reads (`AGENTS.md`);
-`ask_line` sees the lines' hunk and not the description. It does not clone or explore the repository: only review does.
+`ask_line` sees the lines' hunk and not the description.
+
+Where the engine's `agentic_review` is on with `producer: explore` (its `headless` image), both also explore the
+repository at the head, as review does, but for what the question (and its lines) needs: a shallow clone, read-only
+tools inside it, notes that cite `path:line`, then one answer call that is told it has read nothing else. The gate is
+review's, on the merge request's author and fork: a fork's change, or an author outside
+`allowed_author_associations`, is not explored. Who may ask is Moose's check (§2); the engine cannot see the asker.
+
+Exploring gets at most half the run: 5 of the 10 minutes, with review's limits on turns, tokens and concurrency. When
+it is off, skipped, fails or runs out of time, the question is answered from the diff as above. Off, the engine reports
+no `exploration`, and the comment says nothing of it. Otherwise it reports `exploration.outcome`, `ok` when its notes
+reached the answer; for any other, the comment says it was answered from the change alone. Under `HEADLESS_REVIEW__MAX_COST_USD`, exploring stops calling tools before half of it.
 
 ### Runner and configuration
 
@@ -152,18 +163,22 @@ writes the input file to the job's temporary directory and sets the answer's lan
 
 ### What injected text can do
 
-The question and the change are untrusted. `ask` is one model call without tools, so neither can make it read another
-file, repository or variable, set an option, or act. At worst:
+The question, the change and the files explored are untrusted. Without exploration, `ask` is one model call without tools. With it, a
+model with read-only tools is steered by them: it can read any file of the repository at the head that the tools allow,
+not `.git`, not secret-looking names (`.env*`, `*.pem`, `*.key`, ...), nothing through a symlink or outside the
+checkout, and no environment variable. The answering call still has no tools. Neither can make it read another
+repository, set an option, or act. At worst:
 
 - a wrong, misleading or offensive answer under the bot's name, including one that claims the change is safe or
   approved (Moose never approves or merges);
-- an answer quoting anything in its prompt, which whoever reads the merge request could already read, except where the
-  repository's code is more restricted than its comments;
-- a link that leaks text of the change to whoever serves it, if a person clicks it;
+- an answer quoting anything in its prompt or in the repository at the head, which whoever may ask can already read
+  (`developer`, `reporter` or `write` at least), but which the comment shows to whoever reads the merge request: more
+  people where the repository's code is more restricted than its comments;
+- a link that leaks text of the change, or of a file explored, to whoever serves it, if a person clicks it;
 - text that another automation acts on. Do not let comment-driven automation obey Moose's account;
-- model cost, within the limits of §2.
+- model cost, within the limits of §2: exploring adds up to 8 turns and 120,000 tokens a question by default.
 
-A redaction miss would repeat a secret from the diff in a comment, as in review today.
+A redaction miss would repeat a secret from the diff, or from a file explored, in a comment.
 
 ## 4. improve
 
@@ -191,13 +206,13 @@ the next `describe`. It states the commit. A partial description says so.
 
 | | Engine (chosen) | Moose's agent |
 |---|---|---|
-| Reads | the change, pinned to a commit | needs new repository read tools |
-| Reach of injected text | one call, no tools, read-only token | runs in the process holding the write token, with tools reaching the knowledge base and other internal sources |
+| Reads | the change and, explored, the repository, pinned to a commit | needs new repository read tools |
+| Reach of injected text | read-only tools in a throwaway checkout, read-only token | runs in the process holding the write token, with tools reaching the knowledge base and other internal sources |
 | Audience | nothing internal in the prompt | must keep narrower sources out of merge request comments (019 §4) |
-| Weakness | cannot look beyond the diff; no follow-ups | could do both |
+| Weakness | no follow-ups | could follow up |
 
-The engine is chosen for its isolation and because diff packing, line questions and commit pinning exist. If answers
-prove too shallow, give the engine's `ask` the read-only explorer that review has, before considering the agent.
+The engine is chosen for its isolation and because diff packing, line questions and commit pinning exist. Answers from
+the diff alone were too shallow, so the engine's `ask` has review's read-only explorer (§3).
 
 ## 7. Stages and acceptance
 

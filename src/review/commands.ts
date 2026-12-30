@@ -170,6 +170,7 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
       zh ? `**回答**（提交 \`${sha}\`）` : `**Answer** about \`${sha}\``,
       answer.text,
       answer.cut && (zh ? "（回答过长，已截断。）" : "(The answer is too long and was cut here.)"),
+      output.exploration && output.exploration.outcome !== "ok" && (zh ? "（本回答仅基于本次改动，没有用到仓库中的其他代码。）" : "(Answered from the change alone: no other code of the repository was used.)"),
       files.length &&
         [zh ? `以下文件没有完整读取（共 ${files.length} 个）：` : `Files not read in full: ${files.length}.`, ...files.slice(0, MAX_FILES).map((f) => `- ${safeName(f)}`)].join("\n"),
     ]
