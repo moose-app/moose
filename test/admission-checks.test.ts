@@ -382,6 +382,35 @@ describe("tripwire", () => {
     const fresh = decider(history(hub), cfg, { state: new RedisAdmissionState(redis.client, log) });
     expect((await ask({ ...other, alert: { ...other.alert, id: "OtherAlert1" } }, fresh, cfg, redis.client)).results.some((r) => r.verdict !== "admit" || r.reason !== "disabled")).toBe(true);
   });
+
+  it("counts a group held by a known case once per window", async () => {
+    const req = multi();
+    const cases = [{ id: "k", status: "active" as const, match: { alert: req.alert.name, labels: {} }, note: "Known.", expires_at: "2099-01-01T00:00:00Z" }];
+    const cfg = cfgFor("policy: { tripwire: { windowSec: 600, maxSuppressRatio: 0.5, minSamples: 3 } }");
+    let t = Date.parse("2026-01-01T00:00:00Z");
+    let opened = 0;
+    const decide = decider(history(fakeHub(() => '{"hits":[]}').hub), cfg, { cases, now: () => t, onTripwire: () => opened++ });
+    const askGroup = (i: number) => decide(req.groups[i]!, { req: { ...req, groups: [req.groups[i]!] }, signal: new AbortController().signal });
+    for (let i = 0; i < 5; i++) expect(await askGroup(0)).toMatchObject({ verdict: "suppress", reason: "known_case" });
+    expect(opened).toBe(0);
+    // Past the window the same group is a sample again: the third one opens it.
+    t += 601_000;
+    await askGroup(1);
+    await askGroup(2);
+    expect(opened).toBe(0);
+    await askGroup(0);
+    expect(opened).toBe(1);
+  });
+
+  it("opens when many different groups are held by known cases", async () => {
+    const req = multi();
+    const cases = [{ id: "k", status: "active" as const, match: { alert: req.alert.name, labels: {} }, note: "Known.", expires_at: "2099-01-01T00:00:00Z" }];
+    const cfg = cfgFor("policy: { tripwire: { minSamples: 3 } }");
+    let opened = 0;
+    const decide = decider(history(fakeHub(() => '{"hits":[]}').hub), cfg, { cases, onTripwire: () => opened++ });
+    for (const g of req.groups.slice(0, 3)) await decide(g, { req: { ...req, groups: [g] }, signal: new AbortController().signal });
+    expect(opened).toBe(1);
+  });
 });
 
 describe("storm", () => {
