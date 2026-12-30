@@ -1,6 +1,7 @@
 // The checks a runner's patch passes before anything is pushed, and the patch applied in memory: Moose pushes through
 // GitLab's commit API and spawns no git. The patch is untrusted. It is `git diff --binary --full-index --no-renames`
-// with a/ b/ prefixes (runner/patch.ts); anything else is refused.
+// with a/ b/ prefixes (runner/patch.ts); anything else is refused. The private network connector (src/connector/)
+// applies the path rules too.
 import { redact } from "../integrations/redact.js";
 
 export class Refused extends Error {
@@ -46,9 +47,21 @@ export function pathMatches(pattern: string, path: string): boolean {
   return new RegExp(`^${source}$`, "i").test(path);
 }
 
+/** Whether `name` is this project, as a CI file may write it. */
+export const isProject = (name: string, project: string) => name.toLowerCase() === project.toLowerCase() || /^\$\{?CI_PROJECT_PATH\}?$/.test(name);
+
+/** The CI file in the project's own repository. One kept elsewhere may include this repository's files. */
+export function ciPath(configured: string, project: string): string {
+  const [path, from] = (configured || ".gitlab-ci.yml").split("@");
+  if (path!.includes("://") || (from !== undefined && !isProject(from.split(":")[0]!, project))) {
+    throw new Refused("the CI configuration lives outside this repository, so I cannot tell which files it includes");
+  }
+  return path!.replace(/^(?:\.?\/)+/, "");
+}
+
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
-function safePath(path: string): boolean {
+export function safePath(path: string): boolean {
   if (!path || path.startsWith("/") || /[\\\u0000-\u001f\u007f"]/.test(path)) return false;
   return !path.split("/").some((s) => s === "" || s === "." || s === ".." || s.toLowerCase() === ".git");
 }

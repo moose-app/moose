@@ -4,7 +4,7 @@ import type { CodeChangesConfig } from "../config/code-changes.js";
 import type { GitlabApi, GitlabCommitAction, GitlabMergeRequest } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import { inert } from "../replies/gitlab.js";
-import { applyHunks, checkPatch, DENIED_PATHS, parsePatch, Refused, type FileChange } from "./patch.js";
+import { applyHunks, checkPatch, ciPath, DENIED_PATHS, isProject, parsePatch, Refused, type FileChange } from "./patch.js";
 import type { CodeChange } from "./store.js";
 
 // The Git publisher (docs/design/019 §4): checks a job's patch, commits it to the change's own branch and opens a
@@ -76,9 +76,6 @@ function localPath(value: unknown): string {
   return value.replace(/^(?:\.?\/)+/, "");
 }
 
-/** Whether `name` is this project, as a CI file may write it. */
-const isProject = (name: string, project: string) => name.toLowerCase() === project.toLowerCase() || /^\$\{?CI_PROJECT_PATH\}?$/.test(name);
-
 /** Whether a URL or component names this project: at segment boundaries, so that `group/app-templates` is another. */
 function names(via: string, project: string): boolean {
   const path = project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -110,15 +107,6 @@ function includesOf(doc: unknown, project: string, out: string[] = [], depth = 0
     includesOf(value, project, out, depth + 1);
   }
   return out;
-}
-
-/** The CI file in the project's own repository. One kept elsewhere may include this repository's files. */
-function ciPath(configured: string, project: string): string {
-  const [path, from] = (configured || ".gitlab-ci.yml").split("@");
-  if (path!.includes("://") || (from !== undefined && !isProject(from.split(":")[0]!, project))) {
-    throw new Refused("the CI configuration lives outside this repository, so I cannot tell which files it includes");
-  }
-  return path!.replace(/^(?:\.?\/)+/, "");
 }
 
 export interface PublishHooks {
