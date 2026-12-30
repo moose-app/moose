@@ -43,7 +43,7 @@ Only listed projects are answered, and only for active members with `minAccessLe
 
 ## A GitLab in a private network
 
-Where Moose cannot reach GitLab, a **connector** runs inside the private network, dials out to Moose's relay and makes a fixed set of calls for it: read, and comment ([design 027](design/027-private-network-connector.md)). It holds the GitLab token; Moose holds none. It cannot approve, merge, push or change settings, and code changes (`fix`) are not available through it yet. Diffs, files and CI plan logs of reviewed merge requests reach Moose: use it only where they may.
+Where Moose cannot reach GitLab, a **connector** runs inside the private network, dials out to Moose's relay and makes a fixed set of calls for it: read, comment and, for [code changes](#code-changes-through-a-connector), publish ([design 027](design/027-private-network-connector.md)). It holds the GitLab tokens; Moose holds none. It cannot approve, merge or change settings, and without `publish` it cannot push. Diffs, files and CI plan logs of reviewed merge requests reach Moose: use it only where they may.
 
 In Moose:
 
@@ -77,6 +77,25 @@ networkPolicy:
 A private certificate authority goes in `caConfigMap`; an outbound proxy in `extraEnv` (`NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY`, and `NO_PROXY` with the GitLab host, or calls to GitLab go to the proxy too). Point the project's **Comments** webhook at `https://<connector>/gitlab/webhook` with `GITLAB_WEBHOOK_SECRET` as its secret token. Only the project, merge request and note ids go on to Moose. If Moose does not take one, GitLab still gets 200 (so that it does not disable the webhook) and reconciliation finds the comment within `reconcileSec`.
 
 Run the same version as Moose: the route table is shared code, and a call the connector does not know is refused for good. To upgrade, upgrade the connector first, then Moose; roll back in the reverse order. Each connector Pod makes at most 600 GitLab calls a minute, so two replicas allow 1200. A list page over 8 MB is read again in smaller pages. If one diff is still over it, `@moose review` answers that the merge request is too large; a review context source that cannot be read is left out. A single discussion that large blocks its merge request: comments in it and in later discussions get no reply, and a review cannot be posted there.
+
+### Code changes through a connector
+
+`codeChanges` ([code-changes.md](code-changes.md)) works with `via` once the connector may publish and a `code` runner inside the network states `hosts: [gitlab]`. In the connector's values:
+
+```yaml
+config:
+  gitlab:
+    allow: [read, comment, publish]
+    branchPrefix: moose/                                 # Moose's bot.name in lower case, other characters as `-`, and a slash
+```
+
+Its Secret then also needs `GITLAB_PUBLISH_TOKEN` (`api`): the second account of [code-changes.md](code-changes.md#configure), a Developer of each project. The connector does not start with one token for both. It writes only to branches under `branchPrefix`, never to CI files, `CODEOWNERS` or the project's own `ci_config_path`, and opens only drafts, whatever Moose asks for. It does not follow the files a CI configuration includes, so keep to [what to set in GitLab](code-changes.md#set-in-gitlab): no secret or cloud role for pipelines of those branches, and no protection rule that covers them.
+
+If `branchPrefix` is not Moose's, the first change ends with `GitLab refused it (HTTP 403: … is not under gitlab.branchPrefix …)`, after its coding run. A commit through the connector is at most 8 MB, about 6 MB of changed files, each counted whole; a larger one is refused with its size.
+
+To turn it on, upgrade the connector, then Moose, then set `publish` in the connector and `codeChanges` in Moose. To roll the connector back to a version without `publish`, take `publish` and `branchPrefix` out of its values first.
+
+### Runners
 
 Jobs do not go through the connector: a runner reaches GitLab itself. With `via`, every `jobQueue` runner must state its `hosts`, or Moose does not start, so that no runner outside takes a private job by default. Give `gitlab` to runners inside the private network only:
 
