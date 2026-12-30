@@ -33,5 +33,5 @@ paths = ['''test/peer-relay\.test\.ts''']
 description = "executor key variable name in an example"
 condition = "AND"
 targetRules = ["generic-api-key"]
-commits = ["b3e83831dbe3ab5f65ab8f92bd201463ff157dd7"]
+commits = ["8430140042f300d2dfc1bcb536ce93819e72e64b"]
 paths = ['''docs/actions\.md''']
