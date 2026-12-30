@@ -101,6 +101,14 @@ export function createCodeChanges(o: CodeChangesOptions) {
     if (ci && change.origin.kind === "slack") await say(tx, `code:${job.id}:origin`, change.sessionId, change.origin, message);
   }
 
+  /** GitLab's final refusal of a read, told to whoever asked; any other error is thrown. */
+  function unreadable(err: unknown, project: string, zh: boolean): string {
+    if (!(err instanceof GitlabError && err.permanent)) throw err;
+    log.warn({ project, err: err.message }, "code change refused by GitLab");
+    const why = escaped(err.message);
+    return zh ? `无法读取 ${project}（${why}），没有开始任何修改。` : `I couldn't read ${project} (${why}), so I started nothing.`;
+  }
+
   /** A Slack request; the returned text answers it at once. */
   async function request(task: Task, messages: SlackMessage[], slack: SlackSide | undefined): Promise<string> {
     const zh = answerLang(task.text) === "zh";
@@ -128,7 +136,12 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const { change, sessionId } = earlier;
     if (change?.mrIid) {
       // The change's own project: the configured one may have changed since.
-      const mr = await api.mergeRequest(change.project, change.mrIid);
+      let mr;
+      try {
+        mr = await api.mergeRequest(change.project, change.mrIid);
+      } catch (err) {
+        return unreadable(err, change.project, zh);
+      }
       if (mr?.state === "opened" || earlier.busy) {
         return zh
           ? `本话题已经有一个 MR：${change.mrUrl}。要继续修改，请在 MR 上评论 \`@${o.botName} fix …\`。`
@@ -144,10 +157,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
       target = targetBranch ?? (await api.project(project)).default_branch;
       base = (await api.branch(project, target))?.commit.id;
     } catch (err) {
-      if (!(err instanceof GitlabError && err.permanent)) throw err;
-      log.warn({ project, err: err.message }, "code change refused by GitLab");
-      const why = escaped(err.message);
-      return zh ? `无法读取 ${project}（${why}），没有开始任何修改。` : `I couldn't read ${project} (${why}), so I started nothing.`;
+      return unreadable(err, project, zh);
     }
     if (!base) return `I couldn't find the branch \`${target}\` of ${project}.`;
     // The merge request reaches everyone who reads the repository: a private channel's or DM's other messages stay out.
@@ -252,7 +262,11 @@ export function createCodeChanges(o: CodeChangesOptions) {
       `Review comment to act on. ${at}\n${clip(note.body, MAX_INSTRUCTION)}`,
     ].join("\n\n");
     const replyTo = { kind: "gitlab", project: c.project, iid: c.iid, discussionId: discussion.id, channel: `${c.project}!${c.iid}`, lang: answerLang(note.body) };
-    return revise(change.id, { key: `gitlab:${host}:note:${note.id}`, why, replyTo }, zh);
+    try {
+      return await revise(change.id, { key: `gitlab:${host}:note:${note.id}`, why, replyTo }, zh);
+    } catch (err) {
+      return unreadable(err, change.project, zh);
+    }
   }
 
   /** What a finished job leads to: a merge request, or a word on why there is none. */

@@ -310,6 +310,16 @@ describe("the route table", () => {
     expect(gl.calls).toEqual([]);
   });
 
+  it("counts the reads before a write towards the 600", async () => {
+    const gl = fakeGitlab();
+    const c = publishing(gl);
+    // Two reads and the write each.
+    for (let i = 0; i < 200; i++) await c.answer(commitOf({ branch: `moose/n${i}` }), 1000);
+    expect(gl.calls).toHaveLength(600);
+    expect(await c.answer(commitOf({ branch: "moose/last" }), 1000)).toMatchObject({ status: 429 });
+    expect(gl.calls).toHaveLength(600);
+  });
+
   /** Every call that carries text of Moose's. */
   const TEXTS: Record<string, (s: string) => ConnectorQuery> = {
     "a new description": (s) => mr({ description: s }),

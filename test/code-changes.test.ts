@@ -379,6 +379,14 @@ describe("publishing over an existing link", () => {
     expect(await api.fileMode("group/app", "gone", "abc")).toBeUndefined();
     expect(urls[2]).toContain("/repository/tree?ref=abc&per_page=");
   });
+
+  it("finds the merge request of its own branch, not of a fork's branch of that name", async () => {
+    const own = { iid: 8, source_project_id: 1, target_project_id: 1 };
+    const fork = { iid: 9, source_project_id: 2, target_project_id: 1 };
+    const listing = (mrs: object[]) => new GitlabApi({ baseUrl: "https://gitlab.example.com", token: "t", fetch: async () => Response.json(mrs) }).mergeRequestFrom("group/app", "moose/x");
+    expect(await listing([fork, own])).toEqual(own);
+    expect(await listing([fork])).toBeUndefined();
+  });
 });
 
 it("does not take a question about a change as a request", () => {

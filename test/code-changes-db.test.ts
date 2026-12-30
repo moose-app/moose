@@ -362,6 +362,23 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect(await jobSpecs()).toEqual([]);
   });
 
+  it("says why also when the change has a merge request already, in the thread and on the merge request", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const before = (await jobSpecs()).length;
+    const refuse = (status: number, text: string) => (m.api.mergeRequest = async () => Promise.reject(new GitlabError(text, status)));
+    const comment = { project: "group/app", iid: 7, note: { id: 43, body: "@moose fix that", author: { id: 5 } }, discussion: { id: "d", notes: [] } } as never;
+    const again = task({ id: "e2", triggerTs: "3.0" });
+    refuse(403, "GitLab: HTTP 403 (the private network connector refused it: publish is not allowed)");
+    expect(await m.changes.request(again, [], slack("public"))).toContain("publish is not allowed");
+    expect(await m.changes.fix(comment)).toContain("publish is not allowed");
+    refuse(503, "GitLab: HTTP 503");
+    await expect(m.changes.request(again, [], slack("public"))).rejects.toThrow("503");
+    await expect(m.changes.fix(comment)).rejects.toThrow("503");
+    expect(await jobSpecs()).toHaveLength(before);
+  });
+
   it("says a publish too large to read will not mend by asking again", async () => {
     const m = setup();
     await m.changes.request(task(), [], slack("public"));
