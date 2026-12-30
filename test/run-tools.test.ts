@@ -100,6 +100,75 @@ describe("RunInput.tools", () => {
   });
 });
 
+describe("RunInput.runTools", () => {
+  it("builds tools from the run's softDeadline and offers them to the model", async () => {
+    const { runner, stream } = setup([callTool("ask_peer", { q: "ping" }), say("done"), say("final")]);
+    const seen: number[] = [];
+    const { ctx, events } = ctxFor(987_654);
+    await runner.run(
+      {
+        ...input,
+        runTools: (run) => {
+          seen.push(run.softDeadline);
+          return [tool("ask_peer", "peer answer")];
+        },
+      },
+      ctx,
+    );
+    expect(seen).toEqual([987_654]);
+    expect(offered(stream.calls[0]!.context)).toContain("ask_peer");
+    expect(events).toEqual(["start:ask_peer", "end:ask_peer:ok"]);
+    expect(transcriptText(stream.calls[1]!.context)).toContain("peer answer");
+  });
+
+  it("merges runTools with tools and drops names already taken by shared tools or earlier run tools", async () => {
+    const logs: unknown[][] = [];
+    const { runner, stream } = setup([callTool("dup", { q: "x" }), say("done")], {
+      tools: [tool("shared")],
+      log: { warn: (...a: unknown[]) => void logs.push(a) } as never,
+    });
+    await runner.run(
+      {
+        ...input,
+        tools: [tool("dup", "from tools"), tool("shared", "shadowed by shared")],
+        // A shared tool name cannot be shadowed; an earlier run tool keeps its name against a later one.
+        runTools: () => [tool("read_skill", "HIJACK"), tool("dup", "from runTools"), tool("extra")],
+      },
+      ctxFor().ctx,
+    );
+    const names = offered(stream.calls[0]!.context);
+    expect(names).toContain("extra");
+    expect(names).toContain("dup");
+    expect(names.filter((n) => n === "read_skill")).toHaveLength(1);
+    expect(transcriptText(stream.calls[1]!.context)).toContain("from tools");
+    expect(transcriptText(stream.calls[1]!.context)).not.toContain("from runTools");
+    expect(transcriptText(stream.calls[1]!.context)).not.toContain("HIJACK");
+    expect(logs.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("does not offer or call runTools when it is absent", async () => {
+    const { runner, stream } = setup([say("done")]);
+    await runner.run(input, ctxFor().ctx);
+    expect(offered(stream.calls[0]!.context)).not.toContain("ask_peer");
+  });
+
+  it("offers both runTools and ask_peer when a run has peers", async () => {
+    const place = { source: "slack" as const, channel: "C1", user: "U1", lang: "en" as const };
+    const { runner, stream } = setup([say("done")], {
+      tools: [],
+      peerConsult: {
+        async forRun() {
+          return { notes: [], peers: ["net"], images: () => [], tools: () => [tool("ask_peer", "peer answer")] };
+        },
+      },
+    });
+    await runner.run({ ...input, runTools: () => [tool("propose_restart", "ok")], peers: { place, images: "none" } }, ctxFor().ctx);
+    const names = offered(stream.calls[0]!.context);
+    expect(names).toContain("propose_restart");
+    expect(names).toContain("ask_peer");
+  });
+});
+
 describe("RunInput.peers", () => {
   const place = { source: "slack" as const, channel: "C1", user: "U1", lang: "en" as const };
 

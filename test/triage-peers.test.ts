@@ -12,6 +12,8 @@ import { memoryContext, memoryOf, parseRunRecord } from "../src/triage/followup.
 import { Ledger, onlyAgentEvidence } from "../src/triage/ledger.js";
 import type { TriageOutput } from "../src/triage/output.js";
 import type { Rendered } from "../src/triage/render.js";
+import { firingKey } from "../src/triage/event.js";
+import type { Incident, Incidents, Member } from "../src/triage/incidents.js";
 import { recordKey, TriageService, type TriageSlack } from "../src/triage/service.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import type { SlackMessageLike } from "../src/triage/slack.js";
@@ -478,6 +480,54 @@ describe("triage peers", () => {
       await settle(t);
       expect(uploads).toHaveLength(0);
     });
+  });
+
+  it("keeps peer images in the snapshot when a refresh republishes the incident list", async () => {
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const image: PeerImage = { key: "peers/payments/t1/a.png", name: "a.png", mimeType: "image/png", peer: "payments", displayName: "Payments" };
+    const groupingCfg = loadConfig(
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x" },
+      () =>
+        `mcp: { servers: [ { name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] } ] }
+skillPacks: { packs: [issue-triage-moose] }
+o2Gateway: { enabled: true }
+agent: { entries: { triage: [issue-triage-moose] } }
+database: { urlFromEnv: DATABASE_URL }
+triage:
+  enabled: true
+  channels: [C1]
+  platforms: [ { baseUrl: ${BASE}/, orgs: { default: o2 } } ]
+  burst: { quietSec: 0 }
+  grouping: { enabled: true }
+`,
+    );
+    const firing = firingKey(alert);
+    const other = { ...alert, alertId: "alert-2", ts: "1796549775.888888" };
+    const primary: Member = { id: "m1", incidentId: "inc1", firing, alert, primary: true };
+    const joined: Member = { id: "m2", incidentId: "inc1", firing: firingKey(other), alert: other, primary: false };
+    const incident: Incident = { id: "inc1", primary, members: [primary, joined], concluded: [firing, joined.firing], updates: 0, closed: false, createdAt: at };
+    const incidents = {
+      async stranded() {
+        return { disband: [], refresh: ["inc1"] };
+      },
+      async get(id: string) {
+        return id === "inc1" ? incident : undefined;
+      },
+      async claim() {
+        return true;
+      },
+      async release() {},
+    } as unknown as Incidents;
+    const state = new MemoryTriageState();
+    await state.publish(firing, { seq: 3, rendered: { text: "old", blocks: [] }, shows: { firing, record: recordKey(alert, firing) }, peerImages: [image] });
+    const files = new MemoryArtifactStore();
+    await files.put(image.key, PNG);
+    const { slack } = fakeSlack();
+    const t = new TriageService({ cfg: groupingCfg, runs: fakeRuns([]), slack, state, store: files, files, incidents, log, now: () => at });
+    await t.sweep();
+    // The refreshed list is published with the full run's images still attached, so a thread that joins after it gets them.
+    expect(JSON.stringify((await state.snapshot(firing))?.rendered)).not.toBe(JSON.stringify({ text: "old", blocks: [] }));
+    expect((await state.snapshot(firing))?.peerImages).toEqual([image]);
   });
 
   it("loads old ledger and memory records without trust as observed evidence", () => {

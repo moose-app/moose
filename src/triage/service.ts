@@ -1397,7 +1397,7 @@ export class TriageService {
         listed = memberIds(i);
         const list = withIncident(s.rendered, listOf(i), this.langOf(i.primary.alert.channel), coversLeft(i));
         // An alert with no incident of note keeps its reply as it is.
-        if (JSON.stringify(list) !== JSON.stringify(s.rendered)) await this.show(firing, s.shows ?? { firing, record: recordKey(i.primary.alert, firing) }, s.seq + 1, list);
+        if (JSON.stringify(list) !== JSON.stringify(s.rendered)) await this.show(firing, s.shows ?? { firing, record: recordKey(i.primary.alert, firing) }, s.seq + 1, list, s.peerImages);
         if (sameSet(i.concluded, listed) || i.updates >= triage.grouping.maxUpdates) break;
         // Alerts of one incident arrive together: one run for them.
         await sleep(triage.burst.quietSec * 1000);

@@ -191,6 +191,8 @@ Recorded so:
   configured), on the merge request's session (the review's own, if the host's address is gone too);
 - no automatic fix of a failed pipeline, because the task was cancelled, or the merge request closed or its branch moved
   while the fix was being queued. A stop, a freeze or a run still going only delays the fix: nothing is recorded.
+- a claim on a reply's peer images, once per reply and event, so that a rerun after a lost Pod uploads no image again
+  (`peer image upload claimed; not repeated on a rerun`).
 
 Not recorded: what has no session (alert admission's `suppress`, routines' reports) and posts that start nothing
 (alert edits, recoveries and re-fires).

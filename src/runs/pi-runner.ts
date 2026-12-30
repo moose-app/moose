@@ -107,6 +107,17 @@ export class PiAgentRunner implements AgentRunner {
     const chain = input.chain ?? (input.source === "job" ? "job" : "agent");
     // Images go only to a model that takes them; the entry has checked that one exists and said so when not.
     const images = input.images?.length && o.llmModels.policy.sees(chain) ? input.images : undefined;
+    // Resolved once per run, before failover: an offered run is counted once, not once per model attempt.
+    let consult: RunConsult | undefined;
+    if (input.peers && o.peerConsult) {
+      const active = trace.getSpan(otelContext.active());
+      const traceparent = (active && traceparentOf(active)) ?? input.traceparent;
+      try {
+        consult = await o.peerConsult.forRun({ ...input.peers, ...(traceparent && { traceparent }) });
+      } catch (err) {
+        o.log?.warn({ runId: ctx.runId, err }, "peer consult unavailable");
+      }
+    }
     const tried: LlmModel[] = [];
     let budgetError: BudgetExceededError | undefined;
     for (;;) {
@@ -117,7 +128,7 @@ export class PiAgentRunner implements AgentRunner {
         throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
       }
       try {
-        return await this.attempt(input, ctx, chain, picked, images);
+        return await this.attempt(input, ctx, chain, picked, images, consult);
       } catch (err) {
         // Past the soft deadline too little time is left to investigate from the start.
         if (!(err instanceof BudgetExceededError) || ctx.signal.aborted || (o.now?.() ?? Date.now()) >= ctx.budget.softDeadline) throw err;
@@ -134,6 +145,7 @@ export class PiAgentRunner implements AgentRunner {
     chain: string,
     { step, lease }: NonNullable<ReturnType<ModelPolicy["pick"]>>,
     images: RunInput["images"],
+    consult: RunConsult | undefined,
   ): Promise<RunOutcome> {
     const { o } = this;
     const now = () => o.now?.() ?? Date.now();
@@ -178,17 +190,6 @@ export class PiAgentRunner implements AgentRunner {
           .catch((err: unknown) => o.log?.warn({ runId: ctx.runId, err }, "run cleanup failed"));
       }
     };
-    // Peers: the run's input names the place; the injected PeerConsult decides which peers are offered there.
-    let consult: RunConsult | undefined;
-    if (input.peers && o.peerConsult) {
-      const active = trace.getSpan(otelContext.active());
-      const traceparent = (active && traceparentOf(active)) ?? input.traceparent;
-      try {
-        consult = await o.peerConsult.forRun({ ...input.peers, ...(traceparent && { traceparent }) });
-      } catch (err) {
-        o.log?.warn({ runId: ctx.runId, err }, "peer consult unavailable");
-      }
-    }
     const runInput: RunInput = consult?.notes.length ? { ...input, notes: [...(input.notes ?? []), ...consult.notes] } : input;
     let extra: AgentTool<any>[];
     try {

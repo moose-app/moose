@@ -335,6 +335,23 @@ describe("PiAgentRunner when a model's gateway budget is used up", () => {
     expect(m.runs).toEqual({ opened: 2, closed: [0, 1] }); // each attempt's cleanup ran once
   });
 
+  it("resolves the peer consult once when the run switches models", async () => {
+    let called = 0;
+    const m = make([fail(BUDGET), say("It is the deploy.")], {
+      opts: {
+        peerConsult: {
+          async forRun() {
+            called++;
+            return { notes: [], peers: ["net"], images: () => [] };
+          },
+        },
+      },
+    });
+    await m.runner.run({ ...input, peers: { place: { source: "o2", user: "u@example.com", lang: "en" }, images: "none" } }, ctxFor().ctx);
+    expect(m.asked()).toEqual(["sonnet-model", "flash-model"]);
+    expect(called).toBe(1);
+  });
+
   it("answers on the next model when the half-open probe finds the budget still used up", async () => {
     const m = make([fail(BUDGET), say("one"), fail(BUDGET), say("two")]);
     await m.runner.run(input, ctxFor().ctx);
