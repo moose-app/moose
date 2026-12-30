@@ -283,7 +283,7 @@ export function createDecide(o: DecideOptions): Decide & { override: Override } 
     // Samples: a hold counts once, as non-suppressed, on the ask that makes its marker; asks inside the hold and the
     // annotate after it do not count again. Decisions made while the tripwire is open (admits by rule) are not samples.
     // Nor are suppressed repeats (duplicate, recently_sent): they are asked about at every evaluation, so a few would fill the window.
-    // Recovered and known_case groups are asked again too: once per window, so many wrongly held groups still trip.
+    // Recovered and known_case groups are asked again too: once per window, so many wrongly held groups can still trip.
     // A group that can never be held would dilute the ratio.
     const held = isHold(decision);
     const repeat = decision.verdict === "suppress" && (decision.reason === "recovered" || decision.reason === "known_case") && !tripped && !tripwire.once(fp, t);
