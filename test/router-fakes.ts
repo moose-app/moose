@@ -26,6 +26,7 @@ export function routerFor(o: {
   triage?: () => TriageRouteHooks | undefined;
   admission?: () => AdmissionCommands | undefined;
   triageChannels?: string[];
+  commands?: string[];
   runs?: () => RunManager | undefined;
   files?: ArtifactStore;
 }): Router {
@@ -37,6 +38,7 @@ export function routerFor(o: {
     ...(o.llm && { llm: o.llm }),
     ...(slack && { slack }),
     ...(o.triageChannels && { triageChannels: o.triageChannels }),
+    ...(o.commands && { commands: o.commands }),
     routes: buildRoutes({
       cfg: { routes: o.routes ?? {}, ...(o.mcp && { mcp: o.mcp }), ...(o.peers && { peers: o.peers }) },
       skills: o.skills,

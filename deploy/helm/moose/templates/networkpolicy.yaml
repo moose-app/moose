@@ -1,0 +1,81 @@
+{{- if .Values.networkPolicy.enabled }}
+# Ingress to the Pod: each port only from its peers. The O2 entry answers agent runs on the agent's own
+# credentials, so only OpenObserve may reach it; the x-o2-agent-key check is the second layer. The internal API on the
+# same port is for routines' CronJob Pods (and networkPolicy.jobsApi); its Bearer keys are the second layer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "moose.fullname" . }}
+  labels: {{- include "moose.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "moose.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress{{ if .Values.networkPolicy.egress }}, Egress{{ end }}]
+  ingress:
+    {{- /* The Slack port also carries the health probes; without peers the Pod gets no events (and, where the CNI
+    applies policy to node traffic, never becomes Ready). */}}
+    {{- if not .Values.networkPolicy.slack }}
+    {{- if eq (default "events-http" (default dict .Values.config.slack).mode) "socket" }}{{ fail "networkPolicy.slack needs at least one peer: with config.slack.mode socket the port serves only the health checks, so no ingress controller is needed; name the nodes (ipBlock) if your CNI applies policy to kubelet probes, else a narrow peer such as { podSelector: {} }" }}{{ end }}
+    {{- fail "networkPolicy.slack needs at least one peer (the ingress controller that forwards Slack events)" }}
+    {{- end }}
+    - from: {{- toYaml .Values.networkPolicy.slack | nindent 8 }}
+      ports:
+        - { port: {{ .Values.config.slack.port }}, protocol: TCP }
+    {{- if include "moose.o2Enabled" . }}
+    {{- /* An empty `from` would let every source in. */}}
+    {{- if not .Values.networkPolicy.o2Gateway }}{{ fail "networkPolicy.o2Gateway needs at least one peer" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.o2Gateway | nindent 8 }}
+      ports:
+        - { port: {{ include "moose.o2Port" . }}, protocol: TCP }
+    {{- end }}
+    {{- if include "moose.jobsApiEnabled" . }}
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: {{ include "moose.jobComponent" . }} }
+        {{- with .Values.networkPolicy.jobsApi }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - { port: {{ include "moose.o2Port" . }}, protocol: TCP }
+    {{- end }}
+    {{- if include "moose.tasksApiEnabled" . }}
+    {{- /* An empty `from` would let every source in. */}}
+    {{- if not .Values.networkPolicy.tasksApi }}{{ fail "networkPolicy.tasksApi needs at least one peer while config.tasksApi.callers is set" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.tasksApi | nindent 8 }}
+      ports:
+        - { port: {{ include "moose.o2Port" . }}, protocol: TCP }
+    {{- end }}
+    {{- if include "moose.peerRelayEnabled" . }}
+    {{- /* An empty `from` would let every source in; the relay is the one port peers reach from outside. */}}
+    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge or the peers' egress) while a peer is not off or a cluster reader, action executor, job runner or connector is configured" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.peerRelay | nindent 8 }}
+      ports:
+        - { port: {{ include "moose.peerRelayPort" . }}, protocol: TCP }
+    {{- end }}
+    {{- /* With gitlab.via a connector relays the webhooks: GitLab reaches this port only for direct delivery. */}}
+    {{- if and .Values.config.gitlab (or .Values.networkPolicy.gitlab (not .Values.config.gitlab.via)) }}
+    {{- if not .Values.networkPolicy.gitlab }}{{ fail "networkPolicy.gitlab needs at least one peer (the edge that forwards GitLab's webhooks) with config.gitlab" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.gitlab | nindent 8 }}
+      ports:
+        - { port: {{ include "moose.gitlabPort" . }}, protocol: TCP }
+    {{- end }}
+    {{- if .Values.config.github }}
+    {{- if not .Values.networkPolicy.github }}{{ fail "networkPolicy.github needs at least one peer (the edge that forwards GitHub's webhooks) with config.github" }}{{ end }}
+    - from: {{- toYaml .Values.networkPolicy.github | nindent 8 }}
+      ports:
+        - { port: {{ include "moose.githubPort" . }}, protocol: TCP }
+    {{- end }}
+    {{- if and (include "moose.port3001Enabled" .) .Values.networkPolicy.metrics }}
+    - from: {{- toYaml .Values.networkPolicy.metrics | nindent 8 }}
+      ports:
+        - { port: {{ include "moose.o2Port" . }}, protocol: TCP }
+    {{- end }}
+    {{- with .Values.networkPolicy.egress }}
+  egress:
+    - to: {{- toYaml $.Values.networkPolicy.dns | nindent 8 }}
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

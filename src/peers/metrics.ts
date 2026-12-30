@@ -48,28 +48,28 @@ export class PeerMetrics {
   render(): string[] {
     const peers = [...this.peers].sort();
     return [
-      "# HELP neotags_peer_tasks_total Peer tasks ended on this Pod, by peer and outcome.",
-      "# TYPE neotags_peer_tasks_total counter",
+      "# HELP moose_peer_tasks_total Peer tasks ended on this Pod, by peer and outcome.",
+      "# TYPE moose_peer_tasks_total counter",
       ...peers.flatMap((peer) => {
         const p = escapeLabel(peer);
-        return OUTCOMES.map((outcome) => `neotags_peer_tasks_total{peer="${p}",outcome="${outcome}"} ${this.totals.get(`${peer}\0${outcome}`) ?? 0}`);
+        return OUTCOMES.map((outcome) => `moose_peer_tasks_total{peer="${p}",outcome="${outcome}"} ${this.totals.get(`${peer}\0${outcome}`) ?? 0}`);
       }),
-      "# HELP neotags_peer_offered_runs_total Runs offered ask_peer for this peer, by peer and source.",
-      "# TYPE neotags_peer_offered_runs_total counter",
+      "# HELP moose_peer_offered_runs_total Runs offered ask_peer for this peer, by peer and source.",
+      "# TYPE moose_peer_offered_runs_total counter",
       ...peers.flatMap((peer) => {
         const p = escapeLabel(peer);
-        return SOURCES.map((source) => `neotags_peer_offered_runs_total{peer="${p}",source="${source}"} ${this.offeredRuns.get(`${peer}\0${source}`) ?? 0}`);
+        return SOURCES.map((source) => `moose_peer_offered_runs_total{peer="${p}",source="${source}"} ${this.offeredRuns.get(`${peer}\0${source}`) ?? 0}`);
       }),
-      "# HELP neotags_peer_tasks Peer tasks in the shared store, by peer and state.",
-      "# TYPE neotags_peer_tasks gauge",
+      "# HELP moose_peer_tasks Peer tasks in the shared store, by peer and state.",
+      "# TYPE moose_peer_tasks gauge",
       ...peers.flatMap((peer) => {
         const p = escapeLabel(peer);
         const c = this.counts.get(peer);
-        return STATES.map((state) => `neotags_peer_tasks{peer="${p}",state="${state}"} ${c?.[state] ?? 0}`);
+        return STATES.map((state) => `moose_peer_tasks{peer="${p}",state="${state}"} ${c?.[state] ?? 0}`);
       }),
-      "# HELP neotags_peer_up 1 while the peer has pulled within the last minute.",
-      "# TYPE neotags_peer_up gauge",
-      ...peers.map((peer) => `neotags_peer_up{peer="${escapeLabel(peer)}"} ${this.counts.get(peer)?.up ? 1 : 0}`),
+      "# HELP moose_peer_up 1 while the peer has pulled within the last minute.",
+      "# TYPE moose_peer_up gauge",
+      ...peers.map((peer) => `moose_peer_up{peer="${escapeLabel(peer)}"} ${this.counts.get(peer)?.up ? 1 : 0}`),
     ];
   }
 }

@@ -1,0 +1,46 @@
+{{- if and (.Values.githubIngress | default dict).enabled (not .Values.config.github) }}
+{{- fail "githubIngress.enabled needs config.github (appId, installationId, repos): without it there is no webhook to route to (docs/github.md)" }}
+{{- end }}
+{{- if .Values.config.github }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "moose.fullname" . }}-github
+  labels: {{- include "moose.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "moose.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: github
+      port: {{ include "moose.githubPort" . }}
+      targetPort: github
+{{- if (.Values.githubIngress | default dict).enabled }}
+---
+# Only the webhook's path. Where GitHub Enterprise Server is inside the cluster's network, no Ingress is needed.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "moose.fullname" . }}-github
+  labels: {{- include "moose.labels" . | nindent 4 }}
+  {{- with .Values.githubIngress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.githubIngress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.githubIngress.tls }}
+  tls: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ required "githubIngress.host is required with githubIngress.enabled" .Values.githubIngress.host | quote }}
+      http:
+        paths:
+          - path: /github/webhook
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "moose.fullname" . }}-github
+                port: { name: github }
+{{- end }}
+{{- end }}

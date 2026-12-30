@@ -1,0 +1,12 @@
+{{- $gitlab := .Values.config.gitlab }}
+{{- $_ := required "config.moose.url is required (the bot's relay)" .Values.config.moose.url }}
+{{- $_ := required "config.gitlab.url is required" $gitlab.url }}
+{{- $_ := required "config.gitlab.projects needs at least one project" $gitlab.projects }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "connector.fullname" . }}
+  labels: {{- include "connector.labels" . | nindent 4 }}
+data:
+  connector.yaml: |
+    {{- toYaml .Values.config | nindent 4 }}

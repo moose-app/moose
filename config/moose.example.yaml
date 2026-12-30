@@ -1,0 +1,344 @@
+bot:
+  name: moose            # display name only; mentions are matched by bot user ID
+slack:
+  mode: events-http      # or socket: outbound WebSocket, no public URL (env SLACK_APP_TOKEN, scope connections:write,
+  #                      # instead of SLACK_SIGNING_SECRET; the manifest needs socket_mode_enabled and no request_url)
+  port: 3000             # events-http: the Events server; socket: only GET /healthz
+  allowedChannels: []    # empty = all channels the bot is in
+  allowedUsers: []       # empty = everyone
+  allowPrivateChannels: false  # true: also record private-channel threads (bot invited; groups:read + groups:history).
+  #                            # KB entries are visible to everyone who can search the KB. DMs are never recorded.
+skills:
+  disabled: []           # leave skills out: kb-collect, kb-files, kb-ask, ticket-create, service-owner (e.g. [kb-ask] while answers are not good enough)
+  #                      # or env MOOSE_DISABLED_SKILLS=kb-ask,kb-files. Unknown names fail at startup.
+# routes:                         # Slack routes beyond the built-in ones (docs/slack-requests.md "Routing")
+#   ops-check:                    # an agent route: answered by an agent run
+#     description: Check a service's health in OpenObserve   # what the router chooses by
+#     packs: [ops-check]          # in skillPacks.packs
+#     chain: premium              # its runs' model chain (llm.chains); default agent
+#     mcp: [o2-prod]              # in mcp.servers; default none. Queried as the service account
+#     triggers: ['health of .+']  # optional regexes, checked before the router's LLM
+#     allowedChannels: []         # optional: anyone in these channels may start it (its answer is posted there);
+#                                 # list private channels only. On top of slack.allowedChannels / allowedUsers
+#     allowedDmUsers: []          # optional: these users may start it in a DM. Neither list: open wherever the
+#                                 # bot answers; either: closed wherever they don't open it
+#     ephemeral: false            # reply only to the asker (postEphemeral) in a channel thread; a DM replies normally.
+#                                 # Required when mcp lists an auth: requester server, unless the route is DM-only
+#     linkHosts: []               # hosts whose http(s) links may stay in an answer of a route that lists an
+#                                 # auth: requester server; any other link becomes "[link removed]" (default: all)
+#   kb-collect: { triggers: ['file (?:this|it)'] }   # a built-in route takes only more triggers
+onyx:
+  baseUrl: https://onyx.example.com
+  ingestionPath: /api/ingestion
+  searchPath: /api/search   # used by kb-ask; the API key also needs READ_SEARCH
+  ccPairId: 1
+  maxResults: 8             # sections fetched from Onyx per question
+jira:                    # ticket-create: draft a Jira ticket from a thread, created when someone clicks Create. Off without baseUrl.
+  # baseUrl: https://jira.example.com   # secrets from env: JIRA_API_TOKEN, and JIRA_EMAIL with flavor cloud
+  flavor: cloud          # cloud (REST v3, email + API token) | datacenter (REST v2, personal access token)
+  projects: [SRE]        # the draft may only name these; the first is the default
+  issueTypes: { task: Task, story: Story, bug: Bug }   # names exactly as Jira spells them
+  labels: {}             # category label -> when to use it; the draft picks at most one. e.g. { platform: "changes to the platform itself", onboarding: "onboarding a new target" }
+  createdBy: requester   # requester: only who asked may click Create | channel: anyone in the channel
+  maxDuplicates: 3       # open tickets shown as possible duplicates (0 skips the check)
+# actions:                        # propose Deployment restarts for approval (docs/actions.md); needs database and catalog
+#   clusters:
+#     prod-1: { environment: production, namespaces: [payments] }
+# catalog:                        # who owns which service, for "who owns payment-api" (docs/design/022-service-catalog.md)
+#   path: /etc/moose/catalog    # a YAML file or a directory of them, see catalog.example.yaml; unset: off
+#   reloadSec: 30                 # checked for changes this often; a bad change keeps the last good version
+attachments:             # Slack files (PDF, DOCX, XLSX, PPTX, text, HTML) read into the KB
+  enabled: true          # false: files are never downloaded (kb-files is disabled; kb-collect ignores them)
+  maxFileMb: 25
+  maxFiles: 10           # per request; the rest are reported as skipped
+  maxTextChars: 600000   # extracted text kept per file
+  summarize: true       # one LLM call per file: description, contents and key facts stored with its text
+llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM, ...)
+  baseUrl: https://api.openai.com/v1   # or env LLM_BASE_URL
+  model: gpt-4o-mini                   # or env LLM_MODEL (required once an LLM skill runs)
+  # vision: false                      # the models take image input (default of models.<key>.vision)
+  # routerModel: <fast model>          # or env LLM_ROUTER_MODEL; smaller/faster model for intent routing
+  #                                    # (same gateway and key). Defaults to `model`.
+  # gateways:                          # extra OpenAI-compatible gateways; a model picks one with `gateway: <name>`
+  #   claude:                          # name: lowercase letters, digits and dashes ("default" is llm.baseUrl)
+  #     baseUrl: https://claude-gw.example.com/v1
+  #     apiKeyEnv: LLM_CLAUDE_API_KEY  # env var holding this gateway's key, LLM_ prefix (keys never in this file)
+  # Models per use with a reasoning effort each (replaces model / routerModel when set). Chains: agent
+  # (tool-using runs), job (scheduled judgements), gate (fast decisions: intent routing, alert admission), summary (summaries,
+  # kb-ask answers). Further names are extra chains that routes.<name>.chain, o2Gateway.chain,
+  # triage.chainByPriority and triage.requestedChain point agent runs at. Entries are tried in order; one whose breaker is open is skipped. effort: none | low |
+  # medium | high | max (unset = send no reasoning setting); finalEffort: last step of an agent run.
+  # models:
+  #   fast:
+  #     id: <gateway model id>
+  #     reasoning: true
+  #     vision: true                   # takes images (default llm.vision); needed by agent.images, see below
+  #     contextWindow: 128000          # overrides llm.contextWindow for this model
+  #     maxTokens: 8192                # overrides llm.maxTokens for this model
+  #     temperature: 0                 # overrides llm.temperature; null = send none
+  #     compat: { thinkingFormat: deepseek, supportsReasoningEffort: true }   # how the effort is sent (pi-ai)
+  #     thinkingLevelMap: { max: max }   # gateway value per level (null = unsupported); agents need "max" mapped
+  #     effortBody: { none: { chat_template_kwargs: { enable_thinking: false } } }   # extra fields per effort
+  # chains:
+  #   agent:   [{ model: fast, effort: high, finalEffort: max }]
+  #   job:     [{ model: fast, effort: high }]
+  #   gate:    [{ model: fast, effort: none }]
+  #   summary: [{ model: fast, effort: low }]
+  #   premium: [{ model: fast, effort: max }]   # any extra name
+  # failover:
+  #   firstTokenTimeoutSec: 30   # agent runs: a streamed request with no first token by then is retried
+  #   breaker: { failures: 5, windowSec: 60, cooldownSec: 120 }   # per model; open = calls fail fast; a used-up budget opens it at once
+  # Reasoning models (DeepSeek, Qwen3, ...) can spend a whole small max_tokens thinking and return no answer.
+  # The client retries once with a bigger budget (up to maxTokens). If your gateway can turn thinking off,
+  # add its switch to every request, e.g.:
+  # extraBody: { chat_template_kwargs: { enable_thinking: false } }   # or env LLM_EXTRA_BODY (JSON)
+  # compat:                              # gateway quirks (pi-ai compat)
+  #   supportsDeveloperRole: false       #   default; true sends the system prompt as role "developer" for
+  #                                      #   reasoning models (OpenAI accepts it; many gateways silently drop it)
+  # contextWindow: 128000                # or env LLM_CONTEXT_WINDOW; the model's context size (tokens)
+  # maxTokens: 8192                      # or env LLM_MAX_TOKENS; ceiling for a single reply
+  # temperature: 0                       # null = send none (for models that only accept their own default)
+  # outputTokens:                        # output budget per kind of call (reasoning models need headroom)
+  #   router: 200                        #   pick a skill
+  #   admission: 200                     #   alert admission verdict
+  #   notes: 1500                        #   notes for one part of a long thread
+  #   summary: 3000                      #   thread summary
+  #   fileSummary: 1200                  #   description / contents / key facts of a file
+  #   answer: 1200                       #   kb-ask answer
+  #   ticket: 1500                       #   ticket-create draft
+  #   handover: 1500                     #   task handover note
+  #   incidentRecord: 3000               #   incident record draft
+  # summarizeMaxInputTokens: 60000       # prompt budget; default = contextWindow / 2 - outputTokens.summary
+  # charsPerToken: 4                     # lower (e.g. 2-3) for CJK-heavy text so budgets are not overrun
+# database:                       # PostgreSQL for process state (docs/database.md); unset: what needs it stays off
+#   urlFromEnv: DATABASE_URL      # the runtime account; `migrate` uses DATABASE_MIGRATION_URL
+#   poolSize: 10                  # connections per Pod
+#   queryTimeoutMs: 2000
+# incidentRecord:                 # Slack `write this up` (docs/database.md "Incident records"); needs database, onyx
+#   enabled: true                 # and outbox.confluence
+#   confluence: { space: OPS, parent: "123456" }   # where confirmed records go; space in allowedSpaces
+# handover:                       # Slack `handover` of tasks (docs/database.md "Handover"); needs database and
+#   enabled: true                 # the im:write Slack scope
+# gitlab:                         # merge request comments that mention the bot (docs/gitlab.md); needs database.
+#   baseUrl: https://gitlab.example.com   # https only. Env: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET
+#   projects: [group/project]     # no other project is answered
+#   minAccessLevel: developer     # reporter | developer | maintainer
+#   port: 3003                    # webhooks: POST /gitlab/webhook
+#   reconcileSec: 300             # look for missed webhooks this often
+#   via: site1                    # a GitLab only a connector reaches (docs/gitlab.md): no GITLAB_TOKEN here
+# connectors:                     # private network connectors, dialing out to peerRelay.port (docs/design/027)
+#   site1: { keyFromEnv: MOOSE_CONNECTOR_SITE1_KEY }   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
+# codeChanges:                    # `fix …` -> coding job -> draft merge request (docs/code-changes.md).
+#   repos:                        # by the coding runner's repository name
+#     app: { project: group/project }   # targetBranch, denyPaths
+#   gitlabUsers: [1234]           # who may comment `@bot fix`; Slack: writeControls.sre. Env: GITLAB_PUBLISH_TOKEN
+# Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
+# agent:
+#   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);
+#                                 # entries: o2, slack, job, triage
+#   maxSteps: 30                  # tool-calling turns, then the model answers with what it has
+#   wallClockSec: { slack: 360, o2: 600, job: 900, triage: 600 }
+#   finalReserveSec: 90           # the last seconds of the wall clock are kept for the final answer
+#   images:                       # pasted images in the O2 panel (docs/design/012); needs a model with `vision: true`
+#     enabled: false              # in llm.models.<key> (or llm.vision) in o2Gateway.chain; checked at startup
+#     maxCount: 4
+#     maxBytes: 5242880           # per image; PNG, JPEG, WebP, GIF only, typed from the bytes
+#     maxTotalBytes: 12582912
+#   maxInputTokens: 100000        # prompt budget per request; the oldest tool outputs are stubbed out first
+#   concurrency: { total: 4, perUserPerHour: 20, exemptUsers: [] }   # exemptUsers: emails not counted per hour (eval runner)
+#   drainSec: 640                 # on shutdown; keep below terminationGracePeriodSeconds
+# skillPacks:                     # Agent Skills (<pack>/SKILL.md + references/), mounted read-only
+#   dir: /etc/moose/skills
+#   packs: [o2-query-assistant, networking-triage]   # whole packs: SKILL.md + every text file under references/
+#   #                             # o2/slack runs may read every pack here except step packs (front matter
+#   #                             # `pipeline:`) and packs only routines list (add one to agent.entries to share it)
+#   refs:                         # single reference files of other packs, relative to references/
+#     some-pack: [method.md, data/table.json]   # read with read_skill_ref only (no SKILL.md, no read_skill)
+# o2Gateway:                      # the OpenObserve AI assistant entry (docs/design/002-o2-gateway-contract.md)
+#   enabled: false                # needs env O2_AGENT_API_KEY (the x-o2-agent-key O2 sends) and an LLM
+#   port: 3001                    # its own port; in-cluster callers only (Service + NetworkPolicy)
+#   orgs: {}                      # O2 org identifier -> the mcp.servers entry that queries it, e.g. { default: o2 }
+#   auth: service                 # service: every org with the servers' headers. user: as the asker, with O2's
+#                                 # x-o2-user-token, page org only; no token -> 503 user_auth_unavailable
+#   minUserTokenSec: 120          # auth user: less token life than this (after a 30 s margin) -> refused, ask again
+#   maxBodyKb: 4096
+#   maxHistoryChars: 48000        # earlier turns kept, newest first
+#   maxQueued: 8                  # runs waiting for a slot; beyond it O2 gets 429 turn_limit
+#   # chain: premium              # the assistant's model chain (llm.chains); default agent
+# jobsApi:                        # routines' internal API (docs/design/003-internal-run-api.md), on o2Gateway.port
+#   enabled: true                 # default false; opens the port even with the O2 entry off; in-cluster only
+#   callers:                      # Bearer key per caller, from env; the caller is the run's source
+#     job: { keyFromEnv: MOOSE_JOB_KEY }
+#   concurrency: 1                # routine runs at once, apart from agent.concurrency.total; not rate limited
+# admission:                      # alert admission (docs/design/013-alert-admission.md); needs jobsApi.enabled
+#   enabled: false                # false: POST /internal/v1/admissions answers 404
+#   keyFromEnv: O2_ADMISSION_KEY  # this endpoint's own Bearer key; differs from the jobsApi keys and O2_AGENT_API_KEY
+#   marginMs: 300                 # the decision deadline is min(deadline_ms, maxDeadlineMs) - marginMs
+#   maxDeadlineMs: 3000
+#   concurrency: 32               # requests in flight; beyond it the answer is admit (reason busy)
+#   cache: { suppressTtlSec: 300, admitTtlSec: 60 }   # how long a verdict is reused per fingerprint; shared via redis when set
+#   operators: []                 # Slack user ids (U...) who may run `admission release|off|on|review`; empty: nobody
+#   scope: { orgs: [default], folderIds: [], alerts: [], excludeFolderIds: [] }   # outside it: admit (out_of_scope); empty list: no limit
+#   checks:                      # evidence read before a decision; trigger history goes through o2Gateway.orgs[org]'s SearchSQL
+#     flapping: { enabled: true, windowHours: 6, minFlips: 6 }
+#     collectionDown: { enabled: true, alerts: ["*ScrapeTargetDown*", "*MetricsPipelineStale*"] }   # globs on the rule name
+#     duplicate: { enabled: true, remindSec: 14400 }   # triage already reported this firing (needs triage.enabled); one repeat is sent every remindSec if duplicate may suppress; a group without labels is never held as a duplicate
+#     recentlySent: { enabled: false, retriggerSec: 7200, holdSec: 600 }   # sent recently at a level not lower: a new firing within retriggerSec (held until holdSec old, plus at most one evaluation; not held for a rule evaluated less often), the same one within duplicate.remindSec; annotates unless policy.suppressReasons lists recently_sent
+#     recovered: { enabled: false }  # run alert.promql again (the org's PrometheusRangeQuery): value back within the threshold
+#     historyCacheSec: 60
+#     queryTimeoutMs: 800         # a query that fails or times out is no evidence
+#   cases: { dir: "" }            # known cases, one YAML each (docs/design/013 §7); empty: none
+#   model: { enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8, liveCheck: { enabled: false, queryBudgetMs: 5000, followUpBudgetMs: 3000, followUpMinRemainingMs: 5000 } }
+#                                 # one `gate` chain call when no case or check decided; skipped with less time left, for a request
+#                                 # with more groups, or when no slot (concurrency per Pod) frees up in time
+#                                 # liveCheck: query the alert's data (alert.promql, via the org's PrometheusRangeQuery) before judging;
+#                                 # "unknown" / "likely_false" gets a second round with the model's follow-up queries;
+#                                 # needs maxDeadlineMs - marginMs >= followUpMinRemainingMs + minRemainingMs (startup fails
+#                                 # otherwise): set maxDeadlineMs (and the caller's deadline_ms) to about 15000
+#   policy:
+#     modelOnlySuppress: false    # true: a model "likely false" may suppress (not a suppressReasons entry); false: it only annotates
+#     suppressReasons: [flapping, collection_down, known_case, duplicate, deferred, recovered]
+#     defer: { enabled: false, sec: 300, p1Sec: 120, maxSec: 900 }
+#     suppressPriorities: []      # only these priorities (1-5) are ever suppressed or held, the rest (and none) annotated; empty: any. [1] also needs p1.alerts
+#     annotateOnlyFolderIds: []   # O2 folder ids: judged and annotated, never suppressed or held (scope.excludeFolderIds: not judged)
+#     p1: { suppressReasons: [known_case, collection_down], alerts: [] }   # priority 1: only these reasons, only these rules (`*` globs)
+#     rules: {}                   # <rule name>: { suppress: false, defer: { sec: 600 } }
+#     tripwire: { windowSec: 600, maxSuppressRatio: 0.5, minSamples: 20 }
+#     storm: { windowSec: 300, maxPerCluster: 30 }
+#     holdout: { ratio: 0.02 }       # 0-0.05; 0: never sample
+# peers:                          # peer agents the bot can consult through the relay (docs/design/015-peer-agents.md)
+#                                 # a peer not off needs its keyFromEnv (32+ chars) and peerRelay.signingKeyFromEnv set in env
+#   networking:                   # lowercase name, not a route name
+#     displayName: Networking agent
+#     owner: { team: networking, slack: C0123456789 }   # team contact
+#     keyFromEnv: PEER_NETWORKING_KEY                   # >= 32 chars; PEER_NETWORKING_KEY_NEXT optional (nextKeyFromEnv)
+#     description: >-           # what the router reads (reviewed text, never the agent card's)
+#       Whether traffic between two addresses gets through and where it is dropped, tenant or VPC topology,
+#       network component versions, and networking design or code questions.
+#     notFor: "Kubernetes networking, DNS, logs or metrics of a service, storage"
+#     skills: [qa, path, topology, versions]
+#     mode: [consult]           # delegate is not built in phase 1 (a startup warning says so)
+#     state: "off"              # quote it: off | shadow | on (phase 1 offers consult only when on; not off needs env below)
+#     allowedChannels: []       # where it is offered; empty: wherever the bot is
+#     shareThread: false
+#     timeoutSec: 1200
+#     queueWaitSec: { default: 60, qa: 300 }
+# mcp:                            # MCP servers over Streamable HTTP (agent runs)
+#   servers:
+#     - name: o2                  # prefix of tool names <name>__<tool>; lowercase letters, digits and dashes
+#       url: https://o2.example.com/api/default/mcp
+#       auth: service             # service: one shared client with headersFromEnv. requester: per-request signed JWT naming
+#                                 # the Slack asker (no headersFromEnv; needs mcp.requester and env MCP_REQUESTER_SIGNING_KEY)
+#       audience: o2              # requester only: the JWT aud the server expects; default its name
+#       headersFromEnv: { Authorization: O2_MCP_AUTH }   # header -> env var name; never a value; service only
+#       allowTools: [SearchSQL]   # only these tools are offered to the model
+#       argAllow: {}              # per tool, parameter -> exact values [{ manage_rules: { operation: [list, get] } }]
+#       argPatternAllow: {}       # per tool, parameter -> allowed path patterns [{ gateway_get: { path: ["/api/v1/items/", "/api/{kind}/{id}"] } }]
+#   requester:                    # signing for servers with auth: requester
+#     issuer: moose-requester     # JWT iss; default bot.name; must differ from the peer relay's issuer
+#     tokenTtlSec: 30             # JWT lifetime in seconds (exp - iat), 5..60; default 30
+#     emailDomains: []            # allowed email domains e.g. [example.com]; required (non-empty) when any server has
+#                                 # auth: requester; matched on the domain of the email in the asker's Slack profile
+#                                 # (needs the users:read.email scope)
+#   maxArgChars: 16000
+#   connectTimeoutSec: 10
+#   callTimeoutSec: 60
+#   reconnectMaxSec: 300
+# peerRelay:                      # relay port and signing key (required when a peer is not off)
+#   port: 3002                    # must differ from slack.port and o2Gateway.port
+#   issuer: moose                 # JWT iss; default bot.name
+#   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY        # PKCS#8 PEM Ed25519 (openssl genpkey -algorithm ed25519)
+#   nextSigningKeyFromEnv: PEER_RELAY_SIGNING_KEY_NEXT   # optional, for rotation
+#   pullWaitSec: 20               # <= 25, under the proxy read timeout
+#   maxQueued: 20                 # queued tasks per peer and kind; beyond it submit answers busy
+# clusterReaders:                 # read-only access to Kubernetes clusters (docs/design/020-cluster-reader.md): each cluster's
+#                                 # reader (deploy/helm/cluster-reader) dials out to peerRelay.port; no signing key needed for these
+#   entries: [triage]             # run sources that get the k8s_read tool: o2 | slack | job | triage
+#   clusters: {}                  # off while empty; one entry per cluster, for example
+#                                 # cluster-a:
+#                                 #   description: production, payments and checkout   # what the model reads to pick a cluster
+#                                 #   keyFromEnv: CLUSTER_A_KEY   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
+# jobQueue:                       # coding and review job runners (docs/design/019 §2), dialing out to peerRelay.port; needs database.
+#   runners: {}                   # Off while empty; codeChanges enqueues `code` jobs. One entry per runner, for example:
+#                                 # coder-1: { keyFromEnv: CODE_RUNNER_KEY, kinds: [code] }   # >= 32 chars, its own
+#                                 #   nextKeyFromEnv: optional, for rotation; kinds: code | review (also `improve`) | command (`ask`)
+#                                 #   hosts: [github] | [gitlab]; default both, required with gitlab.via
+# outbox:                         # where routines may deliver; every routine needs slack.testChannel
+#   slack:
+#     allowedChannels: [C0123456789]   # channel ids delivery.slack and owner.slack may name
+#     testChannel: C0123456789    # every Slack target becomes this on a dry run; one of allowedChannels
+#   confluence:                   # email and token: env CONFLUENCE_EMAIL, CONFLUENCE_WRITE_TOKEN
+#     baseUrl: https://wiki.example.com/wiki
+#     allowedSpaces: [OPS]        # spaces delivery.confluence may name
+#     testParent: "123456"        # parent of every page on a dry run; unset: a dry run skips Confluence
+# artifacts:                      # routines' period records (lease, run.json, data, bundle); required with routines
+#   s3: { bucket: example-bucket }   # routines: keys under jobs/; triage: under triage/. Credentials from the AWS
+#                                 # SDK's default chain (IRSA)
+# redis:                          # dedupe and session locks across replicas (docs/design/004-shared-state.md);
+#   urlFromEnv: REDIS_URL         # unset: both stay in this Pod's memory. rediss:// for TLS, password in the URL
+# triage:                         # alert triage in O2 alert threads (docs/design/006-alert-triage.md)
+#   enabled: false                # needs the Slack app's message_metadata_* events and metadata.message:read
+#                                 # (deploy/slack-app-manifest.yaml), agent.entries.triage, o2Gateway or jobsApi
+#   channels: [C0123456789]       # alert channels, e.g. [C0123456789]; other channels' alert posts are ignored
+#   channelPacks:                 # packs only triage runs of these channels get (in skillPacks.packs)
+#     C0123456789: [networking-triage]
+#   # chainByPriority: { "1": premium }   # model chain of an automatic triage by alert priority (incident: the most urgent); unlisted: agent
+#   # requestedChain: premium     # follow-up questions and `@bot triage` (over chainByPriority); unset: follow-ups
+#                                 # use agent, `@bot triage` goes by priority
+#   platforms: []                 # the O2 platforms whose alerts are triaged, by the base URL alerts carry (O2's web
+#                                 # URL), each with its orgs: O2 org -> the mcp.servers entry that queries it, e.g.
+#                                 # [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }]. Another platform's
+#                                 # or org's alerts are ignored; a run gets only its org's server
+#   textAlerts:                   # O2 alerts posted without o2_alert metadata (an incoming webhook's), read from
+#     enabled: false              # their text (needs the message.channels / message.groups events)
+#     bots: []                    # bot ids (B...) whose top-level posts count, or ["*"] for any bot but this one;
+#                                 # only posts linking to one of platforms count (other tools' alerts don't)
+#     windowMin: 60               # posts of one title within this are one firing
+#     graceSec: 5                 # wait for a post's metadata event before reading it as text
+#   firstLook: { maxSteps: 6, wallClockSec: 150 }   # the short run posted first; the full run then replaces it
+#                                 # run records and 👍/👎 ratings: artifacts.s3 under triage/ (else only logged)
+#   feedback: { enabled: false }  # reason buttons and a note in place of 👍/👎, and records `evalset export` reads
+#                                 # (needs artifacts.s3; docs/design/006 §12)
+#   burst:                        # an alert storm: one alert's firings (one per group) posted together, one triage
+#     enabled: true
+#     windowSec: 120              # the alert's firings within this of its first join that firing's triage, until its
+#                                 # full run starts; later ones start their own
+#     quietSec: 10                # the triage starts once no firing has joined for this long (at most windowSec);
+#                                 # the other firings' threads get a short reply linking to it
+# routines:                       # by name (lowercase, digits, dashes; at most 52): the CronJob's name. Each one is
+#                                 # checked in full at startup, enabled or not; unknown keys are refused
+#   example-daily:
+#     kind: agent                 # agent: one run with instructions; pipeline: a routine type's steps (type, params)
+#     enabled: true               # false: the CronJob is suspended
+#     trigger:
+#       schedule: "0 9 * * *"     # Kubernetes CronJob syntax, 5 fields (no seconds, no @ macros)
+#       timeZone: Asia/Shanghai   # IANA name
+#     owner: { slack: C0123456789 }   # failure notices
+#     packs: [o2-query-assistant] # what the routine's runs may load; a request may only narrow it. A pipeline's
+#                                 # packs (its classify run) may not declare sandbox
+#     mcp: []                     # MCP servers its runs get (in mcp.servers); default none
+#     instructions: Summarize yesterday's alerts and what changed.
+#     budget: { wallClockSec: 600, maxSteps: 20 }   # optional; only below agent.wallClockSec.job, agent.maxSteps
+#     delivery:                   # at least one target
+#       notify: when_findings     # always (default) | when_findings
+#       slack: [{ channel: C0123456789, lang: en }]   # also mention, section (default all)
+#       # confluence: { space: OPS, parent: "123456", monthlyFolder: true }
+# sandbox:                        # where skill-pack commands run (executor/README.md); nothing runs in this process
+#   backend: none                 # none (default): every execution is refused. local: the executor sidecar
+#   socket: /run/executor/exec.sock
+#   maxConcurrency: 4             # calls in flight; the executor's EXECUTOR_MAX_CONCURRENCY (the chart sets it)
+#   queueTimeoutSec: 30           # longest wait for a slot, then the call fails as busy (not run)
+telemetry:               # LLM traces over OTLP/HTTP (OpenObserve, Langfuse, an OTel collector): one trace per
+  #                      # request, one span per LLM call with model, tokens, latency, retries. Off unless
+  #                      # OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT) is set; auth via
+  #                      # OTEL_EXPORTER_OTLP_HEADERS. See docs/llm.md "LLM traces".
+  captureContent: false  # true: prompts, replies and tool input/output on spans (redacted; readable by anyone who
+  #                      # can read the traces). Or env OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true
+# extensions:              # settings of the extensions the bot was started with, by name (docs/design/026-extensions.md);
+#   my-extension: {}       # the published image has none and refuses any name here
+logLevel: info
+# Secrets come from env: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN instead with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with jira.baseUrl), LLM_API_KEY (optional if the gateway needs none),
+# O2_AGENT_API_KEY (with o2Gateway.enabled), each jobsApi caller's keyFromEnv (with jobsApi.enabled), admission.keyFromEnv (with admission.enabled),
+# redis.urlFromEnv (with redis), database.urlFromEnv (with database), each jobQueue runner's keyFromEnv/nextKeyFromEnv, each peer's keyFromEnv/nextKeyFromEnv (with a peer not off), peerRelay.signingKeyFromEnv/nextSigningKeyFromEnv
+# (with a peer not off; Ed25519 PKCS#8 PEM), MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
+# entry auth: requester; Ed25519 PKCS#8 PEM, a different key from the peer relay's).

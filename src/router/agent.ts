@@ -20,6 +20,8 @@ export interface AgentRouteSpec {
   triggers: RegExp[];
   /** Channels where anyone may start the route: its answer is posted there, so their members read it anyway. */
   allowedChannels: string[];
+  /** llm.chains entry of its runs; unset: agent. */
+  chain?: string | undefined;
   /** Users who may start it in a DM, where only the asker reads the answer. */
   allowedDmUsers: string[];
   /** Send every reply as an ephemeral message to the asker (in a channel thread; DMs reply normally). */
@@ -184,6 +186,7 @@ export function agentRoute(
           ...(spec.notes?.length && { notes: spec.notes }),
           ...(!spec.requester && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
           packs: spec.packs,
+          ...(spec.chain && { chain: spec.chain }),
           mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
         };
         const submitted = runs.submit(input);

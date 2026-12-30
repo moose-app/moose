@@ -37,7 +37,7 @@ export interface FireOptions {
   dryRun: boolean;
   /** Run the period again even past its deadline (resets it). By hand only; only on the first submit. */
   force: boolean;
-  /** The bot's internal API, e.g. http://neotags.bots:3001. */
+  /** The bot's internal API, e.g. http://moose.bots:3001. */
   url: string;
   key: string;
 }
@@ -56,6 +56,7 @@ interface PeriodStatus {
   updatedAt?: string;
   deadlineAt?: string;
   reason?: string;
+  refused?: boolean;
 }
 
 type Reply = { ok: true; status: number; body: unknown } | { ok: false; why: string };
@@ -167,7 +168,8 @@ export async function fire(o: FireOptions, d: FireDeps): Promise<number> {
         case "delivered":
           return EXIT_DELIVERED;
         case "failed":
-          d.log.error({ ...fields, reason: s.reason }, "period failed");
+          // A stop is deliberate; the exit code still says nothing was delivered.
+          d.log[s.refused ? "warn" : "error"]({ ...fields, reason: s.reason }, "period failed");
           return EXIT_FAILED;
         case "orphaned":
           // Its holder is gone (shutdown, crash): submit again, and a live Pod takes the lease over.

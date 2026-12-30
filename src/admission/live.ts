@@ -28,9 +28,12 @@ export interface LiveOptions {
   now?: () => number;
 }
 
+/** What of an admission request the queries read. */
+export type LiveRequest = Pick<AdmissionRequest, "org"> & { evaluation: Pick<AdmissionRequest["evaluation"], "end_time"> };
+
 export interface LiveQueries {
   /** Runs `queries` at the evaluation time of `req`; the ones that did not answer within `budgetMs` have no result. */
-  run(req: AdmissionRequest, queries: readonly LiveQuery[], o: { budgetMs: number; signal: AbortSignal; limit?: number }): Promise<LiveResults>;
+  run(req: LiveRequest, queries: readonly LiveQuery[], o: { budgetMs: number; signal: AbortSignal; limit?: number }): Promise<LiveResults>;
 }
 
 /** Distinct statements one request may run in the first round. */
@@ -145,7 +148,7 @@ export function selectors(q: string): Selector[] {
 }
 
 /** The expression with its strings and comments blanked. */
-function code(q: string): string {
+export function code(q: string): string {
   let out = "";
   for (let i = 0; i < q.length; ) {
     const c = q[i]!;
@@ -179,10 +182,9 @@ const wrap = (expr: string) => `(${expr}\n)`;
 export const thresholdOf = (group: Group, alert: Pick<AdmissionRequest["alert"], "threshold">) => group.threshold ?? alert.threshold;
 
 /**
- * `value`: 1 while a series of the group is past the threshold, or was in the last 60 min and is gone, else 0.
- * `cycles`: the most times a series went back within it in 60 min. Undefined when a label name cannot be written in a query.
+ * 1 per series of the group past the threshold, else 0. Undefined when a label name cannot be written in a query.
  */
-export function recoveredQuery(promql: string, labels: Record<string, string>, op: string, threshold: number): { value: string; cycles: string } | undefined {
+export function pastExpr(promql: string, labels: Record<string, string>, op: string, threshold: number): string | undefined {
   const names = Object.keys(labels);
   if (!names.every((l) => LABEL.test(l))) return undefined;
   let expr = wrap(promql);
@@ -192,7 +194,16 @@ export function recoveredQuery(promql: string, labels: Record<string, string>, o
     expr = `(${expr} and on (${names.join(", ")}) ${own})`;
   }
   // `>= -Inf` drops NaN series.
-  const past = `((${expr} >= -Inf) ${op} bool ${threshold})`;
+  return `((${expr} >= -Inf) ${op} bool ${threshold})`;
+}
+
+/**
+ * `value`: 1 while a series of the group is past the threshold, or was in the last 60 min and is gone, else 0.
+ * `cycles`: the most times a series went back within it in 60 min. Undefined when a label name cannot be written in a query.
+ */
+export function recoveredQuery(promql: string, labels: Record<string, string>, op: string, threshold: number): { value: string; cycles: string } | undefined {
+  const past = pastExpr(promql, labels, op, threshold);
+  if (!past) return undefined;
   // `> 0`: a gone series that never breached must not turn no data into 0.
   return { value: `max(${past} or (max_over_time(${past}[60m:1m]) > 0))`, cycles: `max(resets(${past}[60m:1m]))` };
 }
@@ -422,7 +433,7 @@ export function createLiveQueries(o: LiveOptions): LiveQueries {
   const now = o.now ?? Date.now;
   let warned = false;
   // Per request: the statements already asked, so its groups share them.
-  const shared = new WeakMap<AdmissionRequest, { calls: Map<string, Promise<Series[] | undefined>>; firstRound: number }>();
+  const shared = new WeakMap<LiveRequest, { calls: Map<string, Promise<Series[] | undefined>>; firstRound: number }>();
 
   async function call(org: string, q: LiveQuery, endSec: number, signal: AbortSignal): Promise<Series[] | undefined> {
     const server = o.serverFor(org);

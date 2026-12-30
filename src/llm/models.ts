@@ -5,7 +5,7 @@ import {
   type Models,
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { CHAINS, type ChainName, type Config, type Effort } from "../config/index.js";
+import { type ChainName, type Config, type Effort } from "../config/index.js";
 import { CircuitBreaker, type BreakerState, type Lease } from "./breaker.js";
 
 export const GATEWAY_PROVIDER = "gateway";
@@ -36,16 +36,21 @@ export interface ChainStep {
 
 /** Picks the model for a use: the first entry of its chain whose breaker lets a call through. */
 export class ModelPolicy {
-  constructor(private chains: Record<ChainName, ChainStep[]>) {}
+  constructor(private chains: Record<string, ChainStep[]>) {}
+
+  names(): string[] {
+    return Object.keys(this.chains);
+  }
 
   /**
    * Undefined when every model of the chain is unavailable; the caller degrades. With `vision`, only models that
-   * take images are considered. The lease is the call's slot
+   * take images are considered, and `skip` leaves models out. The lease is the call's slot
    * on the model's breaker: report the call's outcome on it once, with `success()`, `failure()` or `release()`.
    */
-  pick(chain: ChainName, o: { vision?: boolean } = {}): { step: ChainStep; lease: Lease } | undefined {
-    for (const step of this.chains[chain]) {
+  pick(chain: string, o: { vision?: boolean; skip?: readonly LlmModel[] } = {}): { step: ChainStep; lease: Lease } | undefined {
+    for (const step of this.chains[chain]!) {
       if (o.vision && !step.model.input.includes("image")) continue;
+      if (o.skip?.includes(step.model)) continue;
       const lease = step.breaker.acquire();
       if (lease) return { step, lease };
     }
@@ -53,13 +58,13 @@ export class ModelPolicy {
   }
 
   /** Does any model of the chain take images? Configuration only: a model whose breaker is open still counts. */
-  sees(chain: ChainName): boolean {
-    return this.chains[chain].some((s) => s.model.input.includes("image"));
+  sees(chain: string): boolean {
+    return this.chains[chain]!.some((s) => s.model.input.includes("image"));
   }
 
   /** The chain as configured, without touching breakers. */
-  steps(chain: ChainName): readonly ChainStep[] {
-    return this.chains[chain];
+  steps(chain: string): readonly ChainStep[] {
+    return this.chains[chain]!;
   }
 }
 
@@ -73,8 +78,8 @@ export interface LlmModels {
 }
 
 export interface LlmModelsOptions {
-  /** Called when a model's breaker opens, half-opens or closes. */
-  onBreakerChange?: (model: string, state: BreakerState) => void;
+  /** Called when a model's breaker opens (`cause`: its budget is used up), half-opens or closes. */
+  onBreakerChange?: (model: string, state: BreakerState, cause?: "budget") => void;
   now?: () => number;
 }
 
@@ -92,11 +97,13 @@ interface ModelSpec {
   effortBody?: ChainStep["effortBody"];
 }
 type ChainEntry = { model: string; effort?: Effort; finalEffort?: Effort };
+/** The four built-in chains, plus any extra one by name. */
+type Chains<T> = Record<ChainName, T[]> & Record<string, T[]>;
 
 const defined = (o: object): Record<string, unknown> => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
 /** Models and chains from config. The single-model setup (`llm.model` / `llm.routerModel`) becomes chains without effort. */
-function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: Record<ChainName, ChainEntry[]> } {
+function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: Chains<ChainEntry> } {
   const compat = defined(llm.compat);
   if (llm.chains) {
     const specs = new Map<string, ModelSpec>();
@@ -162,14 +169,14 @@ export function createLlmModels(cfg: Config, opts: LlmModelsOptions = {}): LlmMo
       windowMs: b.windowSec * 1000,
       cooldownMs: b.cooldownSec * 1000,
       ...(opts.now && { now: opts.now }),
-      ...(onChange && { onChange: (s: BreakerState) => onChange(spec.id, s) }),
+      ...(onChange && { onChange: (s: BreakerState, cause?: "budget") => onChange(spec.id, s, cause) }),
     });
     byKey.set(key, { model, spec, breaker });
   }
 
-  const steps = {} as Record<ChainName, ChainStep[]>;
-  for (const name of CHAINS) {
-    steps[name] = chains[name].map((e) => {
+  const steps = {} as Chains<ChainStep>;
+  for (const [name, entries] of Object.entries(chains)) {
+    steps[name] = entries.map((e) => {
       const m = byKey.get(e.model);
       if (!m) throw new Error(`llm.chains.${name}: unknown model "${e.model}"`);
       return {

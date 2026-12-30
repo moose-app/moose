@@ -55,11 +55,11 @@ export function agentChatRequest(
   model: { id: string },
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
-  o: { captureContent: boolean; gateway?: string; effort?: string; phase?: string; attempt?: number; images?: number },
+  o: { captureContent: boolean; chain?: string; gateway?: string; effort?: string; phase?: string; attempt?: number; images?: number },
 ): ChatRequest {
   return {
     model: model.id,
-    chain: "agent",
+    chain: o.chain ?? "agent",
     ...(o.gateway && { gateway: o.gateway }),
     ...(o.effort && { effort: o.effort }),
     purpose: "agent",

@@ -1,8 +1,13 @@
 import { pino } from "pino";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
+import { exportCases, type EvalCase } from "../src/evalset/cases.js";
+import { accepted, compare, replayAll, replayCase, type CaseResult, type Results } from "../src/evalset/replay.js";
 import { loadConfig } from "../src/config/index.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
@@ -358,7 +363,7 @@ describe("triageSlack thread", () => {
   // A thread past one page of replies: its triage reply sits deep in it, the question at its end.
   it("keeps the first message, the bot's metadata replies and the latest messages, however long the thread", async () => {
     const all: SlackMessageLike[] = Array.from({ length: 1200 }, (_, i) => ({ ts: `1796549775.${String(i).padStart(6, "0")}`, user: "U5", text: `m${i}` }));
-    all[500] = { ...all[500]!, user: BOT, metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: "f" } } };
+    all[500] = { ...all[500]!, user: BOT, metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: "f" } } };
     const replies = async (a: { cursor?: string }) => {
       const from = Number(a.cursor ?? 0);
       return { messages: all.slice(from, from + 200), ...(from + 200 < all.length && { response_metadata: { next_cursor: String(from + 200) } }) };
@@ -408,14 +413,14 @@ triage:
     - { baseUrl: ${LIVE}, orgs: { default: o2live } }
   burst: { quietSec: 0 }
 `;
-const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" };
 const cfg = loadConfig(env, () => cfgYaml);
 
 /**
  * A RunManager whose runs make the given calls and return the given outputs, in submit order. A plan's `during` runs
  * while its run is under way, and the run's result waits for it (a firing joining a burst mid-run).
  */
-function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; state?: RunResult["state"]; reason?: string; during?: () => Promise<void> } | "refuse")[]) {
+function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; state?: RunResult["state"]; reason?: string; model?: string; during?: () => Promise<void> } | "refuse")[]) {
   const inputs: RunInput[] = [];
   return {
     inputs,
@@ -435,6 +440,7 @@ function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; state?: RunR
         answer: plan.answer ?? "",
         ...(plan.output && { output: plan.output }),
         ...(plan.reason && { reason: plan.reason }),
+        ...(plan.model && { model: plan.model }),
         steps: 1,
         toolCalls: 1,
         usage: { inputTokens: 1, outputTokens: 1 },
@@ -559,7 +565,7 @@ describe("TriageService", () => {
     const key = recordKey(alert);
     expect(key).toMatch(/^triage\/2026-12-06\/3N41mN98noPaX3Ie15ZkXSLujKB-[0-9a-f]{16}$/);
     expect(calls.map((c) => c.op)).toEqual(["reply", "update", "update"]);
-    expect(calls[0]).toMatchObject({ channel: "C1", ts: alert.ts, metadata: { event_type: "neotags_triage" } });
+    expect(calls[0]).toMatchObject({ channel: "C1", ts: alert.ts, metadata: { event_type: "moose_triage" } });
     expect(blockText(calls[1]!.m!)).toContain("First look");
     expect(blockText(calls[2]!.m!)).toContain("*Real alert*");
     expect(blockText(calls[2]!.m!)).toContain(`${key}|up`);
@@ -746,18 +752,18 @@ describe("TriageService", () => {
       expect(root.attributes).toMatchObject({
         "gen_ai.agent.name": "triage",
         "gen_ai.conversation.id": `triage:${key.slice(7)}`,
-        "neotags.triage.record": key,
-        "neotags.triage.identity": "o2",
-        "neotags.triage.requested": false,
-        "neotags.alert.name": "[obs]_CollectorRestarted",
-        "neotags.alert.id": "3N41mN98noPaX3Ie15ZkXSLujKB",
-        "neotags.alert.priority": 3,
-        "neotags.triage.outcome": "triaged",
-        "neotags.triage.first_look.state": "done",
-        "neotags.triage.full.state": "done",
-        "neotags.triage.verdict": "real",
-        "neotags.triage.revision": "revised",
-        "neotags.triage.threads": 1,
+        "moose.triage.record": key,
+        "moose.triage.identity": "o2",
+        "moose.triage.requested": false,
+        "moose.alert.name": "[obs]_CollectorRestarted",
+        "moose.alert.id": "3N41mN98noPaX3Ie15ZkXSLujKB",
+        "moose.alert.priority": 3,
+        "moose.triage.outcome": "triaged",
+        "moose.triage.first_look.state": "done",
+        "moose.triage.full.state": "done",
+        "moose.triage.verdict": "real",
+        "moose.triage.revision": "revised",
+        "moose.triage.threads": 1,
       });
       expect(root.events.map((e) => e.name)).toEqual(["reply.pending", "reply.first_look", "reply.final"]);
       expect(String(root.attributes["gen_ai.input.messages"])).toContain("is firing");
@@ -777,7 +783,7 @@ describe("TriageService", () => {
       const [rate] = (await flushed()).filter((s) => s.name === "triage.rate");
       expect(rate!.spanContext().traceId).toBe(traceId);
       expect(rate!.parentSpanContext?.spanId).toBe(spanId);
-      expect(rate!.attributes).toMatchObject({ "neotags.triage.record": key, "neotags.triage.rating": "up", "user.id": "U1" });
+      expect(rate!.attributes).toMatchObject({ "moose.triage.record": key, "moose.triage.rating": "up", "user.id": "U1" });
     });
 
     it("marks a triage neither run answered as failed, without content unless it is captured", async () => {
@@ -786,8 +792,8 @@ describe("TriageService", () => {
       await settle(t);
       const { root } = await rootOf();
       expect(root.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "the runs didn't start" });
-      expect(root.attributes["neotags.triage.outcome"]).toBe("failed");
-      expect(root.attributes["neotags.triage.verdict"]).toBeUndefined();
+      expect(root.attributes["moose.triage.outcome"]).toBe("failed");
+      expect(root.attributes["moose.triage.verdict"]).toBeUndefined();
       expect(root.attributes["gen_ai.input.messages"]).toBeUndefined();
     });
 
@@ -804,7 +810,7 @@ describe("TriageService", () => {
       await settle(t);
       const { root } = await rootOf();
       expect(root.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "registry down" });
-      expect(root.attributes).toMatchObject({ "neotags.triage.outcome": "triaged", "neotags.triage.verdict": "real", "error.type": "error" });
+      expect(root.attributes).toMatchObject({ "moose.triage.outcome": "triaged", "moose.triage.verdict": "real", "error.type": "error" });
     });
 
     it("gives a first look shown alone no revision, even when its output has one", async () => {
@@ -812,8 +818,8 @@ describe("TriageService", () => {
       await t.onAlert(alert);
       await settle(t);
       const { root } = await rootOf();
-      expect(root.attributes).toMatchObject({ "neotags.triage.outcome": "first_look_only", "neotags.triage.verdict": "duplicate" });
-      expect(root.attributes["neotags.triage.revision"]).toBeUndefined();
+      expect(root.attributes).toMatchObject({ "moose.triage.outcome": "first_look_only", "moose.triage.verdict": "duplicate" });
+      expect(root.attributes["moose.triage.revision"]).toBeUndefined();
     });
 
     it("still records a rating from a button without a traceparent, as its own trace", async () => {
@@ -821,7 +827,7 @@ describe("TriageService", () => {
       expect(await t.onRate(`${recordKey(alert)}|down`, "U1", { channel: "C1" })).toContain("👎");
       const [rate] = (await flushed()).filter((s) => s.name === "triage.rate");
       expect(rate!.parentSpanContext).toBeUndefined();
-      expect(rate!.attributes).toMatchObject({ "neotags.triage.record": recordKey(alert), "neotags.triage.rating": "down" });
+      expect(rate!.attributes).toMatchObject({ "moose.triage.record": recordKey(alert), "moose.triage.rating": "down" });
     });
   });
 
@@ -931,8 +937,8 @@ describe("alert bursts", () => {
     expect(rec.groups).toHaveLength(20);
     const root = (await flushed()).filter((s) => s.name === "triage");
     expect(root).toHaveLength(1);
-    expect(root[0]!.attributes["neotags.triage.groups"]).toBe(20);
-    expect(root[0]!.attributes["neotags.triage.group_keys"]).toEqual(posts.map((p) => p.groupKey));
+    expect(root[0]!.attributes["moose.triage.groups"]).toBe(20);
+    expect(root[0]!.attributes["moose.triage.group_keys"]).toEqual(posts.map((p) => p.groupKey));
 
     // The burst closed when its full run started: the alert's next firing leads a triage of its own.
     await t.onAlert(storm(21)[20]!);
@@ -978,7 +984,7 @@ describe("alert bursts", () => {
     const leader = { triage: firingKey(posts[0]!), record: recordKey(posts[0]!) };
     expect(leader.record).toMatch(/^triage\/2026-12-05\//);
     const memberReply = calls.find((c) => c.op === "reply" && c.ts === posts[2]!.ts)!;
-    expect(memberReply.metadata).toEqual({ event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(posts[2]!), ...leader } });
+    expect(memberReply.metadata).toEqual({ event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(posts[2]!), ...leader } });
 
     expect(await t.onFollowUp({ channel: "C1", threadTs: posts[2]!.ts, ts: "1796549950.000001", user: "U7", text: "why real?", botUserId: BOT })).toBe(true);
     await settle(t);
@@ -1068,7 +1074,7 @@ describe("alert bursts", () => {
     // A 50 ms gap on the real clock: the pacer sleeps with node:timers/promises, which vitest's fake timers don't drive.
     const s = triageSlack(api, 50);
     const m = { text: "t", blocks: [] };
-    const meta = { event_type: "neotags_triage", event_payload: {} };
+    const meta = { event_type: "moose_triage", event_payload: {} };
     const start = Date.now();
     await Promise.all([s.reply("C1", "1.0", m, meta), s.reply("C1", "2.0", m, meta), s.reply("C1", "3.0", m, meta), s.update("C1", "1.1", m), s.reply("C2", "4.0", m, meta)]);
     const at = (op: string) => times.filter(([k]) => k === op).map(([, t]) => t - start);
@@ -1235,7 +1241,7 @@ describe("alert bursts", () => {
         expect(lines.some(([m]) => m === "triage: burst never gathered; triaging the firing alone")).toBe(true);
         expect(blockText(calls.filter((c) => c.op === "update").at(-1)!.m!)).toContain("*Real alert*");
         // The member's reply first named the leader's triage; each update names what it shows now: its own.
-        expect(calls.filter((c) => c.op === "update").at(-1)!.metadata).toEqual({ event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(member!), record: recordKey(member!) } });
+        expect(calls.filter((c) => c.op === "update").at(-1)!.metadata).toEqual({ event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(member!), record: recordKey(member!) } });
 
         // The leader was only slow: it gathers now, but the member's own triage stays in the member's thread.
         release();
@@ -1480,8 +1486,8 @@ describe("follow-ups", () => {
 
     const replies = calls.filter((c) => c.op === "reply");
     expect(replies.map((c) => c.metadata)).toEqual([
-      { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } },
-      { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert), followup: true } },
+      { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } },
+      { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert), followup: true } },
     ]);
     const last = calls.at(-1)!;
     expect(last).toMatchObject({ op: "update", ts: "1796549800.000101" });
@@ -1539,10 +1545,10 @@ describe("follow-ups", () => {
     expect(await t.onFollowUp({ ...asked("what is this?"), channel: "C9" })).toBe(false);
     // Another app's message with our metadata names a record of its choosing: it isn't a triage reply.
     await state.remember(firingKey(alert), { v: 1, record: recordKey(alert), alert, evidence: [] });
-    said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549800.000500", user: "UOTHER", metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } } });
+    said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549800.000500", user: "UOTHER", metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } } });
     expect(await t.onFollowUp(asked("what is this?"))).toBe(false);
     // A bare mention in a triaged thread gets the router's help, not a model run with no question.
-    await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } });
+    await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } });
     expect(await t.onFollowUp(asked("  "))).toBe(false);
     expect(await t.onFollowUp(asked("what is this?"))).toBe(true);
     await settle(t);
@@ -1558,7 +1564,7 @@ describe("follow-ups", () => {
       const t = new TriageService({ cfg: c, runs, slack, state, log, now: () => at });
       const firing = firingKey(alert);
       await state.publish(firing, { seq: 1, rendered: renderPending("en"), shows: { firing, record: recordKey(alert) } });
-      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert) } });
+      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "moose_triage", event_payload: { v: 1, firing, record: recordKey(alert) } });
       expect(await t.onFollowUp(asked("what is this?"))).toBe(true);
       await settle(t);
       expect(runs.inputs).toHaveLength(0);
@@ -1574,7 +1580,7 @@ describe("follow-ups", () => {
     const again = `${firingKey(alert)}#again:1796549900.000001`;
     for (const firing of [firingKey(alert), again]) {
       await state.remember(firing, { v: 1, record: recordKey(alert, firing), alert, evidence: [] });
-      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert, firing) } });
+      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "moose_triage", event_payload: { v: 1, firing, record: recordKey(alert, firing) } });
     }
     expect(await t.onFollowUp(asked("and now?"))).toBe(true);
     await settle(t);
@@ -1646,7 +1652,7 @@ describe("parseAlertMessage", () => {
   });
 
   it("cleans a title of links, emoji codes and status tags, keeping underscores", () => {
-    expect(cleanTitle("<https://o2.example.com/short/x|*[sg-globalswitch]_PostgresDown*> :rotating_light: [FIRING]")).toBe("[sg-globalswitch]_PostgresDown");
+    expect(cleanTitle("<https://o2.example.com/short/x|*[site-a]_PostgresDown*> :rotating_light: [FIRING]")).toBe("[site-a]_PostgresDown");
   });
 });
 
@@ -1686,5 +1692,270 @@ describe("triageSlack userName", () => {
   });
   it("falls back to the id when the Web API has no users methods", async () => {
     expect(await triageSlack(api(), 0).userName!("U7")).toBe("U7");
+  });
+});
+
+describe("the memory of a thread's triage, as handover reads it", () => {
+  const BOT = "UBOT1";
+  const reply = (userId: string, payload: Record<string, unknown>) => ({ userId, metadata: { event_type: "moose_triage", event_payload: { v: 1, ...payload } } });
+  const record = recordKey(alert);
+  const memory = { v: 1 as const, record, alert, evidence: [] };
+
+  it("is read by the bot's own triage reply, never another app's or a follow-up's", async () => {
+    const state = new MemoryTriageState();
+    await state.remember("f1", memory);
+    await state.remember("f2", { ...memory, record: "forged" });
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, state, log: recordingLog().log });
+    const own = reply(BOT, { firing: "f1", record });
+    expect(await t.threadMemory([own, reply("UEVIL", { firing: "f2" }), reply(BOT, { firing: "f2", followup: true })], BOT)).toEqual(memory);
+    expect(await t.threadMemory([reply("UEVIL", { firing: "f1" }), reply(BOT, { firing: "f1", followup: true })], BOT)).toBeUndefined();
+  });
+
+  it("is rebuilt from the run record once the state has lost it", async () => {
+    const store = new MemoryArtifactStore();
+    await store.put(`${record}/run.json`, JSON.stringify({ v: 1, alert, phases: { full: { output: out(), evidence: [] } } }));
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, state: new MemoryTriageState(), store, log: recordingLog().log });
+    expect(await t.threadMemory([reply(BOT, { firing: "f1", record })], BOT)).toMatchObject({ record, shown: "full" });
+  });
+});
+
+describe("reason labels and eval cases", () => {
+  const fbCfg = loadConfig(env, () => `${cfgYaml}  feedback: { enabled: true }\nartifacts: { s3: { bucket: made-up } }\n`);
+  const key = recordKey(alert);
+  const verdicts = () => fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+  const tick = () => {
+    let ms = Date.parse("2026-12-06T09:37:00Z");
+    return () => new Date((ms += 1000));
+  };
+
+  async function labelled() {
+    const store = new MemoryArtifactStore();
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg: fbCfg, runs: verdicts(), slack, state: new MemoryTriageState(), store, log, now: tick() });
+    await t.onAlert(alert);
+    await settle(t);
+    return { t, store, calls };
+  }
+
+  it("offers three reasons in place of thumbs, and a note that never changes which label is last", async () => {
+    const { t, store, calls } = await labelled();
+    const reply = blockText(calls.at(-1)!.m!);
+    for (const label of ["real", "normal", "wrong"]) expect(reply).toContain(`${key}|${label}:real|`);
+    expect(reply).not.toContain("triage.rate.up");
+    const view = t.noteView(`${key}|wrong`, "C1")!;
+    expect(view.callback_id).toBe("triage.note");
+    expect(t.noteView(`${key}|up`, "C1")).toBeUndefined();
+
+    expect(await t.onRate(`${key}|wrong`, "U1", { channel: "C1" })).toContain("Wrong conclusion");
+    await t.onRate(`${key}|normal`, "U2", { channel: "C1" });
+    await t.onNote(view.private_metadata, "U1", " the job restarts nightly ");
+    await t.onNote("not json", "U1", "ignored");
+    await t.onNote(JSON.stringify({ value: `${key}|wrong`, channel: "C9" }), "U1", "ignored");
+    await t.onAlert({ ...alert, status: "resolved", edited: true });
+
+    const dir = mkdtempSync(join(tmpdir(), "evalset-"));
+    try {
+      const to = { dev: join(dir, "dev"), holdout: join(dir, "holdout"), holdoutFrom: new Date("2027-01-01") };
+      expect(await exportCases(store, to)).toEqual({ triaged: 1, labelled: 1, skipped: 0, dev: 1, holdout: 0 });
+      const file = readdirSync(to.dev)[0]!;
+      const c = JSON.parse(readFileSync(join(to.dev, file), "utf8")) as EvalCase;
+      expect(c.expected).toEqual({ label: "normal", verdict: "real" });
+      expect(c.history.map((h) => [h.user, h.label, h.note])).toEqual([["U1", "wrong", "the job restarts nightly"], ["U2", "normal", undefined]]);
+      expect(c.outcomes.map((o) => o.kind)).toEqual(["alert_resolved"]);
+      expect(c.audience).toEqual([{ kind: "place", place: "slack:C1" }]);
+      expect(c.input).toMatchObject({ alert: { status: "firing", edited: false }, message: expect.stringContaining("is firing") });
+      // No answer, note or outcome reaches a replay.
+      expect(JSON.stringify(c.input)).not.toMatch(/OOM <event>|restarts nightly|alert_resolved|"verdict"/);
+      // A later cutoff the other way moves the case, leaving no copy behind.
+      expect(await exportCases(store, { ...to, holdoutFrom: new Date("2026-01-01") })).toMatchObject({ dev: 0, holdout: 1 });
+      expect(readdirSync(to.dev)).toEqual([]);
+      expect(readdirSync(to.holdout)).toEqual([file]);
+      await expect(exportCases(store, { ...to, holdout: join(to.dev, "held") })).rejects.toThrow("apart");
+      mkdirSync(join(dir, "repo", ".git"), { recursive: true });
+      await expect(exportCases(store, { ...to, dev: join(dir, "repo", "dev") })).rejects.toThrow("git checkout");
+      // Symlinks are followed: into a checkout, or onto the other set.
+      symlinkSync(join(dir, "repo"), join(dir, "link"));
+      await expect(exportCases(store, { ...to, dev: join(dir, "link", "dev") })).rejects.toThrow("git checkout");
+      symlinkSync(to.holdout, join(dir, "same"));
+      await expect(exportCases(store, { ...to, dev: join(dir, "same") })).rejects.toThrow("apart");
+      // A link made before its target: nothing is written.
+      symlinkSync(join(dir, "later"), join(dir, "early"));
+      await expect(exportCases(store, { ...to, dev: join(dir, "later"), holdout: join(dir, "early") })).rejects.toThrow("apart");
+      expect(readdirSync(join(dir, "later"))).toEqual([]);
+      // The verdict is the one clicked on, whatever the record says by now.
+      await t.onRate(`${key}|wrong:false_positive`, "U3", { channel: "C1" });
+      await exportCases(store, to);
+      expect(JSON.parse(readFileSync(join(to.dev, file), "utf8")).expected).toEqual({ label: "wrong", verdict: "false_positive" });
+      // A run that read more than a case holds leaves the firing out, and an earlier case of it goes.
+      const rec = JSON.parse((await store.get(`${key}/run.json`))!.body);
+      for (const more of [{ incident: ["other"] }, { thread: true }, { superseded: [{}] }]) {
+        await store.put(`${key}/run.json`, JSON.stringify({ ...rec, ...more }));
+        expect(await exportCases(store, to)).toEqual({ triaged: 1, labelled: 1, skipped: 1, dev: 0, holdout: 0 });
+        expect(readdirSync(to.dev)).toEqual([]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes a firing without a label for no case, and 👍/👎 for no label", async () => {
+    const { t, store } = await labelled();
+    await t.onRate(`${key}|up`, "U1", { channel: "C1" });
+    const dir = mkdtempSync(join(tmpdir(), "evalset-"));
+    try {
+      expect(await exportCases(store, { dev: join(dir, "a"), holdout: join(dir, "b"), holdoutFrom: new Date("2027-01-01") })).toEqual({ triaged: 1, labelled: 0, skipped: 0, dev: 0, holdout: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const made: EvalCase = {
+    v: 1,
+    id: "made-up",
+    record: key,
+    audience: [{ kind: "place", place: "slack:C1" }],
+    input: { alert, groups: [{ groupKey: alert.groupKey, labels: alert.groupLabels }, { groupKey: "pod=p2", labels: { pod: "p2" } }], message: "made-up alert is firing" },
+    expected: { label: "real", verdict: "false_positive" },
+    history: [],
+    outcomes: [],
+  };
+
+  it("replays a case through triage with its post and groups, the same each time", async () => {
+    const runs = verdicts();
+    const first = await replayCase(made, { cfg, runs, log, model: "first-model" });
+    expect(first).toMatchObject({ id: "made-up", verdict: "real", accepted: true, costUsd: null });
+    expect(runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full"]);
+    expect(runs.inputs[0]!.context).toMatchObject({ message: "made-up alert is firing", groups: [{ cluster: "c1", pod: "p1" }, { pod: "p2" }] });
+    expect(await replayCase(made, { cfg, runs: verdicts(), log, model: "first-model" })).toMatchObject({ verdict: first.verdict, accepted: true });
+    await expect(replayCase({ ...made, input: { alert: { ...alert, org: "other" } } }, { cfg, runs, log, model: "first-model" })).rejects.toThrow("not triaged");
+  });
+
+  it("replays on the agent chain, whatever chain triage is configured with", async () => {
+    const runs = verdicts();
+    const triage = { ...cfg.triage, chainByPriority: { [String(alert.priority)]: "premium" }, requestedChain: "premium" };
+    await replayCase(made, { cfg: { ...cfg, triage }, runs, log, model: "first-model" });
+    expect(runs.inputs.map((i) => i.chain)).toEqual([undefined, undefined]);
+  });
+
+  it("takes a case a phase of which another model answered for an error", async () => {
+    const replay = (first: string, full: string) =>
+      replayCase(made, { cfg, runs: fakeRuns([{ output: out(), model: first }, { output: out(), model: full }]), log, model: "first-model" });
+    expect(await replay("first-model", "first-model")).not.toHaveProperty("error");
+    expect(await replay("first-model", "next-model")).toMatchObject({ accepted: false, error: "full ran on next-model, not first-model" });
+    expect(await replay("next-model", "first-model")).toMatchObject({ accepted: false, error: "firstLook ran on next-model, not first-model" });
+  });
+
+  it("keeps failed cases apart, goes on past a case that throws, and stops when O2 is down", async () => {
+    const broken = await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, { state: "failed", reason: "gateway 429" }]), log, model: "first-model" });
+    expect(broken).toMatchObject({ accepted: false, error: "failed: gateway 429", phases: { full: { state: "failed" } } });
+    expect(await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, "refuse"]), log, model: "first-model" })).toMatchObject({ error: "the full run didn't start" });
+
+    const lost = { ...made, id: "lost", input: { alert: { ...alert, org: "gone" } } };
+    const got: CaseResult[] = [];
+    await replayAll([lost, made], { cfg, runs: verdicts(), log, model: "first-model", mcp: { unavailable: () => [] } }, (r) => got.push(r));
+    expect(got.map((r) => [r.id, r.error?.includes("not triaged") ?? false, r.accepted])).toEqual([["lost", true, false], ["made-up", false, true]]);
+    await expect(replayAll([made], { cfg, runs: verdicts(), log, model: "first-model", mcp: { unavailable: () => ["o2"] } }, () => {})).rejects.toThrow("o2 is unavailable");
+    // Dropped while the case ran: its answer had no data, so it is not kept.
+    let checks = 0;
+    const kept: CaseResult[] = [];
+    await expect(replayAll([made], { cfg, runs: verdicts(), log, model: "first-model", mcp: { unavailable: () => (checks++ ? ["o2"] : []) } }, (r) => kept.push(r))).rejects.toThrow("o2 is unavailable");
+    expect(kept).toEqual([]);
+
+    const results = (name: string, cases: CaseResult[]): Results => ({ v: 1, name, at: "", cases });
+    const text = compare(results("old", got), results("new", [{ ...got[1]!, error: "failed: down", accepted: false }]));
+    expect(text).toContain("No case ran through in both results.");
+    expect(text).toContain("new made-up: failed: down");
+    expect(compare(results("v", got), results("w", got))).toContain("v: accepted 1/1 (100%)");
+    // One replay's summary: a single version line, then the failures.
+    const one = results("v", got);
+    expect(compare(one, one).split("\n")).toEqual([expect.stringContaining("v: accepted 1/1"), "1 cases failed to run, left out:", expect.stringContaining("v lost: ")]);
+    // Failed in one result only, and not run by the other: still counted.
+    expect(compare(results("v", got), results("w", [got[1]!]))).toContain("1 cases failed to run");
+  });
+
+  it("asks for a bucket to keep labels in", () => {
+    expect(() => loadConfig(env, () => `${cfgYaml}  feedback: { enabled: true }\n`)).toThrow("artifacts.s3.bucket");
+  });
+
+  it("grades against the label, and compares two versions on the cases both ran", () => {
+    expect(accepted({ label: "normal", verdict: "real" }, "false_positive")).toBe(true);
+    expect(accepted({ label: "real", verdict: "real" }, "unconfirmed")).toBe(false);
+    expect(accepted({ label: "wrong", verdict: "real" }, "false_positive")).toBe(true);
+    expect(accepted({ label: "wrong", verdict: "real" }, "real")).toBe(false);
+    expect(accepted({ label: "wrong", verdict: "real" }, "duplicate")).toBe(false);
+    expect(accepted({ label: "wrong", verdict: "real" }, "unconfirmed")).toBe(false);
+    expect(accepted({ label: "real", verdict: "real" }, undefined)).toBe(false);
+    const results = (name: string, ok: boolean, costUsd: number): Results => ({ v: 1, name, at: "", cases: [{ id: "a", accepted: ok, verdict: ok ? "real" : "unconfirmed", costUsd, durationMs: 2000 }] });
+    expect(compare(results("old", false, 0.01), results("new", true, 0.02))).toBe(
+      "old: accepted 0/1 (0%), cost $0.0100, mean time 2.0 s\nnew: accepted 1/1 (100%), cost $0.0200, mean time 2.0 s\n  a: unconfirmed (not) -> real (accepted)",
+    );
+  });
+});
+
+describe("triage model chains", () => {
+  const at = new Date("2026-12-06T09:37:00Z");
+  const two = () => fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }, { answer: "no" }]);
+  const named = (triage: string) =>
+    loadConfig(env, () => `llm:
+  baseUrl: http://gw.test/v1
+  models:
+    flash: { id: flash-model }
+  chains:
+    agent: [{ model: flash }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+    premium: [{ model: flash }]
+    asked: [{ model: flash }]
+${cfgYaml}${triage}`);
+  const byPriority = '  chainByPriority: { "1": premium }\n';
+  const both = `${byPriority}  requestedChain: asked\n`;
+
+  async function auto(triage: string, over: Partial<AlertEvent>) {
+    const runs = two();
+    const t = new TriageService({ cfg: named(triage), runs, slack: fakeSlack().slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert({ ...alert, ...over });
+    await settle(t);
+    expect(runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full"]);
+    return runs.inputs.map((i) => i.chain);
+  }
+
+  it("picks an automatic triage's chain by the alert's priority, not its name", async () => {
+    expect(await auto(both, { priority: 1 })).toEqual(["premium", "premium"]);
+    expect(await auto(both, { priority: 2 })).toEqual([undefined, undefined]);
+    expect(await auto(both, { priority: 2, alertName: "[k8s-infra]_P1· NodeDown" })).toEqual([undefined, undefined]);
+    expect(await auto(both, { priority: null })).toEqual([undefined, undefined]);
+    expect(await auto("", { priority: 1 })).toEqual([undefined, undefined]);
+  });
+
+  async function manual(triage: string, priority: number | null) {
+    const runs = two();
+    const posted = { ts: alert.ts, bot_id: "BMOOSE1", text: "", metadata: { event_type: "o2_alert", event_payload: payload({ priority }) } };
+    const t = new TriageService({ cfg: named(triage), runs, slack: fakeSlack({ [`C1/${alert.ts}`]: posted }).slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onCommand({ channel: "C1", threadTs: alert.ts, ts: "1796755300.000001", user: "U7", again: false });
+    await settle(t);
+    return runs.inputs.map((i) => i.chain);
+  }
+
+  it("runs a triage a person asked for on requestedChain, else by priority", async () => {
+    expect(await manual(both, 1)).toEqual(["asked", "asked"]);
+    expect(await manual(both, null)).toEqual(["asked", "asked"]);
+    expect(await manual(byPriority, 1)).toEqual(["premium", "premium"]);
+    expect(await manual(byPriority, 2)).toEqual([undefined, undefined]);
+  });
+
+  it("answers a follow-up on requestedChain, whatever the alert's priority", async () => {
+    for (const [triage, chain] of [[both, "asked"], [byPriority, undefined]] as const) {
+      const runs = two();
+      const { slack, said } = fakeSlack();
+      const t = new TriageService({ cfg: named(triage), runs, slack, state: new MemoryTriageState(), log, now: () => at });
+      await t.onAlert({ ...alert, priority: 1 });
+      await settle(t);
+      said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549950.000001", user: "U7", text: `<@${BOT}> why?` });
+      expect(await t.onFollowUp({ channel: "C1", threadTs: alert.ts, ts: "1796549950.000001", user: "U7", text: "why?", botUserId: BOT })).toBe(true);
+      await settle(t);
+      expect(runs.inputs[2]!.phase).toBe("followup");
+      expect(runs.inputs[2]!.chain).toBe(chain);
+    }
   });
 });

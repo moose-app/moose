@@ -1,5 +1,6 @@
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { ChainName, Config, Effort } from "../config/index.js";
+import { isBudgetExceeded } from "./breaker.js";
 import { endChatSpan, recordedInput, startChatSpan } from "../telemetry/spans.js";
 import { thinkingChars } from "../agent/message.js";
 import { createLlmModels, isPriced, type ChainStep, type LlmModels, type ModelPolicy } from "./models.js";
@@ -10,7 +11,7 @@ export interface ChatMessage {
 }
 
 /** What a call is for; config (llm.outputTokens) sets the output budget of each. */
-export type Purpose = "router" | "admission" | "notes" | "summary" | "fileSummary" | "answer" | "ticket";
+export type Purpose = "router" | "admission" | "notes" | "summary" | "fileSummary" | "answer" | "ticket" | "handover" | "incidentRecord";
 
 /** Quick decisions: intent routing, alert admission (`llm.chains.gate`). */
 export const FAST_CHAIN = "gate" satisfies ChainName;
@@ -24,6 +25,8 @@ export const PURPOSE_CHAIN: Record<Purpose, ChainName> = {
   fileSummary: "summary",
   answer: "summary",
   ticket: "summary",
+  handover: "summary",
+  incidentRecord: "summary",
 };
 
 export interface ChatOptions {
@@ -64,7 +67,7 @@ export class LlmError extends Error {
 
 /** Every model of the chain has its breaker open: fail fast so the caller can degrade instead of waiting on timeouts. */
 export class ModelUnavailableError extends LlmError {
-  constructor(public readonly chain: ChainName, lastError?: string) {
+  constructor(public readonly chain: string, lastError?: string) {
     super(`model unavailable: every model of chain "${chain}" is failing (circuit breaker open)${lastError ? `; last error: ${lastError}` : ""}`);
     this.name = "ModelUnavailableError";
   }
@@ -116,10 +119,10 @@ const TRANSIENT = /\b(408|409|425|429|500|502|503|504)\b|timed? ?out|took too lo
 const REQUEST_ERROR =
   /context[ _-]?(length|window)|maximum context|(?<!took[ _])too[ _-]long|too many tokens|content[ _-]?(filter|policy|management)|response_format/i;
 
-/** A gateway error worth retrying (rate limit, 5xx, timeout, ...). */
-export const isTransientError = (message: string): boolean => TRANSIENT.test(message);
-/** The gateway rejected this request's content, which says nothing about the model's health. */
-export const isRequestError = (message: string): boolean => REQUEST_ERROR.test(message);
+/** A gateway error worth retrying (rate limit, 5xx, timeout, ...). A used-up budget is a 429 too, but stays used up. */
+export const isTransientError = (message: string): boolean => TRANSIENT.test(message) && !isBudgetExceeded(message);
+/** The gateway rejected this request's content, which says nothing about the model's health. A budget error may quote such words. */
+export const isRequestError = (message: string): boolean => REQUEST_ERROR.test(message) && !isBudgetExceeded(message);
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 

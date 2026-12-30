@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Logger } from "pino";
+import { DatabaseUnavailable } from "../db/tx.js";
 
 // The in-cluster HTTP port (o2Gateway.port): one server, routed by path prefix to the O2 entry (/o2_agent/) and the
 // internal API (/internal/v1/). Each route checks its own key and answers its own errors. /healthz and /metrics need
@@ -22,8 +23,8 @@ export function sendJson(res: ServerResponse, body: unknown, status = 200): void
   res.end(JSON.stringify(body));
 }
 
-/** The JSON body, `{}` when empty. Over `maxBytes`: HttpError `tooLarge` (O2 expects 400; the internal API says 413). */
-export async function readBody(req: IncomingMessage, maxBytes: number, tooLarge = 400): Promise<unknown> {
+/** The body as sent. Over `maxBytes`: HttpError `tooLarge` (O2 expects 400; the internal API says 413). */
+export async function readRaw(req: IncomingMessage, maxBytes: number, tooLarge = 400): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   // Read to the end even when too large: leaving the loop early destroys the socket, and the caller would get a
@@ -33,13 +34,20 @@ export async function readBody(req: IncomingMessage, maxBytes: number, tooLarge 
     if (size <= maxBytes) chunks.push(chunk as Buffer);
   }
   if (size > maxBytes) throw new HttpError(tooLarge, tooLarge === 413 ? "too_large" : "bad_request", `the request body is over ${Math.floor(maxBytes / 1024)} KB`);
-  if (size === 0) return {};
+  return Buffer.concat(chunks);
+}
+
+/** `raw` parsed as JSON; `{}` when empty. */
+export function parseBody(raw: Buffer): unknown {
+  if (raw.length === 0) return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(raw.toString("utf8"));
   } catch {
     throw new HttpError(400, "bad_request", "the request body is not JSON");
   }
 }
+
+export const readBody = async (req: IncomingMessage, maxBytes: number, tooLarge = 400): Promise<unknown> => parseBody(await readRaw(req, maxBytes, tooLarge));
 
 /** A W3C `traceparent` (lower-case); group 1 is the trace id. */
 export const TRACEPARENT = /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/;
@@ -81,7 +89,8 @@ export function createPortServer(o: {
   drainAnswers503?: boolean;
 }) {
   const { log } = o;
-  const routes = Object.entries(o.routes);
+  // The longest prefix first: `/api/v1/write-controls` is not the task API's `/api/v1/`.
+  const routes = Object.entries(o.routes).sort(([a], [b]) => b.length - a.length);
   let draining = false;
   const server: Server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0]!;
@@ -100,10 +109,16 @@ export function createPortServer(o: {
       return void res.end(JSON.stringify({ detail: { code: "shutting_down", message: "shutting down; ask again" } }));
     }
     route(req, res).catch((err: unknown) => {
-      // Routes answer their own errors; this is the last resort for a bug in one.
-      if (res.destroyed || req.destroyed) return;
+      // Routes answer their own errors, except one: without the database an asynchronous entry stores nothing and
+      // lets the sender retry. Anything else here is a bug in a route.
+      // The socket, not the request: reading the body to its end destroys that.
+      if (res.destroyed || req.socket.destroyed) return;
       log.error({ err }, `${o.name} request failed`);
       if (res.headersSent) return void res.end();
+      if (err instanceof DatabaseUnavailable) {
+        res.setHeader("retry-after", "5");
+        return sendJson(res, { detail: { code: "unavailable", message: "the database is unavailable; send again" } }, 503);
+      }
       sendJson(res, { detail: { code: "internal_error", message: "internal error" } }, 500);
     });
   });

@@ -1,0 +1,100 @@
+{{- /* `helm upgrade --reuse-values` from an older chart leaves auth unset. */ -}}
+{{- $auth := .Values.auth | default "oidc" -}}
+{{- $portForward := eq $auth "port-forward" -}}
+{{- if not (or $portForward (eq $auth "oidc")) -}}
+{{- fail "auth must be oidc or port-forward" -}}
+{{- end -}}
+{{- if $portForward -}}
+{{- $set := list -}}
+{{- range $name, $value := dict "publicUrl" .Values.publicUrl "oidc.issuer" .Values.oidc.issuer "oidc.clientId" .Values.oidc.clientId "oidc.scopes" .Values.oidc.scopes "oidc.groupsClaim" .Values.oidc.groupsClaim "allowedEmailDomains" .Values.allowedEmailDomains "allowedGroups" .Values.allowedGroups "notes" .Values.notes "ingress.enabled" .Values.ingress.enabled "networkPolicy.from" .Values.networkPolicy.from -}}
+{{- if $value }}{{- $set = append $set $name -}}{{- end -}}
+{{- end -}}
+{{- with $set }}{{- fail (printf "auth: port-forward has no sign-in and no exposure: unset %s" (join ", " .)) -}}{{- end -}}
+{{- else if not (or .Values.allowedEmailDomains .Values.allowedGroups) -}}
+{{- fail "set allowedEmailDomains or allowedGroups: not every account of the SSO may read tasks" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "console.fullname" . }}
+  labels: {{- include "console.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels: {{- include "console.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "console.selectorLabels" . | nindent 8 }}
+        {{- if $portForward }}
+        # No mesh sidecar: its proxy could offer the loopback port to the network.
+        sidecar.istio.io/inject: "false"
+        istio.io/dataplane-mode: none
+      annotations:
+        linkerd.io/inject: disabled
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: console
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+          {{- if $portForward }}
+            - { name: CONSOLE_AUTH, value: port-forward }
+          {{- else }}
+            - { name: CONSOLE_PUBLIC_URL, value: {{ required "publicUrl is required" .Values.publicUrl | quote }} }
+            - { name: CONSOLE_OIDC_ISSUER, value: {{ required "oidc.issuer is required" .Values.oidc.issuer | quote }} }
+            - { name: CONSOLE_OIDC_CLIENT_ID, value: {{ required "oidc.clientId is required" .Values.oidc.clientId | quote }} }
+            - { name: CONSOLE_OIDC_SCOPES, value: {{ .Values.oidc.scopes | quote }} }
+            - { name: CONSOLE_GROUPS_CLAIM, value: {{ .Values.oidc.groupsClaim | quote }} }
+            - { name: CONSOLE_ALLOWED_EMAIL_DOMAINS, value: {{ join "," .Values.allowedEmailDomains | quote }} }
+            - { name: CONSOLE_ALLOWED_GROUPS, value: {{ join "," .Values.allowedGroups | quote }} }
+            - { name: CONSOLE_SESSION_HOURS, value: {{ .Values.sessionHours | quote }} }
+            - { name: CONSOLE_NOTES, value: {{ .Values.notes | quote }} }
+          {{- end }}
+            - { name: MOOSE_API_URL, value: {{ required "apiUrl is required" .Values.apiUrl | quote }} }
+            - { name: CONSOLE_TRACE_URL, value: {{ .Values.traceUrl | quote }} }
+          {{- $secret := required "existingSecret is required" .Values.existingSecret }}
+          {{- $keys := ternary (list "MOOSE_API_KEY") (list "MOOSE_API_KEY" "CONSOLE_OIDC_CLIENT_SECRET" "CONSOLE_SESSION_SECRET") $portForward }}
+          {{- range $keys }}
+            - { name: {{ . }}, valueFrom: { secretKeyRef: { name: {{ $secret }}, key: {{ . }} } } }
+          {{- end }}
+          {{- if $portForward }}
+          {{- /* The app listens on loopback, which the kubelet's httpGet cannot reach: probe from inside. */}}
+          {{- range list "readinessProbe" "livenessProbe" }}
+          {{ . }}:
+            exec: { command: [node, -e, "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"] }
+            timeoutSeconds: 5
+          {{- end }}
+          {{- else }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          {{- end }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

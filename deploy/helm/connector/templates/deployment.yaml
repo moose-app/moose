@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "connector.fullname" . }}
+  labels: {{- include "connector.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels: {{- include "connector.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "connector.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ toYaml .Values.config | sha256sum }}
+    spec:
+      # It calls no Kubernetes API.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: connector
+          image: "{{ required "image.repository is required (e.g. ghcr.io/<owner>/<repo>)" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [node, dist/index.js]
+          args: [connector]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          {{- with .Values.config.gitlab.webhook }}
+          ports:
+            - { name: webhook, containerPort: {{ .port }} }
+          readinessProbe:
+            httpGet: { path: /healthz, port: webhook }
+          {{- end }}
+          env:
+            - name: MOOSE_CONNECTOR_CONFIG
+              value: /etc/moose-connector/connector.yaml
+            {{- range $key := list "MOOSE_CONNECTOR_KEY" "GITLAB_TOKEN" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "existingSecret is required (the connector's key and GitLab's token)" $.Values.existingSecret }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- if .Values.config.gitlab.webhook }}
+            - name: GITLAB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: GITLAB_WEBHOOK_SECRET }
+            {{- end }}
+            {{- if .Values.caConfigMap }}
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/moose-connector-ca/ca.crt
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/moose-connector, readOnly: true }
+            {{- if .Values.caConfigMap }}
+            - { name: ca, mountPath: /etc/moose-connector-ca, readOnly: true }
+            {{- end }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap: { name: {{ include "connector.fullname" . }} }
+        {{- with .Values.caConfigMap }}
+        - name: ca
+          configMap: { name: {{ . }} }
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

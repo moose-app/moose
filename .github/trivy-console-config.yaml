@@ -1,0 +1,5 @@
+# The console's chart renders only with its own CI values, and the bot's would clash with them (trivy-config.yaml).
+misconfiguration:
+  helm:
+    values:
+      - deploy/helm/console/ci/full-values.yaml

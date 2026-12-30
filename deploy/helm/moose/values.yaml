@@ -1,0 +1,361 @@
+# More than 1 needs config.redis (Slack event dedupe and session locks shared across Pods); the chart checks.
+replicaCount: 1
+# Voluntary disruptions (node drains) keep minAvailable Pods. It must be below replicaCount, or no Pod could ever be
+# evicted and drains would hang; the chart checks.
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+image:
+  repository: ghcr.io/moose-app/moose   # image pushed by build-image.yml (lowercase)
+  tag: ""            # required: a tag pushed by build-image.yml, e.g. v0.0.0-abc1234
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Rendered into /etc/moose/moose.yaml (see config/moose.example.yaml).
+config:
+  bot:
+    name: moose
+  slack:
+    mode: events-http   # or socket: outbound WebSocket (SLACK_APP_TOKEN in the Secret instead of SLACK_SIGNING_SECRET); no Ingress
+    port: 3000          # events-http: the Events server; socket: only /healthz (probes)
+    allowedChannels: []
+    allowedUsers: []
+    allowPrivateChannels: false   # true also records private-channel threads (see config example)
+  skills:
+    disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask, ticket-create, service-owner
+  routes: {}                      # agent routes and extra triggers; see docs/slack-requests.md "Routing", e.g.
+  #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod],
+  #                allowedChannels: [C0123456789], allowedDmUsers: [U0123456789] }   # optional: where it may start
+  #   kb-collect: { triggers: ["file (?:this|it)"] }
+  # Other teams' agents (docs/design/015-peer-agents.md): peers dial out to the relay; the chart adds the relay's
+  # container and Service ports when any peer's state is not off.
+  peers: {}
+  #   team-agent:
+  #     displayName: Team agent
+  #     owner: { team: networking, slack: C0123456789 }
+  #     keyFromEnv: TEAM_AGENT_KEY     # Secret; optional nextKeyFromEnv while rotating the key
+  #     description: Answers questions about the team's networks and services.
+  #     skills: [path, topology]
+  #     mode: [consult]
+  #     state: "on"                    # off (default), shadow, on: anything else starts the relay; quote it
+  # The relay peers dial out to (docs/design/015 §5); its port must differ from slack.port and o2Gateway.port.
+  # peerRelay:
+  #   port: 3002                     # default
+  #   issuer: moose                # JWT iss; default bot.name
+  #   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY    # Secret; Ed25519 PKCS#8 PEM; optional nextSigningKeyFromEnv
+  onyx:
+    baseUrl: https://onyx.example.com
+    ingestionPath: /api/ingestion
+    searchPath: /api/search       # Q&A (kb-ask); the API key needs READ_SEARCH
+    ccPairId: 1
+    maxResults: 8
+  # jira:                         # ticket-create (Secret: JIRA_API_TOKEN, + JIRA_EMAIL with flavor cloud); see the config example
+  #   baseUrl: https://jira.example.com
+  #   projects: [SRE]
+  attachments:       # Slack files (PDF/DOCX/XLSX/PPTX/text/HTML) indexed with threads or on request
+    enabled: true
+    maxFileMb: 25
+    maxFiles: 10
+    summarize: true      # one LLM call per file: description, contents, key facts
+  llm:               # any OpenAI-compatible gateway
+    baseUrl: https://api.openai.com/v1
+    model: gpt-4o-mini
+    # routerModel: <fast model>   # optional smaller/faster model for intent routing (default: model)
+    # models: + chains: { agent, job, gate, summary }   # per-use models with reasoning effort; replace model/routerModel. Extra chain names: see config example
+    # failover: { breaker: { failures: 5, windowSec: 60, cooldownSec: 120 } }
+    # Limits and request tweaks (all optional; see config/moose.example.yaml for the full list):
+    # contextWindow: 128000       # the model's context size; the prompt budget follows it
+    # maxTokens: 8192             # ceiling for one reply
+    # outputTokens: { router: 200, summary: 3000, fileSummary: 1200, answer: 1200, ticket: 1500, handover: 1500, incidentRecord: 3000 }   # raise for reasoning models
+    # extraBody: { chat_template_kwargs: { enable_thinking: false } }                 # gateway-specific switch
+  # The OpenObserve AI assistant entry (docs/openobserve.md). Needs O2_AGENT_API_KEY in the Secret and
+  # an LLM. The chart adds the container port, the Service port and (networkPolicy.o2Gateway) who may reach it.
+  o2Gateway:
+    enabled: false
+    port: 3001
+    orgs: {}                      # O2 org identifier -> mcp.servers name, one server per org, e.g. { default: o2 }
+    # auth: service               # default; user: query as the asker with O2's x-o2-user-token (contract §7)
+  # Routines' internal API (docs/design/003-internal-run-api.md), on o2Gateway.port, which it opens even with the O2
+  # gateway off. Each caller's key comes from the Secret (keyFromEnv). The chart adds the ports and lets the Pods
+  # labelled app.kubernetes.io/component: <bot name>-job in (networkPolicy).
+  # jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
+  # The task API (docs/api/tasks.openapi.yaml), on o2Gateway.port; needs config.database. A caller's key opens it,
+  # from the Secret; name its Pods in networkPolicy.tasksApi.
+  # tasksApi: { callers: { console: { keyFromEnv: MOOSE_TASKS_CONSOLE_KEY } } }
+  # Slack `handover` of tasks (docs/database.md "Handover"); needs config.database.
+  # handover: { enabled: true }
+  # Slack `write this up` (docs/database.md "Incident records"); needs config.database, onyx, outbox.confluence and
+  # CONFLUENCE_EMAIL / CONFLUENCE_WRITE_TOKEN in the Secret.
+  # incidentRecord: { enabled: true, confluence: { space: OPS, parent: "123456" } }
+  # Alert admission (docs/design/013-alert-admission.md): POST /internal/v1/admissions on the jobsApi port, with its
+  # own key (O2_ADMISSION_KEY in the Secret, different from every other key). Needs jobsApi.enabled; the alert engine's
+  # Pods go in networkPolicy.jobsApi.
+  # admission: { enabled: true, keyFromEnv: O2_ADMISSION_KEY, concurrency: 32, scope: { orgs: [default] } }
+  # agent: { entries: { o2: [o2-query-assistant] }, drainSec: 640, ... }   # agent runs; see config example
+  #   images: { enabled: true }   # O2 panel images (docs/design/012); needs a model with `vision: true` in llm.models
+  #                               # (or llm.vision: true) in o2Gateway.chain (default agent), else the config is refused at startup
+  #   concurrency.exemptUsers: [eval@example.com]   # emails not counted against perUserPerHour (an eval account)
+  # mcp: { servers: [...], requester: { issuer, tokenTtlSec } }   # MCP tools of agent runs. Service servers use
+  #                               # headersFromEnv (Secret env vars); servers with auth: requester sign a per-request JWT
+  #                               # (Secret env MCP_REQUESTER_SIGNING_KEY, optional MCP_REQUESTER_NEXT_SIGNING_KEY)
+  # Alert triage in O2 alert threads (docs/design/006-alert-triage.md): needs the Slack app's metadata events
+  # (deploy/slack-app-manifest.yaml), agent.entries.triage and o2Gateway or jobsApi enabled; records go to artifacts.s3.
+  # triage: { enabled: true, channels: [C0123456789], platforms: [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }] }
+  # catalog: { reloadSec: 30 }   # catalog.path is set by the chart from catalog.configMap below
+  # skillPacks.dir and sandbox.* are set by the chart from skillPacks and executor below.
+  skillPacks:
+    packs: []                     # whole packs mounted from skillPacks.configMap (each needs <pack>/SKILL.md)
+    refs: {}                      # single reference files of other packs
+  # PostgreSQL for process state (docs/database.md). The URL, of the runtime account, comes from the Secret.
+  # database: { urlFromEnv: DATABASE_URL, poolSize: 10 }
+  # GitLab merge request comments (docs/gitlab.md). Needs database; Secret: GITLAB_TOKEN, GITLAB_WEBHOOK_SECRET. Set
+  # networkPolicy.gitlab with it, and add GitLab to networkPolicy.egress when that is set. With gitlab.via, a connector
+  # reaches GitLab instead: see docs/gitlab.md. A project may be group/*: every project under the group.
+  # gitlab: { baseUrl: "https://gitlab.example.com", projects: [group/project] }
+  # GitHub pull request comments and review, as a GitHub App (docs/github.md). Needs database; Secret:
+  # GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET. Set networkPolicy.github with it, and add GitHub to
+  # networkPolicy.egress when that is set.
+  # github: { appId: 123456, installationId: 7890123, repos: [owner/repo] }
+  # Change code on request (docs/code-changes.md); Secret: GITLAB_PUBLISH_TOKEN, a second bot account.
+  # codeChanges: { repos: { app: { project: group/project } }, gitlabUsers: [1234] }
+  telemetry:
+    captureContent: false   # true: prompts/replies on trace spans (see config example)
+  logLevel: info
+
+# A public route for GitLab's webhooks, /gitlab/webhook only; needs config.gitlab.
+gitlabIngress:
+  enabled: false
+  host: ""
+  className: ""
+  annotations: {}
+  tls: []
+
+# A public route for GitHub's webhooks, /github/webhook only; needs config.github.
+githubIngress:
+  enabled: false
+  host: ""
+  className: ""
+  annotations: {}
+  tls: []
+
+# `migrate` as a Helm hook Job, before each install and upgrade (docs/database.md). Its Secret holds only
+# DATABASE_MIGRATION_URL, the account that owns the tables; the bot never gets it.
+databaseMigration:
+  enabled: false
+  existingSecret: ""   # required with enabled; create it before the release
+  # The Job's command. An image built on this one (docs/design/026-extensions.md) sets its own, to migrate its tables too.
+  args: [node, dist/index.js, migrate]
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+# The CA of a database whose certificate Node does not already trust (managed servers' private CAs): a ConfigMap made
+# outside the chart, mounted into the bot and the migration Job at /etc/moose/database-ca. Name the file in both URLs:
+# ?sslmode=verify-full&sslrootcert=/etc/moose/database-ca/<key>
+databaseCA:
+  configMap: ""
+
+# Routines by name (config.routines; config/moose.example.yaml has the fields): rendered into the config file next
+# to config, and each one into a CronJob of the same name that runs `fire <name>` on trigger.schedule in
+# trigger.timeZone (suspended while enabled: false). Its Pod gets only the jobsApi job caller's key from the Secret
+# and calls the bot's internal API; it needs config.jobsApi.enabled. The bot checks every routine at startup.
+#   daily-report:
+#     kind: agent
+#     trigger: { schedule: "0 9 * * *", timeZone: UTC }
+#     owner: { slack: C0123456789 }
+#     packs: [o2-query-assistant]
+#     mcp: [o2]
+#     instructions: Summarize yesterday's alerts.
+#     delivery: { slack: [{ channel: C0123456789, lang: en }] }
+routines: {}
+# The routines' CronJob Pods: `fire` only waits on HTTP requests.
+routinesJob:
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits: { memory: 256Mi }
+  # With existingSecret empty the Pods read the job key from AWS Secrets Manager instead of the Secret. Give them a
+  # secret of their own holding only the job key (SecretString {"MOOSE_JOB_KEY": "..."}: the name fire reads, whatever
+  # config.jobsApi.callers.job.keyFromEnv is) and a role that can read only it, so a Job never reaches the bot's
+  # secrets. The bot's own secret needs the same key under keyFromEnv.
+  awsSecretsManager:
+    secretIds: []    # e.g. [moose/moose-job-key]
+    region: ""       # empty: awsSecretsManager.region
+  serviceAccount:
+    annotations: {}  # e.g. eks.amazonaws.com/role-arn for IRSA (not needed with EKS Pod Identity)
+
+# Secret holding the bot's credentials, one key per env var. Which keys, and when each is needed: docs/deployment.md
+# "The Secret". A missing key mostly stops the Pod at startup. Create it out of band (kubectl, External Secrets, sealed
+# secrets, ...) and reference it here; a PEM key goes in with --from-file. Only the moose container gets it.
+# Empty: no Secret is mounted (Moose then needs awsSecretsManager or extraEnv for its credentials).
+existingSecret: moose-secrets
+
+# Credentials from AWS Secrets Manager, merged under env vars (env wins). Each secret's SecretString is a JSON object
+# mapping env var names to string values, e.g. { "SLACK_BOT_TOKEN": "xoxb-..." }; multiple secrets merge in listed
+# order, later ones winning. Needs AWS credentials on the Pod (serviceAccount.annotations for IRSA, or Pod Identity)
+# and IAM permission to call secretsmanager:GetSecretValue on these secrets. Env vars from existingSecret, extraEnv
+# and the chart still take priority. The routines' Pods do not use this: see routinesJob.awsSecretsManager.
+awsSecretsManager:
+  enabled: false
+  secretIds: []      # secret names or ARNs; e.g. [moose/moose]
+  region: ""         # AWS_SECRETS_MANAGER_REGION, for these secrets only; empty: AWS_REGION (e.g. injected by IRSA)
+
+# Skill packs (Agent Skills) mounted read-only at /etc/moose/skills. The ConfigMap is made outside the chart (its keys
+# are paths, which ConfigMap keys cannot hold, so it is mapped with `items`): one item per file, key -> path, e.g.
+#   items: [{ key: o2-query-assistant.SKILL.md, path: o2-query-assistant/SKILL.md }, ...]
+skillPacks:
+  configMap: ""      # empty: no packs mounted
+  items: []
+  # Packs are read once at startup. helm upgrade rolls the Pod when the ConfigMap's data changed (it is read with
+  # lookup); with helm template or a GitOps tool lookup sees nothing, so change this (e.g. to the packs' git ref)
+  # whenever the ConfigMap changes.
+  revision: ""
+
+# The service catalog (docs/design/022-service-catalog.md), mounted read-only at /etc/moose/catalog. The ConfigMap is made
+# outside the chart: one key per file, named *.yaml (config/catalog.example.yaml has the format). A change is picked up
+# without a restart; a missing ConfigMap keeps the Pod from starting.
+catalog:
+  configMap: ""      # empty: no catalog
+
+# Command execution for skill packs (executor/README.md "Deploy as a sidecar"). When enabled it runs as a native
+# sidecar (an init container with restartPolicy: Always: up before Moose, stopped after it), the Pod runs in its own
+# user namespace (hostUsers: false, Kubernetes >= 1.33 with user namespaces on the nodes), the service account token
+# is mounted into the moose container only, and config.sandbox is set to the local backend on the shared socket.
+executor:
+  enabled: false
+  image:
+    repository: ghcr.io/moose-app/moose-executor
+    tag: ""          # required when enabled: a tag pushed by build-executor-image.yml
+    pullPolicy: IfNotPresent
+  socketDir: /run/executor
+  # Execution credentials only (never the Moose Secret), mounted read-only at /etc/executor/credentials.
+  credentialsSecret: ""
+  tmpSizeLimit: 1Gi  # per-call directories of sandboxed commands (emptyDir sizeLimit)
+  # Every sandboxed command runs inside the container's limits below. maxConcurrency x maxMemMib plus 256Mi for the
+  # executor itself must fit the memory limit (the chart checks): past it the kernel kills the whole sidecar. The check
+  # covers each command's address space only, not files a command writes to its in-memory /tmp, nor resident workers
+  # (EXECUTOR_WORKERS); leave headroom for those.
+  maxConcurrency: 2  # EXECUTOR_MAX_CONCURRENCY, and config.sandbox.maxConcurrency: Moose queues calls beyond it
+  maxMemMib: 768     # EXECUTOR_MAX_MEM_MIB: the most one command may declare
+  defaultMemMib: ""  # EXECUTOR_DEFAULT_MEM_MIB: a command that declares no mem; empty: min(512, maxMemMib)
+  env: []            # other EXECUTOR_* settings, e.g. { name: EXECUTOR_MAX_TIMEOUT_SEC, value: "120" }; not the ones the chart sets
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "2", memory: 2Gi }
+
+# Rolling update: start the new Pod before stopping the old one, so O2 turns keep a Pod to land on. For a few seconds
+# both Pods receive Slack events; without config.redis event dedupe is per Pod, so an event Slack retries in that
+# window can run twice.
+strategy:
+  maxSurge: 1
+  maxUnavailable: 0
+# Empty: with agent runs (config.o2Gateway.enabled, config.jobsApi.enabled or an agent route in config.routes),
+# config.agent.drainSec + 20 (660 with the default drain: agent runs drain, then the last events and traces go out),
+# else 30. With agent runs it must be at least drainSec + 15; the chart checks.
+terminationGracePeriodSeconds: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}    # e.g. eks.amazonaws.com/role-arn for IRSA
+
+service:
+  type: ClusterIP
+  port: 80
+  o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
+
+# The relay peers dial out to (docs/design/015 §5.3), its own Service and optional Ingress (templates/peer-relay.yaml;
+# rendered when any config.peers entry's state is not off, or config.clusterReaders.clusters, config.jobQueue.runners or an executor in config.actions is set). The edge needs a proxy read timeout of at least 30 s (a pull
+# holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post answers.
+# Cluster readers (docs/design/020), action executors (docs/actions.md) and job runners (docs/design/019) use it too: their sources belong on the allowlist.
+# With job runners the edge must take request bodies of 16 MB on /runners/v1/ (ingress-nginx, 1 MB by default:
+# nginx.ingress.kubernetes.io/proxy-body-size: 16m).
+peerRelay:
+  service:
+    port: 80
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: relay.example.com
+    tls: []          # [{secretName: ..., hosts: [...]}]
+
+# Ingress NetworkPolicy for the Pod (off: the cluster's own policies apply). Only the listed peers reach each port.
+networkPolicy:
+  enabled: false
+  # Peers of the Slack port, which also serves the health probes. Required when enabled. events-http: the ingress
+  # controller that forwards Slack events, e.g. [{ namespaceSelector: {...}, podSelector: {...} }]. socket: Slack does
+  # not connect in, so the port serves only /healthz; name the nodes (ipBlock) if your CNI applies policy to kubelet
+  # probes, else any narrow peer, e.g. [{ podSelector: {} }] (this namespace's Pods).
+  slack: []
+  o2Gateway:         # peers of the O2 entry port: OpenObserve
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: openobserve }
+  # Peers of the relay port, e.g. the edge or the peers' egress: [{ namespaceSelector: {...}, podSelector: {...} }].
+  # Required while any peer's state is not off or a cluster reader is configured (add the readers' sources): an empty
+  # list would block them all.
+  peerRelay: []
+  # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab, unless config.gitlab.via is set
+  # and GitLab does not post here directly.
+  gitlab: []
+  # Peers of the GitHub webhook port, likewise. Required with config.github.
+  github: []
+  # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
+  # always lets in (app.kubernetes.io/component: <bot name>-job).
+  jobsApi: []
+  # Callers of the task API (config.tasksApi), e.g. the console's Pods. Required while it has callers.
+  tasksApi: []
+  # Peers that scrape GET /metrics on the agent port, e.g. the metrics agent's namespace and Pods. Empty: none. A
+  # NetworkPolicy cannot tell paths apart, so they also reach the O2 entry and internal API, which check their keys.
+  metrics: []
+  # Egress of the Pod, one list for all its containers (a NetworkPolicy cannot tell containers apart): the executor's
+  # sandboxes reach only their declared hosts through its proxy, and that proxy's own reach is what this allows.
+  # Empty: egress is not restricted by this chart. Set, it must cover Slack, the LLM gateway, MCP servers, Onyx, the
+  # OTLP collector and the hosts skill packs declare, e.g. [{ to: [{ namespaceSelector: {...} }], ports: [{ port: 443 }] }].
+  # Slack, on 443: slack.com, files.slack.com, hooks.slack.com and, in socket mode, the WebSocket hosts wss-*.slack.com.
+  # Per feature: config.github.apiUrl (default api.github.com), config.gitlab.baseUrl (not with gitlab.via),
+  # config.jira.baseUrl, config.outbox.confluence.baseUrl; with config.redis also the Redis port. A NetworkPolicy
+  # matches addresses, not host names: for public hosts use your CNI's DNS-name policy or allow their port by CIDR.
+  # With config.database also allow the database server on its port (5432); the migration Job is not restricted.
+  # With awsSecretsManager (or S3 artifacts) also allow the regional AWS endpoints on 443: secretsmanager.<region>,
+  # sts.<region> (IRSA's AssumeRoleWithWebIdentity), <bucket>.s3.<region> (s3.<region> for a dotted name); EKS Pod Identity adds the agent at 169.254.170.23:80.
+  # DNS (port 53 to networkPolicy.dns) is added when this list is set.
+  egress: []
+  # Where DNS goes when egress is restricted: CoreDNS pods in any namespace by default. With NodeLocal DNSCache add
+  # its address, e.g. - ipBlock: { cidr: 169.254.20.10/32 }
+  dns:
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: { k8s-app: kube-dns }
+
+# Slack Events API (config.slack.mode events-http) needs a public HTTPS URL routed to /slack/events; socket mode needs none.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: moose.example.com
+  tls: []            # [{secretName: ..., hosts: [...]}]
+
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 1Gi }   # PDF/XLSX extraction can briefly need a few hundred MB
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# LLM traces (docs/llm.md "LLM traces"): OTLP/HTTP, off without an endpoint. An auth header (OTEL_EXPORTER_OTLP_HEADERS)
+# belongs in the Secret. config.telemetry.captureContent decides whether prompts and replies are recorded.
+otel:
+  endpoint: ""       # e.g. http://otel-collector.monitoring.svc:4318 (OTEL_EXPORTER_OTLP_ENDPOINT)
+  serviceName: ""    # OTEL_SERVICE_NAME; default moose. Collectors often route on it
+  resourceAttributes: ""   # OTEL_RESOURCE_ATTRIBUTES, e.g. deployment.environment.name=staging
+# More env for the moose container.
+extraEnv: []
+# More volumes for the Pod and mounts for the moose container, e.g. a file an extension reads from a ConfigMap or Secret:
+#   extraVolumes: [{ name: my-files, configMap: { name: my-files } }]
+#   extraVolumeMounts: [{ name: my-files, mountPath: /etc/my-files, readOnly: true }]
+# Only the moose container mounts them: not the executor sidecar, the migration Job or the routines' CronJobs. Use names
+# the chart does not (config, tmp, skills, catalog, database-ca, sa-token, executor-*).
+extraVolumes: []
+extraVolumeMounts: []

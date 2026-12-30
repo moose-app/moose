@@ -1,0 +1,43 @@
+# The harness or one check, as moose-agent. Do not loosen: this unit is the isolation (README.md).
+[Unit]
+Description=Moose agent command
+Requires=moose-egress-proxy.service
+CollectMode=inactive-or-failed
+
+[Service]
+User=moose-agent
+Group=moose-work
+Environment=MOOSE_AGENT_USER=moose-agent
+# The commands run as the same user: without the flag, their SIGUSR1 would make this process take orders from them.
+ExecStart=/usr/bin/node --disable-sigusr1 /opt/moose/dist-runner/runner/main.js agent-exec
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0007
+# Every process of the command ends with the unit.
+KillMode=control-group
+# A backstop: above coding.limits.wallClockSec and every check's timeoutSec.
+RuntimeMaxSec=2h
+
+# No network but its own loopback: no internet, no instance metadata, no service of this host. The two ways out are
+# unix sockets. agent-exec refuses to run if this did not take effect.
+PrivateNetwork=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+# Only the work directory is writable; /tmp, /dev/shm and IPC objects are new for each command and go with it.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/moose-work
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# PrivateDevices keeps the host's /dev/shm.
+TemporaryFileSystem=/dev/shm:mode=1777
+PrivateIPC=yes
+ProtectProc=invisible
+# The runner's files, and sockets through which a service of the host would act for the caller (a resolver answers
+# DNS queries, which leave the host).
+InaccessiblePaths=-/etc/moose-runner -/var/lib/moose-runner -/run/dbus -/run/systemd/private -/run/systemd/resolve -/run/nscd -/run/lock
+# Do not add RestrictSUIDSGID: the shared directories are setgid.

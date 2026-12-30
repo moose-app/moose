@@ -1,5 +1,5 @@
 // The peer task store's state machine (015 §2b) is frozen, so one suite runs against both implementations: the
-// memory one with an injected clock, and the Redis one against NEOTAGS_TEST_REDIS_URL (a throwaway instance — Redis
+// memory one with an injected clock, and the Redis one against MOOSE_TEST_REDIS_URL (a throwaway instance — Redis
 // TIME cannot be faked, so each test fast-forwards a task by writing its timer fields and due score directly).
 
 import { randomUUID } from "node:crypto";
@@ -22,7 +22,7 @@ import {
 import type { NewPeerTask, PeerArtifact, PeerEvent, PeerFinal, PeerTaskStore, StoredCard } from "../src/peers/types.js";
 import { createRedis } from "../src/state/redis.js";
 
-const url = process.env.NEOTAGS_TEST_REDIS_URL;
+const url = process.env.MOOSE_TEST_REDIS_URL;
 const quiet = { info: () => {}, warn: () => {} };
 const PEER = "helper";
 const clients: Redis[] = [];

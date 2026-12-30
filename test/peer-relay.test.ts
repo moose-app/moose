@@ -57,7 +57,7 @@ async function serve(
     store,
     ...(files && { files }),
     jwks: () => ({ keys: [JWK] }),
-    issuer: "neotags",
+    issuer: "moose",
     pullWaitSec: o.pullWaitSec ?? 1,
     isDraining: () => draining,
     pod: POD,
@@ -274,7 +274,7 @@ describe("peer relay: hello", () => {
     expect(r.status).toBe(200);
     expect(r.body).toEqual({
       peer: "net",
-      issuer: "neotags",
+      issuer: "moose",
       skills: ["qa", "path"],
       pullWaitSec: 1,
       leaseSec: 30,

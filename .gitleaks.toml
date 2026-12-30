@@ -1,4 +1,4 @@
-title = "neotags gitleaks configuration"
+title = "moose gitleaks configuration"
 
 [extend]
 useDefault = true
@@ -13,11 +13,11 @@ paths = [
   '''package-lock\.json''',
 ]
 
-# Synthetic secrets used as fixtures for the redaction tests. Scoped to these rules and this file only.
+# Synthetic secrets used as fixtures for the redaction tests. Scoped to these rules and these files only.
 [[allowlists]]
 description = "redaction test fixtures"
-targetRules = ["curl-auth-header", "generic-api-key", "github-pat"]
-paths = ['''test/tools\.test\.ts''']
+targetRules = ["curl-auth-header", "curl-auth-user", "generic-api-key", "github-pat"]
+paths = ['''test/tools\.test\.ts''', '''test/redact-shapes\.test\.ts''']
 
 # A synthetic relay key the first peer-relay commit used as a test fixture, before the fixtures became repeated
 # letters. Only that commit, that rule and that file.
@@ -27,3 +27,11 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 commits = ["778d0450e9c7b34cd24fd4e2c20d7714d6b454a7"]
 paths = ['''test/peer-relay\.test\.ts''']
+
+# An environment variable name in the example config of docs/actions.md. Only that commit, that rule and that file.
+[[allowlists]]
+description = "executor key variable name in an example"
+condition = "AND"
+targetRules = ["generic-api-key"]
+commits = ["b3e83831dbe3ab5f65ab8f92bd201463ff157dd7"]
+paths = ['''docs/actions\.md''']

@@ -1,7 +1,7 @@
 name: Build Executor Image
 
 # Builds the executor sidecar image (executor/, linux/amd64 + linux/arm64) and
-# pushes it to GitHub Container Registry as neotags-executor, using the
+# pushes it to GitHub Container Registry as moose-executor, using the
 # built-in GITHUB_TOKEN. executor-check.yml runs first on both platforms
 # (Trivy and the sandbox tests); nothing is pushed unless it passes. The push
 # reuses the build cache those checks wrote, then the pushed image is scanned
@@ -76,7 +76,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      # Same tag scheme as the neotags image (build-image.yml).
+      # Same tag scheme as the Moose image (build-image.yml).
       - name: Set image tag
         id: meta
         run: |
@@ -84,7 +84,7 @@ jobs:
           GIT_HASH=$(git rev-parse --short=7 HEAD)
           TAG="${GIT_TAG}-${GIT_HASH}"
           # GHCR requires a lowercase repository path
-          REPO=$(echo "ghcr.io/${GITHUB_REPOSITORY_OWNER}/neotags-executor" | tr '[:upper:]' '[:lower:]')
+          REPO=$(echo "ghcr.io/${GITHUB_REPOSITORY_OWNER}/moose-executor" | tr '[:upper:]' '[:lower:]')
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "image=${REPO}:${TAG}" >> "$GITHUB_OUTPUT"
 

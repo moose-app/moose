@@ -32,7 +32,7 @@ def main(root):
         hit = cache.get(path)
         if hit and hit[0] == mtime:
             return hit[1]
-        name = "neotags_entry_" + str(abs(hash(path)))
+        name = "moose_entry_" + str(abs(hash(path)))
         spec = importlib.util.spec_from_file_location(name, path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

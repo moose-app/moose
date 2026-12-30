@@ -16,7 +16,7 @@ const telemetry = startTelemetry({ exporter })!;
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "") =>
-  loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
 const log = { info: () => {}, warn: () => {} } as never;
 const single = () => AdmissionRequest.parse(JSON.parse(readFileSync(new URL("./fixtures/admission/single-admit.request.json", import.meta.url), "utf8")));
 
@@ -76,7 +76,7 @@ describe("holdout sampling", () => {
     const { ask, metrics } = build("", 1);
     const out = await ask(request());
     expect(out.results[0]).toMatchObject({ verdict: "annotate", reason: "known_case", source: "holdout", note: "Would have been suppressed (holdout sample): Known noisy." });
-    expect(metrics.render().join("\n")).toContain('neotags_admission_decisions_total{verdict="annotate",source="holdout",mode="shadow"} 1');
+    expect(metrics.render().join("\n")).toContain('moose_admission_decisions_total{verdict="annotate",source="holdout",mode="shadow"} 1');
     await telemetry.flush();
     const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.result");
     expect(events[0]?.attributes).toMatchObject({ holdout: true, source: "holdout", id: out.results[0]!.id, firing_started_at: request().groups[0]!.firing_started_at });

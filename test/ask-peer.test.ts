@@ -71,7 +71,7 @@ function setup(o: { outcome?: PeerOutcome | ((c: PeerCall) => PeerOutcome); time
       return `E${added.length}`;
     }),
   };
-  const consult = createPeerConsult({ delegator: delegator as unknown as Delegator, botName: "neotags", now: () => clock.t });
+  const consult = createPeerConsult({ delegator: delegator as unknown as Delegator, botName: "moose", now: () => clock.t });
   const softDeadline = o.softDeadline ?? clock.t + 600_000;
   const make = async (over: { place?: Parameters<typeof consult.forRun>[0]["place"]; images?: "post" | "none" } = {}) => {
     const forRun = await consult.forRun({

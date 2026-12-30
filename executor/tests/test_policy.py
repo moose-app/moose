@@ -155,7 +155,7 @@ class ExecRequestTest(unittest.TestCase):
     def test_placeholders_are_unique(self):
         a, b = make_placeholder("API_TOKEN"), make_placeholder("API_TOKEN")
         self.assertNotEqual(a, b)
-        self.assertTrue(a.startswith("neotags-placeholder-api_token-"))
+        self.assertTrue(a.startswith("moose-placeholder-api_token-"))
 
 
 if __name__ == "__main__":

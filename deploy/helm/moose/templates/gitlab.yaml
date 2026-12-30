@@ -1,0 +1,46 @@
+{{- if and (.Values.gitlabIngress | default dict).enabled (not .Values.config.gitlab) }}
+{{- fail "gitlabIngress.enabled needs config.gitlab (baseUrl, projects): without it there is no webhook to route to (docs/gitlab.md)" }}
+{{- end }}
+{{- if .Values.config.gitlab }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "moose.fullname" . }}-gitlab
+  labels: {{- include "moose.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "moose.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: gitlab
+      port: {{ include "moose.gitlabPort" . }}
+      targetPort: gitlab
+{{- if (.Values.gitlabIngress | default dict).enabled }}
+---
+# Only the webhook's path. Where GitLab is inside the cluster's network, no Ingress is needed.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "moose.fullname" . }}-gitlab
+  labels: {{- include "moose.labels" . | nindent 4 }}
+  {{- with .Values.gitlabIngress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.gitlabIngress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.gitlabIngress.tls }}
+  tls: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ required "gitlabIngress.host is required with gitlabIngress.enabled" .Values.gitlabIngress.host | quote }}
+      http:
+        paths:
+          - path: /gitlab/webhook
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "moose.fullname" . }}-gitlab
+                port: { name: gitlab }
+{{- end }}
+{{- end }}

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: connector
+description: Private network connector for Moose; calls one GitLab on a fixed route table and relays its webhook
+type: application
+version: 0.2.0
+appVersion: "0.2.0"

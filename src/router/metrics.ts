@@ -16,11 +16,11 @@ export function recordRouteDecision(route: string, mode: RouteDecisionMode): voi
 export function renderRouteDecisionMetrics(): string[] {
   const keys = [...decisions.keys()].sort();
   return [
-    "# HELP neotags_route_decisions_total Router decisions, by route and mode (shadow pick or live route).",
-    "# TYPE neotags_route_decisions_total counter",
+    "# HELP moose_route_decisions_total Router decisions, by route and mode (shadow pick or live route).",
+    "# TYPE moose_route_decisions_total counter",
     ...keys.map((k) => {
       const [route, mode] = k.split("\0") as [string, RouteDecisionMode];
-      return `neotags_route_decisions_total{route="${escapeLabel(route)}",mode="${mode}"} ${decisions.get(k)}`;
+      return `moose_route_decisions_total{route="${escapeLabel(route)}",mode="${mode}"} ${decisions.get(k)}`;
     }),
   ];
 }

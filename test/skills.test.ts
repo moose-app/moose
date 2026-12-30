@@ -65,18 +65,18 @@ describe("kb-collect", () => {
     expect(f.docs).toHaveLength(1);
     const d = f.docs[0]!;
     expect(d.id).toBe(docId("C1", "100"));
-    expect(d.id).toBe("neotags-slack-C1-100");
+    expect(d.id).toBe("moose-slack-C1-100");
     expect(d.semantic_identifier).toBe("Checkout 502s after cache flush");
     expect(d.sections[0]).toMatchObject({ link: "https://slack.test/p/100" });
     expect(d.sections[0]!.text).toContain("1 secret(s) redacted");
     expect(d.sections[0]!.text).toContain("Participants: Ann, Bob");
-    expect(d.metadata).toMatchObject({ channel: "#ops", origin: "neotags", recorded_by: "Ann", type: "incident", services: ["checkout"] });
+    expect(d.metadata).toMatchObject({ channel: "#ops", origin: "moose", recorded_by: "Ann", type: "incident", services: ["checkout"] });
     expect(JSON.stringify(d.metadata)).not.toContain("undefined");
 
     const reply = f.sent[0]!;
     expect(reply.text).toContain("Checkout 502s");
     expect(JSON.stringify(reply.blocks)).toContain("kb-collect:undo");
-    expect(JSON.stringify(reply.blocks)).toContain("neotags-slack-C1-100");
+    expect(JSON.stringify(reply.blocks)).toContain("moose-slack-C1-100");
   });
 
   it("re-recording the same thread targets the same document id", async () => {
@@ -200,8 +200,8 @@ describe("kb-collect", () => {
 
   it("Undo deletes the document", async () => {
     const f = fakes();
-    const text = await createKbCollect().onAction!({ id: "undo", value: "neotags-slack-C1-100", actor: { id: "U2" }, channel: "C1" }, f.ctx);
-    expect(f.onyx.delete).toHaveBeenCalledWith("neotags-slack-C1-100");
+    const text = await createKbCollect().onAction!({ id: "undo", value: "moose-slack-C1-100", actor: { id: "U2" }, channel: "C1" }, f.ctx);
+    expect(f.onyx.delete).toHaveBeenCalledWith("moose-slack-C1-100");
     expect(text).toMatch(/Removed/);
   });
 });

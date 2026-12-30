@@ -22,9 +22,9 @@ export interface O2EntryOptions {
   pingMs?: number;
   /**
    * Images of a turn (agent.images, docs/design/012). Absent: images are not read, and the model is told when a turn
-   * has some. `sees` is asked per turn: whether a model of the agent chain takes images.
+   * has some. `sees` is asked per turn: whether a model of the run's chain takes images.
    */
-  images?: { limits: ImageLimits; sees: () => boolean };
+  images?: { limits: ImageLimits; sees: (chain: string) => boolean };
 }
 
 const QueryRequest = z.object({
@@ -181,7 +181,7 @@ export function createO2Entry(o: O2EntryOptions) {
     const asUser = cfg.auth === "user";
     const { notes: orgNote, server } = orgNotes(orgId, cfg.orgs, asUser);
     const rawImages = body.images ?? [];
-    const sees = !!o.images && o.images.sees();
+    const sees = !!o.images && o.images.sees(cfg.chain ?? "agent");
     const checked = o.images && sees ? checkImages(rawImages.map((i) => ({ data: i.data, name: i.filename })), o.images.limits) : { images: [], refused: [] };
     const notes = [...orgNote, ...imageNotes(sees ? checked : { images: [], refused: rawImages.map(() => ({ name: "image", reason: "empty" as const })) }, sees)];
     if (rawImages.length > 0) {
@@ -226,6 +226,7 @@ export function createO2Entry(o: O2EntryOptions) {
     });
     const input: RunInput = {
       source: "o2",
+      ...(cfg.chain && { chain: cfg.chain }),
       sessionId: session,
       ...(user && { user }),
       question,
@@ -302,7 +303,8 @@ export function createO2Entry(o: O2EntryOptions) {
     handle(req, res).catch((err: unknown) => {
       if (err instanceof HttpError) return sendError(res, err);
       // The client went away mid-request (an aborted upload): nobody to answer.
-      if (res.destroyed || req.destroyed) return;
+      // Not `req.destroyed`: reading the body to its end sets that.
+      if (res.destroyed || req.socket.destroyed) return;
       log.error({ err }, "o2 gateway request failed");
       sendError(res, new HttpError(500, "internal_error", "internal error"));
     });

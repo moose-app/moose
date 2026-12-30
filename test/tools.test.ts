@@ -89,8 +89,8 @@ describe("HttpOnyxClient", () => {
 
   it("deletes by encoded id", async () => {
     const f = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
-    await new HttpOnyxClient(settings, f as unknown as typeof fetch).delete("neotags-slack-C1-1.2/x");
-    expect(f.mock.calls[0]![0]).toBe("https://onyx.test/api/ingestion/neotags-slack-C1-1.2%2Fx");
+    await new HttpOnyxClient(settings, f as unknown as typeof fetch).delete("moose-slack-C1-1.2/x");
+    expect(f.mock.calls[0]![0]).toBe("https://onyx.test/api/ingestion/moose-slack-C1-1.2%2Fx");
     expect(f.mock.calls[0]![1].method).toBe("DELETE");
   });
 

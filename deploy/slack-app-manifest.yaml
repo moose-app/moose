@@ -14,6 +14,7 @@ oauth_config:
       - app_mentions:read
       - im:read               # recognize the DM channel
       - im:history            # receive message.im and read the DM thread
+      - im:write              # task handover (handover.enabled): open the DMs its messages go to
       - channels:history   # read the thread to record (public channels)
       - channels:read      # check the channel type
       - groups:history     # only needed when slack.allowPrivateChannels is on
@@ -23,11 +24,12 @@ oauth_config:
       - chat:write
       - reactions:write
       - users:read         # resolve display names in the transcript
+      - usergroups:read     # action approvals: owners and on-call that are user groups (docs/actions.md)
       - users:read.email   # requester-authenticated MCP servers: the asker's profile email
       - metadata.message:read   # alert triage: O2's alert posts carry o2_alert message metadata
 settings:
   event_subscriptions:
-    request_url: https://neotags.example.com/slack/events
+    request_url: https://moose.example.com/slack/events
     bot_events:
       - app_mention
       - message.im           # direct messages to the bot
@@ -42,6 +44,6 @@ settings:
         event_type: o2_alert
   interactivity:
     is_enabled: true     # the Undo button and the triage rating buttons
-    request_url: https://neotags.example.com/slack/events
+    request_url: https://moose.example.com/slack/events
   org_deploy_enabled: false
   socket_mode_enabled: false   # true for slack.mode: socket (needs an app-level token with connections:write; drop both request_url lines)

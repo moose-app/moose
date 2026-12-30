@@ -22,7 +22,7 @@ const telemetry = startTelemetry({ exporter })!;
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "") => {
-  const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
   return { ...cfg, policy: { ...cfg.policy, holdout: { ratio: 0 } } };
 };
 
@@ -221,8 +221,8 @@ describe("permission and audit", () => {
     await t.commands.run({ kind: "off", rule: "Rule", sec: 600 }, "UOP");
     expect(t.logs).toContainEqual(expect.objectContaining({ m: "admission command", command: "off", target: "Rule", user: "UOP", result: "ok" }));
     await telemetry.flush();
-    const span = exporter.getFinishedSpans().find((s) => s.name === "admission command" && s.attributes["neotags.admission.command"] === "off");
-    expect(span?.attributes).toMatchObject({ "neotags.admission.command": "off", "neotags.admission.target": "Rule", "user.id": "UOP", "neotags.admission.result": "ok" });
+    const span = exporter.getFinishedSpans().find((s) => s.name === "admission command" && s.attributes["moose.admission.command"] === "off");
+    expect(span?.attributes).toMatchObject({ "moose.admission.command": "off", "moose.admission.target": "Rule", "user.id": "UOP", "moose.admission.result": "ok" });
   });
 });
 
@@ -255,7 +255,7 @@ describe("review", () => {
     const lookup = vi.spyOn(t.cache, "fpOf");
     const out = await t.commands.run(parseAdmissionCommand(`admission review correct ${id(1)} ${id(2)} ${id(1)}`)!, "UOP");
     expect(out).toBe("Recorded 2 decisions as `correct`.");
-    expect(await spans()).toEqual([id(1), id(2)].map((target) => ({ "neotags.admission.command": "review", "neotags.admission.target": target, "neotags.admission.review": "correct", "neotags.admission.result": "ok", "user.id": "UOP" })));
+    expect(await spans()).toEqual([id(1), id(2)].map((target) => ({ "moose.admission.command": "review", "moose.admission.target": target, "moose.admission.review": "correct", "moose.admission.result": "ok", "user.id": "UOP" })));
     expect(t.logs).toEqual([id(1), id(2)].map((target) => ({ m: "admission command", command: "review", target, user: "UOP", result: "ok", review: "correct" })));
     expect(lookup).not.toHaveBeenCalled();
   });
@@ -266,8 +266,8 @@ describe("review", () => {
     expect(await t.commands.run(parseAdmissionCommand(`admission review wrong ${id(1)} ${id(2)}`)!, "UNOPE")).toMatch(/permission/);
     await t.commands.run(parseAdmissionCommand(`admission review wrong ${id(1)} oops`)!, "UOP");
     const got = await spans();
-    expect(got.map((a) => a["neotags.admission.result"])).toEqual(["denied", "invalid"]);
-    for (const a of got) expect(a).not.toHaveProperty(["neotags.admission.review"]);
+    expect(got.map((a) => a["moose.admission.result"])).toEqual(["denied", "invalid"]);
+    for (const a of got) expect(a).not.toHaveProperty(["moose.admission.review"]);
   });
 
   it("does not change decisions", async () => {

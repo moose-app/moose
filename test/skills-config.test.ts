@@ -7,7 +7,7 @@ import type { Notifier, Task } from "../src/task.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 const cfgFor = (env: Record<string, string> = {}, yaml = "") =>
-  loadConfig({ ...base, ...(yaml && { NEOTAGS_CONFIG: "f" }), ...env }, () => yaml);
+  loadConfig({ ...base, ...(yaml && { MOOSE_CONFIG: "f" }), ...env }, () => yaml);
 const names = (disabled: string[]) => selectSkills(allSkills(), disabled).map((s) => s.name);
 
 describe("skills.disabled config", () => {
@@ -18,21 +18,21 @@ describe("skills.disabled config", () => {
   it("reads the file, and the env var overrides it (comma-separated, blank clears)", () => {
     const yaml = "skills:\n  disabled: [kb-ask]\n";
     expect(cfgFor({}, yaml).skills.disabled).toEqual(["kb-ask"]);
-    expect(cfgFor({ NEOTAGS_DISABLED_SKILLS: "kb-files, kb-ask" }, yaml).skills.disabled).toEqual(["kb-files", "kb-ask"]);
-    expect(cfgFor({ NEOTAGS_DISABLED_SKILLS: "" }, yaml).skills.disabled).toEqual([]);
-    expect(cfgFor({ NEOTAGS_DISABLED_SKILLS: "kb-ask" }).skills.disabled).toEqual(["kb-ask"]);
+    expect(cfgFor({ MOOSE_DISABLED_SKILLS: "kb-files, kb-ask" }, yaml).skills.disabled).toEqual(["kb-files", "kb-ask"]);
+    expect(cfgFor({ MOOSE_DISABLED_SKILLS: "" }, yaml).skills.disabled).toEqual([]);
+    expect(cfgFor({ MOOSE_DISABLED_SKILLS: "kb-ask" }).skills.disabled).toEqual(["kb-ask"]);
   });
 });
 
 describe("selectSkills", () => {
   it("keeps every skill by default and removes only the disabled ones", () => {
-    expect(names([])).toEqual(["kb-collect", "kb-files", "kb-ask", "ticket-create"]);
-    expect(names(["kb-ask"])).toEqual(["kb-collect", "kb-files", "ticket-create"]);
-    expect(names(["kb-ask", "kb-files"])).toEqual(["kb-collect", "ticket-create"]);
+    expect(names([])).toEqual(["kb-collect", "kb-files", "kb-ask", "ticket-create", "service-owner"]);
+    expect(names(["kb-ask"])).toEqual(["kb-collect", "kb-files", "ticket-create", "service-owner"]);
+    expect(names(["kb-ask", "kb-files"])).toEqual(["kb-collect", "ticket-create", "service-owner"]);
   });
 
   it("fails at startup on a name that is not a skill, so a typo cannot leave one running", () => {
-    expect(() => names(["kb-asc"])).toThrow(/unknown skill\(s\): kb-asc \(known: kb-collect, kb-files, kb-ask, ticket-create\)/);
+    expect(() => names(["kb-asc"])).toThrow(/unknown skill\(s\): kb-asc \(known: kb-collect, kb-files, kb-ask, ticket-create, service-owner\)/);
   });
 });
 

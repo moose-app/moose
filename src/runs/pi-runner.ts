@@ -3,8 +3,9 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { context as otelContext, trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
+import { isBudgetExceeded } from "../llm/breaker.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
-import { isPriced, type LlmModels } from "../llm/models.js";
+import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
 import type { PeerConsult, RunConsult } from "../peers/ask-peer.js";
@@ -29,7 +30,8 @@ export interface PiRunnerOptions {
   jobOnly: readonly string[];
   /**
    * More tools (MCP) next to read_skill / read_skill_ref; a function is read at the start of every run, with its
-   * input and skill packs. What it registers with `onEnd` runs when the run ends, however it ends (run-scoped clients).
+   * input and skill packs, and again if the run starts over on another model. What it registers with `onEnd` runs when
+   * that attempt ends, however it ends (run-scoped clients).
    */
   tools?:
     | AgentTool<any>[]
@@ -76,8 +78,12 @@ const packView = (index: SkillPackIndex, keep: (p: SkillPack) => boolean) =>
 const lastAssistant =(messages: AgentMessage[]): AssistantMessage | undefined =>
   [...messages].reverse().find((m): m is AssistantMessage => (m as { role?: string }).role === "assistant");
 
+/** The model's budget was used up before it answered anything, so another model can take the run from the start. */
+class BudgetExceededError extends RunError {}
+
 /**
- * AgentRunner on pi-agent-core. One run = one model from the agent chain (one breaker lease): investigation
+ * AgentRunner on pi-agent-core. One run = one model from its chain (one breaker lease; if its first request
+ * finds the model's budget used up, the run starts over on the next model): investigation
  * turns at the chain's `effort` with tools, then, when tools were used and `finalEffort` differs, one more turn
  * without tools at `finalEffort` that writes the answer. A budget running out (steps, time, context) ends the
  * investigation the same way, and the run is reported as budget_exhausted.
@@ -85,7 +91,7 @@ const lastAssistant =(messages: AgentMessage[]): AssistantMessage | undefined =>
  * A run with an `outputSchema` answers through `submit_output` instead of text: the run ends at the first call that
  * validates. If the investigation ends without one, or a budget runs out, the last turn has `submit_output` as its
  * only tool. One invalid call gets its errors back to fix; a second, or no call at all, fails the run.
- * Job runs (routines) take their model from the `job` chain, every other run from `agent`.
+ * A run takes its model from `input.chain`; without one, a job run (routine) from `job`, every other from `agent`.
  */
 export class PiAgentRunner implements AgentRunner {
   /** What every non-job run sees; it depends only on startup config, so it is built once. */
@@ -98,16 +104,39 @@ export class PiAgentRunner implements AgentRunner {
 
   async run(input: RunInput, ctx: RunContext): Promise<RunOutcome> {
     const { o } = this;
-    const now = () => o.now?.() ?? Date.now();
-    const chain = input.source === "job" ? "job" : "agent";
+    const chain = input.chain ?? (input.source === "job" ? "job" : "agent");
     // Images go only to a model that takes them; the entry has checked that one exists and said so when not.
     const images = input.images?.length && o.llmModels.policy.sees(chain) ? input.images : undefined;
-    const picked = o.llmModels.policy.pick(chain, { vision: !!images });
-    if (!picked) {
-      const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
-      throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
+    const tried: LlmModel[] = [];
+    let budgetError: BudgetExceededError | undefined;
+    for (;;) {
+      const picked = o.llmModels.policy.pick(chain, { vision: !!images, skip: tried });
+      if (!picked) {
+        if (budgetError) throw budgetError;
+        const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
+        throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
+      }
+      try {
+        return await this.attempt(input, ctx, chain, picked, images);
+      } catch (err) {
+        // Past the soft deadline too little time is left to investigate from the start.
+        if (!(err instanceof BudgetExceededError) || ctx.signal.aborted || (o.now?.() ?? Date.now()) >= ctx.budget.softDeadline) throw err;
+        budgetError = err;
+        tried.push(picked.step.model);
+      }
     }
-    const { step, lease } = picked;
+  }
+
+  /** The run on one model, from the start. */
+  private async attempt(
+    input: RunInput,
+    ctx: RunContext,
+    chain: string,
+    { step, lease }: NonNullable<ReturnType<ModelPolicy["pick"]>>,
+    images: RunInput["images"],
+  ): Promise<RunOutcome> {
+    const { o } = this;
+    const now = () => o.now?.() ?? Date.now();
     const usage = {
       inputTokens: 0,
       outputTokens: 0,
@@ -178,9 +207,10 @@ export class PiAgentRunner implements AgentRunner {
     const shared = [...(submit ? [submit] : []), ...skillPackTools(index), ...extra];
     const taken = new Set(shared.map((t) => t.name));
     // A run's own tool never shadows a shared one: two tools with one name would leave the guard unable to tell them apart.
-    // Peer tools are built from the run's soft deadline, so a peer call stays inside its budget.
+    // `runTools` and peer tools are built from the run's soft deadline, so a run scoped tool stays inside its budget.
+    const runTools = input.runTools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
     const peerTools = consult?.tools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
-    const own = [...(input.tools ?? []), ...peerTools].filter((t) => {
+    const own = [...(input.tools ?? []), ...runTools, ...peerTools].filter((t) => {
       if (!taken.has(t.name)) {
         taken.add(t.name);
         return true;
@@ -235,7 +265,7 @@ export class PiAgentRunner implements AgentRunner {
         // One chat span per gateway request: retries and the tool-less final turn each get their own.
         onAttempt: (attempt, request, options) => {
           const span = startChatSpan({
-            ...agentChatRequest(step.model, request, options, { captureContent, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }),
+            ...agentChatRequest(step.model, request, options, { captureContent, chain, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }),
             priced: isPriced(step.model),
           });
           return (msg) => endChatSpan(span, { msg, captureContent });
@@ -335,7 +365,7 @@ export class PiAgentRunner implements AgentRunner {
       if (ended.kind === "aborted") return this.stopped(ctx, stats, undefined);
       if (ended.kind === "error") {
         ({ outcome, failure } = ended);
-        throw new RunError(ended.message, "model_error", stats);
+        throw new (!answered && isBudgetExceeded(ended.message) ? BudgetExceededError : RunError)(ended.message, "model_error", stats);
       }
       if (invalidSubmits >= MAX_INVALID_SUBMITS) {
         outcome = "success";
@@ -407,8 +437,8 @@ export class PiAgentRunner implements AgentRunner {
       if (input.peers) {
         // Whether a peer was offered and whether the model consulted it (observability of the right-time rule).
         const span = trace.getSpan(otelContext.active());
-        span?.setAttribute("neotags.peer.offered", (consult?.peers ?? []).join(","));
-        span?.setAttribute("neotags.peer.calls", stats.peerCalls);
+        span?.setAttribute("moose.peer.offered", (consult?.peers ?? []).join(","));
+        span?.setAttribute("moose.peer.calls", stats.peerCalls);
       }
       toolSpans.closeAll("the run stopped before the tool finished");
       ctx.signal.removeEventListener("abort", onAbort);

@@ -1,7 +1,19 @@
 import { SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "./output.js";
 
-/** Button action of a rating; its value is `<record key>|up` or `<record key>|down`. Not `<skill>:<action>`. */
+/** Reasons a person gives for a conclusion (triage.feedback), in place of 👍/👎. */
+export const FEEDBACK_LABELS = ["real", "normal", "wrong"] as const;
+export type FeedbackLabel = (typeof FEEDBACK_LABELS)[number];
+export type Rating = "up" | "down" | FeedbackLabel;
+/** callback_id of the note's modal. */
+export const NOTE_VIEW = "triage.note";
+
+/**
+ * Button action of a rating; its value is `<record key>|<rating>`, a reason label with `:<verdict>`, the one it was
+ * clicked on (an incident update may change the record's). Not `<skill>:<action>`.
+ */
 export const RATE_ACTION = "triage.rate";
+/** Button action that splits an alert out of its incident; its value is the incident member's id. */
+export const SPLIT_ACTION = "triage.split";
 
 /** The reply's language: the labels code writes; the model writes its text in it too (triage.channelLanguages). */
 export type Lang = "en" | "zh";
@@ -31,14 +43,29 @@ interface Labels {
   unfinished: (reason: string) => string;
   helpful: string;
   notHelpful: string;
+  feedback: Record<FeedbackLabel, string>;
+  note: { title: string; label: string; submit: string; close: string };
   groups: (n: number) => string;
   grouped: (others: number | undefined, link?: string) => string;
   followUpPending: string;
   followUpFailed: (reason: string) => string;
+  noClusterData: (clusters: string) => string;
+  incident: (alerts: number) => string;
+  incidentMember: (primary: string, alerts: number) => string;
+  urgentJoined: (priority: number, alert: string) => string;
+  splitOut: (alert: string) => string;
+  notCovered: string;
+  coversSplit: string;
 }
 
 const LABELS: Record<Lang, Labels> = {
   en: {
+    incident: (n) => `*Incident: ${n} alerts in one triage*`,
+    incidentMember: (p, n) => `:link: Grouped with ${p}, ${n} alerts in the incident. Its thread has the triage.`,
+    urgentJoined: (p, a) => `:rotating_light: *P${p} alert joined this incident:* ${a}`,
+    splitOut: (a) => `Split out ${a}`,
+    notCovered: "_not covered by the conclusion above_",
+    coversSplit: "_The conclusion above still counts an alert that has since been split out._",
     verdict: { real: ":red_circle: *Real alert*", false_positive: ":white_check_mark: *False positive*", duplicate: ":link: *Duplicate*", unconfirmed: ":grey_question: *Unconfirmed*" },
     urgency: { act_now: "Act now", watch: "Watch", no_action: "No action" },
     confidence: (c) => `confidence ${c}`,
@@ -62,13 +89,22 @@ const LABELS: Record<Lang, Labels> = {
     unfinished: (why) => `the full triage didn't finish (${why}): this is the first look`,
     helpful: "👍 Helpful",
     notHelpful: "👎 Not helpful",
+    feedback: { real: "Real issue", normal: "Expected behaviour", wrong: "Wrong conclusion" },
+    note: { title: "Feedback recorded", label: "Add a sentence (optional)", submit: "Add", close: "Skip" },
     groups: (n) => `*Groups (${n}):*`,
     grouped: (n, link) =>
       `:link: *Triage* · ${n === undefined ? "triaged with the other groups of this alert" : n === 0 ? "this group fired again within the alert's burst" : `triaged with ${n} other ${n === 1 ? "group" : "groups"} of this alert`}${link ? `: <${link}|see the triage>` : ", in the thread of its first post"}`,
     followUpPending: ":mag: looking into it…",
     followUpFailed: (why) => `:warning: I couldn't answer that (${why}). Ask again in a moment.`,
+    noClusterData: (c) => `:warning: *Missing cluster data* · no data, or only part of it, from ${c}: this answer does not fully cover its live state`,
   },
   zh: {
+    incident: (n) => `*同一事故：${n} 条告警合并分诊*`,
+    incidentMember: (p, n) => `:link: 已归入 ${p}，该事故共 ${n} 条告警，结论见其线程。`,
+    urgentJoined: (p, a) => `:rotating_light: *P${p} 告警加入本事故：* ${a}`,
+    splitOut: (a) => `拆分 ${a}`,
+    notCovered: "_上述结论未覆盖_",
+    coversSplit: "_上述结论仍包含一条已拆出的告警。_",
     verdict: { real: ":red_circle: *真实告警*", false_positive: ":white_check_mark: *误报*", duplicate: ":link: *重复告警*", unconfirmed: ":grey_question: *未确认*" },
     urgency: { act_now: "立即处理", watch: "需关注", no_action: "无需处理" },
     confidence: (c) => `置信度${{ high: "高", medium: "中", low: "低" }[c]}`,
@@ -92,11 +128,14 @@ const LABELS: Record<Lang, Labels> = {
     unfinished: (why) => `完整分析未完成（${why}），以上为初步结论`,
     helpful: "👍 有帮助",
     notHelpful: "👎 没帮助",
+    feedback: { real: "确有问题", normal: "正常现象", wrong: "结论错误" },
+    note: { title: "反馈已记录", label: "补充一句（可选）", submit: "提交", close: "跳过" },
     groups: (n) => `*分组（${n}）：*`,
     grouped: (n, link) =>
       `:link: *Triage* · ${n === undefined ? "与本告警的其他分组一起分析" : n === 0 ? "该分组在本告警的这一批中再次触发" : `与本告警的其他 ${n} 个分组一起分析`}${link ? `：<${link}|查看分析>` : "，见其首条告警的线程"}`,
     followUpPending: ":mag: 正在查看…",
     followUpFailed: (why) => `:warning: 未能回答（${why}），请稍后再问。`,
+    noClusterData: (c) => `:warning: *缺少集群数据* · 未能读取或未能完整读取 ${c}，结论未完全覆盖其实时状态`,
   },
 };
 
@@ -107,6 +146,8 @@ const CONTEXT_CHARS = 2000;
 const INLINE_URL_CHARS = 300;
 /** Groups of a burst the reply names at most; the rest are counted. */
 const SHOWN_GROUPS = 20;
+/** The names of the clusters a run got no data from. */
+const SHOWN_CLUSTER_CHARS = 300;
 
 /** mrkdwn control characters in text the model or the alert wrote. */
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -148,7 +189,7 @@ const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", te
 const context = (...texts: string[]) => ({ type: "context", elements: texts.slice(0, 10).map((t) => ({ type: "mrkdwn", text: cut(t, CONTEXT_CHARS) })) });
 
 // A citation group the model writes: [E3], [E3, E5], (E3), （E3、E5）.
-const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*[\])）]/g;
+export const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*[\])）]/g;
 
 /**
  * Numbers the cited evidence in order of first citation, then any listed but not cited: [E5] becomes [1], a link to
@@ -235,8 +276,12 @@ export function renderTriage(o: {
   phase: Phase;
   ratingKey?: string;
   ratingTrace?: string;
+  /** Reason buttons instead of 👍/👎 (triage.feedback). */
+  labels?: boolean;
   footer?: TriageFooter;
   groups?: Record<string, string>[];
+  /** Clusters the run got no data from (Ledger.unreadClusters): said by code, whatever the model wrote. */
+  unreadClusters?: readonly string[];
 }): Rendered {
   const { out, phase } = o;
   const L = LABELS[o.lang];
@@ -259,6 +304,7 @@ export function renderTriage(o: {
     const head = L.groups(o.groups.length);
     blocks.push(context(`${head} ${groupsLine(o.groups, CONTEXT_CHARS - head.length - 1)}`));
   }
+  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(esc(cut(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS)))));
   blocks.push(linked(summary));
 
   const lines = (inline: boolean) => {
@@ -284,13 +330,11 @@ export function renderTriage(o: {
 
   if (o.footer) blocks.push(context(footerText(L, o.footer)));
   if (o.ratingKey && full) {
-    const value = (r: "up" | "down") => `${o.ratingKey}|${r}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
+    const value = (r: Rating) => `${o.ratingKey}|${r}${o.labels ? `:${out.verdict}` : ""}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
+    const button = (r: Rating, text: string) => ({ type: "button", action_id: `${RATE_ACTION}.${r}`, text: { type: "plain_text", text }, value: value(r) });
     blocks.push({
       type: "actions",
-      elements: [
-        { type: "button", action_id: `${RATE_ACTION}.up`, text: { type: "plain_text", text: L.helpful }, value: value("up") },
-        { type: "button", action_id: `${RATE_ACTION}.down`, text: { type: "plain_text", text: L.notHelpful }, value: value("down") },
-      ],
+      elements: o.labels ? FEEDBACK_LABELS.map((r) => button(r, L.feedback[r])) : [button("up", L.helpful), button("down", L.notHelpful)],
     });
   }
   const verdict = L.verdict[out.verdict].replace(/^:[a-z_]+: /, "").replace(/\*/g, "");
@@ -358,6 +402,12 @@ export function renderNoFirstLook(lang: Lang): Rendered {
   return { text: t.replace(/^:mag: /, "").replace(/\*/g, ""), blocks: [context(t)] };
 }
 
+/** The alert can't be triaged now (the database is down, or its runs kept dying). */
+export function renderUnavailable(lang: Lang): Rendered {
+  const t = lang === "zh" ? ":warning: 分诊暂时不可用,这条告警未分诊。稍后可 @ 我发送 `triage again` 重试。" : ":warning: Triage is temporarily unavailable; this alert was not triaged. Mention me with `triage again` later to run it.";
+  return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
+}
+
 /** Neither run answered: what is left is to say so. */
 export function renderFailed(reason: string, lang: Lang): Rendered {
   const t = LABELS[lang].failed(esc(cut(reason, 200)));
@@ -386,10 +436,13 @@ export function renderFollowUp(o: {
   labels: ReadonlyMap<string, string>;
   lang: Lang;
   footer: { queries: number; seconds: number };
+  /** As in {@link renderTriage}. */
+  unreadClusters?: readonly string[];
 }): Rendered {
   const L = LABELS[o.lang];
   const c = new Citations(o.refs);
   const blocks: unknown[] = [linked((inline) => mrkdwn(c.text(o.answer.trim(), ANSWER_CHARS, inline)))];
+  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(esc(cut(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS)))));
   const refBlock = references(c, o.refs, o.labels, L);
   if (refBlock) blocks.push(refBlock);
   blocks.push(context(L.queries(o.footer.queries, o.footer.seconds)));
@@ -409,7 +462,88 @@ export function renderFollowUpFailed(reason: string, lang: Lang): Rendered {
 }
 
 /** What a rating's clicker is told. */
-export function ratingThanks(rating: "up" | "down", lang: Lang): string {
+export function ratingThanks(rating: Rating, lang: Lang): string {
+  if (rating !== "up" && rating !== "down") return lang === "zh" ? `已记录：${LABELS.zh.feedback[rating]}，谢谢` : `Thanks, recorded: ${LABELS.en.feedback[rating]}`;
   if (lang === "zh") return rating === "up" ? "已记录 👍，谢谢" : "已记录 👎，谢谢。在线程里回复哪里不对最有帮助。";
   return rating === "up" ? "Thanks, recorded 👍" : "Thanks, recorded 👎. A reply in the thread saying what was wrong helps most.";
+}
+
+/** One alert of an incident, as its lines name it. */
+export interface IncidentAlert {
+  /** The incident member's id: what its split button carries. */
+  memberId: string;
+  name: string;
+  priority: number | null;
+  link?: string;
+  /** The conclusion shown never saw it. */
+  uncovered?: boolean;
+}
+
+/** Members the triage's reply names and offers to split at most; the rest split from their own threads. */
+const SHOWN_MEMBERS = 5;
+const BUTTON_CHARS = 75;
+/** Block ids of the incident's blocks, replaced as alerts join and leave. */
+const INCIDENT_BLOCK = "incident";
+
+const alertLink = (a: { name: string; link?: string }) => {
+  const name = esc(cut(a.name, 200)).replace(/\|/g, "¦");
+  return a.link ? `<${a.link}|${name}>` : name;
+};
+const splitButton = (L: Labels, a: IncidentAlert, i: number) => ({
+  type: "button",
+  action_id: `${SPLIT_ACTION}${i ? `.${i}` : ""}`,
+  text: { type: "plain_text", text: cut(L.splitOut(a.name), BUTTON_CHARS) },
+  value: a.memberId,
+});
+
+/** The triage's reply with its incident's other alerts listed, in place of any list it had. */
+export function withIncident(r: Rendered, members: readonly IncidentAlert[], lang: Lang, coversSplit = false): Rendered {
+  const L = LABELS[lang];
+  const blocks = r.blocks.filter((b) => !(b as { block_id?: string }).block_id?.startsWith(INCIDENT_BLOCK));
+  const stale = coversSplit ? [{ ...context(L.coversSplit), block_id: `${INCIDENT_BLOCK}_stale` }] : [];
+  if (!members.length) return { text: r.text, blocks: [...blocks, ...stale] };
+  const shown = members.slice(0, SHOWN_MEMBERS);
+  const lines = shown.map((m) => `• ${alertLink(m)}${m.priority === null ? "" : ` · P${m.priority}`}${m.uncovered ? ` · ${L.notCovered}` : ""}`);
+  const rest = members.slice(SHOWN_MEMBERS);
+  if (rest.length) lines.push(`+${rest.length}${rest.some((m) => m.uncovered) ? ` · ${L.notCovered}` : ""}`);
+  return {
+    text: r.text,
+    blocks: [
+      ...blocks,
+      { ...section([L.incident(members.length + 1), ...lines].join("\n")), block_id: INCIDENT_BLOCK },
+      { type: "actions", block_id: `${INCIDENT_BLOCK}_split`, elements: shown.map((m, i) => splitButton(L, m, i)) },
+      ...stale,
+    ],
+  };
+}
+
+/** The reply in the thread of an alert that joined an incident: where its triage is, and a button to split it out. */
+export function renderIncidentMember(me: IncidentAlert, primary: { name: string; link?: string }, alerts: number, lang: Lang): Rendered {
+  const L = LABELS[lang];
+  const t = L.incidentMember(alertLink(primary), alerts);
+  return {
+    text: t.replace(/^:link: /, "").replace(/<([^|>]+)\|([^>]+)>/, "$2"),
+    blocks: [context(t), { type: "actions", block_id: `${INCIDENT_BLOCK}_split`, elements: [splitButton(L, me, 0)] }],
+  };
+}
+
+/** A new message in the incident's thread for an urgent alert that joined it: an edit alone would notify nobody. */
+export function renderUrgentJoin(a: { name: string; priority: number; link?: string }, lang: Lang): Rendered {
+  const t = LABELS[lang].urgentJoined(a.priority, alertLink(a));
+  return { text: t.replace(/^:rotating_light: /, "").replace(/\*/g, "").replace(/<([^|>]+)\|([^>]+)>/, "$2"), blocks: [context(t)] };
+}
+
+/** The modal for one optional sentence on a label; `metadata` comes back with its submit. */
+export function renderNoteView(lang: Lang, metadata: string) {
+  const L = LABELS[lang].note;
+  const text = (t: string) => ({ type: "plain_text" as const, text: t });
+  return {
+    type: "modal" as const,
+    callback_id: NOTE_VIEW,
+    private_metadata: metadata,
+    title: text(L.title),
+    submit: text(L.submit),
+    close: text(L.close),
+    blocks: [{ type: "input" as const, block_id: "note", label: text(L.label), element: { type: "plain_text_input" as const, action_id: "text", max_length: 500 } }],
+  };
 }

@@ -6,7 +6,7 @@ import { loadConfig } from "../src/config/index.js";
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 const env = (extra: Record<string, string> = {}) => ({ ...base, ...extra });
 const cfgFor = (yaml: Record<string, unknown>, extra: Record<string, string> = {}) =>
-  loadConfig({ ...env(extra), NEOTAGS_CONFIG: "f" }, () => stringify(yaml));
+  loadConfig({ ...env(extra), MOOSE_CONFIG: "f" }, () => stringify(yaml));
 
 const ed25519Pem = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const key = (n: string) => `${n}-${"x".repeat(32)}`.slice(0, 40).padEnd(32, "y");

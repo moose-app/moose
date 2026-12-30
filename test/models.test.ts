@@ -13,7 +13,7 @@ import { loadConfig, type Config } from "../src/config/index.js";
 import { say, scripted } from "./fake-stream.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfgFor = (yaml: string, env: Record<string, string> = {}) => loadConfig({ ...base, NEOTAGS_CONFIG: "f", ...env }, () => yaml);
+const cfgFor = (yaml: string, env: Record<string, string> = {}) => loadConfig({ ...base, MOOSE_CONFIG: "f", ...env }, () => yaml);
 
 const chains = (body: string) => `llm:\n  baseUrl: http://gw.test/v1\n${body}`;
 const flash = `  models:
@@ -34,8 +34,8 @@ describe("model chains config", () => {
     expect(routerModel).toBe(model);
   });
 
-  it("accepts the commented chains example in config/neotags.example.yaml", () => {
-    const lines = readFileSync("config/neotags.example.yaml", "utf8").split("\n");
+  it("accepts the commented chains example in config/moose.example.yaml", () => {
+    const lines = readFileSync("config/moose.example.yaml", "utf8").split("\n");
     const from = lines.findIndex((l) => l.startsWith("  # models:"));
     const to = lines.findIndex((l) => l.startsWith("  #   breaker:"));
     expect(from).toBeGreaterThan(0);
@@ -209,6 +209,26 @@ describe("PiLlmClient with a model policy", () => {
     expect(breaker.state).toBe("open");
   });
 
+  it("opens the breaker on the first used-up budget, without a retry; a plain 429 keeps the threshold and the retries", async () => {
+    const { breaker, client } = setup();
+    let calls = 0;
+    const answer = (m: string) => client(async () => (calls++, err(m)));
+    await expect(answer("429 rate limit exceeded").chat(hi)).rejects.toThrow(/after 3 attempts/);
+    expect([calls, breaker.state]).toEqual([3, "closed"]);
+    // Our own runs' budgets are not the gateway's.
+    await expect(answer("429 budget_exhausted").chat(hi)).rejects.toThrow(/after 3 attempts/);
+    expect([calls, breaker.state]).toEqual([6, "closed"]);
+    await expect(answer('429: {"type":"budget_exceeded"}').chat(hi)).rejects.toThrow(/budget_exceeded/);
+    expect([calls, breaker.state]).toEqual([7, "open"]);
+  });
+
+  it("opens the breaker on a used-up budget whose text also reads like a rejected request", async () => {
+    const { breaker, client } = setup();
+    const llm = client(async () => err("429 Budget has been exceeded! Current cost: 10.5, Max budget: 10.0 context_window_fallbacks=None"));
+    await expect(llm.chat(hi)).rejects.toThrow(/Budget has been exceeded/);
+    expect(breaker.state).toBe("open");
+  });
+
   it("counts a call that recovered on retry as a success", async () => {
     const { breaker, client } = setup(1);
     let n = 0;
@@ -301,7 +321,7 @@ describe("chains against a fake gateway", () => {
   afterEach(() => void server?.close());
 
   /** OpenAI-compatible gateway: the status per model id (default 200), recording every request body. */
-  async function fakeGateway(status: (model: string) => number = () => 200) {
+  async function fakeGateway(status: (model: string) => number = () => 200, errorBody = "nope") {
     const seen: Record<string, unknown>[] = [];
     server = createServer((req, res) => {
       let body = "";
@@ -310,7 +330,7 @@ describe("chains against a fake gateway", () => {
         const b = JSON.parse(body) as Record<string, unknown>;
         seen.push(b);
         const code = status(String(b.model));
-        if (code !== 200) return void res.writeHead(code).end("nope");
+        if (code !== 200) return void res.writeHead(code, { "content-type": errorBody.startsWith("{") ? "application/json" : "text/plain" }).end(errorBody);
         const chunks = [
           { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] },
           { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } },
@@ -400,6 +420,44 @@ describe("chains against a fake gateway", () => {
     const r = await llm.chat(hi);
     expect(r.model).toBe("second");
     expect(gw.seen.map((b) => b.model)).toEqual(["first", "first", "second"]);
+  });
+
+  describe("when a model's budget is used up", () => {
+    const body = JSON.stringify({ error: { message: "Budget has been exceeded! Current cost: 10.5, Max budget: 10.0", type: "budget_exceeded", param: null, code: "429" } });
+    async function budgetGateway(errorBody = body) {
+      const gw = await fakeGateway((m) => (m === "first" ? 429 : 200), errorBody);
+      const cfg = cfgFor(yamlFor(gw.url, "    a: { id: first }\n    b: { id: second }\n", allOn("[{ model: a }, { model: b }]")).replace("maxRetries: 0", "maxRetries: 2"));
+      const changes: unknown[][] = [];
+      return { cfg, llmModels: createLlmModels(cfg, { onBreakerChange: (...c) => changes.push(c) }), changes, asked: () => gw.seen.map((b) => b.model) };
+    }
+
+    it("a one-shot call asks once and fails, and the next call uses the next model", async () => {
+      const { cfg, llmModels, changes, asked } = await budgetGateway();
+      const llm = createLlm(cfg, { llmModels });
+      await expect(llm.chat(hi)).rejects.toThrow(/Budget has been exceeded!/);
+      expect(asked()).toEqual(["first"]);
+      expect(changes).toEqual([["first", "open", "budget"]]);
+      expect((await llm.chat(hi)).model).toBe("second");
+    });
+
+    it("recognises the error by its type alone", async () => {
+      const { cfg, llmModels, changes, asked } = await budgetGateway(JSON.stringify({ error: { message: "limit reached", type: "budget_exceeded", param: null, code: "429" } }));
+      await expect(createLlm(cfg, { llmModels }).chat(hi)).rejects.toThrow(/limit reached/);
+      expect(asked()).toEqual(["first"]);
+      expect(changes).toEqual([["first", "open", "budget"]]);
+    });
+
+    it("an agent run answers on the next model", async () => {
+      const { llmModels, changes, asked } = await budgetGateway();
+      const runner = new PiAgentRunner({ jobOnly: [], llmModels, index: new SkillPackIndex(new Map()), botName: "moose", entries: {}, firstTokenTimeoutMs: 5000, maxRetries: 2, charsPerToken: 4 });
+      const out = await runner.run(
+        { source: "o2", sessionId: "s", question: "hi" },
+        { runId: "r", signal: new AbortController().signal, budget: { maxSteps: 5, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 100_000 }, observer: {} },
+      );
+      expect(out).toMatchObject({ state: "done", answer: "ok", model: "second" });
+      expect(asked()).toEqual(["first", "second"]);
+      expect(changes).toEqual([["first", "open", "budget"]]);
+    });
   });
 });
 
@@ -830,5 +888,87 @@ ${allOn("[{ model: m }]")}`);
       expect(gw.seen[1]).toMatchObject({ model: "cold-model" });
       expect(gw.seen[1]).not.toHaveProperty("temperature");
     });
+  });
+});
+
+describe("named chains", () => {
+  const two = `  models:
+    flash: { id: flash-model, reasoning: true, thinkingLevelMap: { max: max } }
+    sonnet: { id: sonnet-model, reasoning: true }
+  chains:
+    agent: [{ model: flash, effort: high }]
+    job: [{ model: flash, effort: high }]
+    gate: [{ model: flash, effort: none }]
+    summary: [{ model: flash, effort: low }]
+    premium: [{ model: sonnet, effort: high }, { model: flash, effort: high }]
+`;
+  const servers = "skillPacks: { packs: [p] }\n";
+  const routes = `${servers}routes:\n  ask: { description: d, packs: [p], chain: premium }\n`;
+  const yaml = (extra = "", body = two) => chains(body) + extra;
+  /** The config issues as `[dotted path, message]`. */
+  const issues = (text: string) => {
+    try {
+      cfgFor(text);
+    } catch (err) {
+      return (JSON.parse((err as Error).message) as { path: string[]; message: string }[]).map((i) => [i.path.join("."), i.message]);
+    }
+    return [];
+  };
+
+  it("parses an extra chain and the fields that name one", () => {
+    const c = cfgFor(yaml(`${routes}o2Gateway: { chain: premium }\ntriage:\n  chainByPriority: { "1": premium, 2: agent }\n  requestedChain: premium\n`));
+    expect(createLlmModels(c).policy.steps("premium").map((s) => [s.model.id, s.effort])).toEqual([["sonnet-model", "high"], ["flash-model", "high"]]);
+    expect(createLlmModels(c).policy.names()).toEqual(["agent", "job", "gate", "summary", "premium"]);
+    expect(c.routes.ask!.chain).toBe("premium");
+    expect(c.o2Gateway.chain).toBe("premium");
+    expect(c.triage).toMatchObject({ chainByPriority: { "1": "premium", "2": "agent" }, requestedChain: "premium" });
+  });
+
+  it("names no chain by default", () => {
+    const c = cfgFor(yaml());
+    expect(c.o2Gateway.chain).toBeUndefined();
+    expect(c.triage.chainByPriority).toEqual({});
+    expect(c.triage.requestedChain).toBeUndefined();
+  });
+
+  const refs: [string, string][] = [
+    [`${servers}routes:\n  ask: { description: d, packs: [p], chain: nope }\n`, "routes.ask.chain"],
+    ["o2Gateway: { chain: nope }\n", "o2Gateway.chain"],
+    ['triage: { chainByPriority: { "1": nope } }\n', "triage.chainByPriority.1"],
+    ["triage: { requestedChain: constructor }\n", "triage.requestedChain"],
+  ];
+
+  it("refuses an unknown chain name, with its config path", () => {
+    for (const [extra, path] of refs) expect(issues(yaml(extra))).toEqual([[path, expect.stringContaining("unknown chain")]]);
+  });
+
+  it("knows only the four built-in names without llm.chains", () => {
+    const env = { LLM_MODEL: "m" };
+    expect(() => cfgFor("o2Gateway: { chain: premium }\n", env)).toThrow(/unknown chain/);
+    expect(() => cfgFor("o2Gateway: { chain: job }\n", env)).not.toThrow();
+  });
+
+  it("refuses a chain on a built-in route", () => {
+    expect(() => cfgFor(yaml("routes:\n  kb-ask: { chain: premium }\n"))).toThrow(/a built-in route takes only triggers/);
+  });
+
+  it("checks an extra chain like the agent chain", () => {
+    const at = "llm.chains.premium.0.model";
+    expect(issues(yaml("", two.replace("premium: [{ model: sonnet", "premium: [{ model: nope")))).toEqual([[at, expect.stringContaining('unknown model "nope"')]]);
+    expect(issues(yaml("", two.replace("sonnet, effort: high }", "sonnet, effort: max }")))).toEqual([[at, expect.stringContaining("needs thinkingLevelMap.max")]]);
+    expect(issues(yaml("", two.replace("premium:", "Premium_1:")))).toEqual([["llm.chains.Premium_1", expect.stringContaining("a chain name is")]]);
+  });
+
+  it("needs max mapped in a gate or summary chain an agent run points at", () => {
+    const body = two.replace("gate: [{ model: flash, effort: none }]", "gate: [{ model: sonnet, effort: max }]");
+    expect(issues(yaml("", body))).toEqual([]);
+    expect(issues(yaml("o2Gateway: { chain: gate }\n", body))).toEqual([["o2Gateway.chain", expect.stringContaining("needs thinkingLevelMap.max")]]);
+  });
+
+  it("needs the key of a gateway an extra chain's model uses", () => {
+    const body = two.replace("id: sonnet-model,", "id: sonnet-model, gateway: other,");
+    const gw = "  gateways:\n    other: { baseUrl: http://other.test/v1, apiKeyEnv: LLM_OTHER_KEY }\n";
+    expect(() => cfgFor(yaml("", gw + body))).toThrow(/llm\.gateways\.other\.apiKeyEnv/);
+    expect(() => cfgFor(yaml("", gw + body), { LLM_OTHER_KEY: "k" })).not.toThrow();
   });
 });

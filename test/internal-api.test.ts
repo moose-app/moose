@@ -27,7 +27,7 @@ routines:
     instructions: Group the alerts.
     delivery: { slack: [{ channel: C0TEST, lang: en }] }
 `;
-const cfgFor = (o2 = true) => loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => yaml(o2));
+const cfgFor = (o2 = true) => loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => yaml(o2));
 
 const log = { info: () => {}, warn: () => {}, error: () => {} } as unknown as Pick<Logger, "info" | "warn" | "error">;
 const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
@@ -208,7 +208,7 @@ describe("internal API: /internal/v1/runs", () => {
 });
 
 describe("jobsApi config", () => {
-  const load = (y: string, e: Record<string, string> = env) => () => loadConfig({ ...e, NEOTAGS_CONFIG: "f" }, () => y);
+  const load = (y: string, e: Record<string, string> = env) => () => loadConfig({ ...e, MOOSE_CONFIG: "f" }, () => y);
 
   it("needs a caller, and each caller's key in the env", () => {
     expect(load("jobsApi: { enabled: true }")).toThrow(/at least one caller/);
@@ -223,7 +223,7 @@ describe("jobsApi config", () => {
   });
 
   it("defaults the job wall clock to 900 s and one routine at a time", () => {
-    const c = loadConfig({ ...env, NEOTAGS_CONFIG: "f" }, () => "");
+    const c = loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => "");
     expect(c.agent.wallClockSec.job).toBe(900);
     expect(c.jobsApi).toEqual({ enabled: false, callers: {}, concurrency: 1 });
     expect(c.routines).toEqual({});

@@ -69,10 +69,10 @@ describe("telemetry config", () => {
   });
   it("captures no content by default; the file or the GenAI env var turns it on", () => {
     expect(loadConfig(base).telemetry.captureContent).toBe(false);
-    expect(loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "telemetry:\n  captureContent: true\n").telemetry.captureContent).toBe(true);
+    expect(loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "telemetry:\n  captureContent: true\n").telemetry.captureContent).toBe(true);
     expect(loadConfig({ ...base, OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "TRUE" }).telemetry.captureContent).toBe(true);
     expect(
-      loadConfig({ ...base, NEOTAGS_CONFIG: "f", OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false" }, () => "telemetry:\n  captureContent: true\n")
+      loadConfig({ ...base, MOOSE_CONFIG: "f", OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false" }, () => "telemetry:\n  captureContent: true\n")
         .telemetry.captureContent,
     ).toBe(false);
   });
@@ -81,14 +81,14 @@ describe("telemetry config", () => {
 describe("telemetry resource", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it("names the service neotags unless OTEL_SERVICE_NAME is set, and adds OTEL_RESOURCE_ATTRIBUTES", () => {
+  it("names the service moose unless OTEL_SERVICE_NAME is set, and adds OTEL_RESOURCE_ATTRIBUTES", () => {
     vi.stubEnv("OTEL_SERVICE_NAME", "");
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "");
-    expect(telemetryResource().attributes["service.name"]).toBe("neotags");
-    vi.stubEnv("OTEL_SERVICE_NAME", "neotags-staging");
+    expect(telemetryResource().attributes["service.name"]).toBe("moose");
+    vi.stubEnv("OTEL_SERVICE_NAME", "moose-staging");
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=prod,team=sre");
     expect(telemetryResource().attributes).toMatchObject({
-      "service.name": "neotags-staging", "deployment.environment": "prod", team: "sre",
+      "service.name": "moose-staging", "deployment.environment": "prod", team: "sre",
     });
   });
 });
@@ -134,8 +134,8 @@ describe("traces", () => {
     const [intent] = byName("intent");
     const chats = byName("chat m1");
     expect(root!.attributes).toMatchObject({
-      "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "slack", "gen_ai.agent.id": "slack", "neotags.bot.name": "moose",
-      "neotags.task.id": "T1", "neotags.route": "echo", "neotags.skill": "echo", "user.id": "U1", "gen_ai.conversation.id": "C1:100", "session.id": "C1:100",
+      "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "slack", "gen_ai.agent.id": "slack", "moose.bot.name": "moose",
+      "moose.task.id": "T1", "moose.route": "echo", "moose.skill": "echo", "user.id": "U1", "gen_ai.conversation.id": "C1:100", "session.id": "C1:100",
     });
     expect(chats).toHaveLength(3); // router + a failed attempt + its retry: each billed call is its own span
     expect(chats.every((s) => s.attributes["gen_ai.conversation.id"] === "C1:100")).toBe(true);
@@ -146,14 +146,14 @@ describe("traces", () => {
 
     const [routing, failed, answer] = chats;
     expect(intent!.parentSpanContext?.spanId).toBe(root!.spanContext().spanId);
-    expect(intent!.attributes).toMatchObject({ "neotags.intent.route": "echo", "neotags.intent.kind": "code", "neotags.intent.via": "llm", "neotags.intent.skill": "echo", "neotags.intent.matched": true, "neotags.intent.files": 0, "neotags.intent.bound": false });
-    expect(skillSpan!.attributes).toMatchObject({ "neotags.route": "echo", "neotags.route.kind": "code" });
+    expect(intent!.attributes).toMatchObject({ "moose.intent.route": "echo", "moose.intent.kind": "code", "moose.intent.via": "llm", "moose.intent.skill": "echo", "moose.intent.matched": true, "moose.intent.files": 0, "moose.intent.bound": false });
+    expect(skillSpan!.attributes).toMatchObject({ "moose.route": "echo", "moose.route.kind": "code" });
     expect(routing!.parentSpanContext?.spanId).toBe(intent!.spanContext().spanId);
-    expect(routing!.attributes).toMatchObject({ "neotags.llm.purpose": "router", "neotags.llm.chain": "gate", "gen_ai.output.type": "json" });
+    expect(routing!.attributes).toMatchObject({ "moose.llm.purpose": "router", "moose.llm.chain": "gate", "gen_ai.output.type": "json" });
     expect(failed!.status).toMatchObject({ code: 2, message: "503 upstream" });
     expect(answer!.parentSpanContext?.spanId).toBe(skillSpan!.spanContext().spanId);
     expect(answer!.attributes).toMatchObject({
-      "gen_ai.request.model": "m1", "gen_ai.response.model": "m1", "neotags.llm.purpose": "answer", "neotags.llm.chain": "summary", "neotags.llm.attempt": 1,
+      "gen_ai.request.model": "m1", "gen_ai.response.model": "m1", "moose.llm.purpose": "answer", "moose.llm.chain": "summary", "moose.llm.attempt": 1,
       "gen_ai.usage.input_tokens": 30, "gen_ai.usage.output_tokens": 7, "llm.usage.total_tokens": 37,
       "gen_ai.response.finish_reasons": ["stop"],
     });
@@ -177,9 +177,9 @@ describe("intent traces", () => {
     await router.handle({ id: "T2", source: "slack", actor: { id: "U1" }, text: "deploy it", reply: { kind: "slack", channel: "C1" } });
     const spans = await flushed();
     const [intent] = spans.filter((s) => s.name === "intent");
-    expect(intent!.attributes).toMatchObject({ "neotags.intent.route": "deploy", "neotags.intent.skill": "deploy", "neotags.intent.matched": false, "neotags.intent.invalid_replies": 1 });
+    expect(intent!.attributes).toMatchObject({ "moose.intent.route": "deploy", "moose.intent.skill": "deploy", "moose.intent.matched": false, "moose.intent.invalid_replies": 1 });
     expect(spans.filter((s) => s.name === "chat m1" && s.parentSpanContext?.spanId === intent!.spanContext().spanId)).toHaveLength(2);
-    expect(spans.find((s) => s.name === "invoke_agent slack")!.attributes["neotags.skill"]).toBe("none");
+    expect(spans.find((s) => s.name === "invoke_agent slack")!.attributes["moose.skill"]).toBe("none");
   });
 });
 
@@ -288,7 +288,7 @@ describe("agent traces", () => {
     await s.result();
     const [span] = (await flushed()).filter((x) => x.name === "chat m1");
     expect(span!.attributes).toMatchObject({
-      "neotags.llm.purpose": "agent", "neotags.llm.chain": "agent", "neotags.llm.effort": "high",
+      "moose.llm.purpose": "agent", "moose.llm.chain": "agent", "moose.llm.effort": "high",
       "gen_ai.response.finish_reasons": ["tool_calls"],
       "gen_ai.usage.input_tokens": 30,
     });
@@ -297,7 +297,7 @@ describe("agent traces", () => {
       { role: "assistant", content: 'search({"q":"disk"})', parts: [{ type: "tool_call", id: "1", name: "search", arguments: '{"q":"disk"}' }], finish_reason: "tool_calls" },
     ]);
     // One span per gateway request, retries included: even the only attempt is numbered.
-    expect(span!.attributes["neotags.llm.attempt"]).toBe(0);
+    expect(span!.attributes["moose.llm.attempt"]).toBe(0);
   });
 
   // An eval reads each round's thinking, not only what the model said; reasoning is content, redacted like it.
@@ -319,7 +319,7 @@ describe("agent traces", () => {
       { type: "tool_call", id: "7", name: "search", arguments: '{"q":"disk"}' },
     ]);
     expect(messages(s!, "output")[0]!.content).toBe('Checking.\nsearch({"q":"disk"})');
-    expect(s!.attributes["neotags.llm.thinking_chars"]).toBe(41);
+    expect(s!.attributes["moose.llm.thinking_chars"]).toBe(41);
   });
 });
 
@@ -338,7 +338,7 @@ describe("tracing never fails the traced work", () => {
     expect(() => endChatSpan(ok, { msg: { content: null } as never, text: "", captureContent: false })).not.toThrow();
     // The span whose reply could not be read is still ended, so it is exported rather than leaked.
     expect((await flushed()).filter((s) => s.name === "chat m1")).toHaveLength(1);
-    const reports = appLog.warn.mock.calls.filter((c) => /neotags tracing failed/.test(String(c[1])));
+    const reports = appLog.warn.mock.calls.filter((c) => /moose tracing failed/.test(String(c[1])));
     expect(reports).toHaveLength(1);
   });
 
@@ -354,7 +354,7 @@ describe("tracing never fails the traced work", () => {
     const llm = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, maxTokensCap: 4096, policy });
     await llm.chat([{ role: "user", content: "hi" }], { maxTokens: 100 });
     const spans = (await flushed()).filter((s) => s.name === "chat m1");
-    expect(spans.map((s) => [s.attributes["neotags.llm.attempt"], s.attributes["neotags.llm.widened"]])).toEqual([[0, undefined], [0, true]]);
+    expect(spans.map((s) => [s.attributes["moose.llm.attempt"], s.attributes["moose.llm.widened"]])).toEqual([[0, undefined], [0, true]]);
   });
 
   it("retries an error reply without content, closing its span", async () => {

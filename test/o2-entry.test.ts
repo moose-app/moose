@@ -91,7 +91,7 @@ function expectContract(events: Event[]) {
 }
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: KEY };
-const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true }
@@ -844,11 +844,11 @@ describe("answer language (D13)", () => {
 
 describe("config", () => {
   it("needs O2_AGENT_API_KEY when the O2 entry is on, and org servers that exist", () => {
-    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { enabled: true }")).toThrow(/O2_AGENT_API_KEY/);
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { orgs: { default: nope } }")).toThrow(/not in mcp.servers/);
+    expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "o2Gateway: { enabled: true }")).toThrow(/O2_AGENT_API_KEY/);
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { orgs: { default: nope } }")).toThrow(/not in mcp.servers/);
     const twoOrgsOneServer = `mcp:\n  servers: [{ name: o2, url: "http://o2.test/mcp", allowTools: [SearchSQL] }]\no2Gateway: { orgs: { default: o2, other: o2 } }`;
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => twoOrgsOneServer)).toThrow(/already queries org default/);
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { maxQueued: 0 }")).toThrow();
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => twoOrgsOneServer)).toThrow(/already queries org default/);
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { maxQueued: 0 }")).toThrow();
     expect(loadConfig(base).o2Gateway).toMatchObject({ enabled: false, port: 3001 });
   });
 });
@@ -929,8 +929,8 @@ describe("O2 entry: as the user (o2Gateway.auth user)", () => {
   });
 
   it("needs orgs for auth user", () => {
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { enabled: true, auth: user }")).toThrow(/needs o2Gateway.orgs/);
-    expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { auth: other }")).toThrow();
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { enabled: true, auth: user }")).toThrow(/needs o2Gateway.orgs/);
+    expect(() => loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "o2Gateway: { auth: other }")).toThrow();
   });
 });
 
@@ -968,6 +968,18 @@ describe("O2 entry: pasted images", () => {
     await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();
     expect(inputs[0]).not.toHaveProperty("images");
     expect((inputs[0]!.notes ?? []).join("\n")).toContain("cannot see");
+  });
+
+  it("runs on o2Gateway.chain, and asks whether that chain sees images", async () => {
+    const asked: string[] = [];
+    const sees = (chain: string) => (asked.push(chain), true);
+    for (const [gw, chain] of [[{ chain: "premium" }, "premium"], [{}, undefined]] as const) {
+      const { runner, inputs } = stubRunner(done);
+      const { url } = await serve(runner, { images: { limits, sees }, gw });
+      await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();
+      expect(inputs[0]!.chain).toBe(chain);
+    }
+    expect(asked).toEqual(["premium", "agent"]);
   });
 
   it("keeps the text part of the body under maxBodyKb even with images enabled", async () => {

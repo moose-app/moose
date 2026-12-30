@@ -71,6 +71,8 @@ export interface RunImage {
 /** One question to the agent, already mapped from its entry (O2 QueryRequest, Slack thread, job request). */
 export interface RunInput {
   source: RunSource;
+  /** llm.chains entry to take the model from; default: job for a routine, else agent. Set from configuration, never from a request. */
+  chain?: string;
   /** Conversation the run belongs to (O2 assistant session, Slack thread); one run per session at a time. */
   sessionId: string;
   /**
@@ -107,6 +109,12 @@ export interface RunInput {
   notes?: string[];
   /** Tools of this run only, next to the shared ones (O2: opening a query in the user's page). Set by the entry's code. */
   tools?: AgentTool<any>[];
+  /**
+   * Tools of this run that need its budget (triage: `propose_restart`, whose check runs inside the run's budget).
+   * Called when the run starts, and again if it restarts on another model, with the run's soft deadline; merged with
+   * `tools` before shared names win.
+   */
+  runTools?: (run: { softDeadline: number }) => AgentTool<any>[];
   /**
    * Peer agents this run may consult (`ask_peer`): where the run came from (Slack channel/DM, O2, triage), the
    * evidence ledger when its answers are cited (triage), the one peer to offer (`only`), the conversation key

@@ -120,7 +120,7 @@ const KEY = "test-agent-key-0123456789";
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: KEY };
 
 function configFor(o2: FakeO2, auth: "user" | "service" = "user") {
-  return loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+  return loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true }
@@ -393,7 +393,7 @@ describe("O2 entry as the user, end to end", () => {
     await telemetry.flush();
     const spans = exporter.getFinishedSpans();
     const run = spans.find((s) => s.name === "invoke_agent o2");
-    expect(run?.attributes["neotags.o2.auth"]).toBe("user");
+    expect(run?.attributes["moose.o2.auth"]).toBe("user");
     // Prompts (system, user, tool results), span attributes with content capture on, logs and the SSE answer.
     const prompts = stream.calls.map((c) => JSON.stringify(c.context)).join("\n");
     const attrs = JSON.stringify(spans.map((s) => s.attributes));
@@ -421,7 +421,7 @@ describe("O2 entry as the user, end to end", () => {
     expect(o2.calls(SERVICE).map((s) => s.tool)).toEqual(["SearchSQL"]);
     expect(o2.seen.some((s) => s.auth?.includes(TOKEN_A))).toBe(false);
     await telemetry.flush();
-    expect(exporter.getFinishedSpans().find((s) => s.name === "invoke_agent o2")?.attributes["neotags.o2.auth"]).toBe("service");
+    expect(exporter.getFinishedSpans().find((s) => s.name === "invoke_agent o2")?.attributes["moose.o2.auth"]).toBe("service");
   });
 });
 

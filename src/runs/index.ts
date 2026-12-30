@@ -56,7 +56,8 @@ export function createRunManager(
     log: Logger;
     /** MCP tools behind its tool guard (`startMcp`). */
     mcp?: Pick<McpHub, "forRun" | "unavailable" | "guard">;
-    tools?: AgentTool<any>[];
+    /** More shared tools; a function gives each run its own (the cluster reader's, by the run's entry). */
+    tools?: AgentTool<any>[] | ((input: RunInput) => AgentTool<any>[]);
     guard?: ToolGuard;
     /** Command execution behind the sandbox tool guard; a run gets `run_skill_command` only when one of its packs can run something. */
     executor?: SkillExecutor;
@@ -70,13 +71,13 @@ export function createRunManager(
   const exec = executor?.enabled ? executor : undefined;
   // Built per run: the exec tool lists and allows only that run's skill packs.
   const tools =
-    mcp || exec
+    mcp || exec || typeof deps.tools === "function"
       ? async ({ packs, input, signal, onEnd }: { packs: readonly string[]; input: RunInput; signal: AbortSignal; onEnd: (f: () => unknown) => void }) => {
           const run = exec && skillExecTool(exec, packs, a.toolOutputChars);
           // The run's own view of the MCP servers (o2Gateway.auth user: the page org's, as the user), closed with it.
           const servers = await mcp?.forRun(input.mcp, signal);
           if (servers) onEnd(servers.close);
-          return [...(servers?.tools ?? []), ...(deps.tools ?? []), ...(run ? [run] : [])];
+          return [...(servers?.tools ?? []), ...((typeof deps.tools === "function" ? deps.tools(input) : deps.tools) ?? []), ...(run ? [run] : [])];
         }
       : deps.tools;
   const checks: ToolGuard[] = [

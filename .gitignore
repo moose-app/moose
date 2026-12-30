@@ -1,7 +1,9 @@
 node_modules
 dist
+dist-runner
 .env
 *.log
+config/moose.yaml
 config/neotags.yaml
 .claude/
 __pycache__/

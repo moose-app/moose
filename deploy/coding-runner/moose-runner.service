@@ -1,0 +1,28 @@
+# The runner: claims jobs, holds the keys. It has no privilege; commands run as moose-agent through moose-agent.socket.
+[Unit]
+Description=Moose coding runner
+Requires=moose-agent.socket moose-egress-proxy.service
+Wants=network-online.target
+After=network-online.target moose-agent.socket moose-egress-proxy.service
+
+[Service]
+User=moose-runner
+SupplementaryGroups=moose-work
+# MOOSE_RUNNER_KEY, MOOSE_MODEL_API_KEY, MOOSE_GIT_TOKEN. Mode 0600, root.
+EnvironmentFile=/etc/moose-runner/env
+ExecStart=/usr/bin/node /opt/moose/dist-runner/runner/main.js run /etc/moose-runner/runner.yaml
+Restart=always
+RestartSec=10
+RuntimeDirectory=moose-runner
+StateDirectory=moose-runner
+StateDirectoryMode=0700
+UMask=0007
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/moose-work
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
-/** neotags' own version, from package.json: src/ and dist/ both sit one level below it. */
-export const PACKAGE_VERSION: string = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+// One level up from src/ and dist/, two from the runner's build (dist-runner/src/).
+const file = ["../package.json", "../../package.json"].map((p) => new URL(p, import.meta.url)).find((u) => existsSync(u))!;
+
+/** Moose's own version, from package.json. */
+export const PACKAGE_VERSION: string = (JSON.parse(readFileSync(file, "utf8")) as { version: string }).version;

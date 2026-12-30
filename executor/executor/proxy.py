@@ -419,7 +419,7 @@ def _pipe(src: socket.socket, dst: socket.socket) -> None:
 
 
 def _send_error(conn: socket.socket, status: int, reason: str) -> None:
-    body = f"egress denied by neotags executor: {reason}\n".encode()
+    body = f"egress denied by moose executor: {reason}\n".encode()
     phrase = {400: "Bad Request", 403: "Forbidden", 413: "Payload Too Large", 431: "Request Header Fields Too Large", 501: "Not Implemented", 502: "Bad Gateway"}.get(status, "Error")
     head = (
         f"HTTP/1.1 {status} {phrase}\r\n"

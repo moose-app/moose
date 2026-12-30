@@ -6,14 +6,21 @@ import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../integrations/slack.js";
 import { ALERT_EVENT_TYPE, alertEventIssue, parseAlertEvent, type AlertEvent } from "../triage/event.js";
 import type { FollowUp } from "../triage/followup.js";
+import { NOTE_VIEW } from "../triage/render.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { inboxRun } from "../inbox/context.js";
+import { FOLLOW_UP_MISSING } from "../router/routes.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
+import type { DurableEntries } from "./durable.js";
 import { isDmMessage, type MaybeDm } from "./dm.js";
 import { Inflight } from "./inflight.js";
 import { stripMention } from "./mention.js";
 import { boltLogger, superviseSocket } from "./socket.js";
+import { parseCommand, type CommandHandler } from "../write-controls/commands.js";
+import { isDeliberate, WriteRefused } from "../write-controls/gate.js";
 
 /** Bolt's event types omit `files`, but a mention or DM posted with an upload carries them. */
 const fileCount = (e: object) => (e as { files?: unknown[] }).files?.length ?? 0;
@@ -34,6 +41,9 @@ export interface TriageHooks {
   /** True when the thread has a triage and the follow-up was taken. */
   onFollowUp(f: FollowUp): Promise<boolean>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
+  noteView(value: string, channel: string): object | undefined;
+  onNote(metadata: string, user: string, note: string): Promise<void>;
+  onSplit(value: string, user: string, where: { channel: string }): Promise<string | undefined>;
 }
 
 export function createSlack(
@@ -42,6 +52,9 @@ export function createSlack(
   makeRouter: (d: SlackDeps) => Router,
   dedupe: EventDedupe = new Dedupe(),
   triage: () => TriageHooks | undefined = () => undefined,
+  /** `stop` / `resume` (src/write-controls/): its answer, or undefined for any other message. */
+  command?: CommandHandler,
+  durable?: DurableEntries,
 ) {
   const health = (_req: unknown, res: { writeHead(c: number): unknown; end(b: string): unknown }) => {
     res.writeHead(200);
@@ -91,7 +104,7 @@ export function createSlack(
       : undefined;
   };
 
-  const notifier: Notifier = {
+  const direct: Notifier = {
     async reply(t: ReplyTarget, text: string, blocks?: unknown[]) {
       if (blocks) {
         try {
@@ -126,6 +139,7 @@ export function createSlack(
       await app.client.reactions.add({ channel: t.channel, timestamp: ts, name: emoji });
     },
   };
+  const notifier = durable?.notifier(direct) ?? direct;
   const slack = createSlackReader(app.client as unknown as SlackWebApi, { token: cfg.secrets.slackBotToken });
   const router = makeRouter({ notifier, slack });
   const inflight = new Inflight();
@@ -150,7 +164,50 @@ export function createSlack(
     files?: number;
     dm?: boolean;
     botUserId?: string;
+    team: string;
+    /** The Slack event, for one the inbox could not store. */
+    body: object;
+    /** Posted by an app, under a person's name or not. */
+    viaApp?: boolean;
   }
+
+  /** Events the inbox did not store: their ack is withheld, so that Slack sends them again. */
+  const unstored = new WeakSet<object>();
+
+  /** Stores an event in the inbox. Deduped there; the shared dedupe then covers a redelivery to the direct path. */
+  const store = async (eventId: string, body: object, add: () => Promise<void>): Promise<boolean> => {
+    try {
+      await add();
+    } catch (err) {
+      log.error({ err, eventId }, "event not stored in the inbox");
+      unstored.add(body);
+      // A `stop`-like message was marked before it was stored.
+      await dedupe.forget(eventId);
+      return false;
+    }
+    await dedupe.isDuplicate(eventId);
+    return true;
+  };
+
+  /** Routes a task; a failure is answered, except one that is to be tried again from the inbox. */
+  const handleTask = async (task: Task) => {
+    try {
+      await router.handle(task);
+    } catch (err) {
+      const run = inboxRun.getStore();
+      if (run && (run.failed !== undefined || run.signal.aborted)) throw err;
+      // A stop or freeze is deliberate: keep it out of error alerts.
+      if (isDeliberate(err)) log.info({ taskId: task.id, reason: err.reason }, "task refused");
+      else log.error({ err, taskId: task.id }, "task failed");
+      // Let a retry of this event run again instead of dropping it as a duplicate.
+      if (!run) await dedupe.forget(task.id);
+      await safely(
+        "reply",
+        () => notifier.reply(task.reply, err instanceof WriteRefused ? err.message : "Something went wrong handling that. It has been logged."),
+        { eventId: task.id },
+      );
+    }
+  };
 
   /**
    * Shared pipeline for `app_mention` and DM `message` events. DMs skip the channel allowlist: each
@@ -171,10 +228,17 @@ export function createSlack(
           channel,
           user,
         );
+        // Before the router, and whatever the allowlists say of an SRE: no model is asked.
+        const answer = await command?.(input.text, user, !!input.viaApp, decision.ok);
+        if (answer !== undefined) {
+          await safely("reply", () => notifier.reply(reply, answer), { eventId });
+          return;
+        }
         if (!decision.ok) {
           // Quiet 🚫 reaction instead of a public message: no channel noise, no hint to outsiders.
           log.info({ eventId, user, channel, reason: decision.reason, ...(input.dm && { dm: true }) }, "denied");
           await safely("react", () => notifier.react(reply, ts, "no_entry_sign"), { eventId });
+          if (durable?.on.slack) await safely("record", () => durable.refused(input.team, channel, input.threadTs ?? ts, user), { eventId });
           return;
         }
 
@@ -188,24 +252,18 @@ export function createSlack(
           ...(input.threadTs && { thread: { ts: input.threadTs } }),
           ...(input.files && { files: input.files }),
           ...(input.dm && { dm: true }),
+          ...(input.viaApp && { viaApp: true }),
           ...(input.botUserId && { botUserId: input.botUserId }),
         };
         log.info({ taskId: task.id, user, channel, ...(input.dm && { dm: true }) }, "task received");
-        try {
-          await router.handle(task);
-        } catch (err) {
-          log.error({ err, taskId: task.id }, "task failed");
-          // Let a retry of this event run again instead of dropping it as a duplicate.
-          await dedupe.forget(eventId);
-          await safely(
-            "reply",
-            () => notifier.reply(reply, "Something went wrong handling that. It has been logged."),
-            { eventId },
-          );
-        }
+        if (durable?.on.slack) await store(eventId, input.body, () => durable.storeTask(task, input.team));
+        else await handleTask(task);
       })(),
     );
   };
+
+  /** The inbox dedupes what it stores; `stop` / `resume` are answered before it. */
+  const dedupedHere = (text: string) => !durable?.on.slack || parseCommand(text) !== undefined;
 
   app.event("app_mention", async ({ event, body, context }) => {
     // Bolt acks the request (HTTP response or socket envelope) itself; the work below runs after the 3s window is safe.
@@ -213,7 +271,7 @@ export function createSlack(
     const user = event.user;
     if (!user || !context.botUserId) return;
     const text = stripMention(event.text, context.botUserId);
-    if (await dedupe.isDuplicate(eventId)) return;
+    if (dedupedHere(text) && (await dedupe.isDuplicate(eventId))) return;
 
     await runTask({
       eventId,
@@ -224,8 +282,54 @@ export function createSlack(
       text,
       files: fileCount(event),
       botUserId: context.botUserId,
+      team: (body as { team_id?: string }).team_id ?? context.teamId ?? "",
+      body,
+      viaApp: !!event.bot_id,
     });
   });
+
+  const teamOf = (body: object, context: { teamId?: string }) => (body as { team_id?: string }).team_id ?? context.teamId ?? "";
+
+  /**
+   * Stores an alert event. When the inbox can't, the thread is told that triage is off, and the event is acked: a
+   * redelivery would add a triage under that notice.
+   */
+  const storeAlert = async (eventId: string, body: object, channel: string, ts: string, add: () => Promise<void>, graceMs = 0) => {
+    if (await store(eventId, body, add)) return;
+    unstored.delete(body);
+    const notice = async () => {
+      if (graceMs) {
+        await delay(graceMs);
+        if (await durable?.isExact({ channel, ts })) return;
+      }
+      const m = durable?.unavailable(channel);
+      if (!m || (await dedupe.isDuplicate(`triage-unavailable:${channel}:${ts}`))) return;
+      await safely("triage", () => app.client.chat.postMessage({ channel, thread_ts: ts, text: m.text, blocks: m.blocks as never }).then(() => {}), { eventId });
+    };
+    // Not awaited past the grace: the ack must not wait for it.
+    if (graceMs) void inflight.track(notice());
+    else await notice();
+  };
+
+  // An event for the inbox is acked once stored (docs/design/019 §1); Bolt itself acks before its listeners run.
+  if (durable?.on.slack || durable?.on.triage) {
+    const process = app.processEvent.bind(app);
+    app.processEvent = async (event) => {
+      const e = (event.body as { event?: { type?: string; channel_type?: string; user?: string; text?: string } }).event;
+      // An SRE's `stop` / `resume` is never stored, and is acked at once.
+      if (e?.user && cfg.writeControls.sre.includes(e.user) && parseCommand((e.text ?? "").replace(/<@[^>]*>/g, " ")) !== undefined) return process(event);
+      const toInbox =
+        e?.type === "app_mention" || (e?.type === "message" && e.channel_type === "im")
+          ? durable.on.slack
+          : (e?.type === "message" || e?.type?.startsWith("message_metadata_")) && durable.on.triage;
+      if (!toInbox) return process(event);
+      let ack: Parameters<typeof event.ack> | undefined;
+      await process({ ...event, ack: async (...args) => void (ack = args) });
+      // HTTP answers 500, socket mode leaves it unacked.
+      if (unstored.has(event.body)) throw new Error("the event was not stored; Slack is to send it again");
+      if (ack) await event.ack(...ack);
+    };
+  }
 
   // 1:1 messages to the app's Messages tab arrive as `message.im` (no @mention) and become tasks. Channel and group
   // messages (message.channels / .groups) never do: alert triage reads other bots' top-level posts (triage.textAlerts);
@@ -242,6 +346,11 @@ export function createSlack(
       // are no concern of triage.
       const inTriage = cfg.triage.channels.includes(alert.channel);
       if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts, botId: alert.botId }, "triage: slack event");
+      if (durable?.on.triage && durable.expectsText(alert)) {
+        // The post's metadata event may still arrive, and triage it: wait for it as onMessage does before saying not.
+        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context)), cfg.triage.textAlerts.graceSec * 1000);
+        return;
+      }
       if (await dedupe.isDuplicate(eventId)) {
         if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
         return;
@@ -250,7 +359,7 @@ export function createSlack(
       return;
     }
     const eventId = (body as { event_id?: string }).event_id ?? `${e.channel}:${e.ts}`;
-    if (await dedupe.isDuplicate(eventId)) return;
+    if (dedupedHere(context.botUserId ? stripMention(e.text, context.botUserId) : e.text) && (await dedupe.isDuplicate(eventId))) return;
 
     await runTask({
       eventId,
@@ -261,7 +370,10 @@ export function createSlack(
       text: context.botUserId ? stripMention(e.text, context.botUserId) : e.text,
       files: fileCount(e),
       dm: true,
+      viaApp: "bot_id" in event && !!event.bot_id,
       ...(context.botUserId && { botUserId: context.botUserId }),
+      team: (body as { team_id?: string }).team_id ?? context.teamId ?? "",
+      body,
     });
   });
 
@@ -283,6 +395,10 @@ export function createSlack(
         log.warn({ ...via, channel: raw.channel_id, ts: raw.message_ts, issue: alertEventIssue(event) }, "triage: o2_alert event not read");
         return;
       }
+      if (durable?.on.triage && (await durable.expects(alert))) {
+        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeAlert(alert, via, teamOf(body, context)));
+        return;
+      }
       if (await dedupe.isDuplicate(eventId)) {
         log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
         return;
@@ -292,7 +408,7 @@ export function createSlack(
   }
 
   // Triage rating buttons. Not `<skill>:<action>`: no skill behind them. Only in triage channels.
-  app.action(/^triage\.rate\.(up|down)$/, async ({ ack, action, body, respond }) => {
+  app.action(/^triage\.rate\.(up|down|real|normal|wrong)$/, async ({ ack, action, body, respond }) => {
     await ack();
     const hooks = triage();
     const channel = (body as { channel?: { id?: string } }).channel?.id;
@@ -300,10 +416,41 @@ export function createSlack(
     const messageTs = (body as { message?: { ts?: string } }).message?.ts;
     const value = (action as { value?: string }).value ?? "";
     try {
+      // Slack's trigger_id lasts 3 s. Not awaited before onRate: the client's retries would delay the label.
+      const view = hooks.noteView(value, channel);
+      const trigger = (body as { trigger_id?: string }).trigger_id;
+      const opened = view && trigger ? safely("note", () => app.client.views.open({ trigger_id: trigger, view: view as never }).then(() => {}), { action: "triage.rate" }) : undefined;
       const text = await hooks.onRate(value, body.user.id, { channel, ...(messageTs && { messageTs }) });
       if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.rate" });
+      await opened;
     } catch (err) {
       log.error({ err }, "triage rating failed");
+    }
+  });
+
+  app.view(NOTE_VIEW, async ({ ack, view, body }) => {
+    await ack();
+    const note = view.state.values.note?.text?.value ?? "";
+    try {
+      await triage()?.onNote(view.private_metadata, body.user.id, note);
+    } catch (err) {
+      log.error({ err }, "triage note failed");
+    }
+  });
+
+  // Splitting an alert out of its incident (src/triage/): the same allowlists as a mention.
+  app.action(/^triage\.split(\.\d+)?$/, async ({ ack, action, body, respond }) => {
+    await ack();
+    const hooks = triage();
+    const channel = (body as { channel?: { id?: string } }).channel?.id;
+    if (!hooks || !channel) return;
+    const decision = authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, body.user.id);
+    try {
+      const text = decision.ok ? await hooks.onSplit((action as { value?: string }).value ?? "", body.user.id, { channel }) : `Sorry, ${decision.reason}.`;
+      if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.split" });
+    } catch (err) {
+      log.error({ err }, "triage split failed");
+      await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: "The split didn't work. It has been logged." }).then(() => {}), { action: "triage.split" });
     }
   });
 
@@ -330,15 +477,25 @@ export function createSlack(
           const text = await router.handleAction(actionId, value, { id: user }, channel);
           if (text) await safely("respond", () => respond({ replace_original: true, text }).then(() => {}), { actionId });
         } catch (err) {
-          log.error({ err, actionId }, "action failed");
-          await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: "That didn't work. It has been logged." }).then(() => {}), { actionId });
+          if (isDeliberate(err)) log.info({ actionId, reason: err.message }, "action refused");
+          else log.error({ err, actionId }, "action failed");
+          const failed = err instanceof WriteRefused ? err.message : "That didn't work. It has been logged.";
+          await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: failed }).then(() => {}), { actionId });
         }
       })(),
     );
   });
 
+  durable?.handle(handleTask, async (work, reply) => {
+    const hooks = triage();
+    if (!hooks) return;
+    if ("command" in work) return hooks.onCommand(work.command);
+    if (!(await hooks.onFollowUp(work.followUp))) await notifier.reply(reply, FOLLOW_UP_MISSING);
+  });
+
   return {
     app,
+    notifier,
     /**
      * Starts receiving. Socket mode does not wait for Slack: the connection is retried in the background (a Slack
      * outage must not hold up the process or the O2 entry), and `fatal` is called if Slack refuses the app token.

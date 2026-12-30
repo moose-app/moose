@@ -25,7 +25,7 @@ const flushed = async (): Promise<ReadableSpan[]> => {
 };
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfg = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true, thinkingLevelMap: { max: max } }
@@ -107,18 +107,18 @@ describe("agent run traces", () => {
     exporter.reset();
   });
 
-  it("puts the neotags.* attributes a tool reports in its result details on its execute_tool span, and nothing else", async () => {
+  it("puts the moose.* attributes a tool reports in its result details on its execute_tool span, and nothing else", async () => {
     const reporting: AgentTool<any> = {
       ...search,
       execute: async () => ({
         content: [{ type: "text", text: "rows: 3" }],
-        details: { [SPAN_ATTRIBUTES]: { "neotags.sandbox.queue_ms": 42, "neotags.sandbox.busy_retries": 1, "gen_ai.usage.input_tokens": 9, "neotags.bad": { x: 1 } } },
+        details: { [SPAN_ATTRIBUTES]: { "moose.sandbox.queue_ms": 42, "moose.sandbox.busy_retries": 1, "gen_ai.usage.input_tokens": 9, "moose.bad": { x: 1 } } },
       }),
     };
     const { tools } = await run([callTool("o2__SearchSQL", { sql: "SELECT 1" }, "call-1"), say("draft"), say("final")], { runner: { tools: [reporting] } });
-    expect(tools[0]!.attributes).toMatchObject({ "neotags.sandbox.queue_ms": 42, "neotags.sandbox.busy_retries": 1 });
+    expect(tools[0]!.attributes).toMatchObject({ "moose.sandbox.queue_ms": 42, "moose.sandbox.busy_retries": 1 });
     expect(tools[0]!.attributes).not.toHaveProperty("gen_ai.usage.input_tokens");
-    expect(tools[0]!.attributes).not.toHaveProperty("neotags.bad");
+    expect(tools[0]!.attributes).not.toHaveProperty("moose.bad");
   });
 
   it("marks a call whose arguments were repaired, on its execute_tool span", async () => {
@@ -133,7 +133,7 @@ describe("agent run traces", () => {
       [callTool("o2__SearchSQL", { request_body: body }, "call-1"), callTool("o2__SearchSQL", { request_body: { query: { sql: "SELECT 1" } } }, "call-2"), say("draft"), say("final")],
       { runner: { tools: [repairing] } },
     );
-    const byId = Object.fromEntries(tools.map((t) => [t.attributes["gen_ai.tool.call.id"], t.attributes["neotags.tool.args_repaired"]]));
+    const byId = Object.fromEntries(tools.map((t) => [t.attributes["gen_ai.tool.call.id"], t.attributes["moose.tool.args_repaired"]]));
     expect(byId).toEqual({ "call-1": true, "call-2": undefined });
   });
 
@@ -141,18 +141,38 @@ describe("agent run traces", () => {
     const outputSchema = { type: "object", required: ["a", "b"], properties: { a: { type: "string" }, b: { type: "string" } } };
     const { result, tools } = await run([callTool("submit_output", { a: 'one</a>\n<parameter name="b">two' }, "call-1")], { input: { ...input, outputSchema } });
     expect(result).toMatchObject({ state: "done", output: { a: "one", b: "two" } });
-    expect(tools[0]!.attributes).toMatchObject({ "neotags.tool.args_repaired": true });
+    expect(tools[0]!.attributes).toMatchObject({ "moose.tool.args_repaired": true });
   });
 
-  it("shows a run's user label as user.id and keeps the asker's id in neotags.user.id", async () => {
+  it("reports the chain a run actually used on its chat spans", async () => {
+    const named = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+  baseUrl: http://gw.test/v1
+  models:
+    flash: { id: flash-model }
+  chains:
+    agent: [{ model: flash }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+    premium: [{ model: flash }]
+`);
+    const llmModels = createLlmModels(named);
+    for (const [over, chain] of [[{ chain: "premium" }, "premium"], [{ source: "job" }, "job"], [{}, "agent"]] as const) {
+      exporter.reset();
+      const { chats } = await run([say("ok")], { input: { ...input, ...over }, runner: { llmModels } });
+      expect(chats.map((s) => s.attributes["moose.llm.chain"])).toEqual([chain]);
+    }
+  });
+
+  it("shows a run's user label as user.id and keeps the asker's id in moose.user.id", async () => {
     const { root } = await run([say("ok")], { input: { ...input, user: "U7", userLabel: "Ada" } });
-    expect(root.attributes).toMatchObject({ "user.id": "Ada", "neotags.user.id": "U7" });
+    expect(root.attributes).toMatchObject({ "user.id": "Ada", "moose.user.id": "U7" });
   });
 
-  it("has no neotags.user.id when the user is shown as is", async () => {
+  it("has no moose.user.id when the user is shown as is", async () => {
     const { root } = await run([say("ok")]);
     expect(root.attributes).toMatchObject({ "user.id": "alice@example.com" });
-    expect(root.attributes).not.toHaveProperty("neotags.user.id");
+    expect(root.attributes).not.toHaveProperty("moose.user.id");
   });
 
   it("records the peers offered and asked on the run span, and hands the run's traceparent to the peer consult", async () => {
@@ -169,14 +189,14 @@ describe("agent run traces", () => {
         },
       },
     });
-    expect(root.attributes).toMatchObject({ "neotags.peer.offered": "net", "neotags.peer.calls": 0 });
+    expect(root.attributes).toMatchObject({ "moose.peer.offered": "net", "moose.peer.calls": 0 });
     expect(seen).toEqual([expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/)]);
 
     // Without a peer place, a runner holding a PeerConsult offers nothing and sets no peer attributes.
     exporter.reset();
     const plain = await run([say("ok")]);
-    expect(plain.root.attributes).not.toHaveProperty("neotags.peer.offered");
-    expect(plain.root.attributes).not.toHaveProperty("neotags.peer.calls");
+    expect(plain.root.attributes).not.toHaveProperty("moose.peer.offered");
+    expect(plain.root.attributes).not.toHaveProperty("moose.peer.calls");
   });
 
   it("makes one invoke_agent per run with a chat span per request and an execute_tool span per call", async () => {
@@ -190,25 +210,25 @@ describe("agent run traces", () => {
       "gen_ai.agent.name": "o2",
       // The entry, not the bot name: renaming the bot must not split the agent.
       "gen_ai.agent.id": "o2",
-      "neotags.bot.name": "moose",
+      "moose.bot.name": "moose",
       "gen_ai.conversation.id": "sess-1",
       "session.id": "sess-1",
-      "neotags.run.id": "run-1",
+      "moose.run.id": "run-1",
       "user.id": "alice@example.com",
-      "neotags.run.state": "done",
-      "neotags.run.degraded": false,
-      "neotags.run.steps": 1,
-      "neotags.run.tool_calls": 1,
-      "neotags.run.input_tokens": 300,
-      "neotags.run.output_tokens": 30,
-      "neotags.llm.model": "flash-model",
+      "moose.run.state": "done",
+      "moose.run.degraded": false,
+      "moose.run.steps": 1,
+      "moose.run.tool_calls": 1,
+      "moose.run.input_tokens": 300,
+      "moose.run.output_tokens": 30,
+      "moose.llm.model": "flash-model",
     });
     // Tokens are summed over a trace's spans; the run must not count them a second time.
     expect(Object.keys(root.attributes).some((k) => k.startsWith("gen_ai.usage."))).toBe(false);
     expect(root.status.code).not.toBe(SpanStatusCode.ERROR);
 
     // Investigation turns at the chain's effort, then the tool-less answer at finalEffort.
-    expect(chats.map((s) => [s.attributes["neotags.llm.phase"], s.attributes["neotags.llm.effort"]])).toEqual([
+    expect(chats.map((s) => [s.attributes["moose.llm.phase"], s.attributes["moose.llm.effort"]])).toEqual([
       ["investigate", "high"],
       ["investigate", "high"],
       ["final", "max"],
@@ -218,8 +238,8 @@ describe("agent run traces", () => {
       "gen_ai.request.model": "flash-model",
       "gen_ai.usage.input_tokens": 100,
       "gen_ai.usage.output_tokens": 10,
-      "neotags.llm.chain": "agent",
-      "neotags.llm.attempt": 0,
+      "moose.llm.chain": "agent",
+      "moose.llm.attempt": 0,
       "gen_ai.response.finish_reasons": ["tool_calls"],
     });
 
@@ -239,7 +259,7 @@ describe("agent run traces", () => {
   });
 
   // Not the image tag (service.version), which OpenObserve falls back to: a deploy alone must not make a new version.
-  it("gives every span of a run its entry's agent version: the skill packs, else neotags' own", async () => {
+  it("gives every span of a run its entry's agent version: the skill packs, else moose' own", async () => {
     setAgentVersions({ o2: "o2-query-assistant@0.4.0" });
     try {
       const { spans } = await run([callTool("o2__SearchSQL", { sql: "SELECT 1" }, "call-1"), say("done")]);
@@ -256,7 +276,7 @@ describe("agent run traces", () => {
 
   it("gives a retried request its own failed chat span", async () => {
     const { chats } = await run([fail("503 Service Unavailable"), say("ok")]);
-    expect(chats.map((s) => [s.attributes["neotags.llm.attempt"], s.status.code])).toEqual([
+    expect(chats.map((s) => [s.attributes["moose.llm.attempt"], s.status.code])).toEqual([
       [0, SpanStatusCode.ERROR],
       [1, SpanStatusCode.UNSET],
     ]);
@@ -297,7 +317,7 @@ describe("agent run traces", () => {
   });
 
   it("counts a run's images on its chat spans and never records their data", async () => {
-    const seeing = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+    const seeing = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
   baseUrl: http://gw.test/v1
   model: m
   vision: true
@@ -310,7 +330,7 @@ describe("agent run traces", () => {
       runner: { llmModels: createLlmModels(seeing) },
     });
     expect(chats.length).toBeGreaterThan(1);
-    for (const c of chats) expect(c.attributes["neotags.input.images"]).toBe(1);
+    for (const c of chats) expect(c.attributes["moose.input.images"]).toBe(1);
     const all = spans.flatMap((s) => Object.values(s.attributes).map(String)).join("\n");
     expect(all).not.toContain(data);
     expect(all).not.toContain("SCREENSHOT");
@@ -320,7 +340,7 @@ describe("agent run traces", () => {
   it("records a degraded run as failed with the reason as error.type", async () => {
     const { result, root, chats } = await run([fail("401 invalid api key")]);
     expect(result).toMatchObject({ state: "failed", degraded: true });
-    expect(root.attributes).toMatchObject({ "neotags.run.state": "failed", "neotags.run.degraded": true, "error.type": "model_error" });
+    expect(root.attributes).toMatchObject({ "moose.run.state": "failed", "moose.run.degraded": true, "error.type": "model_error" });
     expect(root.status.code).toBe(SpanStatusCode.ERROR);
     expect(chats).toHaveLength(1);
   });
@@ -334,7 +354,7 @@ describe("agent run traces", () => {
     await submitted.run.result;
     const spans = await flushed();
     const root = spans.find((s) => s.name === "invoke_agent o2")!;
-    expect(root.attributes).toMatchObject({ "neotags.run.state": "cancelled", "error.type": "cancelled", "neotags.run.reason": "user cancelled" });
+    expect(root.attributes).toMatchObject({ "moose.run.state": "cancelled", "error.type": "cancelled", "moose.run.reason": "user cancelled" });
     expect(root.status.code).not.toBe(SpanStatusCode.ERROR);
     // The aborted request is closed too, not left open.
     expect(spans.filter((s) => s.name.startsWith("chat"))).toHaveLength(1);

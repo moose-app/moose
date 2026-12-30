@@ -1,15 +1,15 @@
 # syntax=docker/dockerfile:1
 #
-# neotags executor sidecar. Multi-arch:
-#   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/OWNER/neotags-executor:<tag> .
+# Moose executor sidecar. Multi-arch:
+#   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/OWNER/moose-executor:<tag> .
 # Tests (needs a runtime that allows user namespaces, see README):
-#   docker build --target test -t neotags-executor:test .
+#   docker build --target test -t moose-executor:test .
 
 # Debian's own Python (3.11) so the distribution's libseccomp bindings
 # (python3-seccomp) work; they're built for the system interpreter only.
 # Pinned by digest so CI's checked build and its pushed build start from the
 # same base (build-executor-image.yml); Dependabot bumps it.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS base
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS base
 
 # bubblewrap: per-call sandbox. python3-seccomp: the sandbox's syscall
 # filter. util-linux (prlimit) is already in the base. The upgrade: Debian's
@@ -47,6 +47,6 @@ CMD ["python3", "-m", "unittest", "discover", "-v", "-s", "tests", "-t", "."]
 
 # Runtime target last, so a plain `docker build` produces it.
 # Writable paths with a read-only root filesystem: /run/executor (socket,
-# shared with neotags) and /tmp (per-call workdirs). Mount both as emptyDir.
+# shared with Moose) and /tmp (per-call workdirs). Mount both as emptyDir.
 FROM base AS runtime
 ENTRYPOINT ["python3", "-m", "executor"]
