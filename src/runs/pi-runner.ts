@@ -29,7 +29,8 @@ export interface PiRunnerOptions {
   jobOnly: readonly string[];
   /**
    * More tools (MCP) next to read_skill / read_skill_ref; a function is read at the start of every run, with its
-   * input and skill packs. What it registers with `onEnd` runs when the run ends, however it ends (run-scoped clients).
+   * input and skill packs, and again if the run starts over on another model. What it registers with `onEnd` runs when
+   * that attempt ends, however it ends (run-scoped clients).
    */
   tools?:
     | AgentTool<any>[]
@@ -115,7 +116,7 @@ export class PiAgentRunner implements AgentRunner {
       try {
         return await this.attempt(input, ctx, picked, images);
       } catch (err) {
-        // Past the soft deadline no tool may run, so a fresh start could not investigate.
+        // Past the soft deadline too little time is left to investigate from the start.
         if (!(err instanceof BudgetExceededError) || ctx.signal.aborted || (o.now?.() ?? Date.now()) >= ctx.budget.softDeadline) throw err;
         budgetError = err;
         tried.push(picked.step.model);

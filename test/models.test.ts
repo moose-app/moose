@@ -417,8 +417,8 @@ describe("chains against a fake gateway", () => {
 
   describe("when a model's budget is used up", () => {
     const body = JSON.stringify({ error: { message: "Budget has been exceeded! Current cost: 10.5, Max budget: 10.0", type: "budget_exceeded", param: null, code: "429" } });
-    async function budgetGateway() {
-      const gw = await fakeGateway((m) => (m === "first" ? 429 : 200), body);
+    async function budgetGateway(errorBody = body) {
+      const gw = await fakeGateway((m) => (m === "first" ? 429 : 200), errorBody);
       const cfg = cfgFor(yamlFor(gw.url, "    a: { id: first }\n    b: { id: second }\n", allOn("[{ model: a }, { model: b }]")).replace("maxRetries: 0", "maxRetries: 2"));
       const changes: unknown[][] = [];
       return { cfg, llmModels: createLlmModels(cfg, { onBreakerChange: (...c) => changes.push(c) }), changes, asked: () => gw.seen.map((b) => b.model) };
@@ -431,6 +431,13 @@ describe("chains against a fake gateway", () => {
       expect(asked()).toEqual(["first"]);
       expect(changes).toEqual([["first", "open", "budget"]]);
       expect((await llm.chat(hi)).model).toBe("second");
+    });
+
+    it("recognises the error by its type alone", async () => {
+      const { cfg, llmModels, changes, asked } = await budgetGateway(JSON.stringify({ error: { message: "limit reached", type: "budget_exceeded", param: null, code: "429" } }));
+      await expect(createLlm(cfg, { llmModels }).chat(hi)).rejects.toThrow(/limit reached/);
+      expect(asked()).toEqual(["first"]);
+      expect(changes).toEqual([["first", "open", "budget"]]);
     });
 
     it("an agent run answers on the next model", async () => {
