@@ -13,7 +13,7 @@ import { reviewIssues, reviewSchema } from "../src/config/review.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { bareAsk, parseMention } from "../src/entries/gitlab-mention.js";
-import { createGitlabEntry, GITLAB_EVENT } from "../src/entries/gitlab.js";
+import { commandHint, createGitlabEntry, GITLAB_EVENT } from "../src/entries/gitlab.js";
 import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import type { GitlabNote } from "../src/integrations/gitlab.js";
 import { jobDoneHandler } from "../src/job-queue/done.js";
@@ -48,6 +48,27 @@ describe("an ask comment", () => {
     expect(parseMention("> @moose ask", "moose", "gitlab", true)).toBeUndefined();
   });
 
+  it("of `improve` is a command only where it is on, and never over `review`, earlier or later", () => {
+    expect(parseMention("@moose improve", "moose")).toBe("question");
+    expect(parseMention("@moose improve", "moose", "gitlab", true)).toBe("question");
+    expect(parseMention("@moose: Improve this please", "moose", "gitlab", false, true)).toBe("improve");
+    expect(parseMention("@moose improvement?", "moose", "gitlab", false, true)).toBe("question");
+    expect(parseMention("@moose improve\n\n@moose review", "moose", "gitlab", false, true)).toBe("review");
+    for (const later of ["@moose fix", "@moose ask why?", "@moose useful", "@moose hm"]) expect(parseMention(`@moose improve\n\n${later}`, "moose", "gitlab", true, true), later).toBe("improve");
+    expect(parseMention("@moose fix\n\n@moose improve", "moose", "gitlab", false, true)).toBe("improve");
+    expect(parseMention("`@moose improve`", "moose", "gitlab", false, true)).toBeUndefined();
+    const start = Date.now();
+    parseMention(`@moose ${" ".repeat(500_000)}improv`.repeat(2), "moose", "gitlab", true, true);
+    expect(Date.now() - start).toBeLessThan(5000);
+  });
+
+  it("is hinted by the commands that are on", () => {
+    expect(commandHint(false, false, false)).toBeUndefined();
+    expect(commandHint(false, true, false)).toBe("To ask about this change, mention me with `ask <question>` right after.");
+    expect(commandHint(false, true, true)).toMatch(/`ask <question>`.*`improve`/);
+    expect(commandHint(false, false, true)).toMatch(/can't answer questions.*`improve`/);
+  });
+
   it("is bare when nothing follows", () => {
     expect(bareAsk("@moose ask  \n", "moose")).toBe(true);
     expect(bareAsk("@moose ask `x()`", "moose")).toBe(false);
@@ -80,6 +101,9 @@ describe("an ask comment", () => {
     expect(issues({ mode: "manual", projects: ["a/b"], commands: ["ask"] }, { review, command: { kinds: ["command"], hosts: ["github"] } })).toEqual(["a/b is on gitlab, which no jobQueue runner of kind command serves (hosts)"]);
     expect(issues({ mode: "manual", projects: ["a/b"], commands: ["ask"] }, { review, command: { kinds: ["command"] } })).toEqual([]);
     for (const mode of ["off", "shadow"]) expect(issues({ mode, projects: ["a/b"], commands: ["ask"] }, { review, command: { kinds: ["command"] } })).toContain("needs review.mode manual or auto");
+    // `improve` is a review run: it needs no command runner.
+    expect(issues({ mode: "manual", projects: ["a/b"], commands: ["improve"] }, { review })).toEqual([]);
+    expect(issues({ mode: "shadow", projects: ["a/b"], commands: ["improve"] }, { review })).toContain("needs review.mode manual or auto");
     expect(() => reviewSchema.parse({ commands: ["describe"] })).toThrow();
   });
 });

@@ -408,6 +408,23 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     expect(gh.issue.filter((c) => c.user === BOT).map((c) => c.body)).toEqual([expect.stringContaining("I will answer here"), expect.stringContaining("**Answer** about")]);
   });
 
+  it("answers `improve` with a one-click suggestion on the line", async () => {
+    const { gh, send, work } = await setup(["improve"]);
+    await send(gh.comment(DEV, "@moose-app improve"));
+    await work();
+    expect(gh.issue.at(-1)!.body).toContain("I will look for one-click suggestions");
+    const [job] = await rows<{ id: string; session_id: string }>("SELECT id, session_id FROM workspace_jobs");
+    const claimed = (await tx((t) => jobs.claim(t, { kind: "review", runnerId: "runner", ttlMs: 60_000 })))!;
+    const found = { relevant_file: "app.py", issue_header: "SQL injection", issue_content: "Concatenated.", start_line: 3, end_line: 3, confidence: 9, existing_code: "    query = 'select ' + user", improved_code: "    query = bind(user)" };
+    await tx(async (t) => {
+      await jobs.complete(t, claimed.lease, { state: "succeeded", result: { schema_version: "1.0", status: "ok", reviewed_commit: gh.state.head, review: { key_issues_to_review: [found] }, warnings: [] } });
+      await inbox.add(t, { source: "job", dedupeKey: job!.id, sessionId: job!.session_id, kind: "job_done", payload: { jobId: job!.id } });
+    });
+    await work();
+    expect(gh.review.filter((c) => c.user === BOT)).toMatchObject([{ path: "app.py", line: 3, body: expect.stringContaining("```suggestion\n    query = bind(user)\n```") }]);
+    expect(gh.issue.at(-1)!.body).toContain("posted for `aaaaaaaa`: 1.");
+  });
+
   it("reviews new commits on both hosts by itself", async () => {
     await autoReview(fakeGithub(), [REPO]).watch();
     const specs = await rows<{ spec: { project: string; provider?: string } }>("SELECT spec FROM workspace_jobs ORDER BY spec->>'project'");

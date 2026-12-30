@@ -11,9 +11,9 @@ export const reviewSchema = z.strictObject({
   // The operating team's own repositories, each one of or within gitlab.projects, or one of github.repos. No other is
   // reviewed. `group/*` is GitLab's alone.
   projects: z.array(z.string().min(1).refine((p) => !p.includes("*") || isProjectEntry(p), "a wildcard is group/* alone, at the end")).default([]),
-  // Other commands a comment may give the bot (docs/design/030), on `projects`; needs manual or auto, and a `command`
-  // runner.
-  commands: z.array(z.enum(["ask"])).default([]),
+  // Other commands a comment may give the bot (docs/design/030), on `projects`; needs manual or auto. `ask` needs a
+  // `command` runner; `improve` runs on the review runner.
+  commands: z.array(z.enum(["ask", "improve"])).default([]),
   // A finding below this confidence (0 to 10, the engine's) is not posted.
   minConfidence: z.number().int().min(1).max(10).default(7),
   // How often open merge requests are looked at for new commits.
@@ -51,7 +51,9 @@ export function reviewIssues(cfg: {
   if (!cfg.gitlab && !cfg.github) add([], "needs gitlab or github");
   const [runners, answering] = (["review", "command"] as const).map((kind) => Object.values(cfg.jobQueue.runners).filter((r) => r.kinds.includes(kind))) as [Runner[], Runner[]];
   if (!runners.length) add([], "needs a jobQueue runner of kind review");
-  if (c.commands.length && !answering.length) add(["commands"], "needs a jobQueue runner of kind command");
+  // `improve` is a review run.
+  const asks = c.commands.includes("ask");
+  if (asks && !answering.length) add(["commands"], "needs a jobQueue runner of kind command");
   if (!c.projects.length) add(["projects"], "needs at least one project");
   // Records and jobs name a project by its path alone.
   const [gitlab, github] = [cfg.gitlab?.projects ?? [], cfg.github?.repos ?? []];
@@ -62,7 +64,7 @@ export function reviewIssues(cfg: {
     const onGitlab = group === undefined ? gitlab.includes(p) || listed.underGroup(p) : listed.coversGroup(group);
     // A job no runner serves would stay queued for good.
     const host = github.includes(p) ? "github" : onGitlab ? "gitlab" : undefined;
-    for (const [kind, of] of [["review", runners], ["command", c.commands.length ? answering : []]] as const) {
+    for (const [kind, of] of [["review", runners], ["command", asks ? answering : []]] as const) {
       if (host && of.length && !of.some((r) => r.hosts?.includes(host) ?? true)) add(["projects"], `${p} is on ${host}, which no jobQueue runner of kind ${kind} serves (hosts)`);
     }
     if ((cfg.gitlab || cfg.github) && !onGitlab && !github.includes(p)) add(["projects"], `${p} is not one of gitlab.projects or github.repos`);

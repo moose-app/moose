@@ -110,6 +110,27 @@ To turn it on: release the engine, upgrade Moose with `commands` unset, deploy t
 in a second rollout. An engine whose `headless` image explores does so for `ask` as soon as the command runner runs
 it: where a merge request's readers may not read its code, set `AGENTIC_REVIEW__ENABLED=false` there first. To downgrade, unset `commands` and let queued and running `command` jobs end first.
 
+## Asking for suggestions
+
+With `review.commands: [improve]`, a comment that mentions the bot with `improve` right after runs the review engine on
+the current head and posts only the findings whose fix applies in one click, each as a comment on its line
+([design 030](design/030-pr-commands.md#4-improve)). Who may ask is who may ask for a review. These are fixes for
+problems a review finds, not style or refactoring ideas. It needs no command runner or engine update: the review runner
+takes it.
+
+- The same `minConfidence`, checks of a suggestion and cap of 10 as a review. The reply says how many were posted, were
+  already commented on, were left out as similar to an earlier comment, had no one-click fix, were refused by the host before, or
+  were over the cap.
+- A review and `improve` comment on the same thing once. `improve` leaves the summary comment, the status line and
+  earlier comments as they are.
+- One run per merge request: `improve` is refused while a review or another `improve` runs, and under a write stop or
+  freeze. A review that starts meanwhile takes the run's place: whoever asked is told, and again when the review ends.
+- New commits, or a merged or closed merge request, leave it unposted, and the reply says so.
+- `GET /metrics` counts `moose_commands_total{command="improve",outcome}`.
+
+Set `commands` only once every Pod runs a version that knows `improve`, and unset it before a downgrade, letting its
+runs end first.
+
 ## What the engine is told
 
 The diff, and: the logs of the head pipeline's `planJobs` that have ended (redacted; an automatic review waits up to
@@ -136,7 +157,8 @@ config:
       # hosts: [github] or [gitlab] limits a runner to one code host's jobs; default both, and required with gitlab.via
 ```
 
-- `commands` needs `mode` `manual` or `auto` and a runner of kind `command` for each project's host; startup says so.
+- `commands` needs `mode` `manual` or `auto`; `ask` also needs a runner of kind `command` for each project's host.
+  Startup says so.
 - It needs `database`, `gitlab` or `github`, and a `jobQueue` runner of kind `review`. `projects` names GitLab projects
   and GitHub `owner/repo`s alike; a path on both is refused.
 - `GITLAB_TOKEN` is Moose's comment account. It must **not** be able to merge: protect the target branches so that only

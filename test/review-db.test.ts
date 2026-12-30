@@ -1,11 +1,22 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runQueueRunner } from "../runner/queue-client.js";
+import { reviewHost, reviewHostSchema } from "../runner/review.js";
 import { reviewSchema } from "../src/config/review.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
+import { createGitlabEntry, GITLAB_EVENT } from "../src/entries/gitlab.js";
+import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { GitlabError, type GitlabNote } from "../src/integrations/gitlab.js";
+import { jobDoneHandler } from "../src/job-queue/done.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
+import { createJobQueue } from "../src/job-queue/queue.js";
 import { gitlabReplySender } from "../src/replies/gitlab.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { createReview, PIPELINE_WAIT_MS, PLAN_WAIT_MS } from "../src/review/index.js";
@@ -19,7 +30,7 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 const V1 = ["def handler(req):", "    user = req.body.user", "    query = 'select ' + user", "    run(query)", "    audit(user)", "    return query"].join("\n");
 
-type Finding = { issue_header: string; start_line: number; end_line: number; confidence?: number; issue_content?: string; relevant_file?: string };
+type Finding = { issue_header: string; start_line: number; end_line: number; confidence?: number; issue_content?: string; relevant_file?: string; existing_code?: string; improved_code?: string };
 const finding = (header: string, start: number, end = start, o: Partial<Finding> = {}) => ({ relevant_file: "app.py", issue_header: header, issue_content: `${header}.`, start_line: start, end_line: end, confidence: 9, ...o });
 
 describe.skipIf(!admin)("code review on PostgreSQL", () => {
@@ -27,6 +38,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
   const jobs = new PgWorkspaceJobs();
   const sessions = new PgSessions();
   const outbox = new PgReplyOutbox();
+  const inbox = new PgInbox();
   let db: Database;
 
   async function server(text: string) {
@@ -56,7 +68,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
   });
 
   /** Moose with a GitLab of merge requests that each add app.py. */
-  function setup(o: { mode?: string; visibility?: string; github?: boolean; projects?: string[] } = {}) {
+  function setup(o: { mode?: string; visibility?: string; github?: boolean; projects?: string[]; commands?: string[] } = {}) {
     const gl = {
       content: V1,
       head: "a".repeat(40),
@@ -109,7 +121,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       editNote: async (_p: string, iid: number, id: number, body: string) => void (of(iid).flatMap((d) => d.notes).find((n) => n.id === id)!.body = body),
     };
     const review = createReview({
-      cfg: reviewSchema.parse({ mode: o.mode ?? "auto", projects: o.projects ?? ["a/b"], context: { incidents: true } }),
+      cfg: reviewSchema.parse({ mode: o.mode ?? "auto", projects: o.projects ?? ["a/b"], commands: o.commands ?? [], context: { incidents: true } }),
       gitlabUrl: "https://gitlab.example.com",
       ...(o.github && { github: { webUrl: "https://github.com", repos: ["a/b"] } }),
       api: api as never,
@@ -147,6 +159,9 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     let asked = 0;
     const ask = (discussion = "ask", iid = 1) =>
       review.request({ project: "a/b", iid, note: { id: ++asked, body: "@moose review", system: false, author: { id: 5, username: "dev" }, created_at: "" }, discussion: { id: discussion, notes: [] } });
+    let improved = 1000;
+    const improve = (discussion = "improve", body = "@moose improve", id = ++improved, iid = 1) =>
+      review.improve({ project: "a/b", iid, note: { id, body, system: false, author: { id: 5, username: "dev" }, created_at: "" }, discussion: { id: discussion, notes: [] } });
     const push = async (content = gl.content) => {
       gl.content = content;
       gl.head = randomBytes(20).toString("hex");
@@ -158,7 +173,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     const summary = () => bodies().filter((b) => b.startsWith("**Code review")).at(-1)!;
     const replies = (discussion: string) => of(1).find((d) => d.id === discussion)?.notes.map((n) => n.body) ?? [];
     const states = async () => (await rows<{ header: string; state: string }>("SELECT header, state FROM review_findings ORDER BY header, state")).map((r) => `${r.header}:${r.state}`);
-    return { gl, api, review, ask, push, run, complete, handle, deliver, bodies, inline, summary, replies, states };
+    return { gl, api, review, ask, improve, push, run, complete, handle, deliver, bodies, inline, summary, replies, states };
   }
 
   it("tells whoever asked that a merge request is too large to read", async () => {
@@ -752,6 +767,348 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       const [one, two] = [setup(), setup()];
       await Promise.all([one.review.watch(), two.review.watch()]);
       expect(await rows("SELECT 1 FROM reply_outbox WHERE idempotency_key LIKE 'review-status:%'")).toHaveLength(1);
+    });
+  });
+
+  describe("improve", () => {
+    const LINES = V1.split("\n");
+    /** A finding whose fix a click applies to line `n`. */
+    const fix = (header: string, n: number, o: Partial<Finding> = {}) => finding(header, n, n, { existing_code: LINES[n - 1]!, improved_code: `${LINES[n - 1]!}  # checked`, ...o });
+    const on = { mode: "manual", commands: ["improve"] };
+    const jobStates = async () => (await rows<{ state: string }>("SELECT state FROM workspace_jobs ORDER BY seq")).map((j) => j.state);
+    const suggestions = (s: ReturnType<typeof setup>) => s.inline().filter((d) => d.notes[0]!.body.includes("```suggestion"));
+
+    it("posts only one-click suggestions, counts the rest, and leaves review's records and summary alone", async () => {
+      const s = setup(on);
+      await s.ask();
+      await s.run([finding("Gone later", 3), fix("Known", 2)]);
+      const before = { summary: s.summary(), row: await rows("SELECT * FROM merge_reviews"), ids: s.inline().length };
+      // The head moved and line 3 with it: a review would now mark `Gone later` fixed.
+      await s.push(V1.replace("    query = 'select ' + user", "    query = safe(user)"));
+      expect(await s.improve()).toContain("I will look for one-click suggestions");
+      await s.run([
+        fix("Known", 2),
+        fix("Audit", 5),
+        finding("No fix", 4),
+        finding("Wrong lines", 6, 6, { existing_code: "something else", improved_code: "x" }),
+        finding("Outside the diff", 40, 40, { existing_code: "a", improved_code: "b" }),
+        fix("Unsure", 1, { confidence: 3 }),
+        // About the lines of `Known` under another header: never commented itself.
+        fix("Unescaped name", 2),
+      ]);
+      expect(s.inline()).toHaveLength(before.ids + 1);
+      expect(s.inline().at(-1)!.notes[0]!.body).toMatch(/^\*\*Audit\*\*[\s\S]*```suggestion:-0\+0\n {4}audit\(user\) {2}# checked\n```/);
+      expect(s.replies("improve")).toEqual([
+        "One-click suggestions posted for `" + s.gl.head.slice(0, 8) + "`: 1.\n\nAlready commented on: 1.\n\nSimilar to an earlier comment, not posted: 1. Ask `review` to see them.\n\nWithout a one-click fix, not posted: 3. Ask `review` to see them.\n\n" + s.replies("improve")[0]!.match(/<!--[\s\S]*/)![0],
+      ]);
+      expect(s.summary()).toBe(before.summary);
+      expect(await rows("SELECT * FROM merge_reviews")).toEqual(before.row);
+      expect(await s.states()).toEqual(["Audit:posted", "Gone later:posted", "Known:posted"]);
+      expect(s.inline().some((d) => (d.notes[0] as { resolved?: boolean }).resolved)).toBe(false);
+      expect(s.review.render()).toContain('moose_commands_total{command="improve",outcome="posted"} 1');
+    });
+
+    it("posts at most ten a run, and says how many are left", async () => {
+      const s = setup(on);
+      const content = Array.from({ length: 20 }, (_, i) => `value_number_${i} = ${i}`).join("\n");
+      await s.push(content);
+      const found = Array.from({ length: 12 }, (_, i) => finding(`Problem ${i}`, i + 1, i + 1, { existing_code: content.split("\n")[i]!, improved_code: "fixed = 1" }));
+      await s.improve();
+      await s.run(found);
+      expect(suggestions(s)).toHaveLength(10);
+      expect(s.replies("improve").at(-1)).toContain("Over the limit of 10 a run, not posted: 2.");
+      await s.improve();
+      await s.run(found);
+      expect(suggestions(s)).toHaveLength(12);
+    });
+
+    it("and a review do not comment on the same opinion again, whichever is first", async () => {
+      const s = setup(on);
+      await s.improve("first");
+      await s.run([fix("SQL injection", 2)]);
+      await s.ask();
+      await s.run([fix("SQL injection", 2)]);
+      expect(s.inline()).toHaveLength(1);
+      expect(s.summary()).toContain("Earlier ones still open: 1");
+      await s.improve("second");
+      await s.run([fix("SQL injection", 2)]);
+      expect(s.inline()).toHaveLength(1);
+      expect(s.replies("second").at(-1)).toContain("Already commented on: 1.");
+    });
+
+    it("and a review that finish before either is posted comment once", async () => {
+      const s = setup(on);
+      await s.improve();
+      const first = await s.complete([fix("SQL injection", 2)]);
+      await s.ask();
+      const second = await s.complete([fix("SQL injection", 2)]);
+      // One session: the inbox hands them over one at a time.
+      expect((await rows("SELECT DISTINCT session_id FROM workspace_jobs"))).toHaveLength(1);
+      await s.handle(first.id);
+      await s.handle(second.id);
+      expect(s.inline()).toHaveLength(1);
+      expect(s.replies("ask").at(-1)).toContain("Done");
+    });
+
+    it("is refused while a review or another improve runs, and gives way to a review", async () => {
+      const s = setup(on);
+      await s.ask();
+      expect(await s.improve()).toContain("A review of this merge request is running");
+      await s.run([]);
+      expect(await s.improve("one")).toContain("I will look");
+      expect(await s.improve("two")).toContain("already looking");
+      expect(await s.ask("again")).toContain("Reviewing");
+      await s.deliver();
+      expect(await jobStates()).toEqual(["succeeded", "cancelled", "queued"]);
+      const replaced = expect.stringContaining("replaced this `improve` run: its comments carry the fixes");
+      expect(s.replies("one")).toEqual([replaced]);
+      await s.run([]);
+      for (const [d, want] of [["one", [replaced, expect.stringContaining("Done")]], ["again", [expect.stringContaining("Done")]]] as const) expect(s.replies(d)).toEqual(want);
+    });
+
+    it("answers one discussion that asked for both once", async () => {
+      const s = setup(on);
+      await s.improve("d");
+      await s.ask("d");
+      await s.run([]);
+      expect(s.replies("d").filter((b) => b.startsWith("Done"))).toHaveLength(1);
+    });
+
+    it.each<[string, (s: ReturnType<typeof setup>) => Promise<unknown>, string]>([
+      [
+        "fails",
+        async (s) => {
+          const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "review", runnerId: "r", ttlMs: 60_000 })))!;
+          await tx((t) => jobs.complete(t, lease, { state: "failed", result: { error: "timeout" } }));
+          await s.handle(job.id);
+        },
+        "did not finish",
+      ],
+      ["is withheld", (s) => ((s.gl.writes = false), s.run([])), "stopped or frozen"],
+      [
+        "is cancelled by a push",
+        async (s) => {
+          await s.push();
+          await s.deliver();
+        },
+        "cancelled that review",
+      ],
+    ])("tells who asked for a superseded run when the review %s", async (_, end, said) => {
+      const s = setup(on);
+      await s.improve("one");
+      await s.ask("again");
+      await end(s);
+      expect(s.replies("one")).toEqual([expect.stringContaining("replaced this"), expect.stringContaining(said)]);
+    });
+
+    it("keeps owing an answer through a later automatic review", async () => {
+      const s = setup({ commands: ["improve"] });
+      await s.improve();
+      await s.push();
+      await s.push();
+      await s.run([]);
+      expect(s.replies("improve")).toEqual([expect.stringContaining("replaced this"), expect.stringContaining("Done")]);
+    });
+
+    it("promises no comments from a review that posts none", async () => {
+      await setup(on).improve();
+      const shadow = setup({ mode: "shadow" });
+      await shadow.push();
+      await shadow.deliver();
+      expect(shadow.replies("improve")).toEqual([expect.stringContaining("reviews are not posted here, so no comments will follow")]);
+      await shadow.run([]);
+      expect(shadow.replies("improve").at(-1)).toContain("configuration changed");
+    });
+
+    it("counts a finding GitLab refused as that, not as one without a fix", async () => {
+      const s = setup(on);
+      s.gl.rejectDiffNotes = true;
+      await s.improve("first");
+      await s.run([fix("SQL injection", 2)]);
+      s.gl.rejectDiffNotes = false;
+      await s.improve("second");
+      await s.run([fix("SQL injection", 2)]);
+      expect(s.inline()).toEqual([]);
+      expect(s.replies("second")[0]).toContain("Matching a comment GitLab refused before, not posted: 1.");
+      expect(s.replies("second")[0]).not.toContain("Without a one-click fix");
+    });
+
+    it("counts a failed or dropped run under improve, not under review", async () => {
+      const s = setup(on);
+      await s.improve();
+      const job = await s.complete([]);
+      await tx((t) => s.review.handler.dead!(t, [{ payload: { jobId: job.id } }] as never, "403"));
+      // The repository has moved to the other host: the run is dropped.
+      const moved = setup({ ...on, github: true });
+      await moved.handle(job.id);
+      for (const r of [s.review, moved.review]) expect(r.render().filter((l) => l.startsWith("moose_review_runs_dropped_total")).map((l) => l.split(" ")[1])).toEqual(["0", "0"]);
+      expect(s.review.render()).toContain('moose_commands_total{command="improve",outcome="failed"} 1');
+      expect(moved.review.render()).toContain('moose_commands_total{command="improve",outcome="not_posted"} 1');
+    });
+
+    it("gives way to the automatic review of a new head, and tells who asked", async () => {
+      const s = setup({ commands: ["improve"] });
+      await s.improve();
+      await s.push();
+      await s.deliver();
+      expect(await jobStates()).toEqual(["cancelled", "queued"]);
+      expect(s.replies("improve")).toEqual([expect.stringContaining("replaced this `improve` run")]);
+    });
+
+    it("starts one run for a note, however often it arrives, on any replica", async () => {
+      const [one, two] = [setup(on), setup(on)];
+      const made = await Promise.all([one.improve("d", "@moose improve", 7), two.improve("d", "@moose improve", 7), two.improve("e", "@moose improve", 8)]);
+      expect(await jobStates()).toEqual(["queued"]);
+      expect(made[0]).toBe(made[1]);
+      // A retried event: no gate that has closed since turns it away.
+      one.gl.writes = false;
+      const open = one.api.mergeRequest;
+      one.api.mergeRequest = async (p, iid) => ({ ...(await open(p, iid)), state: "merged" });
+      expect(await one.improve("d", "@moose improve", 7)).toBe(made[0]!.includes("I will look") ? made[0] : await one.improve("d", "@moose improve", 7));
+      if (made[2]!.includes("I will look")) expect(await one.improve("e", "@moose improve", 8)).toBe(made[2]);
+      expect(made.filter((m) => m!.includes("already looking"))).toHaveLength(made[2]!.includes("I will look") ? 2 : 1);
+    });
+
+    it("never turns a review away, asked at the same moment on another replica", async () => {
+      const [one, two] = [setup(on), setup(on)];
+      for (let i = 0; i < 10; i++) {
+        const [, reviewed] = await Promise.all([one.improve(`i${i}`, "@moose improve", 100 + i, i + 1), two.ask(`a${i}`, i + 1)]);
+        expect(reviewed).toContain("Reviewing");
+        expect((await jobStates()).filter((x) => x === "queued")).toHaveLength(i + 1);
+      }
+    });
+
+    it("posts nothing after a push during the run, and says so", async () => {
+      const s = setup(on);
+      await s.improve();
+      s.gl.head = "e".repeat(40);
+      await s.run([fix("SQL injection", 2)]);
+      expect(s.inline()).toEqual([]);
+      expect(s.replies("improve")).toEqual([expect.stringContaining("got new commits")]);
+      expect(await s.states()).toEqual([]);
+    });
+
+    it.each([
+      ["a write stop", (s: ReturnType<typeof setup>) => void (s.gl.writes = false), "stopped or frozen"],
+      ["an account that can merge", (s: ReturnType<typeof setup>) => void (s.gl.canMerge = true), "could merge"],
+    ])("posts nothing after %s, and says so", async (_, arrange, said) => {
+      const s = setup(on);
+      await s.improve();
+      const job = await s.complete([fix("SQL injection", 2)]);
+      arrange(s);
+      await s.handle(job.id);
+      expect(s.inline()).toEqual([]);
+      expect(s.replies("improve")).toEqual([expect.stringContaining(said)]);
+    });
+
+    it.each([
+      ["a failed run", { schema_version: "1.0", status: "error", error: { type: "over_budget" } }, "did not finish (over_budget)"],
+      ["a push before a GitHub run", { schema_version: "1.0", status: "error", error: { type: "commit_mismatch" } }, "got new commits"],
+      ["a skipped run", { schema_version: "1.0", status: "skipped" }, "nothing to review"],
+      ["an unreadable result", { junk: true }, "did not finish"],
+    ])("tells whoever asked of %s", async (_, result, said) => {
+      const s = setup(on);
+      await s.improve();
+      const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "review", runnerId: "r", ttlMs: 60_000 })))!;
+      await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: result as never }));
+      await s.handle(job.id);
+      expect(s.replies("improve")).toEqual([expect.stringContaining(said)]);
+      expect(s.bodies()).toHaveLength(1);
+    });
+
+    it("says that files are missing from the result", async () => {
+      const s = setup(on);
+      await s.improve();
+      await s.run([], { warnings: ["invalid_findings_dropped"] });
+      expect(s.replies("improve")[0]).toContain("did not finish (unreadable_findings)");
+      await s.improve("partial");
+      await s.run([fix("SQL injection", 2)], { warnings: ["invalid_findings_dropped"] });
+      expect(s.replies("partial")[0]).toContain("This run is incomplete");
+    });
+
+    it("tells whoever asked when the posting is given up, or improve is turned off", async () => {
+      const s = setup(on);
+      await s.improve("give", "@moose improve 一下");
+      const job = await s.complete([]);
+      await tx((t) => s.review.handler.dead!(t, [{ payload: { jobId: job.id } }] as never, "403"));
+      await s.deliver();
+      expect(s.replies("give")).toEqual([expect.stringContaining("没能发布")]);
+      await s.improve("late");
+      const later = await s.complete([fix("SQL injection", 2)]);
+      const off = setup({ mode: "manual" });
+      await off.handle(later.id);
+      expect(off.replies("late")).toEqual([expect.stringContaining("configuration changed")]);
+      expect(off.inline()).toEqual([]);
+    });
+
+    it("is not taken while writes are stopped or the merge request is closed", async () => {
+      const s = setup(on);
+      s.gl.writes = false;
+      expect(await s.improve()).toContain("stopped or frozen");
+      s.gl.writes = true;
+      s.api.diffs = async () => {
+        throw new GitlabError("GitLab: HTTP 413", 413);
+      };
+      expect(await s.improve()).toContain("too large");
+      const open = s.api.mergeRequest;
+      s.api.mergeRequest = async (p, iid) => ({ ...(await open(p, iid)), state: "merged" });
+      expect(await s.improve()).toContain("merged or closed");
+      expect(await jobStates()).toEqual([]);
+    });
+
+    it("is nothing where it is off", async () => {
+      expect(await setup({ mode: "manual" }).improve()).toBeUndefined();
+      expect(await setup({ mode: "manual", commands: ["ask"] }).improve()).toBeUndefined();
+    });
+
+    it("goes from a comment to suggestions through the GitLab entry, the runner and a fake engine", async () => {
+      const s = setup(on);
+      Object.assign(s.api, { member: async () => ({ state: "active", access_level: 30 }) });
+      const entry = createGitlabEntry({ cfg: { baseUrl: "https://gitlab.example.com", projects: ["a/b"], minAccessLevel: "developer", port: 0, reconcileSec: 60 } as never, api: s.api as never, db, inbox, sessions, outbox, log: quiet, review: s.review });
+      const worker = new InboxWorker({ db, inbox, holder: "t", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
+      worker.handle(GITLAB_EVENT, entry.handler);
+      worker.handle("job_done", jobDoneHandler({ db, jobs, byKind: { review: s.review.handler }, log: quiet }));
+      const drain = () => expect.poll(async () => (await rows<{ n: number }>("SELECT count(*)::int AS n FROM inbox_events WHERE state <> 'done'"))[0]!.n, { timeout: 5000, interval: 10 }).toBe(0);
+      const key = "r".repeat(40);
+      const queue = createJobQueue({ runners: { review01: { keys: [key], kinds: ["review"] } }, db, jobs, inbox, mayClaim: async () => true, isDraining: () => false, log: quiet, pollWaitMs: 100 });
+      const http = createServer((req, res) => void queue.route(req, res));
+      await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+      const dir = mkdtempSync(join(tmpdir(), "improve-"));
+      const stop = new AbortController();
+      try {
+        const engine = join(dir, "engine.mjs");
+        const found = [fix("SQL injection", 3)];
+        writeFileSync(
+          engine,
+          `import { writeFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+const flag = (n) => argv.find((a) => a.startsWith(n + "="))?.slice(n.length + 1);
+if (argv.some((a) => a.startsWith("--command") || a.startsWith("--input-file"))) process.exit(1);
+writeFileSync(flag("--json-output"), JSON.stringify({ schema_version: "1.0", status: "ok", reviewed_commit: flag("--head-commit"), review: { key_issues_to_review: ${JSON.stringify(found)} }, warnings: [] }));
+`,
+        );
+        worker.start();
+        const mention = await s.api.addNote("a/b", 1, "thread", "@moose improve");
+        mention.author.id = 2;
+        await entry.relayed({ project: "a/b", iid: 1, noteId: mention.id });
+        await drain();
+        const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+        const config = reviewHostSchema.parse({ moose: { url, allowHttp: true }, gitlab: { url: "https://gitlab.example.com" }, projects: ["a/b"], engine: { command: [process.execPath, engine] } });
+        const running = runQueueRunner({ url, allowHttp: true, key, kind: config.kind, execute: reviewHost({ config, env: { PATH: process.env.PATH }, log: quiet }).execute, signal: stop.signal, log: quiet });
+        await expect.poll(jobStates, { timeout: 8000 }).toEqual(["succeeded"]);
+        stop.abort();
+        await running;
+        await drain();
+        await s.deliver();
+        await s.deliver();
+        expect(suggestions(s)).toHaveLength(1);
+        expect(s.replies("thread").slice(1)).toEqual([expect.stringContaining("I will look"), expect.stringContaining("posted for `aaaaaaaa`: 1.")]);
+      } finally {
+        stop.abort();
+        await worker.drain(1000);
+        http.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 

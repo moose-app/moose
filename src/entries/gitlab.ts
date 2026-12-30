@@ -56,13 +56,24 @@ export interface GitlabEntryOptions {
     /** Whether `ask` is on for the project (docs/design/030). */
     asks(project: string): boolean;
     ask(c: AskRequest): Promise<string | undefined>;
+    /** The same of `improve`. */
+    improves(project: string): boolean;
+    improve(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }): Promise<string | undefined>;
     request(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }): Promise<string | undefined>;
     verdict(c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion; verdict: "useful" | "false_positive" }): Promise<string | undefined>;
   };
 }
 
-/** Without the bot's name: the reply sender would break a mention, and a copy of it would not work. */
-export const askHint = (zh: boolean) => (zh ? "如需针对本次改动提问，请 @ 我并紧接着写 `ask <问题>`。" : "To ask about this change, mention me with `ask <question>` right after.");
+/**
+ * Names the commands that are on, beside `review`; undefined when none is. Without the bot's name: the reply sender would
+ * break a mention, and a copy of it would not work.
+ */
+export function commandHint(zh: boolean, asks: boolean, improves: boolean): string | undefined {
+  const ask = zh ? "如需针对本次改动提问，请 @ 我并紧接着写 `ask <问题>`。" : "To ask about this change, mention me with `ask <question>` right after.";
+  const improve = zh ? "如需可一键应用的修改建议，请 @ 我并紧接着写 `improve`。" : "For one-click suggestions, mention me with `improve` right after.";
+  if (asks) return improves ? `${ask}${zh ? "" : " "}${improve}` : ask;
+  return improves ? `${zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet. "}${improve}` : undefined;
+}
 
 export function createGitlabEntry(o: GitlabEntryOptions) {
   const { cfg, api, db, log } = o;
@@ -131,7 +142,8 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     const { note, discussion } = found;
     const bot = await api.me();
     const asks = !!o.review?.asks(ref.project);
-    const command = note.author.id === bot.id ? undefined : parseMention(note.body, bot.username, "gitlab", asks);
+    const improves = !!o.review?.improves(ref.project);
+    const command = note.author.id === bot.id ? undefined : parseMention(note.body, bot.username, "gitlab", asks, improves);
     if (!command) return undefined;
     const member = await api.member(ref.project, note.author.id);
     if (member?.state !== "active" || member.access_level < GITLAB_ACCESS_LEVELS[cfg.minAccessLevel]) {
@@ -147,6 +159,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     const reviewed =
       command === "review" ? await o.review?.request(at)
       : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
+      : command === "improve" ? await o.review?.improve(at)
       // The thread's lines are its first note's.
       : command === "ask" ? await o.review?.ask({ ...at, thread: gitlabThread(discussion.notes[0]?.position), bare: bareAsk(note.body, bot.username) })
       : undefined;
@@ -157,9 +170,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
         ? await o.fix(at)
         : command === "review"
         ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
-        : asks
-        ? askHint(zh)
-        : zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.";
+        : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet."));
     const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };
     const body: GitlabBody = { text };
     return { idempotencyKey: replyKey(ref), sessionId, target, body };

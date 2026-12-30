@@ -29,6 +29,7 @@ flowchart LR
 | `@moose fix …` (SREs) | Opens a draft merge request; never merges | Off: [code changes](docs/code-changes.md), GitLab, database, coding runner |
 | `@moose review` on a merge or pull request | Comments on the diff; never approves | Off: [code review](docs/code-review.md), GitLab or [GitHub](docs/github.md), database, review runner |
 | `@moose ask <question>` on a merge or pull request | Answers about the change | Off: [`review.commands`](docs/code-review.md#asking-about-a-change), and a command runner |
+| `@moose improve` on a merge or pull request | Posts one-click suggestions | Off: [`review.commands`](docs/code-review.md#asking-for-suggestions), and the review runner |
 | `stop` / `resume` (SREs) | Stops Moose's writes | Off: [write controls](docs/write-controls.md), database |
 | `tasks`, `handover`, `write this up`, `session …`, `identity …` | Follows tasks up, hands them over, drafts incident records | Off: [database](docs/database.md); handover and incident records have their own switch |
 | A request of your own | An agent run with your skill packs and MCP tools | Off: [`routes`](docs/slack-requests.md#routing) |

@@ -1,6 +1,6 @@
 # Moose — Design 030: ask, improve and describe on merge and pull requests
 
-Status: **`ask` built** (stage 1, Moose side); `improve` and `describe` proposed · Date: 2026-12-29 · Builds on: 019 §2 and §4 (job queue, review jobs), [code
+Status: **`ask` and `improve` built** (stages 1 and 2, Moose side); `describe` proposed · Date: 2026-12-29 · Builds on: 019 §2 and §4 (job queue, review jobs), [code
 review](../code-review.md) · Amends: none
 
 The review engine can answer questions about a change and describe it; Moose only offers its review. This adds
@@ -42,8 +42,8 @@ never cut. A merged or closed merge request is refused too, as for `review`.
 
 Counts come from `workspace_jobs`, taken under an advisory lock together with the enqueue, so they hold across replicas.
 The numbers are constants until someone needs others. Under a `writes` stop or a change freeze a command is refused at
-once, instead of queueing until the hold ends. These limits are for `ask` and `describe`; `improve` is limited as
-`@bot review` is.
+once, instead of queueing until the hold ends, `improve` too. The limits of the table are for `ask` and `describe`;
+`improve` is limited as `@bot review` is: one run at a time per merge request.
 
 ## 3. ask
 
@@ -155,7 +155,8 @@ writes the input file to the job's temporary directory and sets the answer's lan
 - One migration widens the `kind` check of `workspace_jobs` to `command`. No table: the job holds what posting needs.
 - The spec and result hold the question and the answer. Ended `command` jobs are deleted after 180 days, as findings
   are, and the copy of the answer in `reply_outbox` is blanked with them.
-- `moose_commands_total{command, outcome="posted|refused|failed|not_posted"}`. Cost and duration are logged per run.
+- `moose_commands_total{command, outcome="posted|refused|failed|not_posted"}`. Cost and duration are logged per run of
+  a `command` job.
 - Upgrade: release the engine; upgrade Moose with `commands` unset; deploy the command runner; then set `commands`, in
   a second rollout, so that no Pod of the old version handles a command's `job_done`. Review jobs and their specs do
   not change. A new runner against an old Moose only has its claims refused.
@@ -183,15 +184,29 @@ A redaction miss would repeat a secret from the diff, or from a file explored, i
 ## 4. improve
 
 The engine no longer has an `/improve` tool: it is an alias of `/review`, whose findings can carry a fix
-(`existing_code`, `improved_code`). So `improve` is a `review` job: same spec, runner, engine flags and time limit, and
-Moose posts only the findings whose fix makes a valid one-click suggestion, under review's `minConfidence` and cap of
-10. It needs no change in the engine or the runner.
+(`existing_code`, `improved_code`). So `improve` is a `review` job: same spec (context included), runner, engine flags
+and time limit, and Moose posts only the findings whose fix makes a valid one-click suggestion, under review's
+`minConfidence` and cap of 10. It needs no change in the engine or the runner. These are fixes for problems the review
+finds, not style or refactoring ideas.
 
-- Its session is the review's (`{merge request key}:review`), so the two never post at once, and its comments are
-  recorded in `review_findings`: neither repeats the other.
-- It replies in the thread with how many it posted, how many were already commented on, and how many had no usable fix.
-  It does not touch review's summary comment or status line.
-- These are fixes for problems the review finds, not style or refactoring ideas.
+- **Telling it apart.** The job's idempotency key, `improve:{host}:{project}!{iid}:note:{note id}:{lang}:{discussion}`,
+  marks the run and holds where to answer. The spec stays a review's, so runners need no update, and there is no
+  migration.
+- **One run at a time.** Its session is the review's (`{merge request key}:review`), so the two never run or post at
+  once. `improve` asked while a review or another `improve` runs is refused, with the reason. A review that starts
+  while `improve` runs, asked or automatic, cancels it and tells who asked: the review comments on everything `improve`
+  would, and `@bot review` behaves as without it. Who asked for `improve` then waits for the review like who asked for
+  it, and hears how it ends: done, failed, cancelled or not posted. A run already finished is still posted, before the review.
+- **No repeats.** Its comments are recorded in `review_findings`, so neither run comments on the other's again, and a
+  later review marks them fixed like its own. `improve` changes no earlier record, resolves no comment, and leaves
+  review's `merge_reviews` row, summary comment and status line alone.
+- **The reply**, in the asker's thread, is Moose's own text: how many were posted, already commented on, left out as similar to
+  an earlier comment, without a usable fix, refused by the host before, and over the cap, and whether the run was incomplete. A failed or discarded run is told too.
+- **A push** during the run posts nothing and says so. In `manual` the job is not cancelled: its reply comes when it
+  ends.
+- **Upgrade.** An older Pod would take a finished `improve` job for a replaced review and post nothing, telling nobody;
+  it cannot take it for a review, having no row for it. Set `commands` only once every Pod is new. To downgrade, unset
+  `improve` and let its runs end first.
 
 ## 5. describe
 
@@ -246,6 +261,7 @@ Moose:
 ### 2. improve (`moose`)
 
 - Only findings with a valid suggestion are posted, at most 10; the reply counts the rest.
+- Review's records, summary comment and status line are as before the run.
 - After `improve`, a review does not comment on the same opinion again, and the reverse; both at once post no duplicate.
 - A push during the run posts nothing and says so.
 
