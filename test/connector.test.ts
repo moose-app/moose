@@ -23,7 +23,7 @@ import { PgInbox } from "../src/inbox/index.js";
 import { GitlabApi, GitlabError } from "../src/integrations/gitlab.js";
 import { MemoryQueryStore, RedisQueryStore } from "../src/query-store.js";
 import { replyDelivery } from "../src/replies/delivery.js";
-import { gitlabReplySender } from "../src/replies/gitlab.js";
+import { gitlabReplySender, inert } from "../src/replies/gitlab.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
@@ -310,6 +310,31 @@ describe("the route table", () => {
     expect(gl.calls).toEqual([]);
   });
 
+  /** Every call that carries text of Moose's. */
+  const TEXTS: Record<string, (s: string) => ConnectorQuery> = {
+    "a new description": (s) => mr({ description: s }),
+    "a changed description": (s) => publish("PUT", "/merge_requests/8", { description: s }),
+    "a note": (s) => post(`${P7}/notes`, { body: s }),
+    "an edited note": (s) => ({ method: "PUT", path: `${P7}/notes/1`, search: "", body: { body: s } }),
+    "a comment on a line": (s) => post(`${P7}/discussions`, { body: s, position: { position_type: "text", ...position } }),
+    "a reply": (s) => post(`${P7}/discussions/abc/notes`, { body: s }),
+    "a commit message": (s) => commitOf({ commit_message: s }),
+  };
+  // GitLab deletes every carriage return before it looks for quick actions.
+  const SPLIT = ["/\rready", "a\n/\r\rready", " /r\ready"];
+
+  it.each(Object.keys(TEXTS))("refuses a quick action split by carriage returns in %s, and passes CRLF", (name) => {
+    for (const s of SPLIT) expect(checkCall(TEXTS[name]!(s), to), JSON.stringify(s)).toMatchObject({ ok: false, reason: "the text holds a quick action" });
+    for (const s of ["a\r\nb\r\n", "see a/b\r\n\r\n- c/\r\nd", "/\r\nready", "\\/ready\r\n// x"]) expect(checkCall(TEXTS[name]!(s), to), JSON.stringify(s)).toMatchObject({ ok: true });
+  });
+
+  it("passes such a line once Moose has defused it", () => {
+    for (const s of [...SPLIT, "\n \r/ready", "\r\r/\rready"]) {
+      expect(inert(s).replaceAll("\r", ""), JSON.stringify(s)).not.toMatch(/^\s*\/[a-z]/im);
+      expect(checkCall(post(`${P7}/notes`, { body: inert(s) }), to), JSON.stringify(s)).toMatchObject({ ok: true });
+    }
+  });
+
   it("denies every pattern a patch is denied", () => {
     for (const p of DENIED_PATHS) expect(checkCall(file({ file_path: p.replaceAll("**/", "x/").replaceAll("**", "x").replaceAll("*", "x") }), to), p).toMatchObject({ ok: false, reason: "it changes a CI or protected file" });
   });
@@ -356,7 +381,7 @@ describe("the route table", () => {
 
   it("reads a hostile description, title and path quickly", () => {
     const started = Date.now();
-    for (const s of ["\n ".repeat(150_000), "\u2028".repeat(150_000), " ".repeat(400_000), "/".repeat(400_000)]) {
+    for (const s of ["\n ".repeat(150_000), "\u2028".repeat(150_000), " ".repeat(400_000), "/".repeat(400_000), "\r".repeat(400_000), "/\r".repeat(200_000)]) {
       checkCall(mr({ description: s }), to);
       checkCall(mr({ title: `Draft: ${s}` }), to);
     }
@@ -789,6 +814,15 @@ describe("publishing through a connector", { timeout: 30_000 }, () => {
     expect(gl.calls.filter((c) => c === "GET /user")).toHaveLength(2);
     expect(gl.calls.length - gl.publisherCalls.length).toBe(1);
     expect([...gl.tokens].sort()).toEqual(["glpat-inside", PUBLISH_TOKEN]);
+  });
+
+  it("publishes words that hold a quick action split by carriage returns, defused", async () => {
+    const { gl, m } = await up();
+    const split = "/\rready\na\n/\r\rready\n /r\ready";
+    await attempt(m, { change: { instruction: split }, claim: split });
+    expect(gl.mrs).toHaveLength(1);
+    expect(gl.mrs[0]!.description).toContain("ready");
+    expect(gl.mrs[0]!.description.replaceAll("\r", "")).not.toMatch(/^\s*\/[a-z]/im);
   });
 
   it("refuses the comment account as the publishing one", async () => {

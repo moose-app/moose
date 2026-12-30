@@ -20,7 +20,8 @@ const filePath = z.string().min(1).max(1024);
  * indent, or a run of U+2028 is read once from each of them.
  */
 const QUICK_ACTION = /(^|[\n\r\u2028\u2029])[^\S\n\r\u2028\u2029]*\/[a-z]/i;
-const text = z.string().refine((v) => !QUICK_ACTION.test(v), "holds a quick action");
+/** GitLab deletes every `\r` before it looks, so `/\rmerge` is `/merge`; here a lone `\r` ends a line too. */
+const text = z.string().refine((v) => !QUICK_ACTION.test(v) && !QUICK_ACTION.test(v.replaceAll("\r", "")), "holds a quick action");
 
 const noteBody = z.strictObject({ body: text });
 const position = z.strictObject({

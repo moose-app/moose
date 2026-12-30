@@ -83,7 +83,7 @@ Checks, in code, deny by default:
 
 - The method and path match one row. Each path segment is decoded, validated for its kind (number, sha, listed project or group) and encoded again; `.` and `..` segments are refused. The URL is the configured `gitlab.url` plus that result, so no request names a host.
 - Only the query and body fields of the row are accepted, with strict schemas. Headers from Moose are ignored.
-- **No quick action.** GitLab runs a line such as `/merge` or `/approve` in a comment or description with the token's permissions. A text with a line starting `/` and a letter is refused. Moose already escapes such lines (`inert` in `src/replies/gitlab.ts`); the connector does not rely on that.
+- **No quick action.** GitLab runs a line such as `/merge` or `/approve` in a comment or description with the token's permissions. A text with a line starting `/` and a letter is refused, as given or with every carriage return deleted, which GitLab does before it looks. Moose already escapes such lines (`inert` in `src/replies/gitlab.ts`); the connector does not rely on that.
 - At most 600 calls a minute in each connector process, the reads before a write included: replicas do not share the count. One local log line per call: method, row, project, merge request, status. Never bodies or the token.
 - No redirect is followed.
 
