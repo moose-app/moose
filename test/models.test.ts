@@ -883,3 +883,79 @@ ${allOn("[{ model: m }]")}`);
     });
   });
 });
+
+describe("named chains", () => {
+  const two = `  models:
+    flash: { id: flash-model, reasoning: true, thinkingLevelMap: { max: max } }
+    sonnet: { id: sonnet-model, reasoning: true }
+  chains:
+    agent: [{ model: flash, effort: high }]
+    job: [{ model: flash, effort: high }]
+    gate: [{ model: flash, effort: none }]
+    summary: [{ model: flash, effort: low }]
+    premium: [{ model: sonnet, effort: high }, { model: flash, effort: high }]
+`;
+  const servers = "skillPacks: { packs: [p] }\n";
+  const routes = `${servers}routes:\n  ask: { description: d, packs: [p], chain: premium }\n`;
+  const yaml = (extra = "", body = two) => chains(body) + extra;
+  /** The config issues as `[dotted path, message]`. */
+  const issues = (text: string) => {
+    try {
+      cfgFor(text);
+    } catch (err) {
+      return (JSON.parse((err as Error).message) as { path: string[]; message: string }[]).map((i) => [i.path.join("."), i.message]);
+    }
+    return [];
+  };
+
+  it("parses an extra chain and the fields that name one", () => {
+    const c = cfgFor(yaml(`${routes}o2Gateway: { chain: premium }\ntriage:\n  chainByPriority: { "1": premium, 2: agent }\n  requestedChain: premium\n`));
+    expect(createLlmModels(c).policy.steps("premium").map((s) => [s.model.id, s.effort])).toEqual([["sonnet-model", "high"], ["flash-model", "high"]]);
+    expect(createLlmModels(c).policy.names()).toEqual(["agent", "job", "gate", "summary", "premium"]);
+    expect(c.routes.ask!.chain).toBe("premium");
+    expect(c.o2Gateway.chain).toBe("premium");
+    expect(c.triage).toMatchObject({ chainByPriority: { "1": "premium", "2": "agent" }, requestedChain: "premium" });
+  });
+
+  it("names no chain by default", () => {
+    const c = cfgFor(yaml());
+    expect(c.o2Gateway.chain).toBeUndefined();
+    expect(c.triage.chainByPriority).toEqual({});
+    expect(c.triage.requestedChain).toBeUndefined();
+  });
+
+  const refs: [string, string][] = [
+    [`${servers}routes:\n  ask: { description: d, packs: [p], chain: nope }\n`, "routes.ask.chain"],
+    ["o2Gateway: { chain: nope }\n", "o2Gateway.chain"],
+    ['triage: { chainByPriority: { "1": nope } }\n', "triage.chainByPriority.1"],
+    ["triage: { requestedChain: constructor }\n", "triage.requestedChain"],
+  ];
+
+  it("refuses an unknown chain name, with its config path", () => {
+    for (const [extra, path] of refs) expect(issues(yaml(extra))).toEqual([[path, expect.stringContaining("unknown chain")]]);
+  });
+
+  it("knows only the four built-in names without llm.chains", () => {
+    const env = { LLM_MODEL: "m" };
+    expect(() => cfgFor("o2Gateway: { chain: premium }\n", env)).toThrow(/unknown chain/);
+    expect(() => cfgFor("o2Gateway: { chain: job }\n", env)).not.toThrow();
+  });
+
+  it("refuses a chain on a built-in route", () => {
+    expect(() => cfgFor(yaml("routes:\n  kb-ask: { chain: premium }\n"))).toThrow(/a built-in route takes only triggers/);
+  });
+
+  it("checks an extra chain like the agent chain", () => {
+    const at = "llm.chains.premium.0.model";
+    expect(issues(yaml("", two.replace("premium: [{ model: sonnet", "premium: [{ model: nope")))).toEqual([[at, expect.stringContaining('unknown model "nope"')]]);
+    expect(issues(yaml("", two.replace("sonnet, effort: high }", "sonnet, effort: max }")))).toEqual([[at, expect.stringContaining("needs thinkingLevelMap.max")]]);
+    expect(issues(yaml("", two.replace("premium:", "Premium_1:")))).toEqual([["llm.chains.Premium_1", expect.stringContaining("a chain name is")]]);
+  });
+
+  it("needs the key of a gateway an extra chain's model uses", () => {
+    const body = two.replace("id: sonnet-model,", "id: sonnet-model, gateway: other,");
+    const gw = "  gateways:\n    other: { baseUrl: http://other.test/v1, apiKeyEnv: LLM_OTHER_KEY }\n";
+    expect(() => cfgFor(yaml("", gw + body))).toThrow(/llm\.gateways\.other\.apiKeyEnv/);
+    expect(() => cfgFor(yaml("", gw + body), { LLM_OTHER_KEY: "k" })).not.toThrow();
+  });
+});

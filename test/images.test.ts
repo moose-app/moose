@@ -115,6 +115,12 @@ describe("vision models", () => {
     expect(() => cfgFor(`${chains(`${TEXT}\n${SEES}`, "{ model: text }, { model: seer }")}agent: { images: { enabled: true } }\n`)).not.toThrow();
     expect(() => cfgFor(`${chains(`${TEXT}\n${SEES}`, "{ model: seer }")}agent: { images: { enabled: true, maxBytes: 9, maxTotalBytes: 5 } }\n`)).toThrow(/maxTotalBytes/);
   });
+  it("agent.images checks the O2 assistant's chain", () => {
+    const images = "agent: { images: { enabled: true } }\no2Gateway: { chain: premium }\n";
+    const yaml = (agent: string, premium: string) => `${chains(`${TEXT}\n${SEES}`, agent).replace("  chains:\n", `  chains:\n    premium: [${premium}]\n`)}${images}`;
+    expect(() => cfgFor(yaml("{ model: text }", "{ model: seer }"))).not.toThrow();
+    expect(() => cfgFor(yaml("{ model: seer }", "{ model: text }"))).toThrow(/vision.+o2Gateway\.chain/);
+  });
 });
 
 describe("PiAgentRunner with images", () => {

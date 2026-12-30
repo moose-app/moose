@@ -641,6 +641,7 @@ export class TriageService {
       notes: [...FOLLOW_UP_NOTES, FOLLOW_UP_LANGUAGE[lang], `The alert's org is ${e.org}; query it with the ${o.server}__ tools.`],
       mcp: { only: [o.server] },
       packs: this.packsOf(f.channel),
+      ...(this.o.cfg.triage.requestedChain && { chain: this.o.cfg.triage.requestedChain }),
     };
     let refused: string | undefined;
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
@@ -887,7 +888,8 @@ export class TriageService {
       // One short name for triages nobody asked for: the trace UI truncates user names over 12 characters.
       const userLabel = run.requestedBy ? await this.nameOf(run.requestedBy) : "alert-triage";
       const packs = this.packsOf(e.channel);
-      const base = { source: "triage" as const, sessionId, userLabel, mcp: { only: [server] }, packs, ...(traceparent && { traceparent }) };
+      const chain = this.chainOf(e, run);
+      const base = { source: "triage" as const, ...(chain && { chain }), sessionId, userLabel, mcp: { only: [server] }, packs, ...(traceparent && { traceparent }) };
       const orgOf = (s: string) => (s === server ? e.org : undefined);
       const started = this.now();
       const phases: Record<string, PhaseRecord> = {};
@@ -992,6 +994,13 @@ export class TriageService {
     } finally {
       endTriageSpan(span, { ...end, threads });
     }
+  }
+
+  /** The triage's model chain; undefined leaves it on the agent chain. */
+  private chainOf(e: AlertEvent, run: RunOptions): string | undefined {
+    const { requestedChain, chainByPriority } = this.o.cfg.triage;
+    if (run.requested && requestedChain) return requestedChain;
+    return e.priority === null ? undefined : chainByPriority[e.priority];
   }
 
   /** The reply's language for a thread in `channel` (triage.channelLanguages, else triage.language). */

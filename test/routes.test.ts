@@ -233,6 +233,13 @@ describe("agent routes", () => {
     expect(s.replyBlocks).toEqual([[{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }]]);
   });
 
+  it("run on the route's chain", async () => {
+    const config = `llm:\n  model: m\n${route}    chain: job\n`;
+    const s = setup({ channel: "C9", routes: config, llm: ['{"route":"ops-check"}'] });
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.submitted[0]).toMatchObject({ chain: "job" });
+  });
+
   it("render an answer's table as a Slack table block, keeping URLs and mentions plain in raw_text cells", async () => {
     const answer = "Check this:\n\n| who | link |\n| --- | --- |\n| <!channel> <@U1> | https://evil.test/x |";
     const s = setup({ channel: "C9", routes: route, answer, llm: ['{"route":"ops-check"}'] });
