@@ -2,6 +2,7 @@
 {{- $_ := required "config.moose.url is required (the bot's relay)" .Values.config.moose.url }}
 {{- $_ := required "config.gitlab.url is required" $gitlab.url }}
 {{- $_ := required "config.gitlab.projects needs at least one project" $gitlab.projects }}
+{{- if has "publish" $gitlab.allow }}{{- $_ := required "config.gitlab.branchPrefix is required with publish" $gitlab.branchPrefix }}{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

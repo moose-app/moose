@@ -24,9 +24,15 @@ describe.skipIf(!helm)("connector chart, rendered", () => {
     expect(pod.securityContext).toMatchObject({ runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } });
     expect(pod.containers).toHaveLength(1);
     expect(pod.containers[0]).toMatchObject({ command: ["node", "dist/index.js"], args: ["connector"], securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } } });
-    expect(pod.containers[0].env.map((e: { name: string }) => e.name)).toEqual(["MOOSE_CONNECTOR_CONFIG", "MOOSE_CONNECTOR_KEY", "GITLAB_TOKEN", "GITLAB_WEBHOOK_SECRET", "NODE_EXTRA_CA_CERTS", "LOG_LEVEL"]);
-    expect(connectorSchema.parse(parse(kind(docs, "ConfigMap")!.data["connector.yaml"])).gitlab).toMatchObject({ projects: ["group/app"], allow: ["read", "comment"], webhook: { port: 3003 } });
+    expect(pod.containers[0].env.map((e: { name: string }) => e.name)).toEqual(["MOOSE_CONNECTOR_CONFIG", "MOOSE_CONNECTOR_KEY", "GITLAB_TOKEN", "GITLAB_PUBLISH_TOKEN", "GITLAB_WEBHOOK_SECRET", "NODE_EXTRA_CA_CERTS", "LOG_LEVEL"]);
+    expect(connectorSchema.parse(parse(kind(docs, "ConfigMap")!.data["connector.yaml"])).gitlab).toMatchObject({ projects: ["group/app"], allow: ["read", "comment", "publish"], branchPrefix: "moose/", webhook: { port: 3003 } });
     expect(kind(docs, "Ingress")!.spec.rules[0].http.paths.map((p: { path: string }) => p.path)).toEqual(["/gitlab/webhook"]);
+  });
+
+  it("asks for the publishing account's token with publish alone, and then for the prefix", () => {
+    const env = kind(render('config.gitlab.allow=["read","comment"]', "config.gitlab.branchPrefix=null"), "Deployment")!.spec.template.spec.containers[0].env;
+    expect(env.map((e: { name: string }) => e.name)).not.toContain("GITLAB_PUBLISH_TOKEN");
+    expect(() => render("config.gitlab.branchPrefix=null")).toThrow("branchPrefix is required with publish");
   });
 
   it("lets only the listed sources reach the webhook port", () => {
