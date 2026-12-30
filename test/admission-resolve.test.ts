@@ -221,7 +221,7 @@ describe("verdict cache", () => {
     expect(performance.now() - t).toBeLessThan(25);
     expect(d.total()).toBe(1);
     expect(again.results[0]).toMatchObject({ id: first.results[0]!.id, source: "cache" });
-    expect(metrics.render().join("\n")).toContain('neotags_admission_decisions_total{verdict="admit",source="cache",mode="shadow"} 1');
+    expect(metrics.render().join("\n")).toContain('neotags_admission_decisions_total{verdict="admit",reason="none",source="cache",mode="shadow"} 1');
   });
 
   it("caches and echoes a group with an empty group_key", async () => {

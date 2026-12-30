@@ -34,6 +34,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $_ := set $sp "dir" "/etc/neotags/skills" -}}
 {{- $_ := set $cfg "skillPacks" $sp -}}
 {{- end -}}
+{{- if (.Values.admissionCases).configMap -}}
+{{- $adm := default dict $cfg.admission -}}
+{{- $_ := set $adm "cases" (dict "dir" "/etc/neotags/admission-cases") -}}
+{{- $_ := set $cfg "admission" $adm -}}
+{{- end -}}
 {{- if .Values.executor.enabled -}}
 {{- /* Merged over config.sandbox (keeps e.g. queueTimeoutSec); the client's slots follow the executor's limit. */}}
 {{- $sb := default dict $cfg.sandbox -}}

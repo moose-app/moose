@@ -11,8 +11,8 @@ const Case = z.object({
   status: z.enum(["candidate", "active", "retired"]),
   match: z.object({ alert: z.string().min(1), labels: z.record(z.string(), z.string()).default({}) }),
   note: z.string().min(1).max(300),
-  // After this time (RFC 3339) the case no longer matches.
-  expires_at: z.iso.datetime({ offset: true }).optional(),
+  // After this time (RFC 3339) the case no longer matches. Required: a case also holds a rise in level.
+  expires_at: z.iso.datetime({ offset: true }),
 });
 export type Case = z.infer<typeof Case>;
 
@@ -32,7 +32,7 @@ export function matchCase(cases: readonly Case[], alertName: string, labels: Rec
   return cases.find(
     (c) =>
       c.status === "active" &&
-      (!c.expires_at || Date.parse(c.expires_at) > now) &&
+      Date.parse(c.expires_at) > now &&
       c.match.alert === alertName &&
       Object.entries(c.match.labels).every(([k, v]) => labels[k] === v),
   );

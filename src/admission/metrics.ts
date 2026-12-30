@@ -1,4 +1,4 @@
-import type { Source, Verdict } from "./schema.js";
+import type { Reason, Source, Verdict } from "./schema.js";
 
 // The admission metrics of GET /metrics (docs/design/013 §5); every label value is from a fixed set.
 
@@ -12,8 +12,8 @@ export class AdmissionMetrics {
   private tripwire = 0;
   private duration = new Map<Source, { counts: number[]; sum: number; n: number }>();
 
-  decided(verdict: Verdict, source: Source, mode: string, groups = 1): void {
-    const k = `verdict="${verdict}",source="${source}",mode="${mode}"`;
+  decided(verdict: Verdict, reason: Reason, source: Source, mode: string, groups = 1): void {
+    const k = `verdict="${verdict}",reason="${reason}",source="${source}",mode="${mode}"`;
     this.decisions.set(k, (this.decisions.get(k) ?? 0) + groups);
   }
 
@@ -35,7 +35,7 @@ export class AdmissionMetrics {
 
   render(): string[] {
     return [
-      "# HELP neotags_admission_decisions_total Admission decisions (one per group), by verdict, source and the caller's mode.",
+      "# HELP neotags_admission_decisions_total Admission decisions (one per group), by verdict, reason, source and the caller's mode.",
       "# TYPE neotags_admission_decisions_total counter",
       ...[...this.decisions].map(([k, n]) => `neotags_admission_decisions_total{${k}} ${n}`),
       "# HELP neotags_admission_duration_seconds Time to answer an admission request, by the source of its verdicts.",
