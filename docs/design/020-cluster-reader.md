@@ -1,6 +1,6 @@
 # Moose — Design 020: Read-only cluster component
 
-Status: **built** (reader, queue, `k8s_read`, chart); not yet run on a real cluster (§8) · Date: 2026-12-26 · Builds on: 004 (shared state), 006 (alert triage), 015 (the relay port)
+Status: **built** (reader, queue, `k8s_read`, chart); not yet run on a real cluster (§8) · Date: 2026-12-26 · Builds on: 004 (shared state), 006 (alert triage), the relay port (`peerRelay.port`)
 
 Triage and later checks need the live state of a Kubernetes cluster: which Pods are not ready, why a rollout is stuck, the last log lines before a restart. A kubeconfig or a management-plane API key in the bot would give one shared service read access to every cluster at once, and is not allowed. So each cluster runs a small **reader** with its own ServiceAccount. It dials out to the bot, and the bot can ask it only a fixed set of questions.
 
@@ -12,7 +12,7 @@ Triage and later checks need the live state of a Kubernetes cluster: which Pods 
 | R2 | The query set is code on both sides, not a proxy: no field carries an API path, a verb or a resource name. |
 | R3 | Results are built from picked fields. What is not picked (environment variables, commands, arguments, volumes, annotations) cannot leak, so nothing has to be stripped. |
 | R4 | Missing data is an explicit answer ("unavailable: no data from cluster X"), and a triage reply that lacks it says so by code. |
-| R5 | It shares the relay **port** and its public edge with peers (015 §5.3), but not the peer task protocol: a query is a read that lives 10 s, so there are no leases, events, heartbeats or files. |
+| R5 | It shares the relay **port** and its public edge with the runners, action executors and connectors that dial out (026 §3), but nothing else: a query is a read that lives 10 s, so there are no leases, events, heartbeats or files. |
 
 ## 2. Shape
 
@@ -60,7 +60,7 @@ Redaction (`integrations/redact.ts`) runs in the reader before a result leaves t
 
 - **Keys**: one Bearer key per cluster, at least 32 characters, different from every other key the bot accepts, plus an optional next key for a rotation; compared in constant time. The key decides the cluster and every store key contains the cluster, so a key cannot see another cluster's queries or answer them.
 - **Replicas**: a run waits on one Pod while the reader polls another. With Redis: a list per cluster and a key per query and per result, all with a TTL; handing out is `LPOP`, taking a result is one script. A query is handed out at most once; one lost on the way ends as "unavailable" for its run, which may ask again.
-- **No memory fallback** when Redis is configured and failing (as 015 §5.4): polls get 503, `k8s_read` answers "unavailable", and `moose_shared_state_errors_total{op="cluster_read"}` counts it. Without Redis: memory and one replica, as the chart enforces.
+- **No memory fallback** when Redis is configured and failing (as the query store, [004 §6](004-shared-state.md#6-query-store-for-the-relay-port)): polls get 503, `k8s_read` answers "unavailable", and `moose_shared_state_errors_total{op="cluster_read"}` counts it. Without Redis: memory and one replica, as the chart enforces.
 - **Liveness**: a cluster is up while its reader has polled in the last 60 s. When it is not, `k8s_read` answers at once.
 
 ## 5. The tool

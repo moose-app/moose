@@ -1,4 +1,4 @@
-# Agent runs: tools, sandbox, peers and clusters
+# Agent runs: tools, sandbox, team agents and clusters
 
 What an agent run (agent routes, the O2 panel, triage, routines) can reach.
 
@@ -31,38 +31,40 @@ Every execution passes the sandbox guard first (`src/guardrails/sandbox.ts`), in
 
 Each execution, refused or not, writes one `sandbox_exec` audit log line with the pack, tool, declared hosts and credential names, the outcome (a refusal's rule or error code), exit code, duration and the wait for a slot (`queueMs`, `busyRetries`; also `moose.sandbox.queue_ms` / `busy_retries` on the `execute_tool` span), never arguments, input, output or the refusal's text. A run gets the `run_skill_command` tool only when the backend is `local` and one of its packs declares tools. A non-zero exit is returned as an answer (`[exit code 1]`); only a timeout or a signal is a tool error. Its output is redacted and cut at `agent.toolOutputChars`. The executor is created when agent runs start.
 
-## Team agents (peers)
+## Team agents (A2A)
 
-With `peers` configured, an agent run can consult another team's agent ([docs/design/015-peer-agents.md](design/015-peer-agents.md)). The team's agent dials out to a relay on the bot's own port `peerRelay.port` (3002), with its own Service and its own route on the public edge; port 3001 stays in-cluster.
+With `a2a.agents` configured, an agent run can ask another team's agent directly ([docs/design/031-direct-a2a.md](design/031-direct-a2a.md)). Moose makes every call over A2A 1.0 (JSON-RPC over HTTPS; plain HTTP only inside the cluster or on the same host): the agent needs no address, key or port of Moose's, and there is no route for it on the relay port. Agent cards are not read: each agent's `description` and `notFor` are reviewed text from the configuration.
 
-`mode: [consult]` offers `ask_peer` in every agent run that answers a person — triage runs, the O2 panel and Slack routes — on the `entries` the peer allows (`triage`, `slack`, `o2`; job runs never). A Slack route that lists an MCP server with `auth: requester` gets no peers: it acts as the asking user, and its data must not go to another team's agent. On Slack routes and triage, `allowedChannels` / `allowedDmUsers` limit where a peer is offered; the O2 panel ignores both (`Delegator.allowed` returns true for `o2` before reading either list), so drop `o2` from `entries` to keep a peer out of the O2 panel.
+`ask_agent {agent, question}` is offered in runs by `entries` (`triage`, `slack`, `o2`; job runs never): triage's full run, Slack agent routes and the O2 panel. Never a Slack route that lists an MCP server with `auth: requester` (its data must not leave) and never a routine. On Slack routes and triage, `allowedChannels` / `allowedDmUsers` limit where the agent is offered; the O2 panel ignores both, so drop `o2` from `entries` to keep an agent out of the O2 panel.
 
-`mode: [delegate]` makes the peer a router route (with `state: shadow` the router's picks are logged without acting). That route is available only while the peer is `on` or `shadow`, `entries` includes `slack` (O2 and triage have no Slack channel to answer in), and `allowedChannels` / `allowedDmUsers` open the place.
+`mode: [delegate]` also makes the agent a router route, when `entries` includes `slack` (its description and `notFor` are in the router prompt): an agent run whose only tool is `ask_agent` for that agent. `mode: [consult]` (the default) only offers the tool inside runs.
 
 ```yaml
-peers:
-  networking:                  # lowercase name, not a route name
-    displayName: Networking agent
-    owner: { team: networking, slack: C0123456789 }   # team contact
-    description: Answers questions about the team's networks and services.
-    keyFromEnv: PEER_NETWORKING_KEY          # >= 32 chars, distinct per peer; _NEXT optional
-    skills: [qa, path, topology, versions]
-    entries: [triage, slack, o2]   # run sources that offer ask_peer (job runs never); a delegate route needs slack
-    mode: [consult]            # consult: ask_peer in runs; delegate: the peer as a router route (both allowed)
-    state: "on"                # quote it: off | shadow | on
-    allowedChannels: [C0123456789]   # Slack routes, triage and the delegate route, not the O2 panel (drop o2 from entries instead)
-    allowedDmUsers: []         # DM users it is offered to; empty with allowedChannels: wherever the bot is
+a2a:
+  agents:
+    networking:                  # lowercase name, not a route name; also the delegate route
+      displayName: Networking agent
+      description: Answers questions about the team's networks and services.
+      notFor: "…"                # reviewed, optional
+      url: https://agent.example.com
+      tokenFromEnv: A2A_NETWORKING_TOKEN   # optional: sent as a Bearer token, from this env var
+      entries: [triage, slack, o2]   # run sources that offer ask_agent (job runs never); a delegate route needs slack
+      mode: [delegate, consult]      # consult: ask_agent in runs; delegate: also a router route
+      allowedChannels: []        # Slack routes and triage only; both lists empty: everywhere
+      allowedDmUsers: []         # DM users it is offered to; with either list set, a DM not in this one is closed
+      timeoutSec: 1200           # 15..3600, also at most what is left of the run less 10 s
+      lateAnswers: true          # needs database; keeps a Slack thread's question going after its run
 peerRelay:
-  port: 3002
-  signingKeyFromEnv: PEER_RELAY_SIGNING_KEY  # openssl genpkey -algorithm ed25519
-  maxQueued: 20               # queued tasks per peer and kind; beyond it submit answers busy
+  port: 3002                     # the relay port for the components that dial out (runners, clusters, executors, connectors, extensions), not for agents
+  pullWaitSec: 20
 ```
 
-- Each peer authenticates with its own key (`PEER_<NAME>_KEY`, e.g. `PEER_NETWORKING_KEY`, plus `PEER_<NAME>_KEY_NEXT` during a rotation); the key is at least 32 characters and distinct from every other peer key and the bot's other keys.
-- The relay signs each task's requester as an EdDSA (Ed25519) JWT, published as a JWKS on the relay port. Make the PKCS#8 PEM key with `openssl genpkey -algorithm ed25519` and put it in `PEER_RELAY_SIGNING_KEY` in `moose-secrets`; `PEER_RELAY_SIGNING_KEY_NEXT` is optional for rotation. On the team side, the module needs `PEER_KEY` and `PEER_RELAY_URL` (015 §10).
-- `triage.channelPacks` gives a team's channels the triage pack that says which questions to ask. Answers enter the triage ledger as `agent` trust, and a verdict with no observed entry is capped at `confidence: "low"`.
-- The peer task store lives in Redis and has no memory fallback: with Redis configured and failing, `ask_peer` answers unavailable and the relay answers 503. Without Redis, it runs in memory on one replica (`docs/design/004-shared-state.md` §6).
-- Metrics: `/metrics` on port 3001 gains `moose_peer_*` series; the relay port serves no metrics. The example config documents every key under `peers` and `peerRelay` (`config/moose.example.yaml`).
+- `ask_agent` takes at most 4 questions per run, none twice, one at a time; under 15 seconds left in the run the question is not sent. `SendMessage` with `returnImmediately`, then `GetTask` after 1, 2, 3 and then every 5 seconds; `CancelTask` when the run ends or runs out of time. Each request has 15 seconds and 1 MB; a redirect is an error. Later questions of a run continue the `contextId` the agent opened, and what it asked for goes to the task that asked (`taskId`).
+- An answer is text and data parts, at most 16 KB. Files are not fetched and the answer says so. `INPUT_REQUIRED` gives the model the agent's question to pass to the user; `AUTH_REQUIRED` counts as a failure.
+- Answers are fenced as untrusted text (`<peer_answer … untrusted="true">`), redacted and mention-neutralised, and carry the agent's display name. In the triage ledger an answer is an `agent`-trust entry (`source` `peer:<name>`): a claim, never an observation, and a verdict with no resolving observed entry is capped at `confidence: "low"`.
+- With `lateAnswers: true` and a database, a question from a Slack thread still open at the run's end is kept in `a2a_tasks` (PostgreSQL): every Pod asks the agent every 15 seconds, for the first time after a minute; the end is recorded and the thread woken in one transaction; the post names the agent and says its answer is not verified, and the message is marked relayed (`src/replies/relayed.ts`). Private replies, the O2 panel and triage have no late answers.
+- The agent is not told who asks (design 031 A5), so the allowlists are by who may read its answers. `triage.channelPacks` gives a team's channels the triage pack that says which questions to ask of its agent.
+- Metrics: `moose_a2a_tasks_total{agent, outcome}` (outcomes `completed`, `input_required`, `failed`, `timeout`, `canceled`, `late`, `late_answered`, `late_failed`); spans `invoke_agent <agent>` under `peer_submit <agent>`, and the run spans carry `moose.peer.offered` and `moose.peer.calls`. The example config documents every key under `a2a` and `peerRelay` (`config/moose.example.yaml`).
 
 ## Kubernetes clusters (read-only)
 

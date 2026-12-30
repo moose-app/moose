@@ -1,5 +1,5 @@
-// Ed25519 signing keys and their public JWKs, for the tokens that name an asking user (src/mcp/requester.ts, the peer
-// relay's src/peers/jwt.ts): each kind has a key, an issuer and claims of its own. node:crypto only.
+// Ed25519 signing keys and their public JWKs, for the tokens that name an asking user: src/mcp/requester.ts, and
+// extensions' own. Each kind has a key, an issuer and claims of its own. node:crypto only.
 
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 

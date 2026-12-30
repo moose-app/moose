@@ -186,7 +186,7 @@
       "id": "agentrt",
       "type": "backend",
       "label": "Agent runs",
-      "sublabel": "model drives · tools · ask_peer",
+      "sublabel": "model drives · tools · ask_agent",
       "pos": [
         760,
         240
@@ -398,7 +398,7 @@
       "id": "s3",
       "type": "external",
       "label": "S3 bucket",
-      "sublabel": "jobs/ · triage/ · lease · run.json · peers/",
+      "sublabel": "jobs/ · triage/ · lease · run.json",
       "pos": [
         1340,
         60
@@ -467,8 +467,8 @@
     {
       "id": "peerrelay",
       "type": "backend",
-      "label": "Peer relay",
-      "sublabel": ":3002 · peers · clusters",
+      "label": "Relay port",
+      "sublabel": ":3002 · clusters · runners · more",
       "pos": [
         635,
         495
@@ -476,20 +476,6 @@
       "size": [
         180,
         64
-      ]
-    },
-    {
-      "id": "peerstore",
-      "type": "external",
-      "label": "Peer task store",
-      "sublabel": "Redis: tasks · leases · events",
-      "pos": [
-        1340,
-        700
-      ],
-      "size": [
-        200,
-        56
       ]
     },
     {
@@ -523,8 +509,8 @@
     {
       "id": "peeragent",
       "type": "external",
-      "label": "Team agent",
-      "sublabel": "dials out · pull · events",
+      "label": "Team agents (A2A)",
+      "sublabel": "outbound · JSON-RPC",
       "pos": [
         20,
         600
@@ -534,7 +520,20 @@
         64
       ]
     },
-    {"id": "actionexecutor", "type": "external", "label": "Action executor", "sublabel": "one per cluster · restarts", "pos": [20, 790], "size": [180, 64]},
+    {
+      "id": "actionexecutor",
+      "type": "external",
+      "label": "Action executor",
+      "sublabel": "one per cluster · restarts",
+      "pos": [
+        20,
+        790
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
     {
       "id": "clusterreader",
       "type": "external",
@@ -877,20 +876,14 @@
       "id": "pr1",
       "from": "agentrt",
       "to": "peerrelay",
-      "label": "ask_peer · k8s_read"
+      "label": "k8s_read"
     },
     {
-      "id": "pr2",
-      "from": "peeragent",
-      "to": "peerrelay",
-      "label": "dials out · pull · events",
+      "id": "pr4",
+      "from": "agentrt",
+      "to": "peeragent",
+      "label": "ask_agent · A2A",
       "variant": "emphasis"
-    },
-    {
-      "id": "pr3",
-      "from": "peerrelay",
-      "to": "peerstore",
-      "label": "tasks · leases · events"
     },
     {
       "id": "h1",
@@ -901,7 +894,13 @@
       "fromSide": "right",
       "toSide": "left"
     },
-    {"id": "ax1", "from": "actionexecutor", "to": "peerrelay", "label": "versions · claim · result", "variant": "security"},
+    {
+      "id": "ax1",
+      "from": "actionexecutor",
+      "to": "peerrelay",
+      "label": "versions · claim · result",
+      "variant": "security"
+    },
     {
       "id": "cr1",
       "from": "clusterreader",
@@ -939,7 +938,7 @@
       "dot": "violet",
       "title": "Code skills vs agent runs",
       "items": [
-        "Every Slack mention is routed from one registry: code skills, triage and triage-followup, agent routes added with config only, and peer routes from `mode: delegate` peers (an agent run with only `ask_peer` for that peer; its Not for line is in the router prompt; a shadow route is excluded from fallback and re-decided without it)",
+        "Every Slack mention is routed from one registry: code skills, triage and triage-followup, agent routes added with config only, and delegate routes from A2A agents with `mode: [delegate]` (an agent run with only `ask_agent` for that agent; its Not for line is in the router prompt)",
         "kb-collect and ticket-create call the LLM client, Onyx or Jira and Notifier directly: no agent loop needed; Jira is written only by a click",
         "The O2 assistant runs a pi Agent per question (RunManager: queue, per-session lock, budgets, drain)",
         "Every agent tool call passes a code-side guard first: MCP Tool Guard, or the sandbox guard for skill-pack commands"
@@ -966,9 +965,7 @@
         "Routine periods: fire answers 202 and runs the period in the background under an S3 lease (renewed, taken over once expired); run.json per step; pipeline engine runs a routine type's steps in the sandbox around one classify run",
         "Outbox: each Slack target as a message then its files in the thread, Confluence page in a month folder with attachments; every step recorded in delivered.json so a retry only does what is left; owner failure notices",
         "Alert triage: O2's o2_alert message metadata (exact), or an O2 alert another bot posted, read from its text and its O2 link, starts one triage per firing (or @bot triage in its thread, on request), answers follow-up questions in its thread with the triage's memory and new O2 queries, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), a short reply (verdict and summary, problem, cause, impact, next steps) in the channel's language (en, zh) with evidence as numbered O2 short links built from what ran (logs, metrics, alert pages), 👍/👎 ratings and run records under triage/ in S3, and one trace per triage (both runs and the ratings under a root with the alert and verdict) for evals",
-        "Peer agents (:3002, teams dial out): pull with leases, an EdDSA signed requester with JWKS, file uploads; the peer task store in Redis with no memory fallback; ask_peer offered through RunInput.peers in every agent run that answers a person (Slack agent routes except requester routes, O2 panel, triage full run; job runs never), gated by the peer's entries, mode, state and place allowlists (allowedChannels, allowedDmUsers); budgets 4 calls and 2 qa, params checked against the card's schema, sequential; chat prompt rule (ask the domain's team, say which facts come from it) vs triage evidence-first rule (ledger agent-trust entry, verdict confidence capped at low); triage.channelPacks",
-        "Peer routes and shadow: one agent route per mode: delegate peer, run with only ask_peer for it; a shadow route is never a fallback, a pick is logged and counted mode=shadow, removed and the router decides again; moose_route_decisions_total{route, mode}, moose_peer_offered_runs_total{peer, source}, run span moose.peer.offered/.calls",
-        "Peer images: up to 4 deduped PNG/JPEG (magic bytes) from a peer answer posted in the Slack thread after the reply (Notifier.upload via files.uploadV2, bytes from S3), once per triage firing and thread; a reply that cannot carry files (ephemeral Slack reply, O2 panel) collects no images and the model is told the attached images cannot be shown here; X-File-Name and file.name must match ^[A-Za-z0-9._-]{1,100}$",
+        "Team agents (A2A, design 031): a2a.agents config with reviewed description/notFor, url, optional tokenFromEnv, entries, mode, allowedChannels, allowedDmUsers, timeoutSec, lateAnswers; ask_agent {agent, question} offered in Slack agent routes (except auth: requester routes), the O2 panel and triage full runs by entries/allowlists, never routines; JSON-RPC over HTTPS SendMessage with returnImmediately, GetTask after 1, 2, 3 and then every 5 s, CancelTask; 15 s and 1 MB per request, redirect error, 16 KB answers, files not fetched, INPUT_REQUIRED passes the agent's question, AUTH_REQUIRED fails; at most 4 questions per run, none twice, one at a time; mode: [delegate] also a router route (named as the agent); answers fenced untrusted, redacted, mention-neutralised, carry the agent's name; triage ledger agent trust, verdict confidence capped at low; late answers with lateAnswers: true and a database: a2a_tasks in PostgreSQL, polled every 15 s first after a minute, end recorded and thread woken in one transaction, post marked relayed; moose_a2a_tasks_total{agent, outcome}, spans moose.peer.offered/.calls and invoke_agent <agent>; triage.channelPacks",
         "Job runners (runner/, its own build, outside the bot): the coding runner runs a harness (Pi) on a checkout under limits, takes the patch with git and re-runs the checks on a clean checkout; the harness is untrusted (docs/design/021). The review runner runs the headless review engine, and the bot decides what of its result is posted; a command runner, the same build, has it answer `ask` about a change (docs/code-review.md)",
         "PostgreSQL layer: pool, transactions, migrations run by their own job and account, a schema check, and the contracts of the inbox, reply outbox, timers, sessions, jobs and write controls; nothing is stored in it yet (docs/database.md)",
         "Read-only cluster access: a reader per cluster dials out to the relay port; k8s_read asks it a fixed set of queries, and a triage reply names a cluster it got no data from (docs/design/020)"
@@ -981,7 +978,7 @@
         "Live verification: Slack, Onyx and the O2 assistant end to end",
         "Slack answers on the Agent runtime; alert triage's grouping, memory and helper runs (design 006)",
         "Routines on alert webhooks; questions about code outside a merge or pull request; code changes on GitHub",
-        "Peer agents next: site runners (design 015 §11), write skills, Slack buttons for INPUT_REQUIRED (relay-side delivery states stay reserved)"
+        "Team agents (A2A) next: agent cards, streaming, push notifications, files, handing over an investigation (docs/design/031 §6)"
       ]
     }
   ]

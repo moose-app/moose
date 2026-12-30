@@ -207,29 +207,9 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     tripwire: { windowSec: 600, maxSuppressRatio: 0.5, minSamples: 20 }
 #     storm: { windowSec: 300, maxPerCluster: 30 }
 #     holdout: { ratio: 0.02 }       # 0-0.05; 0: never sample
-# peers:                          # peer agents the bot can consult through the relay (docs/design/015-peer-agents.md)
-#                                 # a peer not off needs its keyFromEnv (32+ chars) and peerRelay.signingKeyFromEnv set in env
-#   networking:                   # lowercase name, not a route name
-#     displayName: Networking agent
-#     owner: { team: networking, slack: C0123456789 }   # team contact
-#     keyFromEnv: PEER_NETWORKING_KEY                   # >= 32 chars; PEER_NETWORKING_KEY_NEXT optional (nextKeyFromEnv)
-#     description: >-           # what the router reads (reviewed text, never the agent card's)
-#       Whether traffic between two addresses gets through and where it is dropped, tenant or VPC topology,
-#       network component versions, and networking design or code questions.
-#     notFor: "Kubernetes networking, DNS, logs or metrics of a service, storage"
-#     skills: [qa, path, topology, versions]
-#     entries: [triage, slack, o2]   # run sources that offer ask_peer (job runs never); a delegate route needs slack in it
-#     mode: [consult]           # consult: ask_peer in runs; delegate: the peer as a router route (both allowed)
-#     state: "off"              # quote it: off | shadow | on (shadow logs the router's picks without acting;
-#                               # on offers consult and the route live; not off needs the relay key env)
-#     allowedChannels: []       # where it is offered; not the O2 panel (drop o2 from entries to keep it out); empty with allowedDmUsers: wherever the bot is
-#     allowedDmUsers: []        # DM users it is offered to; empty with allowedChannels: wherever the bot is
-#     shareThread: false
-#     timeoutSec: 1200
-#     queueWaitSec: { default: 60, qa: 300 }
 # a2a:                            # other teams' agents that Moose calls itself, over A2A 1.0 (docs/design/031)
 #   agents:
-#     storage:                    # lowercase name, no route's and no peer's
+#     storage:                    # lowercase name, no route's
 #       displayName: Storage agent
 #       description: >-           # reviewed text for the model and the router, never the agent card's
 #         Design, configuration and code of the storage service, and what a release of it changed.
@@ -254,7 +234,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #       argAllow: {}              # per tool, parameter -> exact values [{ manage_rules: { operation: [list, get] } }]
 #       argPatternAllow: {}       # per tool, parameter -> allowed path patterns [{ gateway_get: { path: ["/api/v1/items/", "/api/{kind}/{id}"] } }]
 #   requester:                    # signing for servers with auth: requester
-#     issuer: moose-requester     # JWT iss; default bot.name; must differ from the peer relay's issuer
+#     issuer: moose-requester     # JWT iss; default bot.name; no other token may carry it
 #     tokenTtlSec: 30             # JWT lifetime in seconds (exp - iat), 5..60; default 30
 #     emailDomains: []            # allowed email domains e.g. [example.com]; required (non-empty) when any server has
 #                                 # auth: requester; matched on the domain of the email in the asker's Slack profile
@@ -263,15 +243,12 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   connectTimeoutSec: 10
 #   callTimeoutSec: 60
 #   reconnectMaxSec: 300
-# peerRelay:                      # relay port and signing key (required when a peer is not off)
+# peerRelay:                      # the relay port: cluster readers, job runners, action executors, connectors and
+#                                 # extensions' callers dial out to it
 #   port: 3002                    # must differ from slack.port and o2Gateway.port
-#   issuer: moose                 # JWT iss; default bot.name
-#   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY        # PKCS#8 PEM Ed25519 (openssl genpkey -algorithm ed25519)
-#   nextSigningKeyFromEnv: PEER_RELAY_SIGNING_KEY_NEXT   # optional, for rotation
 #   pullWaitSec: 20               # <= 25, under the proxy read timeout
-#   maxQueued: 20                 # queued tasks per peer and kind; beyond it submit answers busy
 # clusterReaders:                 # read-only access to Kubernetes clusters (docs/design/020-cluster-reader.md): each cluster's
-#                                 # reader (deploy/helm/cluster-reader) dials out to peerRelay.port; no signing key needed for these
+#                                 # reader (deploy/helm/cluster-reader) dials out to peerRelay.port
 #   entries: [triage]             # run sources that get the k8s_read tool: o2 | slack | job | triage
 #   clusters: {}                  # off while empty; one entry per cluster, for example
 #                                 # cluster-a:
@@ -366,6 +343,5 @@ telemetry:               # LLM traces over OTLP/HTTP (OpenObserve, Langfuse, an 
 logLevel: info
 # Secrets come from env: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN instead with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with jira.baseUrl), LLM_API_KEY (optional if the gateway needs none),
 # O2_AGENT_API_KEY (with o2Gateway.enabled), each jobsApi caller's keyFromEnv (with jobsApi.enabled), admission.keyFromEnv (with admission.enabled),
-# redis.urlFromEnv (with redis), database.urlFromEnv (with database), each jobQueue runner's keyFromEnv/nextKeyFromEnv, each a2a agent's tokenFromEnv, each peer's keyFromEnv/nextKeyFromEnv (with a peer not off), peerRelay.signingKeyFromEnv/nextSigningKeyFromEnv
-# (with a peer not off; Ed25519 PKCS#8 PEM), MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
-# entry auth: requester; Ed25519 PKCS#8 PEM, a different key from the peer relay's).
+# redis.urlFromEnv (with redis), database.urlFromEnv (with database), each jobQueue runner's keyFromEnv/nextKeyFromEnv, each a2a agent's tokenFromEnv, MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
+# entry auth: requester; Ed25519 PKCS#8 PEM).

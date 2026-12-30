@@ -1,4 +1,4 @@
-// Joins the peer sources (built-in relay, A2A, extensions) into one consult for a run (docs/design/031). A source that
+// Joins the peer sources (A2A, extensions) into one consult for a run (docs/design/031). A source that
 // is down or slow to resolve is left out and logged, so one unreachable transport never hides the others.
 
 import type { Logger } from "pino";

@@ -1,6 +1,6 @@
 # Moose — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
@@ -11,7 +11,7 @@ PostgreSQL is the source of truth for process state: the event inbox, sessions a
 | Store | Holds | When it fails |
 |---|---|---|
 | **PostgreSQL** | Process state (above) | Asynchronous entries answer with an error, and the sender retries or a reconciliation picks the event up; no job is created, claimed or completed; every production action that needs approval stops |
-| **Redis** | Caches and hot state: admission verdicts, triage's hot state, peer tasks, dedupe of paths that do not go through the inbox, locks of runs that write to no session | 004's rules |
+| **Redis** | Caches and hot state: admission verdicts, triage's hot state, query queues for the relay port, dedupe of paths that do not go through the inbox, locks of runs that write to no session | 004's rules |
 | **S3** | Large or append-only content: full evidence output, run records, patches, report attachments, routine leases and period records (003) | No new finding that cannot be backed by evidence; admission still lets alerts through |
 | **Onyx** | Searchable knowledge | The answer says the knowledge base is unavailable |
 
@@ -39,7 +39,7 @@ A key belongs to one session; a new key for the same matter joins it.
 
 A **task** is something to be followed to completion, with a state, an owner and a next step. A session has at most one, and an ordinary question creates none. Code derives its state from the records; a model cannot set it.
 
-A **job** is one coding or review execution, queued in PostgreSQL and claimed by a runner outside Moose's process: coding jobs by the runner on a coding host (§4), review jobs by the runner in the review Pod. No runner connects to PostgreSQL: it claims, renews its lease and returns results through routes of their own on the relay port (015 §5.3), with its own key, limited to its kind of job; the internal API of 003 stays in-cluster.
+A **job** is one coding or review execution, queued in PostgreSQL and claimed by a runner outside Moose's process: coding jobs by the runner on a coding host (§4), review jobs by the runner in the review Pod. No runner connects to PostgreSQL: it claims, renews its lease and returns results through routes of their own on the relay port (026 §3), with its own key, limited to its kind of job; the internal API of 003 stays in-cluster.
 
 A job gets only text that the whole audience of its repo may read, since what it writes reaches that audience: its goal, evidence and anything else from the session (014 §15.3). When the run that delegates it has read a narrower source, the requester approves that text before the job starts.
 
@@ -70,8 +70,7 @@ Runners `POST` under `/runners/v1/` with their key (`jobQueue.runners`: a name, 
 | §5: a ledger entry's `ref` is the S3 key of the full output | **Kept.** The entries themselves are indexed in PostgreSQL |
 | §4: the work object, its keys and binding rules | **Kept**; this is the session |
 | §6 and §10: a `write` provider needs an approval step first | **Kept**, with one exception, adopted from 018 §8: for coding jobs, code pushes the job's own branch and opens a merge request without that step, and the person who merges is the approval. A public repo is not excepted: a person approves the diff before the push |
-| §15: code review is another team's peer agent with its own entry, a read-only context server serves it, and changes are keyed `change:{host}:{repo}:{number}` | **Replaced.** Code review is Moose's own capability: review jobs in the queue of §4, a GitLab entry, the merge request key of §2. No peer registration or context server is needed for it. **Kept** from §15.3: a review comment may be read by more people than the source of a fact, so nothing from a narrower audience (a private channel, restricted KB content) goes into one (§4) |
-| 015's peer task store in Redis | **Kept** |
+| §15: code review is another team's agent with its own entry, a read-only context server serves it, and changes are keyed `change:{host}:{repo}:{number}` | **Replaced.** Code review is Moose's own capability: review jobs in the queue of §4, a GitLab entry, the merge request key of §2. No agent registration or context server is needed for it. **Kept** from §15.3: a review comment may be read by more people than the source of a fact, so nothing from a narrower audience (a private channel, restricted KB content) goes into one (§4) |
 
 ## 4. Coding jobs
 

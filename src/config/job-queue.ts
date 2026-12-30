@@ -6,7 +6,7 @@ import { JOB_HOSTS } from "../store/jobs.js";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RUNNER_NAME = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
-/** As for peer keys: a short, guessable key is refused at startup. */
+/** So that a short, guessable key is refused at startup. */
 const KEY_MIN_CHARS = 32;
 
 export const jobQueueSchema = z

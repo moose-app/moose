@@ -185,7 +185,7 @@ export function agentRoute(
         const sessionId = `${task.reply.channel}:${anchor}`;
         // For traces only; the lookup falls back to the id itself and never fails the run.
         const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
-        // Peers: every agent route is offered ask_peer except a requester route, whose run holds data fetched as the
+        // Peers: every agent route is offered other teams' agents except a requester route, whose run holds data fetched as the
         // asker and must not send it to another team's agent. The thread's session keeps one peer context across runs.
         const threadTs = task.reply.threadTs ?? task.triggerTs;
         const peerPlace: PeerPlace = {
@@ -224,7 +224,7 @@ export function agentRoute(
         const r = await submitted.run.result;
         deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls, peerCalls: r.peerCalls ?? 0 }, "agent route answered");
         const peerImages = r.peerImages ?? [];
-        // Slack cannot attach files to an ephemeral message; ask_peer already told the model its images cannot be shown here.
+        // Slack cannot attach files to an ephemeral message; the agent's tool already told the model its images cannot be shown here.
         const answer = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
         const fallback = toMrkdwn(answer);
         if (!fallback) return await say("I couldn't put an answer together.");

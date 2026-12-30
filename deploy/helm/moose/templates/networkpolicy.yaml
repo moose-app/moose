@@ -46,8 +46,8 @@ spec:
         - { port: {{ include "moose.o2Port" . }}, protocol: TCP }
     {{- end }}
     {{- if include "moose.peerRelayEnabled" . }}
-    {{- /* An empty `from` would let every source in; the relay is the one port peers reach from outside. */}}
-    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge or the peers' egress) while a peer is not off, a cluster reader, action executor, job runner or connector is configured, or peerRelay.extensionPaths is set" }}{{ end }}
+    {{- /* An empty `from` would let every source in; the relay is the one port reached from outside. */}}
+    {{- if not .Values.networkPolicy.peerRelay }}{{ fail "networkPolicy.peerRelay needs at least one peer (the edge, or the egress of what dials in) while a cluster reader, action executor, job runner or connector is configured, or peerRelay.extensionPaths is set" }}{{ end }}
     - from: {{- toYaml .Values.networkPolicy.peerRelay | nindent 8 }}
       ports:
         - { port: {{ include "moose.peerRelayPort" . }}, protocol: TCP }

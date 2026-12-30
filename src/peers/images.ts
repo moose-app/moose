@@ -1,4 +1,4 @@
-// Posts the images a peer attached to its answer into the Slack thread (docs/design/015-peer-agents.md §3.2).
+// Posts the images a peer attached to its answer into the Slack thread (docs/design/031).
 // Every image is checked by its magic bytes before upload; any failure is one warning per image and the rest continue.
 
 import type { Logger } from "pino";

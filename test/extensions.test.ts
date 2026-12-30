@@ -293,7 +293,7 @@ describe("what an extension plugs in besides the API port", () => {
   });
 
   it("does not let an extension take the name of a built-in part", async () => {
-    for (const name of ["a2a", "relay"]) await expect(checkExtensions([ext(name)], {})).rejects.toThrow("taken by a part of the bot");
+    await expect(checkExtensions([ext("a2a")], {})).rejects.toThrow("taken by a part of the bot");
   });
 
   it("tells an extension which keys name another caller already", async () => {

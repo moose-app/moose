@@ -72,15 +72,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (include "moose.o2Enabled" .) (include "moose.jobsApiEnabled" .) (include "moose.tasksApiEnabled" .) -}}true{{- end -}}
 {{- end }}
 
-{{/* True when any config.peers entry has a state other than "off" (absent means off). */}}
-{{- define "moose.peersEnabled" -}}
-{{- range $name, $peer := (.Values.config.peers | default dict) -}}
-{{- if kindIs "map" $peer -}}
-{{- $state := get $peer "state" -}}
-{{- /* YAML reads an unquoted on/off as a bool; the app needs the string, so fail early with the fix. */}}
-{{- if kindIs "bool" $state -}}
-{{- fail (printf "config.peers.%s.state is a YAML boolean (%v): quote it as state: \"on\" or \"off\" (or \"shadow\")" $name $state) -}}
-{{- else if ne (toString (default "off" $state)) "off" -}}true{{- end -}}
+{{/* What versions 0.1 and 0.2 had: the bot refuses it at its start, and the render says so first. */}}
+{{- define "moose.refuseRelayForAgents" -}}
+{{- if .Values.config.peers -}}
+{{- fail "config.peers: this version has no relay for other teams' agents (docs/deployment.md, \"Upgrading from 0.2\")" -}}
+{{- end -}}
+{{- range $k := list "issuer" "signingKeyFromEnv" "nextSigningKeyFromEnv" "maxQueued" -}}
+{{- if hasKey (default dict $.Values.config.peerRelay) $k -}}
+{{- fail (printf "config.peerRelay.%s: this version has no relay for other teams' agents (docs/deployment.md, \"Upgrading from 0.2\")" $k) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -99,14 +98,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{/* The relay port is open while a cluster reader (config.clusterReaders.clusters), an action executor (an executor key in
 config.actions.clusters), a job runner (config.jobQueue.runners), a private network connector (config.connectors) or an
-extension path (peerRelay.extensionPaths) may connect, or any config.peers entry has a state other than "off" (absent
-means off). */}}
+extension's caller (peerRelay.extensionPaths) may connect. */}}
 {{- define "moose.peerRelayEnabled" -}}
 {{- if include "moose.actionExecutorsEnabled" . -}}true{{- end -}}
 {{- if include "moose.clusterReadersEnabled" . -}}true{{- end -}}
 {{- if include "moose.jobRunnersEnabled" . -}}true{{- end -}}
 {{- if include "moose.connectorsEnabled" . -}}true{{- end -}}
-{{- if include "moose.peersEnabled" . -}}true{{- end -}}
 {{- include "moose.checkExtensionRelayPaths" . -}}
 {{- if (default dict .Values.peerRelay).extensionPaths -}}true{{- end -}}
 {{- end }}
@@ -149,10 +146,8 @@ runs and hold their Slack task until the run answers, so shutdown drains for age
 {{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "triage-group" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "incident-record" "code-change" "action" "session" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- /* An agent of another team in delegate mode is a route too, if Slack may ask it; without `entries` it may. */}}
-{{- range $state, $agents := dict "off" (.Values.config.peers | default dict) "on" ((default dict .Values.config.a2a).agents | default dict) -}}
-{{- range $name, $a := $agents -}}
-{{- if and (kindIs "map" $a) (has "delegate" ($a.mode | default list)) (has "slack" ($a.entries | default (list "slack"))) (ne (toString (default $state $a.state)) "off") -}}true{{- end -}}
-{{- end -}}
+{{- range $name, $a := ((default dict .Values.config.a2a).agents | default dict) -}}
+{{- if and (has "delegate" ($a.mode | default list)) (has "slack" ($a.entries | default (list "slack"))) -}}true{{- end -}}
 {{- end -}}
 {{- /* What an extension reaches over the relay port may be such a route, and the chart cannot read its configuration. */}}
 {{- if (default dict .Values.peerRelay).extensionPaths -}}true{{- end -}}

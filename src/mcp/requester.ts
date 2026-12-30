@@ -1,6 +1,6 @@
 // Per-request requester JWTs for MCP servers configured with `auth: "requester"`. The token names the person
-// behind one MCP call so the server can act as them; it shares only the Ed25519 key/JWK primitives with the
-// peer relay's requester token (src/peers/jwt.ts) and uses a separate key, issuer and claim shape.
+// behind one MCP call so the server can act as them; its issuer and key are
+// its own: no other token may pass for one.
 
 import { randomUUID, sign as cryptoSign } from "node:crypto";
 import { keyPair, NBF_SKEW_SEC, type Jwk } from "../jwt.js";
