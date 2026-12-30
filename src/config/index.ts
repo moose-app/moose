@@ -316,7 +316,7 @@ const fileSchema = z.object({
           if (thinks && !(model.reasoning ?? llm.reasoning)) {
             ctx.addIssue({ code: "custom", path, message: `model "${entry.model}" is not a reasoning model; only effort "none" applies` });
           }
-          // Agent runs (every chain but gate and summary) stream through pi-ai, which lowers a level the model does not
+          // Agent runs (agent, job, extra chains) stream through pi-ai, which lowers a level the model does not
           // map; "max" must be mapped.
           const max = [entry.effort, entry.finalEffort].includes("max");
           if (name !== "gate" && name !== "summary" && max && typeof model.thinkingLevelMap?.max !== "string") {
@@ -803,6 +803,13 @@ const fileSchema = z.object({
   ];
   for (const [path, chain] of refs) {
     if (chain !== undefined && !chains.has(chain)) ctx.addIssue({ code: "custom", path, message: `unknown chain "${chain}" (not in llm.chains)` });
+    // The llm schema's "max" check skips gate and summary; one an agent run points at needs it too.
+    if (chain !== "gate" && chain !== "summary") continue;
+    for (const e of cfg.llm.chains?.[chain] ?? []) {
+      if ([e.effort, e.finalEffort].includes("max") && typeof cfg.llm.models[e.model]?.thinkingLevelMap?.max !== "string") {
+        ctx.addIssue({ code: "custom", path, message: `model "${e.model}" needs thinkingLevelMap.max for effort "max" in the ${chain} chain` });
+      }
+    }
   }
   for (const [name, r] of Object.entries(cfg.routines)) {
     r.mcp.forEach((m, i) => {

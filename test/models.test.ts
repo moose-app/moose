@@ -952,6 +952,12 @@ describe("named chains", () => {
     expect(issues(yaml("", two.replace("premium:", "Premium_1:")))).toEqual([["llm.chains.Premium_1", expect.stringContaining("a chain name is")]]);
   });
 
+  it("needs max mapped in a gate or summary chain an agent run points at", () => {
+    const body = two.replace("gate: [{ model: flash, effort: none }]", "gate: [{ model: sonnet, effort: max }]");
+    expect(issues(yaml("", body))).toEqual([]);
+    expect(issues(yaml("o2Gateway: { chain: gate }\n", body))).toEqual([["o2Gateway.chain", expect.stringContaining("needs thinkingLevelMap.max")]]);
+  });
+
   it("needs the key of a gateway an extra chain's model uses", () => {
     const body = two.replace("id: sonnet-model,", "id: sonnet-model, gateway: other,");
     const gw = "  gateways:\n    other: { baseUrl: http://other.test/v1, apiKeyEnv: LLM_OTHER_KEY }\n";
