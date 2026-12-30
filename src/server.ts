@@ -4,7 +4,7 @@ import { pino } from "pino";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
-import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/index.js";
+import { inputBudgetTokens, llmConfigured, loadConfig } from "./config/index.js";
 import { routinePackIssues } from "./config/routines.js";
 import { createPortServer, type PortServer, type Route } from "./entries/http.js";
 import { createInternalApi } from "./entries/internal.js";
@@ -77,7 +77,7 @@ if (llmConfigured(cfg.llm)) {
   llm = createLlm(cfg, { llmModels: g });
   routerLlm = createLlm(cfg, { role: "router", llmModels: g });
   const chains = Object.fromEntries(
-    CHAINS.map((c) => [c, g.policy.steps(c).map((s) => (s.effort ? `${s.model.id}@${s.effort}` : s.model.id))]),
+    g.policy.names().map((c) => [c, g.policy.steps(c).map((s) => (s.effort ? `${s.model.id}@${s.effort}` : s.model.id))]),
   );
   log.info({ chains }, "llm configured");
   if (cfg.llm.chains && (cfg.llm.model || cfg.llm.routerModel)) {
@@ -293,7 +293,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       key: cfg.secrets.o2AgentKey!,
       runs,
       log,
-      ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => llmModels.policy.sees("agent") } }),
+      ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: (chain: string) => llmModels.policy.sees(chain) } }),
     }).route;
     // Triage's and admission's view of the firings: the duplicate check reads what triage has reported.
     const triageState = cfg.triage.enabled ? (redis ? new RedisTriageState(redis, log) : new MemoryTriageState()) : undefined;

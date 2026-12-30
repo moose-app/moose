@@ -48,6 +48,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
         {
           description: r.description!,
           packs: r.packs!,
+          chain: r.chain,
           mcp: r.mcp,
           triggers: r.triggers.map(trigger),
           allowedChannels: r.allowedChannels,

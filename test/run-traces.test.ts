@@ -144,6 +144,26 @@ describe("agent run traces", () => {
     expect(tools[0]!.attributes).toMatchObject({ "neotags.tool.args_repaired": true });
   });
 
+  it("reports the chain a run actually used on its chat spans", async () => {
+    const named = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+  baseUrl: http://gw.test/v1
+  models:
+    flash: { id: flash-model }
+  chains:
+    agent: [{ model: flash }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+    premium: [{ model: flash }]
+`);
+    const llmModels = createLlmModels(named);
+    for (const [over, chain] of [[{ chain: "premium" }, "premium"], [{ source: "job" }, "job"], [{}, "agent"]] as const) {
+      exporter.reset();
+      const { chats } = await run([say("ok")], { input: { ...input, ...over }, runner: { llmModels } });
+      expect(chats.map((s) => s.attributes["neotags.llm.chain"])).toEqual([chain]);
+    }
+  });
+
   it("shows a run's user label as user.id and keeps the asker's id in neotags.user.id", async () => {
     const { root } = await run([say("ok")], { input: { ...input, user: "U7", userLabel: "Ada" } });
     expect(root.attributes).toMatchObject({ "user.id": "Ada", "neotags.user.id": "U7" });

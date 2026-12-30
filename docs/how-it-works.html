@@ -373,6 +373,7 @@ html { scroll-padding-top: 64px; }
           <li><b>Extra gateways, per model.</b> <code>llm.gateways.&lt;name&gt;</code> takes <code>baseUrl</code> (required URL) and <code>apiKeyEnv</code> (required env var name). Names match <code>^[a-z][a-z0-9-]*$</code>; <code>default</code> is reserved. A model in <code>llm.models</code> opts in with <code>gateway: &lt;name&gt;</code>.</li>
           <li><b>Keys only from env.</b> The config file never holds a key. Startup fails when a model names a gateway not in <code>llm.gateways</code>, or when a gateway some model uses has an empty or missing key env var. An unused gateway needs no key.</li>
           <li><b>Providers and failover.</b> Each gateway actually used gets its own provider and key; the default keeps the keyless placeholder behaviour. Chains, circuit breakers and failover still work per model, so a failing model fails over to the next model in the chain, even on another gateway. When a model's budget is used up, its breaker opens at once, and an agent run whose first request hits it starts over on the next model.</li>
+          <li><b>Chains per use.</b> Besides <code>agent</code>, <code>job</code>, <code>gate</code> and <code>summary</code>, <code>llm.chains</code> takes extra names that agent runs can be pointed at: <code>routes.&lt;name&gt;.chain</code>, <code>o2Gateway.chain</code>, <code>triage.chainByPriority</code> (automatic triage, by the alert's priority) and <code>triage.requestedChain</code> (follow-up questions and <code>@moose triage</code>). Unset means <code>agent</code>, except that <code>@moose triage</code> without <code>requestedChain</code> goes by priority; routines stay on <code>job</code>.</li>
           <li><b>Cost.</b> <code>llm.models.&lt;key&gt;.cost</code> is optional, USD per 1M tokens (<code>input</code>, <code>output</code>, <code>cacheRead</code>, <code>cacheWrite</code>), default all 0. It fills the model's price in the LLM client.</li>
           <li><b>Kubernetes.</b> Put extra gateway keys in <code>neotags-secrets</code>; the chart exposes every key in that Secret to the <code>neotags</code> container (<code>envFrom: secretRef</code>), so no chart value is needed. Name each key with the <code>LLM_</code> prefix (<code>apiKeyEnv</code> must match <code>^LLM_[A-Z0-9_]+$</code>). A gateway key can also come from AWS Secrets Manager (<code>AWS_SECRETS_MANAGER_SECRET_IDS</code>; JSON keyed by the env var name), read at startup like the other secrets.</li>
         </ul>
@@ -443,7 +444,7 @@ routes:
         <li><b>Turn on:</b> <code>o2Gateway.enabled</code> with env <code>O2_AGENT_API_KEY</code>, and <code>o2Gateway.orgs</code> mapping each O2 org to the MCP server that queries it.</li>
         <li><b>How it answers:</b> the packs in <code>agent.entries.o2</code> are in every run's system prompt.</li>
         <li><b>Whose access:</b> <code>auth: service</code> queries with the server's account; <code>auth: user</code> as the asking user, with the token the panel passes.</li>
-        <li><b>Also:</b> <code>agent.images</code> for pasted images (needs a vision model), <code>agent.wallClockSec.o2</code>, <code>o2Gateway.maxQueued</code>.</li>
+        <li><b>Also:</b> <code>agent.images</code> for pasted images (needs a vision model), <code>agent.wallClockSec.o2</code>, <code>o2Gateway.maxQueued</code>, <code>o2Gateway.chain</code> (the model chain).</li>
       </ul>
 <pre>o2Gateway:
   enabled: true
@@ -461,7 +462,7 @@ agent:
       <ul>
         <li><b>Turn on:</b> <code>triage.enabled</code>, <code>channels</code>, <code>platforms</code> (each O2 platform's base URL and its orgs' MCP servers), at least one pack in <code>agent.entries.triage</code>, <code>o2Gateway</code> or <code>jobsApi</code> enabled, and the Slack app's metadata events (<code>deploy/slack-app-manifest.yaml</code>).</li>
         <li><b>Data:</b> a run gets only the MCP server of the alert's org, from <code>triage.platforms</code>.</li>
-        <li><b>Also:</b> <code>firstLook</code> (the short first run), <code>burst</code> (an alert storm as one triage), <code>textAlerts</code> (alerts posted without metadata), <code>language</code>, <code>agent.wallClockSec.triage</code>, <code>artifacts.s3</code> for run records and ratings.</li>
+        <li><b>Also:</b> <code>firstLook</code> (the short first run), <code>burst</code> (an alert storm as one triage), <code>textAlerts</code> (alerts posted without metadata), <code>language</code>, <code>agent.wallClockSec.triage</code>, <code>artifacts.s3</code> for run records and ratings, <code>chainByPriority</code> and <code>requestedChain</code> (model chains).</li>
         <li><b>To change how it investigates,</b> edit or add a pack, mount it as in <a href="#pack-mount">Mount it</a>, and list it in the triage entry.</li>
       </ul>
 <pre>skillPacks:
@@ -742,7 +743,7 @@ const NODES = {
 
   // services
   llm:    { col: "svc", kind: "ext", name: "LLM gateway", sub: "OpenAI-compatible models",
-            what: "The remote OpenAI-compatible endpoint used for routing, summaries, answers, alert admission and agent runs. Moose keeps a chain of models per use and switches to the next one when a model keeps failing or its budget is used up (circuit breaker). A model can use an optional extra gateway (<code>llm.gateways</code>), each with its own URL and key env var." },
+            what: "The remote OpenAI-compatible endpoint used for routing, summaries, answers, alert admission and agent runs. Moose keeps a chain of models per use (config can add more and point agent runs at them) and switches to the next one when a model keeps failing or its budget is used up (circuit breaker). A model can use an optional extra gateway (<code>llm.gateways</code>), each with its own URL and key env var." },
   onyx:   { col: "svc", kind: "store", name: "Onyx knowledge base", sub: "save + search",
             what: "Where saved team knowledge lives. Searched when someone asks a question." },
   mcp:    { col: "svc", kind: "ext", name: "MCP tool servers", sub: "OpenObserve logs · metrics · alerts",

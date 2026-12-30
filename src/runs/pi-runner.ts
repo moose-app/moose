@@ -79,7 +79,7 @@ const lastAssistant =(messages: AgentMessage[]): AssistantMessage | undefined =>
 class BudgetExceededError extends RunError {}
 
 /**
- * AgentRunner on pi-agent-core. One run = one model from the agent chain (one breaker lease; if its first request
+ * AgentRunner on pi-agent-core. One run = one model from its chain (one breaker lease; if its first request
  * finds the model's budget used up, the run starts over on the next model): investigation
  * turns at the chain's `effort` with tools, then, when tools were used and `finalEffort` differs, one more turn
  * without tools at `finalEffort` that writes the answer. A budget running out (steps, time, context) ends the
@@ -88,7 +88,7 @@ class BudgetExceededError extends RunError {}
  * A run with an `outputSchema` answers through `submit_output` instead of text: the run ends at the first call that
  * validates. If the investigation ends without one, or a budget runs out, the last turn has `submit_output` as its
  * only tool. One invalid call gets its errors back to fix; a second, or no call at all, fails the run.
- * Job runs (routines) take their model from the `job` chain, every other run from `agent`.
+ * A run takes its model from `input.chain`; without one, a job run (routine) from `job`, every other from `agent`.
  */
 export class PiAgentRunner implements AgentRunner {
   /** What every non-job run sees; it depends only on startup config, so it is built once. */
@@ -101,7 +101,7 @@ export class PiAgentRunner implements AgentRunner {
 
   async run(input: RunInput, ctx: RunContext): Promise<RunOutcome> {
     const { o } = this;
-    const chain = input.source === "job" ? "job" : "agent";
+    const chain = input.chain ?? (input.source === "job" ? "job" : "agent");
     // Images go only to a model that takes them; the entry has checked that one exists and said so when not.
     const images = input.images?.length && o.llmModels.policy.sees(chain) ? input.images : undefined;
     const tried: LlmModel[] = [];
@@ -114,7 +114,7 @@ export class PiAgentRunner implements AgentRunner {
         throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
       }
       try {
-        return await this.attempt(input, ctx, picked, images);
+        return await this.attempt(input, ctx, chain, picked, images);
       } catch (err) {
         // Past the soft deadline too little time is left to investigate from the start.
         if (!(err instanceof BudgetExceededError) || ctx.signal.aborted || (o.now?.() ?? Date.now()) >= ctx.budget.softDeadline) throw err;
@@ -128,6 +128,7 @@ export class PiAgentRunner implements AgentRunner {
   private async attempt(
     input: RunInput,
     ctx: RunContext,
+    chain: string,
     { step, lease }: NonNullable<ReturnType<ModelPolicy["pick"]>>,
     images: RunInput["images"],
   ): Promise<RunOutcome> {
@@ -237,7 +238,7 @@ export class PiAgentRunner implements AgentRunner {
         // One chat span per gateway request: retries and the tool-less final turn each get their own.
         onAttempt: (attempt, request, options) => {
           const span = startChatSpan({
-            ...agentChatRequest(step.model, request, options, { captureContent, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }),
+            ...agentChatRequest(step.model, request, options, { captureContent, chain, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }),
             priced: isPriced(step.model),
           });
           return (msg) => endChatSpan(span, { msg, captureContent });

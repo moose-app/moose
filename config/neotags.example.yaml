@@ -15,6 +15,7 @@ skills:
 #   ops-check:                    # an agent route: answered by an agent run
 #     description: Check a service's health in OpenObserve   # what the router chooses by
 #     packs: [ops-check]          # in skillPacks.packs
+#     chain: premium              # its runs' model chain (llm.chains); default agent
 #     mcp: [o2-prod]              # in mcp.servers; default none. Queried as the service account
 #     triggers: ['health of .+']  # optional regexes, checked before the router's LLM
 #     allowedChannels: []         # optional: anyone in these channels may start it (its answer is posted there);
@@ -58,7 +59,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   #     apiKeyEnv: LLM_CLAUDE_API_KEY  # env var holding this gateway's key, LLM_ prefix (keys never in this file)
   # Models per use with a reasoning effort each (replaces model / routerModel when set). Chains: agent
   # (tool-using runs), job (scheduled judgements), gate (fast decisions: intent routing, alert admission), summary (summaries,
-  # kb-ask answers). Entries are tried in order; one whose breaker is open is skipped. effort: none | low |
+  # kb-ask answers). Further names are extra chains that routes.<name>.chain, o2Gateway.chain,
+  # triage.chainByPriority and triage.requestedChain point agent runs at. Entries are tried in order; one whose breaker is open is skipped. effort: none | low |
   # medium | high | max (unset = send no reasoning setting); finalEffort: last step of an agent run.
   # models:
   #   fast:
@@ -76,6 +78,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   #   job:     [{ model: fast, effort: high }]
   #   gate:    [{ model: fast, effort: none }]
   #   summary: [{ model: fast, effort: low }]
+  #   premium: [{ model: fast, effort: max }]   # any extra name
   # failover:
   #   firstTokenTimeoutSec: 30   # agent runs: a streamed request with no first token by then is retried
   #   breaker: { failures: 5, windowSec: 60, cooldownSec: 120 }   # per model; open = calls fail fast; a used-up budget opens it at once
@@ -107,7 +110,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   wallClockSec: { slack: 360, o2: 600, job: 900, triage: 600 }
 #   finalReserveSec: 90           # the last seconds of the wall clock are kept for the final answer
 #   images:                       # pasted images in the O2 panel (docs/design/012); needs a model with `vision: true`
-#     enabled: false              # in llm.models.<key> (or llm.vision) in the agent chain; checked at startup
+#     enabled: false              # in llm.models.<key> (or llm.vision) in o2Gateway.chain; checked at startup
 #     maxCount: 4
 #     maxBytes: 5242880           # per image; PNG, JPEG, WebP, GIF only, typed from the bytes
 #     maxTotalBytes: 12582912
@@ -131,6 +134,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   maxBodyKb: 4096
 #   maxHistoryChars: 48000        # earlier turns kept, newest first
 #   maxQueued: 8                  # runs waiting for a slot; beyond it O2 gets 429 turn_limit
+#   # chain: premium              # the assistant's model chain (llm.chains); default agent
 # jobsApi:                        # routines' internal API (docs/design/003-internal-run-api.md), on o2Gateway.port
 #   enabled: true                 # default false; opens the port even with the O2 entry off; in-cluster only
 #   callers:                      # Bearer key per caller, from env; the caller is the run's source
@@ -236,6 +240,9 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   channels: [C0123456789]       # alert channels, e.g. [C0123456789]; other channels' alert posts are ignored
 #   channelPacks:                 # packs only triage runs of these channels get (in skillPacks.packs)
 #     C0123456789: [networking-triage]
+#   # chainByPriority: { "1": premium }   # model chain of an automatic triage by alert priority; unlisted: agent
+#   # requestedChain: premium     # follow-up questions and `@bot triage` (over chainByPriority); unset: follow-ups
+#                                 # use agent, `@bot triage` goes by priority
 #   platforms: []                 # the O2 platforms whose alerts are triaged, by the base URL alerts carry (O2's web
 #                                 # URL), each with its orgs: O2 org -> the mcp.servers entry that queries it, e.g.
 #                                 # [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }]. Another platform's

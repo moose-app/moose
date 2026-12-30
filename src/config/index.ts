@@ -103,6 +103,9 @@ const chainEntrySchema = z.object({
 });
 const chainSchema = z.array(chainEntrySchema).min(1);
 
+// A reference to a chain: one of CHAINS or an extra name in llm.chains.
+const chainRef = z.string().min(1);
+
 // One peer agent the bot may consult through the relay (docs/design/015-peer-agents.md §6). Strict keys: a typo must
 // fail at startup, not silently do nothing.
 const peerSchema = z.strictObject({
@@ -161,6 +164,8 @@ const fileSchema = z.object({
       z.strictObject({
         description: z.string().min(1).optional(),
         packs: z.array(z.string().min(1)).optional(),
+        // The model chain of an agent route's runs; unset: agent.
+        chain: chainRef.optional(),
         mcp: z.array(z.string().min(1)).default([]),
         triggers: z.array(z.string().min(1)).default([]),
         // Where an agent route may be started, on top of slack.allowedChannels / allowedUsers, by who reads its answer:
@@ -236,8 +241,10 @@ const fileSchema = z.object({
       models: z.record(z.string().min(1), modelSchema).default({}),
       // Models per use, tried in order (the next one when a model's breaker is open). Unset: built from
       // `model` / `routerModel` with no effort, which is exactly the single-model behaviour.
+      // Any further name is a chain that routes, o2Gateway or triage can point an agent run at.
       chains: z
         .object({ agent: chainSchema, job: chainSchema, gate: chainSchema, summary: chainSchema })
+        .catchall(chainSchema)
         .optional(),
       failover: z
         .object({
@@ -297,8 +304,11 @@ const fileSchema = z.object({
           });
         }
       }
-      for (const name of CHAINS) {
-        (llm.chains?.[name] ?? []).forEach((entry, i) => {
+      for (const [name, chain] of Object.entries(llm.chains ?? {})) {
+        if (!/^[a-z][a-z0-9-]*$/.test(name)) {
+          ctx.addIssue({ code: "custom", path: ["chains", name], message: "a chain name is lowercase letters, digits and dashes" });
+        }
+        chain.forEach((entry, i) => {
           const path = ["chains", name, i, "model"];
           const model = llm.models[entry.model];
           if (!model) return ctx.addIssue({ code: "custom", path, message: `unknown model "${entry.model}" (not in llm.models)` });
@@ -306,10 +316,10 @@ const fileSchema = z.object({
           if (thinks && !(model.reasoning ?? llm.reasoning)) {
             ctx.addIssue({ code: "custom", path, message: `model "${entry.model}" is not a reasoning model; only effort "none" applies` });
           }
-          // Agent runs (agent chain; job for routines) stream through pi-ai, which lowers a level the model does not
+          // Agent runs (agent, job, extra chains) stream through pi-ai, which lowers a level the model does not
           // map; "max" must be mapped.
           const max = [entry.effort, entry.finalEffort].includes("max");
-          if ((name === "agent" || name === "job") && max && typeof model.thinkingLevelMap?.max !== "string") {
+          if (name !== "gate" && name !== "summary" && max && typeof model.thinkingLevelMap?.max !== "string") {
             ctx.addIssue({ code: "custom", path, message: `model "${entry.model}" needs thinkingLevelMap.max for effort "max" in the ${name} chain` });
           }
         });
@@ -322,7 +332,7 @@ const fileSchema = z.object({
       // Skill packs whose SKILL.md is in the system prompt of every run from that entry (o2, slack, job, triage).
       entries: z.partialRecord(z.enum(RUN_SOURCES), z.array(z.string().min(1))).default({}),
       // Images attached to a question (O2 panel paste; docs/design/012). Off by default: needs a vision model in the
-      // agent chain (checked at startup). An image over a limit is left out and the model is told, not the run failed.
+      // O2 assistant's chain (checked at startup). An image over a limit is left out and the model is told, not the run failed.
       images: z
         .object({
           enabled: z.boolean().default(false),
@@ -503,6 +513,8 @@ const fileSchema = z.object({
       maxHistoryChars: z.number().int().positive().default(48_000),
       // Runs waiting for a slot (all entries); beyond it a turn is refused with 429 turn_limit instead of queued.
       maxQueued: z.number().int().positive().default(8),
+      // The model chain of the assistant's runs; unset: agent.
+      chain: chainRef.optional(),
     })
     .prefault({}),
   // The internal API for routines (`POST /internal/v1/runs`, docs/design/003-internal-run-api.md), on the O2
@@ -655,6 +667,10 @@ const fileSchema = z.object({
       // Per-channel skill packs (015 §3.3): a team's site pack only to triage runs of its alert channels (and to routes
       // that name it). Each key is in triage.channels, each pack in skillPacks.packs.
       channelPacks: z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).default({}),
+      // The model chain of an automatic triage, by the alert's priority; a priority not listed, or none: agent.
+      chainByPriority: z.record(z.string().regex(/^(0|[1-9]\d*)$/, "a priority is a non-negative integer"), chainRef).prefault({}),
+      // The chain of follow-up questions and of a triage a person asked for (over chainByPriority there).
+      requestedChain: chainRef.optional(),
       // The O2 platforms whose alerts are triaged, by the base URL their alerts carry (the platform's web URL), each
       // with its orgs: O2 org identifier -> the MCP server that queries it. An alert from another platform, or of an
       // org its platform doesn't list, is ignored: its data isn't reachable. The run gets only that org's server.
@@ -748,6 +764,7 @@ const fileSchema = z.object({
       if (
         r.description !== undefined ||
         r.packs !== undefined ||
+        r.chain !== undefined ||
         r.mcp.length ||
         r.allowedChannels.length ||
         r.allowedDmUsers.length ||
@@ -775,6 +792,23 @@ const fileSchema = z.object({
         path: at("ephemeral"),
         message: `an agent route listing an MCP server with auth "requester" must set ephemeral: true (or be DM-only: allowedDmUsers set and allowedChannels empty)`,
       });
+    }
+  }
+  const chains = new Set<string>([...CHAINS, ...Object.keys(cfg.llm.chains ?? {})]);
+  const refs: [(string | number)[], string | undefined][] = [
+    ...Object.entries(cfg.routes).map(([name, r]): [string[], string | undefined] => [["routes", name, "chain"], r.chain]),
+    [["o2Gateway", "chain"], cfg.o2Gateway.chain],
+    ...Object.entries(cfg.triage.chainByPriority).map(([p, c]): [string[], string] => [["triage", "chainByPriority", p], c]),
+    [["triage", "requestedChain"], cfg.triage.requestedChain],
+  ];
+  for (const [path, chain] of refs) {
+    if (chain !== undefined && !chains.has(chain)) ctx.addIssue({ code: "custom", path, message: `unknown chain "${chain}" (not in llm.chains)` });
+    // The llm schema's "max" check skips gate and summary; one an agent run points at needs it too.
+    if (chain !== "gate" && chain !== "summary") continue;
+    for (const e of cfg.llm.chains?.[chain] ?? []) {
+      if ([e.effort, e.finalEffort].includes("max") && typeof cfg.llm.models[e.model]?.thinkingLevelMap?.max !== "string") {
+        ctx.addIssue({ code: "custom", path, message: `model "${e.model}" needs thinkingLevelMap.max for effort "max" in the ${chain} chain` });
+      }
     }
   }
   for (const [name, r] of Object.entries(cfg.routines)) {
@@ -822,9 +856,10 @@ const fileSchema = z.object({
     });
   }
   if (cfg.agent.images.enabled) {
-    const names = cfg.llm.chains ? cfg.llm.chains.agent.map((e) => e.model) : [];
+    // Only the O2 assistant takes images.
+    const names = cfg.llm.chains?.[cfg.o2Gateway.chain ?? "agent"]?.map((e) => e.model) ?? [];
     const sees = cfg.llm.chains ? names.some((n) => cfg.llm.models[n]?.vision ?? cfg.llm.vision) : cfg.llm.vision;
-    if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
+    if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the O2 assistant's chain (o2Gateway.chain, else agent)" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
   for (const issue of routineIssues(cfg)) ctx.addIssue({ code: "custom", ...issue });
