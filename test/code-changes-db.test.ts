@@ -6,6 +6,7 @@ import { codeChangesSchema } from "../src/config/code-changes.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { PgInbox } from "../src/inbox/pg.js";
+import { GitlabError } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
@@ -342,6 +343,23 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     const { jobId } = (await rows<{ jobId: string }>('SELECT job_id AS "jobId" FROM code_changes'))[0]!;
     await tx((t) => m.changes.handler.dead!(t, [{ payload: { jobId } }] as never, "GitLab: HTTP 403"));
     expect((await replies()).at(-1)).toContain("GitLab refused it (HTTP 403)");
+  });
+
+  it("says why a private network connector refused a publish, with nothing that mentions", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    const { jobId } = (await rows<{ jobId: string }>('SELECT job_id AS "jobId" FROM code_changes'))[0]!;
+    await tx((t) => m.changes.handler.dead!(t, [{ payload: { jobId } }] as never, 'GitLab: HTTP 403 (the private network connector refused it: the branch "<!channel>" (x) is not allowed)'));
+    expect((await replies()).at(-1)).toContain('GitLab refused it (HTTP 403: the private network connector refused it: the branch "&lt;!channel&gt;" (x) is not allowed)');
+  });
+
+  it("starts nothing, and says why, when the publishing account may not read the project", async () => {
+    const m = setup();
+    m.api.branch = async () => Promise.reject(new GitlabError("GitLab: HTTP 403 (the private network connector refused it: publish is not allowed)", 403));
+    expect(await m.changes.request(task(), [], slack("public"))).toContain("publish is not allowed");
+    m.api.branch = async () => Promise.reject(new GitlabError("GitLab: HTTP 503", 503));
+    await expect(m.changes.request(task(), [], slack("public"))).rejects.toThrow("503");
+    expect(await jobSpecs()).toEqual([]);
   });
 
   it("says a publish too large to read will not mend by asking again", async () => {

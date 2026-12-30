@@ -244,8 +244,8 @@ describe("publishing", () => {
     const mr = written[1] as { title: string; description: string };
     expect(mr.title).toBe("Draft: raise it");
     expect(mr.description).toContain("No checks were run");
-    // The agent's words are one code block: nothing in them is live.
-    expect(mr.description).toContain("````text\n/merge\n@all ![](https://x.example/?d=1) ``` done\n````");
+    // The agent's words are one code block: nothing in them is live. Its `/merge` starts no line.
+    expect(mr.description).toContain("````text\n\u200B/merge\n@all ![](https://x.example/?d=1) ``` done\n````");
   });
 
   it.each([

@@ -38,7 +38,7 @@ export interface CodeChangesOptions {
   /** writeControls.sre: the Slack users who may ask. */
   sre: readonly string[];
   gitlabUrl: string;
-  /** The publishing account's client (GITLAB_PUBLISH_TOKEN). */
+  /** The publishing account's client (GITLAB_PUBLISH_TOKEN, here or in the connector). */
   api: PublishApi & Pick<GitlabApi, "commitParents" | "pipelineJobs" | "jobTrace">;
   /** The account that posts Moose's comments (GITLAB_TOKEN), which must not be the publishing one. */
   commentBot: () => Promise<{ id: number }>;
@@ -52,6 +52,9 @@ export interface CodeChangesOptions {
 }
 
 type SlackSide = Pick<SlackReader, "botWorkspace" | "channel" | "userName">;
+
+/** A GitlabError's message, and what it adds to the status. */
+const HTTP_ERROR = /^GitLab: HTTP (\d{3})(?: \((.*)\))?/;
 
 const scrub = (text: string) => redact(text.replaceAll("\0", "")).text;
 const clip = (text: string, max: number) => scrub(text).slice(0, max);
@@ -135,8 +138,17 @@ export function createCodeChanges(o: CodeChangesOptions) {
       return zh ? "本话题的修改还在进行中，完成后我会在这里回复。" : "I'm still working on this thread's change; I'll answer here when it is done.";
     }
 
-    const target = targetBranch ?? (await api.project(project)).default_branch;
-    const base = (await api.branch(project, target))?.commit.id;
+    let target: string;
+    let base: string | undefined;
+    try {
+      target = targetBranch ?? (await api.project(project)).default_branch;
+      base = (await api.branch(project, target))?.commit.id;
+    } catch (err) {
+      if (!(err instanceof GitlabError && err.permanent)) throw err;
+      log.warn({ project, err: err.message }, "code change refused by GitLab");
+      const why = escaped(err.message);
+      return zh ? `无法读取 ${project}（${why}），没有开始任何修改。` : `I couldn't read ${project} (${why}), so I started nothing.`;
+    }
     if (!base) return `I couldn't find the branch \`${target}\` of ${project}.`;
     // The merge request reaches everyone who reads the repository: a private channel's or DM's other messages stay out.
     const quotable = !task.dm && (await slack.channel(channel)).kind === "public";
@@ -314,8 +326,8 @@ export function createCodeChanges(o: CodeChangesOptions) {
         if (!job || !change) continue;
         log.error({ change: change.id, err: error }, "code change given up");
         const zh = change.replyTo.lang === "zh";
-        const status = /^GitLab: HTTP (\d{3})/.exec(error)?.[1];
-        const code = status ? ` (HTTP ${status})` : "";
+        const [, status, reason] = HTTP_ERROR.exec(error) ?? [];
+        const code = status ? ` (HTTP ${status}${reason ? `: ${escaped(reason)}` : ""})` : "";
         const why = new GitlabError("", Number(status)).permanent
           ? zh ? `GitLab 拒绝了发布${code}，修复原因之前再试也没有用` : `GitLab refused it${code}; asking again will not help until the cause is fixed`
           : error.startsWith("GitLab")
