@@ -65,7 +65,7 @@ When a question carries images and the router picks kb-collect / kb-files / kb-a
 
 - `chat <model>` spans record `neotags.input.images` (the count). The image data is never on a span; with `captureContent` the recorded prompt shows `[image]` in its place (`messageText`). Recording bytes and names is not built.
 - The O2 entry logs one `o2 images` line per turn with images (sent, used, refusal reasons). Metrics (`images_received_total{source,outcome}`) are not built; add them with the Slack entry.
-- A provider refusal for an image (too big, unsupported) is a failed `chat` span and the run's usual model error. A run uses one model of the chain (one breaker lease): with images it is the first vision model whose breaker lets a call through, and if there is none the run is unavailable, rather than silently answering without the picture.
+- A provider refusal for an image (too big, unsupported) is a failed `chat` span and the run's usual model error. A run uses one model of the chain (one breaker lease), or the next one when its first request finds that model's budget used up: with images it is the first vision model whose breaker lets a call through, and if there is none the run is unavailable, rather than silently answering without the picture.
 
 ## 8. Config
 
