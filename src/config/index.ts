@@ -1075,6 +1075,8 @@ export interface Secrets {
   peerKeys?: Record<string, string[]>;
   /** Bearer token for each agent called over A2A that wants one (a2a.agents.<name>.tokenFromEnv). */
   a2aTokens?: Record<string, string>;
+  /** The write controls' API keys that are set (src/write-controls checks them), so that no other caller gets one. */
+  writeControlKeys?: string[];
   /** Bearer keys of each cluster's reader (clusterReaders): current key, then the next one when configured. */
   clusterKeys?: Record<string, string[]>;
   /** Bearer keys of each cluster's action executor (actions.clusters.<name>.executor). */
@@ -1348,6 +1350,7 @@ export function loadConfig(
     peerKeys: peerKeyMap,
     peerSigning: peerSigningKeys,
     a2aTokens: a2aTokens(env, file.a2a),
+    writeControlKeys: Object.values(file.writeControls.apiKeys).flatMap((k) => env[k.keyFromEnv] || []),
     clusterKeys: clusterKeyMap,
     executorKeys: executorKeyMap,
     runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),

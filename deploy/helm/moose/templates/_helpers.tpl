@@ -149,11 +149,13 @@ runs and hold their Slack task until the run answers, so shutdown drains for age
 {{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "triage-group" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "incident-record" "code-change" "action" "session" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- /* An agent of another team in delegate mode is a route too, if Slack may ask it; without `entries` it may. */}}
-{{- range $agents := list (.Values.config.peers | default dict) ((default dict .Values.config.a2a).agents | default dict) -}}
+{{- range $state, $agents := dict "off" (.Values.config.peers | default dict) "on" ((default dict .Values.config.a2a).agents | default dict) -}}
 {{- range $name, $a := $agents -}}
-{{- if and (kindIs "map" $a) (has "delegate" ($a.mode | default list)) (has "slack" ($a.entries | default (list "slack"))) (ne (toString (default "on" $a.state)) "off") -}}true{{- end -}}
+{{- if and (kindIs "map" $a) (has "delegate" ($a.mode | default list)) (has "slack" ($a.entries | default (list "slack"))) (ne (toString (default $state $a.state)) "off") -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* What an extension reaches over the relay port may be such a route, and the chart cannot read its configuration. */}}
+{{- if (default dict .Values.peerRelay).extensionPaths -}}true{{- end -}}
 {{- end }}
 
 {{/* Agent runs start: the O2 entry, the internal API or an agent route. */}}

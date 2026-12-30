@@ -20,6 +20,7 @@ export function inboundCredentials(s: Secrets): Set<string> {
     s.o2AgentKey,
     s.admissionKey,
     ...Object.values(s.jobKeys ?? {}),
+    ...(s.writeControlKeys ?? []),
     ...lists,
     ...Object.values(s.runners ?? {}).flatMap((r) => r.keys),
     s.slackSigningSecret,

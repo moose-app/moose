@@ -105,6 +105,11 @@ export function createAskAgent(o: AskOptions): PeerConsult {
         if (err.final) return { state: "failed", ...at, reason: err.message };
         // Otherwise it is asked again: the task may well go on behind a connection that failed.
       }
+      // Aborted during that look: the run is over, so its answer must not come late either.
+      if (s.state === "working" && signal?.aborted) {
+        void client.cancel(at.taskId);
+        return { state: "canceled", ...at };
+      }
       if (s.state === "working" && now() >= deadline) {
         const deadlineAt = started + cfg.timeoutSec * 1000;
         if (o.later && cfg.lateAnswers && place.thread && now() < deadlineAt && (await o.later({ agent: agent.name, taskId: at.taskId, thread: place.thread, lang: place.lang, deadlineAt: new Date(deadlineAt) }))) {

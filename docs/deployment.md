@@ -78,6 +78,7 @@ With `networkPolicy.egress` set, list everything the Pod calls (DNS to `networkP
 | `config.github.apiUrl` (default `api.github.com`) on 443 | `config.github` |
 | `config.gitlab.baseUrl` | `config.gitlab` without `via` |
 | `config.jira.baseUrl` | `config.jira` |
+| `config.a2a.agents.<name>.url` | Agents of other teams that Moose asks itself |
 | `config.outbox.confluence.baseUrl` | `config.outbox.confluence` |
 | The database (5432), Redis | `config.database`, `config.redis` |
 | `secretsmanager.<region>`, `sts.<region>` on 443 | AWS Secrets Manager, S3 artifacts |
@@ -98,5 +99,5 @@ A NetworkPolicy matches addresses, not host names: for public hosts use your CNI
 - **Extra files** (`extraVolumes`, `extraVolumeMounts`): more volumes for the Pod, mounted into the moose container only (not the executor sidecar, the migration Job or the routines' Pods), e.g. a ConfigMap or Secret an extension reads.
 - **Extensions** (`peerRelay.extensionPaths`, docs/design/026-extensions.md): path prefixes an extension in the image serves on the relay port, each matching `^/[a-z][a-z0-9-]*/v[0-9]+/$` (e.g. `/example/v1/`). When not empty the relay port opens (container and Service port, `networkPolicy.peerRelay` required) and each path is added to the relay Ingress. `/peers/v1/` is listed when a `config.peers` entry is not off or when it is named here, never twice.
 - **Replicas**: `replicaCount` above 1 needs `config.redis` (docs/design/004-shared-state.md), or the chart refuses to render. `podDisruptionBudget.enabled` adds a PodDisruptionBudget (`minAvailable`, default 1), which must be below `replicaCount`.
-- **Rollout**: `maxSurge: 1`, `maxUnavailable: 0`. `terminationGracePeriodSeconds` defaults to `config.agent.drainSec` + 20 (660) with agent runs (the O2 entry, the internal API or an agent route in `config.routes`) and 30 without; a set value must be at least `drainSec` + 15, or the chart refuses to render.
+- **Rollout**: `maxSurge: 1`, `maxUnavailable: 0`. `terminationGracePeriodSeconds` defaults to `config.agent.drainSec` + 20 (660) with agent runs (the O2 entry, the internal API, an agent route in `config.routes`, another team's agent in `mode: delegate`, or a path in `peerRelay.extensionPaths`) and 30 without; a set value must be at least `drainSec` + 15, or the chart refuses to render.
 - **Traces**: `otel.endpoint`, `otel.serviceName`, `otel.resourceAttributes` set the standard `OTEL_*` variables; `config.telemetry.captureContent` decides whether content is recorded.

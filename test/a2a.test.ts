@@ -140,6 +140,26 @@ describe("ask_agent", () => {
       expect((await (await tool(a.url)).ask()).isError, body.slice(0, 40)).toBe(true);
       expect(a.calls.filter((c) => c.method === "GetTask"), body.slice(0, 40)).toHaveLength(1);
     }
+    for (const body of ['{"detail":"Not authenticated"}', '{"jsonrpc":"2.0","error":{"code":-32000,"message":"no"}}']) {
+      const a = await agent((r, _n, res) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : void ((res.statusCode = 401), res.end(body))));
+      expect((await (await tool(a.url)).ask()).isError, body).toBe(true);
+      expect(a.calls.filter((c) => c.method === "GetTask"), body).toHaveLength(1);
+    }
+  });
+
+  it("does not keep a run's question for a late answer when the run is aborted during the last look", async () => {
+    const stop = new AbortController();
+    const later = vi.fn(async () => true);
+    const a = await agent((r) => {
+      if (r.method === "SendMessage") return { result: { task: task("WORKING") } };
+      // The look at the deadline: the run leaves 15 s, and looks at 1, 3, 6 and 11 s come before it.
+      if (r.method === "GetTask" && a.calls.filter((c) => c.method === "GetTask").length === 5) return void stop.abort();
+      return { result: task("WORKING") };
+    });
+    const t = await tool(a.url, { softMs: 25_000, cfg: { lateAnswers: true }, later, place: { ...slack, thread: { channel: "C1", threadTs: "1.1" } } as PeerPlace });
+    expect(await t.ask("why?", stop.signal)).toMatchObject({ isError: true, text: expect.stringContaining("canceled") });
+    expect(later).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(a.calls.at(-1)!.method).toBe("CancelTask"));
   });
 
   it("looks once more at the deadline", async () => {
