@@ -3,7 +3,7 @@ import { projectList } from "../gitlab-projects.js";
 
 /**
  * Change code on request and open a draft merge request (docs/code-changes.md). Off without this block; needs
- * `database`, `gitlab`, a `code` runner and `writeControls.sre`. Secret: GITLAB_PUBLISH_TOKEN.
+ * `database`, `gitlab`, a `code` runner and `writeControls.sre`. Secret: GITLAB_PUBLISH_TOKEN; with `gitlab.via`, the connector's.
  */
 export const codeChangesSchema = z.strictObject({
   // By the repository's name in the coding runner's configuration. No other repository is changed.

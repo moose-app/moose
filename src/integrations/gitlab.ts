@@ -9,6 +9,9 @@ const MAX_PAGES = 100;
 /** Tried in turn when a page is too large (413, docs/design/027 §4). Each divides the one before. */
 const PAGE_SIZES = [PER_PAGE, 20, 5, 1];
 
+/** Of an error response that did not come from GitLab: why (src/entries/connector-queue.ts). */
+export const REFUSAL_HEADER = "x-moose-refusal";
+
 export interface GitlabUser {
   id: number;
   username: string;
@@ -289,7 +292,8 @@ export class GitlabApi {
       throw new GitlabError(`GitLab: ${(err as Error).message}`);
     }
     await res.body?.cancel();
-    throw new GitlabError(`GitLab: HTTP ${res.status}`, res.status, Number(res.headers.get("retry-after")) || undefined);
+    const why = res.headers.get(REFUSAL_HEADER);
+    throw new GitlabError(`GitLab: HTTP ${res.status}${why ? ` (${why})` : ""}`, res.status, Number(res.headers.get("retry-after")) || undefined);
   }
 }
 

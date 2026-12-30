@@ -1090,7 +1090,7 @@ export interface Secrets {
   gitlab?: { token?: string; webhookSecret?: string };
   /** GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET; set when github is configured. */
   github?: { privateKey: string; webhookSecret: string };
-  /** GITLAB_PUBLISH_TOKEN, the account that pushes and opens merge requests; set when codeChanges is configured. */
+  /** GITLAB_PUBLISH_TOKEN, the account that pushes and opens merge requests; set when codeChanges is configured. With `gitlab.via`: the connector holds it. */
   gitlabPublishToken?: string;
 }
 
@@ -1124,7 +1124,7 @@ function gitlabSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
 /** The connector holds the tokens: one here would be a way into the private GitLab that its limits do not cover. */
 function viaSecrets(env: NodeJS.ProcessEnv): NonNullable<Secrets["gitlab"]> {
   for (const name of ["GITLAB_TOKEN", "GITLAB_PUBLISH_TOKEN"]) {
-    if (env[name]) throw new Error(`gitlab.via: ${name} must not be set for Moose; the connector holds GitLab's token`);
+    if (env[name]) throw new Error(`gitlab.via: ${name} must not be set for Moose; the connector holds GitLab's tokens`);
   }
   return env.GITLAB_WEBHOOK_SECRET ? { webhookSecret: webhookSecretFrom(env) } : {};
 }
@@ -1360,7 +1360,7 @@ export function loadConfig(
       ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
       ...(file.gitlab && { gitlab: file.gitlab.via === undefined ? gitlabSecrets(env) : viaSecrets(env) }),
       ...(file.github && { github: githubSecrets(env) }),
-      ...(file.codeChanges && { gitlabPublishToken: publishToken(env) }),
+      ...(file.codeChanges && file.gitlab?.via === undefined && { gitlabPublishToken: publishToken(env) }),
     },
   };
 }

@@ -4,9 +4,14 @@ import type { AddressInfo } from "node:net";
 import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { connectorEnv, connectorSchema, createConnector } from "../src/connector/connector.js";
-import { MAX_TRACE_BYTES, type ConnectorQuery, type ConnectorResult } from "../src/connector/protocol.js";
+import { MAX_COMMIT_BYTES, MAX_REQUEST_BYTES, MAX_TRACE_BYTES, type ConnectorQuery, type ConnectorResult } from "../src/connector/protocol.js";
 import { checkCall } from "../src/connector/routes.js";
+import { DENIED_PATHS } from "../src/code-changes/patch.js";
+import { createPublisher } from "../src/code-changes/publisher.js";
+import type { CodeChange } from "../src/code-changes/store.js";
+import { codeChangesSchema } from "../src/config/code-changes.js";
 import { gitlabSchema } from "../src/config/gitlab.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database, pgTx } from "../src/db/index.js";
@@ -22,7 +27,7 @@ import { gitlabReplySender } from "../src/replies/gitlab.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
-import { BOT, DEV, fakeGitlab, HEAD, hook } from "./connector-fakes.js";
+import { APP, BOT, DEV, fakeGitlab, HEAD, hook, PUBLISH_TOKEN, PUBLISHER } from "./connector-fakes.js";
 
 // The private network connector (docs/design/027). MOOSE_TEST_DATABASE_URL: see test/database.test.ts;
 // MOOSE_TEST_REDIS_URL: see test/shared-state.test.ts.
@@ -58,17 +63,21 @@ async function moose(o: Partial<Parameters<typeof createConnectors>[0]> = {}) {
   const url = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}`;
   stoppers.push(() => (connectors.stop(), server.close(0), connectors.close()));
   const api = new GitlabApi({ baseUrl: MOOSE_SIDE, token: "", fetch: connectors.fetchVia("site1", MOOSE_SIDE) });
-  return { connectors, url, api };
+  /** The publishing account's client. */
+  const publisher = new GitlabApi({ baseUrl: MOOSE_SIDE, token: "", fetch: connectors.fetchVia("site1", MOOSE_SIDE, "publish") });
+  return { connectors, url, api, publisher };
 }
 
-const cfgFor = (mooseUrl: string, o: { allow?: string[]; projects?: string[]; webhook?: boolean } = {}) =>
+const cfgFor = (mooseUrl: string, o: { allow?: string[]; projects?: string[]; webhook?: boolean; branchPrefix?: string } = {}) =>
   connectorSchema.parse({
     moose: { url: mooseUrl, allowHttp: true },
-    gitlab: { url: INSIDE, projects: o.projects ?? ["group/app"], allow: o.allow ?? ["read", "comment"], ...(o.webhook !== false && { webhook: {} }) },
+    gitlab: { url: INSIDE, projects: o.projects ?? ["group/app"], allow: o.allow ?? ["read", "comment"], branchPrefix: o.branchPrefix ?? "moose/", ...(o.webhook !== false && { webhook: {} }) },
   });
 
 /** A real connector: Moose over HTTP, GitLab the fake. */
-function connector(url: string, gl: ReturnType<typeof fakeGitlab>, o: { key?: string; lose?: (query: ConnectorQuery) => boolean; log?: typeof quiet } = {}) {
+function connector(url: string, gl: ReturnType<typeof fakeGitlab>, o: { key?: string; lose?: (query: ConnectorQuery) => boolean; hold?: (query: ConnectorQuery) => boolean; log?: typeof quiet; allow?: string[]; branchPrefix?: string } = {}) {
+  /** Queries taken and not worked on, for the test to run later. */
+  const held: ConnectorQuery[] = [];
   const stop = new AbortController();
   const logs: unknown[] = [];
   const log = o.log ?? { info: (...a: unknown[]) => void logs.push(a), warn: (...a: unknown[]) => void logs.push(a), error: (...a: unknown[]) => void logs.push(a) };
@@ -83,20 +92,24 @@ function connector(url: string, gl: ReturnType<typeof fakeGitlab>, o: { key?: st
     // The result of a call that was made, lost on the way back.
     if (id && lost.has(id)) return Response.json({});
     const res = await fetch(input, init);
+    if (at.endsWith("/poll") && res.ok && o.hold) {
+      const { queries } = (await res.json()) as { queries: { query: ConnectorQuery }[] };
+      return Response.json({ queries: queries.filter((q) => !(o.hold!(q.query) && held.push(q.query))) });
+    }
     if (at.endsWith("/poll") && res.ok && o.lose) {
       for (const q of ((await res.clone().json()) as { queries: { id: string; query: ConnectorQuery }[] }).queries) if (o.lose(q.query)) lost.add(q.id);
     }
     return res;
   };
-  const c = createConnector({ cfg: cfgFor(url), secrets: { key: o.key ?? KEY, token: "glpat-inside", webhookSecret: SECRET }, log, signal: stop.signal, fetch: doFetch });
+  const c = createConnector({ cfg: cfgFor(url, o), secrets: { key: o.key ?? KEY, token: "glpat-inside", publishToken: PUBLISH_TOKEN, webhookSecret: SECRET }, log, signal: stop.signal, fetch: doFetch });
   const running = c.run();
   const end = async () => (stop.abort(), await running);
   stoppers.push(end);
-  return { c, logs, stop: end };
+  return { c, logs, held, stop: end };
 }
 
 describe("the route table", () => {
-  const to = { base: `${INSIDE}/api/v4`, projects: ["group/app", "wild/*"], allow: ["read", "comment"] as const };
+  const to = { base: `${INSIDE}/api/v4`, projects: ["group/app", "wild/*"], allow: ["read", "comment", "publish"] as const, branchPrefix: "moose/" };
   /** The query Moose's fetch would make of a GitlabApi call. */
   async function calls(run: (api: GitlabApi) => Promise<unknown>): Promise<ConnectorQuery[]> {
     const seen: ConnectorQuery[] = [];
@@ -142,13 +155,15 @@ describe("the route table", () => {
     editNote: (a) => a.editNote(P, 7, 11, "edited"),
     resolveDiscussion: (a) => a.resolveDiscussion(P, 7, "0123abc"),
   };
-  /** Code changes' own: phase 3, so refused. */
+  const commit = { branch: "moose/ab12-3", start_sha: HEAD, commit_message: "m", actions: [{ action: "create" as const, file_path: "a/b", content: "eA==", encoding: "base64" as const }] };
+  const draft = { source_branch: "moose/ab12-3", target_branch: "main", title: "Draft: t", description: "d", remove_source_branch: true };
+  /** Code changes' own. */
   const PUBLISH: Record<string, (api: GitlabApi) => Promise<unknown>> = {
     branch: (a) => a.branch(P, "moose/x"),
     fileMode: (a) => a.fileMode(P, "a/b", "main"),
-    commit: (a) => a.commit(P, { branch: "moose/x", commit_message: "m", actions: [] }),
+    commit: (a) => a.commit(P, commit),
     mergeRequestFrom: (a) => a.mergeRequestFrom(P, "moose/x"),
-    createMergeRequest: (a) => a.createMergeRequest(P, { source_branch: "moose/x", target_branch: "main", title: "t", description: "d", remove_source_branch: true }),
+    createMergeRequest: (a) => a.createMergeRequest(P, draft),
     describeMergeRequest: (a) => a.describeMergeRequest(P, 7, "d"),
   };
 
@@ -167,8 +182,37 @@ describe("the route table", () => {
     }
   });
 
-  it.each(Object.keys(PUBLISH))("refuses %s", async (name) => {
-    for (const q of await calls(PUBLISH[name]!)) expect(checkCall(q, to), JSON.stringify(q)).toMatchObject({ ok: false });
+  /** The reads code changes make besides (src/code-changes/). */
+  const SHARED = ["me", "member", "project", "file", "mergeRequest", "commitParents", "pipelineJobs", "jobTrace"];
+
+  it.each([...Object.keys(PUBLISH), ...SHARED])("passes %s for the publishing account, with `publish` alone", async (name) => {
+    const made = await calls({ ...USED, ...PUBLISH }[name]!);
+    expect(made.length).toBeGreaterThan(0);
+    for (const q of made) {
+      expect(checkCall({ ...q, as: "publish" }, to), JSON.stringify(q)).toMatchObject({ ok: true });
+      expect(checkCall({ ...q, as: "publish" }, { ...to, allow: ["read", "comment"] })).toMatchObject({ ok: false, reason: "publish is not allowed" });
+    }
+  });
+
+  it.each(Object.keys(PUBLISH))("refuses %s for the account that comments", async (name) => {
+    for (const q of await calls(PUBLISH[name]!)) expect(checkCall(q, to), JSON.stringify(q)).toMatchObject({ ok: false, reason: expect.stringMatching(/only the publishing account|a query field is not allowed/) });
+  });
+
+  it.each(Object.keys(USED).filter((n) => !SHARED.includes(n)))("refuses %s for the publishing account", async (name) => {
+    for (const q of await calls(USED[name]!)) expect(checkCall({ ...q, as: "publish" }, to), JSON.stringify(q)).toMatchObject({ ok: false });
+  });
+
+  it("is spoken to in a way a connector before phase 3 refuses", async () => {
+    // Its query schema was strict and had no `as`.
+    const before = z.strictObject({ method: z.string(), path: z.string(), search: z.string(), body: z.unknown().optional() });
+    const seen: unknown[] = [];
+    const store = new MemoryQueryStore<ConnectorQuery, ConnectorResult>();
+    vi.spyOn(store, "submit").mockImplementation(async (_, q) => (seen.push(q), undefined));
+    await store.seen("site1");
+    const m = await moose({ store });
+    await m.publisher.me().catch(() => {});
+    await m.api.me().catch(() => {});
+    expect(seen.map((q) => before.safeParse(q).success)).toEqual([false, true]);
   });
 
   const P7 = "/projects/group%2Fapp/merge_requests/7";
@@ -205,6 +249,119 @@ describe("the route table", () => {
     const c = createConnector({ cfg: cfgFor("https://relay.example.com"), secrets: { key: KEY, token: "t" }, log: quiet, signal: new AbortController().signal, fetch: async () => (gl.calls.push("made"), Response.json({})) });
     expect(await c.answer(query, 1000)).toEqual({ status: 403, body: "" });
     expect(gl.calls).toEqual([]);
+  });
+
+  const PROJECT = "/projects/group%2Fapp";
+  const publish = (method: "POST" | "PUT", path: string, body: unknown): ConnectorQuery => ({ method, path: `${PROJECT}${path}`, search: "", body, as: "publish" });
+  const commitOf = (over: object) => publish("POST", "/repository/commits", { ...commit, ...over });
+  const file = (over: object) => commitOf({ actions: [{ ...commit.actions[0], ...over }] });
+  const mr = (over: object) => publish("POST", "/merge_requests", { ...draft, ...over });
+  const NOT_PUBLISHED: [string, ConnectorQuery, string][] = [
+    ["a branch outside the prefix", commitOf({ branch: "main" }), "is not under gitlab.branchPrefix"],
+    ["a branch of another bot's name", commitOf({ branch: "mybot/ab12" }), 'the branch "mybot/ab12" is not under gitlab.branchPrefix "moose/"'],
+    ["a branch in another case", commitOf({ branch: "Moose/ab12" }), "branchPrefix"],
+    ["the prefix alone", commitOf({ branch: "moose/" }), "branchPrefix"],
+    ["a branch below the prefix that climbs", commitOf({ branch: "moose/../main" }), "branchPrefix"],
+    ["a branch that is a full ref", commitOf({ branch: "refs/heads/moose/x" }), "branchPrefix"],
+    ["a forced commit", commitOf({ force: true }), "body is not allowed"],
+    ["a commit started from a branch", commitOf({ start_branch: "main" }), "body is not allowed"],
+    ["a commit started from another project", commitOf({ start_project: "group/other" }), "body is not allowed"],
+    ["a start that is no full commit id", commitOf({ start_sha: "main" }), "body is not allowed"],
+    ["another author", commitOf({ author_email: "x@example.com" }), "body is not allowed"],
+    ["a quick action in the commit message", commitOf({ commit_message: "m\n/tag v1" }), "quick action"],
+    ["no action", commitOf({ actions: [] }), "body is not allowed"],
+    ["a move", file({ action: "move", previous_path: ".gitlab-ci.yml" }), "body is not allowed"],
+    ["a previous path", file({ previous_path: "x" }), "body is not allowed"],
+    ["a change of mode", commitOf({ actions: [{ action: "chmod", file_path: "a", execute_filemode: true }] }), "body is not allowed"],
+    ["a new executable", file({ execute_filemode: true }), "body is not allowed"],
+    ["an update that would apply twice", file({ action: "update" }), "body is not allowed"],
+    ...[".gitlab-ci.yml", ".GitLab-CI.yml", "deploy/x.gitlab-ci.yml", ".github/workflows/a.yml", ".gitlab/ci/a.yml", "ci/run.sh", "Jenkinsfile", "docs/CODEOWNERS", ".gitmodules"].map((p): [string, ConnectorQuery, string] => [`the CI or protected file ${p}`, file({ file_path: p }), "CI or protected"]),
+    ...["./.gitlab-ci.yml", "a/../.gitlab-ci.yml", "/.gitlab-ci.yml", "a//b", ".gitlab%2Dci.yml", "%2e%2e/x", "a\\..\\.gitlab-ci.yml", ".gitlab-ci.yml ", " ci/run.sh", ".gitlab-ci.yml\n", ".git/config", "a/./b"].map((p): [string, ConnectorQuery, string] => [`the path ${JSON.stringify(p)}`, file({ file_path: p }), "not plain"]),
+    ["a denied file behind an allowed one", commitOf({ actions: [commit.actions[0], { ...commit.actions[0], file_path: "ci/x" }] }), "CI or protected"],
+    ["a merge request from another branch", mr({ source_branch: "main" }), "branchPrefix"],
+    ["a merge request to another project", mr({ target_project_id: 2 }), "body is not allowed"],
+    ["one that is no draft", mr({ title: "t" }), "Draft:"],
+    ["a title that only looks like a draft's", mr({ title: "draft:t" }), "Draft:"],
+    ["a title of two lines", mr({ title: "Draft: t\n/merge" }), "Draft:"],
+    ["reviewers, labels and the like", mr({ labels: "x" }), "body is not allowed"],
+    ["a quick action in a description", mr({ description: "Fine.\n/merge" }), "quick action"],
+    ["one in a code block", mr({ description: "```\n/approve\n```" }), "quick action"],
+    ["one in a new description", publish("PUT", "/merge_requests/8", { description: "x\r/merge" }), "quick action"],
+    ["a new title", publish("PUT", "/merge_requests/8", { description: "d", title: "ready" }), "body is not allowed"],
+    ["closing a merge request", publish("PUT", "/merge_requests/8", { state_event: "close" }), "body is not allowed"],
+    ["merging as the publishing account", publish("PUT", "/merge_requests/8/merge", {}), "no such call"],
+    ["a comment as the publishing account", publish("POST", "/merge_requests/8/notes", { body: "hi" }), "not a call of the publishing account"],
+    ["another account's name", { ...commitOf({}), as: "comment" as never }, ""],
+  ];
+  const publishing = (gl: ReturnType<typeof fakeGitlab>, allow = ["read", "comment", "publish"]) =>
+    createConnector({
+      cfg: cfgFor("https://relay.example.com", { allow }),
+      secrets: { key: KEY, token: "t", publishToken: PUBLISH_TOKEN },
+      log: quiet,
+      signal: new AbortController().signal,
+      fetch: async (input, init) => gl.handle(init?.method ?? "GET", new URL(String(input)), (init?.headers as Record<string, string>)["private-token"], init?.body as string | undefined),
+    });
+
+  it.each(NOT_PUBLISHED)("lets %s reach no GitLab, and says why", async (_, query, why) => {
+    const gl = fakeGitlab();
+    const r = await publishing(gl).answer(query, 1000);
+    expect(r.status).toBe(403);
+    expect(r.body).toContain(why);
+    expect(gl.calls).toEqual([]);
+  });
+
+  it("denies every pattern a patch is denied", () => {
+    for (const p of DENIED_PATHS) expect(checkCall(file({ file_path: p.replaceAll("**/", "x/").replaceAll("**", "x").replaceAll("*", "x") }), to), p).toMatchObject({ ok: false, reason: "it changes a CI or protected file" });
+  });
+
+  it("writes nothing where the branch, the project's CI file or the merge request forbids it", async () => {
+    const gl = fakeGitlab();
+    const c = publishing(gl);
+    const refused = async (q: ConnectorQuery, why: string) => expect(await c.answer(q, 1000), why).toMatchObject({ status: 403, body: expect.stringContaining(why) });
+    await refused(commitOf({ start_sha: undefined }), "does not exist");
+    gl.branches.set("moose/ab12-3", { sha: gl.BASE, protected: false });
+    await refused(commitOf({}), "start_sha is for a new branch");
+    gl.branches.set("moose/ab12-3", { sha: gl.BASE, protected: true });
+    await refused(commitOf({ start_sha: undefined }), "the default or a protected one");
+    gl.branches.delete("moose/ab12-3");
+    gl.project.ci_config_path = "build/pipeline.yml";
+    await refused(file({ file_path: "Build/pipeline.yml" }), "the project's CI file");
+    gl.project.ci_config_path = "x.yml@group/pipelines";
+    await refused(commitOf({}), "outside this repository");
+    await refused(publish("PUT", "/merge_requests/8", { description: "d" }), "no such merge request");
+    const other = { iid: 8, web_url: "", title: "t", state: "opened", sha: HEAD, source_branch: "feature", source_project_id: 1, target_project_id: 1, description: "", head_pipeline: null };
+    gl.mrs.push(other);
+    await refused(publish("PUT", "/merge_requests/8", { description: "d" }), "branchPrefix");
+    Object.assign(other, { source_branch: "moose/ab12", source_project_id: 2 });
+    await refused(publish("PUT", "/merge_requests/8", { description: "d" }), "another project");
+    expect(gl.writes).toEqual([]);
+    other.source_project_id = 1;
+    expect(await c.answer(publish("PUT", "/merge_requests/8", { description: "d" }), 1000)).toMatchObject({ status: 200 });
+  });
+
+  it("writes nothing when what it reads first does not answer, and passes on the status", async () => {
+    const made: string[] = [];
+    const answer = (status: number) =>
+      createConnector({
+        cfg: cfgFor("https://relay.example.com", { allow: ["read", "publish"] }),
+        secrets: { key: KEY, token: "t", publishToken: "p" },
+        log: quiet,
+        signal: new AbortController().signal,
+        fetch: async (_, init) => (made.push(init?.method ?? "GET"), new Response(null, { status, headers: { "retry-after": "5" } })),
+      }).answer(commitOf({}), 1000);
+    expect(await answer(503)).toEqual({ status: 503, retryAfterSec: 5, body: "" });
+    expect(await answer(429)).toMatchObject({ status: 429, retryAfterSec: 5 });
+    expect(new Set(made)).toEqual(new Set(["GET"]));
+  });
+
+  it("reads a hostile description, title and path quickly", () => {
+    const started = Date.now();
+    for (const s of ["\n ".repeat(150_000), "\u2028".repeat(150_000), " ".repeat(400_000), "/".repeat(400_000)]) {
+      checkCall(mr({ description: s }), to);
+      checkCall(mr({ title: `Draft: ${s}` }), to);
+    }
+    for (const s of ["a/".repeat(500), "x".repeat(1000), ".gitlab-ci".repeat(100)]) checkCall(commitOf({ actions: Array.from({ length: 100 }, () => ({ ...commit.actions[0], file_path: `${s}z` })) }), to);
+    expect(Date.now() - started).toBeLessThan(3_000);
   });
 
   it("allows no comment with `read` alone", () => {
@@ -274,7 +431,14 @@ describe("the connector's calls", () => {
     expect(load(file("http://relay.example.com"))).toContain("https");
     expect(load(file("https://relay.example.com", "http://gitlab.example.com"))).toContain("gitlab.url");
     expect(load(file("https://relay.example.com", undefined, "[comment]"))).toContain("needs read");
-    expect(load(file("https://relay.example.com", undefined, "[read, publish]"))).toContain("allow");
+    expect(load(file("https://relay.example.com", undefined, "[read, publish]"))).toContain("gitlab.branchPrefix: is needed");
+    const publishes = (prefix = "moose/") => file("https://relay.example.com", undefined, `[read, publish], branchPrefix: "${prefix}"`);
+    expect(load(publishes())).toContain("needs GITLAB_PUBLISH_TOKEN");
+    expect(load(publishes(), { GITLAB_PUBLISH_TOKEN: "t" })).toContain("another account's token");
+    expect(load(publishes(), { GITLAB_PUBLISH_TOKEN: "p" })).toMatchObject({ secrets: { token: "t", publishToken: "p" } });
+    for (const prefix of ["", "/", "moose", "a/b/", "../", "Moose/"]) expect(load(publishes(prefix), { GITLAB_PUBLISH_TOKEN: "p" }), prefix).toContain("gitlab.branchPrefix");
+    // Without `publish`, the token goes nowhere.
+    expect(load(file("https://relay.example.com"), { GITLAB_PUBLISH_TOKEN: "p" })).toMatchObject({ secrets: expect.not.objectContaining({ publishToken: "p" }) });
     expect(load(file("https://relay.example.com"), { MOOSE_CONNECTOR_KEY: "short" })).toContain("32");
     expect(load(file("https://relay.example.com"), { GITLAB_WEBHOOK_SECRET: "short" })).toContain("GITLAB_WEBHOOK_SECRET");
   });
@@ -342,11 +506,20 @@ ${more}`;
     expect(() => load({ [name]: "glpat-x" })).toThrow(`${name} must not be set`);
   });
 
-  it("refuses code changes, an unknown connector, and a key that is another's or short", () => {
-    const changes = `writeControls: { sre: [U1, U2] }
-jobQueue: { runners: { code: { keyFromEnv: RUNNER, kinds: [code], hosts: [gitlab] } } }
-codeChanges: { repos: { app: { project: group/app } } }`;
-    expect(() => load({ RUNNER: KEY2 }, yaml(changes))).toThrow("not available with gitlab.via");
+  it("takes code changes with a code runner inside, and still no token", () => {
+    const changes = (runner: string) => yaml(`writeControls: { sre: [UAAA, UBBB], notifyChannel: CSRE }
+jobQueue: { runners: { code: { keyFromEnv: RUNNER, ${runner} } } }
+codeChanges: { repos: { app: { project: group/app } } }`);
+    const cfg = load({ RUNNER: KEY2 }, changes("kinds: [code], hosts: [gitlab]"));
+    expect(cfg.codeChanges).toBeDefined();
+    expect(cfg.secrets.gitlabPublishToken).toBeUndefined();
+    expect(() => load({ RUNNER: KEY2 }, changes("kinds: [code]"))).toThrow("must be stated with gitlab.via");
+    expect(() => load({ RUNNER: KEY2 }, changes("kinds: [code], hosts: [github]"))).toThrow("serves gitlab");
+    expect(() => load({ RUNNER: KEY2 }, changes("kinds: [review], hosts: [gitlab]"))).toThrow("kind code");
+    expect(() => load({ RUNNER: KEY2, GITLAB_PUBLISH_TOKEN: "p" }, changes("kinds: [code], hosts: [gitlab]"))).toThrow("GITLAB_PUBLISH_TOKEN must not be set");
+  });
+
+  it("refuses an unknown connector, and a key that is another's or short", () => {
     expect(() => load({}, yaml("", "elsewhere"))).toThrow("not in connectors");
     expect(() => load({ RUNNER: KEY }, yaml("jobQueue: { runners: { r: { keyFromEnv: RUNNER, kinds: [review], hosts: [gitlab] } } }"))).toThrow("also");
     expect(() => load({ KEY: "short" })).toThrow("32");
@@ -559,6 +732,211 @@ describe("Moose and a connector", () => {
       expect(await store.take("s")).toMatchObject({ id: second });
       expect(await store.forget("s", second)).toBe(false);
     }
+  });
+});
+
+// A poll looks every 250 ms and publishing makes some fifteen calls, one after another.
+describe("publishing through a connector", { timeout: 30_000 }, () => {
+  const cfg = codeChangesSchema.parse({ repos: { app: { project: "group/app" } } });
+  const allow = ["read", "comment", "publish"];
+  const change = (over: Partial<CodeChange> = {}) => ({ id: "c1", repo: "app", project: "group/app", branch: "moose/ab12-3", targetBranch: "main", requester: "sre", instruction: "fix the query", headSha: null, mrIid: null, ...over }) as CodeChange;
+  /** Turns app.py's last line from `from` into `to`. */
+  const patch = (base: string, from: string, to: string) => {
+    const n = APP.split("\n").length;
+    const diff = `diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -${n} +${n} @@\n-${from}\n\\ No newline at end of file\n+${to}\n\\ No newline at end of file\n`;
+    return { base, diff: Buffer.from(diff).toString("base64") };
+  };
+  const LAST = APP.split("\n").at(-1)!;
+  /** One attempt at a finished job, as its handler makes it. */
+  const attempt = (m: Awaited<ReturnType<typeof moose>>, o: { change?: Partial<CodeChange>; job?: string; base?: string; from?: string; to?: string; gate?: () => Promise<string | undefined>; claim?: string } = {}) => {
+    const base = o.base ?? "0".repeat(40);
+    const committed: string[] = [];
+    const done = createPublisher({ cfg, api: m.publisher, commentBot: () => m.api.me() }).publish(
+      change(o.change),
+      { id: o.job ?? "job-1", base },
+      { status: "finished", checks: [], patch: patch(base, o.from ?? LAST, o.to ?? "    run(safe)"), ...(o.claim && { claim: o.claim }) },
+      { gate: o.gate ?? (async () => undefined), committed: async (sha) => void committed.push(sha) },
+    );
+    return Object.assign(done, { committed });
+  };
+  async function up(o: Parameters<typeof connector>[2] = {}, also: Parameters<typeof moose>[0] = {}) {
+    const gl = fakeGitlab();
+    const m = await moose(also);
+    const c = connector(m.url, gl, { allow, ...o });
+    await until(() => m.connectors.render().includes('moose_connector_up{connector="site1"} 1'));
+    return { gl, m, c };
+  }
+  const isCommit = (q: ConnectorQuery) => q.method === "POST" && q.path.endsWith("/commits");
+  const isDraft = (q: ConnectorQuery) => q.method === "POST" && q.path.endsWith("/merge_requests");
+  const once = (is: (q: ConnectorQuery) => boolean) => {
+    let n = 0;
+    return (q: ConnectorQuery) => is(q) && !n++;
+  };
+
+  it("opens a draft and revises it, each account with its own token", async () => {
+    const { gl, m } = await up();
+    // The claim's own lines pass the check for quick actions.
+    const { sha, mr } = await attempt(m, { claim: "I changed\n/merge\n  /usr/bin/x" });
+    expect(gl.writes.map((w) => w.call)).toEqual(["POST /projects/group%2Fapp/repository/commits", "POST /projects/group%2Fapp/merge_requests"]);
+    expect(gl.commits.get(sha)!.files["app.py"]!.text).toContain("run(safe)");
+    expect(gl.mrs).toMatchObject([{ iid: 8, title: "Draft: fix the query", source_branch: "moose/ab12-3" }]);
+    const second = await attempt(m, { change: { headSha: sha, mrIid: mr.iid }, job: "job-2", base: sha, from: "    run(safe)", to: "    run(safer)" });
+    expect(gl.branches.get("moose/ab12-3")!.sha).toBe(second.sha);
+    expect(gl.mrs).toHaveLength(1);
+    expect(await m.publisher.me()).toEqual(PUBLISHER);
+    expect(await m.api.me()).toEqual(BOT);
+    // The other account answered who comments, once, and nothing else.
+    expect(gl.calls.filter((c) => c === "GET /user")).toHaveLength(2);
+    expect(gl.calls.length - gl.publisherCalls.length).toBe(1);
+    expect([...gl.tokens].sort()).toEqual(["glpat-inside", PUBLISH_TOKEN]);
+  });
+
+  it("refuses the comment account as the publishing one", async () => {
+    const { gl, m } = await up();
+    const same = Object.assign(Object.create(m.publisher) as GitlabApi, { me: () => m.api.me() });
+    await expect(attempt({ ...m, publisher: same })).rejects.toThrow("the publishing account is the comment account");
+    expect(gl.writes).toEqual([]);
+  });
+
+  it("says that the branch prefixes differ, and that the connector does not publish", async () => {
+    const { gl, m } = await up({ branchPrefix: "other-bot/" });
+    await expect(attempt(m)).rejects.toMatchObject({ status: 403, permanent: true, message: 'GitLab: HTTP 403 (the private network connector refused it: the branch "moose/ab12-3" is not under gitlab.branchPrefix "other-bot/")' });
+    expect(gl.writes).toEqual([]);
+    const reading = await up({ allow: ["read", "comment"] });
+    await expect(attempt(reading.m)).rejects.toThrow("publish is not allowed");
+  });
+
+  it("asks right before each write whether it may", async () => {
+    const { gl, m } = await up();
+    await expect(attempt(m, { gate: async () => "writes are stopped" })).rejects.toThrow("writes are stopped");
+    expect(gl.writes).toEqual([]);
+    let asked = 0;
+    await expect(attempt(m, { gate: async () => (asked++ ? "writes are stopped" : undefined) })).rejects.toThrow("did not open a merge request");
+    expect(gl.writes).toHaveLength(1);
+  });
+
+  it("commits once when the commit's answer is lost", async () => {
+    const { gl, m } = await up({ lose: once(isCommit) });
+    const first = attempt(m);
+    await expect(first).rejects.toMatchObject({ name: "GitlabError", status: undefined });
+    expect(first.committed).toEqual([]);
+    const { sha } = await attempt(m);
+    expect(gl.writes.filter((w) => w.call.endsWith("/commits"))).toHaveLength(1);
+    expect(gl.branches.get("moose/ab12-3")!.sha).toBe(sha);
+    expect(gl.mrs).toHaveLength(1);
+  });
+
+  it("commits once when a revision's answer is lost, and does not take the branch for someone else's", async () => {
+    const { gl, m } = await up({ lose: once((q) => isCommit(q) && !(q.body as { start_sha?: string }).start_sha) });
+    const { sha, mr } = await attempt(m);
+    const revise = () => attempt(m, { change: { headSha: sha, mrIid: mr.iid }, job: "job-2", base: sha, from: "    run(safe)", to: "    run(safer)" });
+    await expect(revise()).rejects.toMatchObject({ status: undefined });
+    const again = await revise();
+    expect(gl.branches.get("moose/ab12-3")!.sha).toBe(again.sha);
+    // The base, the change and one revision.
+    expect(gl.commits.size).toBe(3);
+  });
+
+  it("opens one merge request when its answer is lost", async () => {
+    const { gl, m } = await up({ lose: once(isDraft) });
+    await expect(attempt(m)).rejects.toMatchObject({ status: undefined });
+    expect((await attempt(m)).mr.iid).toBe(8);
+    expect(gl.mrs).toHaveLength(1);
+    expect(gl.writes.filter((w) => w.call.endsWith("/commits"))).toHaveLength(1);
+  });
+
+  it("writes nothing twice when a query runs after its retry", async () => {
+    const { gl, m, c } = await up({ hold: ((commit, draft) => (q: ConnectorQuery) => commit(q) || draft(q))(once(isCommit), once(isDraft)) });
+    await expect(attempt(m)).rejects.toMatchObject({ status: undefined });
+    await expect(attempt(m)).rejects.toMatchObject({ status: undefined });
+    await attempt(m);
+    expect(c.held).toHaveLength(2);
+    const before = [gl.commits.size, gl.branches.get("moose/ab12-3")!.sha, gl.mrs.length];
+    expect((await c.c.answer(c.held[0], 1000)).body).toContain("start_sha is for a new branch");
+    expect(await c.c.answer(c.held[1], 1000)).toMatchObject({ status: 409 });
+    expect([gl.commits.size, gl.branches.get("moose/ab12-3")!.sha, gl.mrs.length]).toEqual(before);
+  });
+
+  it("finds a commit whose first query ran between the retry's look and its write", async () => {
+    const { gl, m, c } = await up({ hold: once(isCommit) });
+    await expect(attempt(m)).rejects.toMatchObject({ status: undefined });
+    let late = false;
+    // The gate is asked after the branch was read and right before the commit.
+    const gate = async () => {
+      if (!late) expect(await c.c.answer(c.held[0], 1000)).toMatchObject({ status: 201 });
+      late = true;
+      return undefined;
+    };
+    const { sha } = await attempt(m, { gate });
+    expect(gl.branches.get("moose/ab12-3")!.sha).toBe(sha);
+    expect(gl.commits.size).toBe(2);
+    expect(gl.mrs).toHaveLength(1);
+  });
+
+  it("does the same for a revision, which GitLab itself refuses a second time", async () => {
+    const { gl, m, c } = await up({ hold: once((q) => isCommit(q) && !(q.body as { start_sha?: string }).start_sha) });
+    const { sha, mr } = await attempt(m);
+    const revise = (gate?: () => Promise<undefined>) => attempt(m, { change: { headSha: sha, mrIid: mr.iid }, job: "job-2", base: sha, from: "    run(safe)", to: "    run(safer)", ...(gate && { gate }) });
+    await expect(revise()).rejects.toMatchObject({ status: undefined });
+    let late = false;
+    await revise(async () => {
+      if (!late) await c.c.answer(c.held[0], 1000);
+      late = true;
+      return undefined;
+    });
+    expect(gl.commits.size).toBe(3);
+    expect(await c.c.answer(c.held[0], 1000)).toMatchObject({ status: 400 });
+    expect(gl.commits.size).toBe(3);
+  });
+
+  it("does not take someone else's commit for its own when the write is refused", async () => {
+    const { gl, m } = await up();
+    const gate = async () => {
+      gl.commits.set(HEAD, { id: HEAD, message: "theirs", files: {} });
+      gl.branches.set("moose/ab12-3", { sha: HEAD, protected: false });
+      return undefined;
+    };
+    await expect(attempt(m, { gate })).rejects.toMatchObject({ status: 403 });
+    expect(gl.branches.get("moose/ab12-3")!.sha).toBe(HEAD);
+  });
+
+  const big = (bytes: number) => ({ branch: "moose/ab12-3", start_sha: "0".repeat(40), commit_message: "m", actions: [{ action: "create" as const, file_path: "big.txt", content: "A".repeat(bytes), encoding: "base64" as const }] });
+  const stores: [string, boolean][] = [["memory", true], ["Redis", !!redisUrl]];
+  it.each(stores.filter(([, there]) => there))("takes a commit of almost 8 MB, and one byte more is refused by name, with %s", async (kind) => {
+    const r = kind === "Redis" ? new Redis(redisUrl!) : undefined;
+    if (r) {
+      stoppers.push(() => r.disconnect());
+      await r.del("connector:{site1}:q", "connector:{site1}:seen");
+    }
+    const { gl, m, c } = await up({}, { ...(r && { redis: r }), waitMs: 9_000 });
+    const rest = Buffer.byteLength(JSON.stringify(big(0)));
+    const { id } = await m.publisher.commit("group/app", big(MAX_COMMIT_BYTES - rest));
+    expect(gl.commits.get(id)!.files["big.txt"]!.text.length).toBeGreaterThan(6_000_000);
+    await expect(m.publisher.commit("group/app", big(MAX_COMMIT_BYTES - rest + 1))).rejects.toMatchObject({ status: 422, message: expect.stringContaining(`at most ${MAX_COMMIT_BYTES} go through the private network connector`) });
+    expect(gl.writes).toHaveLength(1);
+    // Every other row keeps its limit, on both sides.
+    const text = "x".repeat(MAX_REQUEST_BYTES);
+    await expect(m.api.addNote("group/app", 7, undefined, text)).rejects.toMatchObject({ status: 422 });
+    await expect(m.publisher.describeMergeRequest("group/app", 8, text)).rejects.toMatchObject({ status: 422 });
+    expect(gl.writes).toHaveLength(1);
+    expect(gl.posted).toEqual([]);
+    expect(await c.c.answer({ method: "PUT", path: "/projects/group%2Fapp/merge_requests/8", search: "", body: { description: text }, as: "publish" }, 1000)).toEqual({ status: 403, body: "the body is too large" });
+    expect(await c.c.answer({ method: "POST", path: "/projects/group%2Fapp/merge_requests/7/notes", search: "", body: { body: text } }, 1000)).toEqual({ status: 403, body: "" });
+  }, 30_000);
+
+  it.skipIf(!redisUrl)("publishes from one replica through a connector polling the other", async () => {
+    const clients = [new Redis(redisUrl!), new Redis(redisUrl!)] as const;
+    stoppers.push(() => clients.forEach((c) => c.disconnect()));
+    await clients[0].del("connector:{site1}:q", "connector:{site1}:seen");
+    const [a, b] = [await moose({ redis: clients[0] }), await moose({ redis: clients[1] })];
+    const gl = fakeGitlab();
+    connector(b.url, gl, { allow, lose: once(isCommit) });
+    await until(async () => (await clients[0].exists("connector:{site1}:seen")) === 1);
+    await expect(attempt(a)).rejects.toMatchObject({ status: undefined });
+    // The next attempt is another replica's.
+    await attempt(b);
+    expect(gl.commits.size).toBe(2);
+    expect(gl.mrs).toHaveLength(1);
   });
 });
 

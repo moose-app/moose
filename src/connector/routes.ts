@@ -1,12 +1,13 @@
 import { z } from "zod";
+import { ciPath, DENIED_PATHS, pathMatches, Refused, safePath } from "../code-changes/patch.js";
 import { projectList } from "../gitlab-projects.js";
-import type { ConnectorQuery } from "./protocol.js";
+import { type ConnectorQuery, maxRequestBytes } from "./protocol.js";
 
 // Every call the connector makes for Moose (docs/design/027 §3). Deny by default: a method and path must match one
 // row, only that row's query and body fields pass, and the connector builds the URL itself. No row approves, merges,
 // deletes, or changes members, settings, variables or webhooks.
 
-export const LEVELS = ["read", "comment"] as const;
+export const LEVELS = ["read", "comment", "publish"] as const;
 export type Level = (typeof LEVELS)[number];
 
 const int = (max: number) => z.string().regex(/^[1-9]\d{0,8}$/).refine((v) => Number(v) <= max);
@@ -33,17 +34,37 @@ const position = z.strictObject({
   old_line: z.number().int().positive().optional(),
 });
 
+/** Reads made before a write, with its own token, and why their answers forbid it. A 404 answers undefined. */
+interface Look {
+  paths: string[];
+  refuse: (answers: unknown[]) => string | undefined;
+}
+
+interface CheckOptions {
+  branchPrefix: string;
+  project: string;
+  /** The call's own path. */
+  path: string;
+}
+
 interface Row {
+  /** `publish`: for the publishing account alone. */
   level: Level;
+  /** A `read` that code changes make too, as the publishing account. */
+  publisher?: true;
   method: ConnectorQuery["method"];
   /** Segments; `{name}` is checked by `SEGMENTS`. */
   path: string;
   query?: z.ZodType<Record<string, string | undefined>>;
   body?: z.ZodType;
+  /** What the schema cannot say: why the body is refused, or what to look at first. */
+  check?: (body: never, o: CheckOptions) => string | Look | undefined;
 }
 
 const MR = "/projects/{project}/merge_requests";
-const get = (path: string, query: z.ZodRawShape = {}): Row => ({ level: "read", method: "GET", path, query: z.strictObject(query) as never });
+const get = (path: string, query: z.ZodRawShape = {}, level: Level = "read"): Row => ({ level, method: "GET", path, query: z.strictObject(query) as never });
+/** Also a call of the publishing account. */
+const both = (path: string, query?: z.ZodRawShape): Row => ({ ...get(path, query), publisher: true });
 const write = (method: "POST" | "PUT", path: string, body: z.ZodType): Row => ({ level: "comment", method, path, body });
 
 const MR_LIST = {
@@ -55,25 +76,105 @@ const MR_LIST = {
   ...page,
 };
 
+const ref = z.string().min(1).max(255);
+const fullSha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+
+// Strict, so no `force`, `start_branch`, `start_project`, `previous_path` or `execute_filemode`. `last_commit_id` makes
+// GitLab refuse the same commit a second time.
+const commitBody = z.strictObject({
+  branch: ref,
+  start_sha: fullSha.optional(),
+  commit_message: text.min(1).max(2000),
+  actions: z
+    .array(
+      z.discriminatedUnion("action", [
+        z.strictObject({ action: z.literal("create"), file_path: filePath, content: z.string(), encoding: z.literal("base64") }),
+        z.strictObject({ action: z.literal("update"), file_path: filePath, content: z.string(), encoding: z.literal("base64"), last_commit_id: sha }),
+        z.strictObject({ action: z.literal("delete"), file_path: filePath, last_commit_id: sha }),
+      ]),
+    )
+    .min(1)
+    .max(100),
+});
+const mergeRequestBody = z.strictObject({
+  source_branch: ref,
+  target_branch: ref,
+  // One line.
+  title: z.string().regex(/^Draft: [^\p{Cc}\u2028\u2029]{1,240}$/u, "must start with Draft: and be one line"),
+  description: text,
+  remove_source_branch: z.literal(true),
+});
+
+/** As Moose names a change's branch: the prefix, then one plain segment. */
+const outside = (branch: string, prefix: string) =>
+  branch.startsWith(prefix) && /^[\w-]{1,64}$/.test(branch.slice(prefix.length)) ? undefined : `the branch ${JSON.stringify(branch.slice(0, 100))} is not under gitlab.branchPrefix ${JSON.stringify(prefix)}`;
+
+/** GitLab gets paths as they are; one that only looks different after decoding or trimming is refused. */
+const plainPath = (path: string) => safePath(path) && !/%[0-9a-f]{2}/i.test(path) && path.split("/").every((s) => s === s.trim());
+
+function checkCommit(b: z.infer<typeof commitBody>, o: CheckOptions): string | Look {
+  const project = `/projects/${encodeURIComponent(o.project)}`;
+  const files = b.actions.map((a) => a.file_path);
+  const no = outside(b.branch, o.branchPrefix);
+  if (no) return no;
+  if (!files.every(plainPath)) return "a file path is not plain";
+  if (files.some((f) => DENIED_PATHS.some((p) => pathMatches(p, f)))) return "it changes a CI or protected file";
+  return {
+    paths: [project, `${project}/repository/branches/${encodeURIComponent(b.branch)}`],
+    refuse([found, branch]) {
+      const info = found as { default_branch?: string; ci_config_path?: string | null } | undefined;
+      const at = branch as { default?: boolean; protected?: boolean } | undefined;
+      if (!info) return "the project cannot be read";
+      if (b.branch === info.default_branch || (at && (at.default !== false || at.protected !== false))) return "the branch is the default or a protected one";
+      if (at && b.start_sha) return "start_sha is for a new branch, and this one exists";
+      if (!at && !b.start_sha) return "the branch does not exist, and there is no start_sha to make it from";
+      try {
+        const ci = ciPath(info.ci_config_path ?? "", o.project);
+        return files.some((f) => pathMatches(ci, f)) ? "it changes the project's CI file" : undefined;
+      } catch (err) {
+        if (err instanceof Refused) return err.message;
+        throw err;
+      }
+    },
+  };
+}
+
+/** The source branch of a merge request to describe: under the prefix, and not a fork's of that name. */
+const ownMergeRequest = (_: unknown, o: CheckOptions): Look => ({
+  paths: [o.path],
+  refuse([found]) {
+    const mr = found as { source_branch?: string; source_project_id?: number; target_project_id?: number } | undefined;
+    if (!mr) return "there is no such merge request";
+    if (mr.source_project_id === undefined || mr.source_project_id !== mr.target_project_id) return "the merge request comes from another project";
+    return outside(mr.source_branch ?? "", o.branchPrefix);
+  },
+});
+
 export const ROUTES: readonly Row[] = [
-  get("/user"),
-  get("/projects/{project}"),
-  get("/projects/{project}/members/all/{id}"),
+  both("/user"),
+  both("/projects/{project}"),
+  both("/projects/{project}/members/all/{id}"),
   get(MR, MR_LIST),
   // Under a `group/*` entry only; the connector filters what it answers.
   get("/groups/{group}/merge_requests", MR_LIST),
-  get(`${MR}/{id}`),
+  both(`${MR}/{id}`),
   get(`${MR}/{id}/diffs`, page),
   get(`${MR}/{id}/discussions`, page),
-  get("/projects/{project}/pipelines/{id}/jobs", { per_page: int(100).optional() }),
-  get("/projects/{project}/jobs/{id}/trace"),
-  get("/projects/{project}/repository/files/{file}", { ref: z.string().min(1).max(255) }),
-  get("/projects/{project}/repository/commits/{sha}"),
+  both("/projects/{project}/pipelines/{id}/jobs", { per_page: int(100).optional() }),
+  both("/projects/{project}/jobs/{id}/trace"),
+  both("/projects/{project}/repository/files/{file}", { ref }),
+  both("/projects/{project}/repository/commits/{sha}"),
   write("POST", `${MR}/{id}/discussions`, z.strictObject({ body: text, position })),
   write("POST", `${MR}/{id}/notes`, noteBody),
   write("POST", `${MR}/{id}/discussions/{discussion}/notes`, noteBody),
   write("PUT", `${MR}/{id}/notes/{id}`, noteBody),
   write("PUT", `${MR}/{id}/discussions/{discussion}`, z.strictObject({ resolved: z.boolean() })),
+  get(MR, { scope: z.literal("all"), state: z.literal("all"), source_branch: ref }, "publish"),
+  get("/projects/{project}/repository/branches/{file}", {}, "publish"),
+  get("/projects/{project}/repository/tree", { ref, path: filePath.optional(), ...page }, "publish"),
+  { level: "publish", method: "POST", path: "/projects/{project}/repository/commits", body: commitBody, check: checkCommit },
+  { level: "publish", method: "POST", path: MR, body: mergeRequestBody, check: (b: z.infer<typeof mergeRequestBody>, o) => outside(b.source_branch, o.branchPrefix) },
+  { level: "publish", method: "PUT", path: `${MR}/{id}`, body: z.strictObject({ description: text }), check: ownMergeRequest },
 ];
 
 const SEGMENTS: Record<string, (value: string) => boolean> = {
@@ -86,11 +187,11 @@ const SEGMENTS: Record<string, (value: string) => boolean> = {
 };
 
 export type Checked =
-  | { ok: true; row: string; project?: string; group?: string; iid?: number; url: string; body?: string; trace: boolean }
+  | { ok: true; row: string; project?: string; group?: string; iid?: number; url: string; body?: string; trace: boolean; look?: { urls: string[]; refuse: Look["refuse"] } }
   | { ok: false; reason: string };
 
 /** The request a query becomes, under `base` (…/api/v4) and on `projects` only; or why it is refused. */
-export function checkCall(q: ConnectorQuery, o: { base: string; projects: readonly string[]; allow: readonly Level[] }): Checked {
+export function checkCall(q: ConnectorQuery, o: { base: string; projects: readonly string[]; allow: readonly Level[]; branchPrefix?: string }): Checked {
   const no = (reason: string): Checked => ({ ok: false, reason });
   if (!q.path.startsWith("/")) return no("the path is not one");
   let parts: string[];
@@ -102,12 +203,16 @@ export function checkCall(q: ConnectorQuery, o: { base: string; projects: readon
   }
   if (parts.some((p) => p === "" || p === "." || p === "..")) return no("the path has a dot or empty segment");
 
-  const row = ROUTES.find((r) => {
+  const rows = ROUTES.filter((r) => {
     const want = r.path.slice(1).split("/");
     return r.method === q.method && want.length === parts.length && want.every((w, i) => (w === "{project}" || w === "{group}" ? true : SEGMENTS[w] ? SEGMENTS[w](parts[i]!) : w === parts[i]));
   });
-  if (!row) return no("no such call");
-  if (!o.allow.includes(row.level)) return no(`${row.level} is not allowed`);
+  if (!rows.length) return no("no such call");
+  // The publishing account makes the calls of code changes and no other, and no other account makes those of `publish`.
+  const row = rows.find((r) => (q.as === "publish" ? r.level === "publish" || r.publisher : r.level !== "publish"));
+  if (!row) return no(q.as === "publish" ? "not a call of the publishing account" : "only the publishing account makes this call");
+  const level = q.as === "publish" ? "publish" : row.level;
+  if (!o.allow.includes(level)) return no(`${level} is not allowed`);
 
   const want = row.path.slice(1).split("/");
   let project: string | undefined;
@@ -134,13 +239,19 @@ export function checkCall(q: ConnectorQuery, o: { base: string; projects: readon
   const query = (row.query ?? z.strictObject({})).safeParse(fields);
   if (!query.success) return no("a query field is not allowed");
   let body: string | undefined;
+  let look: Look | undefined;
+  const path = `/${parts.map(encodeURIComponent).join("/")}`;
   if (row.body) {
     const parsed = row.body.safeParse(q.body);
-    if (!parsed.success) return no(parsed.error.issues.some((i) => i.message === "holds a quick action") ? "the text holds a quick action" : "the body is not allowed");
+    if (!parsed.success) return no(parsed.error.issues.some((i) => i.message === "holds a quick action") ? "the text holds a quick action" : `the body is not allowed: ${parsed.error.issues[0]!.path.join(".")} ${parsed.error.issues[0]!.message}`.slice(0, 200));
     body = JSON.stringify(parsed.data);
+    if (Buffer.byteLength(body) > maxRequestBytes(q)) return no("the body is too large");
+    const checked = row.check?.(parsed.data as never, { branchPrefix: o.branchPrefix!, project: project!, path });
+    if (typeof checked === "string") return no(checked);
+    look = checked;
   } else if (q.body !== undefined) return no("this call takes no body");
 
   const search = new URLSearchParams(query.data as Record<string, string>).toString();
-  const url = `${o.base}/${parts.map(encodeURIComponent).join("/")}${search && `?${search}`}`;
-  return { ok: true, row: `${row.method} ${row.path}`, ...(project && { project }), ...(group !== undefined && { group }), ...(iid !== undefined && { iid }), url, ...(body !== undefined && { body }), trace: row.path.endsWith("/trace") };
+  const url = `${o.base}${path}${search && `?${search}`}`;
+  return { ok: true, row: `${row.method} ${row.path}`, ...(project && { project }), ...(group !== undefined && { group }), ...(iid !== undefined && { iid }), url, ...(body !== undefined && { body }), trace: row.path.endsWith("/trace"), ...(look && { look: { urls: look.paths.map((p) => o.base + p), refuse: look.refuse } }) };
 }
