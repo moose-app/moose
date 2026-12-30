@@ -49,7 +49,7 @@ sequenceDiagram
 
 `false_positive` alone is not enough: it also covers normal behaviour that a sound rule reported. So with `ruleTickets` on, the full run's schema (`src/triage/output.ts`) gains a required `rule_fault`: `none`, `defect`, `priority` or `noise`. `defect`: the alert's own rule fires on a normal state because of its expression, threshold or window.
 
-A triage qualifies when the full run answered `false_positive` with confidence `high`, `rule_fault: defect` and a `rule` text; the alert's identity is `o2` and it is the primary of its incident; and no cluster is listed as unread. Triages in private channels are only counted, never filed or recorded, whatever `slack.allowPrivateChannels` says: the project's readers are not the channel's. Every other firing with a full answer is recorded: §6 needs the real ones.
+A triage qualifies when the full run answered `false_positive` with confidence `high`, `rule_fault: defect` and a `rule` text; the alert's identity is `o2` and it is the primary of its incident; and no cluster is listed as unread. Only triages in the channels that `channels` lists count; the others are only counted, never filed or recorded. Alert channels are often private, so leaving those out would leave out most alerts, but listing one is a decision of its own: whoever can read the Jira project then sees its triages, and whoever can read the rule's repository its replay tables. Every other firing with a full answer in a listed channel is recorded: §6 needs the real ones.
 
 It then waits 10 minutes. An incident update (`reconclude` in `src/triage/service.ts`) that no longer qualifies, or a person who rates the answer 👎, "real issue" or "wrong conclusion", drops it. Then the rule is replayed (§3); `shadow` only records the result:
 
@@ -62,7 +62,7 @@ It then waits 10 minutes. An incident update (`reconclude` in `src/triage/servic
 
 ## 3. Replay
 
-**Why not an instant query.** A rule `min_over_time(x[10m]) > 0` had a period of 30 minutes and ran every 5. A new series was 1 for 30 seconds, then 0. O2 steps through the whole period and fires if any step matches; where the 10-minute window held only the 1s, it did. The triage ran the expression once, got 0, and wrongly blamed partial data.
+**Why not an instant query.** A rule `min_over_time(x[10m]) > 0` had a period of 30 minutes and ran every 5. A new series was 1 for 30 seconds, then 0. O2 steps through the whole period and fires if any step matches; where the 10-minute window held only the 1s, it did. The triage ran the expression once, got 0, and wrongly blamed partial data. Replayed on the live server as below, the check before the onset was silent, the six from the onset on fired, and the seventh was silent: that is when the alert had recovered.
 
 **How.** Code reads the rule with `GetAlert`, as `src/actions/verify.ts` does, not from the model. A **check** is one `PrometheusRangeQuery` through the tool guard: over the rule's period, at O2's step, the larger of 1 second and period / 256 [4]. The client in `src/admission/live.ts` has only two fixed windows; it gains a given start, end and step. The query selects the firing's group (the leader's, of a burst), because the guard cuts long answers. A check fires if any step is past the threshold or, for a rule with one alert per series (`promql_multi_alert`), if the last sample is [4]. The rule reproduces a firing if the check that ends at the onset, or one a frequency earlier or later, fires.
 
@@ -188,6 +188,7 @@ config:
   ruleTickets:
     mode: shadow                       # off (default), shadow, on
     project: OPS
+    channels: [C0000000A]              # required; `slack.allowPrivateChannels` must still allow a private one
     labels: [alert-rule]
     fixedResolutions: [Done, Fixed]    # as Jira spells them
     declinedDays: 90
@@ -203,7 +204,7 @@ config:
 #   rules: { argv: [python3, print_rules.py], timeoutSec: 120 }
 ```
 
-Startup refuses: a mode other than `off` without `database` and `triage.enabled`, or while an O2 server of `triage.platforms` does not allow `PrometheusRangeQuery`, `tools_call` and its inner `GetAlert`; `on` without `jira.baseUrl`; a `project`, `orgs` or `repo` that `jira.projects`, `triage.platforms` or `codeChanges.repos` lacks; a repeated `id`; a name without exactly one `{rule}`; `autofix` without `mode: on` or `codeChanges`; empty `startUsers`, or one whose Slack user is not in `writeControls.sre`; a `startLabel` that is also in `labels` or `jira.labels`. Moose cannot see the runner's file: without `rules` there, the job fails before the agent starts. Runners are upgraded before Moose, because their job schema refuses unknown fields.
+Startup refuses: a mode other than `off` without `database` and `triage.enabled`, or while an O2 server of `triage.platforms` does not allow `PrometheusRangeQuery`, `tools_call` and its inner `GetAlert`; an empty `channels`; `on` without `jira.baseUrl`; a `project`, `orgs` or `repo` that `jira.projects`, `triage.platforms` or `codeChanges.repos` lacks; a repeated `id`; a name without exactly one `{rule}`; `autofix` without `mode: on` or `codeChanges`; empty `startUsers`, or one whose Slack user is not in `writeControls.sre`; a `startLabel` that is also in `labels` or `jira.labels`. Moose cannot see the runner's file: without `rules` there, the job fails before the agent starts. Runners are upgraded before Moose, because their job schema refuses unknown fields.
 
 ## 10. What the implementation must correct
 
@@ -214,7 +215,7 @@ Startup refuses: a mode other than `off` without `database` and `triage.enabled`
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
 | 1a. Shadow | `rule_fault`, keys, both tables, the old rule's replay | each condition of §2 alone prevents a row; §3's example fires in the replay and not in an instant query; a per-series rule is judged by its last sample; an uncovered or unknown setting is refused by name; O2 down is not "does not fire"; a hostile 512-character name is matched in linear time; `off` leaves schema and prompts byte-identical | an SRE read two weeks of shadow rows and would have filed at least 80% of those that reproduced |
-| 1b. Tickets | filing, comments, `jira` sender | two replicas, a lost answer, 5xx and a crash each file one issue; every row of §4's tables; a stop; a private channel files nothing; markup, mentions and a secret in the model's text are harmless on both flavours | a reproduced false positive has one ticket, a second firing one comment |
+| 1b. Tickets | filing, comments, `jira` sender | two replicas, a lost answer, 5xx and a crash each file one issue; every row of §4's tables; a stop; a channel that is not listed files and records nothing; markup, mentions and a secret in the model's text are harmless on both flavours | a reproduced false positive has one ticket, a second firing one comment |
 | 2. Fixes | polling, starts, `no_change`, the runner's `rules`, the new rule's replay | every row of §6's table and §8's; a label by a non-SRE or by automation; an edited comment is left out; one job from two replicas; a crash, cancel or stop during the replay; no commit before a pass; a third failure ends it; a hostile expression is refused; a disabled rule does not pass; a revision by `@bot fix`; a Slack `fix` behaves as today | one ticket ends in a draft with the table, one in "no change", one in a failed replay without a merge request |
 | 3. Watch | §7 | the 14 days start only once the live rule is the replayed one; a restart across the deadline gives one result; a ticket closed early | a merged fix has its result on the ticket |
 | 4. Automatic label | `autofix.auto: true`, off by default | a start by Moose's own account is accepted only with `auto` | the conditions below hold |
@@ -238,7 +239,7 @@ Startup refuses: a mode other than `off` without `database` and `triage.enabled`
 
 ## Sources
 
-Read on 2026-12-30; nothing was tried on a live site.
+Read on 2026-12-30; nothing was tried on a live Jira.
 
 1. [Search and reconcile](https://developer.atlassian.com/cloud/jira/platform/search-and-reconcile/)
 2. [Cloud REST v3](https://developer.atlassian.com/cloud/jira/platform/rest/v3/intro/), its OpenAPI file
