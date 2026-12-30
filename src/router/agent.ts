@@ -10,6 +10,8 @@ import { answerLang } from "../lang.js";
 import { postPeerImages } from "../peers/images.js";
 import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
 import type { Route, RouteContext } from "./routes.js";
+import { cleanPeerText, fencePeerAnswer } from "../peers/text.js";
+import { isRelayed } from "../replies/relayed.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */
 export interface AgentRouteSpec {
@@ -104,8 +106,10 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
   const before = c.messages.filter((m) => m.ts !== task.triggerTs).slice(-HISTORY_TURNS);
   for (const m of before.reverse()) {
     if (left <= 0) break;
-    const mine = !!task.botUserId && m.userId === task.botUserId;
-    const text = redact(mine ? m.text : `${m.userName}: ${m.text}`).text.slice(0, left);
+    const own = !!task.botUserId && m.userId === task.botUserId;
+    const mine = own && !isRelayed(m);
+    const said = own && !mine ? fencePeerAnswer("another team's agent", "late", cleanPeerText(m.text)) : mine ? m.text : `${m.userName}: ${m.text}`;
+    const text = redact(said).text.slice(0, left);
     if (!text.trim()) continue;
     turns.push({ role: mine ? "assistant" : "user", content: text });
     left -= text.length;

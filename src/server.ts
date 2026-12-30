@@ -517,6 +517,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     shuttingDown = true;
     const within = (ms: number) => Math.min(ms, maxDrainMs);
     let code = exitCode;
+    // First, and beside everything below: from here on the relay hands out no more work. The database is still open.
+    const extensionsStopped = extensions.stop();
     const sweep = actions?.stop();
     // No further tick. A process that exits does not wait for the one under way: the next Pod's covers what it leaves,
     // and a check cut short is taken up again once its claim runs out. `createApp`'s caller lives on, so there they are
@@ -554,8 +556,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       // Stored events' runs are triages and agent routes: they get as long as those.
       durable?.worker.drain(within(runs ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)) ?? true,
       timers?.stop(),
-      // With the drains, not after them: the grace period has no room for more. The database is still open.
-      extensions.stop(),
+      extensionsStopped,
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
     ]);
     if (passesDone === "timeout") log.warn("background passes still running after the drain timeout");

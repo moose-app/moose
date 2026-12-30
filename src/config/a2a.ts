@@ -7,7 +7,7 @@ const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** Questions and answers cross in the clear over http: only to this host or a Service of the cluster. */
 function mayUseHttp(host: string): boolean {
-  return host === "127.0.0.1" || host === "[::1]" || !host.includes(".") || /\.svc(\.cluster\.local)?$/.test(host);
+  return host === "127.0.0.1" || host === "[::1]" || (!host.includes(".") && !host.startsWith("[")) || /\.svc(\.cluster\.local)?$/.test(host);
 }
 
 const urlSchema = z.url({ protocol: /^https?$/, abort: true }).superRefine((v, ctx) => {

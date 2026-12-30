@@ -14,6 +14,7 @@ import { ALERT_EVENT_TYPE } from "../triage/event.js";
 import { hasTriageReply } from "../triage/service.js";
 import { recordRouteDecision } from "./metrics.js";
 import type { Route, RouteContext } from "./routes.js";
+import { isRelayed } from "../replies/relayed.js";
 
 export type { Route, RouteContext, RouteKind } from "./routes.js";
 
@@ -131,11 +132,13 @@ export class Router {
   /** The thread before the request, redacted, for the LLM: who said what, latest messages last; "[you]" is the bot. */
   private excerpt(task: Task, c: RouteContext): string {
     const recent = c.messages.filter((m) => m.ts !== task.triggerTs).slice(-EXCERPT_MESSAGES).reverse();
-    const own = (m: SlackMessage) => !!task.botUserId && m.userId === task.botUserId;
+    const mine = (m: SlackMessage) => !!task.botUserId && m.userId === task.botUserId;
+    // What another team's agent asked or offered is not the bot's to be answered with "yes".
+    const own = (m: SlackMessage) => mine(m) && !isRelayed(m);
     const last = recent.find(own);
     const line = (m: SlackMessage) => {
       // No brackets in others' names, so no one else can pass for "[you]".
-      const who = own(m) ? "[you]" : m.userName.replace(/[\[\]\s]+/g, " ");
+      const who = own(m) ? "[you]" : mine(m) ? "another team's agent" : m.userName.replace(/[\[\]\s]+/g, " ");
       const text = redact(m.text).text.replace(/\s+/g, " ");
       if (m !== last) return `${who}: ${text.slice(0, EXCERPT_MESSAGE_CHARS)}`;
       const long = text.length > LAST_REPLY_HEAD + LAST_REPLY_TAIL;

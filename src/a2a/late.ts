@@ -3,7 +3,7 @@ import type { SessionWaker } from "../app/extension.js";
 import { pgTx } from "../db/index.js";
 import { poll, type Poller } from "../db/poll.js";
 import { redact } from "../integrations/redact.js";
-import { capText } from "../peers/text.js";
+import { capText, MAX_RAW_CHARS } from "../peers/text.js";
 import { uuidv7 } from "../peers/ids.js";
 import type { PeerThread } from "../peers/contract.js";
 import type { Transactor, Tx } from "../store/index.js";
@@ -34,6 +34,7 @@ export interface LateTask {
 
 /** Tasks still waited for (migrations/*_a2a_tasks.sql). */
 export interface LateTasks {
+  /** First looked at after a minute: the run's own answer, which says that this one follows, comes first. */
   add(tx: Tx, t: { agent: string; taskId: string; thread: PeerThread; lang: "en" | "zh"; deadlineAt: Date }): Promise<void>;
   /** Due ones, which no other caller gets for CLAIM_SEC. */
   claim(tx: Tx): Promise<LateTask[]>;
@@ -46,7 +47,7 @@ export interface LateTasks {
 
 export class PgLateTasks implements LateTasks {
   async add(tx: Tx, t: { agent: string; taskId: string; thread: PeerThread; lang: "en" | "zh"; deadlineAt: Date }) {
-    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, channel, thread_ts, lang, deadline_at) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
+    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, channel, thread_ts, lang, deadline_at, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now() + interval '1 minute')", [
       uuidv7(),
       t.agent,
       t.taskId,
@@ -90,6 +91,8 @@ export interface LateOptions {
   agents: ReadonlyMap<string, A2aAgent>;
   count: (agent: string, outcome: "late_answered" | "late_failed") => void;
   log: Pick<Logger, "info" | "warn" | "error">;
+  /** Aborted when the Pod stops: another one looks again once this one's claim has run out. */
+  signal?: AbortSignal;
 }
 
 /** One pass over what is due. */
@@ -98,28 +101,31 @@ export async function checkLateTasks(o: LateOptions): Promise<void> {
     await o.tasks.purge(tx);
     return o.tasks.claim(tx);
   });
-  await Promise.all(due.map((t) => check(o, t)));
+  // Each on its own: what fails for one holds back no other, and is reported once all are done.
+  const failed = (await Promise.allSettled(due.map((t) => check(o, t)))).find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 async function check(o: LateOptions, t: LateTask): Promise<void> {
   const agent = o.agents.get(t.agent);
   let s: A2aState | undefined;
   try {
-    s = await agent?.client.get(t.taskId);
+    s = await agent?.client.get(t.taskId, o.signal);
   } catch (err) {
     if (!(err instanceof A2aError)) throw err;
-    if (err.gone) s = { state: "failed", taskId: t.taskId, reason: err.message };
+    if (o.signal?.aborted) return;
+    if (err.final) s = { state: "failed", taskId: t.taskId, reason: err.message };
   }
   // Also when this Pod does not know the agent: during a rollout another one may.
   if ((!s || s.state === "working") && !t.overdue) return o.db.transaction((tx) => o.tasks.again(tx, t.id));
   if (!s || s.state === "working") void agent?.client.cancel(t.taskId);
 
   const about = { agent: t.agent, displayName: agent?.cfg.displayName ?? t.agent, lang: t.lang, files: 0 };
-  const said = (text: string) => capText(redact(text).text, MAX_TEXT_CHARS);
+  const said = (text: string) => capText(redact(text.slice(0, MAX_RAW_CHARS)).text, MAX_TEXT_CHARS);
   const answer: LateAnswer =
     s?.state === "completed" ? { ...about, state: "completed", text: said(s.text), files: s.files }
     : s?.state === "input_required" ? { ...about, state: "input_required", text: said(s.question) }
-    : s?.state === "failed" ? { ...about, state: "failed", text: capText(redact(s.reason).text, 500) }
+    : s?.state === "failed" ? { ...about, state: "failed", text: capText(said(s.reason), 500) }
     : { ...about, state: "timeout", text: "" };
   const ended = await o.db.transaction(async (tx) => {
     if (!(await o.tasks.end(tx, t.id))) return false;
@@ -132,4 +138,13 @@ async function check(o: LateOptions, t: LateTask): Promise<void> {
   o.log.info({ agent: t.agent, state: answer.state }, "a2a late task ended");
 }
 
-export const startLateTasks = (o: LateOptions): Poller => poll("a2a late answers", TICK_MS, () => checkLateTasks(o), o.log);
+export function startLateTasks(o: LateOptions, everyMs = TICK_MS): Poller {
+  const stopping = new AbortController();
+  const poller = poll("a2a late answers", everyMs, () => checkLateTasks({ ...o, signal: stopping.signal }), o.log);
+  return {
+    stop() {
+      stopping.abort();
+      return poller.stop();
+    },
+  };
+}

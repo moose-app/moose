@@ -24,16 +24,16 @@ export function unverifiedText(s: string): string {
 }
 
 /**
- * Peer-authored text cannot mention the channel, a group or a user: `<!channel>` and `<@U…>` lose their `<`. Every
- * `<` in a match goes, since `<@x<!channel>` is one match with a live mention inside it.
+ * Peer-authored text cannot mention the channel, a group or a user: what starts like `<!channel>` or `<@U…>` loses its
+ * `<`, closed or not. That takes one pass, whatever the text.
  */
 export function neutraliseMentions(s: string): string {
-  return s.replace(/<!channel>|<!here>|<!subteam\^[^>]*>|<@[^>]+>/gi, (m) => m.replace(/</g, "‹"));
+  return s.replace(/<(?=[!@])/g, "‹");
 }
 
 /** Every peer-authored piece is redacted, mention-neutralised and cannot open or close the fence tag. */
 export function cleanPeerText(s: string): string {
-  return neutraliseMentions(redact(s).text).replace(/<(\/?peer_answer)/gi, "&lt;$1");
+  return neutraliseMentions(redact(s.slice(0, MAX_RAW_CHARS)).text).replace(/<(\/?peer_answer)/gi, "&lt;$1");
 }
 
 /** A canonical JSON string for the repeat guard: key order cannot make the same call look new. */
@@ -45,6 +45,9 @@ export function canonical(v: unknown): string {
   }
   return JSON.stringify(v);
 }
+
+/** Before anything else reads it: more than any answer keeps, and little enough for every rule that follows. */
+export const MAX_RAW_CHARS = 64 * 1024;
 
 export function capText(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}… (truncated)` : s;

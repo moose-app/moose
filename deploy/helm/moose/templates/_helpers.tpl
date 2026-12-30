@@ -91,6 +91,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not (regexMatch "^/[a-z][a-z0-9-]*/v[0-9]+/$" (toString $p)) -}}
 {{- fail (printf "peerRelay.extensionPaths entry %q must match ^/[a-z][a-z0-9-]*/v[0-9]+/$ (e.g. /example/v1/)" (toString $p)) -}}
 {{- end -}}
+{{- if has (index (splitList "/" (toString $p)) 1) (list "runners" "clusters" "executors" "connectors" "ext") -}}
+{{- fail (printf "peerRelay.extensionPaths entry %q is the bot's own: the chart adds it with the feature that needs it" (toString $p)) -}}
+{{- end -}}
 {{- end -}}
 {{- end }}
 
@@ -145,6 +148,12 @@ runs and hold their Slack task until the run answers, so shutdown drains for age
 {{- define "moose.agentRoutes" -}}
 {{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "triage-group" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "incident-record" "code-change" "action" "session" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
+{{- /* An agent of another team in delegate mode is a route too, if Slack may ask it; without `entries` it may. */}}
+{{- range $agents := list (.Values.config.peers | default dict) ((default dict .Values.config.a2a).agents | default dict) -}}
+{{- range $name, $a := $agents -}}
+{{- if and (kindIs "map" $a) (has "delegate" ($a.mode | default list)) (has "slack" ($a.entries | default (list "slack"))) (ne (toString (default "on" $a.state)) "off") -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/* Agent runs start: the O2 entry, the internal API or an agent route. */}}

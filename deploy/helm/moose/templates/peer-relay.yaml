@@ -82,7 +82,7 @@ spec:
                 name: {{ include "moose.fullname" . }}-relay
                 port: { name: relay }
           {{- end }}
-          {{- range $p := $extPaths }}
+          {{- range $p := ($extPaths | uniq) }}
           - path: {{ $p }}
             pathType: Prefix
             backend:

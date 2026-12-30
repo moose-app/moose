@@ -6,7 +6,9 @@ import { uuidv7 } from "../peers/ids.js";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
-const TASK_NOT_FOUND = -32001;
+/** Task not found; method not found; invalid params. */
+const FINAL_RPC_ERRORS = new Set([-32001, -32601, -32602]);
+const FINAL_HTTP = new Set([401, 403, 404]);
 
 const partSchema = z.object({ text: z.string().optional(), data: z.unknown().optional(), raw: z.string().optional(), url: z.string().optional() });
 const messageSchema = z.object({ contextId: z.string().max(256).optional(), parts: z.array(partSchema).default([]) });
@@ -29,11 +31,11 @@ export type A2aState =
   | { state: "input_required"; taskId: string; contextId?: string; question: string }
   | { state: "failed"; taskId?: string; contextId?: string; reason: string };
 
-/** `gone`: the agent has no such task, so asking again is of no use. */
+/** `final`: asking again would bring the same: no such task, a refusal, or a reply that cannot be read. */
 export class A2aError extends Error {
   constructor(
     message: string,
-    readonly gone = false,
+    readonly final = false,
   ) {
     super(message);
     this.name = "A2aError";
@@ -75,20 +77,26 @@ function stateOf(task: A2aTask): A2aState {
 export class A2aClient {
   constructor(private o: { url: string; token?: string; requestTimeoutMs?: number }) {}
 
-  /** Asks; the agent answers at once or starts a task, which `get` follows. */
-  async send(text: string, contextId?: string, signal?: AbortSignal): Promise<A2aState> {
-    const message = { messageId: uuidv7(), role: "ROLE_USER", parts: [{ text }], ...(contextId && { contextId }) };
-    const result = sendResultSchema.safeParse(await this.call("SendMessage", { message, configuration: { returnImmediately: true, acceptedOutputModes: ["text/plain", "application/json"] } }, signal));
-    if (!result.success) throw new A2aError("its reply is not a task or a message of A2A 1.0");
-    if ("task" in result.data) return stateOf(result.data.task);
-    const m = result.data.message;
-    return { state: "completed", ...(m.contextId && { contextId: m.contextId }), text: textOf(m.parts), files: filesIn(m.parts) };
+  /** Asks; the agent answers at once or starts a task, which `get` follows. `on`: the conversation, and the task that asked for this input. */
+  async send(text: string, on: { contextId?: string; taskId?: string } = {}, signal?: AbortSignal): Promise<A2aState> {
+    const message = { messageId: uuidv7(), role: "ROLE_USER", parts: [{ text }], ...on };
+    const reply = await this.call("SendMessage", { message, configuration: { returnImmediately: true, acceptedOutputModes: ["text/plain", "application/json"] } }, signal);
+    return this.read(() => {
+      const result = sendResultSchema.safeParse(reply);
+      if (!result.success) throw new A2aError("its reply is not a task or a message of A2A 1.0", true);
+      if ("task" in result.data) return stateOf(result.data.task);
+      const m = result.data.message;
+      return { state: "completed", ...(m.contextId && { contextId: m.contextId }), text: textOf(m.parts), files: filesIn(m.parts) };
+    });
   }
 
-  async get(taskId: string, signal?: AbortSignal): Promise<A2aState> {
-    const task = taskSchema.safeParse(await this.call("GetTask", { id: taskId, historyLength: 0 }, signal));
-    if (!task.success) throw new A2aError("its reply is not a task of A2A 1.0");
-    return stateOf(task.data);
+  async get(taskId: string, signal?: AbortSignal, timeoutMs?: number): Promise<A2aState> {
+    const reply = await this.call("GetTask", { id: taskId, historyLength: 0 }, signal, timeoutMs);
+    return this.read(() => {
+      const task = taskSchema.safeParse(reply);
+      if (!task.success) throw new A2aError("its reply is not a task of A2A 1.0", true);
+      return stateOf(task.data);
+    });
   }
 
   /** Best effort: a task that cannot be canceled goes on without anybody waiting for it. */
@@ -96,8 +104,17 @@ export class A2aClient {
     await this.call("CancelTask", { id: taskId }).catch(() => {});
   }
 
-  private async call(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
-    const timeout = AbortSignal.timeout(this.o.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
+  /** What `read` makes of a reply; one it cannot take apart (nested without end, say) is an error like any other. */
+  private read<T>(read: () => T): T {
+    try {
+      return read();
+    } catch (err) {
+      throw err instanceof A2aError ? err : new A2aError("its reply cannot be read", true);
+    }
+  }
+
+  private async call(method: string, params: unknown, signal?: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
+    const timeout = AbortSignal.timeout(Math.min(this.o.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, timeoutMs));
     let raw: string;
     let status: number;
     try {
@@ -120,9 +137,9 @@ export class A2aClient {
     try {
       body = envelopeSchema.parse(JSON.parse(raw));
     } catch {
-      throw new A2aError(status === 200 ? "its reply is not JSON-RPC" : `it answered HTTP ${status}`);
+      throw new A2aError(status === 200 ? "its reply is not JSON-RPC" : `it answered HTTP ${status}`, FINAL_HTTP.has(status));
     }
-    if (body.error) throw new A2aError(body.error.message.slice(0, 300) || `error ${body.error.code}`, body.error.code === TASK_NOT_FOUND);
+    if (body.error) throw new A2aError(body.error.message.slice(0, 300) || `error ${body.error.code}`, FINAL_RPC_ERRORS.has(body.error.code));
     if (status !== 200) throw new A2aError(`it answered HTTP ${status}`);
     return body.result;
   }
@@ -134,7 +151,7 @@ async function readBounded(res: Response): Promise<string> {
   // Leaving the loop cancels the body.
   for await (const chunk of res.body ?? []) {
     size += chunk.length;
-    if (size > MAX_RESPONSE_BYTES) throw new A2aError("its reply is too large");
+    if (size > MAX_RESPONSE_BYTES) throw new A2aError("its reply is too large", true);
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");

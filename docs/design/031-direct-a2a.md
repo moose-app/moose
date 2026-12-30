@@ -14,7 +14,7 @@ An agent that Moose cannot reach needs something that carries the call; that is 
 | A2 | Agents are listed in configuration, each with a text a person reviewed. Agent cards are not read: their text would reach the model's prompt unreviewed, and their addresses are not ones anybody approved. |
 | A3 | An answer is a claim by an agent. It is redacted, cannot mention anyone in Slack, is fenced as untrusted text, and carries the agent's name. In triage it is evidence with trust `agent`, which cannot carry a verdict or an action alone. |
 | A4 | Only questions. A run cannot hand an investigation over, and nothing an agent says grants a permission. |
-| A5 | The agent is not told who asks. It must not answer differently for different people, so configure where it may be asked (`allowedChannels`, `allowedDmUsers`, `entries`) by who may read its answers. |
+| A5 | The agent is not told who asks. It must not answer differently for different people, so configure where it may be asked (`allowedChannels`, `allowedDmUsers`, `entries`) by who may read its answers. The allowlists are of Slack places: the O2 panel follows `entries` alone. |
 
 ## 2. Asking
 
@@ -23,11 +23,11 @@ An agent that Moose cannot reach needs something that carries the call; that is 
 - **Where:** triage's full run, Slack agent routes and the O2 panel, as `entries` and the allowlists say. Never a route that reads data as the asker (`auth: requester`), whose data must not leave, and never a routine.
 - **How much:** 4 questions a run, none twice, one at a time. A question may take `timeoutSec`, and at most what is left of the run less 10 seconds; under 15 seconds it is not sent.
 - **`mode: [delegate]`** also makes the agent a route of the router: a run whose only tool is `ask_agent` for it.
-- Later questions of one run go on in the conversation (`contextId`) the agent opened.
+- Later questions of one run go on in the conversation (`contextId`) the agent opened, and what it asked for goes to the task that asked (`taskId`).
 
 ## 3. The calls
 
-JSON-RPC over HTTPS: `SendMessage` with `returnImmediately`, then `GetTask` after 1, 2, 3 and then every 5 seconds, and `CancelTask` when the run ends or runs out of time. Plain HTTP is accepted only inside the cluster and on the same host. Each request has 15 seconds and 1 MB, and a redirect is an error, since it would take the token and the question elsewhere. A failed `GetTask` is tried again until the deadline; a failed `SendMessage` is not, because the agent may have got it.
+JSON-RPC over HTTPS: `SendMessage` with `returnImmediately`, then `GetTask` after 1, 2, 3 and then every 5 seconds, and `CancelTask` when the run ends or runs out of time. Plain HTTP is accepted only inside the cluster and on the same host. Each request has 15 seconds and 1 MB, and a redirect is an error, since it would take the token and the question elsewhere. A failed `GetTask` is tried again until the deadline, unless it would fail the same way each time (no such task, refused, a reply that cannot be read); a failed `SendMessage` is not, because the agent may have got it.
 
 Text and data parts are the answer, at most 16 KB. Files are not fetched, and the answer says so. `INPUT_REQUIRED` gives the model the agent's question, which it passes on to the user. `AUTH_REQUIRED` counts as a failure.
 
@@ -36,9 +36,11 @@ Text and data parts are the answer, at most 16 KB. Files are not fetched, and th
 An agent that reads code can take longer than a run lasts. With `lateAnswers: true` and a database, a question from a Slack thread that is still open at the run's end is not canceled. The run says that the answer will follow, and:
 
 1. The task is kept in `a2a_tasks`: agent, task id, thread, language and deadline (`timeoutSec` from the question). Not the question.
-2. Every Pod looks for due tasks, each taken by one Pod at a time, and asks the agent every 15 seconds.
+2. Every Pod looks for due tasks, each taken by one Pod at a time, and asks the agent every 15 seconds, for the first time after a minute, so that the run's own reply comes first.
 3. The end is recorded and the thread woken in one transaction, so an answer is neither lost nor posted twice when a Pod stops in between.
-4. The post names the agent and says that its answer is not verified. An agent that fails or runs out of time is reported too: somebody was told to expect an answer.
+4. The post names the agent and says that its answer is not verified. It is marked (`src/replies/relayed.ts`), so that whoever reads the thread later, the router or a run, takes it for the agent's words and not for Moose's. An agent that fails or runs out of time is reported too: somebody was told to expect an answer. For the same reason tasks under way are followed to their end when `lateAnswers` is turned off or the agent is removed.
+
+A message that is handled again after its Pod died asks again, so its question can be answered twice.
 
 A private reply (`ephemeral`), the O2 panel and triage have no late answers: there is no thread that only the readers of the first answer can read, or the triage has given its verdict. There the task is canceled and reported as a timeout.
 

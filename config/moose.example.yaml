@@ -238,7 +238,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #       tokenFromEnv: A2A_STORAGE_TOKEN                  # optional; sent as a Bearer token
 #       entries: [triage, slack, o2]   # the runs that get ask_agent; routine runs never do
 #       mode: [consult]           # consult: ask_agent in runs; delegate: also a route of the router
-#       allowedChannels: []       # as for routes.<name>
+#       allowedChannels: []       # as for routes.<name>; not the O2 panel (drop o2 from entries to keep it out)
 #       allowedDmUsers: []
 #       timeoutSec: 1200          # 15-3600, from the question
 #       lateAnswers: false        # true: an answer that comes after the run is posted in the Slack thread; needs database

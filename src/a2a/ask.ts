@@ -17,6 +17,8 @@ const MIN_MS = 15_000;
 const RUN_MARGIN_MS = 10_000;
 const MAX_ANSWER_CHARS = 16 * 1024;
 const POLL_MS = [1_000, 2_000, 3_000, 5_000];
+/** What the last look at a task may take past the deadline, well within the margin. */
+const LAST_LOOK_MS = 3_000;
 
 export interface A2aAgent {
   name: string;
@@ -75,12 +77,15 @@ export function createAskAgent(o: AskOptions): PeerConsult {
   type GivenUp<S> = { state: S; taskId?: string; contextId?: string };
   type Ended = Exclude<A2aState, { state: "working" }> | GivenUp<"timeout"> | GivenUp<"canceled"> | GivenUp<"late">;
 
+  /** `taskId`: the task that asked for more input, which the next question gives. */
+  type Conversation = { contextId?: string; taskId?: string };
+
   /** Asks and waits until `deadline` at most. */
-  async function ask(agent: A2aAgent, question: string, contextId: string | undefined, deadline: number, place: PeerPlace, started: number, signal?: AbortSignal): Promise<Ended> {
+  async function ask(agent: A2aAgent, question: string, on: Conversation, deadline: number, place: PeerPlace, started: number, signal?: AbortSignal): Promise<Ended> {
     const { client, cfg } = agent;
     let s: A2aState;
     try {
-      s = await client.send(question, contextId, signal);
+      s = await client.send(question, on, signal);
     } catch (err) {
       if (!(err instanceof A2aError)) throw err;
       return signal?.aborted ? { state: "canceled" } : { state: "failed", reason: err.message };
@@ -93,20 +98,20 @@ export function createAskAgent(o: AskOptions): PeerConsult {
         void client.cancel(at.taskId);
         return { state: "canceled", ...at };
       }
-      if (now() >= deadline) {
+      try {
+        s = await client.get(at.taskId, signal, Math.max(0, deadline - now()) + LAST_LOOK_MS);
+      } catch (err) {
+        if (!(err instanceof A2aError)) throw err;
+        if (err.final) return { state: "failed", ...at, reason: err.message };
+        // Otherwise it is asked again: the task may well go on behind a connection that failed.
+      }
+      if (s.state === "working" && now() >= deadline) {
         const deadlineAt = started + cfg.timeoutSec * 1000;
         if (o.later && cfg.lateAnswers && place.thread && now() < deadlineAt && (await o.later({ agent: agent.name, taskId: at.taskId, thread: place.thread, lang: place.lang, deadlineAt: new Date(deadlineAt) }))) {
           return { state: "late", ...at };
         }
         void client.cancel(at.taskId);
         return { state: "timeout", ...at };
-      }
-      try {
-        s = await client.get(at.taskId, signal);
-      } catch (err) {
-        if (!(err instanceof A2aError)) throw err;
-        if (err.gone) return { state: "failed", ...at, reason: err.message };
-        // Otherwise it is asked again: the task may well go on behind a connection that failed.
       }
     }
     return s;
@@ -124,7 +129,7 @@ export function createAskAgent(o: AskOptions): PeerConsult {
         peers: names,
         images: () => [],
         tools: ({ softDeadline }) => {
-          const contexts = new Map<string, string>();
+          const contexts = new Map<string, Conversation>();
           const asked = new Set<string>();
           let calls = 0;
           const tool: AgentTool<any> = {
@@ -162,12 +167,12 @@ export function createAskAgent(o: AskOptions): PeerConsult {
 
               const question = redact(a.question).text;
               const spanId = uuidv7(started);
-              const submit = startPeerSubmitSpan({ peer: name, skill: "ask", taskId: spanId, contextId: contexts.get(name) ?? spanId });
+              const submit = startPeerSubmitSpan({ peer: name, skill: "ask", taskId: spanId, contextId: contexts.get(name)?.contextId ?? spanId });
               submit.end();
-              const r = await ask(agent, question, contexts.get(name), started + waitMs, place, started, signal);
+              const r = await ask(agent, question, contexts.get(name) ?? {}, started + waitMs, place, started, signal);
               // After a task that was given up its conversation may be stuck on it: the next question starts a new one.
-              if (r.contextId && r.state !== "timeout" && r.state !== "canceled" && r.state !== "late") contexts.set(name, r.contextId);
-              else contexts.delete(name);
+              const goesOn = r.state === "completed" || r.state === "input_required" || r.state === "failed";
+              contexts.set(name, goesOn ? { ...(r.contextId && { contextId: r.contextId }), ...(r.state === "input_required" && { taskId: r.taskId }) } : {});
               const answer = r.state === "completed" ? capText(cleanPeerText(r.text), MAX_ANSWER_CHARS) : undefined;
               const endMs = now();
               recordPeerTask({ peer: name, skill: "ask", taskId: r.taskId ?? spanId, state: r.state, attempts: 1, startMs: started, endMs, submit, captureContent: o.captureContent, question, ...(answer !== undefined && { answer }) });
@@ -180,7 +185,7 @@ export function createAskAgent(o: AskOptions): PeerConsult {
                   const body = [answer, ...(r.files ? [`(${r.files === 1 ? "1 file" : `${r.files} files`} the agent attached cannot be shown here)`] : [])].join("\n\n");
                   const fenced = fencePeerAnswer(name, "ask", body);
                   if (!ledger) return reply(`A claim of ${cfg.displayName} (trust: agent): when you use it, say it comes from ${cfg.displayName}.\n${fenced}`);
-                  const id = ledger.addPeer({ peer: name, displayName: cfg.displayName, skill: "ask", taskId: r.taskId ?? spanId, question, output: body, durationMs: endMs - started });
+                  const id = ledger.addPeer({ peer: name, displayName: cfg.displayName, skill: "ask", taskId: spanId, question, output: body, durationMs: endMs - started });
                   if (!id) return fail(`No ledger entry could be recorded for the ${cfg.displayName} answer (evidence budget is full). Report it as a blind spot.`);
                   return reply(`Evidence ${id}: cite this result as [${id}]. A claim of ${cfg.displayName} (trust: agent): it can support a conclusion, never be its only basis.\n${fenced}`);
                 }

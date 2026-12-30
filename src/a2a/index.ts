@@ -5,14 +5,17 @@ import type { Poller } from "../db/poll.js";
 import type { PeerRoute } from "../peers/contract.js";
 import { markdownToMrkdwn } from "../skills/kb-ask/index.js";
 import type { Transactor } from "../store/index.js";
-import { type A2aAgent, type A2aOutcome, createAskAgent } from "./ask.js";
+import { type A2aAgent, type A2aOutcome, type AskOptions, createAskAgent } from "./ask.js";
 import { A2aClient } from "./client.js";
-import { type LateAnswer, type LateTasks, PgLateTasks, startLateTasks } from "./late.js";
+import { type LateAnswer, PgLateTasks, startLateTasks } from "./late.js";
 
 // Other teams' agents that Moose reaches itself, over A2A 1.0 (docs/design/031): built in, but plugged in through what
 // an extension has.
 
 const OUTCOMES: readonly (A2aOutcome | "late_answered" | "late_failed")[] = ["completed", "input_required", "failed", "timeout", "canceled", "late", "late_answered", "late_failed"];
+
+/** Between looks for tasks left over from an earlier configuration. */
+const IDLE_TICK_MS = 60_000;
 
 const routeNote = (displayName: string) =>
   `Answer the user's request by asking ${displayName} with ask_agent; keep the facts of its answer, say they come from it; if it needs input, ask the user for exactly that; if it fails, say so plainly.`;
@@ -38,20 +41,20 @@ export function createA2a(o: {
   db?: Transactor;
   sessions?: SessionWaker;
   log: Logger;
-  /** For tests. */
-  tasks?: LateTasks;
+  /** For tests: how a run waits. */
+  clock?: Pick<AskOptions, "now" | "sleep">;
 }): ExtensionParts | undefined {
   const agents: A2aAgent[] = Object.entries(o.cfg.a2a.agents).map(([name, cfg]) => {
     const token = o.cfg.secrets.a2aTokens?.[name];
     return { name, cfg, client: new A2aClient({ url: cfg.url, ...(token && { token }) }) };
   });
-  if (!agents.length) return undefined;
   const { db, sessions, log } = o;
+  if (!agents.length && !(db && sessions)) return undefined;
   const totals = new Map<string, number>();
   const count = (agent: string, outcome: (typeof OUTCOMES)[number]) => void totals.set(`${agent}\0${outcome}`, (totals.get(`${agent}\0${outcome}`) ?? 0) + 1);
 
-  // Config validation has made sure late answers come with the database.
-  const late = db && sessions && agents.some((a) => a.cfg.lateAnswers) ? { db, sessions, tasks: o.tasks ?? new PgLateTasks(), agents: new Map(agents.map((a) => [a.name, a])), count, log } : undefined;
+  // Also while no agent has late answers: what was promised before that is still to be brought to an end.
+  const late = db && sessions ? { db, sessions, tasks: new PgLateTasks(), agents: new Map(agents.map((a) => [a.name, a])), count, log } : undefined;
   let poller: Poller | undefined;
 
   const routes: PeerRoute[] = agents
@@ -67,13 +70,14 @@ export function createA2a(o: {
     }));
 
   return {
-    peers: {
+    ...(agents.length > 0 && { peers: {
       consult: createAskAgent({
         agents,
         botName: o.cfg.bot.name,
         captureContent: o.cfg.telemetry.captureContent,
         count,
         log,
+        ...o.clock,
         ...(late && {
           later: (t) =>
             late.db
@@ -86,14 +90,14 @@ export function createA2a(o: {
         }),
       }),
       routes,
-    },
+    } }),
     metrics: () => [
       "# HELP moose_a2a_tasks_total Questions to agents over A2A ended on this Pod, by agent and outcome; `late` ends once more as late_answered or late_failed.",
       "# TYPE moose_a2a_tasks_total counter",
       ...agents.flatMap((a) => OUTCOMES.map((outcome) => `moose_a2a_tasks_total{agent="${a.name}",outcome="${outcome}"} ${totals.get(`${a.name}\0${outcome}`) ?? 0}`)),
     ],
     ...(late && {
-      start: () => void (poller = startLateTasks(late)),
+      start: () => void (poller = startLateTasks(late, agents.some((a) => a.cfg.lateAnswers) ? undefined : IDLE_TICK_MS)),
       stop: () => poller?.stop(),
       onWake: async (w) => lateText(w.data as unknown as LateAnswer),
     }),

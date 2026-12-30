@@ -1,8 +1,8 @@
-import { createPrivateKey } from "node:crypto";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { z } from "zod";
 import type { ArtifactStore } from "../artifacts/types.js";
+import { credentialId, inboundCredentials } from "../config/credentials.js";
 import type { Secrets } from "../config/index.js";
 import type { Transactor } from "../db/tx.js";
 import type { Route } from "../entries/http.js";
@@ -83,30 +83,6 @@ export async function checkExtensions(extensions: readonly Extension[], sections
 /** A part of the bot that is plugged in as an extension is: no section below `extensions`, no context. */
 export const builtIn = (name: "relay" | "a2a", parts: ExtensionParts): CheckedExtension => ({ extension: { name, setup: () => parts }, config: undefined });
 
-/** What identifies a credential: a private key by its bytes, however its PEM is wrapped. */
-function credentialId(key: string): string {
-  if (!key.includes("PRIVATE KEY")) return key;
-  try {
-    return createPrivateKey(key).export({ type: "pkcs8", format: "der" }).toString("base64");
-  } catch {
-    return key;
-  }
-}
-
-/** Every key a caller of the bot presents, and every key it signs with. */
-function credentials(s: Secrets): Set<string> {
-  const lists = [s.peerKeys, s.clusterKeys, s.executorKeys, s.connectorKeys, s.tasksApiKeys].flatMap((m) => Object.values(m ?? {}).flat());
-  const all = [
-    s.o2AgentKey,
-    s.admissionKey,
-    ...Object.values(s.jobKeys ?? {}),
-    ...lists,
-    ...Object.values(s.runners ?? {}).flatMap((r) => r.keys),
-    ...[s.peerSigning, s.requesterSigning].flatMap((k) => [k?.key, k?.nextKey]),
-  ];
-  return new Set(all.filter((k): k is string => !!k).map(credentialId));
-}
-
 /** `settled` within `ms`: its outcome, or "timeout". */
 export async function bounded<T>(settled: Promise<T>, ms: number): Promise<T | "timeout"> {
   let timer: NodeJS.Timeout | undefined;
@@ -153,7 +129,8 @@ export class Extensions {
     private checked: readonly CheckedExtension[],
     private o: ExtensionsOptions,
   ) {
-    this.keys = credentials(o.secrets);
+    // Another team knows an agent's token: whoever shows it here would pass for a caller.
+    this.keys = new Set([...inboundCredentials(o.secrets), ...Object.values(o.secrets.a2aTokens ?? {})]);
   }
 
   /** In order. One that throws fails the start (not once `stop` was called); `stop` then stops those before it. */

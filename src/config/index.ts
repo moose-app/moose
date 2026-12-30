@@ -16,6 +16,7 @@ import { identitySchema } from "./identity.js";
 import { catalogSchema } from "./catalog.js";
 import { inboxSchema } from "./inbox.js";
 import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
+import { inboundCredentials } from "./credentials.js";
 import { codingSchema } from "./harness.js";
 import { jobQueueSchema, runnerAccess } from "./job-queue.js";
 import { tasksApiKeys, tasksApiSchema } from "./tasks.js";
@@ -1333,43 +1334,46 @@ export function loadConfig(
   const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
-  return {
-    ...file,
-    secrets: {
-      slackBotToken: required(env, "SLACK_BOT_TOKEN"),
-      slackSigningSecret: file.slack.mode === "events-http" ? required(env, "SLACK_SIGNING_SECRET") : env.SLACK_SIGNING_SECRET || undefined,
-      slackAppToken: file.slack.mode === "socket" ? required(env, "SLACK_APP_TOKEN") : undefined,
-      onyxApiKey: env.ONYX_API_KEY,
-      ...(file.jira.baseUrl && { jira: { ...(file.jira.flavor === "cloud" && { email: required(env, "JIRA_EMAIL") }), token: required(env, "JIRA_API_TOKEN") } }),
-      llmApiKey: env.LLM_API_KEY || undefined,
-      gatewayKeys,
+  const secrets: Secrets = {
+    slackBotToken: required(env, "SLACK_BOT_TOKEN"),
+    slackSigningSecret: file.slack.mode === "events-http" ? required(env, "SLACK_SIGNING_SECRET") : env.SLACK_SIGNING_SECRET || undefined,
+    slackAppToken: file.slack.mode === "socket" ? required(env, "SLACK_APP_TOKEN") : undefined,
+    onyxApiKey: env.ONYX_API_KEY,
+    ...(file.jira.baseUrl && { jira: { ...(file.jira.flavor === "cloud" && { email: required(env, "JIRA_EMAIL") }), token: required(env, "JIRA_API_TOKEN") } }),
+    llmApiKey: env.LLM_API_KEY || undefined,
+    gatewayKeys,
+    o2AgentKey,
+    jobKeys: jobKeyMap,
+    admissionKey: admissionKeyValue,
+    peerKeys: peerKeyMap,
+    peerSigning: peerSigningKeys,
+    a2aTokens: a2aTokens(env, file.a2a),
+    clusterKeys: clusterKeyMap,
+    executorKeys: executorKeyMap,
+    runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),
+    connectorKeys: connectorKeyMap,
+    tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
       o2AgentKey,
-      jobKeys: jobKeyMap,
-      admissionKey: admissionKeyValue,
-      peerKeys: peerKeyMap,
-      peerSigning: peerSigningKeys,
-      a2aTokens: a2aTokens(env, file.a2a),
-      clusterKeys: clusterKeyMap,
-      executorKeys: executorKeyMap,
-      runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),
-      connectorKeys: connectorKeyMap,
-      tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
-        o2AgentKey,
-        ...Object.values(jobKeyMap ?? {}),
-        admissionKeyValue,
-        ...Object.values(peerKeyMap ?? {}).flat(),
-        ...Object.values(clusterKeyMap).flat(),
-        ...Object.values(executorKeyMap).flat(),
-        ...Object.values(connectorKeyMap).flat(),
-        ...Object.values(file.jobQueue.runners).flatMap((r) => [env[r.keyFromEnv], r.nextKeyFromEnv ? env[r.nextKeyFromEnv] : undefined]),
-      ]),
-      requesterSigning: requesterSigningKeys,
-      ...(confluence && { confluence }),
-      ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
-      ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
-      ...(file.gitlab && { gitlab: file.gitlab.via === undefined ? gitlabSecrets(env) : viaSecrets(env) }),
-      ...(file.github && { github: githubSecrets(env) }),
-      ...(file.codeChanges && file.gitlab?.via === undefined && { gitlabPublishToken: publishToken(env) }),
-    },
+      ...Object.values(jobKeyMap ?? {}),
+      admissionKeyValue,
+      ...Object.values(peerKeyMap ?? {}).flat(),
+      ...Object.values(clusterKeyMap).flat(),
+      ...Object.values(executorKeyMap).flat(),
+      ...Object.values(connectorKeyMap).flat(),
+      ...Object.values(file.jobQueue.runners).flatMap((r) => [env[r.keyFromEnv], r.nextKeyFromEnv ? env[r.nextKeyFromEnv] : undefined]),
+    ]),
+    requesterSigning: requesterSigningKeys,
+    ...(confluence && { confluence }),
+    ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
+    ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
+    ...(file.gitlab && { gitlab: file.gitlab.via === undefined ? gitlabSecrets(env) : viaSecrets(env) }),
+    ...(file.github && { github: githubSecrets(env) }),
+    ...(file.codeChanges && file.gitlab?.via === undefined && { gitlabPublishToken: publishToken(env) }),
   };
+  const inbound = inboundCredentials(secrets);
+  for (const [name, token] of Object.entries(secrets.a2aTokens ?? {})) {
+    // It goes to another team, who could then come in as that caller.
+    if (inbound.has(token)) throw new Error(`a2a.agents.${name}: the token in ${file.a2a.agents[name]!.tokenFromEnv} is also a key of a caller of this bot; give it its own`);
+  }
+  return { ...file, secrets };
 }

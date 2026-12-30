@@ -259,6 +259,16 @@ describe("router context", () => {
     expect(s.user()).toMatch(/^<thread>\n you : Shall I save this\?\n\[you\]: What do you need\?\n<\/thread>/);
   });
 
+  it("does not take what another team's agent offered for the bot's own offer", async () => {
+    const messages: SlackMessage[] = [
+      { ts: "100", userId: BOT, userName: "moose", text: "What do you need?", files: [], bot: true },
+      { ts: "101", userId: BOT, userName: "moose", text: "Shall I open a ticket?", files: [], bot: true, metadata: { event_type: "moose_relayed" } },
+    ];
+    const s = setup({ channel: "C9", messages, llm: ['{"route":"none"}'] });
+    await s.router.handle(s.task("yes"));
+    expect(s.user()).toContain("[you]: What do you need?\nanother team's agent: Shall I open a ticket?\n");
+  });
+
   it("keeps the end of the bot's latest message, however long, and whatever follows it", async () => {
     const long = `Verdict: ${"evidence ".repeat(300)}Shall I save this thread?`;
     const messages: SlackMessage[] = [
@@ -783,5 +793,19 @@ describe("routes config", () => {
     expect(load("routes:\n  Ops_Check: { description: d, packs: [ops-check] }\n")).toThrow(/lowercase letters, digits and dashes/);
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], linkHosts: [''] }\n")).toThrow();
     expect(load("routes:\n  none: { description: d, packs: [ops-check] }\n")).toThrow(/none is reserved/);
+  });
+});
+
+describe("another team's words in the bot's own posts", () => {
+  it("are neither the bot's in the router's excerpt nor an assistant's turn of a run", async () => {
+    const { threadHistory } = await import("../src/router/agent.js");
+    const message = (more: object) => ({ ts: "1", userId: "UBOT", userName: "moose", text: "Shall I open a ticket? <!channel>", ...more });
+    const task = { botUserId: "UBOT", triggerTs: "9" } as never;
+    const relayed = { metadata: { event_type: "moose_relayed", event_payload: { from: "a2a" } } };
+    const turns = threadHistory({ messages: [message({}), message({ ts: "2", ...relayed }), message({ ts: "3", userId: "U2", userName: "eve", ...relayed })] } as never, task);
+    expect(turns.map((t) => t.role)).toEqual(["assistant", "user", "user"]);
+    expect(turns[1]!.content).toMatch(/^<peer_answer peer="another team's agent"[^]*Shall I open a ticket\? ‹!channel>/);
+    // Any app can post that metadata: another's stays another's.
+    expect(turns[2]!.content).toMatch(/^eve: /);
   });
 });

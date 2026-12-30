@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { pino } from "pino";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkLateTasks, type LateAnswer, type LateOptions, PgLateTasks } from "../src/a2a/late.js";
-import { lateText } from "../src/a2a/index.js";
+import { createA2a, lateText } from "../src/a2a/index.js";
 import { A2aError, type A2aState } from "../src/a2a/client.js";
 import { createWaker, wakeHandler, wakeKind } from "../src/app/wake.js";
 import { a2aSchema } from "../src/config/a2a.js";
+import { loadConfig } from "../src/config/index.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { InboxWorker, PgInbox } from "../src/inbox/index.js";
@@ -24,9 +28,9 @@ describe("waking a thread", () => {
     const inbox = new MemoryInbox(db);
     const outbox = new MemoryReplyOutbox(db);
     const sessions = new MemorySessions(db);
-    const worker = new InboxWorker({ db, inbox, holder: "pod", log: quiet, settleMs: 0, concurrency: 2, pollMs: 5, backoffMs: [5, 5, 5] });
+    const worker = new InboxWorker({ db, inbox, holder: "pod", log: quiet, settleMs: 0, concurrency: 2, pollMs: 5 });
     const at: { team: string | undefined } = { team };
-    worker.handle(wakeKind("demo"), wakeHandler({ extension: "demo", onWake, outbox, sessions, team: async () => at.team }));
+    worker.handle(wakeKind("demo"), wakeHandler({ extension: "demo", onWake, outbox, sessions, team: async () => at.team, backoffMs: [5, 5, 5] }));
     worker.start();
     const waker = createWaker({ extension: "demo", inbox });
     const replies = () => db.transaction(async (tx) => outbox.list(tx, (await sessions.resolve(tx, "slack:T1:C1:1.1")).sessionId));
@@ -49,7 +53,7 @@ describe("waking a thread", () => {
     await s.stop();
     expect(onWake).toHaveBeenCalledTimes(1);
     expect(onWake).toHaveBeenCalledWith(expect.objectContaining({ key: "b", thread, data: { n: 1 } }));
-    expect((await s.replies())[0]).toMatchObject({ target: { kind: "slack", team: "T1", channel: "C1", threadTs: "1.1" }, body: { text: "done" } });
+    expect((await s.replies())[0]).toMatchObject({ target: { kind: "slack", team: "T1", channel: "C1", threadTs: "1.1" }, body: { text: "done", metadata: { event_type: "moose_relayed", event_payload: { from: "demo" } } } });
   });
 
   it("is tried again after a failure, and posts nothing for undefined", async () => {
@@ -65,7 +69,25 @@ describe("waking a thread", () => {
     });
     await vi.waitFor(async () => expect(await s.replies()).toHaveLength(1));
     await s.stop();
-    expect((await s.replies())[0]!.body).toEqual({ text: "third time" });
+    expect((await s.replies())[0]!.body).toMatchObject({ text: "third time" });
+  });
+
+  it("posts the others when one keeps failing, and what jsonb would refuse", async () => {
+    const tried: string[] = [];
+    const s = setup(async (w) => {
+      tried.push(w.key);
+      if (w.key === "bad") throw new Error("never");
+      return w.key === "cut" ? `${"x".repeat(19_999)}😀 tail` : "a\0b";
+    }, "T1");
+    await s.db.transaction(async (tx) => {
+      for (const key of ["bad", "cut", "nul"]) await s.waker.wake(tx, { key, thread, data: null });
+    });
+    await vi.waitFor(async () => expect(await s.replies()).toHaveLength(2));
+    await s.stop();
+    const texts = (await s.replies()).map((r) => (r.body as { text: string }).text);
+    expect(texts.some((t) => t === "ab")).toBe(true);
+    for (const t of texts) expect(t).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(tried.filter((k) => k !== "bad")).toEqual(["cut", "nul"]);
   });
 
   it("waits for Slack to name the workspace", async () => {
@@ -123,7 +145,10 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     const o: LateOptions = { db, tasks, sessions: createWaker({ extension: "a2a", inbox: new PgInbox() }), agents: new Map([["storage", { name: "storage", cfg, client }]]), count: () => {}, log: quiet };
     return { o, client };
   }
-  const add = (agent = "storage", deadlineAt = new Date(Date.now() + 600_000)) => db.transaction((tx) => tasks.add(tx, { agent, taskId: "t1", thread, lang: "en", deadlineAt }));
+  const add = async (agent = "storage") => {
+    await db.transaction((tx) => tasks.add(tx, { agent, taskId: "t1", thread, lang: "en", deadlineAt: new Date(Date.now() + 600_000) }));
+    await due();
+  };
   const due = () => rows("UPDATE a2a_tasks SET next_check_at = now() - interval '1 second'");
   const wakes = () => rows<{ payload: { data: LateAnswer } }>("SELECT payload FROM inbox_events");
 
@@ -132,7 +157,7 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     const { o, client } = options(async () => s);
     await add();
     await checkLateTasks(o);
-    expect(client.get).toHaveBeenCalledWith("t1");
+    expect(client.get).toHaveBeenCalledWith("t1", undefined);
     // Not due again yet.
     await checkLateTasks(o);
     expect(client.get).toHaveBeenCalledTimes(1);
@@ -155,6 +180,45 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     await vi.waitFor(async () => expect(await rows("SELECT body FROM reply_outbox")).toHaveLength(1), 5000);
     await worker.drain(1000);
     expect((await rows<{ body: { text: string } }>("SELECT body FROM reply_outbox"))[0]!.body.text).toContain("It is the quota.");
+  });
+
+  it("leaves the run time to say that the answer follows", async () => {
+    const { o, client } = options(async () => ({ state: "completed", taskId: "t1", text: "yes", files: 0 }));
+    await db.transaction((tx) => tasks.add(tx, { agent: "storage", taskId: "t1", thread, lang: "en", deadlineAt: new Date(Date.now() + 600_000) }));
+    await checkLateTasks(o);
+    expect(client.get).not.toHaveBeenCalled();
+  });
+
+  it("is plugged in by the configuration: asks, waits, posts; also what is left once late answers are off", async () => {
+    let state = "TASK_STATE_WORKING";
+    let skipped = 0;
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      for await (const c of req) raw += c;
+      const { id, method } = JSON.parse(raw);
+      const t = { id: "t9", status: { state }, artifacts: [{ artifactId: "a", parts: [{ text: "the late truth" }] }] };
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: method === "SendMessage" ? { task: t } : t }));
+    }).listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    const cfg = (lateAnswers: boolean) =>
+      loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", DATABASE_URL: "postgres://u:p@h/d", MOOSE_CONFIG: "c" }, () => JSON.stringify({ database: { urlFromEnv: "DATABASE_URL" }, a2a: { agents: { storage: { displayName: "Storage agent", description: "d", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, timeoutSec: 60, lateAnswers } } } }));
+    const parts = (late: boolean) => createA2a({ cfg: cfg(late), db, sessions: createWaker({ extension: "a2a", inbox: new PgInbox() }), log: pino({ level: "silent" }), clock: { now: () => Date.now() + skipped, sleep: async (ms) => void (skipped += ms) } })!;
+    const on = parts(true);
+    try {
+      const run = await on.peers!.consult.forRun({ place: { source: "slack", channel: "C1", user: "U1", lang: "en", thread } });
+      const r: any = await run!.tools!({ softDeadline: Date.now() + 30_000 })[0]!.execute("1", { agent: "storage", question: "why?" });
+      expect(r.content[0].text).toContain("will be posted in this thread");
+      state = "TASK_STATE_COMPLETED";
+      await due();
+      const off = parts(false);
+      await off.start!();
+      await vi.waitFor(async () => expect(await wakes()).toHaveLength(1), 5000);
+      await off.stop!();
+      expect(await off.onWake!({ key: "k", thread, data: (await wakes())[0]!.payload.data as never, signal: new AbortController().signal })).toContain("the late truth");
+      expect(on.metrics!().join("\n")).toContain('moose_a2a_tasks_total{agent="storage",outcome="late"} 1');
+    } finally {
+      server.close();
+    }
   });
 
   it("does not end a task whose wake was not stored", async () => {

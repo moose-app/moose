@@ -126,8 +126,9 @@ These are rules for the author. The migration account owns both sets of tables, 
 A run cannot wait for hours, and a Pod does not live for ever. An extension that waits for something keeps it in a table of its own. When it ends, one transaction records the end and calls `ctx.sessions.wake(tx, { key, thread, data })`. `onWake` then gets the wake on some Pod, and what it returns is posted in the thread.
 
 - The wake is stored in the inbox (019 §1) in that transaction, so it happens if and only if the end was recorded. A `key` used before changes nothing.
-- `onWake` may run more than once: when it throws (three more tries) or its Pod stops. Its text is posted once, by the reply outbox, in the transaction that completes the wake.
+- `onWake` may run more than once: when it throws (five more tries, over some 20 minutes; then the wake is dead and logged) or its Pod stops. Its text is posted once, by the reply outbox, in the transaction that completes the wake.
 - Wakes of one thread are taken one after another. They have an inbox session of their own, so one that fails holds back no message of the thread's.
+- Take an extension out of the build only when no wake of its waits: without its handler they stay queued (`moose_inbox_oldest_queued_seconds`), and are cleared by hand ([database.md](../database.md)).
 - Post only what everyone in the thread may read. `PeerPlace.thread` is there only when the run's own answer goes to that thread.
 
 The bot's direct A2A (031 §4) is built on this.

@@ -162,6 +162,22 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
   });
 });
 
+describe.skipIf(!helm)("chart: other teams' agents", () => {
+  it("gives a deployment whose only agent route is another team's agent the time to drain", () => {
+    const grace = (...sets: string[]) => {
+      const spec = render("config.peers=null", "config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null", ...sets).find((d) => d.kind === "Deployment")!.spec.template.spec;
+      return spec.terminationGracePeriodSeconds as number;
+    };
+    const none = grace("config.a2a.agents.storage.mode[0]=consult");
+    expect(grace("config.a2a.agents.storage.mode[0]=delegate")).toBeGreaterThan(none);
+    expect(grace("config.a2a.agents.storage.mode[0]=delegate", "config.a2a.agents.storage.entries[0]=o2")).toBe(none);
+  });
+
+  it("refuses a path of the bot's own for an extension, and lists each once", () => {
+    for (const p of ["/runners/v1/", "/ext/v2/"]) expect(renderError(`peerRelay.extensionPaths[0]=${p}`)).toMatch(/is the bot's own/);
+  });
+});
+
 describe.skipIf(!helm)("chart: peers", () => {
   it("refuses an unquoted YAML boolean state and says to quote it", () => {
     expect(renderError("config.peers.example-peer.state=true")).toMatch(/config\.peers\.example-peer\.state is a YAML boolean.*quote it/);
