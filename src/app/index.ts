@@ -10,8 +10,8 @@ export type { AuditFeed, AuditFeedEntry, BotInfo, Extension, ExtensionContext, E
 export { header, HttpError, keyMatches, sendJson, TRACEPARENT, type Route } from "../entries/http.js";
 // For one that reaches other teams' agents (docs/design/031): the contract, and how what they say is made safe.
 export type * from "../peers/contract.js";
-export { canonical, capText, cleanPeerText, fencePeerAnswer, stripSchema, unreachableNote, unverifiedText } from "../peers/text.js";
-export { derivedContextId, uuidv7 } from "../peers/ids.js";
+export { capText, cleanPeerText, fencePeerAnswer } from "../peers/text.js";
+export { uuidv7 } from "../peers/ids.js";
 export { redact } from "../integrations/redact.js";
 export { schemaErrors, schemaValidator } from "../runs/output.js";
 export { type Jwk, keyPair, NBF_SKEW_SEC } from "../jwt.js";
