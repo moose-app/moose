@@ -762,6 +762,7 @@ export class TriageService {
       notes: [...FOLLOW_UP_NOTES, FOLLOW_UP_LANGUAGE[lang], `The alert's org is ${e.org}; query it with the ${o.server}__ tools.`],
       mcp: { only: [o.server] },
       packs: this.packsOf(f.channel),
+      ...(this.o.cfg.triage.requestedChain && { chain: this.o.cfg.triage.requestedChain }),
     };
     let refused: string | undefined;
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
@@ -1068,13 +1069,14 @@ export class TriageService {
       // One short name for triages nobody asked for: the trace UI truncates user names over 12 characters.
       const userLabel = run.requestedBy ? await this.nameOf(run.requestedBy) : "alert-triage";
       const packs = this.packsOf(e.channel);
+      const chain = this.chainOf(e, run);
       const base = { source: "triage" as const, sessionId, userLabel, mcp: { only: [server] }, packs, ...(traceparent && { traceparent }) };
       const orgOf = (s: string) => (s === server ? e.org : undefined);
       const started = this.now();
       const phases: Record<string, PhaseRecord> = {};
 
       const ids = { firing, record: key };
-      const first = await this.phase({ ...base, notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids);
+      const first = await this.phase({ ...base, ...(chain && { chain }), notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids);
       const firstGroups = groups;
       if (first) {
         phases.firstLook = first.record;
@@ -1101,6 +1103,7 @@ export class TriageService {
       // What the full run sees of the incident: a change after this brings the conclusion up to date.
       const grouped = (await led())?.members ?? [];
       const fullContext = { ...contextFor(groups), ...(grouped.length && { incident: incidentContext(grouped) }) };
+      const fullChain = this.chainOf(e, run, grouped);
       end.input = JSON.stringify(fullContext);
       const joined = groups.length > firstGroups.length ? [`The first look saw ${firstGroups.length} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
       // The full run's ledger is made here so forRun can record peer answers into the very ledger its tools write to.
@@ -1127,7 +1130,7 @@ export class TriageService {
       const peerTools = consult?.tools;
       const runTools: RunInput["runTools"] = propose ? (r) => [...(peerTools?.(r) ?? []), propose] : peerTools;
       const full = await this.phase(
-        { ...base, notes: fullNotes, phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA },
+        { ...base, ...(fullChain && { chain: fullChain }), notes: fullNotes, phase: "full", question: questions.full, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA },
         orgOf,
         ids,
         {},
@@ -1395,9 +1398,11 @@ export class TriageService {
     const orgOf = (s: string) => (s === server ? e.org : undefined);
     // After the evidence the memory has, which follow-ups may cite.
     const ledger = new Ledger(orgOf, memory && { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) });
+    const chain = this.chainOf(e, {}, incident.members);
     const run = await this.phase(
       {
         source: "triage",
+        ...(chain && { chain }),
         sessionId: `triage:${key.slice("triage/".length)}`,
         userLabel: "alert-triage",
         mcp: { only: [server] },
@@ -1547,6 +1552,15 @@ export class TriageService {
     }
     this.background(this.refresh(theirs.incident.id), { firing: primary.firing });
     await say(`Merged into the incident of ${primary.alert.alertName}.`);
+  }
+
+  /** The triage's model chain; undefined leaves it on the agent chain. */
+  private chainOf(e: AlertEvent, run: RunOptions, members: readonly Member[] = []): string | undefined {
+    const { requestedChain, chainByPriority } = this.o.cfg.triage;
+    if (run.requested && requestedChain) return requestedChain;
+    // An alert that joined has no run of its own: the most urgent priority picks the chain.
+    const priorities = [e, ...members.map((m) => m.alert)].flatMap((a) => a.priority ?? []);
+    return priorities.length ? chainByPriority[Math.min(...priorities)] : undefined;
   }
 
   /** The reply's language for a thread in `channel` (triage.channelLanguages, else triage.language). */

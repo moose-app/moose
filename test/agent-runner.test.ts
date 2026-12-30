@@ -406,3 +406,46 @@ describe("PiAgentRunner when a model's gateway budget is used up", () => {
     expect(m.state(0)).toBe("closed");
   });
 });
+
+describe("PiAgentRunner on a named chain", () => {
+  const cfg = cfgFor(`llm:
+  baseUrl: http://gw.test/v1
+  models:
+    sonnet: { id: sonnet-model }
+    flash: { id: flash-model }
+  chains:
+    agent: [{ model: flash }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+    premium: [{ model: sonnet }, { model: flash }]
+  failover:
+    breaker: { failures: 1, windowSec: 60, cooldownSec: 120 }
+`);
+  const premium: RunInput = { ...input, chain: "premium" };
+  const make = (replies: Reply[]) => {
+    const s = setup(replies, { cfg });
+    return { ...s, asked: () => s.stream.calls.map((c) => c.model) };
+  };
+
+  it("takes the run's chain, else job's for a routine and agent's for every other run", async () => {
+    for (const [run, model] of [[premium, "sonnet-model"], [input, "flash-model"], [{ ...premium, source: "job" }, "sonnet-model"]] as const) {
+      const m = make([say("ok")]);
+      await m.runner.run(run, ctxFor().ctx);
+      expect(m.asked()).toEqual([model]);
+    }
+  });
+
+  it("answers on the chain's second model while the first one's breaker is open", async () => {
+    const m = make([say("ok")]);
+    m.llmModels.policy.steps("premium")[0]!.breaker.acquire()!.failure();
+    expect(await m.runner.run(premium, ctxFor().ctx)).toMatchObject({ state: "done", model: "flash-model" });
+    expect(m.asked()).toEqual(["flash-model"]);
+  });
+
+  it("switches to the chain's next model when a budget is used up", async () => {
+    const m = make([fail('429: {"message":"Budget has been exceeded!","type":"budget_exceeded"}'), say("ok")]);
+    expect(await m.runner.run(premium, ctxFor().ctx)).toMatchObject({ state: "done", model: "flash-model" });
+    expect(m.asked()).toEqual(["sonnet-model", "flash-model"]);
+  });
+});

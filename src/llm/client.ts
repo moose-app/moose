@@ -67,7 +67,7 @@ export class LlmError extends Error {
 
 /** Every model of the chain has its breaker open: fail fast so the caller can degrade instead of waiting on timeouts. */
 export class ModelUnavailableError extends LlmError {
-  constructor(public readonly chain: ChainName, lastError?: string) {
+  constructor(public readonly chain: string, lastError?: string) {
     super(`model unavailable: every model of chain "${chain}" is failing (circuit breaker open)${lastError ? `; last error: ${lastError}` : ""}`);
     this.name = "ModelUnavailableError";
   }

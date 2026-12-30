@@ -1830,6 +1830,13 @@ describe("reason labels and eval cases", () => {
     await expect(replayCase({ ...made, input: { alert: { ...alert, org: "other" } } }, { cfg, runs, log, model: "first-model" })).rejects.toThrow("not triaged");
   });
 
+  it("replays on the agent chain, whatever chain triage is configured with", async () => {
+    const runs = verdicts();
+    const triage = { ...cfg.triage, chainByPriority: { [String(alert.priority)]: "premium" }, requestedChain: "premium" };
+    await replayCase(made, { cfg: { ...cfg, triage }, runs, log, model: "first-model" });
+    expect(runs.inputs.map((i) => i.chain)).toEqual([undefined, undefined]);
+  });
+
   it("takes a case a phase of which another model answered for an error", async () => {
     const replay = (first: string, full: string) =>
       replayCase(made, { cfg, runs: fakeRuns([{ output: out(), model: first }, { output: out(), model: full }]), log, model: "first-model" });
@@ -1882,5 +1889,73 @@ describe("reason labels and eval cases", () => {
     expect(compare(results("old", false, 0.01), results("new", true, 0.02))).toBe(
       "old: accepted 0/1 (0%), cost $0.0100, mean time 2.0 s\nnew: accepted 1/1 (100%), cost $0.0200, mean time 2.0 s\n  a: unconfirmed (not) -> real (accepted)",
     );
+  });
+});
+
+describe("triage model chains", () => {
+  const at = new Date("2026-12-06T09:37:00Z");
+  const two = () => fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }, { answer: "no" }]);
+  const named = (triage: string) =>
+    loadConfig(env, () => `llm:
+  baseUrl: http://gw.test/v1
+  models:
+    flash: { id: flash-model }
+  chains:
+    agent: [{ model: flash }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+    premium: [{ model: flash }]
+    asked: [{ model: flash }]
+${cfgYaml}${triage}`);
+  const byPriority = '  chainByPriority: { "1": premium }\n';
+  const both = `${byPriority}  requestedChain: asked\n`;
+
+  async function auto(triage: string, over: Partial<AlertEvent>) {
+    const runs = two();
+    const t = new TriageService({ cfg: named(triage), runs, slack: fakeSlack().slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onAlert({ ...alert, ...over });
+    await settle(t);
+    expect(runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full"]);
+    return runs.inputs.map((i) => i.chain);
+  }
+
+  it("picks an automatic triage's chain by the alert's priority, not its name", async () => {
+    expect(await auto(both, { priority: 1 })).toEqual(["premium", "premium"]);
+    expect(await auto(both, { priority: 2 })).toEqual([undefined, undefined]);
+    expect(await auto(both, { priority: 2, alertName: "[k8s-infra]_P1· NodeDown" })).toEqual([undefined, undefined]);
+    expect(await auto(both, { priority: null })).toEqual([undefined, undefined]);
+    expect(await auto("", { priority: 1 })).toEqual([undefined, undefined]);
+  });
+
+  async function manual(triage: string, priority: number | null) {
+    const runs = two();
+    const posted = { ts: alert.ts, bot_id: "BMOOSE1", text: "", metadata: { event_type: "o2_alert", event_payload: payload({ priority }) } };
+    const t = new TriageService({ cfg: named(triage), runs, slack: fakeSlack({ [`C1/${alert.ts}`]: posted }).slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onCommand({ channel: "C1", threadTs: alert.ts, ts: "1796755300.000001", user: "U7", again: false });
+    await settle(t);
+    return runs.inputs.map((i) => i.chain);
+  }
+
+  it("runs a triage a person asked for on requestedChain, else by priority", async () => {
+    expect(await manual(both, 1)).toEqual(["asked", "asked"]);
+    expect(await manual(both, null)).toEqual(["asked", "asked"]);
+    expect(await manual(byPriority, 1)).toEqual(["premium", "premium"]);
+    expect(await manual(byPriority, 2)).toEqual([undefined, undefined]);
+  });
+
+  it("answers a follow-up on requestedChain, whatever the alert's priority", async () => {
+    for (const [triage, chain] of [[both, "asked"], [byPriority, undefined]] as const) {
+      const runs = two();
+      const { slack, said } = fakeSlack();
+      const t = new TriageService({ cfg: named(triage), runs, slack, state: new MemoryTriageState(), log, now: () => at });
+      await t.onAlert({ ...alert, priority: 1 });
+      await settle(t);
+      said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549950.000001", user: "U7", text: `<@${BOT}> why?` });
+      expect(await t.onFollowUp({ channel: "C1", threadTs: alert.ts, ts: "1796549950.000001", user: "U7", text: "why?", botUserId: BOT })).toBe(true);
+      await settle(t);
+      expect(runs.inputs[2]!.phase).toBe("followup");
+      expect(runs.inputs[2]!.chain).toBe(chain);
+    }
   });
 });

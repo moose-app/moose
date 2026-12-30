@@ -262,6 +262,54 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     expect(rows[0]).toEqual({ sessions: 1, keys: 2 });
   });
 
+  it("brings an incident's conclusion up to date on the chain of its most urgent alert's priority", async () => {
+    const llm = `  chainByPriority: { "1": asked, "3": premium }
+  requestedChain: asked
+llm:
+  baseUrl: http://gw.test/v1
+  models:
+    flash: { id: flash-model }
+  chains:
+    agent: [{ model: flash }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+    premium: [{ model: flash }]
+    asked: [{ model: flash }]
+`;
+    const s = service(fakeRuns(), loadConfig(env, () => cfgYaml("{ enabled: true }", "{ quietSec: 0 }") + llm));
+    await s.fire(event("NodeDown", { host: "h1" }));
+    await s.fire(event("DiskFull", { host: "h1" }, 30, { priority: 1 }));
+    expect(s.runs.inputs.map((i) => i.chain)).toEqual(["premium", "premium", "asked"]);
+    expect(ctx(s.runs.inputs[2]!).previous_conclusion).toBeDefined();
+  });
+
+  it("runs the full run on the chain of a more urgent alert that joined during the first look", async () => {
+    const llm = `  chainByPriority: { "1": premium }
+llm:
+  baseUrl: http://gw.test/v1
+  models:
+    flash: { id: flash-model }
+  chains:
+    agent: [{ model: flash }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+    premium: [{ model: flash }]
+`;
+    const runs = fakeRuns();
+    const release = hold(runs, 1);
+    const s = service(runs, loadConfig(env, () => cfgYaml("{ enabled: true }", "{ quietSec: 0 }") + llm));
+    const b = event("DiskFull", { host: "h11" }, 30, { priority: 1 });
+    await s.t.onAlert(event("NodeDown", { host: "h11" }));
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(b);
+    await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+    release();
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(runs.inputs.map((i) => [i.phase, i.chain])).toEqual([["first_look", undefined], ["full", "premium"]]);
+  });
+
   it("takes a firing's key from the session its inbox event made, and leaves that session's other keys", async () => {
     const s = service();
     const [a, b] = [event("A1", { host: "h8" }), event("B1", { host: "h8" }, 30)];

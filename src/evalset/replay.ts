@@ -84,6 +84,8 @@ export async function replayCase(c: EvalCase, deps: Deps): Promise<CaseResult> {
     triage: {
       ...t,
       enabled: true,
+      // The model under test is the agent chain's.
+      chainByPriority: {},
       channels: [alert.channel],
       feedback: { enabled: false },
       grouping: { ...t.grouping, enabled: false },

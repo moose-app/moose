@@ -204,6 +204,46 @@ github: { appId: 1, installationId: 2, repos: [owner/repo], apiUrl: "https://git
     }
   }, 30_000);
 
+  it("asks o2Gateway.chain whether it sees a pasted image, and sends the image to its model", async () => {
+    const bodies: string[] = [];
+    const gateway = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => (bodies.push(body), res.writeHead(400).end()));
+    }).listen(0);
+    const yaml = `agent: { images: { enabled: true } }
+llm:
+  baseUrl: http://127.0.0.1:${(gateway.address() as AddressInfo).port}/v1
+  models: { text: { id: text-model }, seer: { id: seer-model, vision: true } }
+  chains:
+    agent: [{ model: text }]
+    job: [{ model: text }]
+    gate: [{ model: text }]
+    summary: [{ model: text }]
+    premium: [{ model: seer }]`;
+    const app = await createApp({
+      config: loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", O2_AGENT_API_KEY: "o", LLM_API_KEY: "k", MOOSE_CONFIG: "c" }, () => `
+slack: { port: ${slackPort} }
+o2Gateway: { port: ${apiPort}, enabled: true, chain: premium }
+logLevel: silent
+${yaml}`),
+    });
+    try {
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]).toString("base64");
+      const res = await fetch(`http://127.0.0.1:${apiPort}/o2_agent/o2/query/stream`, {
+        method: "POST",
+        headers: { connection: "close", "content-type": "application/json", "x-o2-agent-key": "o", "x-o2-assistant-session-id": "0b9a4c1e-2f7d-4a11-9c55-6d2e8f3a1b20", "x-o2-user-id": "u@example.com" },
+        body: JSON.stringify({ query: "what is this?", images: [{ data: png, filename: "a.png" }] }),
+      });
+      await res.text();
+      expect(bodies[0]).toContain("seer-model");
+      expect(bodies[0]).toContain(`data:image/png;base64,${png}`);
+    } finally {
+      await app.stop();
+      gateway.close();
+    }
+  }, 30_000);
+
   it("stops with a database that cannot be reached", async () => {
     const before = await timers();
     const app = await createApp({ config: config(database) });

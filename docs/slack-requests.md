@@ -24,6 +24,7 @@ Every Slack mention and DM, except `stop` / `resume` ([write controls](write-con
     ops-check:
       description: Check a service's health in OpenObserve   # what the router chooses by
       packs: [ops-check]          # must be in skillPacks.packs
+      chain: premium              # optional: its runs' model chain (llm.chains); default agent
       mcp: [o2-prod]              # must be in mcp.servers; default none
       triggers: ['health of .+']  # optional
       allowedChannels: [C0123456789]   # optional: anyone in these (private) channels

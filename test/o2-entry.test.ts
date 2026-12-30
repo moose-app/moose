@@ -966,6 +966,18 @@ describe("O2 entry: pasted images", () => {
     expect((inputs[0]!.notes ?? []).join("\n")).toContain("cannot see");
   });
 
+  it("runs on o2Gateway.chain, and asks whether that chain sees images", async () => {
+    const asked: string[] = [];
+    const sees = (chain: string) => (asked.push(chain), true);
+    for (const [gw, chain] of [[{ chain: "premium" }, "premium"], [{}, undefined]] as const) {
+      const { runner, inputs } = stubRunner(done);
+      const { url } = await serve(runner, { images: { limits, sees }, gw });
+      await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();
+      expect(inputs[0]!.chain).toBe(chain);
+    }
+    expect(asked).toEqual(["premium", "agent"]);
+  });
+
   it("keeps the text part of the body under maxBodyKb even with images enabled", async () => {
     const { runner, inputs } = stubRunner(done);
     const { url } = await serve(runner, { images: { limits, sees: () => true }, gw: { maxBodyKb: 1 } });

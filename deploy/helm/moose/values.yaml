@@ -62,7 +62,7 @@ config:
     baseUrl: https://api.openai.com/v1
     model: gpt-4o-mini
     # routerModel: <fast model>   # optional smaller/faster model for intent routing (default: model)
-    # models: + chains: { agent, job, gate, summary }   # per-use models with reasoning effort; replace model/routerModel
+    # models: + chains: { agent, job, gate, summary }   # per-use models with reasoning effort; replace model/routerModel. Extra chain names: see config example
     # failover: { breaker: { failures: 5, windowSec: 60, cooldownSec: 120 } }
     # Limits and request tweaks (all optional; see config/moose.example.yaml for the full list):
     # contextWindow: 128000       # the model's context size; the prompt budget follows it
@@ -94,7 +94,7 @@ config:
   # admission: { enabled: true, keyFromEnv: O2_ADMISSION_KEY, concurrency: 32, scope: { orgs: [default] } }
   # agent: { entries: { o2: [o2-query-assistant] }, drainSec: 640, ... }   # agent runs; see config example
   #   images: { enabled: true }   # O2 panel images (docs/design/012); needs a model with `vision: true` in llm.models
-  #                               # (or llm.vision: true) in the agent chain, else the config is refused at startup
+  #                               # (or llm.vision: true) in o2Gateway.chain (default agent), else the config is refused at startup
   #   concurrency.exemptUsers: [eval@example.com]   # emails not counted against perUserPerHour (an eval account)
   # mcp: { servers: [...], requester: { issuer, tokenTtlSec } }   # MCP tools of agent runs. Service servers use
   #                               # headersFromEnv (Secret env vars); servers with auth: requester sign a per-request JWT

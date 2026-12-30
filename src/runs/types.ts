@@ -68,6 +68,8 @@ export interface RunImage {
 /** One question to the agent, already mapped from its entry (O2 QueryRequest, Slack thread, job request). */
 export interface RunInput {
   source: RunSource;
+  /** llm.chains entry to take the model from; default: job for a routine, else agent. Set from configuration, never from a request. */
+  chain?: string;
   /** Conversation the run belongs to (O2 assistant session, Slack thread); one run per session at a time. */
   sessionId: string;
   /**

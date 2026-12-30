@@ -21,7 +21,7 @@ Non-goals (v1):
 
 ## 2. Model capability
 
-`createGateway` hard-codes `input: ["text"]` for every model. Add an optional `vision: true` per model in `llm.models` (default false) and set `input: ["text", "image"]` from it. `llm.chains` is unchanged: the failover chain may mix models, so a run with images **skips models without `vision`** in the chain for that run (the breaker state is untouched). If no model in the chain has `vision`, the run is not started with images: the entry drops them and writes a note for the model ("the user attached N image(s) that you cannot see: say so and ask for text"), so the answer follows the user's language and the run still helps with the text. `agent.images.enabled` needs such a model, checked at startup, so this is the case of a chain edited without the flag.
+`createGateway` hard-codes `input: ["text"]` for every model. Add an optional `vision: true` per model in `llm.models` (default false) and set `input: ["text", "image"]` from it. `llm.chains` is unchanged: the failover chain may mix models, so a run with images **skips models without `vision`** in the chain for that run (the breaker state is untouched). If no model in the chain has `vision`, the run is not started with images: the entry drops them and writes a note for the model ("the user attached N image(s) that you cannot see: say so and ask for text"), so the answer follows the user's language and the run still helps with the text. `agent.images.enabled` needs such a model in the O2 assistant's chain (`o2Gateway.chain`, else `agent`), checked at startup, so this is the case of a chain edited without the flag.
 
 The OpenAI-compatible gateway receives the usual `image_url` data-URL parts; whether the upstream model accepts them is the operator's `vision` claim, not detected.
 
@@ -81,7 +81,7 @@ agent:
     maxTotalBytes: 12582912
 ```
 
-`images.enabled` with no `vision` model in any chain fails the startup checks. Helm: values map to the same keys. Slack app: `files:read` is already required by kb-files.
+`images.enabled` with no `vision` model in the O2 assistant's chain fails the startup checks. Helm: values map to the same keys. Slack app: `files:read` is already required by kb-files.
 
 ## 9. Tests
 
