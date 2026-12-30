@@ -209,6 +209,26 @@ describe("PiLlmClient with a model policy", () => {
     expect(breaker.state).toBe("open");
   });
 
+  it("opens the breaker on the first used-up budget, without a retry; a plain 429 keeps the threshold and the retries", async () => {
+    const { breaker, client } = setup();
+    let calls = 0;
+    const answer = (m: string) => client(async () => (calls++, err(m)));
+    await expect(answer("429 rate limit exceeded").chat(hi)).rejects.toThrow(/after 3 attempts/);
+    expect([calls, breaker.state]).toEqual([3, "closed"]);
+    // Our own runs' budgets are not the gateway's.
+    await expect(answer("429 budget_exhausted").chat(hi)).rejects.toThrow(/after 3 attempts/);
+    expect([calls, breaker.state]).toEqual([6, "closed"]);
+    await expect(answer('429: {"type":"budget_exceeded"}').chat(hi)).rejects.toThrow(/budget_exceeded/);
+    expect([calls, breaker.state]).toEqual([7, "open"]);
+  });
+
+  it("opens the breaker on a used-up budget whose text also reads like a rejected request", async () => {
+    const { breaker, client } = setup();
+    const llm = client(async () => err("429 Budget has been exceeded! Current cost: 10.5, Max budget: 10.0 context_window_fallbacks=None"));
+    await expect(llm.chat(hi)).rejects.toThrow(/Budget has been exceeded/);
+    expect(breaker.state).toBe("open");
+  });
+
   it("counts a call that recovered on retry as a success", async () => {
     const { breaker, client } = setup(1);
     let n = 0;
@@ -301,7 +321,7 @@ describe("chains against a fake gateway", () => {
   afterEach(() => void server?.close());
 
   /** OpenAI-compatible gateway: the status per model id (default 200), recording every request body. */
-  async function fakeGateway(status: (model: string) => number = () => 200) {
+  async function fakeGateway(status: (model: string) => number = () => 200, errorBody = "nope") {
     const seen: Record<string, unknown>[] = [];
     server = createServer((req, res) => {
       let body = "";
@@ -310,7 +330,7 @@ describe("chains against a fake gateway", () => {
         const b = JSON.parse(body) as Record<string, unknown>;
         seen.push(b);
         const code = status(String(b.model));
-        if (code !== 200) return void res.writeHead(code).end("nope");
+        if (code !== 200) return void res.writeHead(code, { "content-type": errorBody.startsWith("{") ? "application/json" : "text/plain" }).end(errorBody);
         const chunks = [
           { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] },
           { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } },
@@ -400,6 +420,44 @@ describe("chains against a fake gateway", () => {
     const r = await llm.chat(hi);
     expect(r.model).toBe("second");
     expect(gw.seen.map((b) => b.model)).toEqual(["first", "first", "second"]);
+  });
+
+  describe("when a model's budget is used up", () => {
+    const body = JSON.stringify({ error: { message: "Budget has been exceeded! Current cost: 10.5, Max budget: 10.0", type: "budget_exceeded", param: null, code: "429" } });
+    async function budgetGateway(errorBody = body) {
+      const gw = await fakeGateway((m) => (m === "first" ? 429 : 200), errorBody);
+      const cfg = cfgFor(yamlFor(gw.url, "    a: { id: first }\n    b: { id: second }\n", allOn("[{ model: a }, { model: b }]")).replace("maxRetries: 0", "maxRetries: 2"));
+      const changes: unknown[][] = [];
+      return { cfg, llmModels: createLlmModels(cfg, { onBreakerChange: (...c) => changes.push(c) }), changes, asked: () => gw.seen.map((b) => b.model) };
+    }
+
+    it("a one-shot call asks once and fails, and the next call uses the next model", async () => {
+      const { cfg, llmModels, changes, asked } = await budgetGateway();
+      const llm = createLlm(cfg, { llmModels });
+      await expect(llm.chat(hi)).rejects.toThrow(/Budget has been exceeded!/);
+      expect(asked()).toEqual(["first"]);
+      expect(changes).toEqual([["first", "open", "budget"]]);
+      expect((await llm.chat(hi)).model).toBe("second");
+    });
+
+    it("recognises the error by its type alone", async () => {
+      const { cfg, llmModels, changes, asked } = await budgetGateway(JSON.stringify({ error: { message: "limit reached", type: "budget_exceeded", param: null, code: "429" } }));
+      await expect(createLlm(cfg, { llmModels }).chat(hi)).rejects.toThrow(/limit reached/);
+      expect(asked()).toEqual(["first"]);
+      expect(changes).toEqual([["first", "open", "budget"]]);
+    });
+
+    it("an agent run answers on the next model", async () => {
+      const { llmModels, changes, asked } = await budgetGateway();
+      const runner = new PiAgentRunner({ jobOnly: [], llmModels, index: new SkillPackIndex(new Map()), botName: "moose", entries: {}, firstTokenTimeoutMs: 5000, maxRetries: 2, charsPerToken: 4 });
+      const out = await runner.run(
+        { source: "o2", sessionId: "s", question: "hi" },
+        { runId: "r", signal: new AbortController().signal, budget: { maxSteps: 5, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 100_000 }, observer: {} },
+      );
+      expect(out).toMatchObject({ state: "done", answer: "ok", model: "second" });
+      expect(asked()).toEqual(["first", "second"]);
+      expect(changes).toEqual([["first", "open", "budget"]]);
+    });
   });
 });
 

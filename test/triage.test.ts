@@ -420,7 +420,7 @@ const cfg = loadConfig(env, () => cfgYaml);
  * A RunManager whose runs make the given calls and return the given outputs, in submit order. A plan's `during` runs
  * while its run is under way, and the run's result waits for it (a firing joining a burst mid-run).
  */
-function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; state?: RunResult["state"]; reason?: string; during?: () => Promise<void> } | "refuse")[]) {
+function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; state?: RunResult["state"]; reason?: string; model?: string; during?: () => Promise<void> } | "refuse")[]) {
   const inputs: RunInput[] = [];
   return {
     inputs,
@@ -440,6 +440,7 @@ function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; state?: RunR
         answer: plan.answer ?? "",
         ...(plan.output && { output: plan.output }),
         ...(plan.reason && { reason: plan.reason }),
+        ...(plan.model && { model: plan.model }),
         steps: 1,
         toolCalls: 1,
         usage: { inputTokens: 1, outputTokens: 1 },
@@ -1821,28 +1822,36 @@ describe("reason labels and eval cases", () => {
 
   it("replays a case through triage with its post and groups, the same each time", async () => {
     const runs = verdicts();
-    const first = await replayCase(made, { cfg, runs, log });
+    const first = await replayCase(made, { cfg, runs, log, model: "first-model" });
     expect(first).toMatchObject({ id: "made-up", verdict: "real", accepted: true, costUsd: null });
     expect(runs.inputs.map((i) => i.phase)).toEqual(["first_look", "full"]);
     expect(runs.inputs[0]!.context).toMatchObject({ message: "made-up alert is firing", groups: [{ cluster: "c1", pod: "p1" }, { pod: "p2" }] });
-    expect(await replayCase(made, { cfg, runs: verdicts(), log })).toMatchObject({ verdict: first.verdict, accepted: true });
-    await expect(replayCase({ ...made, input: { alert: { ...alert, org: "other" } } }, { cfg, runs, log })).rejects.toThrow("not triaged");
+    expect(await replayCase(made, { cfg, runs: verdicts(), log, model: "first-model" })).toMatchObject({ verdict: first.verdict, accepted: true });
+    await expect(replayCase({ ...made, input: { alert: { ...alert, org: "other" } } }, { cfg, runs, log, model: "first-model" })).rejects.toThrow("not triaged");
+  });
+
+  it("takes a case a phase of which another model answered for an error", async () => {
+    const replay = (first: string, full: string) =>
+      replayCase(made, { cfg, runs: fakeRuns([{ output: out(), model: first }, { output: out(), model: full }]), log, model: "first-model" });
+    expect(await replay("first-model", "first-model")).not.toHaveProperty("error");
+    expect(await replay("first-model", "next-model")).toMatchObject({ accepted: false, error: "full ran on next-model, not first-model" });
+    expect(await replay("next-model", "first-model")).toMatchObject({ accepted: false, error: "firstLook ran on next-model, not first-model" });
   });
 
   it("keeps failed cases apart, goes on past a case that throws, and stops when O2 is down", async () => {
-    const broken = await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, { state: "failed", reason: "gateway 429" }]), log });
+    const broken = await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, { state: "failed", reason: "gateway 429" }]), log, model: "first-model" });
     expect(broken).toMatchObject({ accepted: false, error: "failed: gateway 429", phases: { full: { state: "failed" } } });
-    expect(await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, "refuse"]), log })).toMatchObject({ error: "the full run didn't start" });
+    expect(await replayCase(made, { cfg, runs: fakeRuns([{ output: out() }, "refuse"]), log, model: "first-model" })).toMatchObject({ error: "the full run didn't start" });
 
     const lost = { ...made, id: "lost", input: { alert: { ...alert, org: "gone" } } };
     const got: CaseResult[] = [];
-    await replayAll([lost, made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => [] } }, (r) => got.push(r));
+    await replayAll([lost, made], { cfg, runs: verdicts(), log, model: "first-model", mcp: { unavailable: () => [] } }, (r) => got.push(r));
     expect(got.map((r) => [r.id, r.error?.includes("not triaged") ?? false, r.accepted])).toEqual([["lost", true, false], ["made-up", false, true]]);
-    await expect(replayAll([made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => ["o2"] } }, () => {})).rejects.toThrow("o2 is unavailable");
+    await expect(replayAll([made], { cfg, runs: verdicts(), log, model: "first-model", mcp: { unavailable: () => ["o2"] } }, () => {})).rejects.toThrow("o2 is unavailable");
     // Dropped while the case ran: its answer had no data, so it is not kept.
     let checks = 0;
     const kept: CaseResult[] = [];
-    await expect(replayAll([made], { cfg, runs: verdicts(), log, mcp: { unavailable: () => (checks++ ? ["o2"] : []) } }, (r) => kept.push(r))).rejects.toThrow("o2 is unavailable");
+    await expect(replayAll([made], { cfg, runs: verdicts(), log, model: "first-model", mcp: { unavailable: () => (checks++ ? ["o2"] : []) } }, (r) => kept.push(r))).rejects.toThrow("o2 is unavailable");
     expect(kept).toEqual([]);
 
     const results = (name: string, cases: CaseResult[]): Results => ({ v: 1, name, at: "", cases });

@@ -87,9 +87,10 @@ async function replay(dir: string, out: string, name?: string): Promise<number> 
   const index = await loadConfiguredSkillPacks(cfg, log);
   const mcp = await startMcp(cfg, log);
   try {
-    const runs = createRunManager(cfg, { llmModels: createLlmModels(cfg), index, log, mcp, executor: createSkillExecutor(cfg, index, log) });
+    const llmModels = createLlmModels(cfg);
+    const runs = createRunManager(cfg, { llmModels, index, log, mcp, executor: createSkillExecutor(cfg, index, log) });
     const r: Results = { v: 1, name: name ?? entryVersions(cfg, index).triage ?? "unnamed", at: new Date().toISOString(), cases: [] };
-    await replayAll(cases, { cfg, runs, mcp, log }, (result) => {
+    await replayAll(cases, { cfg, runs, mcp, log, model: llmModels.model.id }, (result) => {
       r.cases.push(result);
       // Written as cases end: an abort keeps what ran.
       writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });

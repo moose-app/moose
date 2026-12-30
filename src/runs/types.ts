@@ -106,7 +106,8 @@ export interface RunInput {
   tools?: AgentTool<any>[];
   /**
    * Tools of this run that need its budget (triage: `ask_peer`, whose deadline is `softDeadline` less a wrap-up
-   * margin). Called once when the run starts, with the run's soft deadline; merged with `tools` before shared names win.
+   * margin). Called when the run starts, and again if it restarts on another model, with the run's soft deadline;
+   * merged with `tools` before shared names win.
    */
   runTools?: (run: { softDeadline: number }) => AgentTool<any>[];
   /**

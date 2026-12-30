@@ -84,7 +84,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   #   summary: [{ model: fast, effort: low }]
   # failover:
   #   firstTokenTimeoutSec: 30   # agent runs: a streamed request with no first token by then is retried
-  #   breaker: { failures: 5, windowSec: 60, cooldownSec: 120 }   # per model; open = calls fail fast
+  #   breaker: { failures: 5, windowSec: 60, cooldownSec: 120 }   # per model; open = calls fail fast; a used-up budget opens it at once
   # Reasoning models (DeepSeek, Qwen3, ...) can spend a whole small max_tokens thinking and return no answer.
   # The client retries once with a bigger budget (up to maxTokens). If your gateway can turn thinking off,
   # add its switch to every request, e.g.:

@@ -40,12 +40,13 @@ export class ModelPolicy {
 
   /**
    * Undefined when every model of the chain is unavailable; the caller degrades. With `vision`, only models that
-   * take images are considered. The lease is the call's slot
+   * take images are considered, and `skip` leaves models out. The lease is the call's slot
    * on the model's breaker: report the call's outcome on it once, with `success()`, `failure()` or `release()`.
    */
-  pick(chain: ChainName, o: { vision?: boolean } = {}): { step: ChainStep; lease: Lease } | undefined {
+  pick(chain: ChainName, o: { vision?: boolean; skip?: readonly LlmModel[] } = {}): { step: ChainStep; lease: Lease } | undefined {
     for (const step of this.chains[chain]) {
       if (o.vision && !step.model.input.includes("image")) continue;
+      if (o.skip?.includes(step.model)) continue;
       const lease = step.breaker.acquire();
       if (lease) return { step, lease };
     }
@@ -73,8 +74,8 @@ export interface LlmModels {
 }
 
 export interface LlmModelsOptions {
-  /** Called when a model's breaker opens, half-opens or closes. */
-  onBreakerChange?: (model: string, state: BreakerState) => void;
+  /** Called when a model's breaker opens (`cause`: its budget is used up), half-opens or closes. */
+  onBreakerChange?: (model: string, state: BreakerState, cause?: "budget") => void;
   now?: () => number;
 }
 
@@ -162,7 +163,7 @@ export function createLlmModels(cfg: Config, opts: LlmModelsOptions = {}): LlmMo
       windowMs: b.windowSec * 1000,
       cooldownMs: b.cooldownSec * 1000,
       ...(opts.now && { now: opts.now }),
-      ...(onChange && { onChange: (s: BreakerState) => onChange(spec.id, s) }),
+      ...(onChange && { onChange: (s: BreakerState, cause?: "budget") => onChange(spec.id, s, cause) }),
     });
     byKey.set(key, { model, spec, breaker });
   }

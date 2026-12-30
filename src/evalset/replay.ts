@@ -45,7 +45,13 @@ export function accepted(expected: EvalCase["expected"], verdict: TriageOutput["
 /** Longest a case may take past its runs' own budgets. */
 const CASE_TIMEOUT_MS = 30 * 60_000;
 
-type Deps = { cfg: Pick<Config, "triage" | "agent">; runs: Pick<RunManager, "submit">; log: TriageOptions["log"] };
+type Deps = {
+  cfg: Pick<Config, "triage" | "agent">;
+  runs: Pick<RunManager, "submit">;
+  log: TriageOptions["log"];
+  /** Id of the agent chain's first model: the one under test. */
+  model: string;
+};
 
 /**
  * A case that throws is a result with its error; a needed MCP server that is down, before a case or after it, ends the
@@ -125,10 +131,16 @@ export async function replayCase(c: EvalCase, deps: Deps): Promise<CaseResult> {
   const key = (await store.list("triage/")).keys.find((k) => k.endsWith("/run.json"));
   // No record: the configuration has no server for the alert's platform and org.
   if (!key) throw new Error(failed ? `case ${c.id}: ${failed instanceof Error ? failed.message : String(failed)}` : `case ${c.id}: not triaged (is its O2 platform and org in triage.platforms?)`);
-  const run = JSON.parse((await store.get(key))!.body) as { phases: Record<string, { output?: TriageOutput; durationMs: number; state: string; reason?: string }> };
+  const run = JSON.parse((await store.get(key))!.body) as { phases: Record<string, { output?: TriageOutput; durationMs: number; state: string; reason?: string; model?: string }> };
   // A full run that never ran or broke says nothing of this version's answers; one out of budget does.
   const full = run.phases.full;
-  const error = !full ? "the full run didn't start" : full.state === "failed" || full.state === "cancelled" ? `${full.state}: ${full.reason ?? "no reason"}` : undefined;
+  // Failover to the chain's next model: the answer is not the tested model's.
+  const moved = Object.entries(run.phases).find(([, p]) => p.model && p.model !== deps.model);
+  const error = !full
+    ? "the full run didn't start"
+    : full.state === "failed" || full.state === "cancelled"
+      ? `${full.state}: ${full.reason ?? "no reason"}`
+      : moved && `${moved[0]} ran on ${moved[1].model}, not ${deps.model}`;
   const verdict = (run.phases.full?.output ?? run.phases.firstLook?.output)?.verdict;
   return {
     id: c.id,

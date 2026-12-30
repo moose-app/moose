@@ -288,3 +288,121 @@ describe("PiAgentRunner", () => {
     expect(await opts.onPayload!({ model: "m" }, {} as never)).toEqual({ model: "m", a: 1, thinking: { type: "enabled" } });
   });
 });
+
+describe("PiAgentRunner when a model's gateway budget is used up", () => {
+  const BUDGET = '429: {"message":"Budget has been exceeded! Current cost: 10.5, Max budget: 10.0","type":"budget_exceeded","param":null,"code":"429"}';
+  const twoModels = (agent = "{ model: sonnet }, { model: flash }") =>
+    cfgFor(`llm:
+  baseUrl: http://gw.test/v1
+  models:
+    sonnet: { id: sonnet-model, vision: true }
+    flash: { id: flash-model }
+    seer: { id: seer-model, vision: true }
+  chains:
+    agent: [${agent}]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+`);
+  /** Default breaker (5 failures), a clock the test moves, and counts of per-run tool setups and cleanups. */
+  function make(replies: Reply[], o: { agent?: string; opts?: Partial<PiRunnerOptions> } = {}) {
+    const clock = { t: 0 };
+    const runs = { opened: 0, closed: [] as number[] };
+    const llmModels = createLlmModels(twoModels(o.agent), { now: () => clock.t });
+    const { runner, stream } = setup(replies, {
+      opts: {
+        llmModels,
+        tools: ({ onEnd }) => {
+          const n = runs.opened++;
+          onEnd(() => runs.closed.push(n));
+          return [];
+        },
+        ...o.opts,
+      },
+    });
+    const state = (i: number) => llmModels.policy.steps("agent")[i]!.breaker.state;
+    return { runner, asked: () => stream.calls.map((c) => c.model), llmModels, clock, runs, state };
+  }
+
+  it("answers on the next model in the same run, asking the first one once", async () => {
+    const m = make([fail(BUDGET), say("It is the deploy.")]);
+    const { ctx, deltas } = ctxFor();
+    const out = await m.runner.run(input, ctx);
+    expect(out).toMatchObject({ state: "done", answer: "It is the deploy.", model: "flash-model", usage: { stopReasons: { stop: 1 } } });
+    expect(m.asked()).toEqual(["sonnet-model", "flash-model"]);
+    expect(deltas).toEqual(["It is the deploy."]);
+    expect([m.state(0), m.state(1)]).toEqual(["open", "closed"]);
+    expect(m.runs).toEqual({ opened: 2, closed: [0, 1] }); // each attempt's cleanup ran once
+  });
+
+  it("answers on the next model when the half-open probe finds the budget still used up", async () => {
+    const m = make([fail(BUDGET), say("one"), fail(BUDGET), say("two")]);
+    await m.runner.run(input, ctxFor().ctx);
+    m.clock.t += 120_000;
+    expect(m.state(0)).toBe("half-open");
+    expect(await m.runner.run(input, ctxFor().ctx)).toMatchObject({ answer: "two", model: "flash-model" });
+    expect(m.asked()).toEqual(["sonnet-model", "flash-model", "sonnet-model", "flash-model"]);
+    expect(m.state(0)).toBe("open");
+  });
+
+  it("fails without switching once the model has answered in this run", async () => {
+    const m = make([callTool("read_skill", { name: "o2-query-assistant" }), fail(BUDGET), say("never asked")]);
+    await expect(m.runner.run(input, ctxFor().ctx)).rejects.toMatchObject({ kind: "model_error", message: BUDGET, partial: { toolCalls: 1, model: "sonnet-model" } });
+    expect(m.asked()).toEqual(["sonnet-model", "sonnet-model"]);
+    expect([m.state(0), m.state(1)]).toEqual(["open", "closed"]);
+  });
+
+  it("throws the budget error when the chain has no other model", async () => {
+    const m = make([fail(BUDGET)], { agent: "{ model: sonnet }" });
+    await expect(m.runner.run(input, ctxFor().ctx)).rejects.toMatchObject({ kind: "model_error", message: BUDGET, partial: { model: "sonnet-model" } });
+    expect(m.asked()).toEqual(["sonnet-model"]);
+    expect(m.runs).toEqual({ opened: 1, closed: [0] });
+  });
+
+  it("asks each model at most once, even when a breaker is ready to probe again by the next pick", async () => {
+    const slow = (() => {
+      m.clock.t += 120_000;
+      return fail(BUDGET);
+    }) as Reply;
+    // The cooldown is over by the time the attempt after next picks, so the breaker alone would let sonnet through again.
+    const m = make([slow, slow, slow, slow]);
+    await expect(m.runner.run(input, ctxFor().ctx)).rejects.toMatchObject({ kind: "model_error", message: BUDGET });
+    expect(m.asked()).toEqual(["sonnet-model", "flash-model"]);
+  });
+
+  it("keeps the vision requirement when it picks the next model", async () => {
+    const m = make([fail(BUDGET), say("a png")], { agent: "{ model: sonnet }, { model: flash }, { model: seer }" });
+    const images = [{ data: "iVBORw0KGgo=", mimeType: "image/png" as const, name: "a.png", bytes: 8 }];
+    expect(await m.runner.run({ ...input, images }, ctxFor().ctx)).toMatchObject({ model: "seer-model" });
+    expect(m.asked()).toEqual(["sonnet-model", "seer-model"]);
+  });
+
+  it("does not start another attempt once the run is aborted or past its soft deadline", async () => {
+    for (const [kind, end] of [
+      ["cancelled", { resolves: { state: "cancelled" } }],
+      ["deadline", { rejects: { kind: "error", message: "stop" } }],
+    ] as const) {
+      const ac = new AbortController();
+      const m = make([
+        (() => {
+          ac.abort(new RunAbort(kind, "stop"));
+          return fail(BUDGET);
+        }) as Reply,
+        say("never asked"),
+      ]);
+      const got = await m.runner.run(input, ctxFor({ signal: ac.signal }).ctx).then((resolves) => ({ resolves }), (rejects: unknown) => ({ rejects }));
+      expect(got).toMatchObject(end);
+      expect(m.asked()).toEqual(["sonnet-model"]);
+    }
+    const late = make([fail(BUDGET), say("never asked")], { opts: { now: () => 1000 } });
+    await expect(late.runner.run(input, ctxFor({ softDeadline: 1000 }).ctx)).rejects.toMatchObject({ kind: "model_error", message: BUDGET });
+    expect(late.asked()).toEqual(["sonnet-model"]);
+  });
+
+  it("still retries a plain 429 on the same model and does not switch", async () => {
+    const m = make([fail("429 rate limited"), fail("429 rate limited"), say("never asked")]);
+    await expect(m.runner.run(input, ctxFor().ctx)).rejects.toMatchObject({ kind: "model_error", message: "429 rate limited" });
+    expect(m.asked()).toEqual(["sonnet-model", "sonnet-model"]);
+    expect(m.state(0)).toBe("closed");
+  });
+});
