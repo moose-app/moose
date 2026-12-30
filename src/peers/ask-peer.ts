@@ -3,56 +3,13 @@
 // before the model sees it. The peer is a black box: its card text is labelled unverified and never trusted.
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { redact } from "../integrations/redact.js";
 import { schemaErrors, schemaValidator } from "../runs/output.js";
-import type { ConsultPeer, Delegator, PeerPlace } from "./delegator.js";
+import type { PeerImage, PeerConsult, PeerLedger, PeerPlace, RunConsult } from "./contract.js";
+import type { ConsultPeer, Delegator } from "./delegator.js";
 import { derivedContextId, uuidv7 } from "./ids.js";
 import type { RequesterIdentity } from "./jwt.js";
-import type { PeerChoice, PeerImage } from "./types.js";
-export type { PeerImage };
-
-export interface PeerLedger {
-  addPeer(e: {
-    peer: string;
-    displayName: string;
-    skill: string;
-    taskId: string;
-    question: string;
-    params?: Record<string, unknown>;
-    output: string;
-    durationMs: number;
-  }): string | undefined;
-}
-
-/** What the full run gets for peer consult: notes for its prompt, and the tool builder when a peer was consultable. */
-export interface RunConsult {
-  /** Prompt notes: CONSULT_NOTE when the tool is offered, a blind-spot line for each unreachable peer. */
-  notes: string[];
-  /** Peers offered as ask_peer (the names the tool accepts); empty when every allowed peer was unreachable. */
-  peers: string[];
-  /** Images attached to completed peer answers in this run (up to 4, in order, deduped by key). */
-  images(): PeerImage[];
-  /** Builds the run's ask_peer tool; absent when every allowed peer was unreachable. */
-  tools?: (run: { softDeadline: number }) => AgentTool<any>[];
-}
-
-export interface PeerConsult {
-  /**
-   * Resolves the peers allowed in `place` (and in `only` when given). Undefined when no peer is allowed there (no note,
-   * no tool). An allowed peer whose store/card is unreachable still yields a blind-spot note without a tool, so the run
-   * names what it could not see (design 015 §5.4 amendment, 014 §8). Without `ledger` (chat runs) answers are not
-   * cited as evidence; `contextKey` keeps the peer's conversation stable across runs of one thread.
-   */
-  forRun(o: {
-    place: PeerPlace;
-    ledger?: PeerLedger;
-    only?: readonly string[];
-    contextKey?: string;
-    traceparent?: string;
-    /** Whether the entry can post the images a peer attaches ("post") or not ("none", default "post"). */
-    images?: "post" | "none";
-  }): Promise<RunConsult | undefined>;
-}
+import { canonical, capText, cleanPeerText, fencePeerAnswer, stripSchema, unreachableNote, unverifiedText } from "./text.js";
+import type { PeerChoice } from "./types.js";
 
 /** Added to the full triage run's notes when the tool is offered. */
 export const CONSULT_NOTE = [
@@ -68,15 +25,6 @@ export const CHAT_CONSULT_NOTE = [
   "One narrow question with the scope you know (environment, addresses, tenant, version); use params for checks. If it needs input, ask the user for exactly that.",
 ].join(" ");
 
-/**
- * Added to the full run's notes when an allowed peer could not be offered (its card could not be read, or the peer
- * route named a peer with no read-only skill to show): the run must name the blind spot (design 015 §5.4, 014 §8).
- */
-function unreachableNote(peers: string[]): string {
-  const names = peers.map((p) => `"${p}"`).join(", ");
-  return `${peers.length === 1 ? `Peer ${names} was` : `Peers ${names} were`} unreachable (the peer could not be reached); ${peers.length === 1 ? "it was" : "they were"} not consulted. Report this as a blind spot: the output names what it could not see.`;
-}
-
 const MAX_CALLS = 4;
 const MAX_IMAGES = 4;
 const MAX_QA = 2;
@@ -89,40 +37,8 @@ const RUN_MARGIN_MS = 10_000;
 const MAX_DETAIL_CHARS = 8 * 1024;
 const MAX_DATA_CHARS = 8 * 1024;
 const MAX_TABLE_ROWS = 50;
-const CARD_TEXT_CHARS = 200;
 // A card schema is peer-authored untrusted input like card prose, so its serialized form is capped too.
 const SCHEMA_CHARS = 2000;
-
-/** Only the fields the model needs; card-supplied prose would be an injection vector in the tool description. */
-function stripSchema(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(stripSchema);
-  if (!schema || typeof schema !== "object") return schema;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
-    if (k === "description" || k === "title" || k === "examples" || k === "$comment") continue;
-    out[k] = stripSchema(v);
-  }
-  return out;
-}
-
-/** Peer card text: one capped line, so it cannot pose as instructions or blow up the tool description. */
-function unverifiedText(s: string): string {
-  const flat = s.replace(/\s+/g, " ").trim();
-  return flat.length > CARD_TEXT_CHARS ? `${flat.slice(0, CARD_TEXT_CHARS - 1)}…` : flat;
-}
-
-/**
- * Peer-authored text cannot mention the channel, a group or a user: `<!channel>` and `<@U…>` lose their `<`. Every
- * `<` in a match goes, since `<@x<!channel>` is one match with a live mention inside it.
- */
-function neutraliseMentions(s: string): string {
-  return s.replace(/<!channel>|<!here>|<!subteam\^[^>]*>|<@[^>]+>/gi, (m) => m.replace(/</g, "‹"));
-}
-
-/** Every peer-authored piece is redacted, mention-neutralised and cannot open or close the fence tag. */
-function cleanPeerText(s: string): string {
-  return neutraliseMentions(redact(s).text).replace(/<(\/?peer_answer)/gi, "&lt;$1");
-}
 
 function describePeers(peers: ConsultPeer[]): string {
   const lines: string[] = [];
@@ -137,20 +53,6 @@ function describePeers(peers: ConsultPeer[]): string {
     }
   }
   return lines.join("\n");
-}
-
-/** A canonical JSON string for the repeat guard: key order cannot make the same call look new. */
-function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (v && typeof v === "object") {
-    const keys = Object.keys(v as Record<string, unknown>).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(v);
-}
-
-function capText(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max)}… (truncated)` : s;
 }
 
 /** The requester sent to the peer, per run source (design 015 §8, §12). */
@@ -305,7 +207,7 @@ export function createPeerConsult(o: { delegator: Delegator; botName: string; no
                 pieces.push(`(${outcome.images.length === 1 ? "1 image" : `${outcome.images.length} images`} the peer attached cannot be shown here)`);
               }
               const body = pieces.join(" · ");
-              const fence = `<peer_answer peer="${peerName}" skill="${skillName}" untrusted="true">${body}</peer_answer>`;
+              const fence = fencePeerAnswer(peerName, skillName, body);
               if (!ledger) {
                 // Chat runs have no evidence ledger: the answer is still fenced and attributed, just not cited.
                 collected.push(...fresh);
@@ -341,7 +243,7 @@ export function createPeerConsult(o: { delegator: Delegator; botName: string; no
               const request = [q, ...(choices.length ? ["Choices:", ...choices] : [])].join("\n");
               const text = [
                 `${peer.displayName} needs more input before answering:`,
-                `<peer_answer peer="${peerName}" skill="${skillName}" untrusted="true">\n${request}\n</peer_answer>`,
+                fencePeerAnswer(peerName, skillName, `\n${request}\n`),
                 place.source === "triage" ? "call ask_peer again with the choice's params merged in." : "ask the user for exactly what the peer needs.",
               ].join("\n");
               return { content: [{ type: "text" as const, text }], details: undefined };

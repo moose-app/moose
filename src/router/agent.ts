@@ -3,6 +3,7 @@ import type { ArtifactStore } from "../artifacts/types.js";
 import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../skills/kb-ask/index.js";
 import { answerBlocks } from "./slack-blocks.js";
+import type { PeerPlace } from "../peers/contract.js";
 import type { Notifier, Task } from "../task.js";
 import { redact } from "../integrations/redact.js";
 import { answerLang } from "../lang.js";
@@ -175,7 +176,15 @@ export function agentRoute(
         const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
         // Peers: every agent route is offered ask_peer except a requester route, whose run holds data fetched as the
         // asker and must not send it to another team's agent. The thread's session keeps one peer context across runs.
-        const peerPlace = { source: "slack" as const, ...(task.dm ? { dm: true } : { channel: task.reply.channel }), user: task.actor.id, lang: answerLang(task.text) };
+        const threadTs = task.reply.threadTs ?? task.triggerTs;
+        const peerPlace: PeerPlace = {
+          source: "slack",
+          ...(task.dm ? { dm: true } : { channel: task.reply.channel }),
+          user: task.actor.id,
+          lang: answerLang(task.text),
+          // Everyone who may read the answer may read the thread; a private or requester reply gets none.
+          ...(!privateReply && !spec.requester && threadTs && { thread: { channel: task.reply.channel, threadTs } }),
+        };
         const input: RunInput = {
           source: "slack",
           sessionId,

@@ -10,12 +10,13 @@ import type { SlackReader } from "../integrations/slack.js";
 import type { RunManager } from "../runs/index.js";
 import type { CodeSkill, SkillContext } from "../skills/types.js";
 import type { TaskCommands } from "../tasks/commands.js";
+import type { PeerRoute } from "../peers/contract.js";
 import type { Notifier, Task } from "../task.js";
 import { agentRoute } from "./agent.js";
 import { DEFAULT_TRIGGERS, admissionRoute, codeChangeRoute, codeRoute, handoverRoute, identityRoute, incidentRecordRoute, sessionRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
-  cfg: Pick<Config, "routes"> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester">; peers?: Config["peers"] };
+  cfg: Pick<Config, "routes"> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester"> };
   /** Slack reader with `userIdentity` and `botWorkspace` for routes that list a requester server. */
   slack?: Pick<SlackReader, "userIdentity" | "botWorkspace" | "channel" | "userName">;
   /** The code skills left after skills.disabled, in the order the router lists them. */
@@ -48,17 +49,11 @@ export interface RegistryDeps {
   log: Logger;
 }
 
-/**
- * The prompt note of a peer route (a peer in `delegate` mode): answer the request by consulting that peer with
- * ask_peer, keep and attribute its facts, ask the user for missing input, and say plainly when the peer fails.
- */
-export const PEER_ROUTE_NOTE = (displayName: string): string =>
-  `Answer the user's request by consulting ${displayName} with ask_peer (pick the skill that fits, fill its params from the request and thread); keep the facts of its answer, say they come from it; if it needs input or a required parameter is missing, ask the user for exactly that; if it fails, say so plainly.`;
 
 /**
  * The route registry, in the order triggers are checked and the LLM reads it: the code skills, triage's two routes,
- * then the configured agent routes and the peers' delegate routes. A new route is configuration only (`routes.<name>`
- * with its packs, or a peer with `mode: [delegate]`).
+ * then the configured agent routes. A new route is configuration only (`routes.<name>` with its packs). Other teams'
+ * agents come after these: `buildPeerRoutes`.
  */
 export function buildRoutes(d: RegistryDeps): Route[] {
   const triggersOf = (name: string) => [...(DEFAULT_TRIGGERS[name] ?? []), ...(d.cfg.routes[name]?.triggers ?? [])].map(trigger);
@@ -107,11 +102,20 @@ export function buildRoutes(d: RegistryDeps): Route[] {
       ),
     );
   }
-  for (const [name, peer] of Object.entries(d.cfg.peers ?? {})) {
-    // Only an active peer with delegate mode is a route; consult-only and off peers are not offered at all.
-    if (peer.state === "off" || !peer.mode.includes("delegate")) continue;
+  return routes;
+}
+
+/**
+ * Routes that ask one agent of another team: an agent run with only that agent's tool. `taken` are the routes there
+ * are; a name that is one of theirs is refused.
+ */
+export function buildPeerRoutes(d: Omit<RegistryDeps, "skills">, peers: readonly PeerRoute[], taken: readonly Route[]): Route[] {
+  const names = new Set([...taken.map((r) => r.name), ...BUILTIN_ROUTES]);
+  return peers.map((peer) => {
+    if (names.has(peer.name)) throw new Error(`the route of the agent "${peer.name}" has another route's name`);
+    names.add(peer.name);
     const route = agentRoute(
-      name,
+      peer.name,
       {
         description: `${peer.displayName}: ${peer.description}`,
         packs: [],
@@ -122,33 +126,27 @@ export function buildRoutes(d: RegistryDeps): Route[] {
         ephemeral: false,
         linkHosts: [],
         requester: false,
-        peerOnly: name,
-        notes: [PEER_ROUTE_NOTE(peer.displayName)],
+        peerOnly: peer.name,
+        notes: [peer.note],
       },
       {
         runs: d.runs ?? (() => undefined),
         notifier: d.notifier,
         log: d.log,
         userName: (id) => d.context()?.slack.userName(id),
-        emailDomains,
         ...(d.slack && { slack: d.slack }),
         ...(d.files && { files: d.files }),
       },
     );
-    const canRunHere = route.available;
-    routes.push({
+    return {
       ...route,
-      // The peer's route is available only in a Slack place where a peer is offered (C1): active, listed in `entries`,
-      // and its channel/DM allowlists open. O2 and triage have no Slack channel to answer in.
-      available: (c) => (peer.state === "on" || peer.state === "shadow") && peer.entries.includes("slack") && canRunHere(c),
+      available: (c) => (peer.available?.() ?? true) && route.available(c),
       ...(peer.notFor && { notFor: peer.notFor }),
-      ...(peer.state === "shadow" && { shadow: true }),
-    });
-  }
-  return routes;
+      ...(peer.shadow && { shadow: true }),
+    };
+  });
 }
 
-/** Whether any configured route is an agent route: agent runs then start even without the O2 entry or routines. */
-export const hasAgentRoutes = (cfg: Pick<Config, "routes"> & { peers?: Config["peers"] }): boolean =>
-  Object.keys(cfg.routes).some((n) => !(BUILTIN_ROUTES as readonly string[]).includes(n)) ||
-  Object.values(cfg.peers ?? {}).some((p) => p.state !== "off" && p.mode.includes("delegate"));
+/** Whether any route is an agent route: agent runs then start even without the O2 entry or routines. */
+export const hasAgentRoutes = (cfg: Pick<Config, "routes">, peerRoutes: readonly PeerRoute[]): boolean =>
+  Object.keys(cfg.routes).some((n) => !(BUILTIN_ROUTES as readonly string[]).includes(n)) || peerRoutes.length > 0;

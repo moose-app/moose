@@ -14,12 +14,12 @@ spec:
 {{- end }}
 {{- if and (include "moose.peerRelayEnabled" .) .Values.peerRelay.ingress.enabled }}
 ---
-# The public entry peers dial out to (docs/design/015 §5.3): only /peers/v1/ and, with cluster
-# readers (docs/design/020), /clusters/v1/ and, with job runners (docs/design/019), /runners/v1/ and, with action
-# executors (docs/actions.md), /executors/v1/ and, with private network connectors (docs/design/027),
-# /connectors/v1/, never the Slack or O2 routes. The edge
-# needs a proxy read timeout of at least 30 s (pull holds up to 20 s), a source allowlist and a per-key rate limit,
-# and with job runners or connectors to take request bodies of 16 MB on /runners/v1/ and /connectors/v1/results/.
+# The public entry peers dial out to (docs/design/015 §5.3): only the paths of the parts configured here (/peers/v1/
+# with a peer not off, /clusters/v1/ with cluster readers, /runners/v1/ with job runners, /executors/v1/ with action
+# executors, /connectors/v1/ with private network connectors, and each peerRelay.extensionPaths entry an extension in
+# the image serves), never the Slack or O2 routes. The edge needs a proxy read timeout of at least 30 s (pull holds
+# up to 20 s), a source allowlist and a per-key rate limit, and with job runners or connectors to take request bodies
+# of 16 MB on /runners/v1/ and /connectors/v1/results/.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -38,13 +38,18 @@ spec:
   rules:
     - host: {{ .Values.peerRelay.ingress.host | quote }}
       http:
+        {{- $peersPath := include "moose.peersEnabled" . }}
+        {{- $extPaths := list }}
+        {{- range $p := ((default dict .Values.peerRelay).extensionPaths | default list) }}{{ $extPaths = append $extPaths (toString $p) }}{{ end }}
         paths:
+          {{- if and $peersPath (not (has "/peers/v1/" $extPaths)) }}
           - path: /peers/v1/
             pathType: Prefix
             backend:
               service:
                 name: {{ include "moose.fullname" . }}-relay
                 port: { name: relay }
+          {{- end }}
           {{- if include "moose.clusterReadersEnabled" . }}
           - path: /clusters/v1/
             pathType: Prefix
@@ -75,6 +80,14 @@ spec:
             backend:
               service:
                 name: {{ include "moose.fullname" . }}-relay
+                port: { name: relay }
+          {{- end }}
+          {{- range $p := $extPaths }}
+          - path: {{ $p }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "moose.fullname" $ }}-relay
                 port: { name: relay }
           {{- end }}
 {{- end }}

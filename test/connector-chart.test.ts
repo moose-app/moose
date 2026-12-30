@@ -58,7 +58,7 @@ describe.skipIf(!helm)("connector chart, rendered", () => {
       ]);
     const docs = bot("config.connectors.site1.keyFromEnv=KEY", "config.gitlab.baseUrl=https://gitlab.example.com", "config.gitlab.via=site1", "config.database.urlFromEnv=DATABASE_URL");
     const relay = docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))!;
-    expect(relay.spec.rules[0].http.paths.map((p: { path: string }) => p.path)).toEqual(["/peers/v1/", "/connectors/v1/"]);
+    expect(relay.spec.rules[0].http.paths.map((p: { path: string }) => p.path)).toEqual(["/connectors/v1/"]);
     const policy = docs.find((d) => d.kind === "NetworkPolicy" && d.spec.ingress)!;
     expect(policy.spec.ingress.flatMap((i: { ports: { port: number }[] }) => i.ports.map((p) => p.port))).not.toContain(3003);
     expect(() => bot("config.gitlab.baseUrl=https://gitlab.example.com")).toThrow("networkPolicy.gitlab");

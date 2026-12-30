@@ -4,7 +4,8 @@ import type { Config } from "../src/config/index.js";
 import type { AdmissionCommands } from "../src/admission/commands.js";
 import type { ArtifactStore } from "../src/artifacts/types.js";
 import { Router } from "../src/router/index.js";
-import { buildRoutes } from "../src/router/registry.js";
+import { peerRoutesOf } from "../src/peers/builtin.js";
+import { buildPeerRoutes, buildRoutes, type RegistryDeps } from "../src/router/registry.js";
 import type { TriageRouteHooks } from "../src/router/routes.js";
 import type { RunManager } from "../src/runs/index.js";
 import type { CodeSkill, SkillContext } from "../src/skills/types.js";
@@ -31,6 +32,19 @@ export function routerFor(o: {
   files?: ArtifactStore;
 }): Router {
   const slack = o.slack ?? o.context()?.slack;
+  const deps: RegistryDeps = {
+    cfg: { routes: o.routes ?? {}, ...(o.mcp && { mcp: o.mcp }) },
+    skills: o.skills,
+    context: o.context,
+    notifier: o.notifier,
+    log: o.log,
+    ...(slack && { slack }),
+    ...(o.triage && { triage: o.triage }),
+    ...(o.admission && { admission: o.admission }),
+    ...(o.runs && { runs: o.runs }),
+    ...(o.files && { files: o.files }),
+  };
+  const routes = buildRoutes(deps);
   return new Router({
     botName: o.botName,
     notifier: o.notifier,
@@ -39,17 +53,6 @@ export function routerFor(o: {
     ...(slack && { slack }),
     ...(o.triageChannels && { triageChannels: o.triageChannels }),
     ...(o.commands && { commands: o.commands }),
-    routes: buildRoutes({
-      cfg: { routes: o.routes ?? {}, ...(o.mcp && { mcp: o.mcp }), ...(o.peers && { peers: o.peers }) },
-      skills: o.skills,
-      context: o.context,
-      notifier: o.notifier,
-      log: o.log,
-      ...(slack && { slack }),
-      ...(o.triage && { triage: o.triage }),
-      ...(o.admission && { admission: o.admission }),
-      ...(o.runs && { runs: o.runs }),
-      ...(o.files && { files: o.files }),
-    }),
+    routes: [...routes, ...buildPeerRoutes(deps, peerRoutesOf(o.peers ?? {}), routes)],
   });
 }

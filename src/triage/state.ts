@@ -3,7 +3,7 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { sharedStateErrors } from "../entries/metrics.js";
 import type { TriageMemory } from "./followup.js";
-import type { PeerImage } from "../peers/types.js";
+import type { PeerImage } from "../peers/contract.js";
 import type { Rendered } from "./render.js";
 
 /** One Slack message an alert firing was posted as: its channel and ts. */

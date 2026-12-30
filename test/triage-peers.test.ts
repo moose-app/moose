@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
-import type { PeerImage } from "../src/peers/types.js";
+import type { PeerImage } from "../src/peers/contract.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
 import { memoryContext, memoryOf, parseRunRecord } from "../src/triage/followup.js";

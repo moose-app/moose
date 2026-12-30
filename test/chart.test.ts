@@ -166,6 +166,42 @@ describe.skipIf(!helm)("chart: peers", () => {
   it("refuses an unquoted YAML boolean state and says to quote it", () => {
     expect(renderError("config.peers.example-peer.state=true")).toMatch(/config\.peers\.example-peer\.state is a YAML boolean.*quote it/);
   });
+
+  const paths = (docs: Record<string, any>[]) =>
+    docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))?.spec.rules[0].http.paths.map((p: any) => p.path) ?? [];
+
+  it("opens the relay port for an extension path alone", () => {
+    const docs = render("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/");
+    expect(docs.find((d) => d.kind === "Service" && d.metadata.name.endsWith("-relay"))!.spec.ports).toEqual([{ name: "relay", port: 80, targetPort: "relay" }]);
+    expect(docs.find((d) => d.kind === "Deployment")!.spec.template.spec.containers[0].ports).toContainEqual({ name: "relay", containerPort: 3002 });
+    expect(docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress).toContainEqual({
+      from: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "ingress" } } }],
+      ports: [{ port: 3002, protocol: "TCP" }],
+    });
+    expect(paths(docs)).toEqual(["/example/v1/"]);
+  });
+
+  it("adds extension paths beside the runners' path", () => {
+    const runner = "config.jobQueue.runners.example-review";
+    const docs = render("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
+    expect(paths(docs)).toEqual(["/runners/v1/", "/example/v1/"]);
+  });
+
+  it("lists /peers/v1/ once, by a peer or from extensionPaths", () => {
+    expect(paths(render("peerRelay.extensionPaths[0]=/peers/v1/"))).toEqual(["/peers/v1/"]);
+    expect(paths(render("config.peers=null", "peerRelay.extensionPaths[0]=/peers/v1/"))).toEqual(["/peers/v1/"]);
+  });
+
+  it("refuses an extension path that is not /<name>/v<n>/", () => {
+    for (const bad of ["/Example/v1/", "/example/v1", "example/v1/", "/example/1/", "/example/v1/x"]) {
+      expect(renderError(`peerRelay.extensionPaths[0]=${bad}`), bad).toMatch(/peerRelay\.extensionPaths entry .* must match/);
+    }
+  });
+
+  it("needs a NetworkPolicy peer and a free port like the relay's other users", () => {
+    expect(renderError("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/", "networkPolicy.peerRelay=null")).toMatch(/networkPolicy\.peerRelay needs at least one peer/);
+    expect(renderError("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/", "config.peerRelay.port=3000")).toMatch(/must differ from config\.slack\.port/);
+  });
 });
 
 describe.skipIf(!helm)("chart: NetworkPolicy", () => {
@@ -228,7 +264,7 @@ describe.skipIf(!helm)("chart: job runners", () => {
     expect(paths(render())).toEqual(["/peers/v1/"]);
     const runner = "config.jobQueue.runners.example-review";
     const docs = render("config.peers=null", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
-    expect(paths(docs)).toContain("/runners/v1/");
+    expect(paths(docs)).toEqual(["/runners/v1/"]);
     expect(docs.some((d) => d.kind === "Service" && d.metadata.name.endsWith("-relay"))).toBe(true);
   });
 });

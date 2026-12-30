@@ -244,6 +244,60 @@ ${yaml}`),
     }
   }, 30_000);
 
+  it("serves an extension's relay route until it has stopped, and offers its agent to runs and the router", async () => {
+    const relayPort = await freePort();
+    const order: string[] = [];
+    const seen: string[] = [];
+    const gateway = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => (seen.push(body), res.writeHead(400).end()));
+    }).listen(0);
+    const reach: Extension = {
+      name: "reach",
+      setup: ({ bot }) => ({
+        relayRoutes: { "/reach/v1/": async (_req, res) => sendJson(res, { bot: bot.name, wait: bot.pullWaitSec }) },
+        peers: {
+          consult: {
+            forRun: async ({ place }) => ({
+              notes: [`note for ${place.source} ${place.user}`],
+              peers: ["storage"],
+              images: () => [],
+              tools: () => [{ name: "ask_storage", label: "Ask", description: "Asks storage", parameters: { type: "object", properties: {} }, execute: async () => ({ content: [], details: undefined }) }],
+            }),
+          },
+          routes: [{ name: "storage", displayName: "Storage agent", description: "storage questions", allowedChannels: [], allowedDmUsers: [], note: "ask it" }],
+        },
+        stop: async () => {
+          // The bot is stopping, and results of work under way still arrive.
+          order.push(`relay ${(await fetch(`http://127.0.0.1:${relayPort}/reach/v1/x`, { headers: { connection: "close" } })).status}`);
+        },
+      }),
+    };
+    const env = { ...llm, LLM_BASE_URL: `http://127.0.0.1:${(gateway.address() as AddressInfo).port}/v1` };
+    const app = await createApp({ config: config(`peerRelay: { port: ${relayPort} }\na2a: { agents: { ledger: { displayName: Ledger agent, description: ledger questions, url: "https://ledger.example.com/a2a" } } }`, true, env), extensions: [reach] });
+    try {
+      expect(await (await fetch(`http://127.0.0.1:${relayPort}/reach/v1/x`, { headers: { connection: "close" } })).json()).toEqual({ bot: "moose", wait: 20 });
+      // Not on the in-cluster port, nor the other way round.
+      expect((await get("/reach/v1/x")).status).toBe(404);
+      const res = await fetch(`http://127.0.0.1:${apiPort}/o2_agent/o2/query/stream`, {
+        method: "POST",
+        headers: { connection: "close", "content-type": "application/json", "x-o2-agent-key": "o", "x-o2-assistant-session-id": "0b9a4c1e-2f7d-4a11-9c55-6d2e8f3a1b20", "x-o2-user-email": "u@example.com" },
+        body: JSON.stringify({ query: "why?" }),
+      });
+      await res.text();
+      expect(seen[0]).toContain("ask_storage");
+      // Beside the bot's own way to reach agents.
+      expect(seen[0]).toContain("ledger questions");
+      expect(seen[0]).toContain("note for o2 u@example.com");
+    } finally {
+      await app.stop();
+      gateway.close();
+    }
+    expect(order).toEqual(["relay 200"]);
+    expect(await listening(relayPort)).toBe(false);
+  }, 30_000);
+
   it("stops with a database that cannot be reached", async () => {
     const before = await timers();
     const app = await createApp({ config: config(database) });
@@ -276,6 +330,13 @@ ${yaml}`),
       const seen: string[] = [];
       await refused([greeter(seen), greeter(seen, { name: "second", setup: fail })], two, 'extension "second" failed in setup');
       expect(seen).toEqual(["setup greeter", "setup second", "stop greeter"]);
+    }, 30_000);
+
+    it("for a relay route on a port, or an agent of a name, that is taken", async () => {
+      const relay: Extension = { name: "reach", setup: () => ({ relayRoutes: { "/reach/v1/": async () => {} } }) };
+      await refused([relay], `peerRelay: { port: ${apiPort} }`, "must differ from o2Gateway.port");
+      const route = (name: string): Extension => ({ name: "reach", setup: () => ({ peers: { consult: { forRun: async () => undefined }, routes: [{ name, displayName: "X", description: "d", allowedChannels: [], allowedDmUsers: [], note: "n" }] } }) });
+      await refused([route("triage")], "", 'the agent "triage" has another route\'s name');
     }, 30_000);
 
     it("for a start that fails", async () => {

@@ -1,15 +1,28 @@
+import { createPrivateKey } from "node:crypto";
+import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { z } from "zod";
+import type { ArtifactStore } from "../artifacts/types.js";
+import type { Secrets } from "../config/index.js";
 import type { Transactor } from "../db/tx.js";
 import type { Route } from "../entries/http.js";
+import type { PeerConsult, PeerRoute } from "../peers/contract.js";
+import type { Inbox } from "../store/inbox.js";
 import { createAuditFeed } from "./audit-feed.js";
-import type { Extension, ExtensionParts } from "./extension.js";
+import type { BotInfo, Extension, ExtensionParts } from "./extension.js";
+import { createWaker } from "./wake.js";
 
 // What the bot does with its extensions (docs/design/026-extensions.md): checks them before anything is opened, sets
 // them up, starts and stops them.
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const ENV_SUFFIX = /^[A-Z][A-Z0-9_]*$/;
+/** What the bot itself plugs in the way of an extension (`builtIn`). */
+const BUILT_IN_NAMES = new Set(["relay", "a2a"]);
+/** On the relay port: a word and a version, as the bot's own there. */
+const RELAY_PREFIX = /^\/([a-z][a-z0-9-]*)\/v[0-9]+\/$/;
+/** The bot's own words on the relay port, in any version and whether or not this deployment uses them. */
+const RELAY_RESERVED = new Set(["runners", "clusters", "executors", "connectors", "ext"]);
 /** Below an extension's own prefix: plain segments, so that no proxy in front reads the path as another one. */
 const SUB_PATH = /^(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*(?:\/|$))*$/;
 /**
@@ -42,6 +55,7 @@ export async function checkExtensions(extensions: readonly Extension[], sections
   for (const { name } of extensions) {
     if (typeof name !== "string" || !NAME.test(name)) throw new Error(`extension name ${JSON.stringify(name)} is not valid: it must match ${NAME.source}`);
     if (names.has(name)) throw new Error(`extension "${name}" is registered twice`);
+    if (BUILT_IN_NAMES.has(name)) throw new Error(`extension name "${name}" is taken by a part of the bot`);
     names.add(name);
   }
   for (const name of Object.keys(sections)) {
@@ -66,6 +80,33 @@ export async function checkExtensions(extensions: readonly Extension[], sections
   return checked;
 }
 
+/** A part of the bot that is plugged in as an extension is: no section below `extensions`, no context. */
+export const builtIn = (name: "relay" | "a2a", parts: ExtensionParts): CheckedExtension => ({ extension: { name, setup: () => parts }, config: undefined });
+
+/** What identifies a credential: a private key by its bytes, however its PEM is wrapped. */
+function credentialId(key: string): string {
+  if (!key.includes("PRIVATE KEY")) return key;
+  try {
+    return createPrivateKey(key).export({ type: "pkcs8", format: "der" }).toString("base64");
+  } catch {
+    return key;
+  }
+}
+
+/** Every key a caller of the bot presents, and every key it signs with. */
+function credentials(s: Secrets): Set<string> {
+  const lists = [s.peerKeys, s.clusterKeys, s.executorKeys, s.connectorKeys, s.tasksApiKeys].flatMap((m) => Object.values(m ?? {}).flat());
+  const all = [
+    s.o2AgentKey,
+    s.admissionKey,
+    ...Object.values(s.jobKeys ?? {}),
+    ...lists,
+    ...Object.values(s.runners ?? {}).flatMap((r) => r.keys),
+    ...[s.peerSigning, s.requesterSigning].flatMap((k) => [k?.key, k?.nextKey]),
+  ];
+  return new Set(all.filter((k): k is string => !!k).map(credentialId));
+}
+
 /** `settled` within `ms`: its outcome, or "timeout". */
 export async function bounded<T>(settled: Promise<T>, ms: number): Promise<T | "timeout"> {
   let timer: NodeJS.Timeout | undefined;
@@ -79,7 +120,13 @@ export async function bounded<T>(settled: Promise<T>, ms: number): Promise<T | "
 
 export interface ExtensionsOptions {
   log: Logger;
+  bot: BotInfo;
+  secrets: Secrets;
   db?: Transactor;
+  /** With `db`. */
+  inbox?: Pick<Inbox, "add">;
+  redis?: Redis;
+  files?: ArtifactStore;
   env?: NodeJS.ProcessEnv;
   stopTimeoutMs?: number;
 }
@@ -88,6 +135,15 @@ export interface ExtensionsOptions {
 export class Extensions {
   /** All extensions' routes, once set up; the prefixes are the extensions' own. */
   readonly routes: Record<string, Route> = {};
+  /** Likewise, on the relay port. */
+  readonly relayRoutes: Record<string, Route> = {};
+  /** The ways to reach other teams' agents, and those of the agents that are routes. */
+  readonly consults: PeerConsult[] = [];
+  readonly peerRoutes: PeerRoute[] = [];
+  readonly wakes: { name: string; onWake: NonNullable<ExtensionParts["onWake"]> }[] = [];
+  private keys: Set<string>;
+  /** Keys an extension has asked about, and which. */
+  private claimed = new Map<string, string>();
   private live: { name: string; log: Logger; parts: ExtensionParts; metricsFailed?: boolean }[] = [];
   /** The setup or start under way: `stop` waits for it before it stops that extension. */
   private busy: Promise<unknown> = Promise.resolve();
@@ -96,7 +152,9 @@ export class Extensions {
   constructor(
     private checked: readonly CheckedExtension[],
     private o: ExtensionsOptions,
-  ) {}
+  ) {
+    this.keys = credentials(o.secrets);
+  }
 
   /** In order. One that throws fails the start (not once `stop` was called); `stop` then stops those before it. */
   async setup(): Promise<void> {
@@ -105,10 +163,29 @@ export class Extensions {
       const { name } = extension;
       const log = this.o.log.child({ extension: name });
       await this.step(name, "setup", async () => {
-        const parts = await extension.setup({ config, log, env: this.env(name), ...this.database() });
+        const { bot, redis, files } = this.o;
+        const parts = await extension.setup({
+          config,
+          log,
+          env: this.env(name),
+          bot,
+          keyInUse: (key) => this.keyInUse(name, key),
+          ...(redis && { redis }),
+          ...(files && { files }),
+          ...this.database(name),
+        });
         // Before the routes are checked: what it opened is to be closed even if they are refused.
         this.live.push({ name, log, parts });
         for (const [prefix, route] of Object.entries(parts.routes ?? {})) this.routes[this.checkedPrefix(name, prefix)] = async (req, res) => route(req, res);
+        for (const [prefix, route] of Object.entries(parts.relayRoutes ?? {})) this.relayRoutes[this.checkedRelayPrefix(prefix)] = async (req, res) => route(req, res);
+        if (parts.peers) {
+          this.consults.push(parts.peers.consult);
+          this.peerRoutes.push(...(parts.peers.routes ?? []));
+        }
+        if (parts.onWake) {
+          if (!this.o.db) throw new Error("onWake needs database: wakes are kept in PostgreSQL");
+          this.wakes.push({ name, onWake: (wake) => parts.onWake!(wake) });
+        }
       });
     }
   }
@@ -119,7 +196,8 @@ export class Extensions {
       if (this.stopped) return;
       await this.step(name, "start", async () => parts.start?.());
     }
-    if (this.live.length && !this.stopped) this.o.log.info({ extensions: this.live.map((e) => e.name) }, "extensions started");
+    const names = this.live.map((e) => e.name).filter((n) => !BUILT_IN_NAMES.has(n));
+    if (names.length && !this.stopped) this.o.log.info({ extensions: names }, "extensions started");
   }
 
   /** In reverse order, each within its share of the time left. Never throws; false when one failed or did not end in time. */
@@ -185,12 +263,29 @@ export class Extensions {
     return prefix;
   }
 
+  private checkedRelayPrefix(prefix: string): string {
+    const word = RELAY_PREFIX.exec(prefix)?.[1];
+    if (!word) throw new Error(`relay route ${JSON.stringify(prefix)} is refused: it must look like /word/v1/`);
+    if (RELAY_RESERVED.has(word)) throw new Error(`relay route ${JSON.stringify(prefix)} is refused: /${word}/ is the bot's`);
+    if (Object.hasOwn(this.relayRoutes, prefix)) throw new Error(`relay route ${JSON.stringify(prefix)} is there already`);
+    return prefix;
+  }
+
+  /** Remembers who asked: a key that two extensions use names no caller either. */
+  private keyInUse(name: string, key: string): boolean {
+    const id = credentialId(key);
+    if (this.keys.has(id)) return true;
+    const owner = this.claimed.get(id) ?? name;
+    this.claimed.set(id, owner);
+    return owner !== name;
+  }
+
   /** Only what extensions are meant to use: not the pool, whose options hold the URL with its password. */
-  private database() {
-    const { db } = this.o;
+  private database(name: string) {
+    const { db, inbox } = this.o;
     if (!db) return {};
     const transactor: Transactor = { transaction: (fn) => db.transaction(fn) };
-    return { db: transactor, audit: createAuditFeed(transactor) };
+    return { db: transactor, audit: createAuditFeed(transactor), ...(inbox && { sessions: createWaker({ extension: name, inbox }) }) };
   }
 
   private env(name: string): (suffix: string) => string | undefined {

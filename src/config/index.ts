@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
+import { a2aIssues, a2aSchema, a2aTokens } from "./a2a.js";
 import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
 import { connectorsIssues, connectorsSchema } from "./connectors.js";
 import { reviewIssues, reviewSchema } from "./review.js";
@@ -677,6 +678,8 @@ const fileSchema = z.object({
   identity: identitySchema,
   // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
   peers: z.record(z.string().regex(PEER_NAME), peerSchema).default({}),
+  // Other teams' agents that Moose calls itself, over A2A (docs/design/031).
+  a2a: a2aSchema,
   // The relay's own port and signing key (015 §8). JWT iss defaults to bot.name. pullWaitSec stays under the proxy timeout.
   peerRelay: z
     .object({
@@ -1007,6 +1010,7 @@ const fileSchema = z.object({
       seenSkills.add(s);
     });
   }
+  for (const issue of a2aIssues(cfg, new Set([...routeNames, ...Object.keys(cfg.peers)]))) ctx.addIssue({ code: "custom", ...issue });
   if (cfg.gitlab) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
     const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
@@ -1068,6 +1072,8 @@ export interface Secrets {
   admissionKey?: string;
   /** Bearer keys of each active peer (state not off): current key, then the next one when configured. */
   peerKeys?: Record<string, string[]>;
+  /** Bearer token for each agent called over A2A that wants one (a2a.agents.<name>.tokenFromEnv). */
+  a2aTokens?: Record<string, string>;
   /** Bearer keys of each cluster's reader (clusterReaders): current key, then the next one when configured. */
   clusterKeys?: Record<string, string[]>;
   /** Bearer keys of each cluster's action executor (actions.clusters.<name>.executor). */
@@ -1342,6 +1348,7 @@ export function loadConfig(
       admissionKey: admissionKeyValue,
       peerKeys: peerKeyMap,
       peerSigning: peerSigningKeys,
+      a2aTokens: a2aTokens(env, file.a2a),
       clusterKeys: clusterKeyMap,
       executorKeys: executorKeyMap,
       runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),

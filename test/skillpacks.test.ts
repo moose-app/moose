@@ -236,7 +236,7 @@ describe("agent config", () => {
     const to = lines.findIndex((l) => l.startsWith("logLevel:"));
     expect(from).toBeGreaterThan(0);
     const block = lines.slice(from, to).map((l) => l.slice(2).replace(/\s+#.*$/, "")).join("\n");
-    const c = loadConfig({ ...base, MOOSE_JOB_KEY: "k", REDIS_URL: "redis://redis.example.com:6379", MOOSE_CONFIG: "f" }, () => block);
+    const c = loadConfig({ ...base, MOOSE_JOB_KEY: "k", REDIS_URL: "redis://redis.example.com:6379", A2A_STORAGE_TOKEN: "t", MOOSE_CONFIG: "f" }, () => block);
     expect(c.agent.entries.o2).toEqual(["o2-query-assistant"]);
     expect(c.routines["example-daily"]).toMatchObject({ kind: "agent", trigger: { timeZone: "Asia/Shanghai" } });
     expect(c.skillPacks).toMatchObject({ dir: "/etc/moose/skills", refs: { "some-pack": ["method.md", "data/table.json"] } });

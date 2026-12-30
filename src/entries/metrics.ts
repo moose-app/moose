@@ -2,7 +2,6 @@ import type { AdmissionMetrics } from "../admission/metrics.js";
 import type { CatalogMetrics } from "../catalog/metrics.js";
 import type { Database } from "../db/index.js";
 import type { InboxWorker } from "../inbox/worker.js";
-import type { PeerMetrics } from "../peers/metrics.js";
 import type { RunManager } from "../runs/manager.js";
 import type { Slots } from "../sandbox/slots.js";
 import { renderRouteDecisionMetrics } from "../router/metrics.js";
@@ -14,6 +13,11 @@ export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission" |
 
 /** Shared-state (Redis) errors this process fell back on, by operation; the shared-state client counts them. */
 export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0, admission: 0, peer_task: 0, cluster_read: 0, connector: 0 };
+
+/** Counts one, for a store of an extension. */
+export function countSharedStateError(op: SharedStateOp): void {
+  sharedStateErrors[op]++;
+}
 
 export type LlmTokenKind = "input" | "output" | "cache_read" | "cache_write";
 
@@ -69,8 +73,6 @@ export interface MetricsOptions {
   draining: () => boolean;
   /** Present when admission is enabled. */
   admission?: Pick<AdmissionMetrics, "render">;
-  /** Present when any peer is configured and not off. */
-  peers?: Pick<PeerMetrics, "render">;
   /** Present when a service catalog is configured. */
   catalog?: Pick<CatalogMetrics, "render">;
   /** Present when a database is configured. */
@@ -80,7 +82,7 @@ export interface MetricsOptions {
   forge?: { render(): string[] };
   /** Present when ruleTickets is on. */
   ruleTickets?: { render(): string[] };
-  /** The extensions' lines, last (src/app/extensions.ts). */
+  /** What is plugged in, last: other teams' agents and extensions (src/app/extensions.ts). */
   extensions?: { render(): string[] };
 }
 
@@ -110,7 +112,6 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...renderLlmMetrics(),
       ...renderRouteDecisionMetrics(),
       ...(o.admission?.render() ?? []),
-      ...(o.peers?.render() ?? []),
       ...(o.catalog?.render() ?? []),
       ...(o.database?.render() ?? []),
       ...(o.inbox?.render() ?? []),

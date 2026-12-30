@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { pino } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -17,8 +18,9 @@ function logs() {
 const ext = (name: string, more: Partial<Extension> = {}): Extension => ({ name, setup: () => ({}), ...more });
 
 async function host(extensions: Extension[], o: Partial<ExtensionsOptions> = {}) {
-  return new Extensions(await checkExtensions(extensions, {}), { log: pino({ level: "silent" }), stopTimeoutMs: 50, ...o });
+  return new Extensions(await checkExtensions(extensions, {}), { log: pino({ level: "silent" }), bot, secrets: { slackBotToken: "x", gatewayKeys: {} }, stopTimeoutMs: 50, ...o });
 }
+const bot = { name: "Moose", pod: "pod-1", pullWaitSec: 20, captureContent: false };
 
 describe("extension names and configuration", () => {
   it("refuses a malformed, duplicate or unknown name", async () => {
@@ -89,10 +91,10 @@ describe("what an extension gets", () => {
   }, 30_000);
 
   it("has a database only when the bot has one, and nothing of it but transactions", async () => {
-    expect(Object.keys((await contextOf(["a"], {})).a!).sort()).toEqual(["config", "env", "log"]);
+    expect(Object.keys((await contextOf(["a"], {})).a!).sort()).toEqual(["bot", "config", "env", "keyInUse", "log"]);
     const db = { url: "postgres://u:password@h/d", transaction: async (fn: (tx: never) => Promise<unknown>) => fn("tx" as never) };
     const { a } = await contextOf(["a"], { db: db as never });
-    expect(Object.keys(a!).sort()).toEqual(["audit", "config", "db", "env", "log"]);
+    expect(Object.keys(a!).sort()).toEqual(["audit", "bot", "config", "db", "env", "keyInUse", "log"]);
     expect(Object.keys(a!.db!)).toEqual(["transaction"]);
     expect(await a!.db!.transaction(async (tx) => tx)).toBe("tx");
   });
@@ -258,6 +260,56 @@ describe("extension start and stop", () => {
       await started;
       expect(await stopped).toBe(true);
       expect(seen).toEqual(["setup a", "setup b", "start a", "stop b", "stop a"]);
+    }
+  });
+});
+
+describe("what an extension plugs in besides the API port", () => {
+  const route = async () => {};
+  const consult = { forRun: async () => undefined };
+
+  it("takes routes on the relay port that are a word and a version, and none of the bot's or another's", async () => {
+    const on = async (...prefixes: string[]) => {
+      const h = await host(prefixes.map((p, i) => ext(`e${i}`, { setup: () => ({ relayRoutes: { [p]: route } }) })));
+      await h.setup();
+      return Object.keys(h.relayRoutes);
+    };
+    expect(await on("/demo/v1/", "/demo/v2/", "/runner-pool/v1/")).toEqual(["/demo/v1/", "/demo/v2/", "/runner-pool/v1/"]);
+    for (const bad of ["/runners/v1/", "/runners/v9/", "/clusters/v1/", "/executors/v1/", "/connectors/v2/", "/ext/v1/", "/demo/", "/demo/v1", "/demo/v1/x/", "demo/v1/", "/", "/healthz", "/Demo/v1/", "/../v1/"]) {
+      await expect(on(bad), bad).rejects.toMatchObject({ cause: { message: expect.stringContaining("is refused") } });
+    }
+    await expect(on("/demo/v1/", "/demo/v1/")).rejects.toMatchObject({ cause: { message: expect.stringContaining("is there already") } });
+  });
+
+  it("collects agent sources and wakes, and refuses wakes that could not be kept", async () => {
+    const peerRoute = { name: "net", displayName: "Net", description: "d", allowedChannels: [], allowedDmUsers: [], note: "n" };
+    const waking = ext("a", { setup: () => ({ peers: { consult, routes: [peerRoute] }, onWake: async (w) => `woken ${w.key}` }) });
+    await expect((await host([waking])).setup()).rejects.toMatchObject({ cause: { message: expect.stringContaining("needs database") } });
+    const h = await host([waking], { db: { transaction: async () => Promise.reject(new Error("unused")) } });
+    await h.setup();
+    expect([h.consults, h.peerRoutes]).toEqual([[consult], [peerRoute]]);
+    expect(h.wakes.map((w) => w.name)).toEqual(["a"]);
+    expect(await h.wakes[0]!.onWake({ key: "k", thread: { channel: "C1", threadTs: "1" }, data: null, signal: new AbortController().signal })).toBe("woken k");
+  });
+
+  it("does not let an extension take the name of a built-in part", async () => {
+    for (const name of ["a2a", "relay"]) await expect(checkExtensions([ext(name)], {})).rejects.toThrow("taken by a part of the bot");
+  });
+
+  it("tells an extension which keys name another caller already", async () => {
+    const pem = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const [signing, own] = [pem(), pem()];
+    const got: Record<string, ExtensionContext> = {};
+    const h = await host(["a", "b"].map((name) => ext(name, { setup: (ctx) => ((got[name] = ctx), {}) })), {
+      secrets: { slackBotToken: "x", gatewayKeys: {}, o2AgentKey: "o2", jobKeys: { job: "job" }, clusterKeys: { c: ["c1", "c2"] }, runners: { r: { keys: ["r1"] } } as never, requesterSigning: { key: signing } },
+    });
+    await h.setup();
+    for (const key of ["o2", "job", "c2", "r1", signing, signing.replace(/\n/g, "\r\n")]) expect(got.a!.keyInUse(key), key.slice(0, 5)).toBe(true);
+    for (const key of ["free", own]) {
+      expect(got.a!.keyInUse(key)).toBe(false);
+      // Asked again after a restart of the extension's own.
+      expect(got.a!.keyInUse(key)).toBe(false);
+      expect(got.b!.keyInUse(key)).toBe(true);
     }
   });
 });

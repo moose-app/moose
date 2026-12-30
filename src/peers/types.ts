@@ -1,6 +1,8 @@
 // The wire contract with the peer teams (docs/design/015-peer-agents.md): frozen. Every JSON key here is public API,
 // spelled exactly as the Python side spells it; do not rename, widen or drop one without both sides changing.
 
+import type { ImageMime } from "./contract.js";
+
 export type TextPart = { kind: "text"; text: string };
 export type DataPart = { kind: "data"; data: Record<string, unknown> };
 export type FilePart = { kind: "file"; file: { fileId: string; name: string; mimeType: "image/png" | "image/jpeg" } };
@@ -30,26 +32,12 @@ export type PeerEvent =
   | { seq: number; leaseId: string; kind: "status"; payload: { state: "WORKING"; message?: string } }
   | { seq: number; leaseId: string; kind: "artifact"; payload: { artifact: PeerArtifact } }
   | { seq: number; leaseId: string; kind: "final"; payload: PeerFinal };
-export interface Jwk { kty: "OKP"; crv: "Ed25519"; x: string; kid: string; alg: "EdDSA"; use: "sig" }
-
 // The store-facing types (the store interface itself is in store.ts, with its memory implementation): here so every
 // other slice imports the peer types from one place.
-
-export type ImageMime = "image/png" | "image/jpeg";
 
 /** Where the relay stored a peer's uploaded image: the one place the key format lives (relay writes, delegator reads). */
 export function peerImageKey(peer: string, taskId: string, sha: string, mime: ImageMime): string {
   return `peers/${peer}/${taskId}/${sha}.${mime === "image/png" ? "png" : "jpg"}`;
-}
-
-/** An image a peer attached to its answer, ready to be posted in the Slack thread. */
-export interface PeerImage {
-  /** ArtifactStore key of the stored bytes. */
-  key: string;
-  name: string;
-  mimeType: ImageMime;
-  peer: string;
-  displayName: string;
 }
 
 export type PeerTaskState = "queued" | "leased" | "running" | "canceling" | "completed" | "needs_input" | "failed" | "rejected" | "canceled";

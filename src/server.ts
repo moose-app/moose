@@ -4,7 +4,9 @@ import type { Logger } from "pino";
 import { createActions, type ActionSlack } from "./actions/index.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import type { Extension } from "./app/extension.js";
-import { bounded, checkExtensions, Extensions } from "./app/extensions.js";
+import { createA2a } from "./a2a/index.js";
+import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.js";
+import { createWaker, wakeHandler, wakeKind } from "./app/wake.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createCodeChanges, JOB_DONE } from "./code-changes/index.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
@@ -45,16 +47,10 @@ import { GitlabApi } from "./integrations/gitlab.js";
 import { createConnectors } from "./entries/connector-queue.js";
 import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
-import { createPeerRelay } from "./entries/peer-relay.js";
 import { createReplyDelivery } from "./replies/index.js";
-import { createPeerConsult, type PeerConsult } from "./peers/ask-peer.js";
-import { Delegator } from "./peers/delegator.js";
-import { createRequesterSigner } from "./peers/jwt.js";
-import { PeerMetrics } from "./peers/metrics.js";
-import { RedisPeerTaskStore } from "./peers/redis-store.js";
-import { MemoryPeerTaskStore } from "./peers/store.js";
-import type { PeerTaskStore } from "./peers/types.js";
-import { startPeerSweeper } from "./peers/sweeper.js";
+import { createBuiltinPeers } from "./peers/builtin.js";
+import { combineConsults } from "./peers/combine.js";
+import type { PeerRoute } from "./peers/contract.js";
 import { createConfluence, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
@@ -70,7 +66,7 @@ import { byProject } from "./review/hosts.js";
 import { createReview } from "./review/index.js";
 import { reviewRecords } from "./review/store.js";
 import { Router } from "./router/index.js";
-import { buildRoutes, hasAgentRoutes } from "./router/registry.js";
+import { buildPeerRoutes, buildRoutes, hasAgentRoutes, type RegistryDeps } from "./router/registry.js";
 import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPacks, type RunManager } from "./runs/index.js";
 import { createSkillExecutor } from "./sandbox/index.js";
 import type { Slots } from "./sandbox/slots.js";
@@ -401,17 +397,15 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         }
       : undefined;
   if (writeControls && tickets) tickets = { ...tickets, jira: gateJira(tickets.jira, writeControls.gate) };
-  const slackEntry = createSlack(cfg, log, ({ notifier, slack }) => {
-    slackReader = slack;
-    return new Router({
-      botName: cfg.bot.name,
-      notifier,
-      llm: routerLlm,
-      slack,
-      commands: routerCommands(writeControls),
-      triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
-      log,
-      routes: buildRoutes({
+  // Set below, as the entry is made: the routes of other teams' agents are known only once extensions are set up.
+  let addPeerRoutes!: (peers: readonly PeerRoute[]) => void;
+  let workspace!: () => Promise<string | undefined>;
+  const slackEntry = createSlack(
+    cfg,
+    log,
+    ({ notifier, slack }) => {
+      slackReader = slack;
+      const deps: RegistryDeps = {
         cfg,
         skills,
         notifier,
@@ -450,8 +444,20 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             maxInputTokens: inputBudgetTokens(cfg.llm),
             charsPerToken: cfg.llm.charsPerToken,
           },
-      }),
-    });
+      };
+      const routes = buildRoutes(deps);
+      addPeerRoutes = (peers) => void routes.push(...buildPeerRoutes(deps, peers, routes));
+      workspace = async () => (await slack.botWorkspace?.())?.teamId;
+      return new Router({
+        botName: cfg.bot.name,
+        notifier,
+        llm: routerLlm,
+        slack,
+        commands: routerCommands(writeControls),
+        triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
+        log,
+        routes,
+      });
     },
     redis && new RedisDedupe(redis, pod, log),
     () => triage,
@@ -464,13 +470,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   let port: PortServer | undefined;
   let routines: Routines | undefined;
 
-  // Peer relay (docs/design/015-peer-agents.md): starts whenever any peer isn't off, independent of agent runs, so the
-  // transport works without triage. Every run that names a peer place is offered consult, through peerConsult below.
+  // What runs outside dials out to: cluster readers, action executors, job runners, connectors, and the relay routes of
+  // what is plugged in below. It works without agent runs.
   let relayPort: PortServer | undefined;
-  let peerSweeper: { stop(): void } | undefined;
   let jobQueue: ReturnType<typeof createJobQueue> | undefined;
-  let peerMetrics: PeerMetrics | undefined;
-  let peerConsult: PeerConsult | undefined;
 
   // Config validation has made sure callers come with the database.
   const tasksApi =
@@ -481,7 +484,24 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     ...(tasksApi && { [TASKS_PATH]: tasksApi.route }),
   };
 
-  const extensions = new Extensions(checkedExtensions, { log, ...(database && { db: database }) });
+  // Other teams' agents (docs/design/031) are plugged in as extensions are. Last, so that they stop first: the relay
+  // hands out no more work from the moment the bot stops.
+  const relayPeers = createBuiltinPeers({ cfg, ...(redis && { redis }), ...(artifactFiles && { files: artifactFiles }), pod, log });
+  const a2a = createA2a({ cfg, ...(inbox && { db: database!, sessions: createWaker({ extension: "a2a", inbox: inbox.inbox }) }), log });
+  const extensions = new Extensions([...checkedExtensions, ...(a2a ? [builtIn("a2a", a2a)] : []), ...(relayPeers ? [builtIn("relay", relayPeers)] : [])], {
+    log,
+    bot: {
+      name: cfg.bot.name,
+      pod,
+      pullWaitSec: cfg.peerRelay.pullWaitSec,
+      captureContent: cfg.telemetry.captureContent,
+      ...(cfg.mcp.servers.some((m) => m.auth === "requester") && { requesterIssuer: cfg.mcp.requester.issuer ?? cfg.bot.name }),
+    },
+    secrets: cfg.secrets,
+    ...(inbox && { db: database!, inbox: inbox.inbox }),
+    ...(redis && { redis }),
+    ...(artifactFiles && { files: artifactFiles }),
+  });
   let shuttingDown = false;
   let stopping: Promise<number> | undefined;
   const shutdown: Shutdown = (sig, exitCode = 0, cause) => {
@@ -497,7 +517,6 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     shuttingDown = true;
     const within = (ms: number) => Math.min(ms, maxDrainMs);
     let code = exitCode;
-    peerSweeper?.stop();
     const sweep = actions?.stop();
     // No further tick. A process that exits does not wait for the one under way: the next Pod's covers what it leaves,
     // and a check cut short is taken up again once its claim runs out. `createApp`'s caller lives on, so there they are
@@ -525,7 +544,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
     // period again, to a Pod that is not going away.
     const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , extensionsDone, passesDone] = await Promise.all([
-      slackEntry.drain(within(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
+      slackEntry.drain(within(hasAgentRoutes(cfg, extensions.peerRoutes) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
       runs?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
       routines?.drain(within(DRAIN_TIMEOUT_MS)) ?? true,
       triage?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
@@ -583,6 +602,11 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   await extensions.setup();
   Object.assign(apiRoutes, extensions.routes);
+  // Before Slack starts: nothing has been routed yet.
+  addPeerRoutes(extensions.peerRoutes);
+  const portOwner = Object.entries({ "slack.port": cfg.slack.port, "o2Gateway.port": cfg.o2Gateway.port, "gitlab.port": cfg.gitlab?.port, "github.port": cfg.github?.port }).find(([, p]) => p === cfg.peerRelay.port)?.[0];
+  // Config validation sees the bot's own users of the relay port, not an extension's.
+  if (portOwner && Object.keys(extensions.relayRoutes).length > 0) throw new Error(`peerRelay.port (${cfg.peerRelay.port}) must differ from ${portOwner}: ${Object.keys(extensions.relayRoutes).join(", ")} is served on it`);
   // Before a port listens or the bot takes work: a start that is slow or fails has taken nothing on.
   await extensions.start();
   // A signal came while they were set up or started: open nothing more.
@@ -641,40 +665,17 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const actionQueue = actions && Object.keys(executorKeys).length > 0 ? createActionQueue({ keys: executorKeys, actions, isDraining: () => shuttingDown, log }) : undefined;
   const executorRoutes: Record<string, Route> = actionQueue ? { "/executors/v1/": actionQueue.route } : {};
   const connectorRoutes: Record<string, Route> = connectors ? { "/connectors/v1/": connectors.route } : {};
-  const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes, ...connectorRoutes };
-
-  const relayPeers = Object.entries(cfg.peers).filter(([, p]) => p.state !== "off");
-  if (relayPeers.length > 0) {
-    const store: PeerTaskStore = redis ? new RedisPeerTaskStore(redis, log) : new MemoryPeerTaskStore();
-    const signer = createRequesterSigner({
-      issuer: cfg.peerRelay.issuer ?? cfg.bot.name,
-      actor: cfg.bot.name,
-      key: cfg.secrets.peerSigning!.key,
-      ...(cfg.secrets.peerSigning!.nextKey !== undefined && { nextKey: cfg.secrets.peerSigning!.nextKey }),
-    });
-    const metrics = (peerMetrics = new PeerMetrics());
-    const relay = createPeerRelay({
-      peers: Object.fromEntries(relayPeers.map(([name, p]) => [name, { keys: cfg.secrets.peerKeys?.[name] ?? [], skills: p.skills }])),
-      store,
-      ...(artifactFiles && { files: artifactFiles }),
-      jwks: () => signer.jwks(),
-      issuer: cfg.peerRelay.issuer ?? cfg.bot.name,
-      pullWaitSec: cfg.peerRelay.pullWaitSec,
-      isDraining: () => shuttingDown,
-      pod,
-      log,
-    });
-    // Shutdown 503s only pulls (the relay's own isDraining check); events, heartbeats and files go on until close.
-    relayPort = createPortServer({ routes: { "/peers/v1/": relay.route, ...dialInRoutes }, log, name: "peer relay", drainAnswers503: false });
-    await relayPort.listen(cfg.peerRelay.port);
-    peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
-    const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
-    peerConsult = createPeerConsult({ delegator, botName: cfg.bot.name });
-    log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
-  } else if (Object.keys(dialInRoutes).length > 0) {
+  const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes, ...connectorRoutes, ...extensions.relayRoutes };
+  if (Object.keys(dialInRoutes).length > 0) {
+    // While the bot stops, each route says itself what it still takes: results of work under way go on until close.
     relayPort = createPortServer({ routes: dialInRoutes, log, name: "relay", drainAnswers503: false });
     await relayPort.listen(cfg.peerRelay.port);
+    log.info({ port: cfg.peerRelay.port, paths: Object.keys(dialInRoutes) }, "relay listening");
   }
+  for (const { name, onWake } of extensions.wakes) {
+    inbox!.worker.handle(wakeKind(name), wakeHandler({ extension: name, onWake, outbox: new PgReplyOutbox(), sessions: new PgSessions(), team: workspace }));
+  }
+  const peerConsult = combineConsults(extensions.consults, log);
   if (jobQueue) {
     jobQueue.start();
     log.info({ port: cfg.peerRelay.port, runners: runnerNames }, "job runners may connect");
@@ -683,7 +684,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   if (connectors) log.info({ port: cfg.peerRelay.port, connectors: Object.keys(cfg.connectors), via: cfg.gitlab?.via }, "connectors may connect");
   if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
-  if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
+  if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg, extensions.peerRoutes)) {
     if (!llmModels) {
       log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
     } else {
@@ -818,7 +819,6 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         capacity: cfg.agent.concurrency.total,
         ...(jobSlots && { jobSlots }),
         ...(admissionMetrics && { admission: admissionMetrics }),
-        ...(peerMetrics && { peers: peerMetrics }),
         ...(cfg.catalog.path && { catalog: catalog?.metrics ?? new CatalogMetrics(true) }),
         ...(database && { database }),
         // Two workers, one set of series: counters summed.

@@ -1,8 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Effort, RunSource } from "../config/index.js";
-import type { PeerLedger } from "../peers/ask-peer.js";
-import type { PeerPlace } from "../peers/delegator.js";
-import type { PeerImage } from "../peers/types.js";
+import type { PeerImage, PeerLedger, PeerPlace } from "../peers/contract.js";
 
 export type { RunSource };
 

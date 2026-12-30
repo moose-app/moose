@@ -7,7 +7,8 @@ import { MemoryArtifactStore } from "../src/artifacts/memory.js";
 import { createPortServer, type PortServer } from "../src/entries/http.js";
 import { createPeerRelay, type PeerRelayOptions } from "../src/entries/peer-relay.js";
 import { MAX_EVENTS, MemoryPeerTaskStore, PeerStoreUnavailable } from "../src/peers/store.js";
-import type { Jwk, PeerEvent, PeerTaskStore, TaskEnvelope } from "../src/peers/types.js";
+import type { Jwk } from "../src/jwt.js";
+import type { PeerEvent, PeerTaskStore, TaskEnvelope } from "../src/peers/types.js";
 
 const NET_KEY = "n".repeat(36);
 const NET_NEXT_KEY = "m".repeat(36);

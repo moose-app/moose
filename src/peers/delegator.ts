@@ -11,18 +11,8 @@ import { uuidv7 } from "./ids.js";
 import type { RequesterIdentity, RequesterSigner } from "./jwt.js";
 import type { PeerMetrics, PeerOutcomeLabel } from "./metrics.js";
 import { PeerStoreUnavailable, TERMINAL } from "./store.js";
-import { peerImageKey, type ImageMime, type PeerChoice, type PeerMessage, type PeerTaskRecord, type PeerTaskStore, type StoredCard, type SubmitResult } from "./types.js";
-
-/** Where a run answers from: which source, and the Slack channel/DM user or O2 user it answers. */
-export interface PeerPlace {
-  source: "slack" | "o2" | "triage";
-  /** Slack channel id (slack, triage); absent for a DM and O2. */
-  channel?: string;
-  dm?: boolean;
-  /** Slack user id (slack) or O2 user (o2). */
-  user?: string;
-  lang: "en" | "zh";
-}
+import type { ImageMime, PeerPlace } from "./contract.js";
+import { peerImageKey, type PeerChoice, type PeerMessage, type PeerTaskRecord, type PeerTaskStore, type StoredCard, type SubmitResult } from "./types.js";
 
 export interface ConsultPeer {
   name: string;

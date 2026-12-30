@@ -85,7 +85,7 @@ describe("metrics", () => {
     } as unknown as PeerTaskStore;
     await peers.refresh(store, ["net", "storage", "qa"]);
     const runs = manager(1);
-    const page = samples(createMetrics({ runs, capacity: 1, draining: () => false, peers })());
+    const page = samples(createMetrics({ runs, capacity: 1, draining: () => false, extensions: peers })());
     for (const [outcome, value] of [["completed", 2], ["needs_input", 0], ["failed", 1], ["rejected", 0], ["canceled", 0], ["timeout", 0], ["unavailable", 0], ["busy", 0]] as const) {
       expect(page[`moose_peer_tasks_total{peer="net",outcome="${outcome}"}`]).toBe(value);
     }

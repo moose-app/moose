@@ -72,14 +72,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (include "moose.o2Enabled" .) (include "moose.jobsApiEnabled" .) (include "moose.tasksApiEnabled" .) -}}true{{- end -}}
 {{- end }}
 
-{{/* The relay port is open while a cluster reader (config.clusterReaders.clusters), an action executor (an executor key in
-config.actions.clusters), a job runner (config.jobQueue.runners) or a private network connector (config.connectors)
-may connect, or any config.peers entry has a state other than "off" (absent means off). */}}
-{{- define "moose.peerRelayEnabled" -}}
-{{- if include "moose.actionExecutorsEnabled" . -}}true{{- end -}}
-{{- if include "moose.clusterReadersEnabled" . -}}true{{- end -}}
-{{- if include "moose.jobRunnersEnabled" . -}}true{{- end -}}
-{{- if include "moose.connectorsEnabled" . -}}true{{- end -}}
+{{/* True when any config.peers entry has a state other than "off" (absent means off). */}}
+{{- define "moose.peersEnabled" -}}
 {{- range $name, $peer := (.Values.config.peers | default dict) -}}
 {{- if kindIs "map" $peer -}}
 {{- $state := get $peer "state" -}}
@@ -89,6 +83,29 @@ may connect, or any config.peers entry has a state other than "off" (absent mean
 {{- else if ne (toString (default "off" $state)) "off" -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/* peerRelay.extensionPaths: path prefixes that an extension in the image serves on the relay port, e.g. /example/v1/. */}}
+{{- define "moose.checkExtensionRelayPaths" -}}
+{{- range $p := ((default dict .Values.peerRelay).extensionPaths | default list) -}}
+{{- if not (regexMatch "^/[a-z][a-z0-9-]*/v[0-9]+/$" (toString $p)) -}}
+{{- fail (printf "peerRelay.extensionPaths entry %q must match ^/[a-z][a-z0-9-]*/v[0-9]+/$ (e.g. /example/v1/)" (toString $p)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* The relay port is open while a cluster reader (config.clusterReaders.clusters), an action executor (an executor key in
+config.actions.clusters), a job runner (config.jobQueue.runners), a private network connector (config.connectors) or an
+extension path (peerRelay.extensionPaths) may connect, or any config.peers entry has a state other than "off" (absent
+means off). */}}
+{{- define "moose.peerRelayEnabled" -}}
+{{- if include "moose.actionExecutorsEnabled" . -}}true{{- end -}}
+{{- if include "moose.clusterReadersEnabled" . -}}true{{- end -}}
+{{- if include "moose.jobRunnersEnabled" . -}}true{{- end -}}
+{{- if include "moose.connectorsEnabled" . -}}true{{- end -}}
+{{- if include "moose.peersEnabled" . -}}true{{- end -}}
+{{- include "moose.checkExtensionRelayPaths" . -}}
+{{- if (default dict .Values.peerRelay).extensionPaths -}}true{{- end -}}
 {{- end }}
 
 {{- define "moose.clusterReadersEnabled" -}}

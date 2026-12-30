@@ -3,8 +3,7 @@
 // peer relay's requester token (src/peers/jwt.ts) and uses a separate key, issuer and claim shape.
 
 import { randomUUID, sign as cryptoSign } from "node:crypto";
-import { keyPair, NBF_SKEW_SEC } from "../peers/jwt.js";
-import type { Jwk } from "../peers/types.js";
+import { keyPair, NBF_SKEW_SEC, type Jwk } from "../jwt.js";
 
 /** Short default lifetime of a requester JWT: one MCP request, never a whole run. */
 export const REQUESTER_TTL_SEC = 30;

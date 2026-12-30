@@ -1,7 +1,11 @@
+import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { z } from "zod";
+import type { ArtifactStore } from "../artifacts/types.js";
 import type { Transactor } from "../db/tx.js";
 import type { Route } from "../entries/http.js";
+import type { PeerSource, PeerThread } from "../peers/contract.js";
+import type { Json, Tx } from "../store/index.js";
 
 // What an extension is and gets (docs/design/026-extensions.md).
 
@@ -28,6 +32,44 @@ export interface ExtensionContext<C = unknown> {
   readonly db?: Transactor;
   /** Absent without `database`. */
   readonly audit?: AuditFeed;
+  readonly bot: BotInfo;
+  /** The bot's Redis client, whose keys all start with `<bot>:`; absent without `redis`. Commands fail at once while it is down. */
+  readonly redis?: Redis;
+  /** Absent without `artifacts.s3`. */
+  readonly files?: ArtifactStore;
+  /** Whether `key` is already a credential of the bot's own: a caller's key or a signing key. One key names one caller. */
+  keyInUse(key: string): boolean;
+  /** Absent without `database`. */
+  readonly sessions?: SessionWaker;
+}
+
+export interface BotInfo {
+  readonly name: string;
+  /** This Pod, for locks and leases. */
+  readonly pod: string;
+  /** How long a request on the relay port may be held (`peerRelay.pullWaitSec`). */
+  readonly pullWaitSec: number;
+  /** `telemetry.captureContent`: whether spans may carry questions and answers. */
+  readonly captureContent: boolean;
+  /** `iss` of the tokens that name an asking user to MCP servers, when any server gets them: no other token may use it. */
+  readonly requesterIssuer?: string;
+}
+
+/** Wakes a conversation when what it waited for has ended. */
+export interface SessionWaker {
+  /**
+   * Stores the wake in `tx`: it happens if and only if what else `tx` writes does. The extension's `onWake` then gets
+   * it, on any Pod. A `key` used before changes nothing.
+   */
+  wake(tx: Tx, e: { key: string; thread: PeerThread; data: Json }): Promise<{ duplicate: boolean }>;
+}
+
+export interface Wake {
+  readonly key: string;
+  readonly thread: PeerThread;
+  readonly data: Json;
+  /** Aborted when this Pod stops or loses the wake to another, which runs it again. */
+  readonly signal: AbortSignal;
 }
 
 export interface ExtensionParts {
@@ -36,6 +78,19 @@ export interface ExtensionParts {
    * authenticates its callers. While the bot stops, new requests get 503.
    */
   readonly routes?: Record<string, Route>;
+  /**
+   * On the relay port (`peerRelay.port`), which components outside the cluster dial out to and which opens for these: by
+   * prefix `/<word>/v<n>/`, none of the bot's own. Each handler authenticates its callers and bounds what it reads.
+   * While the bot stops they are still served, until the port closes: `stop` is where an extension ends taking new work.
+   */
+  readonly relayRoutes?: Record<string, Route>;
+  /** Other teams' agents that this extension reaches: tools for runs, and routes (docs/design/031). */
+  readonly peers?: PeerSource;
+  /**
+   * Takes a wake (`ctx.sessions`), those of one thread one after another. What it returns is posted in the thread, once;
+   * undefined posts nothing. Throwing has it tried again, and in the end given up and logged.
+   */
+  onWake?(wake: Wake): Promise<string | undefined>;
   /** Prometheus lines for GET /metrics, which needs no key: no secrets or personal data. */
   readonly metrics?: () => string[];
   /**
