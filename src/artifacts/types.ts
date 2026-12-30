@@ -40,6 +40,8 @@ export interface ListResult {
 export interface ArtifactStore {
   /** Undefined when there is no object. */
   get(key: string): Promise<StoredObject | undefined>;
+  /** The raw bytes of the object (binary unchanged); undefined when there is no object. */
+  getBytes(key: string): Promise<Uint8Array | undefined>;
   /**
    * Throws PreconditionError when `cond` does not hold. Returns the new etag. `body` may be bytes (peer images);
    * `opts.contentType` overrides the content type otherwise chosen from the key's extension.

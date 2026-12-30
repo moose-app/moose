@@ -217,9 +217,12 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #       network component versions, and networking design or code questions.
 #     notFor: "Kubernetes networking, DNS, logs or metrics of a service, storage"
 #     skills: [qa, path, topology, versions]
-#     mode: [consult]           # delegate is not built in phase 1 (a startup warning says so)
-#     state: "off"              # quote it: off | shadow | on (phase 1 offers consult only when on; not off needs env below)
-#     allowedChannels: []       # where it is offered; empty: wherever the bot is
+#     entries: [triage, slack, o2]   # run sources that offer ask_peer (job runs never); a delegate route needs slack in it
+#     mode: [consult]           # consult: ask_peer in runs; delegate: the peer as a router route (both allowed)
+#     state: "off"              # quote it: off | shadow | on (shadow logs the router's picks without acting;
+#                               # on offers consult and the route live; not off needs the relay key env)
+#     allowedChannels: []       # where it is offered; not the O2 panel (drop o2 from entries to keep it out); empty with allowedDmUsers: wherever the bot is
+#     allowedDmUsers: []        # DM users it is offered to; empty with allowedChannels: wherever the bot is
 #     shareThread: false
 #     timeoutSec: 1200
 #     queueWaitSec: { default: 60, qa: 300 }

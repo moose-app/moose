@@ -1,5 +1,8 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Effort, RunSource } from "../config/index.js";
+import type { PeerLedger } from "../peers/ask-peer.js";
+import type { PeerPlace } from "../peers/delegator.js";
+import type { PeerImage } from "../peers/types.js";
 
 export type { RunSource };
 
@@ -107,11 +110,18 @@ export interface RunInput {
   /** Tools of this run only, next to the shared ones (O2: opening a query in the user's page). Set by the entry's code. */
   tools?: AgentTool<any>[];
   /**
-   * Tools of this run that need its budget (triage: `ask_peer`, whose deadline is `softDeadline` less a wrap-up
-   * margin). Called when the run starts, and again if it restarts on another model, with the run's soft deadline;
-   * merged with `tools` before shared names win.
+   * Tools of this run that need its budget (triage: `propose_restart`, whose check runs inside the run's budget).
+   * Called when the run starts, and again if it restarts on another model, with the run's soft deadline; merged with
+   * `tools` before shared names win.
    */
   runTools?: (run: { softDeadline: number }) => AgentTool<any>[];
+  /**
+   * Peer agents this run may consult (`ask_peer`): where the run came from (Slack channel/DM, O2, triage), the
+   * evidence ledger when its answers are cited (triage), the one peer to offer (`only`), the conversation key
+   * that keeps one peer context across runs (a Slack thread, an O2 session), and whether this entry can post the
+   * images a peer attaches ("post") or not ("none": the answer says they cannot be shown here). Absent: no peer is offered.
+   */
+  peers?: { place: PeerPlace; ledger?: PeerLedger; only?: readonly string[]; contextKey?: string; images: "post" | "none" };
   /**
    * A line the model sees before a tool's result, set by the entry's code (triage: the evidence id to cite). Called
    * once for each tool call that ran, with the arguments that ran; undefined leaves the result as it is.
@@ -188,6 +198,10 @@ export interface RunResult {
   usage: RunUsage;
   model?: string;
   effort?: Effort;
+  /** `ask_peer` calls this run made (0 when no peer was offered or consulted). */
+  peerCalls?: number;
+  /** Images attached to completed peer answers, posted after the answer (C5). */
+  peerImages?: PeerImage[];
   durationMs: number;
 }
 
@@ -242,6 +256,8 @@ export interface RunOutcome {
   usage: RunUsage;
   model?: string;
   effort?: Effort;
+  peerCalls?: number;
+  peerImages?: PeerImage[];
 }
 
 /** A run that ended without an answer, with what it had used up to then. */
@@ -251,7 +267,7 @@ export class RunError extends Error {
     /** model_unavailable: every model's breaker is open; model_error: the gateway failed this run. */
     public readonly kind: "model_unavailable" | "model_error" | "error",
     /** `answer`: text already streamed to the asker, which stands as the answer instead of the context package. */
-    public readonly partial: Partial<Pick<RunOutcome, "steps" | "toolCalls" | "usage" | "model" | "effort" | "answer">> = {},
+    public readonly partial: Partial<Pick<RunOutcome, "steps" | "toolCalls" | "usage" | "model" | "effort" | "peerCalls" | "peerImages" | "answer">> = {},
     options?: { cause?: unknown },
   ) {
     super(message, options);

@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import type { LlmClient } from "../src/llm/client.js";
 import type { Config } from "../src/config/index.js";
 import type { AdmissionCommands } from "../src/admission/commands.js";
+import type { ArtifactStore } from "../src/artifacts/types.js";
 import { Router } from "../src/router/index.js";
 import { buildRoutes } from "../src/router/registry.js";
 import type { TriageRouteHooks } from "../src/router/routes.js";
@@ -20,12 +21,14 @@ export function routerFor(o: {
   llm?: LlmClient | undefined;
   slack?: SlackReader;
   routes?: Config["routes"];
+  peers?: Config["peers"];
   mcp?: Config["mcp"];
   triage?: () => TriageRouteHooks | undefined;
   admission?: () => AdmissionCommands | undefined;
   triageChannels?: string[];
   commands?: string[];
   runs?: () => RunManager | undefined;
+  files?: ArtifactStore;
 }): Router {
   const slack = o.slack ?? o.context()?.slack;
   return new Router({
@@ -37,7 +40,7 @@ export function routerFor(o: {
     ...(o.triageChannels && { triageChannels: o.triageChannels }),
     ...(o.commands && { commands: o.commands }),
     routes: buildRoutes({
-      cfg: { routes: o.routes ?? {}, ...(o.mcp && { mcp: o.mcp }) },
+      cfg: { routes: o.routes ?? {}, ...(o.mcp && { mcp: o.mcp }), ...(o.peers && { peers: o.peers }) },
       skills: o.skills,
       context: o.context,
       notifier: o.notifier,
@@ -46,6 +49,7 @@ export function routerFor(o: {
       ...(o.triage && { triage: o.triage }),
       ...(o.admission && { admission: o.admission }),
       ...(o.runs && { runs: o.runs }),
+      ...(o.files && { files: o.files }),
     }),
   });
 }

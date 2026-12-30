@@ -222,6 +222,21 @@ describe("S3 artifact store", () => {
     ]);
   });
 
+  it("reads raw bytes, binary unchanged, and undefined when missing", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);
+    const { store, sent } = fake((name, input) => {
+      if (input.Key === "peers/net/t-1/missing.png") return s3Error(404, "NoSuchKey");
+      return { Body: { transformToByteArray: async () => png }, ETag: '"e1"' };
+    });
+    expect(await store.getBytes("peers/net/t-1/a.png")).toEqual(png);
+    expect(await store.getBytes("peers/net/t-1/a.png")).toBeInstanceOf(Uint8Array);
+    expect(sent[0]!.name).toBe("GetObjectCommand");
+    expect(sent[0]!.input).toMatchObject({ Bucket: "b", Key: "peers/net/t-1/a.png" });
+    expect(await store.getBytes("peers/net/t-1/missing.png")).toBeUndefined();
+    const denied = fake(() => s3Error(403, "AccessDenied"));
+    await expect(denied.store.getBytes("peers/net/t-1/a.png")).rejects.toMatchObject({ name: "AccessDenied" });
+  });
+
   it("sends bytes and an explicit content type for peer images, and the extension type otherwise", async () => {
     const { store, sent } = fake(() => ({ ETag: '"new"' }));
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -235,6 +250,18 @@ describe("S3 artifact store", () => {
 });
 
 describe("memory artifacts with bytes", () => {
+  it("returns stored bytes from getBytes, and the utf8 encoding of a string body", async () => {
+    const store = new MemoryArtifactStore();
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);
+    await store.put("peers/net/t-1/a.png", png);
+    expect(await store.getBytes("peers/net/t-1/a.png")).toEqual(png);
+    await store.put("peers/net/t-1/b.txt", "hé");
+    expect(new TextDecoder().decode(await store.getBytes("peers/net/t-1/b.txt"))).toBe("hé");
+    expect(await store.getBytes("peers/net/t-1/none.png")).toBeUndefined();
+    await store.delete("peers/net/t-1/a.png");
+    expect(await store.getBytes("peers/net/t-1/a.png")).toBeUndefined();
+  });
+
   it("stores ASCII bytes as the same text get() returns, and ignores contentType", async () => {
     const store = new MemoryArtifactStore();
     await store.put("peers/net/t-1/a.txt", new TextEncoder().encode("hi there"), undefined, { contentType: "image/png" });

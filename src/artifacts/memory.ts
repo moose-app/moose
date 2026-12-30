@@ -6,6 +6,7 @@ import { PreconditionError, type ArtifactStore, type Condition, type ListResult,
  */
 export class MemoryArtifactStore implements ArtifactStore {
   readonly objects = new Map<string, StoredObject>();
+  private raw = new Map<string, Uint8Array>();
   private seq = 0;
   private faults: { op: "get" | "put" | "delete" | "list"; key: RegExp | string; error: () => Error }[] = [];
 
@@ -25,6 +26,13 @@ export class MemoryArtifactStore implements ArtifactStore {
     return o && { ...o };
   }
 
+  async getBytes(key: string): Promise<Uint8Array | undefined> {
+    this.fault("get", key);
+    const o = this.objects.get(key);
+    if (!o) return undefined;
+    return this.raw.get(key) ?? new TextEncoder().encode(o.body);
+  }
+
   async put(key: string, body: string | Uint8Array, cond: Condition = {}, _opts?: { contentType?: string }): Promise<{ etag: string }> {
     this.fault("put", key);
     const cur = this.objects.get(key);
@@ -37,6 +45,7 @@ export class MemoryArtifactStore implements ArtifactStore {
     // Same text view as S3's `get` (its Body is decoded as UTF-8); bytes are not kept as a byte array here.
     const text = typeof body === "string" ? body : Buffer.from(body).toString("utf8");
     this.objects.set(key, { body: text, etag });
+    this.raw.set(key, typeof body === "string" ? new TextEncoder().encode(body) : body.slice());
     return { etag };
   }
 
@@ -48,6 +57,7 @@ export class MemoryArtifactStore implements ArtifactStore {
       if (cur.etag !== cond.ifMatch) throw new PreconditionError(412, key);
     }
     this.objects.delete(key);
+    this.raw.delete(key);
   }
 
   async list(prefix: string, opts: { delimiter?: string } = {}): Promise<ListResult> {

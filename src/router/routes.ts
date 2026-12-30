@@ -45,6 +45,10 @@ export interface Route {
   description: string;
   /** What to type, for a route the LLM may not choose whose description doesn't say it. */
   command?: string;
+  /** What this route does not answer, shown to the router LLM next to the description (`Not for: ...`). */
+  notFor?: string;
+  /** A peer route in shadow mode: a pick is logged and counted, then the router decides again without it. */
+  shadow?: boolean;
   /** Checked against the whole request before the LLM, in registry order; a match skips the LLM. */
   triggers: RegExp[];
   /** False: a matching trigger does not take this request. */

@@ -27,6 +27,8 @@ const FAILED = "Something went wrong handling that. It has been logged.";
 const CONCURRENCY = 100;
 /** Longest wait for a triage reply to be posted, so that it can be edited. */
 const POSTED_WAIT_MS = 5 * 60_000;
+/** Skip reason of the skipped reply-outbox row that claims a reply's peer images. */
+const UPLOAD_CLAIM = "peer image upload claimed; not repeated on a rerun";
 
 export interface DurableOptions {
   db: Transactor;
@@ -44,6 +46,8 @@ export interface DurableOptions {
   leaseMs?: number;
   backoffMs?: number[];
   concurrency?: number;
+  /** Overrides POSTED_WAIT_MS; tests shorten it. */
+  postedWaitMs?: number;
 }
 
 type TaskPayload = { task: Task; team: string };
@@ -91,22 +95,94 @@ export function createDurableEntries(o: DurableOptions) {
     }
   }
 
+  type RunState = {
+    lastReply?: { sessionId: string; key: string };
+    /** The claim for the images following one reply: taken once per run, then shared by its later images. */
+    uploadClaim?: { key: string; claimed: Promise<boolean> };
+    /** The wait for a reply to be posted, shared by every image of the run that follows it. */
+    postWaits?: Map<string, Promise<string>>;
+  };
+  /** Per inbox run: the reply it queued last, and the peer images' claim and waits for that run. */
+  const runState = new WeakMap<InboxRun, RunState>();
+
+  function stateOf(run: InboxRun) {
+    let s = runState.get(run);
+    if (!s) runState.set(run, (s = {}));
+    return s;
+  }
+
+  /** The one wait for `key` shared by this run's images, so a set does not wait out its timeout once per image. */
+  function waitPosted(run: InboxRun, sessionId: string, key: string): Promise<string> {
+    const state = stateOf(run);
+    const id = `${sessionId}:${key}`;
+    state.postWaits ??= new Map();
+    let p = state.postWaits.get(id);
+    if (!p) {
+      p = posted(run, sessionId, key, false);
+      state.postWaits.set(id, p);
+    }
+    return p;
+  }
+
   function notifier(direct: Notifier): Notifier {
-    return {
+    const upload = direct.upload;
+    const n: Notifier = {
       ...direct,
       async reply(t, text, blocks) {
         const run = inboxRun.getStore();
         if (!run) return direct.reply(t, text, blocks);
         const key = `slack:${run.owner}:${run.replies++}`;
-        await written(run, () => run.write((tx) => addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }) })));
+        const added = await written(run, () => run.write((tx) => addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }) })));
+        stateOf(run).lastReply = { sessionId: added.sessionId, key };
         o.wake();
       },
     };
+    if (upload) {
+      // Inside an inbox run a reply is only queued, so a file must wait until the run's last reply is posted (a failed
+      // reply means no answer to follow, and none is uploaded); and a rerun after a lost lease must not upload again.
+      // The claim is a skipped reply-outbox row: its unique idempotency key is the store's existing way to remember
+      // something across a rerun, and a skipped row is never delivered.
+      n.upload = async (t, file) => {
+        const run = inboxRun.getStore();
+        if (!run) return upload.call(direct, t, file);
+        const state = stateOf(run);
+        // An image is best effort: a reply that failed or timed out, or a claim that cannot be written, throws for
+        // this image alone and never sets `run.failed`, which would repeat the already-answered event.
+        if (state.lastReply) await waitPosted(run, state.lastReply.sessionId, state.lastReply.key);
+        // One claim per reply's set of images, keyed by the reply so that a rerun (which runs the agent again, with
+        // perhaps other images) finds the same row. Later images of the same run reuse the claim it took.
+        const key = state.lastReply ? `upload:${run.owner}:${state.lastReply.key}` : `upload:${run.owner}`;
+        if (!state.uploadClaim || state.uploadClaim.key !== key) {
+          const claim = run.write(async (tx) => {
+            const sessionId = state.lastReply?.sessionId ?? (await o.sessions.resolve(tx, threadKey(run.team, t.channel, t.threadTs ?? key))).sessionId;
+            const target: SlackTarget = { kind: "slack", team: run.team, channel: t.channel, ...(t.threadTs && { threadTs: t.threadTs }) };
+            const added = await o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: {}, skip: UPLOAD_CLAIM });
+            return !added.duplicate;
+          });
+          const entry = { key, claimed: claim };
+          state.uploadClaim = entry;
+          // Not remembered after a failure: the next image of this set tries the claim again. A lost lease still fails
+          // the run, stopping it.
+          claim.catch((err: unknown) => {
+            if (err instanceof LeaseLost) run.failed ??= err;
+            if (state.uploadClaim === entry) state.uploadClaim = undefined;
+          });
+        }
+        const claimed = await state.uploadClaim!.claimed;
+        if (!claimed) return;
+        await upload.call(direct, t, file);
+      };
+    }
+    return n;
   }
 
-  /** Waits for a reply to be posted and returns its ts. */
-  async function posted(run: InboxRun, sessionId: string, key: string): Promise<string> {
-    const deadline = Date.now() + POSTED_WAIT_MS;
+  /**
+   * Waits for a reply to be posted and returns its ts. `poison` (default true) marks the run failed when the wait
+   * times out, so the event runs again; a reply that ended `failed` or `unknown` throws without marking the run, and
+   * a lost lease always marks it, stopping the run.
+   */
+  async function posted(run: InboxRun, sessionId: string, key: string, poison = true): Promise<string> {
+    const deadline = Date.now() + (o.postedWaitMs ?? POSTED_WAIT_MS);
     for (let wait = 20; ; wait = Math.min(wait * 2, 500)) {
       o.wake();
       await delay(wait);
@@ -118,7 +194,10 @@ export function createDurableEntries(o: DurableOptions) {
         .catch((err: unknown) => void o.log.warn({ err: (err as Error).message, key }, "inbox: reply state not read"));
       if (r?.state === "sent" && r.receipt?.ts) return r.receipt.ts;
       if (r?.state === "failed" || r?.state === "unknown") throw new Error(`reply ${r.state}: ${r.error}`);
-      if (Date.now() > deadline) throw (run.failed = new Error(`reply ${key} not posted in time`));
+      if (Date.now() > deadline) {
+        const err = new Error(`reply ${key} not posted in time`);
+        throw poison ? (run.failed = err) : err;
+      }
     }
   }
 

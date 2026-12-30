@@ -33,7 +33,11 @@ Each execution, refused or not, writes one `sandbox_exec` audit log line with th
 
 ## Team agents (peers)
 
-With `peers` configured, triage full runs can consult another team's agent ([docs/design/015-peer-agents.md](design/015-peer-agents.md)). The team's agent dials out to a relay on the bot's own port `peerRelay.port` (3002), with its own Service and its own route on the public edge; port 3001 stays in-cluster. Phase 1 offers consult from triage only (`ask_peer`); Slack delegation comes later.
+With `peers` configured, an agent run can consult another team's agent ([docs/design/015-peer-agents.md](design/015-peer-agents.md)). The team's agent dials out to a relay on the bot's own port `peerRelay.port` (3002), with its own Service and its own route on the public edge; port 3001 stays in-cluster.
+
+`mode: [consult]` offers `ask_peer` in every agent run that answers a person — triage runs, the O2 panel and Slack routes — on the `entries` the peer allows (`triage`, `slack`, `o2`; job runs never). A Slack route that lists an MCP server with `auth: requester` gets no peers: it acts as the asking user, and its data must not go to another team's agent. On Slack routes and triage, `allowedChannels` / `allowedDmUsers` limit where a peer is offered; the O2 panel ignores both (`Delegator.allowed` returns true for `o2` before reading either list), so drop `o2` from `entries` to keep a peer out of the O2 panel.
+
+`mode: [delegate]` makes the peer a router route (with `state: shadow` the router's picks are logged without acting). That route is available only while the peer is `on` or `shadow`, `entries` includes `slack` (O2 and triage have no Slack channel to answer in), and `allowedChannels` / `allowedDmUsers` open the place.
 
 ```yaml
 peers:
@@ -43,9 +47,11 @@ peers:
     description: Answers questions about the team's networks and services.
     keyFromEnv: PEER_NETWORKING_KEY          # >= 32 chars, distinct per peer; _NEXT optional
     skills: [qa, path, topology, versions]
-    mode: [consult]
+    entries: [triage, slack, o2]   # run sources that offer ask_peer (job runs never); a delegate route needs slack
+    mode: [consult]            # consult: ask_peer in runs; delegate: the peer as a router route (both allowed)
     state: "on"                # quote it: off | shadow | on
-    allowedChannels: [C0123456789]
+    allowedChannels: [C0123456789]   # Slack routes, triage and the delegate route, not the O2 panel (drop o2 from entries instead)
+    allowedDmUsers: []         # DM users it is offered to; empty with allowedChannels: wherever the bot is
 peerRelay:
   port: 3002
   signingKeyFromEnv: PEER_RELAY_SIGNING_KEY  # openssl genpkey -algorithm ed25519

@@ -1,6 +1,6 @@
 import { Agent, type AgentMessage, type AgentTool, type StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { context as otelContext } from "@opentelemetry/api";
+import { context as otelContext, trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
 import { isBudgetExceeded } from "../llm/breaker.js";
@@ -8,7 +8,8 @@ import { ModelUnavailableError, isRequestError } from "../llm/client.js";
 import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
-import { endChatSpan, startChatSpan, ToolSpans } from "../telemetry/spans.js";
+import type { PeerConsult, RunConsult } from "../peers/ask-peer.js";
+import { endChatSpan, startChatSpan, ToolSpans, traceparentOf } from "../telemetry/spans.js";
 import { SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
 import { compactToBudget } from "./budget.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
@@ -39,6 +40,8 @@ export interface PiRunnerOptions {
   unavailable?: (input: RunInput) => string[];
   /** Checked after the built-in rule that only registered tools run. */
   guard?: ToolGuard;
+  /** Resolves peers for a run whose `input.peers` is set (`ask_peer` tool + prompt notes); absent: no peers. */
+  peerConsult?: PeerConsult;
   firstTokenTimeoutMs: number;
   /** A streamed request whose output stalls this long is aborted (llm.timeoutMs). */
   idleTimeoutMs?: number;
@@ -104,6 +107,17 @@ export class PiAgentRunner implements AgentRunner {
     const chain = input.chain ?? (input.source === "job" ? "job" : "agent");
     // Images go only to a model that takes them; the entry has checked that one exists and said so when not.
     const images = input.images?.length && o.llmModels.policy.sees(chain) ? input.images : undefined;
+    // Resolved once per run, before failover: an offered run is counted once, not once per model attempt.
+    let consult: RunConsult | undefined;
+    if (input.peers && o.peerConsult) {
+      const active = trace.getSpan(otelContext.active());
+      const traceparent = (active && traceparentOf(active)) ?? input.traceparent;
+      try {
+        consult = await o.peerConsult.forRun({ ...input.peers, ...(traceparent && { traceparent }) });
+      } catch (err) {
+        o.log?.warn({ runId: ctx.runId, err }, "peer consult unavailable");
+      }
+    }
     const tried: LlmModel[] = [];
     let budgetError: BudgetExceededError | undefined;
     for (;;) {
@@ -114,7 +128,7 @@ export class PiAgentRunner implements AgentRunner {
         throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
       }
       try {
-        return await this.attempt(input, ctx, chain, picked, images);
+        return await this.attempt(input, ctx, chain, picked, images, consult);
       } catch (err) {
         // Past the soft deadline too little time is left to investigate from the start.
         if (!(err instanceof BudgetExceededError) || ctx.signal.aborted || (o.now?.() ?? Date.now()) >= ctx.budget.softDeadline) throw err;
@@ -131,6 +145,7 @@ export class PiAgentRunner implements AgentRunner {
     chain: string,
     { step, lease }: NonNullable<ReturnType<ModelPolicy["pick"]>>,
     images: RunInput["images"],
+    consult: RunConsult | undefined,
   ): Promise<RunOutcome> {
     const { o } = this;
     const now = () => o.now?.() ?? Date.now();
@@ -146,7 +161,18 @@ export class PiAgentRunner implements AgentRunner {
     // The picked model's resolved temperature (number sends it, null sends none); fall back to the runner's
     // global option only when a step carries no resolved value.
     const resolvedTemperature = step.temperature !== undefined ? step.temperature : o.temperature;
-    const stats = { steps: 0, toolCalls: 0, usage, model: step.model.id, ...(step.effort && { effort: step.effort }) };
+    const stats = {
+      steps: 0,
+      toolCalls: 0,
+      peerCalls: 0,
+      // Read when the outcome is built (run end), so every peer answer's images are included.
+      get peerImages() {
+        return consult?.images() ?? [];
+      },
+      usage,
+      model: step.model.id,
+      ...(step.effort && { effort: step.effort }),
+    };
 
     const packs = input.packs ?? o.entries[input.source] ?? [];
     // A routine's packs bound what its run may read, not only what it may execute: its read_skill tools and system
@@ -164,6 +190,7 @@ export class PiAgentRunner implements AgentRunner {
           .catch((err: unknown) => o.log?.warn({ runId: ctx.runId, err }, "run cleanup failed"));
       }
     };
+    const runInput: RunInput = consult?.notes.length ? { ...input, notes: [...(input.notes ?? []), ...consult.notes] } : input;
     let extra: AgentTool<any>[];
     try {
       extra = typeof o.tools === "function" ? await o.tools({ packs, input, signal: ctx.signal, onEnd: (f) => onEnd.push(f) }) : (o.tools ?? []);
@@ -181,9 +208,10 @@ export class PiAgentRunner implements AgentRunner {
     const shared = [...(submit ? [submit] : []), ...skillPackTools(index), ...extra];
     const taken = new Set(shared.map((t) => t.name));
     // A run's own tool never shadows a shared one: two tools with one name would leave the guard unable to tell them apart.
-    // `runTools` are built from the run's soft deadline (triage's `ask_peer`), so a run scoped tool stays inside its budget.
+    // `runTools` and peer tools are built from the run's soft deadline, so a run scoped tool stays inside its budget.
     const runTools = input.runTools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
-    const own = [...(input.tools ?? []), ...runTools].filter((t) => {
+    const peerTools = consult?.tools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
+    const own = [...(input.tools ?? []), ...runTools, ...peerTools].filter((t) => {
       if (!taken.has(t.name)) {
         taken.add(t.name);
         return true;
@@ -272,6 +300,7 @@ export class PiAgentRunner implements AgentRunner {
       switch (ev.type) {
         case "tool_execution_start":
           stats.toolCalls++;
+          if (ev.toolName === "ask_peer") stats.peerCalls++;
           ctx.observer.toolStart?.({ id: ev.toolCallId, name: ev.toolName, args: ev.args });
           break;
         case "tool_execution_end": {
@@ -323,7 +352,7 @@ export class PiAgentRunner implements AgentRunner {
     try {
       if (ctx.signal.aborted) return this.stopped(ctx, stats, undefined);
       await agent.prompt(
-        userPrompt(input, new Date(now())),
+        userPrompt(runInput, new Date(now())),
         images?.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType })),
       );
       // An accepted submit_output is the result even when the run was aborted just after it.
@@ -406,6 +435,12 @@ export class PiAgentRunner implements AgentRunner {
       outcome = "success";
       throw new RunError("the model returned no answer", "model_error", stats);
     } finally {
+      if (input.peers) {
+        // Whether a peer was offered and whether the model consulted it (observability of the right-time rule).
+        const span = trace.getSpan(otelContext.active());
+        span?.setAttribute("moose.peer.offered", (consult?.peers ?? []).join(","));
+        span?.setAttribute("moose.peer.calls", stats.peerCalls);
+      }
       toolSpans.closeAll("the run stopped before the tool finished");
       ctx.signal.removeEventListener("abort", onAbort);
       cleanup();

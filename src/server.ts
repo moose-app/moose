@@ -47,7 +47,7 @@ import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
 import { createPeerRelay } from "./entries/peer-relay.js";
 import { createReplyDelivery } from "./replies/index.js";
-import { createTriageConsult, type TriageConsult } from "./peers/ask-peer.js";
+import { createPeerConsult, type PeerConsult } from "./peers/ask-peer.js";
 import { Delegator } from "./peers/delegator.js";
 import { createRequesterSigner } from "./peers/jwt.js";
 import { PeerMetrics } from "./peers/metrics.js";
@@ -193,6 +193,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     await redisReady(redis);
   }
   const sessionLock = redis && new RedisSessionLock(redis, log);
+  // The artifact store for peer images (C5): one instance shared by the relay, agent routes and triage.
+  const artifactFiles = cfg.artifacts.s3?.bucket ? new S3ArtifactStore({ bucket: cfg.artifacts.s3.bucket }) : undefined;
 
   // Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
   const database = cfg.database && new Database({ url: cfg.secrets.databaseUrl!, poolSize: cfg.database.poolSize, queryTimeoutMs: cfg.database.queryTimeoutMs, log });
@@ -412,6 +414,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         runs: () => runs,
         slack,
         log,
+        ...(artifactFiles && { files: artifactFiles }),
         context: () =>
           llm && {
             notifier,
@@ -448,12 +451,12 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   let routines: Routines | undefined;
 
   // Peer relay (docs/design/015-peer-agents.md): starts whenever any peer isn't off, independent of agent runs, so the
-  // transport works without triage. Only triage's full run is offered consult, through triageConsult below.
+  // transport works without triage. Every run that names a peer place is offered consult, through peerConsult below.
   let relayPort: PortServer | undefined;
   let peerSweeper: { stop(): void } | undefined;
   let jobQueue: ReturnType<typeof createJobQueue> | undefined;
   let peerMetrics: PeerMetrics | undefined;
-  let triageConsult: TriageConsult | undefined;
+  let peerConsult: PeerConsult | undefined;
 
   // Config validation has made sure callers come with the database.
   const tasksApi =
@@ -639,7 +642,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     const relay = createPeerRelay({
       peers: Object.fromEntries(relayPeers.map(([name, p]) => [name, { keys: cfg.secrets.peerKeys?.[name] ?? [], skills: p.skills }])),
       store,
-      ...(cfg.artifacts.s3?.bucket && { files: new S3ArtifactStore({ bucket: cfg.artifacts.s3.bucket }) }),
+      ...(artifactFiles && { files: artifactFiles }),
       jwks: () => signer.jwks(),
       issuer: cfg.peerRelay.issuer ?? cfg.bot.name,
       pullWaitSec: cfg.peerRelay.pullWaitSec,
@@ -652,7 +655,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     await relayPort.listen(cfg.peerRelay.port);
     peerSweeper = startPeerSweeper({ store, peers: relayPeers.map(([name]) => name), pod, log, metrics });
     const delegator = new Delegator({ cfg, store, signer, metrics, captureContent: cfg.telemetry.captureContent, log });
-    triageConsult = createTriageConsult({ delegator, botName: cfg.bot.name });
+    peerConsult = createPeerConsult({ delegator, botName: cfg.bot.name });
     log.info({ port: cfg.peerRelay.port, peers: relayPeers.map(([name, p]) => `${name}:${p.state}`) }, "peer relay listening");
   } else if (Object.keys(dialInRoutes).length > 0) {
     relayPort = createPortServer({ routes: dialInRoutes, log, name: "relay", drainAnswers503: false });
@@ -678,7 +681,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       log.info({ versions }, "agent versions");
       mcp = await startMcp(cfg, log);
       const executor = createSkillExecutor(cfg, index, log);
-      runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }) });
+      runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }), ...(peerConsult && { peers: peerConsult }) });
       const routes: Record<string, Route> = { ...apiRoutes };
       let jobSlots: Slots | undefined;
       let admissionMetrics: AdmissionMetrics | undefined;
@@ -764,10 +767,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           slack: ((direct) => durable?.triageSlack(direct) ?? direct)(triageSlack(slackEntry.app.client as unknown as TriageWebApi)),
           state: triageState!,
           ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
+          ...(artifactFiles && { files: artifactFiles }),
           ...(versions.triage && { version: versions.triage }),
           captureContent: cfg.telemetry.captureContent,
           shorten: o2Shortener(cfg.mcp.servers, process.env),
-          ...(triageConsult && { peers: triageConsult }),
           ...(clusterReader && { clusters: clusterReader }),
           ...(cfg.triage.grouping.enabled && database && { incidents: new PgIncidents(database, new PgSessions()) }),
           // Only counts in the catalog's metrics, as admission's routing does.
