@@ -23,7 +23,7 @@ An agent that Moose cannot reach needs something that carries the call; that is 
 - **Where:** triage's full run, Slack agent routes and the O2 panel, as `entries` and the allowlists say. Never a route that reads data as the asker (`auth: requester`), whose data must not leave, and never a routine.
 - **How much:** 4 questions a run, none twice, one at a time. A question may take `timeoutSec`, and at most what is left of the run less 10 seconds; under 15 seconds it is not sent.
 - **`mode: [delegate]`** also makes the agent a route of the router: a run whose only tool is `ask_agent` for it.
-- Later questions of one run go on in the conversation (`contextId`) the agent opened, and what it asked for goes to the task that asked (`taskId`).
+- Later questions of one run go on in the conversation (`contextId`) the agent opened, and what it asked for goes to the task that asked (`taskId`). The next run in the thread starts a new conversation, so its question must say what it builds on.
 
 ## 3. The calls
 
