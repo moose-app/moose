@@ -66,7 +66,7 @@ interface ActionType<P> {
 - **Several targets.** Claims of a queue take turns, as they do today for a cluster, and a claim is skipped while another running or unknown action shares a target. Targets start with the queue's name.
 - **Replacing.** With `replaceInThread`, a new proposal voids the same requester's open one of the same route and type in that thread. It takes a lock per requester and thread, then the old row's, and voids only what is pending or approved, never what is running. The limit on open ones is per route and type too.
 
-**After it ends.** An agent run does not wait; it ends after proposing. The end of an action and an inbox event are one transaction, and the worker then calls `settled`, which may start a new run. The event has a session of its own, `action:<id>`, as alert events do, so nothing waiting in the thread's session holds it back. Its key is the action's id and state, so `unknown` and the later resolution are two events. `settled` may be called twice. What it posts goes through the reply outbox, which posts once.
+**After it ends.** An agent run does not wait; it ends after proposing. *([033](033-session-log.md) §6, proposed: a run may wait for the answer without a Pod and go on with it. What follows stays for a feature that starts a new run.)* The end of an action and an inbox event are one transaction, and the worker then calls `settled`, which may start a new run. The event has a session of its own, `action:<id>`, as alert events do, so nothing waiting in the thread's session holds it back. Its key is the action's id and state, so `unknown` and the later resolution are two events. `settled` may be called twice. What it posts goes through the reply outbox, which posts once.
 
 **The record.**
 
