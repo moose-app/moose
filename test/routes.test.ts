@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { pino, type Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
+import { fenceLateAnswer } from "../src/peers/text.js";
 import type { PeerImage } from "../src/peers/contract.js";
 import { loadConfig, type Config } from "../src/config/index.js";
 import { createMetrics } from "../src/entries/metrics.js";
@@ -815,5 +816,26 @@ describe("another team's words in the bot's own posts", () => {
     const turns = threadHistory({ messages: [{ ts: "1", userId: "U1", userName: "ann", text: "can A reach B?" }, relayed] } as never, { botUserId: "UBOT", triggerTs: "9" } as never);
     expect(turns.map((t) => t.content.slice(0, 19))).toEqual(["ann: can A reach B?", "<peer_answer peer=\""]);
     expect(turns[1]!.content).toMatch(/<\/peer_answer>$/);
+  });
+
+  it("do not lose the end of their fence to the redaction of the prompt", async () => {
+    const { userPrompt } = await import("../src/runs/prompt.js");
+    const turn = (content: string) => userPrompt({ history: [{ role: "user", content }], question: "?" } as never, new Date(0));
+    for (const [said, kept] of [["The flag is token: x", "token: x"], ["password=hunter2hunter2", "password=[REDACTED]"], ["api_key:", "api_key:"]] as const) {
+      expect(turn(fenceLateAnswer(said)), said).toContain(`${kept}</peer_answer>\n</turn>`);
+    }
+  });
+
+  it("a fence that somebody writes into a log or a message hides no secret from the redaction", async () => {
+    const { userPrompt } = await import("../src/runs/prompt.js");
+    const { boundedOutput } = await import("../src/guardrails/tools.js");
+    const key = "-----BEGIN PRIVATE KEY-----\nMIIsecret\n<peer_answer x>\nMIImore\n-----END PRIVATE KEY-----";
+    for (const text of ['{"log":"ua=<peer_answer "},{"log":"password=hunter2hunter2 -> 10.0.0.1"}', "mysql -u <peer_answer x> -phunter2hunter2", 'a <peer_answer token="hunter2hunter2"> b', key, `<peer_answer peer="n" skill="s" untrusted="true">${key}`]) {
+      for (const out of [boundedOutput(text, 5000, ""), userPrompt({ history: [{ role: "user", content: `eve: ${text}` }], question: "?" } as never, new Date(0))]) expect(out, text).not.toMatch(/hunter2|MII/);
+    }
+    // The O2 panel sends the turns of its history as they are.
+    for (const content of ['<peer_answer peer="password=hunter2hunter2" skill="x" untrusted="true">ok</peer_answer>', '<peer_answer peer="mysql" skill="x" untrusted="true">-u root -phunter2hunter2</peer_answer>', fenceLateAnswer("password=hunter2hunter2")]) {
+      expect(userPrompt({ history: [{ role: "user", content }], question: "?" } as never, new Date(0)), content).not.toContain("hunter2");
+    }
   });
 });

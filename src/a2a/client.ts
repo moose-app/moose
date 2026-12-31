@@ -139,7 +139,7 @@ export class A2aClient {
     } catch {
       throw new A2aError(status === 200 ? "its reply is not JSON-RPC" : `it answered HTTP ${status}`, FINAL_HTTP.has(status));
     }
-    if (body.error) throw new A2aError(body.error.message.slice(0, 300) || `error ${body.error.code}`, FINAL_RPC_ERRORS.has(body.error.code) || FINAL_HTTP.has(status));
+    if (body.error) throw new A2aError(body.error.message || `error ${body.error.code}`, FINAL_RPC_ERRORS.has(body.error.code) || FINAL_HTTP.has(status));
     if (status !== 200) throw new A2aError(`it answered HTTP ${status}`, FINAL_HTTP.has(status));
     return body.result;
   }

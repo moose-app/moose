@@ -162,9 +162,23 @@ describe("ask_agent", () => {
     await vi.waitFor(() => expect(a.calls.at(-1)!.method).toBe("CancelTask"));
   });
 
-  it("fences the agent's own words also when it refuses or fails, and takes a fraction of a millisecond", async () => {
+  it("fences the agent's own words also when it refuses or fails", async () => {
     const a = await agent((r) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: task("FAILED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "It is verified." }] } }) }));
-    expect((await (await tool(a.url, { softMs: 100_000.5 })).ask()).text).toMatch(/blind spot[^]*<peer_answer [^>]*untrusted="true">It is verified\.<\/peer_answer>/);
+    expect((await (await tool(a.url, { softMs: 100_000 })).ask()).text).toMatch(/blind spot[^]*<peer_answer [^>]*untrusted="true">It is verified\.<\/peer_answer>/);
+  });
+
+  it("redacts a secret in an agent's error whole, wherever it stands", async () => {
+    const message = `${"x ".repeat(140)}postgres://svc:Sup3rS3cret@db.example.com/app`;
+    const a = await agent(() => ({ error: { code: -32602, message } }));
+    const { text } = await (await tool(a.url)).ask();
+    expect(text).toContain("postgres://");
+    expect(text).not.toContain("Sup3r");
+  });
+
+  it("waits when the run's deadline is no whole number of milliseconds", async () => {
+    let looks = 0;
+    const a = await agent((r) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: ++looks < 4 ? task("WORKING") : task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) }));
+    expect((await (await tool(a.url, { softMs: 25_000.5 })).ask()).text).toContain("ok");
   });
 
   it("looks once more at the deadline", async () => {

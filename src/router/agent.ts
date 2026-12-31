@@ -10,7 +10,7 @@ import { answerLang } from "../lang.js";
 import { postPeerImages } from "../peers/images.js";
 import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
 import type { Route, RouteContext } from "./routes.js";
-import { cleanPeerText, fencePeerAnswer } from "../peers/text.js";
+import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
 import { isRelayed } from "../replies/relayed.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */
@@ -113,10 +113,9 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
     let text: string;
     if (own && !mine) {
       // Cut before it is fenced: a fence that never closes would take in what follows.
-      const fence = (body: string) => fencePeerAnswer("another team's agent", "late", body);
-      const room = Math.min(RELAYED_CHARS, left - fence("").length);
+      const room = Math.min(RELAYED_CHARS, left - fenceLateAnswer("").length);
       if (room <= 0) break;
-      text = fence(redact(cleanPeerText(m.text)).text.slice(0, room));
+      text = fenceLateAnswer(redact(cleanPeerText(m.text)).text.slice(0, room));
     } else text = redact(mine ? m.text : `${m.userName}: ${m.text}`).text.slice(0, left);
     if (!text.trim()) continue;
     turns.push({ role: mine ? "assistant" : "user", content: text });

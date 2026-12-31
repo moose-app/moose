@@ -58,6 +58,9 @@ export function fencePeerAnswer(peer: string, skill: string, body: string): stri
   return `<peer_answer peer="${peer}" skill="${skill}" untrusted="true">${body}</peer_answer>`;
 }
 
+/** The fence of an answer that came after the run and was posted in the thread, as a run's history holds it. */
+export const fenceLateAnswer = (body: string): string => fencePeerAnswer("another team's agent", "late", body);
+
 /**
  * Added to the full run's notes when an allowed peer could not be offered (its card could not be read, or the peer
  * route named a peer with no read-only skill to show): the run must name the blind spot (design 015 §5.4, 014 §8).
