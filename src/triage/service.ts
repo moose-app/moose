@@ -1294,7 +1294,7 @@ export class TriageService {
   }
 
   private get fullSchema() {
-    return (this.o.observer?.asksRuleFault ?? this.o.askRuleFault) ? FULL_SCHEMA_RULE_FAULT : FULL_SCHEMA;
+    return this.o.observer?.asksRuleFault || this.o.askRuleFault ? FULL_SCHEMA_RULE_FAULT : FULL_SCHEMA;
   }
 
   /** Whether `split` and `merge` mean anything (triage.grouping). */
