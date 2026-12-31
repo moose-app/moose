@@ -135,7 +135,7 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 **One id for the whole flow.** An alert may be triaged by one agent, become a ticket through a second and a fix through a third, over days. The first event's id is the `flow_id` of all of it.
 
 - **Carried by code,** in a column of `inbox_events`, `runs`, `actions`, `workspace_jobs`, `timers`, `tickets` and `reply_outbox`. Whatever is stored while an event is handled takes that event's; no model names or sees it. The columns may be null: rows from before, and those of an older Pod during a rollout, have none and are not filled in later.
-- **An event that comes back from outside** (a label on a ticket, a merged request) takes the flow of Moose's own record of that ticket or merge request. Without a record it starts a flow.
+- **An event that comes back from outside** (a label on a ticket, a merged request) takes the flow of Moose's own record of that ticket or merge request. Without a record it starts a flow, if it is handed out at all: what Moose did itself is not ("No loops").
 - **When two flows meet,** in one ticket or one incident, each keeps its id. The ticket has the flow that created it, and later events on it belong to that one. The other's action names the ticket, so the query shows both ways.
 - **In traces and the log** it is the attribute `moose.flow_id` on every span and line of a run, action or job. A flow is not one trace: it may take days, and a trace that long cannot be read or kept. It is no metric label and is not sent to other teams' agents.
 
@@ -284,7 +284,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | 3 | the pack for 032, in `shadow`; `src/rule-tickets` is deleted | the old replay's tests pass on the script; an altered or missing file is refused, and so is an unknown argument; the last line is the one §5 asks for | a real false positive goes through the pack to a recorded proposal, and `src/rule-tickets`, `TriageObserver`, `rule_fault` and `ruleTickets` are gone |
 | 4 | triage, once 033 step 4 is done (§10) | the evaluation set, before and after | no worse on a set that people labelled, and `src/triage` is gone |
 | 5 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
-| 6 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose, and the list is empty but for admission |
+| 6 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose, and both directories are off the list |
 
 **A short transition.** People change triage every week, and two versions of it would have to be changed twice. So:
 
@@ -298,6 +298,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 1. A second scenario on the same event, "prepare a fix for the rule", is added with configuration and a pack, and `src/` does not change.
 2. The command sandbox or a job's back end is replaced by another, and no agent definition or skill changes.
 3. For a real alert that became a ticket and then a merge request, `@moose flow` shows every step under one id.
+4. The list of the import test is empty but for admission, in whatever order phases 4 to 6 were done.
 
 **Must pass before `src/rule-tickets` is deleted.** The review of this design left four cases open. Their exact rules are settled with the code, and these tests decide; the first and the last exist for today's code in `test/rule-tickets-db.test.ts`:
 
