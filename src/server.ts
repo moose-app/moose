@@ -78,7 +78,11 @@ import { skillsFor } from "./skills/registry.js";
 import type { SkillContext } from "./skills/types.js";
 import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, redisReady, RedisDedupe, RedisSessionLock } from "./state/redis.js";
-import { TriageService } from "./triage/service.js";
+import type { SlackReader } from "./integrations/slack.js";
+import { RuleTickets } from "./rule-tickets/index.js";
+import { replayRule } from "./rule-tickets/replay.js";
+import { ruleTicketRecords } from "./rule-tickets/store.js";
+import { recordKey, TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
 import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
@@ -209,7 +213,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords)];
+  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords)];
   opened.push(() => retention?.forEach((r) => r.stop()));
   // Private network connectors (docs/design/027): a GitLab behind one is called through it, with its token.
   const connectors =
@@ -376,6 +380,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
   // Slack entry on each alert event.
   let triage: TriageService | undefined;
+  // What the triages say of their alerts' rules (docs/design/032), started with triage when ruleTickets is on.
+  let ruleTickets: RuleTickets | undefined;
+  let ruleReplays: Poller | undefined;
+  let slackReader: SlackReader | undefined;
   // Slack `admission release|off|on|review`: set with the admission endpoint below.
   let admissionCommands: AdmissionCommands | undefined;
   // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
@@ -393,8 +401,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         }
       : undefined;
   if (writeControls && tickets) tickets = { ...tickets, jira: gateJira(tickets.jira, writeControls.gate) };
-  const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
-    new Router({
+  const slackEntry = createSlack(cfg, log, ({ notifier, slack }) => {
+    slackReader = slack;
+    return new Router({
       botName: cfg.bot.name,
       notifier,
       llm: routerLlm,
@@ -442,7 +451,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             charsPerToken: cfg.llm.charsPerToken,
           },
       }),
-    }),
+    });
+    },
     redis && new RedisDedupe(redis, pod, log),
     () => triage,
     writeControls?.command,
@@ -502,7 +512,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     relayPort?.drain();
     gitlabPort?.drain();
     githubPort?.drain();
-    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop());
+    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop());
     try {
       await slackEntry.stop(); // stop accepting new events
     } catch (err) {
@@ -765,6 +775,19 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       if (cfg.triage.enabled) {
         const bucket = cfg.artifacts.s3?.bucket;
         if (!bucket) log.warn("triage: artifacts.s3 is not set; run records and ratings are only logged");
+        // Config validation has made sure of the database.
+        if (cfg.ruleTickets.mode !== "off" && database) {
+          const hub = mcp;
+          ruleTickets = new RuleTickets({
+            cfg,
+            db: database,
+            replay: (f) => replayRule({ hub, captureContent: cfg.telemetry.captureContent }, f),
+            allowed: async (channel) => cfg.slack.allowPrivateChannels || (await slackReader!.channel(channel)).kind === "public",
+            idOf: (e) => recordKey(e),
+            log,
+          });
+          log.info({ mode: cfg.ruleTickets.mode, project: cfg.ruleTickets.project, channels: cfg.ruleTickets.channels }, "rule tickets enabled: nothing is filed, results are recorded only");
+        }
         triage = new TriageService({
           cfg,
           runs,
@@ -785,6 +808,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             },
           }),
           ...(actions && { proposals: actions }),
+          ...(ruleTickets && { ruleTickets }),
           log,
         });
         log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
@@ -800,6 +824,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         // Two workers, one set of series: counters summed.
         ...(inbox && { inbox: inboxMetrics }),
         ...((gitlab || github) && { forge: forgeMetrics() }),
+        ...(ruleTickets && { ruleTickets }),
         extensions,
         draining: () => shuttingDown,
       });
@@ -836,6 +861,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   inbox?.worker.start();
   pipelineWatch = codeChanges?.startWatching();
   reviewWatch = review?.startWatching();
+  ruleReplays = ruleTickets?.start();
   durable?.worker.start();
   actions?.start();
   followUps = restarts?.followUps?.start();

@@ -1,0 +1,196 @@
+import type { Logger } from "pino";
+import type { Config } from "../config/index.js";
+import { poll, type Poller } from "../db/poll.js";
+import { redact } from "../integrations/redact.js";
+import type { Transactor } from "../store/index.js";
+import { firingKey, type AlertEvent } from "../triage/event.js";
+import type { TriageOutput } from "../triage/output.js";
+import type { Replay, ReplayedFiring } from "./replay.js";
+import { ruleKey } from "./rules.js";
+import { PgRuleTickets, type Due, type Result } from "./store.js";
+
+// Tickets for faulty alert rules (docs/design/032-ticket-driven-fixes.md), phase 1a: the shadow. A full triage that
+// blames the alert's rule is stored; ten minutes later the rule is replayed and the result recorded. It writes to
+// PostgreSQL and the log only.
+
+/** Time for an incident update or a person to contradict the triage. */
+const WAIT_MS = 10 * 60_000;
+const POLL_MS = 15_000;
+/** Replays at once on a replica. */
+const AT_ONCE = 4;
+/** Past the longest replay: two rounds of calls of 30 s. */
+const LEASE_MS = 3 * 60_000;
+const DAY_MS = 24 * 3600_000;
+const RETRY_MS = 5 * 60_000;
+const MAX_RETRY_MS = 3600_000;
+/** A row left longer, as with the mode off meanwhile: O2 may no longer have the data, which would look like "does not fire". */
+const STALE_MS = 2 * DAY_MS;
+/** Tries to save a rating, which nothing sends again. */
+const RATING_TRIES = 4;
+
+/** The triage's final reply waits for the record: Slack's client may wait out a rate limit for minutes. */
+const CHANNEL_MS = 5_000;
+
+/** Ratings that say the triage was wrong. */
+const AGAINST = new Set(["down", "real", "wrong"]);
+
+/** What the full run, or an incident's update, answered. */
+export interface Conclusion {
+  event: AlertEvent;
+  /** The triage's run record. */
+  record: string;
+  out: TriageOutput;
+  /** A cluster is listed as unread. */
+  unread: boolean;
+}
+
+/** Whether the triage alone calls for a ticket (§2). That the alert is its incident's primary, the store checks. */
+export const qualifies = ({ event, out, unread }: Conclusion): boolean =>
+  out.verdict === "false_positive" && out.confidence === "high" && out.rule_fault === "defect" && !!out.rule?.trim() && event.identity === "o2" && !unread;
+
+export interface RuleTicketsOptions {
+  cfg: Pick<Config, "ruleTickets" | "triage">;
+  db: Transactor;
+  /** The replay (replay.ts). */
+  replay: (f: ReplayedFiring) => Promise<Replay>;
+  /** Whether slack.allowPrivateChannels lets the channel's content be kept. */
+  allowed: (channel: string) => Promise<boolean>;
+  /** The record name of a firing. */
+  idOf: (e: AlertEvent) => string;
+  log: Pick<Logger, "info" | "warn" | "error">;
+  waitMs?: number;
+  retryMs?: number;
+}
+
+export class RuleTickets {
+  private store = new PgRuleTickets();
+  private tickets = new Map<string, number>();
+  private replays = new Map<string, number>();
+
+  constructor(private o: RuleTicketsOptions) {}
+
+  start(ms = POLL_MS): Poller {
+    return poll("rule replays", ms, async (stopped) => {
+      while (!stopped() && (await this.runDue()));
+    }, this.o.log);
+  }
+
+  /** Never throws: the triage goes on without it, and the rule's next firing is another chance. */
+  async concluded(c: Conclusion): Promise<void> {
+    const { event, record } = c;
+    // A thread someone asked about is no firing.
+    if (event.identity === "request") return;
+    const good = qualifies(c);
+    const ctx = { channel: event.channel, ts: event.ts, record };
+    try {
+      if (!this.o.cfg.ruleTickets.channels.includes(event.channel)) {
+        if (good) count(this.tickets, "unlisted_channel");
+        return;
+      }
+      if (!(await inTime(this.o.allowed(event.channel)))) {
+        if (good) count(this.tickets, "private_channel");
+        this.o.log.warn(ctx, "rule ticket: the channel is private or cannot be seen, and slack.allowPrivateChannels does not allow it; nothing recorded");
+        return;
+      }
+      const key = ruleKey(this.o.cfg.ruleTickets.rules, event);
+      const { out } = c;
+      const text = (s: string) => redact(s).text;
+      const answer = good && { summary: text(out.summary), cause: text(out.cause), rule: text(out.rule!), actions: out.actions.map((a) => ({ action: text(a.action), who: text(a.who) })) };
+      const id = this.o.idOf(event);
+      const done = await this.o.db.transaction((tx) =>
+        this.store.conclude(tx, { id, firing: firingKey(event), record, ruleKey: key, event, verdict: out.verdict, ruleFault: out.rule_fault, ...(answer && { answer }) }, this.o.waitMs ?? WAIT_MS),
+      );
+      if (done !== "recorded") count(this.tickets, done);
+      this.o.log.info({ ...ctx, rule: key, verdict: out.verdict, ruleFault: out.rule_fault, result: done }, "rule ticket: firing recorded");
+    } catch (err) {
+      count(this.tickets, "error");
+      this.o.log.error({ err, ...ctx, qualifies: good }, "rule ticket: firing not recorded");
+    }
+  }
+
+  /** A person's rating of a triage; one that says it was wrong ends the wait. Never throws. */
+  async rated(record: string, rating: string): Promise<void> {
+    if (!AGAINST.has(rating)) return;
+    for (let i = 1; ; i++) {
+      try {
+        if (await this.o.db.transaction((tx) => this.store.rated(tx, record, rating))) {
+          count(this.tickets, "dropped");
+          this.o.log.info({ record, rating }, "rule ticket: dropped, a person rated the triage as wrong");
+        }
+        return;
+      } catch (err) {
+        if (i === RATING_TRIES) return this.o.log.error({ err, record, rating }, "rule ticket: rating not saved");
+        await new Promise((r) => setTimeout(r, i * 1000).unref());
+      }
+    }
+  }
+
+  /** Replays the rows that are due; false when there is none. */
+  async runDue(): Promise<boolean> {
+    const due = await this.o.db.transaction((tx) => this.store.claim(tx, AT_ONCE, LEASE_MS));
+    await Promise.all(due.map((d) => this.run(d)));
+    return due.length > 0;
+  }
+
+  private async run(d: Due): Promise<void> {
+    const ctx = { rule: d.ruleKey, record: d.record, channel: d.channel, tries: d.tries };
+    const platform = this.o.cfg.triage.platforms.find((p) => p.baseUrl === d.baseUrl);
+    const server = platform && Object.hasOwn(platform.orgs, d.org) ? platform.orgs[d.org] : undefined;
+    let result: Result;
+    if (!server) result = { outcome: "not_possible", reasons: ["its O2 platform and org are no longer in triage.platforms"] };
+    else if (d.ageMs > STALE_MS) result = { outcome: "not_possible", reasons: ["not replayed in time"] };
+    else {
+      const r = await this.o.replay({ server, alertId: d.alertId, onset: d.onset, labels: d.labels });
+      if (r.outcome === "early") return this.o.db.transaction((tx) => this.store.retry(tx, d, Math.max(0, r.until.getTime() - Date.now())));
+      if (r.outcome === "down") {
+        count(this.replays, "o2_down");
+        if (d.ageMs < DAY_MS + (this.o.waitMs ?? WAIT_MS)) {
+          const wait = Math.min(MAX_RETRY_MS, (this.o.retryMs ?? RETRY_MS) * 2 ** Math.min(d.tries - 1, 10));
+          this.o.log.warn({ ...ctx, error: r.error, retryInSec: wait / 1000 }, "rule replay: O2 did not answer; trying again");
+          return this.o.db.transaction((tx) => this.store.retry(tx, d, wait));
+        }
+        result = { outcome: "not_possible", reasons: [`O2 did not answer for a day: ${redact(r.error).text}`] };
+      } else {
+        const refusals = r.outcome === "refused" ? r.refusals : [];
+        for (const outcome of refusals.length ? new Set(refusals.map((x) => x.code)) : [r.outcome]) count(this.replays, outcome);
+        result = {
+          outcome: r.outcome === "refused" ? "not_possible" : r.outcome,
+          reasons: refusals.map((x) => `${x.code}: ${x.detail}`),
+          ...(r.settings && { settings: r.settings }),
+          ...(r.checks && { checks: r.checks }),
+        };
+      }
+    }
+    const saved = await this.o.db.transaction((tx) => this.store.finish(tx, d, result));
+    if (saved === "lost") return this.o.log.info(ctx, "rule ticket: replay result not kept, the firing was dropped or taken over meanwhile");
+    if (saved === "dropped") {
+      count(this.tickets, "dropped");
+      return this.o.log.info(ctx, "rule ticket: dropped, the alert joined another one's incident");
+    }
+    count(this.tickets, TICKET_OUTCOME[result.outcome]);
+    this.o.log.info({ ...ctx, project: this.o.cfg.ruleTickets.project, outcome: result.outcome, reasons: result.reasons, checks: result.checks }, `rule ticket (shadow): ${SAYS[result.outcome]}`);
+  }
+
+  /** Prometheus lines for GET /metrics. */
+  render(): string[] {
+    return [
+      "# HELP moose_rule_tickets_total Triages that blame the alert's rule, by what became of the ticket (shadow: none is filed).",
+      "# TYPE moose_rule_tickets_total counter",
+      ...[...this.tickets].map(([outcome, n]) => `moose_rule_tickets_total{outcome="${outcome}"} ${n}`),
+      "# HELP moose_rule_replays_total Replays of alert rules, by stage and outcome or why the rule is not covered.",
+      "# TYPE moose_rule_replays_total counter",
+      ...[...this.replays].map(([outcome, n]) => `moose_rule_replays_total{stage="ticket",outcome="${outcome}"} ${n}`),
+    ];
+  }
+}
+
+const TICKET_OUTCOME = { fires: "would_file", does_not_fire: "not_reproduced", not_possible: "not_possible" } as const;
+const SAYS = { fires: "would be filed", does_not_fire: "not filed, the replay does not reproduce the firing", not_possible: "not filed, the rule cannot be replayed" } as const;
+
+async function inTime<T>(p: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("Slack did not say in time whether the channel is private")), CHANNEL_MS)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+const count = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);

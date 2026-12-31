@@ -102,6 +102,9 @@ config:
   # Alert triage in O2 alert threads (docs/design/006-alert-triage.md): needs the Slack app's metadata events
   # (deploy/slack-app-manifest.yaml), agent.entries.triage and o2Gateway or jobsApi enabled; records go to artifacts.s3.
   # triage: { enabled: true, channels: [C0123456789], platforms: [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }] }
+  # Replay the alert rules that triage calls faulty and record what a ticket would say; files nothing (docs/openobserve.md
+  # "Faulty alert rules"). Needs database and triage; the project is one of jira.projects.
+  # ruleTickets: { mode: shadow, project: OPS, channels: [C0123456789] }
   # catalog: { reloadSec: 30 }   # catalog.path is set by the chart from catalog.configMap below
   # skillPacks.dir and sandbox.* are set by the chart from skillPacks and executor below.
   skillPacks:

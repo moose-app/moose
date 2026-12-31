@@ -18,6 +18,7 @@ import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
 import { codingSchema } from "./harness.js";
 import { jobQueueSchema, runnerAccess } from "./job-queue.js";
 import { tasksApiKeys, tasksApiSchema } from "./tasks.js";
+import { ruleTicketsIssues, ruleTicketsSchema } from "./rule-tickets.js";
 import { artifactsSchema, outboxSchema, routineIssues, routinesSchema } from "./routines.js";
 import { writeControlsIssues, writeControlsSchema } from "./write-controls.js";
 
@@ -789,6 +790,7 @@ const fileSchema = z.object({
         .prefault({}),
     })
     .prefault({}),
+  ruleTickets: ruleTicketsSchema,
   // Who owns which service, for the service-owner skill (docs/design/022-service-catalog.md).
   catalog: catalogSchema,
   // LLM traces over OTLP (OpenObserve, Langfuse, an OTel collector). The exporter is configured with the standard
@@ -936,7 +938,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the O2 assistant's chain (o2Gateway.chain, else agent)" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...connectorsIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg), ...spellingIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...connectorsIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg), ...ruleTicketsIssues(cfg), ...spellingIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();

@@ -77,11 +77,11 @@ export async function checkCluster(reader: Pick<ClusterReader, "read"> | undefin
   return pods ? { status: "ok", detail: rollout.detail, pods: [] } : unknown(`${rollout.detail}, but its Pods were not read`);
 }
 
-const REDACTED = "[REDACTED]";
+export const REDACTED = "[REDACTED]";
 const LABEL = /^[A-Za-z_]\w*$/;
-const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const OPERATORS: Record<string, string> = { ">": ">", ">=": ">=", "<": "<", "<=": "<=", "=": "==", "==": "==", "!=": "!=" };
-const compare = (n: number, op: string, t: number) => ({ ">": n > t, ">=": n >= t, "<": n < t, "<=": n <= t, "==": n === t, "!=": n !== t })[op]!;
+export const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+export const OPERATORS: Record<string, string> = { ">": ">", ">=": ">=", "<": "<", "<=": "<=", "=": "==", "==": "==", "!=": "!=" };
+export const compare = (n: number, op: string, t: number) => ({ ">": n > t, ">=": n >= t, "<": n < t, "<=": n <= t, "==": n === t, "!=": n !== t })[op]!;
 const TIMEOUT_MS = 30_000;
 
 export interface AlertCheckOptions {

@@ -9,3 +9,47 @@ With `o2Gateway.enabled`, a second HTTP server on `o2Gateway.port` (3001) serves
 ## Alert triage (O2 alert threads)
 
 With `triage.enabled`, the bot triages OpenObserve alerts in their own Slack thread ([docs/design/006-alert-triage.md](design/006-alert-triage.md)). O2 posts each alert with message metadata `o2_alert` (the org, alert id, group key, firing start and status); the app gets it as a `message_metadata_posted` event (scope `metadata.message:read`, `metadata_subscriptions` in [deploy/slack-app-manifest.yaml](../deploy/slack-app-manifest.yaml)), so its identity is exact and no message text is parsed. A firing's posts in `triage.channels`, from an O2 platform and org listed in `triage.platforms` (each platform's base URL and its orgs' MCP servers; one bot can triage several platforms), are triaged once per firing: an alert posted to several channels is analysed once, and every thread gets the same reply and rating buttons (shared in Redis across Pods when configured). An alert storm, one alert posting a message per firing group at once, is triaged once too (`triage.burst`): the alert's firings within `windowSec` of its first join that triage until its full run starts, it starts once none has joined for `quietSec`, analyses every group and names them in its reply; the other groups' threads get a short reply linking to it, and the bot spaces its posts a second apart per channel to stay under Slack's rate limit. With `triage.textAlerts`, O2 alerts posted without that metadata (an O2 http destination's, through an incoming webhook) by the listed bots are triaged from their text (`message.channels` / `message.groups` events) when they link to a listed platform; other tools' alerts are left alone. The title, link and posting time stand in for the rule id and onset, posts of one title within `windowMin` are one firing, and the reply says it was identified from the message text. In a triage channel, `@bot triage` in an alert's thread triages that alert on request (posted before the bot listened, already resolved or repeated, or a triage that failed), from its metadata or else its text. In any other thread (a person's report, another tool's post, a routine's notice) it triages the issue the thread reports, from its first message and the replies before the request, in the org the message links to or else `triage.requestOrg` (default: the first platform's org; required when it has several). A thread triaged already gets a pointer to that reply, and `@bot triage again` runs a new triage. Mentions in a triage channel's threads go through the router like any other (see [Routing](slack-requests.md#routing)): `@bot triage` is a fixed trigger, and in a triaged thread a question goes to the `triage-followup` route, while a request for another route (`record this`, a KB question) reaches it. A follow-up is a run of the same source (`phase: followup`), in the triage's session, with the same org's MCP server, that gets the alert, the answer the reply shows (with its full `detail`), the evidence it rests on (each query with its window and the start of its output) and the thread so far; its plain-text answer, in the channel's language, cites the triage's and its own evidence as numbered O2 links. The bot replies in the thread at once, replaces the reply with a first look (a short run, `triage.firstLook`), then with the full triage, and adds 👍/👎 buttons. Both runs are agent runs of source `triage` (`agent.entries.triage` packs, `agent.wallClockSec.triage`), with only the alert's org's MCP server, and answer through `submit_output`: code writes the message. The reply reads top down: the verdict with a short summary, one line each for the problem, cause and impact (and the rule when it is at fault), up to 3 next steps, and the evidence only as numbered links. Every MCP result the model reads is numbered (`[E1]`, ...), the text cites those numbers, and code turns each into a link to the query in O2 as it ran (SQL in the logs page, PromQL in the metrics page, an alert on its page), shortened through O2's short-URL API. `triage.language` (or `triage.channelLanguages` per channel) sets the reply's language, `en` or `zh`. Each triage writes a run record and each rating an object under `triage/` in `artifacts.s3.bucket`; without a bucket they are only logged. A follow-up after a restart reads the run record back (`s3:GetObject` on `triage/*`, next to `s3:PutObject`).
+
+### Faulty alert rules (shadow)
+
+`ruleTickets.mode: shadow` records which triages would have become a Jira ticket for a faulty alert rule
+([design 032](design/032-ticket-driven-fixes.md), phase 1a). It writes nothing to Jira or Slack: results go to
+PostgreSQL and the log. `on` is refused at startup until filing is built.
+
+```yaml
+jira: { projects: [OPS] }
+ruleTickets:
+  mode: shadow              # off (default) or shadow
+  project: OPS              # where tickets would go; one of jira.projects
+  channels: [C0000000A]     # required, of triage.channels; a private one also needs slack.allowPrivateChannels
+  rules:                    # which alerts are one rule, deployed once per cluster; the first match counts
+    - { id: cluster-rules, orgs: [prod], names: ["[*]_{rule}"] }
+```
+
+It needs `database` (migrated), `triage.enabled`, and for each MCP server of `triage.platforms`
+`PrometheusRangeQuery` and `tools_call` in `allowTools` and `GetAlert` in `innerAllow`.
+
+1. The full run also answers `rule_fault`: `none`, `defect`, `priority` or `noise`. With `off`, its schema is unchanged.
+2. Every full answer of a listed channel is a row of `rule_firings`. A false positive of high confidence with a
+   `defect` and a proposed rule change also gets a row in `rule_tickets`, unless a cluster was unread or the alert
+   belongs to another one's incident.
+3. For 10 minutes, an incident update that no longer qualifies, or 👎, "real issue" or "wrong conclusion", deletes that
+   row. Then the live rule is replayed at the alert's onset and one frequency earlier and later.
+4. `outcome` is `fires` (would be filed), `does_not_fire` (the replay does not reproduce the firing) or `not_possible`,
+   with `reasons`. While O2 is down the row waits, for a day at most. A restart loses nothing.
+
+What would be filed, newest first (read-only; the model's text is unreviewed):
+
+```sql
+SELECT t.created_at, t.rule_key, f.alert_name, f.onset, coalesce(t.outcome, 'waiting') AS outcome, t.reasons,
+       t.answer->>'cause' AS cause, t.answer->>'rule' AS proposed_change,
+       t.settings->>'promql' AS promql, t.replay AS checks, t.channel, t.thread_ts, f.rating
+FROM rule_tickets t JOIN rule_firings f ON f.id = t.firing
+WHERE t.state = 'shadow' AND t.created_at > now() - interval '14 days'
+ORDER BY t.created_at DESC;
+```
+
+`rating` shows a 👎 that came after the replay. Rows are deleted after 180 days. `/metrics` has
+`moose_rule_tickets_total{outcome}` (`waiting`, `dropped`, `would_file`, `not_reproduced`, `not_possible`,
+`unlisted_channel`, `private_channel`, `error`) and `moose_rule_replays_total{stage="ticket",outcome}`: `fires`,
+`does_not_fire`, `o2_down`, or why the rule is not covered, such as `cron`, `query_type` or `unknown_setting`.

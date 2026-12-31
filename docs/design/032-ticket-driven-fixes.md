@@ -1,6 +1,6 @@
 # Moose — Design 032: Tickets for faulty alert rules, and fixes from them
 
-Status: **proposed**, nothing built · Date: 2026-12-30 · Builds on: 006 (triage), 013 §8 (live queries), 019 (sessions, reply outbox, coding jobs), [code changes](../code-changes.md) · Amends: 006 §12, 014 §10, 019 §4, 023 H1 and §9
+Status: **phase 1a built** (shadow, [how to use it](../openobserve.md#faulty-alert-rules-shadow)), the rest proposed · Date: 2026-12-30 · Builds on: 006 (triage), 013 §8 (live queries), 019 (sessions, reply outbox, coding jobs), [code changes](../code-changes.md) · Amends: 006 §12, 014 §10, 019 §4, 023 H1 and §9
 
 A triage may conclude that an alert is a false positive because its rule is wrong. Today that ends as one line in a Slack thread. With this design Moose replays the rule to check that conclusion, files a Jira ticket, starts a `code` job when an SRE labels it, replays the changed rule, and only then opens a **draft** merge request. A person reviews and merges; Moose then watches whether the rule still fires falsely.
 
@@ -223,6 +223,8 @@ Startup refuses: a mode other than `off` without `database` and `triage.enabled`
 **Before phase 4**: of the last 20 merge requests from tickets at least 80% were merged without a person's commit, and their watches saw no false firing; jobs that no person starts have the gVisor or microVM isolation 019 §4 names, or a new decision there; and everyone who reads the repository may read the triage's sources, since nobody reads the text first.
 
 **Private GitLab.** `codeChanges` with `gitlab.via` is refused at startup today. Phase 2 there needs `publish` in the connector (027's third phase) and a `code` runner inside the network with `hosts: [gitlab]`; phases 1a and 1b need neither. GitHub is out: code changes publish to GitLab only.
+
+**As built, 1a**: a shadow row is one qualifying firing, not one rule, so that each is judged. A qualifying update does not restart the 10 minutes. The channel's privacy is checked when the triage ends. A rule that is disabled when it is replayed is not covered. An answer O2 marks as partial counts as O2 down, and so does an alert that `GetAlert` cannot read.
 
 ## 12. Alternatives
 
