@@ -72,6 +72,7 @@ agents:
         channels: [C0000000A]
         delayMinutes: 10
     packs: [alert-rule-ticket]
+    maxRunsPerDay: 50
     mcp: [o2]
     workspace: command            # none | command | investigate | code | review
     chain: agent
@@ -85,7 +86,7 @@ agents:
         about: alert-rule-fault     # agents that name the same one share its tickets
         key: { rules: [{ id: per-cluster, orgs: [prod], names: ["[*]_{rule}"] }] }
         again: { fixedResolutions: [Done], declinedDays: 90 }
-        requires: [{ pack: alert-rule-ticket, argv: [replay-rule, check] }]
+        requires: [{ pack: alert-rule-ticket, digest: "sha256:<digest>", argv: [replay-rule, check] }]
         maxPerDay: 5
 ```
 
@@ -93,7 +94,9 @@ agents:
 - **`where`** compares named fields with values, all of which must match. No expressions and no code: what needs judgment is the agent's to judge. A field that the event's schema does not have stops the start.
 - **Output** has a JSON Schema from the pack, as a routine's classify step has today. A `where` on another agent's `output` is checked against it.
 - Startup refuses an unknown pack, server, event or action, a `workspace` nothing provides, and `requires` that names a command its pack does not declare.
-- Packs are versioned as today (`metadata.version`), and a run records the versions it used.
+- **A pack has a digest** over all its files, which Moose computes when it loads the pack; a run records it beside `metadata.version`. The version is what the author wrote, and the files can change under it. So `requires` pins the digest: with another one the pack counts as not loaded (§12), and whoever runs Moose reviews the script again before they change it.
+- **An agent with `actions` names its `channels`** for each event that can come from a channel, or the start is refused: a ticket has other readers than the channel. Without `actions`, a missing `channels` means every channel Moose may read (`slack.allowPrivateChannels`).
+- **Subscribed runs have slots of their own,** `agent.concurrency.subscribed` (default 2 per Pod), apart from `total`, as routines have. An alert storm then takes no slot from triage or a question. `maxRunsPerDay` (default 100) limits each agent; a delivery over it ends as dropped and is counted, and the first one of a day is logged as a warning.
 
 ## 4. Events and subscriptions
 
@@ -117,14 +120,15 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 
 **`run.completed`** carries agent, run, session, state, the structured output, the event that started the run, and `complete`: false when a source that the run needed could not be read. For an alert it also says whether the alert is the primary of its incident. **Its key names the conclusion, not the firing:** the record and the conclusion's number in it, since an incident's update writes to the same record as the first triage. It is stored in the transaction that stores the result (033 §4, step 6). It is sent once the agent has its final answer, so triage's first look sends none. **Private runs send none** (033 §2).
 
-**Several conclusions about one thing.** An event may name its **subject**, for a triage the firing, and two times: when `triage again` was asked for (none for the first triage) and when it concluded. The newest of each is kept per agent and subject, also when no delivery waits, so a conclusion that is stored late is judged by them. For one agent and one subject:
+**Several conclusions about one thing.** An event may name its **subject**, for a triage the firing, and two times: when `triage again` was asked for (none for the first triage) and when it concluded. Per agent and subject two conclusions are kept, also when no delivery waits: the one **asked for last** (of several with the same time, the one that concluded last) and the one that **concluded last**.
 
-- **One that matches** `where` and `channels` counts only if it is the newest both by when its triage was asked for and by when it concluded. So an incident's update of the first triage does not overrule a later `triage again`. It takes the place of the event that a delivery waits for, and does not restart the wait.
-- **One that does not match `where`** ends a waiting delivery if it is newer by either of the two. So the same update does stop a ticket when it contradicts `triage again`.
-- **One from a channel that `channels` does not list** can end a delivery in this way, but never start one or replace its event, and nothing that it says is stored for the agent.
+**The agent acts only while both match `where`.** So an update of the first triage that contradicts a later `triage again` stops a ticket, and one that agrees again lets it go on. For one agent and one subject:
+
+- When both come to match, a delivery starts to wait. While it waits, a newer conclusion that matches takes the place of its event and does not restart the wait. When one of the two no longer matches, the delivery ends.
+- **One from a channel that `channels` does not list** is kept only if it does not match, as "does not match" and its times, without what it says. So it can end a delivery, but never start one or replace its event.
 - Once a run of the agent has ended with a result for the subject, later conclusions start nothing.
 
-- **No loops.** An event carries its depth. An agent gets no event that its own run caused, and nothing is handed out beyond depth 3.
+- **No loops.** An event carries its depth. An agent gets no event that its own run caused, and nothing is handed out beyond depth 3. **What Moose did outside comes back through an entry as a new event,** so each entry compares the author with Moose's own account there. A message, comment or label of its own starts nothing, as with comments today. A merge request it opened takes its depth and cause from the record of the run that opened it; without a record it is not handed out.
 - **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. The timers exist, but nothing handles their events, and an event without a handler holds back its session. That comes first (033 §6 needs it too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code matches `where` again on the newest conclusion and on what can change without one, such as `alert.primary` after a merge. It drops the delivery if that fails, or if a person rated the answer as wrong. **It checks the same again** before a failed delivery is retried and in the transaction that accepts a proposal, also after an `ask` card is approved, so a contradiction during the run still prevents the write.
 
 **Not subscriptions:** alert admission and the O2 panel answer a waiting caller, so they stay calls.
@@ -138,8 +142,12 @@ One thing is new: **an action may need no person.** 023 always waits for one. Th
 | `mode` | |
 |---|---|
 | `shadow` (default) | checked and recorded; nothing is done |
-| `ask` | a card, as in 023 |
+| `ask` | a card, as in 023, to the action's `approvers` |
 | `auto` | done at once, within the limits |
+
+**Who approves an `ask`** is in the definition, `approvers` beside `mode`, in the form of 023 §4. Without it the type's default holds, and a type without a default (`create_ticket` has none) stops the start. 023 also refuses two routes with a common channel that may propose the same type, because there the router's model picks the route and so the approvers. That stays for mentions. It does not apply to subscriptions, where code matches the event; but agents with the same `about` must name the same approvers.
+
+**From `shadow` to `auto`** as 032 asked: a person who answers for the target reads two weeks of recorded proposals and would have accepted at least 80% of them. The change of the configuration says who read them and the count. Code does not check this.
 
 `auto` is only for types that say they allow it. A production action never does, so for a Deployment's restart it stops the start. Whatever the mode, code:
 
@@ -152,7 +160,7 @@ One thing is new: **an action may need no person.** 023 always waits for one. Th
 **How `create_ticket` uses `src/tickets/`,** which creates an issue once and has no caller yet:
 
 - **One source, `create_ticket`, for all agents,** so that they can share a key. `maxPerDay` is counted per agent from the action's own records, under the source's lock; `src/tickets/` gets the sum of the agents' limits as its own.
-- **The key** is `<about>/` and then the target. `about` is the agent's name unless the definition sets it; startup refuses two definitions with the same `about` and another `project`, `key` or `again`. The target is `<platform URL>/<org>/<alert name>`. The first entry of `rules` that matches gives `<id>/<rule>` instead, as `ruleKey` does today: it leaves platform and org out on purpose, so that all orgs it lists share the ticket. With more than one platform, an entry must name its own. An event that is no alert names its own subject in its schema.
+- **The key** is `<about>/` and then the target. `about` is the agent's name unless the definition sets it; startup refuses two definitions with the same `about` and another `project`, `key`, `again` or `approvers`. The target is `<platform URL>/<org>/<alert name>`. The first entry of `rules` that matches gives `<id>/<rule>` instead, as `ruleKey` does today: it leaves platform and org out on purpose, so that all orgs it lists share the ticket. With more than one platform, an entry must name its own. An event that is no alert names its own subject in its schema.
 - **A key is free again** by the table of 032 §4, which code keeps for every caller: an open issue gets a comment, at most one a day; one closed as fixed over a day ago gets a new issue that links it; one closed in another way holds the key for `declinedDays`. The type stores the key's generation and the day of its last comment, and `src/tickets/` is asked with `<key>#<generation>`, because a key there gets one issue for good. The type locks the key's own row in the transaction that queues an issue or a comment, and reads the generation and the day of the last comment under that lock. It asks Jira for the issue's state before, and starts again if the row has changed since. **`settled` never writes that row:** it ends the action only, and the current issue is read from the `tickets` row of the current generation. So the lock order that `Tickets.request` asks for holds, and the two cannot deadlock.
 - **Its end comes later.** `src/tickets/` answers through `settled`, after a stop or a day of retries. So `do` may return `queued`: the action is then `waiting`, holds no lease, and ends as `succeeded`, `failed` or `unknown` in the transaction of `settled`. The row for `src/tickets/` and the change to `waiting` are one transaction, so a lost Pod leaves both or neither, and `settled` ends the action from any state that is not final. The type names no target to lock: `src/tickets/` already takes one at a time, and a lock kept by `unknown` would stop the next day's search. This adds a state to 023 §3, and a transaction to `do`.
 
@@ -178,7 +186,7 @@ interface JobSpec {
   repo?: { name: string; commit: string }; // a name the runner knows, never a URL
   instruction: string;
   inputs: { path: string; content: string }[];
-  packs: { name: string; version: string }[];
+  packs: { name: string; version: string; digest: string }[];
   output: { patch: boolean; schema?: Json };
   limits: { wallClockSec: number; maxTurns: number; maxCostUsd: number };
   workspaceId?: string;                   // for a back end that keeps one per session
@@ -204,7 +212,7 @@ interface JobSpec {
 | `admission` (2,469) | decided on its own: it must answer in seconds and is no agent | |
 | `routines`, `catalog`, `actions` | all; the routines' triage digest leaves with triage | |
 
-**The test.** It reads the imports of `src/` and fails when a file outside the scenario directories (`triage`, `rule-tickets`, `admission`, `review`, `code-changes`, `incident-record`, `handover`, `skills`) imports from one. `evalset` is a command of its own and is left out. Today 25 files do. Among them are `inbox/context.ts`, which knows triage's commands, and `actions/card.ts`, which takes a text helper from triage's rendering. The list is in the test; a file that no longer belongs on it fails the test too, and a new one needs a change of this design.
+**The test** has a list of the core's directories, and **every other directory of `src/` is a scenario**. It reads the imports and fails when a core file, or one directly in `src/`, imports from a scenario. It also fails for a directory that is neither on the core's list nor one of today's eight scenarios (`triage`, `rule-tickets`, `admission`, `review`, `code-changes`, `incident-record`, `handover`, `skills`), so a new one cannot pass as core unseen. `evalset` is a command of its own and is left out. Today 25 files do. Among them are `inbox/context.ts`, which knows triage's commands, and `actions/card.ts`, which takes a text helper from triage's rendering. The list is in the test; a file that no longer belongs on it fails the test too, and a new one needs a change of this design.
 
 ## 9. Worked through: tickets for faulty alert rules
 
@@ -237,7 +245,7 @@ interface JobSpec {
 | §9: `rule_firings` | Nothing writes to it any more, but it stays until §13, question 1 is settled: replaying a **new** rule on earlier firings (032 §6) needs that history. Its labels are not redacted, so the purge of all three tables after 180 days moves to the core and runs until they are dropped |
 | §11, phase 1b | The policy is not built in the core. What 1b has built stays |
 
-The model's judgment varies more than code's. The pack starts in `shadow`, which files nothing, so a person can read its proposals before `auto` is set. `src/rule-tickets` does not wait for that: it is deleted once the pack does its work (decided 2026-12-31).
+The model's judgment varies more than code's. The pack starts in `shadow`, which files nothing, so a person can read its proposals before `auto` is set (§5). `src/rule-tickets` does not wait for that: it is deleted once the pack does its work (decided 2026-12-31).
 
 ## 10. With 033
 
@@ -250,9 +258,9 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
-| 0 | the import test and its list | a new import from a scenario fails; a stale entry fails | it runs in CI |
-| 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as` | two agents each get an event once with two replicas and a redelivery; one fails, the other does not; an old Pod leaves a new agent's delivery; an update that contradicts the first answer drops a waiting delivery, one that confirms it does not restart the wait or run the agent twice; an update of the first triage after `triage again` starts nothing, but drops the delivery if it contradicts it; a conclusion from a channel that is not listed drops one and never starts one; a contradiction during the run, or before a retry, prevents the write; a merge during the delay drops it; a pack broken for two days loses no delivery; no loop; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
-| 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused, and so is one after `plan` alone, after a failed `check`, after `check --help`, or whose check ran on another rule; two agents with the same `about` get one issue, others one each; two proposals at once, after the issue was closed as fixed and while it is open, give one issue or one comment; a Pod lost while the ticket is queued; every row of 032 §4's table; an issue that Jira refuses ends the action as `failed` | shadow proposals are recorded |
+| 0 | the import test and its list | a new import from a scenario fails; a new directory fails; a stale entry fails | it runs in CI |
+| 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as` | two agents each get an event once with two replicas and a redelivery; one fails, the other does not; an old Pod leaves a new agent's delivery; an update that contradicts the first answer drops a waiting delivery, one that confirms it does not restart the wait or run the agent twice; an update of the first triage after `triage again` starts nothing, but drops the delivery if it contradicts it; a conclusion from a channel that is not listed drops one and never starts one; a contradiction during the run, or before a retry, prevents the write; a merge during the delay drops it; a pack broken for two days loses no delivery; no loop, also through a comment, label or merge request of Moose's own; a storm of events leaves triage its slots; a run over `maxRunsPerDay` is dropped and counted; `actions` without `channels` stops the start; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
+| 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; `ask` without approvers stops the start; a pack whose script changed under the same version is off; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused, and so is one after `plan` alone, after a failed `check`, after `check --help`, or whose check ran on another rule; two agents with the same `about` get one issue, others one each; two proposals at once, after the issue was closed as fixed and while it is open, give one issue or one comment; a Pod lost while the ticket is queued; every row of 032 §4's table; an issue that Jira refuses ends the action as `failed` | shadow proposals are recorded |
 | 3 | the pack for 032, in `shadow`; `src/rule-tickets` is deleted | the old replay's tests pass on the script; an altered or missing file is refused, and so is an unknown argument; the last line is the one §5 asks for | a real false positive goes through the pack to a recorded proposal, and `src/rule-tickets`, `TriageObserver`, `rule_fault` and `ruleTickets` are gone |
 | 4 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
 | 5 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose |
@@ -268,7 +276,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | Phase | Test |
 |---|---|
 | 1 | An alert is posted in a channel that is not listed and in a listed one, in either order, the second also after the triage ended: the agent gets one delivery, and replies in the listed channel |
-| 1 | A matching conclusion from a channel that is not listed changes nothing, the kept times included. A contradiction that is newer by either time stops a waiting delivery, a retry and a run under way |
+| 1 | A matching conclusion from a channel that is not listed changes nothing, the kept conclusions included. One that does not match, and was asked for last or concluded last, stops a waiting delivery, a retry and a run under way. All orders of up to four conclusions give what the rule in §4 says |
 | 2 | A proposal and `settled` for one key run at once, without a deadlock: `settled` writes no row that is locked before `Tickets.request` is called (§5) |
 | 1, 2 | A run whose proposal was refused, because its event was contradicted, merged or rated as wrong, does not close the subject: a newer `triage again` that matches starts the wait again |
 
@@ -278,7 +286,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 |---|---|
 | Database | nothing is handed out; the entry answers with an error and the sender tries again, as today |
 | One agent's run | its delivery is tried again, then dead; the others are not affected |
-| A pack does not load | its agent is off and logged, its deliveries wait; the others run |
+| A pack does not load, or has another digest than `requires` pins | its agent is off and logged, its deliveries wait; the others run |
 | Command sandbox | the command fails, so `requires` is not met and nothing is written |
 | A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing |
 
