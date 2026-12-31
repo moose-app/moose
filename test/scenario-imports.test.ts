@@ -10,8 +10,8 @@ const CORE = [
   "sandbox", "sessions", "skillpacks", "state", "store", "tasks", "telemetry", "tickets", "timers", "write-controls",
 ];
 const SCENARIOS = ["admission", "code-changes", "handover", "incident-record", "review", "rule-tickets", "skills", "triage"];
-/** A command of its own, not checked. */
-const LEFT_OUT = "evalset";
+/** A command of its own: it may import scenarios, and only `index.ts` starts it. */
+const COMMAND = "evalset";
 
 /** Files outside the scenarios, with the scenarios each still imports. Only ever remove from it. */
 const VIOLATIONS: Record<string, string[]> = {
@@ -64,7 +64,8 @@ function scenarioImports(): string[] {
       for (const specifier of program.getSourceFile(file)!.imports) {
         const target = program.getResolvedModuleFromModuleSpecifier(specifier as Parameters<typeof program.getResolvedModuleFromModuleSpecifier>[0]);
         const to = target && dirOf(target.resolvedFileName);
-        if (to !== undefined && !isCore(to) && to !== LEFT_OUT) found.add(`${relative(SRC, file).replaceAll(sep, "/")} -> ${to}`);
+        const name = relative(SRC, file).replaceAll(sep, "/");
+        if (to !== undefined && !isCore(to) && !(to === COMMAND && name === "index.ts")) found.add(`${name} -> ${to}`);
       }
     }
     return [...found];
@@ -75,10 +76,12 @@ function scenarioImports(): string[] {
 
 it("has no directory in src/ that is neither core nor a known scenario", () => {
   const dirs = readdirSync(SRC, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  const known = [...CORE, ...SCENARIOS, COMMAND];
   expect(
-    dirs.filter((d) => ![...CORE, ...SCENARIOS, LEFT_OUT].includes(d)),
+    dirs.filter((d) => !known.includes(d)),
     "A scenario belongs outside src/, as a skill pack or an agent definition. A new core directory needs a change of docs/design/034 and of CORE",
   ).toEqual([]);
+  expect(known.filter((d) => !dirs.includes(d)), "These directories are gone: remove them from the lists").toEqual([]);
 });
 
 it("imports no scenario from the core, but for today's violations", () => {
