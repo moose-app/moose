@@ -669,6 +669,7 @@ llm:
       const at = eventOf("Ev-groups", [key(a), `slack:T1:C1:${a.ts}`]);
       const one = logged(runs, "resume", cfg);
       const first = await handled(at, () => one.arrive(a), (fn) => db.transaction(fn));
+      await one.arrive(event("A43", { host: "h46" }, 3));
       await first.done();
       expect(first.run.failed).toBeInstanceOf(Interrupted);
       // Without Redis the next Pod has no burst of it: another group of the alert joins the one it opens.
@@ -678,7 +679,9 @@ llm:
       await again.done();
       await two.drain();
       expect(went).toEqual([]);
-      expect(runs.inputs.map((i) => [i.phase, ctx(i).groups?.length])).toEqual([["first_look", undefined], ["full", undefined], ["full", 2]]);
+      expect(runs.inputs.map((i) => [i.phase, ctx(i).groups?.length])).toEqual([["first_look", 2], ["full", 2], ["full", 2]]);
+      expect(runs.inputs[1]!.notes!.join()).not.toContain("The first look saw");
+      expect(runs.inputs[2]!.notes!.join()).toContain("The first look saw 1 of these groups");
     });
 
     it("asks a follow-up anew when its thread has another triage by the time it is handled again", async () => {
@@ -700,6 +703,27 @@ llm:
       expect((await ask()).failed).toBeUndefined();
       expect(went).toEqual([]);
       expect(runs.inputs.filter((i) => i.phase === "followup")).toHaveLength(2);
+    });
+
+    it("does not leave a follow-up at \"looking into it\" when its thread's new triage goes on by the time it is handled again", async () => {
+      let lost = false;
+      const { runs } = stored(async (input) => (input.phase === "followup" && !lost ? ((lost = true), "interrupted") : undefined));
+      const s = logged(runs, "resume");
+      const a = event("A45", { host: "h47" });
+      await s.arrive(a);
+      await s.drain();
+      const at = eventOf("Ev-wait", [`slack:T1:C1:${a.ts}`]);
+      const ask = async () => (await handled(at, () => s.t.onFollowUp({ channel: "C1", threadTs: a.ts, ts: "1796560000.000001", user: "U1", text: "why?", botUserId: BOT }), (fn) => db.transaction(fn))).done();
+      await ask();
+      expect(s.thread(a)[1]).toMatch(/looking into/i);
+      const release = hold(runs, runs.inputs.length + 1);
+      await s.t.onCommand({ channel: "C1", threadTs: a.ts, ts: "1796560000.000002", user: "U1", again: true, botUserId: BOT });
+      await expect.poll(() => s.thread(a)).toHaveLength(3);
+      await ask();
+      expect(s.thread(a)[1]).toContain("still triaging");
+      expect(s.notices).toEqual([]);
+      release();
+      await s.drain();
     });
 
     it("stops the triage of an incident whose content is deleted, and says so in each of its alerts' threads", async () => {

@@ -39,7 +39,7 @@ async function close(tx: Tx, state: "failed" | "cancelled", where: string, value
   const db = pgTx(tx);
   const { rows } = await db.query<{ id: string }>(`UPDATE runs SET state = '${state}', ${more}ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id`, values);
   // A statement of its own: the first may have waited for a run that was storing a message, and does not see that.
-  if (rows.length) await db.query("UPDATE session_entries SET replay = NULL WHERE run_id = ANY($1) AND replay IS NOT NULL", [rows.map((r) => r.id)]);
+  if (rows.length) await forgetReplay(tx, rows.map((r) => r.id));
 }
 /** Between tries of a write that the database did not take: a run has cost far more than the wait. */
 const RETRY_MS = [500, 2_000];
@@ -208,7 +208,7 @@ export class SessionLog {
     const visibility = await this.places.source(spec.place);
     // Nothing goes on with a run that no event started, so it needs no name to be found by.
     const origin = c?.event ? `${c.event.key}:${spec.name}` : randomUUID();
-    // Nor when the event is done by now: a burst member's late triage.
+    // Nor outside its handling.
     const resumable = this.runs === "resume" && !!c?.event && !!inboxRun.getStore() && !spec.private;
     const started = await this.attempt("start", async (tx): Promise<Started | "erased" | undefined> => {
       const held = await this.sessions.holdAll(tx, keys);
@@ -227,7 +227,7 @@ export class SessionLog {
         [origin, c?.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, c ? new Date(c.at) : null, spec.private, resumable, spec.given === undefined ? null : JSON.stringify(spec.given)],
       );
       const run = rows[0]!;
-      if (run.epoch > 1) await forgetReplay(tx, run.id);
+      if (run.epoch > 1) await forgetReplay(tx, [run.id]);
       return { ...run, again: !!had, ...(spec.given !== undefined && { given: spec.given }) };
     }, resumable);
     if (started === "erased") throw new SessionErased();
@@ -321,7 +321,7 @@ export class SessionLog {
         const { rows } = await pgTx(tx).query<{ state: string }>("SELECT state FROM runs WHERE id = $1 AND epoch > $2", [run.id, run.epoch]);
         return rows[0]?.state === "cancelled" ? "cancelled" : "lost";
       }
-      if (run.journal) await forgetReplay(tx, run.id);
+      if (run.journal) await forgetReplay(tx, [run.id]);
       await this.write(tx, {
         key: spec.key, kind: "result", visibility: run.visibility, runId: run.id, dedupeKey: `run:${run.id}:${run.epoch}:end`, askedAt: run.askedAt,
         ...(spec.private ? { body } : { body: { ...body, ...(r.output !== undefined ? { output: r.output as Json } : { answer: r.answer }) }, data: r as unknown as Json }),
@@ -356,7 +356,7 @@ export class SessionLog {
 
   /** In the transaction that completes an inbox event: what it left open, as when its route may no longer be asked here, nobody goes on with. */
   async done(tx: Tx, event: string): Promise<void> {
-    if (this.runs === "resume") await close(tx, "cancelled", "event_id = $1 AND resumable", [event]);
+    if (this.runs === "resume") await close(tx, "cancelled", "event_id = $1", [event]);
   }
 
   /** Who may read what a job's end says. Ask before its transaction; `places.known` is what a caller that cannot has. */
@@ -433,7 +433,8 @@ export class SessionLog {
         if (!(await this.endJobs(tx, root, keys))) return "job";
         // The epoch rises: what they still find is not written.
         await close(tx, "cancelled", `keys && $1 AND NOT ${later}`, at, "epoch = epoch + 1, ");
-        await db.query(`UPDATE runs SET state = 'queued', epoch = epoch + 1, ${AGAIN} WHERE ${OPEN} AND keys && $1 AND ${later}`, at);
+        const again = await db.query<{ id: string }>(`UPDATE runs SET state = 'queued', epoch = epoch + 1, ${AGAIN} WHERE ${OPEN} AND keys && $1 AND ${later} RETURNING id`, at);
+        await forgetReplay(tx, again.rows.map((r) => r.id));
         await this.o.onErase?.(tx, keys);
         return undefined;
       },

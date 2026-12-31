@@ -95,7 +95,8 @@ A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are 
 comments: 6 retries over about two hours), and an error's `retryAfterMs` lengthens one, up to an hour. A run that was cut off by a
 lost Pod runs again after the 30 s lease, so it runs at least once. A Pod that stops in an orderly way gives back what
 it has not finished, agent runs that wait for a slot included: another Pod takes them up at once, and it does not count
-as a try. `/metrics` has `moose_inbox_events{state}`,
+as a try. What an event sets off only once ends there with what it has: the triage of an alert that a `split`, or an
+incident or burst without an answer, sets free, and an incident's update after a `split` or `merge`. `/metrics` has `moose_inbox_events{state}`,
 `moose_inbox_oldest_queued_seconds`, `moose_inbox_wait_seconds`, `moose_inbox_retries_total` and
 `moose_inbox_dead_total`. Alert on `increase(moose_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
 dead events are kept (their keys are what stops a redelivery), so that gauge never falls.

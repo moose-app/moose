@@ -195,12 +195,12 @@ interface RunAs {
   askedBy?: string;
 }
 
-/** What a triage's run was told of, as ids and counts. */
+/** What a triage's run was told of. */
 type Given = {
-  /** Groups of the burst. */
-  groups: number;
-  /** Firings of the incident besides the primary's. */
-  incident: string[];
+  /** A first look: the burst's groups, as hashes of their keys. */
+  groups?: string[];
+  /** A full run: the firings of the incident besides the primary's. */
+  incident?: string[];
 };
 
 /** A finished run, with the ledger its answer cites. */
@@ -356,6 +356,8 @@ interface ReplyMeta {
   record?: string;
   followUp: boolean;
   answered: boolean;
+  /** The question's ts, on a follow-up's reply. */
+  asked?: string;
 }
 
 /**
@@ -365,7 +367,7 @@ interface ReplyMeta {
  */
 function replyOf(m: SlackMessageLike, botUserId: string): ReplyMeta | undefined {
   if (m.user !== botUserId || m.metadata?.event_type !== REPLY_EVENT_TYPE) return undefined;
-  const p = m.metadata.event_payload as { firing?: unknown; triage?: unknown; record?: unknown; followup?: unknown; answered?: unknown } | undefined;
+  const p = m.metadata.event_payload as { firing?: unknown; triage?: unknown; record?: unknown; followup?: unknown; answered?: unknown; asked?: unknown } | undefined;
   if (typeof p?.firing !== "string") return undefined;
   return {
     firing: p.firing,
@@ -374,6 +376,7 @@ function replyOf(m: SlackMessageLike, botUserId: string): ReplyMeta | undefined 
     ...(typeof p.record === "string" && RECORD.test(p.record) && { record: p.record }),
     followUp: p.followup === true,
     answered: p.answered === true,
+    ...(typeof p.asked === "string" && { asked: p.asked }),
   };
 }
 
@@ -742,8 +745,16 @@ export class TriageService {
     const replied = messages?.map((m) => replyOf(m, f.botUserId)).filter((r) => r && !r.followUp).at(-1);
     if (!messages || !replied) return false;
     const lang = this.langOf(f.channel);
-    const say = (key: keyof (typeof FOLLOW_UP_NOTICE)["en"]) =>
-      this.o.slack.notice(f.channel, f.threadTs, f.user, FOLLOW_UP_NOTICE[lang][key]).catch((err: unknown) => this.o.log.warn({ err, channel: f.channel }, "triage: notice not posted"));
+    // Handled again, the question has a reply already, which says that it is being looked into.
+    const own = messages.find((m) => {
+      const r = replyOf(m, f.botUserId);
+      return r?.asked === f.ts && !r.answered;
+    })?.ts;
+    const say = (key: keyof (typeof FOLLOW_UP_NOTICE)["en"]) => {
+      const text = FOLLOW_UP_NOTICE[lang][key];
+      if (own) return this.update(replied.firing, { channel: f.channel, ts: f.threadTs }, own, renderNotice(text));
+      return this.o.slack.notice(f.channel, f.threadTs, f.user, text).catch((err: unknown) => this.o.log.warn({ err, channel: f.channel }, "triage: notice not posted"));
+    };
     // What the thread shows now: its firing's latest snapshot says (a burst member that triaged itself after all shows
     // its own triage), else what the reply named when it was posted.
     const shows = (await this.o.state.snapshot(replied.firing))?.shows ?? { firing: replied.triage, record: replied.record };
@@ -822,7 +833,7 @@ export class TriageService {
     // Named like a triage reply: the thread's own firing, and the triage when it is another (a burst member's leader).
     const meta = (answered: boolean) => ({
       event_type: REPLY_EVENT_TYPE,
-      event_payload: { v: 1, firing: o.thread, ...(o.thread !== o.firing && { triage: o.firing }), record: o.record, followup: true, ...(answered && { answered }) },
+      event_payload: { v: 1, firing: o.thread, ...(o.thread !== o.firing && { triage: o.firing }), record: o.record, followup: true, asked: f.ts, ...(answered && { answered }) },
     });
     let replyTs: string;
     try {
@@ -987,7 +998,7 @@ export class TriageService {
       await this.triage(e, firing, server, {});
     };
     // Outside the inbox run: its event is long done when this fires, and its writes would be refused.
-    inboxRun.exit(() => setTimeout(() => this.background(check(), { channel: e.channel, ts: e.ts, firing }), this.o.cfg.triage.burst.windowSec * 1000 + MEMBER_GRACE_MS).unref());
+    inboxRun.exit(() => setTimeout(() => this.background(withoutEvent(check), { channel: e.channel, ts: e.ts, firing }), this.o.cfg.triage.burst.windowSec * 1000 + MEMBER_GRACE_MS).unref());
   }
 
   /** The leader's wait for its burst, in ms: until no firing has joined for quietSec, at most windowSec. */
@@ -1247,8 +1258,8 @@ export class TriageService {
 
       const ids = { firing, record: key };
       const as = (phase: string): RunAs => ({ thread: { channel: e.channel, ts: e.ts }, route: "triage", name: `${key}:${phase}`, ...(run.requestedBy && { askedBy: run.requestedBy }) });
-      const first = await this.phase({ ...base, ...(chain && { chain }), notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids, as("first_look"), {}, { given: { groups: groups.length, incident: [] } });
-      const firstSaw = first?.given?.groups ?? groups.length;
+      const first = await this.phase({ ...base, ...(chain && { chain }), notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids, as("first_look"), {}, { given: { groups: groups.map((g) => shortHash(g.groupKey)) } });
+      const firstSaw = first?.given?.groups;
       if (first) {
         phases.firstLook = first.record;
         end.phases.first_look = first.record.state;
@@ -1276,7 +1287,8 @@ export class TriageService {
       const fullContext = { ...contextFor(groups), ...(grouped.length && { incident: incidentContext(grouped) }) };
       const fullChain = this.chainOf(e, run, grouped);
       end.input = JSON.stringify(fullContext);
-      const joined = groups.length > firstSaw ? [`The first look saw ${firstSaw} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
+      const saw = firstSaw ? groups.filter((g) => firstSaw.includes(shortHash(g.groupKey))).length : groups.length;
+      const joined = groups.length > saw ? [`The first look saw ${saw} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
       // The full run's ledger is made here so the run's peer tool records its answers into the very ledger its tools write to.
       const fullLedger = new Ledger(orgOf);
       const fullNotes = [...notesFor(groups, joined), ...(grouped.length ? [INCIDENT_NOTE] : []), ...(this.o.proposals ? [PROPOSE_NOTE] : [])];
@@ -1311,9 +1323,9 @@ export class TriageService {
         orgOf,
         ids,
         // Without Redis, a triage that is handled again may lead other groups than before: that is another run.
-        as(groups.length > 1 ? `full:${shortHash(groups.map((g) => g.groupKey).sort().join("\n"))}` : "full"),
+        as(groups.length > 1 ? `full:${shortHash(JSON.stringify(groups.map((g) => g.groupKey).sort()))}` : "full"),
         {},
-        { ledger: fullLedger, given: { groups: groups.length, incident: grouped.map((m) => m.firing) }, ...(propose && { runTools: propose }) },
+        { ledger: fullLedger, given: { incident: grouped.map((m) => m.firing) }, ...(propose && { runTools: propose }) },
       );
       // An alert that joined after the run began, also on a Pod that was lost, is not covered: `refresh` sees to it.
       const covered = full?.given?.incident ?? grouped.map((m) => m.firing);
@@ -1645,7 +1657,7 @@ export class TriageService {
       { firing, record: key },
       as,
       {},
-      { ledger, given: { groups: groups.length, incident: memberIds(incident) } },
+      { ledger, given: { incident: memberIds(incident) } },
     );
     // It goes on from the conclusion, so it is the primary's, whichever alert brings it about.
     let run: PhaseRun | undefined;
@@ -1665,7 +1677,7 @@ export class TriageService {
       this.o.log.warn({ firing, incident: id, reason: run.record.reason }, "triage: incident conclusion not updated");
       return false;
     }
-    const seen = run.given!.incident;
+    const seen = run.given?.incident ?? memberIds(incident);
     if (onlyAgentEvidence(ledger, citedIds(out))) out.confidence = "low";
     const unread = memory ? this.followUpUnread([memory], ledger) : await this.unread(groups.map((labels) => ({ labels })), ledger);
     const final = renderTriage({

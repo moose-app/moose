@@ -226,7 +226,17 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect(ran).toEqual(["SELECT first", "SELECT first", "SELECT full", "SELECT more"]);
   });
 
-  it("forgets the exact copies of a run that a deletion cancels, also when its messages are in another session", async () => {
+  it("ends what a completed event leaves open, also a run that could not have gone on", async () => {
+    const p = start(() => "hang");
+    await p.mention("Ev1", ASK_TS, "ask why");
+    await expect.poll(stored).toHaveLength(1);
+    await sql(url, "UPDATE runs SET resumable = false");
+    const id = (await sql(url, "SELECT id FROM inbox_events"))[0]!.id as string;
+    await p.db.transaction((tx) => p.sessionLog.done(tx, id));
+    expect((await runs())[0]).toMatchObject({ state: "cancelled" });
+  });
+
+  it.each([["cancels", undefined, "cancelled"], ["has start again", new Date(0), "queued"]] as const)("forgets the exact copies of a run that a deletion %s, also when its messages are in another session", async (_name, askedAt, state) => {
     const p = start(() => "hang");
     await p.alert("Ev1", ALERT_TS);
     await expect.poll(stored, { timeout: 10_000 }).toHaveLength(1);
@@ -239,12 +249,12 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await step.query("BEGIN");
     await step.query("UPDATE runs SET active_ms = 1");
     await step.query("INSERT INTO session_entries (session_id, kind, body, visibility, run_id, data, replay) SELECT session_id, kind, body, visibility, run_id, data, '{}' FROM session_entries WHERE kind = 'model'");
-    const erased = p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId: other, actor: "slack:U1", may: () => true, mayStop: () => true, event: "delete" }));
+    const erased = p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId: other, actor: "slack:U1", may: () => true, mayStop: () => true, event: "delete", ...(askedAt && { askedAt }) }));
     await expect.poll(async () => (await sql(url, "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length).toBe(1);
     await step.query("COMMIT");
     await step.end();
     await erased;
-    expect((await runs())[0]).toMatchObject({ state: "cancelled" });
+    expect((await runs())[0]).toMatchObject({ state });
     expect((await steps()).map((e) => e.replay)).toEqual([null, null]);
   });
 

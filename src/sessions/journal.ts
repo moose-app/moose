@@ -86,8 +86,8 @@ export async function transcriptOf(tx: Tx, runId: string): Promise<Transcript | 
   return rows[0] && { system: rows[0].system, steps: await stepsOf(tx, runId), activeMs: Number(rows[0].activeMs) };
 }
 
-/** In the transaction that ends the run or has it start again. */
-export const forgetReplay = (tx: Tx, runId: string) => pgTx(tx).query("UPDATE session_entries SET replay = NULL WHERE run_id = $1 AND replay IS NOT NULL", [runId]);
+/** In the transaction that ends the runs or has them start again. */
+export const forgetReplay = (tx: Tx, runs: string[]) => pgTx(tx).query("UPDATE session_entries SET replay = NULL WHERE run_id = ANY($1) AND replay IS NOT NULL", [runs]);
 
 export interface JournalOptions {
   run: { id: string; epoch: number };
@@ -140,7 +140,7 @@ export class SessionJournal implements RunJournal {
     const { id, epoch } = this.o.run;
     await this.write("restart", async (tx) => {
       await this.mine(tx, "from_seq = coalesce((SELECT max(seq) FROM session_entries WHERE run_id = $1), 0)", [id, epoch]);
-      await forgetReplay(tx, id);
+      await forgetReplay(tx, [id]);
     });
   }
 
