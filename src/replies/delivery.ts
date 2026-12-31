@@ -25,7 +25,9 @@ const LANE_BURST = 10;
 const MAX_ATTEMPTS = 20;
 const BACKOFF_MS = 30_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
-/** Rate limits do not count as attempts, so age ends them: a day-old reply is stale. */
+/** How soon a reply that a stop holds is tried again, for as long as the stop lasts. */
+const HELD_MS = 30_000;
+/** Rate limits do not count as attempts, so age ends them, counted from the last stop: a day-old reply is stale. */
 const MAX_RATE_LIMITED_AGE_MS = 24 * 3_600_000;
 
 export interface DeliveryOptions {
@@ -39,6 +41,7 @@ export interface DeliveryOptions {
   log: Pick<Logger, "info" | "warn" | "error">;
   leaseMs?: number;
   laneGapMs?: number;
+  heldMs?: number;
   laneBurst?: number;
 }
 
@@ -146,7 +149,7 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
       // One post when the hold ends, then the sustained rate: no burst.
       limited.full = until + (burst - 1) * gap;
       o.log.warn({ reply: reply.id, lane: name, retryAfterMs: e.retryAfterMs, error: e.message }, "reply rate limited");
-      if (Date.now() - reply.createdAt.getTime() > MAX_RATE_LIMITED_AGE_MS) return giveUp(c, `still rate limited a day after it was written: ${e.message}`);
+      if (Date.now() - (reply.heldAt ?? reply.createdAt).getTime() > MAX_RATE_LIMITED_AGE_MS) return giveUp(c, `still rate limited a day after it was written: ${e.message}`);
       return release(until, e.message);
     };
     const again = (error: string) => write((tx) => o.outbox.fail(tx, lease, { error, retryAt: retryAt(reply.attempts) }));
@@ -185,6 +188,7 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
       const e = err instanceof SendError ? err : new SendError((err as Error).message, "unsure");
       if (e.outcome === "rejected") return failed(c, e.message);
       if (e.outcome === "rate_limited") return rateLimited(e, failed);
+      if (e.outcome === "held") return write((tx) => o.outbox.release(tx, lease, { retryAt: new Date(Date.now() + (o.heldMs ?? HELD_MS)), error: e.message, held: true }));
       if (e.outcome === "retry") return reply.attempts < MAX_ATTEMPTS ? again(e.message) : failed(c, e.message);
       // The lease is left to lapse: the next claim searches for the marker first.
       o.log.warn({ reply: reply.id, error: e.message }, "reply may or may not have been posted");

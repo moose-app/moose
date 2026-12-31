@@ -5,7 +5,7 @@ import { loadConfig } from "../src/config/index.js";
 import { instants } from "../src/config/write-controls.js";
 import { createPortServer } from "../src/entries/http.js";
 import { createConfluence } from "../src/outbox/index.js";
-import type { JiraClient } from "../src/integrations/jira.js";
+import type { JiraApi } from "../src/integrations/jira.js";
 import type { OnyxClient } from "../src/integrations/onyx.js";
 import { checkWrite } from "../src/store/write-controls.js";
 import { API_PREFIX, createApi } from "../src/write-controls/api.js";
@@ -248,7 +248,7 @@ describe("the bot's Confluence client", () => {
 
 describe("the writes Moose does today", () => {
   const onyx = { upsert: vi.fn(), delete: vi.fn(), search: vi.fn() } as unknown as OnyxClient;
-  const jira = { findOpen: vi.fn(), create: vi.fn() } as unknown as JiraClient;
+  const jira = { findOpen: vi.fn(), create: vi.fn(), findByLabel: vi.fn(), me: vi.fn(), comments: vi.fn(), comment: vi.fn() } as unknown as JiraApi;
   const fetched = vi.fn(async () => new Response("{}"));
 
   it("are refused under a writes stop and without the database, while reads go on", async () => {
@@ -257,10 +257,13 @@ describe("the writes Moose does today", () => {
     const kb = gateOnyx(onyx, gate);
     const tickets = gateJira(jira, gate);
     const page = gateFetch(gate, "page", fetched as unknown as typeof fetch);
-    const writes = [() => kb.upsert({} as never), () => kb.delete("d"), () => tickets.create({} as never), () => page("https://x.example.com", { method: "POST" })];
+    const writes = [() => kb.upsert({} as never), () => kb.delete("d"), () => tickets.create({} as never), () => tickets.comment("1", [], "r"), () => page("https://x.example.com", { method: "POST" })];
     const reads = async () => {
       await kb.search("q" as never, 1 as never);
       await tickets.findOpen("P", "q", 1);
+      await tickets.findByLabel("l");
+      await tickets.me();
+      await tickets.comments("1", 0);
       await page("https://x.example.com", { method: "GET" });
     };
 
@@ -275,7 +278,7 @@ describe("the writes Moose does today", () => {
     s.db.down = true;
     for (const w of writes) await expect(w()).rejects.toThrow("cannot check");
     await reads();
-    for (const f of [onyx.upsert, onyx.delete, jira.create]) expect(f).not.toHaveBeenCalled();
+    for (const f of [onyx.upsert, onyx.delete, jira.create, jira.comment]) expect(f).not.toHaveBeenCalled();
     expect(fetched).toHaveBeenCalledTimes(2);
   });
 });
