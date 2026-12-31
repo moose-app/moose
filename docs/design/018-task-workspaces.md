@@ -1,6 +1,6 @@
 # Moose — Design 018: Tasks and workspaces
 
-Status: **Draft**, nothing built, partly replaced by [019](019-state-store-and-coding-runners.md) (§5 there lists what stays) · Date: 2026-12-22 · Builds on: 003 (S3 records and leases), 017 (requester identity) · Changes: 014's read-only rule, for coding tasks only (§8)
+Status: **Draft**, nothing built, partly replaced by [019](019-state-store-and-coding-runners.md) (§5 there lists what stays; §6 there returns to agent-sandbox and gVisor, with a workspace per session instead of per task) · Date: 2026-12-22 · Builds on: 003 (S3 records and leases), 017 (requester identity) · Changes: 014's read-only rule, for coding tasks only (§8)
 
 Moose should work like a teammate: take a task, do it, show the result, and handle the feedback. Today it can answer and investigate, but it has nowhere to work and forgets a run when its Pod restarts.
 
@@ -10,7 +10,7 @@ This design gives each task **its own computer** (a workspace) and **a durable r
 - [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) creates and manages workspaces as Pods, and [gVisor](https://gvisor.dev/) keeps the code in them away from the node's kernel.
 - Credentials never enter a workspace. A pull or merge request (PR below) is how work leaves it, and a person merges it.
 
-> **019:** this summary, the decisions below and §1–§2 are partly replaced: coding runs in a harness on a runner's host, with a fresh checkout per job.
+> **019:** this summary, the decisions below and §1–§2 are partly replaced: coding runs in a harness on a runner's host, with a fresh checkout per job. The later backend is 019 §6: a workspace per session.
 
 **What this document asks for:**
 
@@ -119,7 +119,7 @@ The executor sidecar stays for skill packs. Its commands are short, declared in 
 
 ## 5. Why these building blocks
 
-> **019:** replaced for the first backend, which runs on EC2 without agent-sandbox or gVisor.
+> **019:** replaced for the first backend, which runs on EC2 without agent-sandbox or gVisor. Both are the choice for the next one (019 §6).
 
 agent-sandbox and gVisor solve different problems. agent-sandbox **manages** the computer; gVisor **isolates** it.
 

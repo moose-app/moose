@@ -1,6 +1,6 @@
 # Moose — Design 015: Team connectors: site runners and peer agents
 
-Status: **Phases 1–2 built** (relay, peer module, triage consult, peers everywhere: Slack/O2/triage `ask_peer`, peer routes, shadow routing, peer images); phases 3–5 as §12 · Date: 2026-12-16 · Used by: 014 (Connected Moose: peers as capabilities and tool providers, §7 there) · Amends: 004 (§5.4)
+Status: **Phases 1–2 built** (relay, peer module, triage consult, peers everywhere: Slack/O2/triage `ask_peer`, peer routes, shadow routing, peer images); phases 3–5 as §12; principle 0 amended 2026-12-29 (delegating a triage), not built · Date: 2026-12-16 · Used by: 014 (Connected Moose: peers as capabilities and tool providers, §7 there) · Amends: 004 (§5.4)
 
 (v5, renumbered from the draft 013-peer-agents: the transport is a relay that peers dial out to, §5, after a survey of how products reach agents without inbound ports and a read of the team agents' source; the team side is a module of the skeleton they fork, §10. v6: site runners, §11. v7: triage consults a team's agent for code, configuration and docs, §3.3, because a triage comparison showed that is what the bot lacked on the alerts it lost most; site runners only where a data gap remains after that. v8: peers everywhere: Slack, O2 and triage runs consult through one `ask_peer`, delegate peers are router routes, shadow routing, peer images (§3.2, §6, §7, §12).)
 
@@ -18,6 +18,15 @@ The bot is meant to be the one entry point for every team: one alert triage for 
 ## 1. Principles
 
 0. **The bot triages; teams lend knowledge.** For work the bot owns (alert triage), the bot runs the investigation, with its own observed evidence. A team's agent answers what only the team knows (its code, configuration, docs) as cited peer evidence (§3.3), and a site runner (§11) gives the bot's runs a team's systems only where that is still not enough. The bot never hands its triage to a team's agent.
+
+   > **Amended 2026-12-29, not built:** a triage may be **delegated** to the agent of the team that owns the alert. A blind comparison showed that a team's agent does better on alerts that need the team's own knowledge. The bot stays the only way in and keeps the session.
+   >
+   > - Code picks the agent from the alert's channel or the service's owner; the router's model decides only when they do not.
+   > - Delegation is asynchronous and read-only. The team's answer is posted as written and attributed to it.
+   > - When the agent is offline, times out, declines or reaches no conclusion, the bot triages itself and says what was tried.
+   > - One triage per channel: the team turns off its agent's own replies there.
+   >
+   > Until it is built, consulting (§3.3) is the only use in triage. A team needs no agent of its own: its skills in the bot's triage are enough to start.
 1. **A peer is a black box.** The bot does not copy a peer's tools, prompts, databases or credentials. The team keeps ownership, and keeps its own Slack bot.
 2. **Peers dial out.** A team agent opens no inbound port for the bot: it connects out to one relay endpoint (§5). An agent that already serves A2A over HTTPS is called directly instead (§5.5).
 3. **One contract, one module.** Payloads are A2A-shaped objects (`kind`-tagged parts, `messageId`, `contextId`, `artifactId`), not yet validated against the v1.0 schema. Teams on the shared agent skeleton get the client by porting one module (§10).

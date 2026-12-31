@@ -1,6 +1,6 @@
 # Moose — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md); §6 is decided but not built · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
@@ -92,7 +92,7 @@ Rules:
 - A task has limits on cost, runs and age. A job to fix a failed CI run counts as started by the task's requester, and, like one started by review feedback, starts only while the branch head is the commit Moose published.
 - A job's state is in PostgreSQL, so a Moose restart does not stop a running job.
 
-**Accepted risk.** Two OS users are weaker isolation than 018's gVisor Pods: a job that escalates to root can read the runner's secrets and every repo mirrored on the host, and what a job manages to leave outside its own directories can reach later jobs. So only the operating team may start coding jobs, whether by request or by review feedback, only on its own repos, and hosts are rebuilt from a script on a schedule. Coding jobs are not offered to other teams until they run in a sandbox with gVisor or microVM isolation; [Agent Substrate](https://github.com/agent-substrate/substrate) is the intended one.
+**Accepted risk.** Two OS users are weaker isolation than 018's gVisor Pods: a job that escalates to root can read the runner's secrets and every repo mirrored on the host, and what a job manages to leave outside its own directories can reach later jobs. So only the operating team may start coding jobs, whether by request or by review feedback, only on its own repos, and hosts are rebuilt from a script on a schedule. Coding jobs are not offered to other teams until they run in a sandbox with gVisor or microVM isolation; [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) is the intended one (§6).
 
 **Review jobs** read a merge request and change nothing:
 
@@ -123,3 +123,35 @@ Rules:
 | §11 phases; §12 Q1 (which cluster) and Q5 (is S3 enough) | **Replaced**: EC2, and PostgreSQL now |
 | §12 Q2, Q4, Q6, Q7 | **Open** |
 | §12 Q3 (GitHub or GitLab first) | GitLab |
+
+## 6. After EC2: a workspace per session
+
+Decided 2026-12-29, not built. A fresh checkout per job is simple, but every follow-up and review round prepares the same environment again. The next backend gives a **session** its own workspace:
+
+- **The session stays in Moose.** Events, evidence, approvals and timers are in PostgreSQL. A workspace is a cache of files and tools: it sleeps while idle, is deleted when it expires, and is rebuilt from the session's records and the commit.
+- **At most one per session and kind of work** (triage, review, coding), never shared between sessions. The kind belongs to a run, a job and a workspace, not to the session. A read-only workspace is never made writable: a triage that leads to a fix gets a coding workspace as well.
+- **A job stays one execution.** Queue, leases, retries and publishing do not change. Each job starts from its target commit, without uncommitted changes or processes of the last one.
+- **agent-sandbox with gVisor** runs them, as 018 §5 proposed, one Pod and volume per workspace. Agent Substrate is not used: it packs many idle agents onto few machines, and Moose already waits without a process.
+- **All connections go out** from the workspace's side to Moose, so a workspace can stand in a private network.
+
+The service that creates and wakes these workspaces is not part of this repository. This repository keeps the registered runners of §4, with a fresh directory per job, and needs these first:
+
+1. The session event log, written by every entry, and agent runs that continue from their last recorded step. Until then there is nothing to rebuild a workspace from.
+2. The kind of work on runs and jobs, and a record per workspace: session, kind, template version, commit, state, audience, expiry.
+3. The runner protocol as a versioned JSON Schema, with the workspace's id in a job.
+
+Review moves first, because it runs no code of the merge request. Coding moves once isolation and recovery are proven, and only then opens to other teams.
+
+### Whose runners, and where
+
+Proposed 2026-12-30, not built. Today a runner is matched by the kind of job and the code host. With more than one team or network, a registered runner also gets:
+
+| Field | Meaning |
+|---|---|
+| team | The one team whose sessions it serves. Jobs on one host share a system user, so a host is never shared between teams |
+| location | The data center or region it stands in, for work that can only be done there |
+| labels | What it can reach, such as a private network |
+
+- An administrator sets these in Moose's configuration. A runner does not report its own, or one that was taken over could attract other teams' work.
+- Code turns the session's context into conditions, and any free runner that meets them claims the job. The model does not choose a runner. With no match the job waits, with the reason shown; it never falls back to weaker isolation.
+- A team's skills stay in Git, pinned by commit. Moose's agent reads their text; their scripts run in the workspace. A skill brings no tool, permission or credential.
