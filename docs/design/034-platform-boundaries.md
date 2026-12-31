@@ -1,0 +1,262 @@
+# Moose — Design 034: What belongs in Moose, and where work runs
+
+Status: **proposed**, nothing here is built unless it says so · Date: 2026-12-31 · Builds on: 019 (inbox, jobs), 023 (action types), 026 (extensions), 033 (session log) · Amends: 006, 019 §2, 023 §3 and §4, 032 (§9 below)
+
+Moose is a platform for agents that do a team's work. Its core takes events in, decides who handles them, schedules and limits the work, and sends results out. How a team triages an alert or when it wants a ticket is not the platform's business.
+
+The code has drifted from that. [AGENTS.md](../../AGENTS.md) says that how a team wants requests handled is a skill pack. But only a mention can be routed to something configured. An alert post goes from `src/entries/slack.ts` straight to `src/triage/`, so whatever should happen after an alert had to be written in `src/`. Tickets for faulty alert rules (032) are the latest example: a policy, its configuration and three tables in the core, for one scenario.
+
+This design draws two lines and adds the few parts that let a scenario live outside.
+
+## 1. Decisions
+
+| # | Decision |
+|---|---|
+| B1 | The core has no scenario. A scenario is an **agent definition** in the deployment's configuration and the **skill packs** it names. |
+| B2 | Moose's own process, the **Runtime**, decides and remembers. Commands, repository code and a tenant's own tools run in a **workspace**. The core knows the workspace's interface, never its back end. |
+| B3 | An event goes to **every** agent that subscribes to it, once each. A mention still gets one route. |
+| B4 | A model decides whether something should be done. Code decides whether it may be, and does it: a write of Moose's own is a proposal (§5), never an ordinary tool. |
+| B5 | A skill pack brings steps, knowledge and scripts. It brings no permission: events, tools, limits and credentials are in the agent definition, which whoever runs Moose reviews. |
+| B6 | A test keeps the core from importing scenarios. Today's violations are a list that may only get shorter. |
+| B7 | Scenarios move one at a time, each compared with what it replaces before the old code is deleted. |
+
+## 2. The two lines
+
+**Platform or scenario?** Would another team want this done differently? Then it is a scenario. Would every team need it, and need it to be right? Then it is the platform.
+
+**Runtime or workspace?** Does it run code or commands that Moose did not ship, or read files of a repository? Then a workspace. Does it hold the record, or a credential of Moose's own? Then the Runtime.
+
+| | Runtime | Workspace |
+|---|---|---|
+| **Platform** (this repository) | entries, inbox, subscriptions, sessions, runs, queue, timers, guards, approvals, stops, delivery | the executor, the runners, the harness adapter |
+| **Scenario** (outside) | agent definitions, the text of skills, output schemas | scripts of skills, a tenant's tools ([035](035-tools-and-credentials.md)), the repository and its tests |
+
+What must hold whatever a model says stays in code: at most one ticket, a limit per day, who may start work, stops, redaction, audience. A skill can ask for these, not guarantee them.
+
+**Where the model's loop runs** does not change. Triage and chat loop in the Runtime and send single calls out. A coding or review job loops inside the workspace, in its harness.
+
+| Workspace | For | State |
+|---|---|---|
+| Command sandbox | one command of a skill pack, a new sandbox each time | built (`src/sandbox/`, `executor/`) |
+| Read-only investigation | reading code across repositories | not built |
+| Coding, review | a job with a harness or a review engine | built on registered hosts and Pods (019, 021) |
+
+A VM, gVisor or a microVM is another way to provide one of these. It takes calls or jobs in the same form, so no agent definition and no skill names it. **A workspace is a cache:** conclusions, evidence and patches go back to the Runtime when the call or job ends.
+
+**Where scenario code goes:** a script in a skill pack first; an MCP server if it needs a service of its own; an extension (026) only if it must run in Moose's process.
+
+## 3. Agent definitions
+
+```yaml
+agents:
+  alert-rule-ticket:
+    description: Files a ticket when an alert rule is at fault
+    on:
+      - event: run.completed
+        where: { agent: triage, output.verdict: false_positive, output.confidence: high }
+        channels: [C0000000A]
+        delayMinutes: 10
+    packs: [alert-rule-ticket]
+    mcp: [o2]
+    workspace: command            # none | command | investigate | code | review
+    chain: agent
+    budget: { maxSteps: 20, wallClockSec: 300 }
+    reply: thread                 # none | thread
+    actions:
+      create_ticket:
+        mode: shadow              # shadow | auto | ask
+        project: OPS
+        labels: [alert-rule]
+        key: { from: event.alert.name, patterns: ["[*]_{rule}"] }
+        requires: [{ pack: alert-rule-ticket, command: replay-rule }]
+        maxPerDay: 5
+```
+
+- **A route is an agent definition without `on`.** `routes.<name>` keeps working and is read as one; its keys are public.
+- **`where`** compares named fields with values, all of which must match. No expressions and no code: what needs judgment is the agent's to judge. A field that the event's schema does not have stops the start.
+- **Output** has a JSON Schema from the pack, as a routine's classify step has today. A `where` on another agent's `output` is checked against it.
+- Startup refuses an unknown pack, server, event or action, a `workspace` nothing provides, and `requires` that names a command its pack does not declare.
+- Packs are versioned as today (`metadata.version`), and a run records the versions it used.
+
+## 4. Events and subscriptions
+
+An entry checks the signature, turns what arrived into an event and stores it. It knows no scenario.
+
+| Event | From | Today |
+|---|---|---|
+| `slack.mention`, `slack.dm` | Slack | routed (one route) |
+| `alert.posted`, `alert.resolved` | an alert post in Slack | goes to triage alone |
+| `gitlab.comment`, `github.comment`, `*.merge_request` | webhooks | comments that mention the bot; new commits are polled by review |
+| `jira.labeled` | a poll of the changelog | not built |
+| `job.completed` | the queue | built as `job_done`, to one handler per kind |
+| `run.completed`, `run.rated` | an agent's run, a person's rating | not built; triage tells one observer |
+
+**Handing out.** The transaction that stores an event also stores one delivery per matching agent, in the inbox, with the key `<event>:<agent>`. So each agent gets an event once, also when it is delivered again, and one that fails holds back no other: each delivery has an inbox session of its own, as an alert has today, and is linked to the thread's session. A rolling update may match with old and new definitions; the key still allows one run per agent.
+
+**Several agents on one event** do not know of each other. One may file a ticket and another prepare a fix. When only one of them should act, that is one decision, so it is one agent with both skills. Two things need care:
+
+- **Replies.** At most one agent per event and place has `reply: thread`; startup refuses two whose filters can both match. The others speak through what they do.
+- **The same change.** An action's key (§5) is per target, not per agent, so two agents that want the same ticket get one.
+
+**`run.completed`** carries agent, run, session, state, the structured output and the event that started the run. It is stored in the transaction that stores the result (033 §4, step 6). It is sent once the agent has its final answer, so triage's first look sends none. A later answer about the same thing, as from `triage again`, is an event of its own and names the one it replaces. **Private runs send none** (033 §2).
+
+- **No loops.** An event carries its depth. An agent gets no event that its own run caused, and nothing is handed out beyond depth 3.
+- **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. The timers exist, but nothing handles their events, and an event without a handler holds back its session. That comes first (033 §6 needs it too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code drops the delivery if a newer `run.completed` has replaced its event, or a person rated the answer as wrong.
+
+**Not subscriptions:** alert admission and the O2 panel answer a waiting caller, so they stay calls.
+
+## 5. Writes are proposals
+
+023 makes an action a registered type with frozen parameters, checked and executed by code. `create_ticket`, `comment_ticket` and `start_code_job` become such types, run by the bot (`by: "bot"`). Phase 1 of 023 is not built and comes first.
+
+One thing is new: **an action may need no person.** 023 always waits for one. The agent definition says how each type is handled:
+
+| `mode` | |
+|---|---|
+| `shadow` (default) | checked and recorded; nothing is done |
+| `ask` | a card, as in 023 |
+| `auto` | done at once, within the limits |
+
+`auto` is only for types that say they allow it. A production action never does, so for a Deployment's restart it stops the start. Whatever the mode, code:
+
+- asks the stop switch, as every write does today; `start_code_job` asks for freezes too, and in `auto` it needs an event caused by a person who may start jobs (019 §4), such as the label in §9;
+- applies `maxPerDay` and the project, repository and labels of the definition, which the model cannot name;
+- builds **the key** from the event, not from the model's text, so that one rule gets one ticket. The patterns are those of `src/rule-tickets/rules.ts`, matched in linear time; they know no alerts and move to the core;
+- checks **`requires`**: the named command ran in this run and exited with 0. This is how a scenario makes a check binding without its rule being in the core;
+- redacts the text and makes it plain, adds the audit entry, and executes it once.
+
+Creating an issue once is built (`src/tickets/`) and has no caller. The type calls it.
+
+## 6. Data for the workspace
+
+A check often needs data that the Runtime queries with its own credential, and a script that works on it in a sandbox. Passing it through the model costs tokens, is cut at `agent.toolOutputChars` (16,000), and lets the model change it.
+
+So a read tool's call may name a file: `save_as: "before.json"`. The Runtime stores the result for the run and gives the model the name, size and first lines. `run_skill_command` gets `files: ["before.json"]`, and the sandbox finds them under `/work`. The executor's API takes files already; the tool the model gets does not offer them.
+
+- **What a file holds:** the tool, **the arguments that ran**, the time, and the result, redacted by the tool guard but not cut. A script can so check that it was given the query it needs. The files of one command are at most 4 MB together, which is the executor's limit. A result over that is an error, never a shorter file.
+- Files belong to the run and are deleted with it. They have the run's audience.
+- Output of a command can be kept as a file in the same way.
+- A run that goes on after a lost Pod (033) needs them again, so they go to the object storage that run records use today. 033 has no place for them yet.
+
+## 7. One kind of job
+
+`src/job-queue/protocol.ts` fixes three kinds, `code`, `review` and `command`, and the table's `CHECK` repeats them. `command` is one scenario, a question about a merge request. A new scenario would need a change of the protocol, the queue, the table and the runner.
+
+```ts
+interface JobSpec {
+  template: string;                       // "code", "review": what the runner provides; its own configuration says how
+  repo?: { name: string; commit: string }; // a name the runner knows, never a URL
+  instruction: string;
+  inputs: { path: string; content: string }[];
+  packs: { name: string; version: string }[];
+  output: { patch: boolean; schema?: Json };
+  limits: { wallClockSec: number; maxTurns: number; maxCostUsd: number };
+  workspaceId?: string;                   // for a back end that keeps one per session
+  traceparent?: string;
+}
+```
+
+- A runner claims by template. Its own configuration still names repositories, commands and limits, and it refuses what goes beyond them.
+- What happens with the result is not the queue's: `job.completed` goes to whoever started the job. Checking a patch and opening a merge request, and checking lines before a comment is posted, stay in the core, because they are what lets a result out.
+- The protocol gets a version and a JSON Schema, so that a back end in another language can be tested against it. Old kinds are accepted for one release: runners and Moose are not upgraded together.
+
+## 8. Where each module goes
+
+| Module (lines) | Stays in the core | Leaves |
+|---|---|---|
+| `rule-tickets` (757) | the linear patterns | everything else (§9) |
+| `tickets`, `replies` | all | |
+| `incident-record` (880), `handover` (700) | the record and who is responsible, as task data | the drafts' prompts and form |
+| `skills` (1,749) | the clients they call, saving to the knowledge base as an action | prompts and steps |
+| `review` (1,862) | which lines may be commented on, posting once, resolving | when to review, what is worth saying |
+| `code-changes` (1,027) | patch checks, the publisher | when to start, the prompt |
+| `triage` (4,214) | reading an alert post, one handling per firing, grouping, numbered evidence, one reply per thread | phases, questions, verdicts, the output schema, the reply's form |
+| `admission` (2,469) | decided on its own: it must answer in seconds and is no agent | |
+| `routines`, `catalog`, `actions` | all; the routines' triage digest leaves with triage | |
+
+**The test.** It reads the imports of `src/` and fails when a file outside the scenario directories (`triage`, `rule-tickets`, `admission`, `review`, `code-changes`, `incident-record`, `handover`, `skills`) imports from one. `evalset` is a command of its own and is left out. Today 25 files do. Among them are `inbox/context.ts`, which knows triage's commands, and `actions/card.ts`, which takes a text helper from triage's rendering. The list is in the test; a file that no longer belongs on it fails the test too, and a new one needs a change of this design.
+
+## 9. Worked through: tickets for faulty alert rules
+
+| # | What happens | Where |
+|---|---|---|
+| 1 | An alert is posted; triage runs and answers `false_positive` | Runtime |
+| 2 | `run.completed` matches `alert-rule-ticket`; a timer waits 10 minutes | Runtime |
+| 3 | Nobody contradicted it: the agent runs. It reads the rule and judges whether the rule is at fault | Runtime |
+| 4 | `replay-rule plan` turns the rule into the range queries to make | command sandbox |
+| 5 | The agent makes them through MCP, each saved as a file | Runtime |
+| 6 | `replay-rule check` compares the files' arguments with the plan and computes the result. It exits with 0 only if the rule fires | command sandbox |
+| 7 | The agent proposes `create_ticket` with its text | Runtime |
+| 8 | Code checks key, limit, `requires` and stops, creates the issue once and tells the thread | Runtime |
+| 9 | Later: an SRE adds the label, `jira.labeled` starts another agent, which proposes `start_code_job` | Runtime, then a coding workspace |
+
+"Fix it directly" is a second definition on the same event. Neither names the other.
+
+**What changes in 032**
+
+| 032 | Now |
+|---|---|
+| K3: code decides from structured fields and its own replay; the model never calls Jira | **In part.** The model decides whether the rule is at fault and proposes. Code still files, and still only within the limits |
+| K1, K2, K4 to K9 | Kept, as limits, keys and skills |
+| K10: no ticket unless the replay reproduces the firing | Kept through `requires`. The replay is now the pack's, run on data that code fetched |
+| §2: `rule_fault` in triage's schema | Goes. The new agent judges it, at the price of one more run per false positive |
+| §3: `src/rule-tickets/replay.ts` | Becomes the pack's script, with its tests |
+| §9: `TriageObserver`, `ruleTickets`, `src/config/rule-tickets.ts` | Go. `run.completed` and the agent definition replace them |
+| §9: `rule_firings`, `rule_tickets`, `rule_overturns` | Dropped a release after the code. Replaying a **new** rule on earlier firings (032 §6) needs their history: §13 |
+| §11, phase 1b | The policy is not built in the core. What 1b has built stays |
+
+The model's judgment varies more than code's. That is why the shadow of 032 keeps running until both have been compared.
+
+## 10. With 033
+
+- Subscriptions and `run.completed` need the inbox and, for the result's transaction, 033 step 1. Until then the event is stored after triage's answer, with the run's record as its key, and a Pod lost in between loses it. That is no worse than the observer today.
+- A delivery is an inbox event, so a run it starts has an `origin` and goes on as 033 says.
+- An action or job that a run waits for needs 033 step 3. Nothing here waits: the run ends after proposing, and `job.completed` starts a new one.
+- Triage is taken apart after 033 step 4, so that its state moves once.
+
+## 11. Phases
+
+| Phase | Adds | Tests | Done when |
+|---|---|---|---|
+| 0 | the import test and its list | a new import from a scenario fails; a stale entry fails | it runs in CI |
+| 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as` | two agents each get an event once with two replicas and a redelivery; one fails, the other does not; no loop; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
+| 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused | shadow proposals are recorded |
+| 3 | the pack for 032, in shadow beside the old one | the old replay's tests pass on the script; an altered or missing file is refused | for two weeks and at least 20 false positives, both agree on at least 90%, and a person has judged each difference. Then `src/rule-tickets` is deleted |
+| 4 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
+| 5 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose |
+| 6 | triage | the evaluation set, before and after | no worse on a set that people labelled, and the list is empty but for admission |
+
+**Accepted when**
+
+1. A second scenario on the same event, "prepare a fix for the rule", is added with configuration and a pack, and `src/` does not change.
+2. The command sandbox or a job's back end is replaced by another, and no agent definition or skill changes.
+
+## 12. Failures
+
+| What fails | Then |
+|---|---|
+| Database | nothing is handed out; the entry answers with an error and the sender tries again, as today |
+| One agent's run | its delivery is tried again, then dead; the others are not affected |
+| A pack does not load | its agent is off and logged, its deliveries wait; the others run |
+| Command sandbox | the command fails, so `requires` is not met and nothing is written |
+| A definition is removed | its waiting deliveries and timers end as dropped, and are counted |
+
+`moose_agent_deliveries_total{agent, event, outcome}` counts them; `moose_actions_total{type, mode, outcome}` counts proposals.
+
+## 13. Alternatives and open questions
+
+**Not chosen**
+
+- **A workflow engine.** Steps in configuration would be a second programming language. Order and judgment are the skill's; what must hold is the platform's.
+- **A list of observers in triage.** It turns the dependency round, but each scenario is still code in the core.
+- **Each scenario as an extension.** It would move the code, not the coupling: a release of code for each change of a team's process.
+- **The router's model picks one agent per event.** It would run for every alert, and a wrong pick would be silent.
+
+**Open**
+
+1. **History of firings.** 032 §6 replays a new rule on earlier false and real firings. A general query over past `run.completed` events would serve it, for as long as sessions are kept (180 days). To settle before phase 2 of 032.
+2. **The share of agreement in phase 3** (90%) and the number of cases are guesses. How many false positives are there in two weeks?
+3. **Definitions in one file or one each?** One each would let a team own its own, but who reviews `actions` then?
+4. **Example packs.** Should this repository have any, outside `src/`, so that a new deployment starts with a working triage once phase 6 is done?
+
+**To correct when it is built:** AGENTS.md (layout, "New capabilities are new code skills", the vocabulary for agent, event and workspace), 023 §3 and §4 (an action without a person), 019 §2 (kinds), 006 (entry and output), 032 as in §9, `docs/how-it-works.html`, `docs/architecture.json`.
