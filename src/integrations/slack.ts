@@ -33,6 +33,8 @@ export interface ChannelInfo {
   id: string;
   name: string;
   kind: ChannelKind;
+  /** People of another company read it, or are invited to (Slack Connect). */
+  shared?: boolean;
 }
 
 export interface SlackReader {
@@ -200,7 +202,7 @@ export interface SlackWebApi {
       response_metadata?: { next_cursor?: string };
     }>;
     info(a: { channel: string }): Promise<{
-      channel?: { id?: string; name?: string; is_private?: boolean; is_im?: boolean; is_mpim?: boolean };
+      channel?: { id?: string; name?: string; is_private?: boolean; is_im?: boolean; is_mpim?: boolean; is_ext_shared?: boolean; is_pending_ext_shared?: boolean };
     }>;
   };
   users: {
@@ -401,7 +403,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
             : c.is_private
               ? "private"
               : "public";
-        return { id: c?.id ?? channel, name: c?.name ?? channel, kind };
+        return { id: c?.id ?? channel, name: c?.name ?? channel, kind, ...((c?.is_ext_shared || c?.is_pending_ext_shared) && { shared: true }) };
       } catch (err) {
         // Describing a private channel, DM or group DM needs groups:read / im:read / mpim:read, and a
         // channel the bot is not in is "not found". Report "unknown" so the skill can answer helpfully. A

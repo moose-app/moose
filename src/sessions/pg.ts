@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { pgTx } from "../db/index.js";
+import { jsonb } from "../db/json.js";
 import type { Json, Tx } from "../store/index.js";
 import { KeyTaken, type Sessions } from "../store/sessions.js";
 import { mayQuote, type Audience } from "./visibility.js";
 
 // Sessions in PostgreSQL (docs/design/019 §2): the store contract, plus merging and the session body.
 
+/** After a session's last entry. */
 export const RETENTION_DAYS = 180;
-/** Entries one purge deletes, so that a backlog stays within the statement timeout. */
+/** Rows one purge looks at, so that a backlog stays within the statement timeout. */
 export const PURGE_BATCH = 1000;
 
 export interface NewEntry {
@@ -17,16 +19,38 @@ export interface NewEntry {
   kind: string;
   body: Json;
   visibility: Audience;
+  /** Made from the source's own id: writing it again changes nothing. */
+  dedupeKey?: string;
+  runId?: string;
+  /** For the run's own code: no read here returns it. */
+  data?: Json;
+  /** When what it belongs to was asked. */
+  askedAt?: Date;
 }
 
-export interface Entry extends NewEntry {
+export interface Entry extends Pick<NewEntry, "sessionId" | "key" | "kind" | "body" | "visibility" | "runId"> {
   at: Date;
+}
+
+export interface Erase {
+  /** Under the session's lock, before anything is deleted: the reason to refuse, if any. */
+  first?: (root: string, keys: string[]) => Promise<string | undefined>;
+  /** The command's event. Handled again, it deletes nothing more. */
+  event?: string;
+  /** When the command arrived: what was asked after it stays. Without it, everything goes. */
+  askedAt?: Date;
+}
+
+/** Where a purge goes on: the last old entry it looked at. */
+export interface PurgeCursor {
+  at: string;
+  seq: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A session and those merged into it. */
-const TREE = `WITH RECURSIVE tree AS (
+export const TREE = `WITH RECURSIVE tree AS (
   SELECT id FROM sessions WHERE id = $1
   UNION SELECT s.id FROM sessions s JOIN tree t ON s.merged_into = t.id
 )`;
@@ -66,12 +90,12 @@ export class PgSessions implements Sessions {
   }
 
   async unbind(tx: Tx, sessionId: string, key: string) {
-    const id = await this.follow(tx, sessionId, "FOR SHARE");
+    const id = (await this.lock(tx, "SHARE", async () => ({ ids: await this.wayUp(tx, sessionId) }))).ids.at(-1);
     if (id) await pgTx(tx).query("DELETE FROM session_keys WHERE key = $1 AND session_id = $2", [key, id]);
   }
 
   async keys(tx: Tx, sessionId: string) {
-    const id = await this.follow(tx, sessionId, "");
+    const id = await this.follow(tx, sessionId);
     if (!id) return [];
     const { rows } = await pgTx(tx).query<{ key: string }>("SELECT key FROM session_keys WHERE session_id = $1 ORDER BY key", [id]);
     return rows.map((r) => r.key);
@@ -79,7 +103,7 @@ export class PgSessions implements Sessions {
 
   /** The session that now stands for this one: itself unless merged. Unknown session: an error. */
   async current(tx: Tx, sessionId: string): Promise<string> {
-    return known(await this.follow(tx, sessionId, ""), sessionId);
+    return known(await this.follow(tx, sessionId), sessionId);
   }
 
   /** `current`, and no merge or undo of it until this transaction ends: for a record kept under the session's id. */
@@ -133,38 +157,70 @@ export class PgSessions implements Sessions {
   async append(tx: Tx, e: NewEntry): Promise<void> {
     const current = await this.lockCurrent(tx, e.sessionId);
     if (e.key !== undefined && (await this.find(tx, e.key)) !== current) throw new Error(`session key is not this session's: ${e.key}`);
-    await pgTx(tx).query("INSERT INTO session_entries (session_id, key, kind, body, visibility) VALUES ($1, $2, $3, $4, $5)", [
-      // With its key, so that undoing a merge finds it.
-      e.key === undefined ? e.sessionId : current, e.key ?? null, e.kind, JSON.stringify(e.body), JSON.stringify(e.visibility),
-    ]);
+    // With its key, so that undoing a merge finds it.
+    await this.insert(tx, { ...e, sessionId: e.key === undefined ? e.sessionId : current });
+  }
+
+  /** `append` for a caller that holds the session (`holdAll`). */
+  async insert(tx: Tx, e: NewEntry): Promise<void> {
+    await pgTx(tx).query(
+      `INSERT INTO session_entries (session_id, key, kind, body, visibility, dedupe_key, run_id, data, asked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
+      [
+        e.sessionId, e.key ?? null, e.kind, jsonb(e.body), JSON.stringify(e.visibility),
+        e.dedupeKey ?? null, e.runId ?? null, e.data === undefined ? null : JSON.stringify(e.data), e.askedAt ?? null,
+      ],
+    );
   }
 
   /**
-   * The unexpired entries that may be quoted at `destination`, oldest first. This and `outline` are the only reads of
-   * the body, so a caller cannot see what its audience may not.
+   * The sessions of these keys, by key, and `ids` with those they were merged into, held against a merge, its undo and a
+   * deletion until this transaction ends. A key without a session is left out.
    */
-  async history(tx: Tx, sessionId: string, destination: Audience): Promise<Entry[]> {
+  async holdAll(tx: Tx, keys: readonly string[], ids: readonly string[] = []): Promise<Map<string, string>> {
+    const at = await this.lock(tx, "SHARE", async () => {
+      const { rows } = await pgTx(tx).query<{ key: string; session_id: string }>("SELECT key, session_id FROM session_keys WHERE key = ANY($1) ORDER BY key", [keys]);
+      const own: string[] = [];
+      for (const id of new Set(ids)) own.push(...(await this.wayUp(tx, id)));
+      return { ids: [...rows.map((r) => r.session_id), ...own], byKey: new Map(rows.map((r) => [r.key, r.session_id])) };
+    });
+    return at.byKey;
+  }
+
+  /** Whether a deletion under one of these keys came after `askedAt`. Ask while holding their sessions. */
+  async erased(tx: Tx, keys: readonly string[], askedAt: Date): Promise<boolean> {
+    return !!(await pgTx(tx).query("SELECT 1 FROM session_erasures WHERE key = ANY($1) AND asked_at > $2 LIMIT 1", [keys, askedAt])).rowCount;
+  }
+
+  /**
+   * The entries that may be quoted at `destination`, oldest first; with `limit`, of the newest so many. This and
+   * `outline` are the only reads of the body, so a caller cannot see what its audience may not.
+   */
+  async history(tx: Tx, sessionId: string, destination: Audience, limit?: number): Promise<Entry[]> {
     const root = await this.current(tx, sessionId);
-    const { rows } = await pgTx(tx).query<{ session_id: string; key: string | null; kind: string; body: Json; visibility: Audience; created_at: Date }>(
-      `${TREE} SELECT session_id, key, kind, body, visibility, created_at FROM session_entries
-       WHERE session_id IN (SELECT id FROM tree) AND created_at > now() - make_interval(days => $2) ORDER BY seq`,
-      [root, RETENTION_DAYS],
+    const { rows } = await pgTx(tx).query<{ session_id: string; key: string | null; kind: string; body: Json; visibility: Audience; run_id: string | null; created_at: Date }>(
+      `${TREE} SELECT session_id, key, kind, body, visibility, run_id, created_at FROM session_entries
+       WHERE session_id IN (SELECT id FROM tree) ORDER BY seq DESC LIMIT $2`,
+      [root, limit ?? null],
     );
     return rows
+      .reverse()
       .filter((r) => mayQuote(r.visibility, destination))
-      .map((r) => ({ sessionId: r.session_id, ...(r.key !== null && { key: r.key }), kind: r.kind, body: r.body, visibility: r.visibility, at: r.created_at }));
+      .map((r) => ({
+        sessionId: r.session_id, ...(r.key !== null && { key: r.key }), kind: r.kind, body: r.body, visibility: r.visibility, ...(r.run_id !== null && { runId: r.run_id }), at: r.created_at,
+      }));
   }
 
   /**
-   * The newest unexpired entries, oldest first, without the body of those that may not be quoted at `destination`:
-   * for a reader who is told that something is hidden.
+   * The newest entries, oldest first, without the body of those that may not be quoted at `destination`: for a reader
+   * who is told that something is hidden.
    */
   async outline(tx: Tx, sessionId: string, destination: Audience, limit: number): Promise<{ kind: string; at: Date; body?: Json }[]> {
     const root = await this.current(tx, sessionId);
     const { rows } = await pgTx(tx).query<{ kind: string; body: Json; visibility: Audience; created_at: Date }>(
       `${TREE} SELECT kind, body, visibility, created_at FROM session_entries
-       WHERE session_id IN (SELECT id FROM tree) AND created_at > now() - make_interval(days => $2) ORDER BY seq DESC LIMIT $3`,
-      [root, RETENTION_DAYS, limit],
+       WHERE session_id IN (SELECT id FROM tree) ORDER BY seq DESC LIMIT $2`,
+      [root, limit],
     );
     return rows.reverse().map((r) => ({ kind: r.kind, at: r.created_at, ...(mayQuote(r.visibility, destination) && { body: r.body }) }));
   }
@@ -193,58 +249,114 @@ export class PgSessions implements Sessions {
   }
 
   /**
-   * A user's request to delete the body: of this session and of all merged with it, recorded under `actor`. Returns how
-   * many entries; undefined, with nothing deleted, when `may` refuses the audience of one.
+   * A user's request to delete the body: of this session and of all merged with it, recorded under `actor` for each of
+   * its keys. Returns how many entries; or why not, with nothing deleted: `audience` when `may` refuses that of one,
+   * else what `first` says.
    */
-  async erase(tx: Tx, sessionId: string, actor: string, may: (source: Audience) => boolean = () => true): Promise<number | undefined> {
+  async erase(tx: Tx, sessionId: string, actor: string, may: (source: Audience) => boolean = () => true, o: Erase = {}): Promise<{ entries: number } | { refused: string }> {
+    const db = pgTx(tx);
     const root = await this.lockRoot(tx, sessionId);
+    const keys = await this.keys(tx, root);
+    if (o.event !== undefined && (await db.query("SELECT 1 FROM session_erasures WHERE event = $1 AND key = ANY($2) LIMIT 1", [o.event, keys])).rowCount) return { entries: 0 };
     // Under the lock: no append slips in between the check and the delete.
-    if (!(await this.audiences(tx, root)).every(may)) return undefined;
-    const { rowCount } = await pgTx(tx).query(`${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree)`, [root]);
-    await pgTx(tx).query("INSERT INTO session_erasures (session_id, erased_by, entries) VALUES ($1, $2, $3)", [root, actor, rowCount ?? 0]);
-    return rowCount ?? 0;
-  }
-
-  /** Deletes up to `limit` entries past RETENTION_DAYS. */
-  async purge(tx: Tx, limit = PURGE_BATCH): Promise<number> {
-    const { rowCount } = await pgTx(tx).query(
-      "DELETE FROM session_entries WHERE seq IN (SELECT seq FROM session_entries WHERE created_at <= now() - make_interval(days => $1) LIMIT $2)",
-      [RETENTION_DAYS, limit],
+    if (!(await this.audiences(tx, root)).every(may)) return { refused: "audience" };
+    const refused = await o.first?.(root, keys);
+    if (refused !== undefined) return { refused };
+    const { rowCount } = await db.query(
+      `${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree) AND ($2::timestamptz IS NULL OR coalesce(asked_at, created_at) <= $2)`,
+      [root, o.askedAt ?? null],
     );
-    return rowCount ?? 0;
+    const entries = rowCount ?? 0;
+    await db.query(
+      `INSERT INTO session_erasures (session_id, erased_by, entries, key, event, asked_at)
+       SELECT $1, $2, $3, k, $5, coalesce($6, clock_timestamp()) FROM unnest($4::text[]) k`,
+      [root, actor, entries, keys.length ? keys : [null], o.event ?? null, o.askedAt ?? null],
+    );
+    return { entries };
   }
 
   /**
-   * The session standing for `sessionId`, locked alone: appends and merges of its tree wait. Locking the way up to it
-   * would take rows in the opposite order to an unmerge, and deadlock.
+   * Deletes all entries of the sessions, merged ones counted as one, whose newest is past RETENTION_DAYS. Looks at the
+   * `limit` oldest entries after `from`; `next` is where to go on, undefined when there are no more. Old entries of a
+   * session still in use are passed over, so a pass ends whatever they are.
    */
+  async purge(tx: Tx, limit = PURGE_BATCH, from: PurgeCursor = { at: "-infinity", seq: "0" }): Promise<{ deleted: number; next?: PurgeCursor }> {
+    const db = pgTx(tx);
+    // Compiling the recursive query takes longer than running it.
+    await db.query("SET LOCAL jit = off");
+    const { rows } = await db.query<{ deleted: number; looked: number; at: string | null; seq: string | null }>(
+      `WITH RECURSIVE old AS MATERIALIZED (
+         SELECT session_id, created_at, seq FROM session_entries
+         WHERE created_at <= now() - make_interval(days => $1) AND (created_at, seq) > ($3::timestamptz, $4::bigint)
+         ORDER BY created_at, seq LIMIT $2
+       ), up AS (
+         SELECT id, merged_into FROM sessions WHERE id IN (SELECT session_id FROM old)
+         UNION SELECT s.id, s.merged_into FROM up JOIN sessions s ON s.id = up.merged_into
+       ), tree AS (
+         SELECT id AS root, id FROM up WHERE merged_into IS NULL
+         UNION ALL SELECT tree.root, s.id FROM tree JOIN sessions s ON s.merged_into = tree.id
+       ), quiet AS (
+         SELECT root FROM tree GROUP BY root
+         HAVING NOT bool_or(EXISTS (SELECT 1 FROM session_entries e WHERE e.session_id = tree.id AND e.created_at > now() - make_interval(days => $1)))
+       ), gone AS (
+         DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree WHERE root IN (SELECT root FROM quiet)) RETURNING 1
+       )
+       SELECT (SELECT count(*) FROM gone)::int AS deleted, (SELECT count(*) FROM old)::int AS looked, l.created_at::text AS at, l.seq
+       FROM (SELECT 1) one LEFT JOIN (SELECT created_at, seq FROM old ORDER BY created_at DESC, seq DESC LIMIT 1) l ON true`,
+      [RETENTION_DAYS, limit, from.at, from.seq],
+    );
+    const r = rows[0]!;
+    return { deleted: r.deleted, ...(r.looked === limit && { next: { at: r.at!, seq: r.seq! } }) };
+  }
+
+  /** The session standing for `sessionId`, locked alone: appends and merges of its tree wait. */
   private async lockRoot(tx: Tx, sessionId: string): Promise<string> {
-    let root = await this.current(tx, sessionId);
-    for (;;) {
-      await pgTx(tx).query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", [root]);
-      // A merge or its undo may have committed while this waited.
-      const now = await this.current(tx, sessionId);
-      if (now === root) return root;
-      root = now;
-    }
+    return (await this.lock(tx, "UPDATE", async () => ({ ids: [await this.current(tx, sessionId)] }))).ids[0]!;
   }
 
   /** `current`, holding off a merge of the sessions on the way until this transaction ends. */
   private async lockCurrent(tx: Tx, sessionId: string): Promise<string> {
-    return known(await this.follow(tx, sessionId, "FOR SHARE"), sessionId);
+    return known((await this.lock(tx, "SHARE", async () => ({ ids: await this.wayUp(tx, sessionId) }))).ids.at(-1), sessionId);
   }
 
-  /** The session standing for `sessionId`, each row on the way locked; undefined for an unknown one. */
-  private async follow(tx: Tx, sessionId: string, lock: "" | "FOR SHARE"): Promise<string | undefined> {
-    for (let id = sessionId; ; ) {
+  /**
+   * Locks the sessions `read` names until this transaction ends, all at once in the order of their ids, as `lockPair` does,
+   * and returns what it read. A merge or its undo may have changed that while this waited: then the locks are given back
+   * first, since taking others while holding these would be out of order, and deadlock.
+   */
+  private async lock<T extends { ids: string[] }>(tx: Tx, mode: "SHARE" | "UPDATE", read: () => Promise<T>): Promise<T> {
+    const db = pgTx(tx);
+    for (let at = await read(); ; ) {
+      if (!at.ids.length) return at;
+      await db.query("SAVEPOINT sessions_lock");
+      await db.query(`SELECT 1 FROM sessions WHERE id = ANY($1::uuid[]) ORDER BY id FOR ${mode}`, [at.ids]);
+      const now = await read();
+      const same = now.ids.join() === at.ids.join();
+      if (!same) await db.query("ROLLBACK TO SAVEPOINT sessions_lock");
+      await db.query("RELEASE SAVEPOINT sessions_lock");
+      if (same) return now;
+      at = now;
+    }
+  }
+
+  /** The session standing for `sessionId`; undefined for an unknown one. */
+  private async follow(tx: Tx, sessionId: string): Promise<string | undefined> {
+    return (await this.wayUp(tx, sessionId)).at(-1);
+  }
+
+  /** The session, then each it was merged into; empty for an unknown one. */
+  private async wayUp(tx: Tx, sessionId: string): Promise<string[]> {
+    const way: string[] = [];
+    for (let id: string | null = sessionId; id !== null; ) {
       // Checked here: a malformed id would fail the statement and abort the transaction.
-      const row = UUID.test(id)
-        ? (await pgTx(tx).query<{ merged_into: string | null }>(`SELECT merged_into FROM sessions WHERE id = $1 ${lock}`, [id])).rows[0]
+      const row: { merged_into: string | null } | undefined = UUID.test(id)
+        ? (await pgTx(tx).query<{ merged_into: string | null }>("SELECT merged_into FROM sessions WHERE id = $1", [id])).rows[0]
         : undefined;
-      if (!row) return undefined;
-      if (!row.merged_into) return id;
+      if (!row) return [];
+      way.push(id);
       id = row.merged_into;
     }
+    return way;
   }
 
   /** Both sessions, locked in id order so that two merges cannot deadlock. */

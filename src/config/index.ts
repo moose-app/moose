@@ -15,6 +15,7 @@ import { incidentRecordSchema } from "./incident-record.js";
 import { identitySchema } from "./identity.js";
 import { catalogSchema } from "./catalog.js";
 import { inboxSchema } from "./inbox.js";
+import { sessionLogSchema } from "./session-log.js";
 import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
 import { inboundCredentials } from "./credentials.js";
 import { codingSchema } from "./harness.js";
@@ -676,6 +677,7 @@ const fileSchema = z.object({
   writeControls: writeControlsSchema,
   actions: actionsSchema,
   inbox: inboxSchema,
+  sessionLog: sessionLogSchema,
   identity: identitySchema,
   // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
   peers: z.record(z.string().regex(PEER_NAME), peerSchema).default({}),
@@ -1028,6 +1030,7 @@ const fileSchema = z.object({
   for (const entry of ["slack", "triage"] as const) {
     if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
   }
+  if (cfg.sessionLog.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["sessionLog", "enabled"], message: "needs database: the log is in PostgreSQL" });
   if (cfg.triage.grouping.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["triage", "grouping"], message: "needs database: incidents are stored in PostgreSQL" });
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
   if (cfg.handover.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["handover", "enabled"], message: "needs database: tasks are in PostgreSQL" });

@@ -1,4 +1,5 @@
 import { pgTx } from "../db/index.js";
+import { jsonb } from "../db/json.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
 
@@ -29,16 +30,6 @@ interface Row {
   has_result: boolean;
   created_at: Date;
 }
-
-/** jsonb takes no NUL and no lone surrogate: the statement would fail and abort the caller's transaction. */
-function storable(v: Json): Json {
-  // With the u flag a surrogate pair is one code point, so only lone ones match.
-  if (typeof v === "string") return v.replace(/[\0\uD800-\uDFFF]/gu, "\uFFFD");
-  if (Array.isArray(v)) return v.map(storable);
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [storable(k) as string, storable(x)]));
-  return v;
-}
-const jsonb = (v: Json) => JSON.stringify(storable(v));
 
 const jobOf = (r: Row): Job => ({
   id: r.id,

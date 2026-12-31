@@ -8,7 +8,10 @@ import type { Transactor, Tx } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 import type { PgTasks } from "../tasks/store.js";
 import type { Task } from "../task.js";
+import { cause } from "./cause.js";
+import type { SessionLog } from "./log.js";
 import { PgSessions, SessionsChanged } from "./pg.js";
+import { slackPlace } from "./places.js";
 import { mayQuote, type Audience } from "./visibility.js";
 
 // Slack `session merge|undo|delete`, typed in a thread (docs/database.md "Sessions"). Code only, never the model. No
@@ -24,7 +27,7 @@ const REFUSED = "Only company members can change sessions: not guests, external 
 /** Slack's errors for a message that is not there to read. */
 const NOT_FOUND = new Set(["message_not_found", "thread_not_found", "channel_not_found"]);
 /** What a deletion leaves alone. */
-const KEPT = "Slack messages, stored events and replies, tasks, handover notes and incident records are not part of it.";
+const KEPT = "Slack messages, stored events and replies, triage records, tasks, handover notes and incident records are not part of it.";
 
 /** The thread a Slack message link points at. */
 export function threadOf(url: string): { channel: string; ts: string } | undefined {
@@ -39,10 +42,14 @@ export interface SessionCommandOptions {
   tasks: Pick<PgTasks, "forSession" | "list">;
   /** identity.admins and writeControls.sre may undo anyone's merge and delete what they cannot see. */
   cfg: { identity: Pick<Config["identity"], "admins" | "emailDomains">; writeControls: Pick<Config["writeControls"], "sre"> };
+  /** With sessionLog.enabled: a deletion then also ends what is open for the session. */
+  sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
 interface Here {
+  /** The command's event. */
+  event: string;
   user: string;
   team: string;
   key: string;
@@ -82,12 +89,12 @@ export class SessionCommands {
     const team = (await slack.botWorkspace?.().catch(() => undefined))?.teamId;
     if (!team) return "I couldn't ask Slack which workspace this is; try again shortly.";
     const { channel } = task.reply;
-    const { kind } = await slack.channel(channel);
-    const audience: Audience = kind === "public" ? { kind: "org" } : { kind: "place", place: `slack:${team}:${channel}` };
-    const here: Here = { user: task.actor.id, team, channel, audience, key: sessionKey.slack(team, channel, task.thread.ts) };
+    const { kind, shared } = await slack.channel(channel);
+    const audience: Audience = kind === "public" && !shared ? { kind: "org" } : { kind: "place", place: slackPlace(team, channel), ...((shared || kind === "unknown") && { external: true }) };
+    const here: Here = { event: task.id, user: task.actor.id, team, channel, audience, key: sessionKey.slack(team, channel, task.thread.ts) };
 
     const [, verb, arg] = task.text.trim().toLowerCase().replace(/[\s.!?]+$/, "").split(/\s+/);
-    if (verb === "undo") return this.undo(here, task.id);
+    if (verb === "undo") return this.undo(here);
     if (verb === "delete") return this.erase(here, arg === "confirm");
     const m = MERGE.exec(task.text);
     return m ? this.merge(here, m[1]!, !!m[2], slack) : SESSION_USAGE;
@@ -150,7 +157,8 @@ export class SessionCommands {
     return [...(record && record.state !== "discarded" ? ["an incident record"] : []), ...((await liveOrigins(tx, sessionId)).length ? ["an open code change"] : [])].join(" and ");
   }
 
-  private async undo(here: Here, event: string): Promise<string> {
+  private async undo(here: Here): Promise<string> {
+    const { event } = here;
     return this.o.db.transaction(async (tx) => {
       if (await this.sessions.undoneBy(tx, event)) return "Undone: that merge is taken back.";
       const sessionId = await this.sessions.find(tx, here.key);
@@ -186,6 +194,8 @@ export class SessionCommands {
   private async erase(here: Here, confirmed: boolean): Promise<string> {
     const may = (source: Audience) => this.admins.has(here.user) || mayQuote(source, here.audience);
     const no = "This session holds content from a narrower audience than this channel's: only an admin can delete it.";
+    const actor = `slack:${here.user}`;
+    const asked = cause.getStore()?.at;
     return this.o.db.transaction(async (tx) => {
       const sessionId = await this.sessions.find(tx, here.key);
       if (!sessionId) return `This thread has no session, so no stored content. ${KEPT}`;
@@ -194,10 +204,21 @@ export class SessionCommands {
         if (!audiences.every(may)) return no;
         return `This session stores ${audiences.length} entries, merged threads included. Deleting can't be undone. ${KEPT} To go ahead: \`session delete confirm\``;
       }
-      const entries = await this.sessions.erase(tx, sessionId, `slack:${here.user}`, may);
-      if (entries === undefined) return no;
+      const out = this.o.sessionLog
+        ? await this.o.sessionLog.erase(tx, {
+            sessionId, actor, may, event: here.event, ...(asked && { askedAt: new Date(asked) }),
+            // Nobody's: an alert started it, for everyone in its channel.
+            mayStop: (by) => by === undefined || by === here.user || this.admins.has(here.user),
+          })
+        : await this.sessions.erase(tx, sessionId, actor, may);
+      if ("refused" in out) {
+        if (out.refused === "job") return "A job of this session has not ended yet. Let it end or cancel it, then send this again.";
+        if (out.refused === "run") return "I'm still working on someone else's request in this session. Send this again when I have answered it, or ask an admin.";
+        return no;
+      }
+      const { entries } = out;
       this.o.log.info({ sessionId, entries, by: here.user }, "session content deleted");
-      return `Deleted ${entries} stored entries of this session. ${KEPT}`;
+      return `Deleted ${entries} stored entries of this session.${this.o.sessionLog ? " Questions asked before this that still wait are left out." : ""} ${KEPT}`;
     });
   }
 }
