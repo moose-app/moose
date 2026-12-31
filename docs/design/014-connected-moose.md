@@ -95,7 +95,7 @@ One function derives a key from an entry; the key is the only coupling between a
 - **Binding:** the first key creates the work object; a later key joins it (an alert's second channel, a panel opened on it). A reply Moose posts binds its thread (the receipt), so a mention in that thread goes straight back to the work object. A routine report that mentions it only adds a link.
 - **Storage** follows 004: hot state (key to id, bindings, lock) in Redis with the Pod's own state as fallback; the record (ledger entries, findings versions, run records) in S3 with the conditional writes `ArtifactStore` already has. No new datastore. *(Replaced by 019: PostgreSQL holds the work object.)*
 - **Triage moves onto it:** `join` becomes bind, `threads` the bindings, `snapshot` the latest findings, `remember` / `memory` the ledger and findings, `claim` / `reported` the run state. Burst grouping and exact marks stay triage's own.
-- **Agent sessions** live on the work object (`agents[name]`): the A2A `contextId` the agent opened is its key, kept separate from Moose's own ids and trace id.
+- **Agent sessions** live on the work object (`agents[name]`): the A2A `contextId` the agent opened is its key, kept separate from Moose's own ids and trace id. Not built: until then each run starts a new conversation with the agent and puts what it needs from the thread into the question ([031](031-direct-a2a.md) §2).
 
 ## 5. Evidence ledger
 
@@ -147,7 +147,7 @@ Another team's agent is reached directly: Moose calls the agent over A2A 1.0 ([0
 
 | Use | When | Path | Result |
 |---|---|---|---|
-| **Delegate** (S1) | the request is entirely the agent's business | `mode: [delegate]` also makes the agent a router route named as the agent, when `entries` includes `slack`: an agent run whose only tool is `ask_agent` for it; the answer is posted with the agent's name as attribution | recorded on the work object as an `agent` entry; a follow-up in the thread resumes the agent's `contextId` |
+| **Delegate** (S1) | the request is entirely the agent's business | `mode: [delegate]` also makes the agent a router route named as the agent, when `entries` includes `slack`: an agent run whose only tool is `ask_agent` for it; the answer is posted with the agent's name as attribution | recorded on the work object as an `agent` entry; a follow-up in the thread resumes the agent's `contextId` (not built, §4) |
 | **Consult** (S2) | a run needs another team's agent as one input | `ask_agent { agent, question }` inside a run | the answer enters the ledger as an `agent` entry; the run composes and cites; another agent's prose is never copied into the thread |
 
 Trust rules, all in code:
@@ -174,7 +174,7 @@ Triage's outcome set widens from `real | false_positive | duplicate | unconfirme
 
 | # | Path |
 |---|---|
-| S1 | Mention, bound-thread rule no, trigger or router picks the delegate route named as the agent; a run asks the agent with `ask_agent`; its answer is posted with the agent's name; the receipt binds the thread; "and port 80?" is bound, so it resumes the agent's conversation (`contextId`), not the router. |
+| S1 | Mention, bound-thread rule no, trigger or router picks the delegate route named as the agent; a run asks the agent with `ask_agent`; its answer is posted with the agent's name; the receipt binds the thread; "and port 80?" is bound, so it resumes the agent's conversation (`contextId`; not built, §4), not the router. |
 | S2 | Alert event, work object created by the alert key, `first_look` then `full` (system principal) with providers `[o2, kb, slack, agent]`; a network-shaped hypothesis calls `ask_agent`; entries go to the ledger; the verifier caps and checks; the reply goes to every bound thread. |
 | S3 | Second channel's post and the panel session join the same alert's work object by key; one ledger, one set of findings, replies updated in each thread. |
 | S4 | The thread is bound, so an `ask` run on the work object starts with its ledger and findings; its new queries append entries after the last id and the answer cites old and new alike. |
@@ -256,7 +256,7 @@ A team runs its own agent that reviews pull and merge requests. It has its own e
 
 1. **Facts and opinions stay apart.** A VCS provider (GitHub/GitLab MCP, `trust: observed`) gives what is checkable: merged changes for a service in a window, the files and size, who merged, when it deployed. The review agent gives an assessment (`trust: agent`): risk, what the change could break, whether it matches the symptom. Triage may use the facts as a basis; it uses the assessment as support.
 2. **Where it enters a triage.** The "what changed" hypothesis (every full triage asks it) lists recent changes for the service from the VCS provider, then asks the review agent with `ask_agent(code-review, question)` for the few that fit the onset time. The answer is an `agent` entry; the verifier will not let it be the only basis, so the report needs the observed side: onset in O2 next to the deploy time.
-3. **Delegate in Slack.** "Is MR 789 safe to merge before the freeze?" goes to the delegate route of the review agent (`mode: [delegate]`), answered by a run whose only tool is `ask_agent` for it, posted with the agent's name; the thread binds the conversation, so follow-ups resume its `contextId`.
+3. **Delegate in Slack.** "Is MR 789 safe to merge before the freeze?" goes to the delegate route of the review agent (`mode: [delegate]`), answered by a run whose only tool is `ask_agent` for it, posted with the agent's name; the thread binds the conversation, so follow-ups resume its `contextId` (not built, §4).
 4. **A suspected change is linked.** When a finding names a change, the alert's work object records a `suspected_cause` link to a work object keyed `change:{host}:{repo}:{number}`, created from the VCS provider's data. This is the bridge to §15.3.
 
 ### 15.3 The review agent uses Moose

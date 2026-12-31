@@ -186,7 +186,7 @@ export function agentRoute(
         // For traces only; the lookup falls back to the id itself and never fails the run.
         const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
         // Peers: every agent route is offered other teams' agents except a requester route, whose run holds data fetched as the
-        // asker and must not send it to another team's agent. The thread's session keeps one peer context across runs.
+        // asker and must not send it to another team's agent. `contextKey` names the thread's session.
         const threadTs = task.reply.threadTs ?? task.triggerTs;
         const peerPlace: PeerPlace = {
           source: "slack",
