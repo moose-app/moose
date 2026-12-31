@@ -1,5 +1,6 @@
 import { pgTx } from "../db/index.js";
 import { jsonb } from "../db/json.js";
+import { SessionErased, type SessionLog } from "../sessions/log.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
 
@@ -46,8 +47,12 @@ const jobOf = (r: Row): Job => ({
 });
 
 export class PgWorkspaceJobs implements JobStore {
+  /** `log`: with sessionLog.enabled, the end of a job is written there. */
+  constructor(private log?: SessionLog) {}
+
   async enqueue(tx: Tx, job: NewJob) {
     const db = pgTx(tx);
+    if (this.log && !(await this.log.asked(tx))) throw new SessionErased();
     // Twice: the job that was in the way may have finished between the two statements.
     for (let attempt = 0; attempt < 2; attempt++) {
       // ON CONFLICT covers the key and the active job alike, also against a transaction not yet committed.
@@ -104,33 +109,54 @@ export class PgWorkspaceJobs implements JobStore {
 
   async complete(tx: Tx, lease: JobLease, o: { state: "succeeded" | "failed"; result: Json }) {
     const db = pgTx(tx);
+    await this.hold(tx, [lease.jobId]);
     const { rows } = UUID.test(lease.jobId)
       ? await db.query<Row>(`SELECT ${COLUMNS} FROM workspace_jobs WHERE id = $1 AND epoch = $2 AND state IN ('running', 'succeeded', 'failed') FOR UPDATE`, [lease.jobId, lease.epoch])
       : { rows: [] };
     if (!rows[0]) throw new LeaseLost(`job ${lease.jobId}`);
     if (rows[0].state !== "running") return jobOf(rows[0]);
     const done = await db.query<Row>(`UPDATE workspace_jobs SET state = $2, result = $3 WHERE id = $1 RETURNING ${COLUMNS}`, [lease.jobId, o.state, jsonb(o.result)]);
-    return jobOf(done.rows[0]!);
+    const job = jobOf(done.rows[0]!);
+    await this.log?.job(tx, job);
+    return job;
   }
 
   async cancel(tx: Tx, id: string) {
-    if (UUID.test(id)) await pgTx(tx).query("UPDATE workspace_jobs SET state = 'cancelled' WHERE id = $1 AND state IN ('queued', 'running')", [id]);
+    await this.hold(tx, [id]);
+    const { rowCount } = UUID.test(id) ? await pgTx(tx).query("UPDATE workspace_jobs SET state = 'cancelled' WHERE id = $1 AND state IN ('queued', 'running')", [id]) : { rowCount: 0 };
     const job = await this.get(tx, id);
     if (!job) throw new Error(`unknown job ${id}`);
+    if (rowCount) await this.log?.job(tx, job);
     return job;
   }
 
   async reap(tx: Tx, limit: number) {
+    const lost = "state = 'running' AND lease_expires_at <= now() AND attempts >= $1";
+    let ids: string[] | null = null;
+    if (this.log) {
+      ids = (await pgTx(tx).query<{ id: string }>(`SELECT id FROM workspace_jobs WHERE ${lost} ORDER BY seq LIMIT $2`, [MAX_JOB_ATTEMPTS, limit])).rows.map((r) => r.id);
+      if (!ids.length) return [];
+      await this.hold(tx, ids);
+    }
     // The epoch moves on, so the lost runner's late result is refused.
     const { rows } = await pgTx(tx).query<Row>(
       `UPDATE workspace_jobs SET state = 'failed', epoch = epoch + 1
        WHERE id IN (
-         SELECT id FROM workspace_jobs WHERE state = 'running' AND lease_expires_at <= now() AND attempts >= $1
+         SELECT id FROM workspace_jobs WHERE ${lost} AND ($3::uuid[] IS NULL OR id = ANY($3))
          ORDER BY seq LIMIT $2 FOR UPDATE SKIP LOCKED)
        RETURNING ${COLUMNS}`,
-      [MAX_JOB_ATTEMPTS, limit],
+      [MAX_JOB_ATTEMPTS, limit, ids],
     );
-    return rows.map(jobOf);
+    const jobs = rows.map(jobOf);
+    for (const job of jobs) await this.log?.job(tx, job);
+    return jobs;
+  }
+
+  /** With the log, the sessions of these jobs: before their rows, as a deletion takes them. */
+  private async hold(tx: Tx, ids: readonly string[]): Promise<void> {
+    if (!this.log) return;
+    const { rows } = await pgTx(tx).query<Row>(`SELECT ${COLUMNS} FROM workspace_jobs WHERE id = ANY($1)`, [ids.filter((id) => UUID.test(id))]);
+    await this.log.holdJobs(tx, rows.map(jobOf));
   }
 
   async seen(tx: Tx, runnerId: string) {

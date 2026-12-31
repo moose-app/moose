@@ -7,6 +7,7 @@ import { commentId, GithubError, threadId, type CommentKind, type GithubApi } fr
 import type { GitlabDiscussion, GitlabNote } from "../integrations/gitlab.js";
 import { answerLang } from "../lang.js";
 import type { GitlabBody, GitlabTarget } from "../replies/gitlab.js";
+import type { SessionLog } from "../sessions/log.js";
 import type { Transactor } from "../store/index.js";
 import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
@@ -14,7 +15,7 @@ import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { AskRequest } from "../review/commands.js";
 import { githubThread } from "../review/lines.js";
 import { bareAsk, parseMention } from "./gitlab-mention.js";
-import { commandHint, commentHandler, setWatermark, watermark } from "./gitlab.js";
+import { carryOut, commandHint, commentHandler, setWatermark, watermark } from "./gitlab.js";
 import { header, HttpError, keyMatches, parseBody, readRaw, sendJson, type Route } from "./http.js";
 
 // The GitHub entry: pull request comments that mention the App. A signed webhook (or the reconciliation that finds a
@@ -52,6 +53,8 @@ export interface GithubEntryOptions {
   inbox: Inbox;
   sessions: Pick<Sessions, "resolve">;
   outbox: Pick<ReplyOutbox, "add">;
+  /** With sessionLog.enabled: commands are written there. */
+  sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
   /** Reviews (src/review/): `review`, and ratings of their comments. Undefined: answered as without them. */
   review?: {
@@ -156,19 +159,22 @@ export function createGithubEntry(o: GithubEntryOptions) {
     const discussion: GitlabDiscussion = { id: ref.kind === "review" ? threadId(rootId ?? note.id) : commentId(note.id), notes: root ? [root, note] : [note] };
     const at = { project, iid: ref.number, note, discussion };
     const zh = answerLang(note.body) === "zh";
-    const reviewed =
-      command === "review" ? await o.review?.request(at)
-      : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
-      : command === "improve" ? await o.review?.improve(at)
-      : command === "ask" ? await o.review?.ask({ ...at, thread: githubThread(found.diff), bare: bareAsk(note.body, bot.username) })
-      : undefined;
-    const text =
-      reviewed ??
-      (command === "review"
-        ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
-        : command === "fix"
-        ? zh ? "GitHub 上暂时还不能修改代码。" : "I can't change code on GitHub yet."
-        : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.")));
+    const text = await carryOut(o, { place: `github:${host}:${project}`, note }, async () => {
+      const reviewed =
+        command === "review" ? await o.review?.request(at)
+        : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
+        : command === "improve" ? await o.review?.improve(at)
+        : command === "ask" ? await o.review?.ask({ ...at, thread: githubThread(found.diff), bare: bareAsk(note.body, bot.username) })
+        : undefined;
+      return (
+        reviewed ??
+        (command === "review"
+          ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
+          : command === "fix"
+          ? zh ? "GitHub 上暂时还不能修改代码。" : "I can't change code on GitHub yet."
+          : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.")))
+      );
+    });
     const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };
     const body: GitlabBody = { text };
     return { idempotencyKey: replyKey(ref), sessionId, target, body };
@@ -176,6 +182,7 @@ export function createGithubEntry(o: GithubEntryOptions) {
 
   const handler = commentHandler<CommentRef>({
     answer,
+    key: (ref) => sessionKey.githubPr(host, ref.repo, ref.number),
     outbox: o.outbox,
     skip: (ref, sessionId) => unsent(ref, sessionId, `skip:${replyKey(ref)}`, "gave up on the comment"),
     dead: (ref, error) => {

@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { CatalogStore } from "../catalog/store.js";
 import type { Config } from "../config/index.js";
+import type { SessionLog } from "../sessions/log.js";
 import type { Transactor } from "../store/index.js";
 import type { WriteControls } from "../store/write-controls.js";
 import type { WriteControlService } from "../write-controls/service.js";
@@ -53,6 +54,8 @@ export function createActions(o: {
   poster?: () => ActionSlack;
   /** Reads user groups for a claim: give up within 3 s, no retry, or abandoned reads pile up. */
   groups?: () => ActionSlack;
+  /** With sessionLog.enabled: the steps of an action are written to its thread's session. */
+  sessionLog?: SessionLog | undefined;
   log: Logger;
   /** What the checks after a restart read; both are read on each call, started after this. */
   verify: { reader: () => Pick<ClusterReader, "read"> | undefined; hub: () => McpHub | undefined };
@@ -73,6 +76,7 @@ export function createActions(o: {
     groupMembers: async (usergroup) => (await o.slack().usergroups.users.list({ usergroup })).users ?? [],
     groupMembersNow: async (usergroup) => (await (o.groups ?? o.slack)().usergroups.users.list({ usergroup })).users ?? [],
     auditors: o.cfg.writeControls.sre,
+    sessionLog: o.sessionLog,
     log: o.log,
   });
   const { verify } = o.cfg.actions;
@@ -91,6 +95,7 @@ export function createActions(o: {
     },
     settleMinutes: verify.settleMinutes,
     recheckMinutes: verify.recheckMinutes,
+    sessionLog: o.sessionLog,
     log: o.log,
   });
   return { service, followUps };
