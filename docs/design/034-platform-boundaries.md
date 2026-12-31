@@ -143,10 +143,10 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 
 | The step | Then the flow |
 |---|---|
-| a timer, an approval, a queued job or delivery within its usual time | waits, for a time, for named people or for a free slot |
+| a timer or an approval that is due later; a delivery or job queued for less than 10 minutes | waits, for a time, for named people or for a free slot |
 | a delivery or job that nobody has claimed for 10 minutes, or whose lease ended and was not taken over | **is stuck** |
 | a dead delivery; an action or ticket that is `unknown`; a failed run or job that nothing follows | **is stuck**, with the error |
-| every step ended | has ended |
+| every step ended, and none of the above | has ended |
 
 People ask with `@moose flow` in the thread, and the console shows the same. Both show a step only to those who may see its session; to others it is "a private step", with its state alone. `moose_flows_stuck{reason}` counts them for an alert. A flow can be asked about for as long as its rows are kept.
 
@@ -288,10 +288,10 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 
 **A short transition.** People change triage every week, and two versions of it would have to be changed twice. So:
 
-- Phases 1 and 2, the new core, come first and go to `main` in small changes that do nothing without `agents` in the configuration. There is no long-lived branch.
+- Phases 1 and 2, the new core, come first and go to `main` in small changes. Without `agents` in the configuration Moose behaves as before; only the `flow_id` is stored, and `@moose flow` answers. There is no long-lived branch.
 - Phase 3 proves the core on the smallest scenario. Triage follows as soon as 033 step 4 is done; if that is late, phases 5 and 6 go first (§10).
 - While a scenario moves, its old directory gets fixes only, and each fix also adds a case to the tests that the pack must pass. New wishes go into the pack.
-- The old code goes in the change that switches the scenario over, or at the latest in the next release.
+- The old code goes in the change that switches the scenario over (B7).
 
 **Accepted when**
 
