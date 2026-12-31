@@ -306,6 +306,21 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       await expect(run((s, tx) => s.renew(tx, first!.lease, TTL))).rejects.toBeInstanceOf(LeaseLost);
     });
 
+    it("keeps when a stop last held a reply, and no other release", async () => {
+      const { run } = await open(make);
+      await run((s, tx) => s.add(tx, reply(randomUUID())));
+      const next = async () => (await run((s, tx) => claim(s, tx)))[0]!;
+      const first = await next();
+      await run((s, tx) => s.release(tx, first.lease, { retryAt: new Date(0), error: "rate limited" }));
+      const second = await next();
+      expect(second.reply.heldAt).toBeUndefined();
+      await run((s, tx) => s.release(tx, second.lease, { retryAt: new Date(0), error: "stopped", held: true }));
+      const third = await next();
+      expect(third.reply.heldAt).toBeInstanceOf(Date);
+      expect(third.reply.attempts).toBe(1);
+      expect(third.maybeSent).toBe(false);
+    });
+
     it("does not count a released claim, and keeps what it knew", async () => {
       const { run } = await open(make);
       const session = randomUUID();

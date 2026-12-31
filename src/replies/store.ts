@@ -20,6 +20,7 @@ interface Row {
   receipt: Receipt | null;
   error: string | null;
   created_at: Date;
+  held_at: Date | null;
 }
 
 const replyOf = (r: Row): Reply => ({
@@ -31,6 +32,7 @@ const replyOf = (r: Row): Reply => ({
   state: r.state,
   attempts: r.attempts,
   createdAt: r.created_at,
+  ...(r.held_at !== null && { heldAt: r.held_at }),
   ...(r.skip !== null && { skip: r.skip }),
   ...(r.receipt !== null && { receipt: r.receipt }),
   ...(r.error !== null && { error: r.error }),
@@ -94,8 +96,9 @@ export class PgReplyOutbox implements ReplyOutbox {
     await this.held(tx, lease, `expires_at = ${LEASE_END("$3")}`, [ttlMs]);
   }
 
-  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string }) {
-    await this.held(tx, lease, "state = 'pending', attempts = attempts - 1, retry_at = $3, error = coalesce($4, error)", [o.retryAt, o.error ?? null]);
+  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string; held?: boolean }) {
+    const set = `state = 'pending', attempts = attempts - 1, retry_at = $3, error = coalesce($4, error)${o.held ? ", held_at = now()" : ""}`;
+    await this.held(tx, lease, set, [o.retryAt, o.error ?? null]);
   }
 
   async sent(tx: Tx, lease: ReplyLease, receipt: Receipt) {
