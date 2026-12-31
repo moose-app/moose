@@ -34,7 +34,7 @@ import { evidenceUrl, type Shortener } from "./links.js";
 import type { TriageObserver } from "./observer.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
 import { inboxRun, Interrupted } from "../inbox/context.js";
-import { cause, SessionErased, type Cause } from "../sessions/cause.js";
+import { cause, SessionErased, withoutEvent, type Cause } from "../sessions/cause.js";
 import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
@@ -281,6 +281,8 @@ export function sanitizeAlertId(alertId: string): string {
   return alertId.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
+const shortHash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+
 /**
  * Where a firing's run record and ratings live: the same for every Pod and every thread of the firing. The day is the
  * firing's start (UTC); the name, its alert id and a hash of the firing key.
@@ -288,7 +290,7 @@ export function sanitizeAlertId(alertId: string): string {
 export function recordKey(e: Pick<AlertEvent, "identity" | "org" | "alertId" | "groupKey" | "firingStartedAt">, firing = firingKey(e)): string {
   const day = new Date(Math.floor(e.firingStartedAt / 1000)).toISOString().slice(0, 10);
   const id = sanitizeAlertId(e.alertId || e.identity);
-  return `triage/${day}/${id}-${createHash("sha256").update(firing).digest("hex").slice(0, 16)}`;
+  return `triage/${day}/${id}-${shortHash(firing)}`;
 }
 
 const TEXT_NOTE =
@@ -868,7 +870,7 @@ export class TriageService {
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
     let run: PhaseRun | undefined;
     try {
-      const as: RunAs = { thread: { channel: f.channel, ts: f.threadTs }, route: "triage-followup", name: "followup", askedBy: f.user };
+      const as: RunAs = { thread: { channel: f.channel, ts: f.threadTs }, route: "triage-followup", name: `followup:${o.record}`, askedBy: f.user };
       run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, as, prior, { refused: (why) => (refused = why) });
     } catch (err) {
       if (!(err instanceof SessionErased)) throw err;
@@ -1049,7 +1051,7 @@ export class TriageService {
     for (const { alert, firing: other } of new Map(members.map((m) => [m.firing, m])).values()) {
       const shows = (await this.o.state.snapshot(other))?.shows?.firing ?? firing;
       // Another's: it found no mark in time, and triages itself (`member`).
-      if (alert && other !== firing && shows === firing) this.background(this.onItsOwn(alert, () => this.triage(alert, other, server, {})), { firing: other });
+      if (alert && other !== firing && shows === firing) this.background(this.onItsOwn(alert, () => withoutEvent(() => this.triage(alert, other, server, {}))), { firing: other });
     }
   }
 
@@ -1308,7 +1310,8 @@ export class TriageService {
         },
         orgOf,
         ids,
-        as("full"),
+        // Without Redis, a triage that is handled again may lead other groups than before: that is another run.
+        as(groups.length > 1 ? `full:${shortHash(groups.map((g) => g.groupKey).sort().join("\n"))}` : "full"),
         {},
         { ledger: fullLedger, given: { groups: groups.length, incident: grouped.map((m) => m.firing) }, ...(propose && { runTools: propose }) },
       );
@@ -1554,7 +1557,7 @@ export class TriageService {
     if (i?.primary.firing !== primary) return;
     for (const m of i.members) {
       const out = await this.o.incidents!.split(m.id);
-      if (out) this.background(this.onItsOwn(m.alert, () => this.triageAlone(out.member)), { firing: m.firing });
+      if (out) this.background(this.onItsOwn(m.alert, () => withoutEvent(() => this.triageAlone(out.member))), { firing: m.firing });
     }
   }
 
@@ -1732,9 +1735,9 @@ export class TriageService {
     if (!out) return "That alert isn't grouped with another anymore.";
     const { member, from } = out;
     this.o.log.info({ firing: member.firing, incident: from, user }, "triage: alert split from its incident");
-    const alone = () => this.triageAlone(member);
+    const alone = () => withoutEvent(() => this.triageAlone(member));
     this.background(asked ? cause.run(asked(member.alert), alone) : alone(), { firing: member.firing });
-    this.background(this.refresh(from), { firing: member.firing });
+    this.background(withoutEvent(() => this.refresh(from)), { firing: member.firing });
     const stale = lost ? " The first alert's reply can't be updated: its state was lost in a restart." : "";
     return `Split out ${member.alert.alertName}: it gets a triage of its own, in its thread.${stale}`;
   }
@@ -1792,7 +1795,7 @@ export class TriageService {
       await incidents.release(mine.incident.id, owner);
       await incidents.release(theirs.incident.id, owner);
     }
-    this.background(this.refresh(theirs.incident.id), { firing: primary.firing });
+    this.background(withoutEvent(() => this.refresh(theirs.incident.id)), { firing: primary.firing });
     await say(`Merged into the incident of ${primary.alert.alertName}.`);
   }
 

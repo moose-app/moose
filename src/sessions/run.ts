@@ -2,6 +2,7 @@ import { inboxRun, Interrupted } from "../inbox/context.js";
 import type { RunManager, SubmitResult } from "../runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../runs/types.js";
 import type { Json } from "../store/index.js";
+import { cause } from "./cause.js";
 import type { RunSpec, SessionLog } from "./log.js";
 
 export type StartedRun =
@@ -11,7 +12,8 @@ export type StartedRun =
 /**
  * Submits an agent run for what is being handled, with its record in the session log: `spec`, unless its thread has none.
  * Handling an inbox event again goes on with its run, or gives back what that had ended with. When the event is taken
- * away from this Pod, or the Pod stops, the run is interrupted and its event handled again. `given` is `RunSpec.given`,
+ * away from this Pod, or the Pod stops, the run is interrupted and its event handled again: as long as the cause names
+ * that event. Without one, handling it again would not bring the run back, and a Pod that stops ends it. `given` is `RunSpec.given`,
  * and comes back as it was when the run began.
  */
 export async function startRun(o: {
@@ -23,7 +25,7 @@ export async function startRun(o: {
   observer?: RunObserver;
 }): Promise<StartedRun> {
   const { log, input } = o;
-  const event = inboxRun.getStore();
+  const event = cause.getStore()?.event && inboxRun.getStore();
   const logged = o.spec && (await log?.start({ ...o.spec, ...(o.given !== undefined && { given: o.given }), ...(input.outputSchema && { outputSchema: input.outputSchema }) }));
   const was = logged ? logged.given : o.given;
   const given = was !== undefined && { given: was };

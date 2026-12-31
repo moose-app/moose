@@ -12,6 +12,17 @@ export interface Cause {
 
 export const cause = new AsyncLocalStorage<Cause>();
 
+/**
+ * For work that the event being handled sets off only once: handled again, it would not bring it back. So the work names
+ * no event, and a Pod that stops ends it with what it has by then.
+ */
+export function withoutEvent<T>(work: () => Promise<T>): Promise<T> {
+  const by = cause.getStore();
+  if (!by?.event) return work();
+  const { event: _event, ...rest } = by;
+  return cause.run(rest, work);
+}
+
 /** What was asked has been deleted with its session: it is not to be worked on. */
 export class SessionErased extends Error {
   constructor() {

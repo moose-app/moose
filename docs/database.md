@@ -240,7 +240,8 @@ config:
   and nothing is posted twice.
 - **What goes on:** Slack agent routes and triage with its follow-ups, as far as they come through the inbox. Not the
   O2 panel, not routines, not a run whose answer only the asker sees or that read data as the asker; nor one with a
-  message over 256 KB. These start again as before.
+  message over 256 KB. These start again as before. An alert's triage after a `split`, or after its incident or burst
+  ended without an answer, is not tried again after a lost Pod, as before: `triage again` in its thread does.
 - **Calls that were under way.** Reads are made again; so is a question to another team's agent. A `propose_restart`
   returns the action it made the first time. `run_skill_command`, and an extension's tool that is not marked
   `repeatable`, are not made again: the model is told that nobody knows whether they ran, and to check.

@@ -35,9 +35,12 @@ const AGAIN = "prompt = NULL, versions = '{}', active_ms = 0, resumes = 0, from_
  * Ends the open runs that `where` names, and forgets the exact copies of their messages, in whichever session they are.
  * `more` is set as well.
  */
-const close = (state: "failed" | "cancelled", where: string, more = "") =>
-  `WITH closed AS (UPDATE runs SET state = '${state}', ${more}ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id)
-   UPDATE session_entries SET replay = NULL WHERE run_id IN (SELECT id FROM closed) AND replay IS NOT NULL`;
+async function close(tx: Tx, state: "failed" | "cancelled", where: string, values: unknown[], more = ""): Promise<void> {
+  const db = pgTx(tx);
+  const { rows } = await db.query<{ id: string }>(`UPDATE runs SET state = '${state}', ${more}ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id`, values);
+  // A statement of its own: the first may have waited for a run that was storing a message, and does not see that.
+  if (rows.length) await db.query("UPDATE session_entries SET replay = NULL WHERE run_id = ANY($1) AND replay IS NOT NULL", [rows.map((r) => r.id)]);
+}
 /** Between tries of a write that the database did not take: a run has cost far more than the wait. */
 const RETRY_MS = [500, 2_000];
 /** After those, of a run that waits for the database as long as it may. */
@@ -68,7 +71,8 @@ export interface RunSpec {
   private: boolean;
   /**
    * What the caller has to know of the run's input once it has ended, such as which alerts it was told of. A run that
-   * goes on was sent what it was given then, whatever is so now. No content: it stays after a deletion.
+   * goes on was sent what it was given then, whatever is so now. Keys and counts, no content: like `keys`, it stays after a
+   * deletion.
    */
   given?: Json;
   /** What its answer has to look like. A run that was told otherwise starts again. */
@@ -262,6 +266,8 @@ export class SessionLog {
     if (!before || !takesOutput(before, spec.outputSchema)) return undefined;
     const given = run.given !== null && { given: run.given };
     if (ENDED.includes(run.state)) {
+      // Its messages were deleted with its session's content: what its caller kept of them is gone.
+      if (!before.steps.length) return undefined;
       const { rows } = await db.query<{ data: Json }>(
         "SELECT e.data FROM session_entries e JOIN runs r ON r.id = e.run_id WHERE r.id = $1 AND e.kind = 'result' AND e.seq > r.from_seq AND e.data IS NOT NULL ORDER BY e.seq DESC LIMIT 1",
         [id],
@@ -345,12 +351,12 @@ export class SessionLog {
 
   /** In the transaction that gives an inbox event up. */
   async dead(tx: Tx, event: string): Promise<void> {
-    await pgTx(tx).query(close("failed", "event_id = $1"), [event]);
+    await close(tx, "failed", "event_id = $1", [event]);
   }
 
   /** In the transaction that completes an inbox event: what it left open, as when its route may no longer be asked here, nobody goes on with. */
   async done(tx: Tx, event: string): Promise<void> {
-    if (this.runs === "resume") await pgTx(tx).query(close("cancelled", "event_id = $1 AND resumable"), [event]);
+    if (this.runs === "resume") await close(tx, "cancelled", "event_id = $1 AND resumable", [event]);
   }
 
   /** Who may read what a job's end says. Ask before its transaction; `places.known` is what a caller that cannot has. */
@@ -426,7 +432,7 @@ export class SessionLog {
         if (!rows.every((r) => e.mayStop(r.asked_by ?? undefined))) return "run";
         if (!(await this.endJobs(tx, root, keys))) return "job";
         // The epoch rises: what they still find is not written.
-        await db.query(close("cancelled", `keys && $1 AND NOT ${later}`, "epoch = epoch + 1, "), at);
+        await close(tx, "cancelled", `keys && $1 AND NOT ${later}`, at, "epoch = epoch + 1, ");
         await db.query(`UPDATE runs SET state = 'queued', epoch = epoch + 1, ${AGAIN} WHERE ${OPEN} AND keys && $1 AND ${later}`, at);
         await this.o.onErase?.(tx, keys);
         return undefined;
@@ -529,7 +535,7 @@ const shortened = (body: Json): Json =>
  */
 export const runRecords: Expiring = {
   async purge(tx) {
-    await pgTx(tx).query(close("failed", "created_at <= now() - make_interval(hours => $1)"), [RUN_HOURS]);
+    await close(tx, "failed", "created_at <= now() - make_interval(hours => $1)", [RUN_HOURS]);
     await pgTx(tx).query("DELETE FROM run_prompts p WHERE used_at <= now() - make_interval(days => $1) AND NOT EXISTS (SELECT 1 FROM runs WHERE prompt = p.hash)", [RETENTION_DAYS]);
     const { rowCount } = await pgTx(tx).query(
       `DELETE FROM runs WHERE id IN (SELECT id FROM runs r WHERE ended_at <= now() - make_interval(days => $1)

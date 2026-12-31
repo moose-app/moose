@@ -233,9 +233,19 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await sql(url, "UPDATE session_entries SET replay = '{}' WHERE kind = 'model'");
     const other = (await sql(url, "INSERT INTO sessions (id) VALUES (gen_random_uuid()) RETURNING id"))[0]!.id as string;
     await sql(url, "UPDATE session_keys SET session_id = $1 WHERE key LIKE 'alert:%'", [other]);
-    await p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId: other, actor: "slack:U1", may: () => true, mayStop: () => true, event: "delete" }));
+    // While the run stores another.
+    const step = new pg.Client({ connectionString: url });
+    await step.connect();
+    await step.query("BEGIN");
+    await step.query("UPDATE runs SET active_ms = 1");
+    await step.query("INSERT INTO session_entries (session_id, kind, body, visibility, run_id, data, replay) SELECT session_id, kind, body, visibility, run_id, data, '{}' FROM session_entries WHERE kind = 'model'");
+    const erased = p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId: other, actor: "slack:U1", may: () => true, mayStop: () => true, event: "delete" }));
+    await expect.poll(async () => (await sql(url, "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length).toBe(1);
+    await step.query("COMMIT");
+    await step.end();
+    await erased;
     expect((await runs())[0]).toMatchObject({ state: "cancelled" });
-    expect((await steps()).map((e) => e.replay)).toEqual([null]);
+    expect((await steps()).map((e) => e.replay)).toEqual([null, null]);
   });
 
   it("starts again what a deletion of its session reached, though it was asked later, and cancels what was asked before", async () => {
