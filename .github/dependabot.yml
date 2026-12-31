@@ -1,6 +1,6 @@
 version: 2
 # npm: security updates only; a limit of 0 turns version updates off, not security ones.
-# Actions and base images are pinned by SHA or digest, which security updates don't cover: monthly.
+# Actions and base images are pinned by SHA or digest, which security updates don't cover: weekly.
 updates:
   - package-ecosystem: npm
     directory: /
@@ -9,7 +9,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: monthly }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }
     groups:
@@ -18,7 +18,7 @@ updates:
 
   - package-ecosystem: docker
     directory: /
-    schedule: { interval: monthly }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }
     ignore:
@@ -34,7 +34,7 @@ updates:
 
   - package-ecosystem: docker
     directory: /console
-    schedule: { interval: monthly }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }
     ignore:
@@ -44,6 +44,6 @@ updates:
   # executor base image (debian:bookworm-slim, pinned by digest)
   - package-ecosystem: docker
     directory: /executor
-    schedule: { interval: monthly }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }
