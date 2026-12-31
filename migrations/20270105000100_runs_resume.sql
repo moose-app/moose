@@ -7,6 +7,8 @@ ALTER TABLE runs
   ADD COLUMN versions jsonb NOT NULL DEFAULT '{}',
   -- run_prompts.hash
   ADD COLUMN prompt text,
+  -- What its caller has to know of its input once it has ended (RunSpec.given): ids and counts, no content.
+  ADD COLUMN given jsonb,
   -- How often another Pod went on with it.
   ADD COLUMN resumes int NOT NULL DEFAULT 0,
   -- The time it has used, on all its Pods.

@@ -503,6 +503,7 @@ export function createSlack(
     async (work, reply) => {
       const hooks = triage();
       if (!hooks) return;
+      if (!stillAllowed(reply.channel, ("command" in work ? work.command : work.followUp).user, false)) return notifier.reply(reply, NOT_HERE);
       if ("command" in work) return hooks.onCommand(work.command);
       if (!(await hooks.onFollowUp(work.followUp))) await notifier.reply(reply, FOLLOW_UP_MISSING);
     },

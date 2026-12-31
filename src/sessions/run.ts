@@ -1,24 +1,35 @@
 import { inboxRun, Interrupted } from "../inbox/context.js";
 import type { RunManager, SubmitResult } from "../runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../runs/types.js";
+import type { Json } from "../store/index.js";
 import type { RunSpec, SessionLog } from "./log.js";
 
 export type StartedRun =
   /** `result` rejects with SessionErased or Interrupted; then nothing is posted. */
-  { ok: true; result: Promise<RunResult> } | Extract<SubmitResult, { ok: false }>;
+  { ok: true; result: Promise<RunResult>; given?: Json } | Extract<SubmitResult, { ok: false }>;
 
 /**
  * Submits an agent run for what is being handled, with its record in the session log: `spec`, unless its thread has none.
  * Handling an inbox event again goes on with its run, or gives back what that had ended with. When the event is taken
- * away from this Pod, or the Pod stops, the run is interrupted and its event handled again.
+ * away from this Pod, or the Pod stops, the run is interrupted and its event handled again. `given` is `RunSpec.given`,
+ * and comes back as it was when the run began.
  */
-export async function startRun(o: { runs: Pick<RunManager, "submit">; log: SessionLog | undefined; spec: RunSpec | undefined; input: RunInput; observer?: RunObserver }): Promise<StartedRun> {
+export async function startRun(o: {
+  runs: Pick<RunManager, "submit">;
+  log: SessionLog | undefined;
+  spec: Omit<RunSpec, "given" | "outputSchema"> | undefined;
+  given?: Json | undefined;
+  input: RunInput;
+  observer?: RunObserver;
+}): Promise<StartedRun> {
   const { log, input } = o;
   const event = inboxRun.getStore();
-  const logged = o.spec && (await log?.start(o.spec));
+  const logged = o.spec && (await log?.start({ ...o.spec, ...(o.given !== undefined && { given: o.given }), ...(input.outputSchema && { outputSchema: input.outputSchema }) }));
+  const was = logged ? logged.given : o.given;
+  const given = was !== undefined && { given: was };
   if (logged?.ended) {
     input.keep?.restore(logged.ended.saved);
-    return { ok: true, result: Promise.resolve(logged.ended.result) };
+    return { ok: true, result: Promise.resolve(logged.ended.result), ...given };
   }
   const journal = logged?.journal;
   const interrupted = async (): Promise<never> => {
@@ -41,7 +52,7 @@ export async function startRun(o: { runs: Pick<RunManager, "submit">; log: Sessi
   }).catch(fail);
   // Whoever started it may do something else before waiting for it.
   result.catch(() => {});
-  return { ok: true, result };
+  return { ok: true, result, ...given };
 
   /** Whatever the caller makes of it, the event is not done. */
   function fail(err: unknown): never {

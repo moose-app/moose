@@ -176,26 +176,28 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect((await runs())[0]).toMatchObject({ epoch: 1 });
   });
 
+  /** A triage: a query and its output in the first look, two queries in the full run. */
+  const out = (summary: string, more = {}) => ({
+    verdict: "real", confidence: "high", urgency: "watch", state: "firing", summary, problem: "a collector restarted [E1]", cause: "memory [E1]", impact: "none", actions: [], evidence: [{ id: "E1", label: "events" }], ...more,
+  });
+  const sqlArgs = (q: string) => ({ request_body: { query: { sql: q, start_time: 1, end_time: 2 } }, stream_name: "t", stream_type: "logs" });
+  const search: AgentTool<any> = repeatable({ ...query, parameters: { type: "object" } as never, execute: async (_id, a: { request_body: { query: { sql: string } } }) => (ran.push(a.request_body.query.sql), { content: [{ type: "text" as const, text: "3 rows" }], details: undefined }) });
+  const triaged: Model = (n, text) => {
+    const full = text.includes("in full, as your skill packs describe");
+    if (n === 0) return calls(["o2__SearchSQL", sqlArgs(full ? "SELECT full" : "SELECT first"), "c1"]);
+    if (full && n === 1) return calls(["o2__SearchSQL", sqlArgs("SELECT more"), "c2"]);
+    return calls(["submit_output", out(full ? "summary from full" : "summary from first_look", full ? { detail: "d", revision: "kept" } : {}), "c9"]);
+  };
+
   it("triages an alert once: the first look is not repeated, the full run goes on, its evidence with it", async () => {
-    const out = (summary: string, more = {}) => ({
-      verdict: "real", confidence: "high", urgency: "watch", state: "firing", summary, problem: "a collector restarted [E1]", cause: "memory [E1]", impact: "none", actions: [], evidence: [{ id: "E1", label: "events" }], ...more,
-    });
-    const sqlArgs = (q: string) => ({ request_body: { query: { sql: q, start_time: 1, end_time: 2 } }, stream_name: "t", stream_type: "logs" });
-    const search: AgentTool<any> = repeatable({ ...query, parameters: { type: "object" } as never, execute: async (_id, a: { request_body: { query: { sql: string } } }) => (ran.push(a.request_body.query.sql), { content: [{ type: "text" as const, text: "3 rows" }], details: undefined }) });
-    const model: Model = (n, text) => {
-      const full = text.includes("in full, as your skill packs describe");
-      if (n === 0) return calls(["o2__SearchSQL", sqlArgs(full ? "SELECT full" : "SELECT first"), "c1"]);
-      if (full && n === 1) return calls(["o2__SearchSQL", sqlArgs("SELECT more"), "c2"]);
-      return calls(["submit_output", out(full ? "summary from full" : "summary from first_look", full ? { detail: "d", revision: "kept" } : {}), "c9"]);
-    };
     const state = new MemoryTriageState();
     // Of the full run: its prompt, an answer, the result, the next answer.
     let full = 0;
-    const a = start(model, { state, tools: [search], diesAfter: (e) => e.kind === "model" && ran.includes("SELECT full") && ++full === 1 });
+    const a = start(triaged, { state, tools: [search], diesAfter: (e) => e.kind === "model" && ran.includes("SELECT full") && ++full === 1 });
     await a.alert("Ev1", ALERT_TS);
     await expect.poll(async () => (await runs()).map((r) => [r.phase, r.state]), { timeout: 10_000 }).toEqual([["first_look", "done"], ["full", "running"]]);
     await expect.poll(stored).toHaveLength(9 - 2 + 1);
-    start(model, { state, tools: [search] });
+    start(triaged, { state, tools: [search] });
     await idle();
     expect(ran).toEqual(["SELECT first", "SELECT full", "SELECT more"]);
     expect(asked).toHaveLength(5);
@@ -205,6 +207,35 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect(posts[0]!.blocks).toContain("summary from full");
     // The link of E1 is to the query that ran before the Pod was lost.
     expect(posts[0]!.blocks).toContain(Buffer.from("SELECT full").toString("base64").replace(/=+$/, ""));
+  });
+
+  it("starts a triage's runs again when their output has another schema by now, one that had ended too", async () => {
+    const state = new MemoryTriageState();
+    // The first look has five messages.
+    const a = start(triaged, { state, tools: [search], diesAfter: nth(7) });
+    await a.alert("Ev1", ALERT_TS);
+    await expect.poll(async () => (await runs()).map((r) => [r.phase, r.state]), { timeout: 10_000 }).toEqual([["first_look", "done"], ["full", "running"]]);
+    await expect.poll(stored).toHaveLength(7);
+    // As a version that asked for a "gist" had written them.
+    await sql(url, `UPDATE run_prompts SET body = replace(body::text, '"summary"', '"gist"')::json`);
+    const restarted = metric('moose_runs_resumed_total{outcome="restarted"}');
+    start(triaged, { state, tools: [search] });
+    await idle();
+    expect((await runs()).map((r) => [r.phase, r.state, r.epoch, r.resumes])).toEqual([["first_look", "done", 2, 0], ["full", "done", 2, 0]]);
+    expect(metric('moose_runs_resumed_total{outcome="restarted"}')).toBe(restarted + 2);
+    expect(ran).toEqual(["SELECT first", "SELECT first", "SELECT full", "SELECT more"]);
+  });
+
+  it("forgets the exact copies of a run that a deletion cancels, also when its messages are in another session", async () => {
+    const p = start(() => "hang");
+    await p.alert("Ev1", ALERT_TS);
+    await expect.poll(stored, { timeout: 10_000 }).toHaveLength(1);
+    await sql(url, "UPDATE session_entries SET replay = '{}' WHERE kind = 'model'");
+    const other = (await sql(url, "INSERT INTO sessions (id) VALUES (gen_random_uuid()) RETURNING id"))[0]!.id as string;
+    await sql(url, "UPDATE session_keys SET session_id = $1 WHERE key LIKE 'alert:%'", [other]);
+    await p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId: other, actor: "slack:U1", may: () => true, mayStop: () => true, event: "delete" }));
+    expect((await runs())[0]).toMatchObject({ state: "cancelled" });
+    expect((await steps()).map((e) => e.replay)).toEqual([null]);
   });
 
   it("starts again what a deletion of its session reached, though it was asked later, and cancels what was asked before", async () => {

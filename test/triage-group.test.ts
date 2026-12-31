@@ -1,5 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { toToolDeclaration } from "@earendil-works/pi-ai";
 import pg from "pg";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,10 +9,12 @@ import { loadConfig } from "../src/config/index.js";
 import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
 import { inboxRun, Interrupted, type InboxRun } from "../src/inbox/context.js";
-import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
+import type { RunHandle, SubmitOptions, SubmitResult } from "../src/runs/manager.js";
+import { submitOutputTool } from "../src/runs/output.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
-import { SessionLog } from "../src/sessions/log.js";
+import { cause } from "../src/sessions/cause.js";
+import { SessionLog, type RunsMode } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import type { AlertEvent } from "../src/triage/event.js";
@@ -556,9 +559,9 @@ llm:
   describe("with the session log", () => {
     const silent = pino({ level: "silent" });
     const key = (e: AlertEvent) => `alert:default:default/${e.alertId}/${e.groupKey}/${e.firingStartedAt}`;
-    const logged = (runs = fakeRuns()) => {
+    const logged = (runs = fakeRuns(), mode: RunsMode = "off") => {
       const slack = { channel: async (id: string) => ({ id, name: id, kind: "public" as const }), botWorkspace: async () => ({ teamId: "T1" }) };
-      const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent });
+      const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, runs: mode });
       const s = service(runs, config(), { sessionLog });
       /** An alert whose inbox event made its session. */
       const arrive = async (e: AlertEvent) => {
@@ -593,6 +596,61 @@ llm:
       const { rows } = await sql(url(), `SELECT DISTINCT asked_at, keys FROM runs WHERE '${key(b)}' = ANY(keys)`);
       expect(rows).toEqual([{ asked_at: expect.any(Date), keys: [`slack:T1:C1:${b.ts}`, key(b)] }]);
       expect(rows[0].asked_at.getTime()).toBeGreaterThan(Number(b.ts) * 1000 + 60_000);
+    });
+
+    it.each(["cut", "ended"])("triages an alert that joined before the full run was %s with its Pod, once it is handled again", async (how) => {
+      const runs = fakeRuns();
+      const submit = runs.submit.bind(runs);
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      const went: string[] = [];
+      let lost = false;
+      runs.submit = (input, observer, o?: SubmitOptions) => {
+        const r = submit(input, observer);
+        if (!r.ok || !o?.journal) return r;
+        const { journal } = o;
+        if (journal.before) went.push(input.phase!);
+        const system = { role: "system" as const, content: "s", timestamp: 0, toolsAdded: [toToolDeclaration(submitOutputTool(input.outputSchema!, () => {}))] };
+        const result = (async () => {
+          if (!journal.before) await journal.add({ message: { role: "user", content: "q", timestamp: 0 }, turn: 1 }, { activeMs: 1, begin: { system, versions: {} } });
+          if (input.phase === "full" && !lost) {
+            await held;
+            if (how === "cut") return (lost = true), { ...(await r.run.result), state: "cancelled" as const, errorType: "interrupted" };
+          }
+          return r.run.result;
+        })();
+        return { ok: true, run: { ...r.run, result } as RunHandle };
+      };
+      const s = logged(runs, "resume");
+      const remember = s.state.remember.bind(s.state);
+      const [a, b] = [event("A42", { host: "h42" }), event("B42", { host: "h42" }, 30)];
+      const at = { keys: [key(a), `slack:T1:C1:${a.ts}`], at: new Date().toISOString(), event: { id: randomUUID(), key: `Ev-${how}` } };
+      const handle = async () => {
+        const c: InboxRun = { owner: "Ev1", team: "T1", signal: new AbortController().signal, write: (fn) => db.transaction(fn), replies: 0, pending: new Set() };
+        // Lost between the run's end and the reply.
+        s.state.remember = async (...x) => {
+          if (how === "cut" || lost) return remember(...x);
+          lost = true;
+          throw (c.failed = new Interrupted("the Pod is lost"));
+        };
+        await inboxRun.run(c, () => cause.run(at, () => s.arrive(a)));
+        return c;
+      };
+      const first = await handle();
+      await expect.poll(() => runs.inputs.length).toBe(2);
+      await s.arrive(b);
+      await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+      release();
+      await Promise.allSettled([...first.pending]);
+      expect(first.failed).toBeInstanceOf(Interrupted);
+      const again = await handle();
+      await Promise.allSettled([...again.pending]);
+      await s.drain();
+      expect(went).toEqual(how === "cut" ? ["full"] : []);
+      // The full run knew nothing of the second alert, so an update sees to it.
+      expect(ctx(runs.inputs.at(-1)!)).toMatchObject({ incident: [{ name: "B42" }], previous_conclusion: { verdict: "real" } });
+      expect(runs.inputs.filter((i) => ctx(i).previous_conclusion)).toHaveLength(1);
+      expect(runs.inputs.filter((i) => i.phase === "first_look")).toHaveLength(1);
     });
 
     it("stops the triage of an incident whose content is deleted, and says so in each of its alerts' threads", async () => {

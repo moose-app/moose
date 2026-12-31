@@ -7,7 +7,7 @@ import { loadConfig } from "../src/config/index.js";
 import { createLlmModels } from "../src/llm/models.js";
 import type { Beginning, RunJournal, Step, StoredStep, Transcript } from "../src/runs/journal.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
-import { sent, thinkingOf } from "../src/runs/resume.js";
+import { sent, takesOutput, thinkingOf } from "../src/runs/resume.js";
 import type { RunInput, RunOutcome } from "../src/runs/types.js";
 import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { scripted, transcriptText, type Reply } from "./fake-stream.js";
@@ -261,13 +261,15 @@ describe("a run that goes on", () => {
     expect(JSON.stringify(whole.journal.steps)).not.toContain('"other"');
   });
 
-  it("starts again when its output has another schema by now", async () => {
-    const s = { replies: [calls(["fast", { q: "a" }, "c1"]), calls(["submit_output", { verdict: "real" }, "c2"])], input: { outputSchema: SCHEMA } };
-    const whole = await run({ ...s, replies: [...s.replies] });
-    const journal = new Kept(whole.journal.cut(3));
-    const rest = await run({ replies: [calls(["submit_output", { finding: "disk" }, "c1"])], input: { outputSchema: { type: "object", required: ["finding"], properties: { finding: { type: "string" } } } }, journal });
-    expect(journal.restarts).toBe(1);
-    expect(rest.out).toMatchObject({ output: { finding: "disk" }, toolCalls: 1 });
+  it("takes an output only when it is still told to give it", async () => {
+    const { journal } = await run({ replies: [calls(["submit_output", { verdict: "real" }, "c1"])], input: { outputSchema: SCHEMA } });
+    const t = journal.cut(3);
+    expect(takesOutput(t, JSON.parse(JSON.stringify(SCHEMA)))).toBe(true);
+    expect(takesOutput(t, { ...SCHEMA, required: [] })).toBe(false);
+    expect(takesOutput(t, undefined)).toBe(false);
+    const plainRun = await run({ replies: [says("the answer")] });
+    expect(takesOutput(plainRun.journal.cut(2), undefined)).toBe(true);
+    expect(takesOutput(plainRun.journal.cut(2), SCHEMA)).toBe(false);
   });
 
   it("begins again when it was cut right after it had started over", async () => {

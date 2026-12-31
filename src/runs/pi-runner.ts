@@ -16,7 +16,7 @@ import { compactToBudget } from "./budget.js";
 import type { LastTurn, Step, Transcript } from "./journal.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
 import { finalPrompt, systemPrompt, userPrompt } from "./prompt.js";
-import { asDeclared, callsOf, earlierCalls, isAnswer, isResult, modelOf, notedIn, resultMessage, stands, takesOutput, thinkingOf } from "./resume.js";
+import { asDeclared, callsOf, earlierCalls, isAnswer, isResult, modelOf, notedIn, resultMessage, stands, thinkingOf } from "./resume.js";
 import { resilientStream } from "./stream.js";
 import { RunAbort, RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome, type RunSource } from "./types.js";
 
@@ -131,13 +131,8 @@ export class PiAgentRunner implements AgentRunner {
     }
     const tried: LlmModel[] = [];
     let budgetError: BudgetExceededError | undefined;
-    let before = ctx.journal?.before;
-    if (before && !takesOutput(before, input.outputSchema)) {
-      await ctx.journal!.restart();
-      before = undefined;
-    }
-    // Lost right after it had started over: it begins, in the time that is left.
-    if (!before?.steps.length) before = undefined;
+    // Without a step it was lost right after it had started over: it begins, in the time that is left.
+    let before = ctx.journal?.before?.steps.length ? ctx.journal.before : undefined;
     const first = before && modelOf(before.steps);
     for (;;) {
       const picked = o.llmModels.policy.pick(chain, { vision: !!images, skip: tried, ...(first && { first }) });

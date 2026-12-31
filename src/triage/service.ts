@@ -195,8 +195,18 @@ interface RunAs {
   askedBy?: string;
 }
 
+/** What a triage's run was told of, as ids and counts. */
+type Given = {
+  /** Groups of the burst. */
+  groups: number;
+  /** Firings of the incident besides the primary's. */
+  incident: string[];
+};
+
 /** A finished run, with the ledger its answer cites. */
 interface PhaseRun {
+  /** As of when it began: one that went on after a lost Pod knows nothing of what came since. */
+  given?: Given;
   record: PhaseRecord;
   ledger: Ledger;
   answer: string;
@@ -1235,8 +1245,8 @@ export class TriageService {
 
       const ids = { firing, record: key };
       const as = (phase: string): RunAs => ({ thread: { channel: e.channel, ts: e.ts }, route: "triage", name: `${key}:${phase}`, ...(run.requestedBy && { askedBy: run.requestedBy }) });
-      const first = await this.phase({ ...base, ...(chain && { chain }), notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids, as("first_look"));
-      const firstGroups = groups;
+      const first = await this.phase({ ...base, ...(chain && { chain }), notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids, as("first_look"), {}, { given: { groups: groups.length, incident: [] } });
+      const firstSaw = first?.given?.groups ?? groups.length;
       if (first) {
         phases.firstLook = first.record;
         end.phases.first_look = first.record.state;
@@ -1264,7 +1274,7 @@ export class TriageService {
       const fullContext = { ...contextFor(groups), ...(grouped.length && { incident: incidentContext(grouped) }) };
       const fullChain = this.chainOf(e, run, grouped);
       end.input = JSON.stringify(fullContext);
-      const joined = groups.length > firstGroups.length ? [`The first look saw ${firstGroups.length} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
+      const joined = groups.length > firstSaw ? [`The first look saw ${firstSaw} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
       // The full run's ledger is made here so the run's peer tool records its answers into the very ledger its tools write to.
       const fullLedger = new Ledger(orgOf);
       const fullNotes = [...notesFor(groups, joined), ...(grouped.length ? [INCIDENT_NOTE] : []), ...(this.o.proposals ? [PROPOSE_NOTE] : [])];
@@ -1300,8 +1310,10 @@ export class TriageService {
         ids,
         as("full"),
         {},
-        { ledger: fullLedger, ...(propose && { runTools: propose }) },
+        { ledger: fullLedger, given: { groups: groups.length, incident: grouped.map((m) => m.firing) }, ...(propose && { runTools: propose }) },
       );
+      // An alert that joined after the run began, also on a Pod that was lost, is not covered: `refresh` sees to it.
+      const covered = full?.given?.incident ?? grouped.map((m) => m.firing);
       if (full) {
         phases.full = full.record;
         end.phases.full = full.record.state;
@@ -1360,7 +1372,7 @@ export class TriageService {
         packs,
         // What an eval case is made of (src/evalset/): the post the runs read, and whether they got more than a case
         // holds (an incident's alerts, a request's thread), so that export leaves the firing out.
-        ...(this.o.cfg.triage.feedback.enabled && grouped.length > 0 && { incident: grouped.map((m) => m.firing) }),
+        ...(this.o.cfg.triage.feedback.enabled && covered.length > 0 && { incident: covered }),
         ...(this.o.cfg.triage.feedback.enabled && run.thread?.length && { thread: true }),
         ...(this.o.cfg.triage.feedback.enabled && { requested: run.requested ?? false, ...(message && { message: redact(message.slice(0, MESSAGE_CHARS), { keepUrls: true }).text }) }),
         phases,
@@ -1373,7 +1385,7 @@ export class TriageService {
       // Only the full run is given the incident: without its answer, the conclusion covers none of the others.
       // No answer on a Pod that is going away: left unconcluded, for another to triage the members (sweep).
       const settled = !!shown || !this.stopping;
-      if (leads && settled) await this.concluded(leads, fullOut ? grouped.map((m) => m.firing) : [], !!shown);
+      if (leads && settled) await this.concluded(leads, fullOut ? covered : [], !!shown);
       // Before the reply that people rate.
       if (fullOut) await this.tellObserver(e, firing, key, fullOut, unread);
       const shownLast = await listed(final, true);
@@ -1594,7 +1606,6 @@ export class TriageService {
     const incident = await incidents.get(id);
     if (!incident) return false;
     const { alert: e, firing } = incident.primary;
-    const seen = memberIds(incident);
     const server = this.serverOf(e);
     if (typeof server !== "string") return false;
     const key = recordKey(e, firing);
@@ -1631,7 +1642,7 @@ export class TriageService {
       { firing, record: key },
       as,
       {},
-      { ledger },
+      { ledger, given: { groups: groups.length, incident: memberIds(incident) } },
     );
     // It goes on from the conclusion, so it is the primary's, whichever alert brings it about.
     let run: PhaseRun | undefined;
@@ -1651,6 +1662,7 @@ export class TriageService {
       this.o.log.warn({ firing, incident: id, reason: run.record.reason }, "triage: incident conclusion not updated");
       return false;
     }
+    const seen = run.given!.incident;
     if (onlyAgentEvidence(ledger, citedIds(out))) out.confidence = "low";
     const unread = memory ? this.followUpUnread([memory], ledger) : await this.unread(groups.map((labels) => ({ labels })), ledger);
     const final = renderTriage({
@@ -1857,7 +1869,7 @@ export class TriageService {
     ctx: { firing: string; record: string },
     as: RunAs,
     prior: ConstructorParameters<typeof Ledger>[1] = {},
-    { runTools, ...opts }: { refused?: (why: string) => void; runTools?: NonNullable<RunInput["runTools"]>; ledger?: Ledger } = {},
+    { runTools, ...opts }: { refused?: (why: string) => void; runTools?: NonNullable<RunInput["runTools"]>; ledger?: Ledger; given?: Given } = {},
   ): Promise<PhaseRun | undefined> {
     const ledger = opts.ledger ?? new Ledger(orgOf, prior);
     const at = await this.logged(as.thread);
@@ -1865,6 +1877,7 @@ export class TriageService {
       runs: this.o.runs,
       log: this.o.sessionLog,
       spec: at && { name: as.name, work: "triage", route: as.route, ...(input.phase && { phase: input.phase }), ...(as.askedBy && { askedBy: as.askedBy }), ...at, private: false },
+      given: opts.given,
       input: { ...input, ...(runTools && { runTools }), annotateTool: ledger.annotate, keep: { save: ledger.save, restore: ledger.restore } },
       observer: { toolEnd: (c) => ledger.record(c) },
     });
@@ -1892,7 +1905,7 @@ export class TriageService {
     if (unread.length > 0) record.unreadClusters = unread;
     const { output: _output, evidence: _evidence, folders: _folders, ...summary } = record;
     this.o.log.info({ ...ctx, phase: input.phase, ...summary, answered: input.outputSchema ? record.output !== undefined : !!r.answer.trim() }, "triage: run finished");
-    return { record, ledger, answer: r.answer, ...(r.peerImages?.length && { peerImages: r.peerImages }) };
+    return { record, ledger, answer: r.answer, ...(submitted.given !== undefined && { given: submitted.given as Given }), ...(r.peerImages?.length && { peerImages: r.peerImages }) };
   }
 
   private async update(firing: string, t: AlertThread, replyTs: string, m: Rendered, metadata?: { event_type: string; event_payload: Record<string, unknown> }): Promise<void> {

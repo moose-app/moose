@@ -114,7 +114,8 @@ ALTER TABLE runs
   ADD COLUMN prompt text,                     -- run_prompts.hash
   ADD COLUMN resumes int NOT NULL DEFAULT 0,
   ADD COLUMN active_ms bigint NOT NULL DEFAULT 0,
-  ADD COLUMN from_seq bigint NOT NULL DEFAULT 0;   -- started again: only entries after it count
+  ADD COLUMN from_seq bigint NOT NULL DEFAULT 0,   -- started again: only entries after it count
+  ADD COLUMN given jsonb;                          -- what its caller has to know of its input at the end: ids and counts (§5)
 ALTER TABLE session_entries ADD COLUMN replay json;
 ALTER TABLE actions ADD COLUMN run_call text;      -- the call that proposed it: its entry's seq and its place there
 CREATE UNIQUE INDEX actions_run_call ON actions (run_call) WHERE run_call IS NOT NULL;
@@ -217,7 +218,8 @@ They run through pi's `runToolCall` with the tool guard of this version, like an
 - **At most three times.** The inbox handles an event four times and then gives it up. The transaction that does so ends the event's runs as `failed`, and the thread is told, as today. There is no second limit to configure. A Pod that stops in an orderly way puts its runs back to `queued` and gives its events back, which does not count.
 - A run whose time is used up writes its answer in what is left of `finalReserveSec`.
 - `active_ms` is as of the last entry. What a run did after that, until its Pod was lost, is not known and not counted: at most one model request or call each time.
-- **A run that cannot go on starts again** (`from_seq` moves past its entries): it is not `resumable`, it was written by a pi version this one is not tested to read (`READS_PI`, a fixture for each), its route is gone, or its caller wants an output of another schema by now. When a person retries an event that was given up, `revive` does the same in its transaction. `moose_runs_resumed_total{outcome}` counts each case.
+- **A run that cannot go on starts again** (`from_seq` moves past its entries): it is not `resumable`, it was written by a pi version this one is not tested to read (`READS_PI`, a fixture for each), its route is gone, or its caller wants an output of another schema by now.
+- **What a run was told of is kept with it** (`runs.given`): ids and counts that its caller needs once it has ended. A triage is handled again with its incident as it is by then, but the run that goes on knows only the alerts of its first prompt. One that joined in between is not covered by the conclusion, and gets its update as it would have without the loss. When a person retries an event that was given up, `revive` does the same in its transaction. `moose_runs_resumed_total{outcome}` counts each case.
 
 ## 6. Waiting, stopping, adding
 

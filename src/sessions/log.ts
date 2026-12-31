@@ -7,12 +7,12 @@ import { inboxRun, Interrupted } from "../inbox/context.js";
 import { redactJson } from "../integrations/redact.js";
 import { answerLang } from "../lang.js";
 import type { Transcript } from "../runs/journal.js";
-import { notedIn, READS_PI } from "../runs/resume.js";
+import { notedIn, READS_PI, takesOutput } from "../runs/resume.js";
 import type { RunResult } from "../runs/types.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Job, JobKind } from "../store/jobs.js";
 import { cause, SessionErased, type Cause } from "./cause.js";
-import { forgetReplay, MAX_ENTRY_BYTES, SessionJournal, stepsOf, transcriptOf } from "./journal.js";
+import { forgetReplay, MAX_ENTRY_BYTES, SessionJournal, transcriptOf } from "./journal.js";
 import { countResumed } from "./metrics.js";
 import { PgSessions, PURGE_BATCH, RETENTION_DAYS, TREE, type NewEntry } from "./pg.js";
 import type { Places } from "./places.js";
@@ -31,9 +31,12 @@ const OPEN = "state IN ('queued', 'running', 'waiting')";
 const ENDED: readonly string[] = ["done", "budget_exhausted", "failed"];
 /** Has a run start again: what is stored of it no longer counts. */
 const AGAIN = "prompt = NULL, versions = '{}', active_ms = 0, resumes = 0, from_seq = coalesce((SELECT max(seq) FROM session_entries WHERE run_id = runs.id), 0)";
-/** Ends the open runs that `where` names, and forgets the exact copies of their messages. */
-const close = (state: "failed" | "cancelled", where: string) =>
-  `WITH closed AS (UPDATE runs SET state = '${state}', ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id)
+/**
+ * Ends the open runs that `where` names, and forgets the exact copies of their messages, in whichever session they are.
+ * `more` is set as well.
+ */
+const close = (state: "failed" | "cancelled", where: string, more = "") =>
+  `WITH closed AS (UPDATE runs SET state = '${state}', ${more}ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id)
    UPDATE session_entries SET replay = NULL WHERE run_id IN (SELECT id FROM closed) AND replay IS NOT NULL`;
 /** Between tries of a write that the database did not take: a run has cost far more than the wait. */
 const RETRY_MS = [500, 2_000];
@@ -63,6 +66,13 @@ export interface RunSpec {
   place: string;
   /** Only that it ran and how it ended is written: the answer is for the asker alone, or holds the asker's data. */
   private: boolean;
+  /**
+   * What the caller has to know of the run's input once it has ended, such as which alerts it was told of. A run that
+   * goes on was sent what it was given then, whatever is so now. No content: it stays after a deletion.
+   */
+  given?: Json;
+  /** What its answer has to look like. A run that was told otherwise starts again. */
+  outputSchema?: Record<string, unknown>;
 }
 
 export interface LoggedRun {
@@ -77,6 +87,8 @@ export interface LoggedRun {
   resumable: boolean;
   /** It had ended already when its event was handled again: what it said, and what its caller had kept of its calls. */
   ended?: { result: RunResult; saved: Json[] };
+  /** `RunSpec.given` as of when it began. */
+  given?: Json;
 }
 
 /** `sessionLog.runs`. */
@@ -92,9 +104,10 @@ interface RunRow {
   /** Something of it is stored. */
   begun: boolean;
   pi: string | null;
+  given: Json | null;
 }
 
-type Started = Pick<LoggedRun, "id" | "epoch" | "askedAt" | "ended"> & { before?: Transcript; again?: boolean };
+type Started = Pick<LoggedRun, "id" | "epoch" | "askedAt" | "ended" | "given"> & { before?: Transcript; again?: boolean };
 
 export interface EraseRequest {
   sessionId: string;
@@ -202,16 +215,16 @@ export class SessionLog {
       if (going) return going;
       // Without a cause it is asked now: by the database's clock, as a deletion is.
       const { rows } = await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt">>(
-        `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable)
-         VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()), $9, $10)
+        `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given)
+         VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()), $9, $10, $11)
          ON CONFLICT (origin) DO UPDATE SET state = 'running', epoch = runs.epoch + 1, event_id = EXCLUDED.event_id, route = EXCLUDED.route, private = EXCLUDED.private,
-           resumable = EXCLUDED.resumable, created_at = clock_timestamp(), ended_at = NULL, ${AGAIN}
+           resumable = EXCLUDED.resumable, given = EXCLUDED.given, created_at = clock_timestamp(), ended_at = NULL, ${AGAIN}
          RETURNING id, epoch, asked_at AS "askedAt"`,
-        [origin, c?.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, c ? new Date(c.at) : null, spec.private, resumable],
+        [origin, c?.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, c ? new Date(c.at) : null, spec.private, resumable, spec.given === undefined ? null : JSON.stringify(spec.given)],
       );
       const run = rows[0]!;
       if (run.epoch > 1) await forgetReplay(tx, run.id);
-      return { ...run, again: !!had?.begun };
+      return { ...run, again: !!had, ...(spec.given !== undefined && { given: spec.given }) };
     }, resumable);
     if (started === "erased") throw new SessionErased();
     if (!started) return undefined;
@@ -234,7 +247,7 @@ export class SessionLog {
   /** The run of that origin, held: a write of the Pod that had it, if one is under way, ends first and is seen. */
   private async found(tx: Tx, origin: string): Promise<RunRow | undefined> {
     const { rows } = await pgTx(tx).query<RunRow>(
-      `SELECT id, epoch, asked_at AS "askedAt", state, route, resumable, prompt IS NOT NULL AS begun, versions->>'pi' AS pi FROM runs WHERE origin = $1 FOR UPDATE`,
+      `SELECT id, epoch, asked_at AS "askedAt", state, route, resumable, prompt IS NOT NULL AS begun, versions->>'pi' AS pi, given FROM runs WHERE origin = $1 FOR UPDATE`,
       [origin],
     );
     return rows[0];
@@ -245,19 +258,21 @@ export class SessionLog {
     const db = pgTx(tx);
     const { id, askedAt } = run;
     if (run.state === "cancelled" || !run.begun || !READS_PI.includes(run.pi ?? "")) return undefined;
+    const before = await transcriptOf(tx, id);
+    if (!before || !takesOutput(before, spec.outputSchema)) return undefined;
+    const given = run.given !== null && { given: run.given };
     if (ENDED.includes(run.state)) {
       const { rows } = await db.query<{ data: Json }>(
         "SELECT e.data FROM session_entries e JOIN runs r ON r.id = e.run_id WHERE r.id = $1 AND e.kind = 'result' AND e.seq > r.from_seq AND e.data IS NOT NULL ORDER BY e.seq DESC LIMIT 1",
         [id],
       );
       // Without one it was given up, and a person tries again.
-      return rows[0] && { id, epoch: run.epoch, askedAt, ended: { result: rows[0].data as unknown as RunResult, saved: notedIn(await stepsOf(tx, id)) } };
+      return rows[0] && { id, epoch: run.epoch, askedAt, ...given, ended: { result: rows[0].data as unknown as RunResult, saved: notedIn(before.steps) } };
     }
-    const before = (await transcriptOf(tx, id))!;
     const { rows } = await db.query<{ epoch: number; resumes: number }>("UPDATE runs SET state = 'running', epoch = epoch + 1, resumes = resumes + 1 WHERE id = $1 RETURNING epoch, resumes", [id]);
     const { epoch, resumes } = rows[0]!;
     await this.write(tx, { key: spec.key, kind: "note", body: { note: "went on after its Pod was lost", route: spec.route, times: resumes }, visibility, runId: id, dedupeKey: `run:${id}:${epoch}:note`, askedAt });
-    return { id, epoch, askedAt, before };
+    return { id, epoch, askedAt, ...given, before };
   }
 
   /**
@@ -411,7 +426,7 @@ export class SessionLog {
         if (!rows.every((r) => e.mayStop(r.asked_by ?? undefined))) return "run";
         if (!(await this.endJobs(tx, root, keys))) return "job";
         // The epoch rises: what they still find is not written.
-        await db.query(`UPDATE runs SET state = 'cancelled', epoch = epoch + 1, ended_at = clock_timestamp() WHERE ${OPEN} AND keys && $1 AND NOT ${later}`, at);
+        await db.query(close("cancelled", `keys && $1 AND NOT ${later}`, "epoch = epoch + 1, "), at);
         await db.query(`UPDATE runs SET state = 'queued', epoch = epoch + 1, ${AGAIN} WHERE ${OPEN} AND keys && $1 AND ${later}`, at);
         await this.o.onErase?.(tx, keys);
         return undefined;

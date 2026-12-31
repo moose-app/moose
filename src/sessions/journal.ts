@@ -8,7 +8,7 @@ import { isResult, PI_VERSION, sent, thinkingOf } from "../runs/resume.js";
 import type { Json, Tx } from "../store/index.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { SessionErased } from "./cause.js";
-import { countMismatch, countResumed, countUnwritten, observeWrite } from "./metrics.js";
+import { countMismatch, countUnwritten, observeWrite } from "./metrics.js";
 import type { PgSessions } from "./pg.js";
 import type { Audience } from "./visibility.js";
 
@@ -69,7 +69,7 @@ const stepOf = ({ seq, body, data, replay }: StepRow): StoredStep => ({
 });
 
 /** A run's steps since it began, or began again. Parallel calls end in any order, and are sent in the order they were made. */
-export async function stepsOf(tx: Tx, runId: string): Promise<StoredStep[]> {
+async function stepsOf(tx: Tx, runId: string): Promise<StoredStep[]> {
   const { rows } = await pgTx(tx).query<StepRow>(
     `SELECT e.seq, e.body, e.data, e.replay FROM session_entries e JOIN runs r ON r.id = e.run_id WHERE r.id = $1 AND e.kind = 'model' AND e.seq > r.from_seq AND e.data IS NOT NULL`,
     [runId],
@@ -137,7 +137,6 @@ export class SessionJournal implements RunJournal {
   }
 
   async restart(): Promise<void> {
-    if (this.before) countResumed("restarted");
     const { id, epoch } = this.o.run;
     await this.write("restart", async (tx) => {
       await this.mine(tx, "from_seq = coalesce((SELECT max(seq) FROM session_entries WHERE run_id = $1), 0)", [id, epoch]);
