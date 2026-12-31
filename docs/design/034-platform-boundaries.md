@@ -18,7 +18,8 @@ This design draws two lines and adds the few parts that let a scenario live outs
 | B4 | A model decides whether something should be done. Code decides whether it may be, and does it: a write of Moose's own is a proposal (§5), never an ordinary tool. |
 | B5 | A skill pack brings steps, knowledge and scripts. It brings no permission: events, tools, limits and credentials are in the agent definition, which whoever runs Moose reviews. |
 | B6 | A test keeps the core from importing scenarios. Today's violations are a list that may only get shorter. |
-| B7 | Scenarios move one at a time. The old code is deleted as soon as its replacement works and passes its tests; the two do not run side by side for a trial period. |
+| B7 | Scenarios move one at a time. The old code is deleted as soon as its replacement works and passes its tests; the two do not run side by side for a trial period. The core comes first, then triage, which changes most, once 033 allows it (§10, §11). |
+| B8 | Everything that follows from one event has one **flow id**. Where a flow stands is a query over what is there, not a state of its own (§4). |
 
 ## 2. The two lines
 
@@ -131,6 +132,24 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 - **No loops.** An event carries its depth. An agent gets no event that its own run caused, and nothing is handed out beyond depth 3. **What Moose did outside comes back through an entry as a new event,** so each entry compares the author with Moose's own account there. A message, comment or label of its own starts nothing, as with comments today. A merge request it opened takes its depth and cause from the record of the run that opened it; without a record it is not handed out.
 - **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. The timers exist, but nothing handles their events, and an event without a handler holds back its session. That comes first (033 §6 needs it too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code matches `where` again on the newest conclusion and on what can change without one, such as `alert.primary` after a merge. It drops the delivery if that fails, or if a person rated the answer as wrong. **It checks the same again** before a failed delivery is retried and in the transaction that accepts a proposal, also after an `ask` card is approved, so a contradiction during the run still prevents the write.
 
+**One id for the whole flow.** An alert may be triaged by one agent, become a ticket through a second and a fix through a third, over days. The first event's id is the `flow_id` of all of it.
+
+- **Carried by code,** in a column of `inbox_events`, `runs`, `actions`, `workspace_jobs`, `timers`, `tickets` and `reply_outbox`. Whatever is stored while an event is handled takes that event's; no model names or sees it. The columns may be null: rows from before, and those of an older Pod during a rollout, have none and are not filled in later.
+- **An event that comes back from outside** (a label on a ticket, a merged request) takes the flow of Moose's own record of that ticket or merge request. Without a record it starts a flow, if it is handed out at all: what Moose did itself is not ("No loops").
+- **When two flows meet,** in one ticket or one incident, each keeps its id. The ticket has the flow that created it, and later events on it belong to that one. The other's action names the ticket, so the query shows both ways.
+- **In traces and the log** it is the attribute `moose.flow_id` on every span and line of a run, action or job. A flow is not one trace: it may take days, and a trace that long cannot be read or kept. It is no metric label and is not sent to other teams' agents.
+
+**Where a flow stands** is asked of those tables, so nothing can disagree with them. For an id, or for the thread, ticket or merge request it touched, the answer lists each step in order: agent or type, state, since when, and what it waits for:
+
+| The step | Then the flow |
+|---|---|
+| a timer or an approval that is due later; a delivery or job queued for less than 10 minutes | waits, for a time, for named people or for a free slot |
+| a delivery or job that nobody has claimed for 10 minutes, or whose lease ended and was not taken over | **is stuck** |
+| a dead delivery; an action or ticket that is `unknown`; a failed run or job that nothing follows | **is stuck**, with the error |
+| every step ended, and none of the above | has ended |
+
+People ask with `@moose flow` in the thread, and the console shows the same. Both show a step only to those who may see its session; to others it is "a private step", with its state alone. `moose_flows_stuck{reason}` counts them for an alert. A flow can be asked about for as long as its rows are kept.
+
 **Not subscriptions:** alert admission and the O2 panel answer a waiting caller, so they stay calls.
 
 ## 5. Writes are proposals
@@ -212,7 +231,7 @@ interface JobSpec {
 | `admission` (2,469) | decided on its own: it must answer in seconds and is no agent | |
 | `routines`, `catalog`, `actions` | all; the routines' triage digest leaves with triage | |
 
-**The test** (`test/scenario-imports.test.ts`, built) has a list of the core's directories, and **every other directory of `src/` is a scenario**. It reads the imports and fails when a core file, or one directly in `src/`, imports from a scenario. It also fails for a directory that is neither on the core's list nor one of today's eight scenarios (`triage`, `rule-tickets`, `admission`, `review`, `code-changes`, `incident-record`, `handover`, `skills`), so a new one cannot pass as core unseen. `evalset` is a command of its own: what it imports is not checked, and only `src/index.ts`, which starts it, may import it. Today 25 files do. Among them are `inbox/context.ts`, which knows triage's commands, and `actions/card.ts`, which takes a text helper from triage's rendering. The list is in the test and names the scenarios each file imports; an entry that no longer holds fails the test too, and none is added (B6).
+**The test** (`test/scenario-imports.test.ts`, built) has a list of the core's directories, and **every other directory of `src/` is a scenario**. It reads the imports and fails when a core file, or one directly in `src/`, imports from a scenario. It also fails for a directory that is neither on the core's list nor one of today's eight scenarios (`triage`, `rule-tickets`, `admission`, `review`, `code-changes`, `incident-record`, `handover`, `skills`), so a new one cannot pass as core unseen. `evalset` is a command of its own: what it imports is not checked, and only `src/index.ts`, which starts it, may import it. Today 25 core files import from a scenario. Among them are `inbox/context.ts`, which knows triage's commands, and `actions/card.ts`, which takes a text helper from triage's rendering. The list is in the test and names the scenarios each file imports; an entry that no longer holds fails the test too, and none is added (B6).
 
 ## 9. Worked through: tickets for faulty alert rules
 
@@ -252,24 +271,34 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 - Subscriptions and `run.completed` need the inbox and, for the result's transaction, 033 step 1. Until then the event is stored after triage's answer, and a Pod lost in between loses it. That is no worse than the observer today.
 - A delivery is an inbox event, so a run it starts has an `origin` and goes on as 033 says.
 - An action or job that a run waits for needs 033 step 3. Nothing here waits: the run ends after proposing, and `job.completed` starts a new one.
-- Triage is taken apart after 033 step 4, so that its state moves once.
+- Triage is taken apart after 033 step 4, so that its state moves once. **That step is what phase 4 waits for.** If it is late, phases 5 and 6 go first; triage is not moved without it.
+- `origin` names one run, so that it is not run twice; `flow_id` joins many. The event has both.
 
 ## 11. Phases
 
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
 | 0 | the import test and its list | a new import from a scenario fails; a new directory fails; a stale entry fails | built: it runs in CI |
-| 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as` | two agents each get an event once with two replicas and a redelivery; one fails, the other does not; an old Pod leaves a new agent's delivery; an update that contradicts the first answer drops a waiting delivery, one that confirms it does not restart the wait or run the agent twice; an update of the first triage after `triage again` starts nothing, but drops the delivery if it contradicts it; a conclusion from a channel that is not listed drops one and never starts one; a contradiction during the run, or before a retry, prevents the write; a merge during the delay drops it; a pack broken for two days loses no delivery; no loop, also through a comment, label or merge request of Moose's own; a storm of events leaves triage its slots; a run over `maxRunsPerDay` is dropped and counted; `actions` without `channels` stops the start; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
+| 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as`, `flow_id` and its query | a flow of three agents with a timer, a job and a label from outside has one id, and the query names the step it waits for; it finds each kind of stuck step; a private step shows no content; rows of an older Pod do no harm; two agents each get an event once with two replicas and a redelivery; one fails, the other does not; an old Pod leaves a new agent's delivery; an update that contradicts the first answer drops a waiting delivery, one that confirms it does not restart the wait or run the agent twice; an update of the first triage after `triage again` starts nothing, but drops the delivery if it contradicts it; a conclusion from a channel that is not listed drops one and never starts one; a contradiction during the run, or before a retry, prevents the write; a merge during the delay drops it; a pack broken for two days loses no delivery; no loop, also through a comment, label or merge request of Moose's own; a storm of events leaves triage its slots; a run over `maxRunsPerDay` is dropped and counted; `actions` without `channels` stops the start; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
 | 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; `ask` without approvers stops the start; a pack whose script changed under the same version is off; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused, and so is one after `plan` alone, after a failed `check`, after `check --help`, or whose check ran on another rule; two agents with the same `about` get one issue, others one each; two proposals at once, after the issue was closed as fixed and while it is open, give one issue or one comment; a Pod lost while the ticket is queued; every row of 032 §4's table; an issue that Jira refuses ends the action as `failed` | shadow proposals are recorded |
 | 3 | the pack for 032, in `shadow`; `src/rule-tickets` is deleted | the old replay's tests pass on the script; an altered or missing file is refused, and so is an unknown argument; the last line is the one §5 asks for | a real false positive goes through the pack to a recorded proposal, and `src/rule-tickets`, `TriageObserver`, `rule_fault` and `ruleTickets` are gone |
-| 4 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
-| 5 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose |
-| 6 | triage | the evaluation set, before and after | no worse on a set that people labelled, and the list is empty but for admission |
+| 4 | triage, once 033 step 4 is done (§10) | the evaluation set, before and after | no worse on a set that people labelled, and `src/triage` is gone |
+| 5 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
+| 6 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose, and both directories are off the list |
+
+**A short transition.** People change triage every week, and two versions of it would have to be changed twice. So:
+
+- Phases 1 and 2, the new core, come first and go to `main` in small changes. Without `agents` in the configuration Moose behaves as before; only the `flow_id` is stored, and `@moose flow` answers. There is no long-lived branch.
+- Phase 3 proves the core on the smallest scenario. Triage follows as soon as 033 step 4 is done; if that is late, phases 5 and 6 go first (§10).
+- While a scenario moves, its old directory gets fixes only, and each fix also adds a case to the tests that the pack must pass. New wishes go into the pack.
+- The old code goes in the change that switches the scenario over (B7).
 
 **Accepted when**
 
 1. A second scenario on the same event, "prepare a fix for the rule", is added with configuration and a pack, and `src/` does not change.
 2. The command sandbox or a job's back end is replaced by another, and no agent definition or skill changes.
+3. For a real alert that became a ticket and then a merge request, `@moose flow` shows every step under one id.
+4. The list of the import test is empty but for admission, in whatever order phases 4 to 6 were done.
 
 **Must pass before `src/rule-tickets` is deleted.** The review of this design left four cases open. Their exact rules are settled with the code, and these tests decide; the first and the last exist for today's code in `test/rule-tickets-db.test.ts`:
 
@@ -305,6 +334,6 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 
 1. **History of firings.** 032 §6 replays a new rule on earlier false and real firings. A general query over past `run.completed` events would serve it, for as long as sessions are kept (180 days). To settle before phase 2 of 032 and before `rule_firings` is dropped.
 2. **Definitions in one file or one each?** One each would let a team own its own, but who reviews `actions` then?
-3. **Example packs.** Should this repository have any, outside `src/`, so that a new deployment starts with a working triage once phase 6 is done?
+3. **Example packs.** Should this repository have any, outside `src/`, so that a new deployment starts with a working triage once phase 4 is done?
 
 **To correct when it is built:** AGENTS.md (layout; its "Architecture principles" already say what this design decides; the vocabulary for agent, event and workspace), 023 §3 and §4 (an action without a person), 019 §2 (kinds), 006 (entry and output), 032 as in §9, `docs/how-it-works.html`, `docs/architecture.json`.
