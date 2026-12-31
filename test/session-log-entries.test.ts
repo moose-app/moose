@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PgLateTasks } from "../src/a2a/late.js";
 import { createWaker, wakeHandler, wakeKind } from "../src/app/wake.js";
+import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { pgTx } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
 import { InboxWorker, PgInbox } from "../src/inbox/index.js";
@@ -216,6 +217,45 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
       await idle();
       await expect.poll(async () => await texts()).toEqual([expect.stringContaining("The triage was stopped"), expect.stringContaining("summary from full")]);
       expect(await said()).toEqual([["message", "triage again"], ["result", "first_look"], ["result", "full"]]);
+    });
+
+    it("triages the alerts a stopped triage answered for: those of its burst, before the deletion and after", async () => {
+      const first = gate((i) => i.phase === "first_look");
+      const p = start({ burst: { windowSec: 30, quietSec: 0.2 }, during: first.during });
+      const other = (n: number) => ({ group_key: `g${n}`, firing_started_at: 1796549774980630 + n * 1e6 });
+      await p.alert("Ev1", ALERT_TS);
+      await expect.poll(first.reached).toBe(1);
+      await p.alert("Ev2", "1796549785.000001", other(2));
+      await expect.poll(async () => (await texts()).length).toBe(2);
+      await erase(p);
+      await p.alert("Ev3", "1796549786.000001", other(3));
+      await expect.poll(async () => (await texts()).length).toBe(3);
+      first.release();
+      await idle();
+      await expect.poll(async () => (await sql(url, "SELECT thread_ts, text FROM fake_slack ORDER BY thread_ts")).map((r) => [r.thread_ts, r.text.includes("summary from full") ? "triaged" : r.text.slice(0, 22)])).toEqual([
+        [ALERT_TS, "The triage was stopped"],
+        ["1796549785.000001", "triaged"],
+        ["1796549786.000001", "triaged"],
+      ]);
+      // The alert's next firing leads a burst of its own.
+      await p.alert("Ev4", "1796549787.000001", other(4));
+      await idle();
+      await expect.poll(async () => (await texts()).at(-1)).toContain("summary from full");
+    });
+
+    it("posts no conclusion of a run that ended just before", async () => {
+      const store = new MemoryArtifactStore();
+      const saved = gate(() => true);
+      const put = store.put.bind(store);
+      store.put = async (...a: Parameters<typeof put>) => (await saved.during({} as RunInput), put(...a));
+      const p = start({ store });
+      await p.alert("Ev1", ALERT_TS);
+      await expect.poll(saved.reached).toBe(1);
+      expect((await runs()).map((r) => r.state)).toEqual(["done", "done"]);
+      await erase(p);
+      saved.release();
+      await idle();
+      await expect.poll(texts).toEqual([expect.stringContaining("The triage was stopped")]);
     });
 
     it("starts no full run once the first look's content is gone", async () => {

@@ -190,9 +190,29 @@ export class SessionCommands {
     });
   }
 
+  /**
+   * With the log: who reads the places its entries came from now. An entry stored while its place could not be read has
+   * the narrowest audience, and would keep everyone but an admin from deleting it.
+   */
+  private async audiencesNow(here: Here): Promise<Map<string, Audience>> {
+    const now = new Map<string, Audience>();
+    const log = this.o.sessionLog;
+    if (!log) return now;
+    const stored = await this.o.db.transaction(async (tx) => {
+      const sessionId = await this.sessions.find(tx, here.key);
+      return sessionId ? this.sessions.audiences(tx, sessionId) : [];
+    });
+    const places = new Set(stored.flatMap((a) => (a.kind === "place" ? [a.place] : [])));
+    await Promise.all([...places].map(async (place) => void now.set(place, await log.places.source(place))));
+    // This channel's own, however it was read.
+    now.set(slackPlace(here.team, here.channel), here.audience);
+    return now;
+  }
+
   /** Anyone may delete what this channel may show them all of; otherwise an admin. */
   private async erase(here: Here, confirmed: boolean): Promise<string> {
-    const may = (source: Audience) => this.admins.has(here.user) || mayQuote(source, here.audience);
+    const now = await this.audiencesNow(here);
+    const may = (source: Audience) => this.admins.has(here.user) || mayQuote(source.kind === "place" ? (now.get(source.place) ?? source) : source, here.audience);
     const no = "This session holds content from a narrower audience than this channel's: only an admin can delete it.";
     const actor = `slack:${here.user}`;
     const asked = cause.getStore()?.at;
@@ -212,7 +232,7 @@ export class SessionCommands {
           })
         : await this.sessions.erase(tx, sessionId, actor, may);
       if ("refused" in out) {
-        if (out.refused === "job") return "A job of this session has not ended yet. Let it end or cancel it, then send this again.";
+        if (out.refused === "job") return "A coding or review job of this session is still going, or its result is on its way. Send this again when it is done, or cancel its task first.";
         if (out.refused === "run") return "I'm still working on someone else's request in this session. Send this again when I have answered it, or ask an admin.";
         return no;
       }

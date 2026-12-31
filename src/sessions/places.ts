@@ -2,10 +2,10 @@ import type { Logger } from "pino";
 import type { SlackReader } from "../integrations/slack.js";
 import type { Audience } from "./visibility.js";
 
-// Who reads what is written in a place: a Slack channel or DM, a code host's project. Asked of the platform, kept for
-// ten minutes. Never fails and never waits long: a place that cannot be read counts as narrow.
+// Who reads what is written in a place: a Slack channel or DM, a code host's project. Asked of the platform, kept for a
+// minute, since a channel may be shared or made private meanwhile. Never fails and never waits long: a place that cannot be read counts as narrow.
 
-const KEEP_MS = 10 * 60_000;
+const KEEP_MS = 60_000;
 const KEEP_FAILED_MS = 30_000;
 /** Slack wants its event acked within 3 s, and its client goes on trying for half an hour. */
 const WAIT_MS = 1_000;
@@ -15,7 +15,8 @@ const MAX_KEPT = 5_000;
 export const slackPlace = (team: string, channel: string): string => `slack:${team}:${channel}`;
 
 interface Project {
-  project(path: string): Promise<{ visibility: string }>;
+  /** `merge_requests_access_level`: GitLab's, which may keep merge requests to the members of a project all can see. */
+  project(path: string): Promise<{ visibility: string; merge_requests_access_level?: string }>;
 }
 
 export interface PlacesOptions {
@@ -47,9 +48,10 @@ export class Places {
     return (await this.read(place)) ?? { kind: "place", place };
   }
 
-  /** `source` from what was read before, for a caller that cannot wait. */
+  /** `source` from what was read in the last minute, for a caller that cannot wait. */
   known(place: string): Audience {
-    return this.kept.get(place)?.read ?? { kind: "place", place };
+    const kept = this.kept.get(place);
+    return (kept && kept.until > Date.now() && kept.read) || { kind: "place", place };
   }
 
   /** Who will read what is written there. Unknown: it may have outsiders, so only its own content and public one. */
@@ -84,7 +86,8 @@ export class Places {
     }
     const api = platform === "gitlab" ? this.o.gitlab : platform === "github" ? this.o.github : undefined;
     if (!api) return undefined;
-    const { visibility } = await api.project(name);
+    const { visibility, merge_requests_access_level: access = "enabled" } = await api.project(name);
+    if (access !== "enabled") return { kind: "place", place };
     return visibility === "public" ? { kind: "public" } : visibility === "internal" ? { kind: "org" } : { kind: "place", place };
   }
 

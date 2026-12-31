@@ -8,7 +8,7 @@ import { PgInbox } from "../src/inbox/pg.js";
 import type { RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
 import { cause, type Cause } from "../src/sessions/cause.js";
-import { MAX_ENTRY_BYTES, SessionErased, SessionLog, type EraseRequest, type RunSpec } from "../src/sessions/log.js";
+import { MAX_ENTRY_BYTES, runRecords, SessionErased, SessionLog, type EraseRequest, type RunSpec } from "../src/sessions/log.js";
 import { PgSessions, RETENTION_DAYS } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import type { Audience } from "../src/sessions/visibility.js";
@@ -22,6 +22,7 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const SECRET = `ghp_${"a1B2".repeat(9)}`;
 
 const channels: Record<string, { kind: string; shared?: boolean }> = { CPUB: { kind: "public" }, CPRIV: { kind: "private" }, CEXT: { kind: "public", shared: true }, CGONE: { kind: "unknown" } };
+const onMr = (j: { spec: unknown }) => !!j.spec && typeof j.spec === "object" && "iid" in j.spec;
 const placesOf = (more: Partial<ConstructorParameters<typeof Places>[0]> = {}) =>
   new Places({
     slack: () => ({ channel: async (id: string) => ({ id, name: id, ...(channels[id] as { kind: "public" }) }), botWorkspace: async () => ({ teamId: "T1" }) }),
@@ -43,6 +44,9 @@ describe("places", () => {
     expect(await p.source("gitlab:git.example.com:g/internal")).toEqual({ kind: "org" });
     expect(await p.source("gitlab:git.example.com:g/p")).toEqual({ kind: "place", place: "gitlab:git.example.com:g/p" });
     expect(p.known("slack:T1:CPUB")).toEqual({ kind: "org" });
+    // GitLab may keep a project's merge requests from those who see the project.
+    const members = placesOf({ gitlab: { project: async () => ({ visibility: "public", merge_requests_access_level: "private" }) } });
+    expect(await members.source("gitlab:git.example.com:g/open")).toEqual({ kind: "place", place: "gitlab:git.example.com:g/open" });
     expect(p.known("slack:T1:CNEW")).toEqual({ kind: "place", place: "slack:T1:CNEW" });
   });
 
@@ -82,8 +86,8 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
       places: placesOf(),
       log: quiet,
       onErase: async (_tx, keys) => void dropped.push(keys),
-      jobKey: (j) => (j.kind === "review" ? mr : undefined),
-      jobPlace: (j) => (j.kind === "review" ? "gitlab:git.example.com:g/p" : undefined),
+      jobKey: (j) => (onMr(j) ? mr : undefined),
+      jobPlace: (j) => (onMr(j) ? "gitlab:git.example.com:g/p" : undefined),
       retryMs: [1, 1],
     });
   });
@@ -133,14 +137,16 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     return tx(async (t) => log.erase(t, { sessionId: (await sessions.find(t, key))!, actor: "slack:U1", may: () => true, mayStop: (by) => by === undefined || by === "U1", event: `del${++events}`, ...more, askedAt }));
   };
 
-  it("writes a message once with its event, redacted, and one that is too large without its text", async () => {
+  it("writes a message once with its event, redacted and cut, and a result that is too large without its text", async () => {
     await say(thread, `my token is ${SECRET}`, { event: "E1" });
     await say(thread, "again", { event: "E1" });
     await say(thread, "ab ".repeat(MAX_ENTRY_BYTES / 2));
+    await log.finish(await cause.run(asked("E2"), () => log.start(spec())), result({ answer: "ab ".repeat(MAX_ENTRY_BYTES / 2) }));
     const got = await bodies();
-    expect(got).toHaveLength(2);
+    expect(got).toHaveLength(3);
     expect(got[0].text).toContain("[REDACTED]");
-    expect(got[1]).toEqual({ omitted: "too large", bytes: expect.any(Number) });
+    expect(got[1].text).toHaveLength(16_001);
+    expect(got[2]).toEqual({ omitted: "too large", bytes: expect.any(Number) });
   });
 
   it("stores text that jsonb refuses, and a secret known only by its name", async () => {
@@ -326,10 +332,10 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     const [lost, kept] = [await cause.run(asked("E1"), () => log.start(spec())), await cause.run(asked("E2"), () => log.start(spec()))];
     await log.finish(kept, result());
     await sql("UPDATE runs SET created_at = now() - interval '25 hours' WHERE id = $1", [lost!.id]);
-    expect(await tx((t) => log.purge(t))).toBe(0);
+    expect(await tx((t) => runRecords.purge(t))).toBe(0);
     expect((await sql("SELECT state FROM runs WHERE id = $1", [lost!.id]))[0]).toEqual({ state: "failed" });
     await sql("UPDATE runs SET ended_at = now() - make_interval(days => $1)", [RETENTION_DAYS + 1]);
-    expect(await tx((t) => log.purge(t))).toBe(1);
+    expect(await tx((t) => runRecords.purge(t))).toBe(1);
     expect((await sql("SELECT id FROM runs")).map((r) => r.id)).toEqual([kept!.id]);
     const again = await cause.run(asked("E3"), () => log.start(spec()));
     await tx((t) => log.dead(t, "00000000-0000-4000-8000-000000000001"));

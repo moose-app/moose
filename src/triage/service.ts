@@ -445,6 +445,12 @@ export class TriageService {
     return { keys: [sessionKey.alert(e.org, firingKey(e)), sessionKey.slack(team, e.channel, e.ts)], at: new Date(Number(e.ts) * 1000).toISOString(), ...(event && { event }) };
   }
 
+  /** Runs `work` for the alert itself: neither the event nor the alert handled now decides whether it may. */
+  private async onItsOwn<T>(e: AlertEvent, work: () => Promise<T>): Promise<T> {
+    const team = await this.team();
+    return team ? cause.run(this.causeOf(e, team), work) : work();
+  }
+
   /**
    * The MCP server that queries this event's org, when the event is a firing's post in a triage channel from a
    * listed platform and org; else why not. Every event is logged with the outcome, so a skipped post and one that
@@ -902,7 +908,7 @@ export class TriageService {
         }
       }
       const b = this.o.cfg.triage.burst;
-      const member = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels };
+      const member: BurstMember = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels, ...(this.o.sessionLog && { alert: e }) };
       // A leader run again keeps its burst, whose window may have passed to another firing by now.
       const led = resumed && (await this.o.state.burst(firing)).members.some((m) => m.firing === firing);
       const leader = !led && run.burst && b.enabled ? await this.o.state.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
@@ -992,6 +998,19 @@ export class TriageService {
     };
     const replies = members.filter((m) => m.firing !== firing).map(post);
     if (replies.length) this.background(Promise.all(replies).then(() => {}), { firing });
+  }
+
+  /**
+   * A stopped triage answers for its burst no more: the alert's next firing leads one of its own, and those that joined
+   * are triaged alone. Before the burst was gathered, each member does that itself (`member`).
+   */
+  private async leaveBurst(e: AlertEvent, firing: string, server: string): Promise<void> {
+    await this.o.state.closeBurst(burstKey(e), firing);
+    const { gathered, members } = await this.o.state.burst(firing);
+    if (!gathered) return;
+    for (const { alert, firing: other } of members) {
+      if (alert && other !== firing) this.background(this.onItsOwn(alert, () => this.triage(alert, other, server, {})), { firing: other });
+    }
   }
 
   /** The groups a burst's reply names: the leader's, then each member's, one per group key; its labels, else its key. */
@@ -1319,7 +1338,10 @@ export class TriageService {
       if (leads && settled) await this.concluded(leads, fullOut ? grouped.map((m) => m.firing) : [], !!shown);
       // Before the reply that people rate.
       if (fullOut) await this.tellObserver(e, firing, key, fullOut, unread);
-      await this.show(firing, own, FINAL_SEQ, await listed(final, true), full?.peerImages);
+      const shownLast = await listed(final, true);
+      // The run had ended before the deletion: nothing else stops its answer.
+      if (this.o.sessionLog && !(await this.o.sessionLog.stillAsked())) throw new SessionErased();
+      await this.show(firing, own, FINAL_SEQ, shownLast, full?.peerImages);
       // Alerts that joined or left while the runs went on, or, after no answer at all, their own triages.
       await letGo?.();
       letGo = undefined;
@@ -1336,6 +1358,7 @@ export class TriageService {
       this.o.log.info({ firing, record: key }, "triage: stopped; its session's content was deleted");
       // As after no answer: the alerts that joined get their own triages.
       if (leads) await this.concluded(leads, [], false);
+      if (run.burst && this.o.cfg.triage.burst.enabled) await this.leaveBurst(e, firing, server);
       await this.show(firing, own, FINAL_SEQ, renderStopped(lang));
       await letGo?.();
       letGo = undefined;
@@ -1479,11 +1502,9 @@ export class TriageService {
   private async disband(id: string, primary: string): Promise<void> {
     const i = await this.o.incidents!.get(id);
     if (i?.primary.firing !== primary) return;
-    const team = await this.team();
     for (const m of i.members) {
       const out = await this.o.incidents!.split(m.id);
-      if (!out) continue;
-      this.background(team ? cause.run(this.causeOf(m.alert, team), () => this.triageAlone(out.member)) : this.triageAlone(out.member), { firing: m.firing });
+      if (out) this.background(this.onItsOwn(m.alert, () => this.triageAlone(out.member)), { firing: m.firing });
     }
   }
 
@@ -1575,10 +1596,9 @@ export class TriageService {
       { ledger },
     );
     // It goes on from the conclusion, so it is the primary's, whichever alert brings it about.
-    const team = await this.team();
     let run: PhaseRun | undefined;
     try {
-      run = await (team ? cause.run(this.causeOf(e, team), update) : update());
+      run = await this.onItsOwn(e, update);
     } catch (err) {
       if (!(err instanceof SessionErased)) throw err;
       this.o.log.info({ firing, incident: id }, "triage: incident conclusion not updated; its session's content was deleted");
@@ -1612,6 +1632,7 @@ export class TriageService {
     const now = await incidents.get(id);
     if (!now) return false;
     const s = await this.o.state.snapshot(firing);
+    if (this.o.sessionLog && !(await this.onItsOwn(e, () => this.o.sessionLog!.stillAsked()))) return false;
     await this.show(firing, { firing, record: key }, (s?.seq ?? FINAL_SEQ) + 1, withIncident(final, listOf(now), lang, coversLeft(now)));
     await this.amend(key, run.record, seen, unread);
     this.o.log.info({ firing, incident: id, alerts: seen.length + 1 }, "triage: incident conclusion updated");

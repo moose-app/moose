@@ -5,12 +5,15 @@ import { createWaker, wakeHandler, wakeKind } from "../src/app/wake.js";
 import { loadConfig } from "../src/config/index.js";
 import { createDurableEntries, type DurableEntries } from "../src/entries/durable.js";
 import { createSlack } from "../src/entries/slack.js";
+import { inboxRun, type InboxRun } from "../src/inbox/context.js";
 import { InboxWorker } from "../src/inbox/index.js";
 import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 import type { Arrival } from "../src/peers/contract.js";
 import { Router } from "../src/router/index.js";
 import { agentRoute, type AgentRouteSpec } from "../src/router/agent.js";
 import type { RunInput, RunManager } from "../src/runs/index.js";
+import type { SessionLog } from "../src/sessions/log.js";
+import { LeaseLost } from "../src/store/index.js";
 import type { Notifier, Task } from "../src/task.js";
 import { MemoryDatabase, MemoryInbox, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
 
@@ -89,6 +92,20 @@ describe("going on with a request once another agent has answered", () => {
     const s = setup();
     vi.mocked(s.slack.thread).mockRejectedValue(new Error("slack is down"));
     await expect(s.router.goOn("e1", arrival)).rejects.toThrow("slack is down");
+  });
+});
+
+describe("a run whose event another Pod has taken", () => {
+  it("says nothing, also where a reply is not an outbox's to hold back", async () => {
+    const reply = vi.fn(async () => {});
+    const sessionLog = { recall: async () => [], start: async () => ({ id: "r" }), finish: () => Promise.reject(new LeaseLost("session")) } as unknown as SessionLog;
+    const runs = { submit: () => ({ ok: true, run: { result: Promise.resolve({ id: "r1", state: "done", answer: "secret" }) } }) } as unknown as RunManager;
+    const spec: AgentRouteSpec = { description: "d", packs: [], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: true, linkHosts: [], requester: false };
+    const route = agentRoute("ops", spec, { runs: () => runs, notifier: { reply, react: async () => {}, ephemeral: reply }, log, sessionLog });
+    const task: Task = { id: "e", source: "slack", actor: { id: "U1" }, text: "why?", reply: { kind: "slack", channel: "C1", threadTs: "1.1" }, triggerTs: "1.9" };
+    const context = { channel: "C1", dm: false, user: "U1", messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
+    await expect(inboxRun.run({ team: "T1" } as InboxRun, () => route.run(task, context))).rejects.toThrow(LeaseLost);
+    expect(reply).not.toHaveBeenCalled();
   });
 });
 

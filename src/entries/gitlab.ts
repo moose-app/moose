@@ -11,6 +11,7 @@ import { answerLang } from "../lang.js";
 import type { GitlabBody, GitlabTarget } from "../replies/gitlab.js";
 import { cause, type Cause } from "../sessions/cause.js";
 import { SessionErased, type SessionLog } from "../sessions/log.js";
+import type { Audience } from "../sessions/visibility.js";
 import type { Transactor, Tx } from "../store/index.js";
 import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
@@ -318,11 +319,11 @@ export type GitlabEntry = ReturnType<typeof createGitlabEntry>;
  */
 export async function carryOut(o: { db: Transactor; sessionLog?: SessionLog | undefined }, c: { place: string; note: GitlabNote }, run: () => Promise<string>): Promise<string> {
   const { sessionLog: log } = o;
-  const { author, body } = c.note;
+  const { author, body, internal } = c.note;
   try {
     if (log) {
       const { keys, event } = cause.getStore()!;
-      const visibility = await log.places.source(c.place);
+      const visibility: Audience = internal ? { kind: "place", place: c.place } : await log.places.source(c.place);
       await o.db.transaction(async (tx) => {
         if (!(await log.asked(tx))) throw new SessionErased();
         await log.message(tx, { event: event!.id, key: keys[0]!, dedupeKey: event!.key, body: { from: author.username, text: body }, visibility });

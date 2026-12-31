@@ -164,6 +164,25 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       expect(await cause.run(since, () => enqueue(sessionId))).toMatchObject({ duplicate: false });
     });
 
+    it("keep a session from being deleted while a review or question on its merge request goes on, or its result is on its way", async () => {
+      const thread = "slack:T1:C1:1.1";
+      const sessionId = await resolve(thread);
+      await tx((t) => sessions.bind(t, sessionId, MR));
+      const own = await resolve(`${MR}:review`);
+      await enqueue(own, { kind: "review", spec: { project: "g/p", iid: 8, headSha: SHA, context: "x", minConfidence: 5 } });
+      // Another merge request's.
+      expect(await erase(thread)).toEqual({ entries: 0 });
+      await sql("DELETE FROM workspace_jobs");
+      const { id } = await enqueue(own, { kind: "review", spec: { project: "g/p", iid: 7, headSha: SHA, context: "x", minConfidence: 5 } });
+      expect(await erase(thread)).toEqual({ refused: "job" });
+      const { lease } = (await claim("review"))!;
+      await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: {} }));
+      await tx((t) => inbox.add(t, { source: "job", dedupeKey: id, sessionId: own, kind: "job_done", payload: { jobId: id } }));
+      expect(await erase(thread)).toEqual({ refused: "job" });
+      await sql("UPDATE inbox_events SET state = 'done'");
+      expect(await erase(thread)).toEqual({ entries: 1 });
+    });
+
     it("ends jobs without a deadlock while their sessions are merged and separated", async () => {
       const ids = await Promise.all([1, 2, 3, 4].map((n) => resolve(`slack:T1:C1:${n}.1`)));
       const errors = await whileMerging(
@@ -244,6 +263,16 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       expect(asked).toEqual(["23"]);
       expect(await replies()).toEqual([expect.stringContaining("was deleted after your comment"), expect.stringContaining("被删除"), "Reviewing."]);
       expect((await entries(MR)).map((e) => e.body.text)).toEqual(["@moose review again"]);
+    });
+
+    it("keep an internal note to the project's members, and a long one short", async () => {
+      notes = [{ ...note(41, "@moose review quietly"), internal: true } as ReturnType<typeof note>, note(42, `@moose review ${"x".repeat(50_000)}`)];
+      for (const n of notes) await onGitlab().relayed({ project: "g/p", iid: 7, noteId: n.id });
+      await handle();
+      const [internal, long] = await entries(MR);
+      expect(internal!.visibility).toEqual({ kind: "place", place: "gitlab:git.example.com:g/p" });
+      expect(long!.visibility).toEqual({ kind: "org" });
+      expect(long!.body.text.length).toBeLessThan(17_000);
     });
 
     it("on GitHub are written under the pull request", async () => {
@@ -337,6 +366,19 @@ services:
       const p = await cause.run(asked, () => service.propose({ namespace: "pay", name: "api", requester: OWNER, reason: "x", channel: "C1", threadTs: "1.1" }));
       expect(p).toMatchObject({ ok: false, message: expect.stringContaining("was deleted after that was asked") });
       expect([cards, await sql("SELECT 1 FROM actions")]).toEqual([[], []]);
+    });
+
+    it("are gone with a deletion that came after they were asked for, though they were proposed after it", async () => {
+      await resolve(THREAD);
+      const { service } = make();
+      const asked = { keys: [THREAD], at: (await clock()).toISOString() };
+      const deletedAt = await clock();
+      const a = await cause.run(asked, () => propose(service));
+      expect(await steps(THREAD)).toEqual(["proposed"]);
+      const sessionId = await resolve(THREAD);
+      await tx((t) => log.erase(t, { sessionId, actor: "slack:U1", may: () => true, mayStop: () => true, event: "d", askedAt: deletedAt }));
+      await run(service, a);
+      expect(await steps(THREAD)).toEqual([]);
     });
 
     it("write what the sweep ends", async () => {

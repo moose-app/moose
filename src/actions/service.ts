@@ -179,7 +179,7 @@ export class ActionService {
       }
       const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes);
       await this.store.audit(tx, action, "proposed", p.requester, fields.reason);
-      if (at) await log!.proposed(tx, { ...params, id: action.id, event: "proposed", actor: p.requester, at: action.createdAt }, at);
+      if (at) await log!.proposed(tx, { ...params, id: action.id, event: "proposed", actor: p.requester, at: new Date(asked.at) }, at);
       if (this.o.cfg.verify.enabled) await this.store.followUp(tx, action.id, (p.alert ?? null) as Json | null);
       return { action, existing: false, voided };
     });

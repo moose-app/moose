@@ -13,6 +13,7 @@ import { cause, type Cause } from "./cause.js";
 import { PgSessions, PURGE_BATCH, RETENTION_DAYS, TREE, type NewEntry } from "./pg.js";
 import type { Places } from "./places.js";
 import { RECALL_ENTRIES, recalled, type Recalled } from "./recall.js";
+import type { Expiring } from "./retention.js";
 import type { Audience } from "./visibility.js";
 
 // The session log (docs/design/033-session-log.md): what happens in a session, written as it happens. Everything is
@@ -85,9 +86,9 @@ export interface SessionLogOptions {
   log: Pick<Logger, "info" | "warn">;
   sessions?: PgSessions;
   /** The session key a job's end is written under; undefined: the job's own session. */
-  jobKey?: (job: Job) => string | undefined;
+  jobKey?: (job: Pick<Job, "spec">) => string | undefined;
   /** Whose code a job is about (`Places`). */
-  jobPlace?: (job: Job) => string | undefined;
+  jobPlace?: (job: Pick<Job, "spec">) => string | undefined;
   /** In the transaction of a deletion, with the session's keys: ends what else would start work for it. */
   onErase?: (tx: Tx, keys: string[]) => Promise<void>;
   retryMs?: readonly number[];
@@ -279,7 +280,7 @@ export class SessionLog {
       event: e.event,
       ...(e.askedAt && { askedAt: e.askedAt }),
       first: async (root, keys) => {
-        if ((await db.query(`${TREE} SELECT 1 FROM workspace_jobs WHERE session_id IN (SELECT id FROM tree) AND state IN ('queued', 'running') LIMIT 1`, [root])).rowCount) return "job";
+        if (await this.jobGoing(tx, root, keys)) return "job";
         const { rows } = await db.query<{ asked_by: string | null }>(`SELECT DISTINCT asked_by FROM runs WHERE ${OPEN} AND keys && $1 AND created_at > now() - make_interval(hours => $2)`, [keys, RUN_HOURS]);
         if (!rows.every((r) => e.mayStop(r.asked_by ?? undefined))) return "run";
         // The epoch rises: what they still find is not written.
@@ -290,15 +291,19 @@ export class SessionLog {
     });
   }
 
-  /** For `startRetention`: ends the runs that nobody goes on with, and deletes old ones that no entry names. */
-  async purge(tx: Tx): Promise<number> {
-    await pgTx(tx).query(`UPDATE runs SET state = 'failed', ended_at = clock_timestamp() WHERE ${OPEN} AND created_at <= now() - make_interval(hours => $1)`, [RUN_HOURS]);
-    const { rowCount } = await pgTx(tx).query(
-      `DELETE FROM runs WHERE id IN (SELECT id FROM runs r WHERE ended_at <= now() - make_interval(days => $1)
-         AND NOT EXISTS (SELECT 1 FROM session_entries e WHERE e.run_id = r.id) LIMIT $2)`,
-      [RETENTION_DAYS, PURGE_BATCH],
+  /**
+   * Whether a job of the session goes on, or its result is still to be handled: posted, for a review. A review or a
+   * question on a merge request runs in a session of its own; `jobKey` names the merge request's.
+   */
+  private async jobGoing(tx: Tx, root: string, keys: readonly string[]): Promise<boolean> {
+    const { rows } = await pgTx(tx).query<{ own: boolean; spec: Json }>(
+      `${TREE}, going AS (
+         SELECT id FROM workspace_jobs WHERE state IN ('queued', 'running')
+         UNION SELECT (payload->>'jobId')::uuid FROM inbox_events WHERE kind = 'job_done' AND state IN ('queued', 'claimed')
+       ) SELECT session_id IN (SELECT id FROM tree) AS own, spec - 'context' - 'prompt' AS spec FROM workspace_jobs WHERE id IN (SELECT id FROM going)`,
+      [root],
     );
-    return rowCount ?? 0;
+    return rows.some((j) => j.own || keys.includes(this.o.jobKey?.(j) ?? ""));
   }
 
   /** One entry, redacted; none when its session was deleted after it was asked. `held`: its key's session, if the caller holds it. */
@@ -310,7 +315,7 @@ export class SessionLog {
     // A key taken off its session, as when alerts are regrouped, leaves nowhere to write.
     if (sessionId === undefined) return;
     if (await this.sessions.erased(tx, keyed ? [entry.key] : await this.sessions.keys(tx, sessionId), entry.askedAt)) return;
-    const body = redactJson(e.body);
+    const body = e.kind === "message" ? shortened(redactJson(e.body)) : redactJson(e.body);
     const data = e.data === undefined ? undefined : redactJson(e.data);
     const bytes = Buffer.byteLength(JSON.stringify(body)) + (data === undefined ? 0 : Buffer.byteLength(JSON.stringify(data)));
     const fits = bytes <= MAX_ENTRY_BYTES;
@@ -346,6 +351,28 @@ export class SessionLog {
   }
 }
 
+/** Of each text of a message: a comment may have a million characters, and every reader of the session loads it. */
+const MESSAGE_CHARS = 16_000;
+
+/** After redaction: a cut before it could leave half a secret, which no pattern finds. */
+const shortened = (body: Json): Json =>
+  body && typeof body === "object" && !Array.isArray(body)
+    ? Object.fromEntries(Object.entries(body).map(([k, v]) => [k, typeof v === "string" && v.length > MESSAGE_CHARS ? `${v.slice(0, MESSAGE_CHARS)}…` : v]))
+    : body;
+
+/** For `startRetention`, also with the log off: ends the runs that nobody goes on with, and deletes old ones that no entry names. */
+export const runRecords: Expiring = {
+  async purge(tx) {
+    await pgTx(tx).query(`UPDATE runs SET state = 'failed', ended_at = clock_timestamp() WHERE ${OPEN} AND created_at <= now() - make_interval(hours => $1)`, [RUN_HOURS]);
+    const { rowCount } = await pgTx(tx).query(
+      `DELETE FROM runs WHERE id IN (SELECT id FROM runs r WHERE ended_at <= now() - make_interval(days => $1)
+         AND NOT EXISTS (SELECT 1 FROM session_entries e WHERE e.run_id = r.id) LIMIT $2)`,
+      [RETENTION_DAYS, PURGE_BATCH],
+    );
+    return rowCount ?? 0;
+  },
+};
+
 export interface ActionStep {
   id: string;
   /** The audit event. */
@@ -355,6 +382,6 @@ export interface ActionStep {
   cluster: string;
   namespace: string;
   name: string;
-  /** When it was proposed. */
+  /** When it was asked for; later steps have their proposal's. */
   at: Date;
 }

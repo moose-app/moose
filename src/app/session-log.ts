@@ -6,7 +6,6 @@ import { reviewJobSpecSchema } from "../job-queue/protocol.js";
 import { SessionLog } from "../sessions/log.js";
 import { Places, type PlacesOptions } from "../sessions/places.js";
 import type { Transactor } from "../store/index.js";
-import type { Job } from "../store/jobs.js";
 import { sessionKey } from "../store/sessions.js";
 
 /** What a review and a command job have in common, of any version. */
@@ -30,11 +29,11 @@ export function createSessionLog(o: PlacesOptions & {
     log,
     places: new Places(o),
     // A review runs in a session of its own; its end belongs to the merge request's.
-    jobKey(job: Job) {
+    jobKey(job) {
       const { data: on } = onRequest.safeParse(job.spec);
       return on && (on.provider === "github" ? sessionKey.githubPr(githubHost, on.project, on.iid) : sessionKey.gitlabMr(gitlabHost, on.project, on.iid));
     },
-    jobPlace(job: Job) {
+    jobPlace(job) {
       const { data: on } = onRequest.safeParse(job.spec);
       if (on) return on.provider === "github" ? `github:${githubHost}:${on.project}` : `gitlab:${gitlabHost}:${on.project}`;
       const { data: code } = onRepo.safeParse(job.spec);

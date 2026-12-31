@@ -9,7 +9,9 @@ import { PgInbox } from "../src/inbox/pg.js";
 import { GitlabError } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
+import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
+import { Places } from "../src/sessions/places.js";
 import { sessionKey } from "../src/store/sessions.js";
 import type { Tx } from "../src/store/index.js";
 import type { Task } from "../src/task.js";
@@ -52,7 +54,7 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
   const tx = <T>(fn: (tx: Tx) => Promise<T>) => db.transaction(fn);
   const rows = async <R extends object>(text: string) => (await tx((t) => pgTx(t).query<R>(text))).rows;
   beforeEach(async () => {
-    await rows("TRUNCATE code_changes, tasks, task_events, sessions, session_keys, session_merges, session_entries, inbox_events, reply_outbox, workspace_jobs");
+    await rows("TRUNCATE code_changes, tasks, task_events, sessions, session_keys, session_merges, session_entries, session_erasures, inbox_events, reply_outbox, workspace_jobs");
   });
 
   /** Moose with a GitLab that holds one branch and merge request, and a runner whose patch adds a file. */
@@ -91,6 +93,7 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
       sessions,
       outbox: new PgReplyOutbox(),
       mayWrite: async () => gate.open,
+      sessionLog: new SessionLog({ db, places: new Places({ slack: () => undefined, log: quiet }), log: quiet }),
       log: quiet,
     });
     return { changes, gitlab, gate, api };
@@ -268,6 +271,24 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     await m.changes.checkPipelines();
     await m.changes.checkPipelines();
     expect(await skips()).toEqual(["the task was cancelled: no automatic fix of the failed pipeline"]);
+  });
+
+  it("goes on with no automatic fix from a request whose stored content was deleted, until someone asks again", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const key = sessionKey.slack("T1", "C1", "1.0");
+    await rows(`INSERT INTO session_erasures (session_id, erased_by, entries, key, event, asked_at) SELECT session_id, 'slack:U1', 0, key, 'd', clock_timestamp() FROM session_keys WHERE key = '${key}'`);
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    expect(await skips()).toEqual(["the session's stored content was deleted: no automatic fix of the failed pipeline"]);
+    expect(await jobSpecs()).toHaveLength(1);
+    const note = { id: 9, body: "@moose fix the name", author: { id: 5, username: "sam" }, system: false, created_at: "" };
+    await m.changes.fix({ project: "group/app", iid: 7, note, discussion: { id: "d", notes: [note] } });
+    await run(m);
+    failPipeline(m, 12);
+    await m.changes.checkPipelines();
+    expect(await jobSpecs()).toHaveLength(3);
   });
 
   it.each(["a stop", "another run of the session"])("records nothing while %s only delays the fix", async (why) => {

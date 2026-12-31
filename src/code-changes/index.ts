@@ -11,6 +11,7 @@ import { answerLang } from "../lang.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { ReplyOutbox } from "../store/replies.js";
+import type { SessionLog } from "../sessions/log.js";
 import type { PgSessions } from "../sessions/pg.js";
 import { KeyTaken, sessionKey } from "../store/sessions.js";
 import type { Task } from "../task.js";
@@ -48,6 +49,8 @@ export interface CodeChangesOptions {
   outbox: Pick<ReplyOutbox, "add">;
   /** False under a `writes` stop or a change freeze. */
   mayWrite: (tx: Tx) => Promise<boolean>;
+  /** With sessionLog.enabled: no automatic fix goes on from a request whose session's content was deleted. */
+  sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
@@ -393,10 +396,16 @@ export function createCodeChanges(o: CodeChangesOptions) {
     // A key of its own: a task reopened later may still post under `key`.
     const unsent = (skip: string) =>
       db.transaction((tx) => o.outbox.add(tx, { idempotencyKey: `skip:${key}`, sessionId: change.sessionId, target: at, body: {}, skip }));
-    // A task cancelled since the last run that was asked for gets no automatic one.
-    const stopped = await db.transaction(async (tx) => cancelled(tx, change.sessionId, (await jobs.get(tx, change.jobId!))?.createdAt));
+    // A task cancelled, or its session's content deleted, since the last run that was asked for gets no automatic one.
+    const stopped = await db.transaction(async (tx) => {
+      const last = (await jobs.get(tx, change.jobId!))?.createdAt;
+      if (await cancelled(tx, change.sessionId, last)) return "the task was cancelled";
+      const { origin } = change;
+      const keys = [sessionKey.gitlabMr(host, change.project, change.mrIid!), ...(origin.kind === "slack" ? [sessionKey.slack(`${origin.team}`, `${origin.channel}`, `${origin.threadTs}`)] : [])];
+      return last && o.sessionLog && !(await o.sessionLog.asked(tx, { keys, at: last.toISOString() })) ? "the session's stored content was deleted" : undefined;
+    });
     if (stopped) {
-      await unsent("the task was cancelled: no automatic fix of the failed pipeline");
+      await unsent(`${stopped}: no automatic fix of the failed pipeline`);
       return;
     }
     const spent = change.ciFixes >= MAX_CI_FIXES;

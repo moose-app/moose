@@ -191,7 +191,8 @@ GitHub comments with a command; what each agent run answered; ends of coding and
 answers of other teams' agents. The O2 panel and routines are not.
 
 - Text is redacted before it is written. Of a run whose answer only the asker sees, or that read data as the asker, the
-  log has the question and the outcome, never the answer. An entry over 256 KB is written without its content.
+  log has the question and the outcome, never the answer. A message's text is cut after 16,000 characters; another
+  entry over 256 KB is written without its content.
 - Each entry has the audience of the place it came from: anyone in the company for a public channel, the channel's
   members for a private one or one shared with another company, a repository's readers by its visibility.
 - **A run gets what happened elsewhere in its session** (linked threads and merge requests, jobs, actions), as far as
@@ -200,10 +201,12 @@ answers of other teams' agents. The O2 panel and routines are not.
   is `running`. A run never ended, as after a lost Pod, counts for a day, then becomes `failed`.
 - **When the database is away,** a run goes on and answers; its record is tried again, then left out with a warning
   (`session log: the database did not take this`).
-- **`session delete` then also stops what is open.** The session's runs end without an answer, waiting questions are left
-  out, and their threads are told so; late answers are dropped. Nothing that was asked before the command is started or
-  written after it; what is asked later is. The command refuses while a coding or review job is open, or a run that
-  another person started, unless an admin asks.
+- **`session delete` then also stops what is open.** The session's runs end without an answer, waiting questions are
+  left out, and their threads are told so; alerts that a stopped triage answered for are triaged alone; late answers are
+  dropped. Nothing that was asked before the command is started or written after it; what is asked later is. A pipeline
+  of a change asked for before gets no automatic fix. The command refuses while a coding or review job of the session or
+  its merge requests is open, or its result on its way, and unless an admin asks, while a run that another person
+  started is.
 - Switch it on once every Pod has this version: an older one writes nothing, and its `session delete` stops nothing.
   Switching it off keeps what is written, which is deleted 180 days after its last entry as before.
 

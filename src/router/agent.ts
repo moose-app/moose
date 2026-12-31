@@ -16,6 +16,7 @@ import { inboxRun } from "../inbox/context.js";
 import { erasedNotice, SessionErased, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
+import { LeaseLost } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */
@@ -289,7 +290,8 @@ export function agentRoute(
         if (!arrival) await say(erasedNotice(task.text));
         return true;
       }
-      if (arrival) throw err;
+      // Another Pod has the request by now, and answers it.
+      if (arrival || err instanceof LeaseLost) throw err;
       deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
       await say("Something went wrong handling that. It has been logged.").catch(() => {});
       return false;

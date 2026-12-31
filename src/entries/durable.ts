@@ -289,10 +289,9 @@ export function createDurableEntries(o: DurableOptions) {
       }
     },
     async dead(tx, events) {
-      for (const e of events) {
-        await o.sessionLog?.dead(tx, e.id);
-        await dead(tx, e);
-      }
+      for (const e of events) await dead(tx, e);
+      // Last: `dead` may take sessions, which come before runs.
+      for (const e of events) await o.sessionLog?.dead(tx, e.id);
     },
   });
 

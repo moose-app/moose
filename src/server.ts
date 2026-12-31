@@ -37,6 +37,7 @@ import { IdentityCommands } from "./identity/commands.js";
 import { SessionCommands } from "./sessions/commands.js";
 import { PgSessions } from "./sessions/pg.js";
 import { createSessionLog } from "./app/session-log.js";
+import { runRecords } from "./sessions/log.js";
 import { startRetention } from "./sessions/retention.js";
 import { createTimerWorker } from "./timers/index.js";
 import { PgTimers } from "./timers/store.js";
@@ -212,7 +213,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords)];
+  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords), startRetention(database, log, runRecords)];
   opened.push(() => retention?.forEach((r) => r.stop()));
   // Private network connectors (docs/design/027): a GitLab behind one is called through it, with its token.
   const connectors =
@@ -265,8 +266,6 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   opened.push(() => ticketCreation?.stop());
   // What happens in a session (docs/design/033-session-log.md): written by whatever it is given to below.
   const sessionLog = createSessionLog({ cfg, db: database, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log });
-  const runRetention = sessionLog && startRetention(database!, log, sessionLog);
-  opened.push(() => runRetention?.stop());
   let gitlab: GitlabEntry | undefined;
   let gitlabPort: PortServer | undefined;
   let gitlabReconciler: Poller | undefined;
@@ -331,6 +330,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       sessions: new PgSessions(),
       outbox: new PgReplyOutbox(),
       mayWrite: writeControls!.mayClaim,
+      sessionLog,
       log,
     });
   let pipelineWatch: Poller | undefined;
