@@ -165,15 +165,13 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
 describe.skipIf(!helm)("chart: other teams' agents", () => {
   it("gives a deployment whose only agent route is another team's agent the time to drain", () => {
     const grace = (...sets: string[]) => {
-      const spec = render("config.peers.example-peer=null", "config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null", ...sets).find((d) => d.kind === "Deployment")!.spec.template.spec;
+      const spec = render("peerRelay.extensionPaths=null", "config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null", ...sets).find((d) => d.kind === "Deployment")!.spec.template.spec;
       return spec.terminationGracePeriodSeconds as number;
     };
     const none = grace("config.a2a.agents.storage.mode[0]=consult");
     expect(grace("config.a2a.agents.storage.mode[0]=delegate")).toBeGreaterThan(none);
     // The chart cannot see whether an extension's agents are routes.
-    expect(grace("peerRelay.extensionPaths[0]=/example/v1/")).toBeGreaterThan(none);
-    // A peer without a state is off.
-    expect(grace("config.peers.net.mode[0]=delegate")).toBe(none);
+    expect(render("config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null").find((d) => d.kind === "Deployment")!.spec.template.spec.terminationGracePeriodSeconds).toBeGreaterThan(none);
     expect(grace("config.a2a.agents.storage.mode[0]=delegate", "config.a2a.agents.storage.entries[0]=o2")).toBe(none);
   });
 
@@ -182,16 +180,17 @@ describe.skipIf(!helm)("chart: other teams' agents", () => {
   });
 });
 
-describe.skipIf(!helm)("chart: peers", () => {
-  it("refuses an unquoted YAML boolean state and says to quote it", () => {
-    expect(renderError("config.peers.example-peer.state=true")).toMatch(/config\.peers\.example-peer\.state is a YAML boolean.*quote it/);
+describe.skipIf(!helm)("chart: the relay port", () => {
+  it("refuses the configuration of the relay that 0.2 had, and says where to read on", () => {
+    expect(renderError("config.peers.net.state=off")).toMatch(/config\.peers: this version has no relay for other teams' agents.*Upgrading from 0\.2/);
+    for (const key of ["issuer=x", "signingKeyFromEnv=K", "nextSigningKeyFromEnv=K", "maxQueued=5"]) expect(renderError(`config.peerRelay.${key}`), key).toContain(`config.peerRelay.${key.split("=")[0]}: this version has no relay`);
   });
 
   const paths = (docs: Record<string, any>[]) =>
     docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))?.spec.rules[0].http.paths.map((p: any) => p.path) ?? [];
 
   it("opens the relay port for an extension path alone", () => {
-    const docs = render("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/");
+    const docs = render("peerRelay.extensionPaths[0]=/example/v1/");
     expect(docs.find((d) => d.kind === "Service" && d.metadata.name.endsWith("-relay"))!.spec.ports).toEqual([{ name: "relay", port: 80, targetPort: "relay" }]);
     expect(docs.find((d) => d.kind === "Deployment")!.spec.template.spec.containers[0].ports).toContainEqual({ name: "relay", containerPort: 3002 });
     expect(docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress).toContainEqual({
@@ -203,13 +202,12 @@ describe.skipIf(!helm)("chart: peers", () => {
 
   it("adds extension paths beside the runners' path", () => {
     const runner = "config.jobQueue.runners.example-review";
-    const docs = render("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
+    const docs = render("peerRelay.extensionPaths[0]=/example/v1/", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
     expect(paths(docs)).toEqual(["/runners/v1/", "/example/v1/"]);
   });
 
-  it("lists /peers/v1/ once, by a peer or from extensionPaths", () => {
-    expect(paths(render("peerRelay.extensionPaths[0]=/peers/v1/"))).toEqual(["/peers/v1/"]);
-    expect(paths(render("config.peers=null", "peerRelay.extensionPaths[0]=/peers/v1/"))).toEqual(["/peers/v1/"]);
+  it("lists a path once", () => {
+    expect(paths(render("peerRelay.extensionPaths[0]=/peers/v1/", "peerRelay.extensionPaths[1]=/peers/v1/"))).toEqual(["/peers/v1/"]);
   });
 
   it("refuses an extension path that is not /<name>/v<n>/", () => {
@@ -219,8 +217,8 @@ describe.skipIf(!helm)("chart: peers", () => {
   });
 
   it("needs a NetworkPolicy peer and a free port like the relay's other users", () => {
-    expect(renderError("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/", "networkPolicy.peerRelay=null")).toMatch(/networkPolicy\.peerRelay needs at least one peer/);
-    expect(renderError("config.peers=null", "peerRelay.extensionPaths[0]=/example/v1/", "config.peerRelay.port=3000")).toMatch(/must differ from config\.slack\.port/);
+    expect(renderError("peerRelay.extensionPaths[0]=/example/v1/", "networkPolicy.peerRelay=null")).toMatch(/networkPolicy\.peerRelay needs at least one peer/);
+    expect(renderError("peerRelay.extensionPaths[0]=/example/v1/", "config.peerRelay.port=3000")).toMatch(/must differ from config\.slack\.port/);
   });
 });
 
@@ -281,9 +279,9 @@ describe.skipIf(!helm)("chart: gitlab", () => {
 describe.skipIf(!helm)("chart: job runners", () => {
   it("opens the relay to them, with only their path added", () => {
     const paths = (docs: Record<string, any>[]) => docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))!.spec.rules[0].http.paths.map((p: any) => p.path);
-    expect(paths(render())).toEqual(["/peers/v1/"]);
+    expect(paths(render())).toEqual(["/example/v1/"]);
     const runner = "config.jobQueue.runners.example-review";
-    const docs = render("config.peers=null", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
+    const docs = render("peerRelay.extensionPaths=null", `${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`);
     expect(paths(docs)).toEqual(["/runners/v1/"]);
     expect(docs.some((d) => d.kind === "Service" && d.metadata.name.endsWith("-relay"))).toBe(true);
   });

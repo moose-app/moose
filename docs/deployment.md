@@ -14,6 +14,15 @@ The product was renamed with no aliases. Before `helm upgrade` to the `deploy/he
 - The default Secret is `moose-secrets`, and metrics, span attributes and images are named `moose`.
 - Alert threads triaged before the upgrade take no follow-ups, split or merge. Saving a thread or file again adds a second knowledge base entry.
 
+## Upgrading from 0.2
+
+0.2 had a relay through which other teams' agents dialled in to Moose (`peers`, `/peers/v1/`, the `ask_peer` tool). That relay is not part of this version: versions 0.1.0 and 0.2.0 contain it (Apache-2.0). Moose now calls other teams' agents itself over A2A ([design 031](design/031-direct-a2a.md)), and the relay port stays for the components that dial out to Moose.
+
+- **Startup refuses the old configuration.** A config with `peers` (non-empty), or with `peerRelay.issuer`, `peerRelay.signingKeyFromEnv`, `peerRelay.nextSigningKeyFromEnv` or `peerRelay.maxQueued`, stops with a message naming the keys to remove. Delete them, and the env vars and Secret entries they named (`PEER_<NAME>_KEY`, `PEER_<NAME>_KEY_NEXT`, `PEER_RELAY_SIGNING_KEY`, `PEER_RELAY_SIGNING_KEY_NEXT`).
+- **For an agent Moose can reach**, add an `a2a.agents.<name>` entry with its `url`, a reviewed `description` and `notFor`, and optional `tokenFromEnv`; runs then get `ask_agent {agent, question}` in the places `entries` and the allowlists say. Moose calls out to it: with `networkPolicy.egress` set, allow its address.
+- **For an agent Moose cannot reach**, an extension in the image can serve `/peers/v1/` on the relay port: list its path in `peerRelay.extensionPaths` (docs/design/026-extensions.md).
+- `peerRelay.port` and `peerRelay.pullWaitSec` are unchanged. Cluster readers, action executors, connectors, job runners and extensions are unaffected.
+
 ## CI / deploy
 
 - `.github/workflows/ci.yml`: typecheck, tests, build, helm lint/template, docker build, gitleaks.
@@ -51,9 +60,8 @@ The Secret `existingSecret` names (default `moose-secrets`) must exist in the na
 | `config.jobsApi.callers.<name>.keyFromEnv` | `config.jobsApi.enabled`. Routines' Pods read the `job` caller's |
 | `O2_ADMISSION_KEY` (or `config.admission.keyFromEnv`) | `config.admission.enabled` |
 | `config.mcp.servers[].headersFromEnv` | The server's headers. Missing, that server is unavailable |
-| `MCP_REQUESTER_SIGNING_KEY` (Ed25519 PKCS#8 PEM, not the peer relay's); `MCP_REQUESTER_NEXT_SIGNING_KEY` while rotating | An MCP server with `auth: requester` |
-| `config.peers.<name>.keyFromEnv`, `nextKeyFromEnv` | The peer's `state` is not `off` |
-| `PEER_RELAY_SIGNING_KEY` (or `config.peerRelay.signingKeyFromEnv`; Ed25519 PKCS#8 PEM), and `nextSigningKeyFromEnv` if set | Any peer's `state` is not `off` |
+| `MCP_REQUESTER_SIGNING_KEY` (Ed25519 PKCS#8 PEM); `MCP_REQUESTER_NEXT_SIGNING_KEY` while rotating | An MCP server with `auth: requester` |
+| `config.a2a.agents.<name>.tokenFromEnv`, e.g. `A2A_STORAGE_TOKEN` | The agent wants a Bearer token |
 | `config.clusterReaders.clusters.<name>.keyFromEnv`, `nextKeyFromEnv` | `config.clusterReaders` |
 | `config.actions.clusters.<name>.executor.keyFromEnv`, `nextKeyFromEnv` | The cluster has an `executor` |
 | `config.connectors.<name>.keyFromEnv`, `nextKeyFromEnv` | `config.connectors` |
@@ -62,7 +70,7 @@ The Secret `existingSecret` names (default `moose-secrets`) must exist in the na
 | `config.writeControls.apiKeys.<user>.keyFromEnv` | `config.writeControls.apiKeys` |
 | `OTEL_EXPORTER_OTLP_HEADERS` | The trace collector wants authentication |
 
-The keys of peers, cluster readers, executors, connectors, runners, task API callers and write-control users, and the webhook secrets, are at least 32 characters. Each caller's key differs from the others'. `DATABASE_MIGRATION_URL` does not go here: it has [its own Secret](database.md#configuration).
+The keys of cluster readers, executors, connectors, runners, task API callers and write-control users, and the webhook secrets, are at least 32 characters. Each caller's key differs from the others'. `DATABASE_MIGRATION_URL` does not go here: it has [its own Secret](database.md#configuration).
 
 Credentials can instead (or in part) come from AWS Secrets Manager: set `AWS_SECRETS_MANAGER_SECRET_IDS` to comma-separated secret names/ARNs (or use the chart's `awsSecretsManager.enabled`, `secretIds`, `region`). Each secret's `SecretString` is a JSON object mapping env var names to string values; multiple secrets merge in listed order, and environment variables (the Kubernetes Secret, `extraEnv`, chart-set vars) win over them. The Pod needs AWS credentials with `secretsmanager:GetSecretValue` (for example IRSA through `serviceAccount.annotations` or Pod Identity); set `existingSecret: ""` to drop the Kubernetes Secret entirely. Routines' `fire` Pods never use the bot's secrets: with no Secret they read a secret of their own (`routinesJob.awsSecretsManager.secretIds`, JSON `{"MOOSE_JOB_KEY": "..."}`) as their own role (`routinesJob.serviceAccount.annotations`).
 
@@ -97,7 +105,7 @@ A NetworkPolicy matches addresses, not host names: for public hosts use your CNI
 - **Executor sidecar** (`executor.enabled`, executor/README.md "Deploy as a sidecar"): a native sidecar (init container with `restartPolicy: Always`), so its socket is up before Moose starts and it keeps serving while agent runs drain on shutdown; its own image, non-root, read-only root filesystem, without the Moose Secret or a service account token (the Pod's token is mounted into the moose container only, and EKS credential injection skips the sidecar). The Pod runs with `hostUsers: false` (Kubernetes 1.33+ with user namespaces on the nodes); the sidecar has `seccompProfile: Unconfined`, `procMount: Unmasked` and `EXECUTOR_REQUIRE_PROCFS=1`, so a Pod missing any of them refuses executions rather than running a weaker sandbox. The socket is shared on an `emptyDir` at `/run/executor` (`fsGroup` 65532); the chart sets `config.sandbox` to the local backend, with `maxConcurrency` from `executor.maxConcurrency`. `executor.maxConcurrency` x `executor.maxMemMib` + 256Mi must fit the sidecar's memory limit (the chart refuses to render otherwise); a command that declares no `mem` gets `executor.defaultMemMib` (default `min(512, maxMemMib)`, never above `maxMemMib`), and per-call directories are bounded by `executor.tmpSizeLimit`. Execution credentials (`executor.credentialsSecret`) are mounted at `/etc/executor/credentials`, outside the directory Moose shares with it.
 - **PostgreSQL** (`config.database`, `databaseMigration`): process state, with migrations in a hook Job under their own account; unset, everything else runs without it. Setup, failure behaviour, backup and restore: [docs/database.md](database.md). In a thread, `session merge`, `session undo` and `session delete` [manage its session](database.md#sessions).
 - **Extra files** (`extraVolumes`, `extraVolumeMounts`): more volumes for the Pod, mounted into the moose container only (not the executor sidecar, the migration Job or the routines' Pods), e.g. a ConfigMap or Secret an extension reads.
-- **Extensions** (`peerRelay.extensionPaths`, docs/design/026-extensions.md): path prefixes an extension in the image serves on the relay port, each matching `^/[a-z][a-z0-9-]*/v[0-9]+/$` (e.g. `/example/v1/`). When not empty the relay port opens (container and Service port, `networkPolicy.peerRelay` required) and each path is added to the relay Ingress. `/peers/v1/` is listed when a `config.peers` entry is not off or when it is named here, never twice.
+- **Extensions** (`peerRelay.extensionPaths`, docs/design/026-extensions.md): path prefixes an extension in the image serves on the relay port, each matching `^/[a-z][a-z0-9-]*/v[0-9]+/$` (e.g. `/example/v1/`). When not empty the relay port opens (container and Service port, `networkPolicy.peerRelay` required) and each path is added to the relay Ingress, next to the routes of the cluster readers, action executors, connectors and job runners that dial out.
 - **Replicas**: `replicaCount` above 1 needs `config.redis` (docs/design/004-shared-state.md), or the chart refuses to render. `podDisruptionBudget.enabled` adds a PodDisruptionBudget (`minAvailable`, default 1), which must be below `replicaCount`.
 - **Rollout**: `maxSurge: 1`, `maxUnavailable: 0`. `terminationGracePeriodSeconds` defaults to `config.agent.drainSec` + 20 (660) with agent runs (the O2 entry, the internal API, an agent route in `config.routes`, another team's agent in `mode: delegate`, or a path in `peerRelay.extensionPaths`) and 30 without; a set value must be at least `drainSec` + 15, or the chart refuses to render.
 - **Traces**: `otel.endpoint`, `otel.serviceName`, `otel.resourceAttributes` set the standard `OTEL_*` variables; `config.telemetry.captureContent` decides whether content is recorded.

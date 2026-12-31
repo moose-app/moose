@@ -30,7 +30,7 @@ config:
 
 - In a channel: `@bot restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`.
 - A triage's full run may propose one (`propose_restart`), with the evidence it rests on, at least one item of it
-  observed by Moose itself (a peer agent's answer is not enough). It cannot choose the cluster.
+  observed by Moose itself (another team's agent's answer is not enough). It cannot choose the cluster.
 - The same proposal asked again in a thread is the same action until it ends (or expires). A card that Slack does not
   take, or that cannot be recorded, voids its action: ask again.
 

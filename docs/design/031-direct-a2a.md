@@ -1,6 +1,6 @@
 # Moose — Design 031: Other teams' agents over A2A
 
-Status: **built** · Date: 2026-12-30 · Builds on: 026 (extensions), 019 (inbox, reply outbox) · Amends: 015 (§5.5: `transport: a2a` is this, not a transport of the relay)
+Status: **built** · Date: 2026-12-30 · Builds on: 026 (extensions), 019 (inbox, reply outbox) · Amends: none
 
 A team that has its own AI agent knows things Moose's data does not show: why its service does something, what a policy file holds, what a release changed. When that agent serves [A2A 1.0](https://a2a-protocol.org/latest/specification/) at an address Moose can reach, an agent run may ask it. Nothing runs on the team's side but the agent.
 
@@ -23,7 +23,7 @@ An agent that Moose cannot reach needs something that carries the call; that is 
 - **Where:** triage's full run, Slack agent routes and the O2 panel, as `entries` and the allowlists say. Never a route that reads data as the asker (`auth: requester`), whose data must not leave, nor a later run in a thread that holds such an answer (a DM: it is marked, `src/replies/relayed.ts`; answers posted before that mark existed are not, so go on in a new DM thread after the upgrade). Never a routine.
 - **How much:** 4 questions a run, none twice, one at a time. A question may take `timeoutSec`, and at most what is left of the run less 10 seconds; under 15 seconds it is not sent.
 - **`mode: [delegate]`** also makes the agent a route of the router: a run whose only tool is `ask_agent` for it.
-- Later questions of one run go on in the conversation (`contextId`) the agent opened, and what it asked for goes to the task that asked (`taskId`). The next run in the thread starts a new conversation, so its question must say what it builds on.
+- Later questions of one run go on in the conversation (`contextId`) the agent opened, and what it asked for goes to the task that asked (`taskId`). The next run in the thread starts a new conversation; the tool tells the model to put what the agent needs from the thread into the question. Keeping one conversation per thread waits for the work object ([014](014-connected-moose.md) §4).
 
 ## 3. The calls
 
@@ -52,7 +52,7 @@ A private reply (`ephemeral`), the O2 panel and triage have no late answers: the
 
 Direct A2A is part of the bot, but it is plugged in through what an extension has (026 §3): `peers`, the way to offer agents to runs and to the router; `ctx.sessions.wake` and `onWake` for §4; `metrics`, `start` and `stop`. An extension that reaches agents another way uses the same three, and routes on the relay port if agents dial in.
 
-`moose_a2a_tasks_total{agent, outcome}` counts the questions; the spans are those of 015 §9.
+`moose_a2a_tasks_total{agent, outcome}` counts the questions; one `invoke_agent <agent>` client span per call, under a `peer_submit <agent>` span, and the run spans carry `moose.peer.offered` and `moose.peer.calls`.
 
 ## 6. Not built
 

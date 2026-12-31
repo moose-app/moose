@@ -191,7 +191,7 @@ They run through pi's `runToolCall` with the tool guard of this version, like an
 | Tool | What happens |
 |---|---|
 | Reads: MCP tools (the client sends a lost request again already, `src/mcp/hub.ts`), `k8s_read`, `read_skill` | called again |
-| Questions to other agents: `ask_peer`, `ask_agent` | asked again, as today when an event is handled again |
+| Questions to other agents: `ask_agent` | asked again, as today when an event is handled again |
 | `submit_output` | called again: it only checks its arguments |
 | `propose_restart` | called again with the same `run_call`: the action that has it is returned, whatever its state |
 | `run_skill_command`, and any tool that does not say it may be repeated | not called again. Its result says that the outcome is unknown and has to be checked first |

@@ -62,7 +62,7 @@ export function createRunManager(
     /** Command execution behind the sandbox tool guard; a run gets `run_skill_command` only when one of its packs can run something. */
     executor?: SkillExecutor;
     sessionLock?: SessionLock;
-    /** Peer consult (`ask_peer`) for runs whose input names a peer place; absent: no run is offered peers. */
+    /** Other teams' agents (`ask_agent`, an extension's tools) for runs whose input names a peer place; absent: no run is offered peers. */
     peers?: PeerConsult;
   },
 ): RunManager {

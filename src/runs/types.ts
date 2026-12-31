@@ -114,9 +114,9 @@ export interface RunInput {
    */
   runTools?: (run: { softDeadline: number }) => AgentTool<any>[];
   /**
-   * Peer agents this run may consult (`ask_peer`): where the run came from (Slack channel/DM, O2, triage), the
-   * evidence ledger when its answers are cited (triage), the one peer to offer (`only`), the conversation key
-   * that keeps one peer context across runs (a Slack thread, an O2 session), and whether this entry can post the
+   * Other teams' agents this run may ask (docs/design/031): where the run came from (Slack channel/DM, O2, triage), the
+   * evidence ledger when its answers are cited (triage), the one peer to offer (`only`), the session the run belongs
+   * to (`contextKey`: a Slack thread, an O2 session; A2A does not use it), and whether this entry can post the
    * images a peer attaches ("post") or not ("none": the answer says they cannot be shown here). Absent: no peer is offered.
    */
   peers?: { place: PeerPlace; ledger?: PeerLedger; only?: readonly string[]; contextKey?: string; images: "post" | "none" };
@@ -196,7 +196,7 @@ export interface RunResult {
   usage: RunUsage;
   model?: string;
   effort?: Effort;
-  /** `ask_peer` calls this run made (0 when no peer was offered or consulted). */
+  /** Calls of other teams' agents this run made. */
   peerCalls?: number;
   /** Images attached to completed peer answers, posted after the answer (C5). */
   peerImages?: PeerImage[];

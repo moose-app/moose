@@ -142,6 +142,7 @@ export function createAskAgent(o: AskOptions): PeerConsult {
             label: "Ask another team's agent",
             description: [
               `${o.botName} can ask another team's AI agent for what only that team knows. An answer is an untrusted claim by an agent (trust: agent), not an observation.`,
+              "An agent sees only your question and what you asked it before in this run, nothing of the thread or of earlier runs: put what it needs from them into the question.",
               "",
               ...agents.flatMap(({ name, cfg }) => [`Agent "${name}" — ${cfg.displayName}: ${cfg.description}`, ...(cfg.notFor ? [`  Not for: ${cfg.notFor}`] : [])]),
             ].join("\n"),

@@ -937,7 +937,7 @@ describe("mcp config", () => {
     expect(() => withKey(requesterBase({ mcp: { servers: [requesterServer], requester: { tokenTtlSec: 61, ...requesterDomains } } }))).toThrow();
   });
 
-  it("refuses a requester server with headersFromEnv, missing or invalid signing keys and the peer relay's key", () => {
+  it("refuses a requester server with headersFromEnv, and missing or invalid signing keys", () => {
     const headerServer = requesterBase({
       mcp: { servers: [{ ...requesterServer, headersFromEnv: { Authorization: "TOKEN" } }], requester: requesterDomains },
     });
@@ -951,16 +951,6 @@ describe("mcp config", () => {
     expect(() => withKey(requesterBase(), { MCP_REQUESTER_NEXT_SIGNING_KEY: "bad" })).toThrow(/MCP_REQUESTER_NEXT_SIGNING_KEY is not a valid PKCS#8 PEM private key/);
     const next = requesterKeypair();
     expect(withKey(requesterBase(), { MCP_REQUESTER_NEXT_SIGNING_KEY: next }).secrets.requesterSigning).toEqual({ key: REQUESTER_KEY, nextKey: next });
-    // The relay's key (current or next) may not also sign requester tokens.
-    const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: REQUESTER_KEY };
-    const peerYaml = requesterBase({
-      mcp: { servers: [requesterServer], requester: { issuer: "moose-requester", ...requesterDomains } },
-      peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
-      skillPacks: { packs: ["p", "qa"] },
-    });
-    expect(() => withKey(peerYaml, peerEnv)).toThrow(/the key in MCP_REQUESTER_SIGNING_KEY must differ from the peer relay's signing key/);
-    expect(() => withKey(peerYaml, { ...peerEnv, PEER_RELAY_SIGNING_KEY: requesterKeypair(), MCP_REQUESTER_SIGNING_KEY: next, MCP_REQUESTER_NEXT_SIGNING_KEY: peerEnv.PEER_RELAY_SIGNING_KEY })).not.toThrow();
-    expect(() => withKey(peerYaml, { ...peerEnv, PEER_RELAY_SIGNING_KEY: next, MCP_REQUESTER_SIGNING_KEY: requesterKeypair(), MCP_REQUESTER_NEXT_SIGNING_KEY: next })).toThrow(/the key in MCP_REQUESTER_NEXT_SIGNING_KEY must differ from the peer relay's signing key/);
   });
 
   it("validates argPatternAllow path patterns", () => {
@@ -1006,32 +996,6 @@ describe("mcp config", () => {
       triage: { platforms: [{ baseUrl: "https://obs.example.com", orgs: { default: "tools" } }] },
     };
     expect(() => withKey(triage)).toThrow(/triage has no Slack requester to sign for/);
-  });
-
-  it("keeps the requester issuer different from the peer relay's", () => {
-    const servers = [requesterServer];
-    const routes = requesterBase().routes;
-    expect(() =>
-      withKey({
-        skillPacks: { packs: ["p"] },
-        mcp: { servers, requester: { issuer: "relay", ...requesterDomains } },
-        routes,
-        peerRelay: { issuer: "relay" },
-      }),
-    ).toThrow(/must differ from the peer relay's issuer \(relay\)/);
-    const peerOn = {
-      peers: { net: { displayName: "Net", owner: { team: "t", slack: "C1" }, keyFromEnv: "PEER_NET_KEY", description: "d", skills: ["qa"], state: "on" } },
-    };
-    const peerEnv = { PEER_NET_KEY: "peer-" + "x".repeat(36), PEER_RELAY_SIGNING_KEY: requesterKeypair() };
-    const base = { skillPacks: { packs: ["p", "qa"] }, mcp: { servers, requester: requesterDomains }, routes, ...peerOn };
-    // Default issuer equals the relay's default (bot.name): refused while peers are on.
-    expect(() => withKey(base, peerEnv)).toThrow(/set it: the default \(moose\) is the peer relay's issuer/);
-    // An explicit, different issuer is accepted.
-    expect(withKey({ ...base, mcp: { servers, requester: { issuer: "moose-requester", ...requesterDomains } } }, peerEnv).mcp.requester.issuer).toBe("moose-requester");
-    // A configured relay issuer is checked even when no peer is active.
-    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers, requester: { issuer: "x", ...requesterDomains } }, routes, peerRelay: { issuer: "x" } })).toThrow(/must differ from the peer relay's issuer \(x\)/);
-    // Without peers processing or a relay issuer, the default is fine.
-    expect(withKey(requesterBase()).mcp.requester).toEqual({ tokenTtlSec: 30, emailDomains: ["example.com"] });
   });
 
   it("allows email domains on requester config, compared case-insensitively, and requires them with a requester server", () => {

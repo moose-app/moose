@@ -52,7 +52,7 @@ flowchart LR
 A connector is not:
 
 - a tunnel, a proxy for git, or a way for a model to reach the network: only code calls it;
-- the sandbox's or a skill pack's way inside (015 §11 keeps that for site runners);
+- the sandbox's or a skill pack's way inside;
 - a forwarder of webhook payloads, or a runner of code.
 
 ## 3. What it allows

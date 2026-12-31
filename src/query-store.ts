@@ -4,11 +4,11 @@ import type { Logger } from "pino";
 import { sharedStateErrors, type SharedStateOp } from "./entries/metrics.js";
 
 // Queries waiting for a component that dials out (a cluster's reader, docs/design/020-cluster-reader.md §4; a
-// private network's connector, docs/design/027 §4) and the results waiting for their caller. Much smaller than the
-// peer task store: a query lives 10 s, so there are no leases and no retries. It is handed out once; what is lost on
+// private network's connector, docs/design/027 §4) and the results waiting for their caller. A query lives
+// 10 s, so there are no leases and no retries. It is handed out once; what is lost on
 // the way is the caller's to judge when it stops waiting.
 
-/** A component is up while it has polled within this time (as for peers, 015 §5.2). */
+/** A component is up while it has polled within this time. */
 export const UP_MS = 60_000;
 /** Queries waiting per component. */
 export const MAX_QUEUED = 20;

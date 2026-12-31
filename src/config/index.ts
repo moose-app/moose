@@ -41,12 +41,6 @@ export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
 export const JOB_CALLERS = ["job"] as const satisfies readonly RunSource[];
 export type JobCaller = (typeof JOB_CALLERS)[number];
-/** Peer names (docs/design/015-peer-agents.md): lowercase, at most 32 characters; also used for env var names. */
-const PEER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
-/** A peer's skill name, as the team's agent card spells it. */
-const SKILL_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
-/** An environment variable name, never the value itself. */
-const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 const effortSchema = z.enum(EFFORTS);
 
@@ -125,28 +119,6 @@ const chainSchema = z.array(chainEntrySchema).min(1);
 
 // A reference to a chain: one of CHAINS or an extra name in llm.chains.
 const chainRef = z.string().min(1);
-
-// One peer agent the bot may consult through the relay (docs/design/015-peer-agents.md §6). Strict keys: a typo must
-// fail at startup, not silently do nothing.
-const peerSchema = z.strictObject({
-  displayName: z.string().min(1).max(60),
-  owner: z.strictObject({ team: z.string().min(1), slack: z.string().min(1) }),
-  transport: z.literal("relay").default("relay"), // a2a, slack-handoff: later phases
-  keyFromEnv: z.string().regex(ENV_NAME),
-  nextKeyFromEnv: z.string().regex(ENV_NAME).optional(),
-  description: z.string().min(1).max(600), // reviewed text; never the card's
-  notFor: z.string().max(300).default(""),
-  skills: z.array(z.string().regex(SKILL_NAME)).min(1),
-  // Where the peer is offered as ask_peer (run sources; job runs never).
-  entries: z.array(z.enum(["triage", "slack", "o2"])).min(1).default(["triage", "slack", "o2"]),
-  mode: z.array(z.enum(["delegate", "consult"])).min(1).default(["consult"]), // consult: ask_peer; delegate: router route
-  state: z.enum(["off", "shadow", "on"]).default("off"), // shadow: router route in shadow; on: consult + route live
-  allowedChannels: z.array(z.string().min(1)).default([]), // 015 §6 `channels`, renamed (G5)
-  allowedDmUsers: z.array(z.string().min(1)).default([]),
-  shareThread: z.boolean().default(false),
-  timeoutSec: z.number().int().positive().max(3600).default(1200),
-  queueWaitSec: z.object({ default: z.number().int().positive().default(60) }).catchall(z.number().int().positive()).default({ default: 60, qa: 300 }),
-});
 
 const fileSchema = z.object({
   bot: z.object({ name: z.string().min(1).default("moose") }).prefault({}),
@@ -468,10 +440,10 @@ const fileSchema = z.object({
           });
         }),
       // Signing for servers with auth "requester" (env MCP_REQUESTER_SIGNING_KEY, optionally
-      // MCP_REQUESTER_NEXT_SIGNING_KEY: Ed25519 PKCS#8 PEM, a different key from the peer relay's).
+      // MCP_REQUESTER_NEXT_SIGNING_KEY: Ed25519 PKCS#8 PEM).
       requester: z
         .object({
-          // JWT iss; default bot.name. Must differ from the peer relay's issuer when that relay is in use.
+          // JWT iss; default bot.name. No other token may carry it.
           issuer: z.string().min(1).optional(),
           // JWT lifetime (exp - iat), seconds; the signer caps it at 60 and the MCP server refuses more.
           tokenTtlSec: z.number().int().min(5).max(60).default(30),
@@ -679,19 +651,14 @@ const fileSchema = z.object({
   inbox: inboxSchema,
   sessionLog: sessionLogSchema,
   identity: identitySchema,
-  // Peer agents the bot can consult through the relay (docs/design/015-peer-agents.md §6). A peer name is not a route.
-  peers: z.record(z.string().regex(PEER_NAME), peerSchema).default({}),
   // Other teams' agents that Moose calls itself, over A2A (docs/design/031).
   a2a: a2aSchema,
-  // The relay's own port and signing key (015 §8). JWT iss defaults to bot.name. pullWaitSec stays under the proxy timeout.
+  // The relay port, which components outside the cluster and extensions' callers dial out to. pullWaitSec stays under
+  // the proxy timeout.
   peerRelay: z
     .object({
       port: z.number().int().min(1).max(65535).default(3002),
-      issuer: z.string().min(1).optional(), // JWT iss; default bot.name
-      signingKeyFromEnv: z.string().regex(ENV_NAME).default("PEER_RELAY_SIGNING_KEY"),
-      nextSigningKeyFromEnv: z.string().regex(ENV_NAME).optional(),
       pullWaitSec: z.number().int().min(1).max(25).default(20),
-      maxQueued: z.number().int().positive().max(100).default(20),
     })
     .prefault({}),
   // Clusters whose read-only component dials out to the relay port, for the k8s_read tool (docs/design/020-cluster-reader.md).
@@ -719,7 +686,7 @@ const fileSchema = z.object({
       // the same firing in other channels show the same reply.
       language: z.enum(["en", "zh"]).default("en"),
       channelLanguages: z.record(z.string().min(1), z.enum(["en", "zh"])).prefault({}),
-      // Per-channel skill packs (015 §3.3): a team's site pack only to triage runs of its alert channels (and to routes
+      // Per-channel skill packs (006): a team's site pack only to triage runs of its alert channels (and to routes
       // that name it). Each key is in triage.channels, each pack in skillPacks.packs.
       channelPacks: z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).default({}),
       // The model chain of an automatic triage, by the alert's priority (an incident's full run and updates: its most urgent); unlisted or none: agent.
@@ -913,23 +880,6 @@ const fileSchema = z.object({
       message: 'must list at least one email domain when an MCP server has auth "requester"',
     });
   }
-  // A requester token and a peer relay token are different kinds of bearer; their issuer (and, in loadConfig, their
-  // signing key) must not be interchangeable.
-  if (requesterServers.size > 0) {
-    const requesterIssuer = cfg.mcp.requester.issuer ?? cfg.bot.name;
-    const relayIssuer = cfg.peerRelay.issuer ?? cfg.bot.name;
-    const relayOn = cfg.peerRelay.issuer !== undefined || Object.values(cfg.peers).some((p) => p.state !== "off");
-    if (relayOn && requesterIssuer === relayIssuer) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["mcp", "requester", "issuer"],
-        message:
-          cfg.mcp.requester.issuer !== undefined
-            ? `must differ from the peer relay's issuer (${relayIssuer})`
-            : `set it: the default (${relayIssuer}) is the peer relay's issuer`,
-      });
-    }
-  }
   for (const [entry, packs] of Object.entries(cfg.agent.entries)) {
     (packs ?? []).forEach((p, i) => {
       if (!cfg.skillPacks.packs.includes(p)) {
@@ -1002,27 +952,17 @@ const fileSchema = z.object({
       if (!cfg.skillPacks.packs.includes(p)) ctx.addIssue({ code: "custom", path: ["triage", "channelPacks", ch, i], message: `skill pack "${p}" is not in skillPacks.packs` });
     });
   }
-  // A peer is a router route at the same time: the two namespaces must not collide, and a peer cannot take a
-  // built-in route's name.
   const routeNames = new Set([...BUILTIN_ROUTES, ...Object.keys(cfg.routes)]);
-  for (const [name, peer] of Object.entries(cfg.peers)) {
-    if (routeNames.has(name)) ctx.addIssue({ code: "custom", path: ["peers", name], message: `peer name "${name}" is also a route name` });
-    const seenSkills = new Set<string>();
-    peer.skills.forEach((s, i) => {
-      if (seenSkills.has(s)) ctx.addIssue({ code: "custom", path: ["peers", name, "skills", i], message: `duplicate skill "${s}"` });
-      seenSkills.add(s);
-    });
-  }
-  for (const issue of a2aIssues(cfg, new Set([...routeNames, ...Object.keys(cfg.peers)]))) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of a2aIssues(cfg, routeNames)) ctx.addIssue({ code: "custom", ...issue });
   if (cfg.gitlab) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
-    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
+    const relay = Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.gitlab.port)) ctx.addIssue({ code: "custom", path: ["gitlab", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
   if (cfg.github) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["github"], message: "needs database: events are queued in PostgreSQL" });
-    const relay = Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
+    const relay = Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(cfg.gitlab ? [cfg.gitlab.port] : []), ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.github.port)) ctx.addIssue({ code: "custom", path: ["github", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
@@ -1047,8 +987,8 @@ const fileSchema = z.object({
     // It is served on the in-cluster port.
     if (cfg.o2Gateway.port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["o2Gateway", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
   }
-  // The relay port is public and separate from the Slack and O2 entry ports whenever a peer, a cluster reader or executor, or a runner uses it.
-  if (Object.values(cfg.peers).some((p) => p.state !== "off") || Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0) {
+  // The relay port is public and separate from the Slack and O2 entry ports whenever a cluster reader or executor, a runner or a connector uses it.
+  if (Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
@@ -1074,8 +1014,6 @@ export interface Secrets {
   jobKeys?: Partial<Record<JobCaller, string>>;
   /** Bearer key of `POST /internal/v1/admissions` (from admission.keyFromEnv); set when admission is enabled. */
   admissionKey?: string;
-  /** Bearer keys of each active peer (state not off): current key, then the next one when configured. */
-  peerKeys?: Record<string, string[]>;
   /** Bearer token for each agent called over A2A that wants one (a2a.agents.<name>.tokenFromEnv). */
   a2aTokens?: Record<string, string>;
   /** The write controls' API keys that are set (src/write-controls checks them), so that no other caller gets one. */
@@ -1090,8 +1028,6 @@ export interface Secrets {
   connectorKeys?: Record<string, string[]>;
   /** Keys of the task API's callers (tasksApi.callers). */
   tasksApiKeys?: Record<string, string[]>;
-  /** Relay JWT signing key as PKCS#8 PEM (and its next rotation), from peerRelay.signingKeyFromEnv; set when a peer is not off. */
-  peerSigning?: { key: string; nextKey?: string };
   /** MCP requester JWT signing key as PKCS#8 PEM (and its next rotation), from MCP_REQUESTER_SIGNING_KEY(_NEXT); set when a server has auth "requester". */
   requesterSigning?: { key: string; nextKey?: string };
   /** The Outbox's Confluence account (CONFLUENCE_EMAIL, CONFLUENCE_WRITE_TOKEN, both set); routines' Confluence targets need it. */
@@ -1196,80 +1132,38 @@ function admissionKey(env: NodeJS.ProcessEnv, keyFromEnv: string, others: (strin
   return key;
 }
 
-/** A peer API key: at least 32 characters, so a short guessable string is refused at startup. */
-const PEER_KEY_MIN_CHARS = 32;
-
-/**
- * Each active peer's keys (current, then next if set). Keys must differ from one another (including a next key),
- * from O2, the jobsApi callers and admission: one key identifies one caller, and the relay maps a key to a peer.
- */
-function peerKeys(
-  env: NodeJS.ProcessEnv,
-  peers: [string, { keyFromEnv: string; nextKeyFromEnv?: string }][],
-  others: (string | undefined)[],
-): Record<string, string[]> {
-  const seen = new Set(others.filter((k): k is string => !!k));
-  const out: Record<string, string[]> = {};
-  for (const [name, p] of peers) {
-    const keys: string[] = [];
-    for (const [envName, optional] of [[p.keyFromEnv, false], [p.nextKeyFromEnv, true]] as [string | undefined, boolean][]) {
-      if (!envName) continue;
-      if (optional && !env[envName]) continue;
-      const key = required(env, envName);
-      if (key.length < PEER_KEY_MIN_CHARS) throw new Error(`peers.${name}: the key in ${envName} must be at least ${PEER_KEY_MIN_CHARS} characters`);
-      if (seen.has(key)) throw new Error(`peers.${name}: the key in ${envName} is also another peer's, a jobsApi caller's, admission's or O2_AGENT_API_KEY; give each its own`);
-      seen.add(key);
-      keys.push(key);
-    }
-    out[name] = keys;
-  }
-  return out;
-}
-
-/** The relay's signing key(s): PKCS#8 PEM that must parse as Ed25519 (the JWKS and signed requester use EdDSA). */
-function peerSigning(env: NodeJS.ProcessEnv, relay: Config["peerRelay"]): { key: string; nextKey?: string } {
-  const key = required(env, relay.signingKeyFromEnv);
-  const nextKey = relay.nextSigningKeyFromEnv ? required(env, relay.nextSigningKeyFromEnv) : undefined;
-  const check = (pem: string, envName: string): string => {
-    let keyType: string | undefined;
-    try {
-      keyType = createPrivateKey(pem).asymmetricKeyType;
-    } catch {
-      throw new Error(`peerRelay: the key in ${envName} is not a valid PKCS#8 PEM private key`);
-    }
-    if (keyType !== "ed25519") throw new Error(`peerRelay: the key in ${envName} is not an Ed25519 key (make one with: openssl genpkey -algorithm ed25519)`);
-    return pem;
-  };
-  check(key, relay.signingKeyFromEnv);
-  if (nextKey !== undefined) check(nextKey, relay.nextSigningKeyFromEnv!);
-  return { key, ...(nextKey !== undefined && { nextKey }) };
-}
-
 const REQUESTER_SIGNING_KEY_ENV = "MCP_REQUESTER_SIGNING_KEY";
 const REQUESTER_NEXT_SIGNING_KEY_ENV = "MCP_REQUESTER_NEXT_SIGNING_KEY";
 
-/** The MCP requester signing key(s): PKCS#8 PEM that must parse as Ed25519, distinct from the peer relay's key. */
-function requesterSigning(env: NodeJS.ProcessEnv, relay: { key: string; nextKey?: string } | undefined): { key: string; nextKey?: string } {
+/** The MCP requester signing key(s): PKCS#8 PEM that must parse as Ed25519. */
+function requesterSigning(env: NodeJS.ProcessEnv): { key: string; nextKey?: string } {
   const key = required(env, REQUESTER_SIGNING_KEY_ENV);
   const nextKey = env[REQUESTER_NEXT_SIGNING_KEY_ENV] || undefined;
-  // The key's DER, so the same key written with different PEM line wrapping still compares equal.
-  const check = (pem: string, envName: string): string => {
-    let k;
+  const check = (pem: string, envName: string): void => {
+    let type: string | undefined;
     try {
-      k = createPrivateKey(pem);
+      type = createPrivateKey(pem).asymmetricKeyType;
     } catch {
       throw new Error(`mcp.requester: the key in ${envName} is not a valid PKCS#8 PEM private key`);
     }
-    if (k.asymmetricKeyType !== "ed25519") throw new Error(`mcp.requester: the key in ${envName} is not an Ed25519 key (make one with: openssl genpkey -algorithm ed25519)`);
-    return k.export({ type: "pkcs8", format: "der" }).toString("base64");
+    if (type !== "ed25519") throw new Error(`mcp.requester: the key in ${envName} is not an Ed25519 key (make one with: openssl genpkey -algorithm ed25519)`);
   };
-  const der = new Map<string, string>([[REQUESTER_SIGNING_KEY_ENV, check(key, REQUESTER_SIGNING_KEY_ENV)]]);
-  if (nextKey !== undefined) der.set(REQUESTER_NEXT_SIGNING_KEY_ENV, check(nextKey, REQUESTER_NEXT_SIGNING_KEY_ENV));
-  const relayDers = relay ? [relay.key, relay.nextKey].filter((k): k is string => k !== undefined).map((k) => createPrivateKey(k).export({ type: "pkcs8", format: "der" }).toString("base64")) : [];
-  for (const [envName, d] of der) {
-    if (relayDers.includes(d)) throw new Error(`mcp.requester: the key in ${envName} must differ from the peer relay's signing key`);
-  }
+  check(key, REQUESTER_SIGNING_KEY_ENV);
+  if (nextKey !== undefined) check(nextKey, REQUESTER_NEXT_SIGNING_KEY_ENV);
   return { key, ...(nextKey !== undefined && { nextKey }) };
+}
+
+/** Keys of the relay for other teams' agents, which versions 0.1 and 0.2 had. zod would drop them without a word. */
+function refuseRelayForAgents(raw: { peers?: unknown; peerRelay?: unknown }): void {
+  const set = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && Object.keys(v).length > 0;
+  const left = [
+    ...(set(raw.peers) ? ["peers"] : []),
+    ...(set(raw.peerRelay) ? ["issuer", "signingKeyFromEnv", "nextSigningKeyFromEnv", "maxQueued"].filter((k) => k in (raw.peerRelay as object)).map((k) => `peerRelay.${k}`) : []),
+  ];
+  if (!left.length) return;
+  throw new Error(
+    `${left.join(", ")}: this version has no relay for other teams' agents. Remove ${left.length > 1 ? "these keys" : "this key"}; use a2a.agents for an agent the bot can reach itself, or an extension that serves /peers/v1/ (docs/deployment.md, "Upgrading from 0.2")`,
+  );
 }
 
 export function loadConfig(
@@ -1298,6 +1192,7 @@ export function loadConfig(
       : {};
   const capture = env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT;
   const telemetryEnv = capture !== undefined ? { captureContent: capture.trim().toLowerCase() === "true" } : {};
+  refuseRelayForAgents(raw);
   const file = fileSchema.parse({
     ...raw,
     llm: { ...raw.llm, ...llmEnv },
@@ -1319,24 +1214,20 @@ export function loadConfig(
   const o2AgentKey = file.o2Gateway.enabled ? required(env, "O2_AGENT_API_KEY") : undefined;
   const jobKeyMap = file.jobsApi.enabled ? jobKeys(env, file.jobsApi.callers, o2AgentKey) : undefined;
   const admissionKeyValue = file.admission.enabled ? admissionKey(env, file.admission.keyFromEnv, [o2AgentKey, ...Object.values(jobKeyMap ?? {})]) : undefined;
-  // Only peers that are not off need keys and the relay signing key: an off peer is configured for later, not running.
-  const activePeers = Object.entries(file.peers).filter(([, p]) => p.state !== "off");
-  const peerKeyMap = activePeers.length ? peerKeys(env, activePeers, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue]) : undefined;
-  const peerSigningKeys = activePeers.length ? peerSigning(env, file.peerRelay) : undefined;
-  const clusterKeyMap = clusterKeys(env, file.clusterReaders.clusters, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat()]);
+  const clusterKeyMap = clusterKeys(env, file.clusterReaders.clusters, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue]);
   const executorKeyMap = clusterKeys(
     env,
     executorClusters(file.actions),
-    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat()],
+    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(clusterKeyMap).flat()],
     "actions.clusters",
   );
   const connectorKeyMap = clusterKeys(
     env,
     file.connectors,
-    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat()],
+    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat()],
     "connectors",
   );
-  const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env, peerSigningKeys) : undefined;
+  const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
   const secrets: Secrets = {
@@ -1350,19 +1241,16 @@ export function loadConfig(
     o2AgentKey,
     jobKeys: jobKeyMap,
     admissionKey: admissionKeyValue,
-    peerKeys: peerKeyMap,
-    peerSigning: peerSigningKeys,
     a2aTokens: a2aTokens(env, file.a2a),
     writeControlKeys: Object.values(file.writeControls.apiKeys).flatMap((k) => env[k.keyFromEnv] || []),
     clusterKeys: clusterKeyMap,
     executorKeys: executorKeyMap,
-    runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(peerKeyMap ?? {}).flat(), ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),
+    runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),
     connectorKeys: connectorKeyMap,
     tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
       o2AgentKey,
       ...Object.values(jobKeyMap ?? {}),
       admissionKeyValue,
-      ...Object.values(peerKeyMap ?? {}).flat(),
       ...Object.values(clusterKeyMap).flat(),
       ...Object.values(executorKeyMap).flat(),
       ...Object.values(connectorKeyMap).flat(),
