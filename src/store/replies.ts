@@ -27,7 +27,7 @@ export interface Reply extends NewReply {
   state: ReplyState;
   attempts: number;
   createdAt: Date;
-  /** When a stop last held it back. */
+  /** When a stop last held it, or its channel, back. */
   heldAt?: Date;
   receipt?: Receipt;
   error?: string;
@@ -70,7 +70,8 @@ export interface ReplyOutbox {
   renew(tx: Tx, lease: ReplyLease, ttlMs: number): Promise<void>;
   /**
    * Gives back a claim that posted nothing and is no fault of the reply's (rate limit, shutdown, a stop): pending again
-   * from `retryAt`, and the claim does not count. `held`: by a stop, which sets `heldAt`. LeaseLost as for every lease.
+   * from `retryAt`, and the claim does not count. `held`: by a stop, which sets `heldAt`, also on the
+   * pending replies behind it in its channel. LeaseLost as for every lease.
    */
   release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string; held?: boolean }): Promise<void>;
   /** LeaseLost as for every lease; so are `fail` and `unknown`. */

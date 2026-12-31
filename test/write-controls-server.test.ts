@@ -143,7 +143,10 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
     expect(jira()).toEqual(["POST /rest/api/2/issue/7/comment "]);
     expect((await c.query("SELECT state FROM tickets")).rows).toEqual([{ state: "pending" }]);
     await c.end();
-    bots.pop()!.kill("SIGTERM");
+    const child = bots.pop()!;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    expect(await exited, bot.out().slice(-2000)).toBe(0);
     seen.length = 0;
   }, 60_000);
 

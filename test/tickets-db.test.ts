@@ -487,6 +487,20 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       expect(JSON.stringify(comments()[0]!.body)).toContain("first");
     });
 
+    it("is not given up on a 429 after a stop of over a day, also behind an older one", async () => {
+      const id = await stop();
+      await add([{ text: "first" }]);
+      await add([{ text: "second" }]);
+      await sql("UPDATE reply_outbox SET created_at = now() - interval '25 hours'");
+      const d = replyDelivery({ db: dbs[0], outbox, senders: { jira: jiraReplySender(api()) }, holder: "p", log, heldMs: 100 });
+      const tick = async () => (await d.tick()).done;
+      await tick();
+      await resume(id);
+      await vi.waitFor(async () => { await tick(); expect(comments()).toHaveLength(1); jira.faults = [429]; }, { timeout: 5000 });
+      await vi.waitFor(async () => { await tick(); expect(jira.faults).toEqual([]); }, { timeout: 5000 });
+      expect((await replies()).map((x) => x.state).sort()).toEqual(["pending", "sent"]);
+    });
+
     it("does not wait for another issue's backlog", async () => {
       const other = jira.add([]);
       for (let i = 0; i < 5; i++) await add();

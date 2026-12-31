@@ -543,7 +543,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       durable?.worker.drain(within(runs ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)) ?? true,
       timers?.stop(),
       // Longer than a pass: a call to Jira cut short leaves a ticket nobody knows of, to be searched for.
-      ticketCreation ? bounded(ticketCreation.stop(), within(DRAIN_TIMEOUT_MS)) : true,
+      ticketCreation ? bounded(ticketCreation.stop(), within(DRAIN_TIMEOUT_MS)) : undefined,
       // With the drains, not after them: the grace period has no room for more. The database is still open.
       extensions.stop(),
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
@@ -573,7 +573,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       log.warn("replies still being delivered after the drain timeout");
       code = 1;
     }
-    if (!ticketsDone) {
+    if (ticketsDone === "timeout") {
       log.warn("a ticket still being created after the drain timeout; it will be searched for");
       code = 1;
     }

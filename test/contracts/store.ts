@@ -321,6 +321,17 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(third.maybeSent).toBe(false);
     });
 
+    it("keeps when a stop held a reply's channel for those behind it, and for no other channel", async () => {
+      const { run } = await open(make);
+      const [first, behind, other] = ["C1", "C1", "C2"].map((channel) => ({ ...reply(randomUUID()), target: { kind: "slack", channel, threadTs: randomUUID() } }));
+      for (const r of [first!, behind!, other!]) await run((s, tx) => s.add(tx, r));
+      const claimed = (await run((s, tx) => claim(s, tx, TTL, 1)))[0]!;
+      expect(claimed.reply.idempotencyKey).toBe(first!.idempotencyKey);
+      await run((s, tx) => s.release(tx, claimed.lease, { retryAt: new Date(Date.now() + 60_000), held: true }));
+      const rest = await run((s, tx) => s.claim(tx, { holder: "b", ttlMs: TTL, limit: 10 }));
+      expect(rest.map((c) => [c.reply.idempotencyKey, !!c.reply.heldAt])).toEqual([[behind!.idempotencyKey, true], [other!.idempotencyKey, false]]);
+    });
+
     it("does not count a released claim, and keeps what it knew", async () => {
       const { run } = await open(make);
       const session = randomUUID();
