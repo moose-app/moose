@@ -8,7 +8,7 @@ import { redactJson } from "../integrations/redact.js";
 import { answerLang } from "../lang.js";
 import type { RunResult } from "../runs/types.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
-import type { Job } from "../store/jobs.js";
+import type { Job, JobKind } from "../store/jobs.js";
 import { cause, type Cause } from "./cause.js";
 import { PgSessions, PURGE_BATCH, RETENTION_DAYS, TREE, type NewEntry } from "./pg.js";
 import type { Places } from "./places.js";
@@ -89,8 +89,11 @@ export interface SessionLogOptions {
   jobKey?: (job: Pick<Job, "spec">) => string | undefined;
   /** Whose code a job is about (`Places`). */
   jobPlace?: (job: Pick<Job, "spec">) => string | undefined;
-  /** Stores the event that wakes whoever waits for a job. */
-  jobEnded?: (tx: Tx, job: { id: string; sessionId: string }) => Promise<unknown>;
+  /**
+   * The kinds of job whose end something handles, and what wakes it. A job of another kind, whose feature is off, is
+   * cancelled: an event that nothing handles would hold back its session.
+   */
+  jobEnded?: { kinds: readonly JobKind[]; wake: (tx: Tx, job: { id: string; sessionId: string }) => Promise<unknown> };
   /** In the transaction of a deletion, with the session's keys: ends what else would start work for it. */
   onErase?: (tx: Tx, keys: string[]) => Promise<void>;
   retryMs?: readonly number[];
@@ -310,14 +313,15 @@ export class SessionLog {
     const mine = rows.filter((j) => j.own || keys.includes(this.o.jobKey?.(j) ?? "")).map((j) => j.id);
     if (!mine.length) return true;
     // All or none: one that a runner takes at this moment is locked, and refuses.
-    const idle = await pgTx(tx).query<{ id: string; sessionId: string }>(
-      `SELECT id, session_id AS "sessionId" FROM workspace_jobs WHERE id = ANY($1)
+    const idle = await pgTx(tx).query<{ id: string; kind: JobKind; sessionId: string }>(
+      `SELECT id, kind, session_id AS "sessionId" FROM workspace_jobs WHERE id = ANY($1)
          AND (state = 'queued' AND changed_at < now() - interval '1 hour' OR state = 'running' AND lease_expires_at < now() - interval '1 hour') FOR UPDATE SKIP LOCKED`,
       [mine],
     );
     if (idle.rows.length < mine.length) return false;
-    await pgTx(tx).query("UPDATE workspace_jobs SET state = 'failed', epoch = epoch + 1 WHERE id = ANY($1)", [mine]);
-    for (const job of idle.rows) await this.o.jobEnded?.(tx, job);
+    const { kinds = [], wake } = this.o.jobEnded ?? {};
+    await pgTx(tx).query("UPDATE workspace_jobs SET state = CASE WHEN kind = ANY($2) THEN 'failed' ELSE 'cancelled' END, epoch = epoch + 1 WHERE id = ANY($1)", [mine, kinds]);
+    for (const job of idle.rows) if (kinds.includes(job.kind)) await wake?.(tx, job);
     return true;
   }
 

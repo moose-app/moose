@@ -16,7 +16,7 @@ const onRepo = z.object({ repo: z.string() });
 
 /** The session log (docs/design/033-session-log.md); undefined unless `sessionLog.enabled`. */
 export function createSessionLog(o: PlacesOptions & {
-  cfg: Pick<Config, "sessionLog" | "gitlab" | "github" | "codeChanges">;
+  cfg: Pick<Config, "sessionLog" | "gitlab" | "github" | "codeChanges" | "review">;
   /** Config validation has made sure of it. */
   db: Transactor | undefined;
   log: Pick<Logger, "info" | "warn">;
@@ -43,7 +43,10 @@ export function createSessionLog(o: PlacesOptions & {
       const project = code && cfg.codeChanges?.repos[code.repo]?.project;
       return project && `gitlab:${gitlabHost}:${project}`;
     },
-    jobEnded: (tx, job) => jobEnded(inbox, tx, job),
+    jobEnded: {
+      kinds: [...(cfg.codeChanges ? (["code"] as const) : []), ...(cfg.review && cfg.review.mode !== "off" ? (["review", "command"] as const) : [])],
+      wake: (tx, job) => jobEnded(inbox, tx, job),
+    },
     onErase: (tx, keys) => late.drop(tx, keys),
   });
 }

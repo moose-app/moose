@@ -50,6 +50,7 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
   const gitlab = gitlabSchema.parse({ baseUrl: "https://git.example.com", projects: ["g/p"] });
   const github = githubSchema.parse({ appId: 1, installationId: 1, repos: ["acme/app"] });
   let db: Database;
+  let logOf: (more?: object) => SessionLog;
   let log: SessionLog;
   let jobs: PgWorkspaceJobs;
 
@@ -69,11 +70,12 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
     await migrate({ url: url.href, log: quiet });
     db = new Database({ url: url.href, poolSize: 12, queryTimeoutMs: 5000, log: quiet });
     const project = async () => ({ visibility: "internal", merge_requests_access_level: "enabled", default_branch: "main" });
-    log = createSessionLog({
-      cfg: { sessionLog: { enabled: true }, gitlab, github, codeChanges: { repos: { app: { project: "g/p" } } } } as never,
+    logOf = (more = {}) => createSessionLog({
+      cfg: { sessionLog: { enabled: true }, gitlab, github, codeChanges: { repos: { app: { project: "g/p" } } }, review: { mode: "auto" }, ...more } as never,
       db, log: quiet, gitlab: { project }, github: { project },
       slack: () => ({ channel: async (id) => ({ id, name: id, kind: id === "CPRIV" ? "private" : "public" }), botWorkspace: async () => ({ teamId: "T1" }) }),
     })!;
+    log = logOf();
     jobs = new PgWorkspaceJobs(log);
   });
   afterAll(async () => {
@@ -201,6 +203,16 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       expect((await tx((t) => jobs.get(t, waiting)))!.state).toBe("failed");
       // Its handler tells whoever waits for it.
       expect(await sql("SELECT kind, session_id, payload FROM inbox_events")).toEqual([{ kind: "job_done", session_id: own, payload: { jobId: waiting } }]);
+      // With code changes switched off, nothing would take the event, and the thread's next messages would wait behind it.
+      await sql("DELETE FROM inbox_events");
+      const left = await enqueue(sessionId);
+      await sql("ALTER TABLE workspace_jobs DISABLE TRIGGER USER");
+      await sql("UPDATE workspace_jobs SET changed_at = now() - interval '61 minutes' WHERE id = $1", [left.id]);
+      await sql("ALTER TABLE workspace_jobs ENABLE TRIGGER USER");
+      const off = logOf({ codeChanges: undefined });
+      await tx(async (t) => off.erase(t, { sessionId, actor: "slack:U1", may: () => true, mayStop: () => true, event: randomUUID() }));
+      expect((await tx((t) => jobs.get(t, left.id)))!.state).toBe("cancelled");
+      expect(await sql("SELECT 1 FROM inbox_events")).toEqual([]);
     });
 
     it("ends jobs without a deadlock while their sessions are merged and separated", async () => {
