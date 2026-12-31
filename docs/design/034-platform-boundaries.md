@@ -35,14 +35,22 @@ What must hold whatever a model says stays in code: at most one ticket, a limit 
 
 **Where the model's loop runs** does not change. Triage and chat loop in the Runtime and send single calls out. A coding or review job loops inside the workspace, in its harness.
 
-| Workspace | For | State |
-|---|---|---|
-| Command sandbox | one command of a skill pack, a new sandbox each time | built (`src/sandbox/`, `executor/`) |
-| Tenants' sandbox | a tenant's own programs ([035](035-tools-and-credentials.md) §4) | at first the command sandbox, under conditions; a separate one outside Moose's Pod is not built |
-| Read-only investigation | reading code across repositories | not built |
-| Coding, review | a job with a harness or a review engine | built on registered hosts and Pods (019, 021) |
+**One agent workspace, several back ends.** What an agent asks for is a kind of work; what provides it is a back end, which the deployment chooses.
 
-A VM, gVisor or a microVM is another way to provide one of these. It takes calls or jobs in the same form, so no agent definition and no skill names it. **A workspace is a cache:** conclusions, evidence and patches go back to the Runtime when the call or job ends.
+| Kind of work | For | State |
+|---|---|---|
+| `command` | one command of a skill pack or a tenant's tool, a new workspace each time | built (`src/sandbox/`, `executor/`) |
+| `investigate` | reading code across repositories | not built |
+| `code`, `review` | a job with a harness or a review engine | built on registered hosts and Pods (019, 021) |
+
+| Back end | Isolation | State |
+|---|---|---|
+| Process sandbox (bubblewrap) | namespaces and seccomp, on the kernel of Moose's node; the lightest | built, for `command` |
+| Container or Pod of its own | apart from Moose's Pod, on a shared kernel | built, for jobs |
+| gVisor, microVM | a kernel of its own, or one in between | later |
+| Virtual machine | a machine of its own | registered hosts, for jobs; made on demand: later |
+
+All take calls or jobs in the same form, so no agent definition and no skill names a back end. A back end states how strongly it isolates, and the core refuses work that needs more ([035](035-tools-and-credentials.md) §4). **A workspace is a cache:** conclusions, evidence and patches go back to the Runtime when the call or job ends.
 
 **Where scenario code goes:** a script in a skill pack first; an MCP server if it needs a service of its own; an extension (026) only if it must run in Moose's process.
 
@@ -59,7 +67,7 @@ agents:
         delayMinutes: 10
     packs: [alert-rule-ticket]
     mcp: [o2]
-    workspace: command            # none | command | tenant | investigate | code | review
+    workspace: command            # none | command | investigate | code | review
     chain: agent
     budget: { maxSteps: 20, wallClockSec: 300 }
     reply: thread                 # none | thread
