@@ -112,8 +112,8 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
   const mr = sessionKey.gitlabMr("git.example.com", "g/p", 7);
   const org: Audience = { kind: "org" };
   const place = "slack:T1:CPUB";
-  /** By the database's clock, which stamps events. */
-  const now = async (msAgo = 0) => new Date((await sql("SELECT clock_timestamp() AS at"))[0]!.at.getTime() - msAgo);
+  /** By the database's clock, which stamps events: not in the same millisecond as what came before. */
+  const now = async (msAgo = 0) => new Date((await sql("SELECT clock_timestamp() AS at FROM pg_sleep(0.002)"))[0]!.at.getTime() - msAgo);
 
   const session = (...keys: string[]) =>
     tx(async (t) => {

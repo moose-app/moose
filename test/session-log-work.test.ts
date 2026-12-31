@@ -94,7 +94,8 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
   const resolve = (key: string) => tx(async (t) => (await sessions.resolve(t, key)).sessionId);
   const entries = (key?: string) =>
     sql(`SELECT e.key, e.kind, e.body, e.visibility FROM session_entries e ${key ? "JOIN session_keys k ON k.session_id = e.session_id AND k.key = $1" : ""} ORDER BY e.seq`, key ? [key] : []);
-  const clock = async () => (await sql("SELECT clock_timestamp() AS at"))[0]!.at as Date;
+  /** The database's time. A Date has milliseconds: the wait keeps two calls from being the same one. */
+  const clock = async () => (await sql("SELECT clock_timestamp() AS at FROM pg_sleep(0.002)"))[0]!.at as Date;
   const erase = async (key: string) => {
     const sessionId = await resolve(key);
     const askedAt = await clock();

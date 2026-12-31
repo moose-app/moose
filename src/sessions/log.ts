@@ -147,26 +147,26 @@ export class SessionLog {
    * session (it did not come through the inbox) or the database does not take it. SessionErased when it is not to run.
    */
   async start(spec: RunSpec): Promise<LoggedRun | undefined> {
-    const c = cause.getStore() ?? { keys: [spec.key], at: new Date().toISOString() };
-    const keys = [...new Set([spec.key, ...c.keys])];
+    const c = cause.getStore();
+    const keys = [...new Set([spec.key, ...(c?.keys ?? [])])];
     const visibility = await this.places.source(spec.place);
-    const askedAt = new Date(c.at);
     // Nothing goes on with a run that no event started, so it needs no name to be found by.
-    const origin = c.event ? `${c.event.key}:${spec.name}` : randomUUID();
+    const origin = c?.event ? `${c.event.key}:${spec.name}` : randomUUID();
     const started = await this.attempt("start", async (tx) => {
       const held = await this.sessions.holdAll(tx, keys);
-      if (await this.sessions.erased(tx, keys, askedAt)) return "erased";
+      if (c && (await this.sessions.erased(tx, keys, new Date(c.at)))) return "erased";
       if (!held.has(spec.key)) return undefined;
-      const { rows } = await pgTx(tx).query<{ id: string; epoch: number }>(
-        `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at) VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, $8)
+      // Without a cause it is asked now: by the database's clock, as a deletion is.
+      const { rows } = await pgTx(tx).query<{ id: string; epoch: number; askedAt: Date }>(
+        `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at) VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()))
          ON CONFLICT (origin) DO UPDATE SET state = 'running', epoch = runs.epoch + 1, event_id = EXCLUDED.event_id, created_at = clock_timestamp(), ended_at = NULL
-         RETURNING id, epoch`,
-        [origin, c.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, askedAt],
+         RETURNING id, epoch, asked_at AS "askedAt"`,
+        [origin, c?.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, c ? new Date(c.at) : null],
       );
       return rows[0]!;
     });
     if (started === "erased") throw new SessionErased();
-    return started && { ...started, spec, askedAt, visibility };
+    return started && { ...started, spec, visibility };
   }
 
   /** The run was refused before it began: too many of the person's, or the Pod stops. */

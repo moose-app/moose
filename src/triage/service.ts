@@ -1693,7 +1693,10 @@ export class TriageService {
     if (!out) return "That alert isn't grouped with another anymore.";
     const { member, from } = out;
     this.o.log.info({ firing: member.firing, incident: from, user }, "triage: alert split from its incident");
-    this.background(this.triageAlone(member), { firing: member.firing });
+    const team = await this.team();
+    const alone = () => this.triageAlone(member);
+    // Asked for now, by the click or the command, for all its runs.
+    this.background(team ? cause.run({ ...this.causeOf(member.alert, team), at: cause.getStore()?.at ?? new Date().toISOString() }, alone) : alone(), { firing: member.firing });
     this.background(this.refresh(from), { firing: member.firing });
     const stale = lost ? " The first alert's reply can't be updated: its state was lost in a restart." : "";
     return `Split out ${member.alert.alertName}: it gets a triage of its own, in its thread.${stale}`;

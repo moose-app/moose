@@ -160,10 +160,12 @@ export class ActionService {
     const log = this.o.sessionLog;
     const team = p.threadTs && (await log?.places.team());
     const at = team && { key: sessionKey.slack(team, p.channel, p.threadTs!), visibility: await log!.places.source(slackPlace(team, p.channel)) };
-    const asked = cause.getStore() ?? { keys: [], at: new Date().toISOString() };
+    const asked = cause.getStore();
+    const keys = [...(asked?.keys ?? []), ...(at ? [at.key] : [])];
     const made = await this.o.db.transaction(async (tx) => {
       // First: it holds the sessions of what is handled and of the thread, for all that follows.
-      if (log && !(await log.asked(tx, { ...asked, keys: [...asked.keys, ...(at ? [at.key] : [])] }))) return { refused: "this thread's stored content was deleted after that was asked" };
+      if (!asked) await log?.hold(tx, keys);
+      else if (log && !(await log.asked(tx, { ...asked, keys }))) return { refused: "this thread's stored content was deleted after that was asked" };
       const decision = await this.o.controls.check(tx, { kind: "action", cluster: t.cluster, actionType: RESTART, service: t.service });
       // A freeze holds execution, not the proposal: an exemption needs one to exist.
       if (!decision.allowed && decision.by !== "freeze") return { refused: decision.reason };
@@ -179,7 +181,7 @@ export class ActionService {
       }
       const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes);
       await this.store.audit(tx, action, "proposed", p.requester, fields.reason);
-      if (at) await log!.proposed(tx, { ...params, id: action.id, event: "proposed", actor: p.requester, at: new Date(asked.at) }, at);
+      if (at) await log!.proposed(tx, { ...params, id: action.id, event: "proposed", actor: p.requester, at: asked ? new Date(asked.at) : action.createdAt }, at);
       if (this.o.cfg.verify.enabled) await this.store.followUp(tx, action.id, (p.alert ?? null) as Json | null);
       return { action, existing: false, voided };
     });

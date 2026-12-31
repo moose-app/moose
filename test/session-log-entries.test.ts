@@ -43,10 +43,10 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
   const entries = () => sql(url, "SELECT e.key, e.kind, e.body, e.visibility, r.origin, r.epoch FROM session_entries e LEFT JOIN runs r ON r.id = e.run_id ORDER BY e.seq");
   const said = async () => (await entries()).map((e) => [e.kind, e.body.phase ?? e.body.text ?? e.body.alert ?? e.body.answer]);
   const runs = () => sql(url, "SELECT origin, state, epoch, work, route, phase, asked_by, keys FROM runs ORDER BY created_at");
-  /** `session delete` in the thread of `key`, arriving now. */
+  /** `session delete` in the thread of `key`, arriving now: not in the same millisecond as what came before. */
   const erase = (p: ReturnType<typeof pod>, key = THREAD) =>
     p.db.transaction(async (tx) => {
-      const { rows } = await pgTx(tx).query<{ session_id: string; at: Date }>("SELECT session_id, clock_timestamp() AS at FROM session_keys WHERE key = $1", [key]);
+      const { rows } = await pgTx(tx).query<{ session_id: string; at: Date }>("SELECT session_id, clock_timestamp() AS at FROM pg_sleep(0.002), session_keys WHERE key = $1", [key]);
       return p.sessionLog.erase(tx, { sessionId: rows[0]!.session_id, actor: "slack:U1", may: () => true, mayStop: () => true, event: `delete-${Math.random()}`, askedAt: rows[0]!.at });
     });
   /** Holds the runs that `which` picks, until released. */

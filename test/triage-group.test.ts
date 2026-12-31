@@ -566,7 +566,7 @@ llm:
         await s.t.onAlert(e);
       };
       const erase = (e: AlertEvent) =>
-        db.transaction(async (tx) => sessionLog.erase(tx, { sessionId: (await new PgSessions().find(tx, key(e)))!, actor: "slack:U1", may: () => true, mayStop: () => true, event: `delete-${e.ts}`, askedAt: new Date() }));
+        db.transaction(async (tx) => sessionLog.erase(tx, { sessionId: (await new PgSessions().find(tx, key(e)))!, actor: "slack:U1", may: () => true, mayStop: () => true, event: `delete-${e.ts}` }));
       return { ...s, arrive, erase, drain: async () => expect(await s.t.drain(5000)).toBe(true) };
     };
 
@@ -589,6 +589,10 @@ llm:
       await s.command(b, { op: "split" });
       expect(s.thread(b)[0]).toContain("triage.rate.up");
       expect(s.runs.inputs.slice(before + 2).map((i) => ctx(i).alert.name)).toEqual(["B40", "B40"]);
+      // Both runs count from the command, under both of the alert's keys: a deletion after it reaches either.
+      const { rows } = await sql(url(), `SELECT DISTINCT asked_at, keys FROM runs WHERE '${key(b)}' = ANY(keys)`);
+      expect(rows).toEqual([{ asked_at: expect.any(Date), keys: [`slack:T1:C1:${b.ts}`, key(b)] }]);
+      expect(rows[0].asked_at.getTime()).toBeGreaterThan(Number(b.ts) * 1000 + 60_000);
     });
 
     it("stops the triage of an incident whose content is deleted, and says so in each of its alerts' threads", async () => {
