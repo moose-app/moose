@@ -48,6 +48,7 @@ comment) asks the controls itself. What says that there is no result still goes 
 whoever asked, and edits a "review is running" line it posted before the stop.
 
 Not gated: what an operator's MCP servers or skill pack commands can do, which Moose's allowlists bound.
+[Design 035](design/035-tools-and-credentials.md) §7 (proposed) gates connections that can write.
 
 ## Slack
 

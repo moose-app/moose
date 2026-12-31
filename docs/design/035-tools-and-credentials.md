@@ -50,11 +50,11 @@ agents:                                   # grants (034 §3)
 | **Grant** | which agent may use which connection | the agent definition |
 
 - **A skill says what it needs** ("a code host"), never whose credential. It brings none.
-- **Names.** Platform names are reserved. A tenant's tool is always `<tenant>/<name>`, also in what the model sees, so it cannot pass for the platform's. A tenant may switch a platform tool off or narrow it for itself, never widen it: no other host, command or address.
-- **An undeclared `access` counts as `write`.** It is a claim by whoever makes the connection. Where the provider can tell a token's rights, code checks them when it is made; elsewhere the claim is shown as unchecked.
+- **Names.** Platform names are reserved. A tenant's tool is always `<tenant>/<name>`, also in what the model sees, so it cannot pass for the platform's. Models take only letters, digits, `_` and `-`, 64 at most, so there the slash is `__`: `<tenant>__<name>__<tool>`. Neither a tenant's id nor a tool's name may contain `__`, and no platform name may be a tenant's id. A command whose name does not fit stops the start; an MCP server's tool that does not fit is skipped and shown as such in the console and the log. A tenant may switch a platform tool off or narrow it for itself, never widen it: no other host, command or address.
+- **An undeclared `access` of a connection counts as `write`.** It is a claim by whoever makes the connection. Where the provider can tell a token's rights, code checks them when it is made; elsewhere the claim is shown as unchecked.
 - **Several tenants.** 029 has only added the column; no second tenant may exist yet. Until then `tenant` is the one there is, and the records come from the configuration file. Self-service, for which connections would be rows, is not part of this design.
 
-**Today** `mcp.servers` is definition, connection and grant in one, with `auth: service` or `requester`. A skill pack's `sandbox` names hosts, commands and credentials, and the values are files of the executor. Both keep working. They are read as platform definitions with one platform connection.
+**Today** `mcp.servers` is definition, connection and grant in one, with `auth: service` or `requester`. A skill pack's `sandbox` names hosts, commands and credentials, and the values are files of the executor. Both keep working. They are read as platform definitions with one platform connection, **whose `access` is `unstated`, not `write`**: stops, freezes and lost Pods treat it as today, and the start logs a line that names it. Otherwise `stop writes` would take triage's data away. Whoever runs Moose states `read` or `write` when they move an entry to `connections`.
 
 ## 3. Whose credential
 
@@ -117,7 +117,7 @@ A tool's description and results come from whoever runs it. They are untrusted t
 
 A tool that ignores `HTTPS_PROXY`, brings its own list of authorities or pins a certificate does not work this way. It takes the second.
 
-**Short-lived.** The Runtime, or a broker beside the proxy, exchanges the connection's secret for a token when a call starts: with the rights the connection names, for as long as the call may take, an hour at most. It is given to that tool's process, as a file in memory or a variable, never to the harness or the model. A provider that cannot issue one cannot be used this way. A static key with a planned rotation is not short-lived.
+**Short-lived.** The Runtime, or a broker beside the proxy, exchanges the connection's secret for a token when a call starts: with the rights the connection names, for as long as the call may take, an hour at most. It is given to that tool's process, as a file in memory or a variable, never to the model. **In a workspace with repository code, count it as readable by that code:** the tool, the harness and the tests run as one user there. So it is given there only with rights that this code may have, or the tool gets a user or container of its own. A provider that cannot issue one cannot be used this way. A static key with a planned rotation is not short-lived.
 
 One case exists: a coding job's model token. The agent can read it, and the model proxy accepts it for that run only (021).
 
@@ -145,12 +145,13 @@ A tenant's tool may write to the tenant's systems, and Moose asks nobody (C7). I
 
 | | `writes` stop, or a change freeze that covers it | `actions` stop |
 |---|---|---|
-| Connection with `access: write` | no new call; the proxy adds nothing more, also for a call under way; nothing is issued; tools under way are ended | no effect |
-| Connection with `access: read` | no effect | no effect |
+| Connection with `access: write` | no new call; the proxy adds nothing more, also for a call under way; nothing is issued; tools under way are ended | the same if it states `production: true`, else no effect |
+| Connection with `access: read`, or `unstated` | no effect | no effect |
 
 - The action type is `tool`, and a scope may name the tool or the connection.
-- A freeze holds these, although it does not hold Moose's tickets and pages: a tenant's tool may change production, and Moose cannot tell.
-- The proxy asks before each request that gets a credential, with a cache of at most 5 seconds. If it cannot ask, it adds nothing.
+- **A freeze holds these** (decided 2026-12-31), although it does not hold Moose's tickets and pages: a tenant's tool may change production, and `production: false` is only a claim.
+- The proxy asks before each request that gets a credential, with a cache of at most 5 seconds. If it cannot ask, it adds nothing for a write connection.
+- **`actions` stops production.** It is the level that a plain `stop` sets, and people expect production to stand still after it. So it also holds connections with `production: true` (§4).
 - **What a stop cannot do.** A request already sent is not taken back. **A token already issued works until it runs out,** or until the provider revokes it, which Moose asks for where it can. Whoever copied it out of the workspace can use it for that long. That is why the first way comes first. The reply to `stop` lists connections with such tokens and when the last one ends.
 - A tool that is ended may leave half a change. The stop's reply names it, as it does a running action.
 
@@ -180,7 +181,7 @@ A tenant's tool may write to the tenant's systems, and Moose asks nobody (C7). I
 
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
-| 1 | the three records in configuration, read from `mcp.servers` and packs too; the audit line | today's configuration behaves as before; a tenant's tool with a platform name is refused; a run nobody started gets no person's connection; no fall back | an agent gets a tool through a grant |
+| 1 | the three records in configuration, read from `mcp.servers` and packs too; the audit line | today's configuration behaves as before; a tenant's tool with a platform name is refused; a run nobody started gets no person's connection; no fall back; an entry of `mcp.servers` from before works during a `writes` stop; a tenant's tool has a name that the model accepts | an agent gets a tool through a grant |
 | 2 | the proxy ends TLS; stops at the proxy; tenants' commands in the process sandbox (§4, stage 1) | the value is in no file, variable, output or log; another host, a redirect, another header and a repeated value get nothing; a stop during a long call; the control store away; a second tenant, a production write connection or an MCP server in stage 1 stops the start | a command-line tool with a write connection works, and a stop ends it within 5 seconds |
 | 3 | short-lived credentials | expiry during a call; revoked at a stop; the lost Pod does not repeat a write; nothing left on a volume | one tool that signs its requests |
 | 4 | a back end outside Moose's Pod (§4, stage 2); MCP servers in it, tenants' remote ones included | a tenant's tool reaches neither Moose's Pod nor another tenant's files; a server that names internal addresses; one that never answers; a description with instructions | an agent uses one tenant's command-line tool and one tenant's server, both outside Moose's Pod |
