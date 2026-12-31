@@ -1,8 +1,8 @@
 # Moose — Design 033: The session log, and runs that go on after a lost Pod
 
-Status: **proposed** · Date: 2026-12-31 · Builds on: 019 (PostgreSQL, inbox, sessions), 014 §4 and §5 · Amends: 014 (§4, §5, §12, §13 Q1), 019 (§1, §2, §3, §5), 023 (§3, "After it ends")
+Status: **step 1 built** (§10), the rest proposed · Date: 2026-12-31 · Builds on: 019 (PostgreSQL, inbox, sessions), 014 §4 and §5 · Amends: 014 (§4, §5, §12, §13 Q1), 019 (§1, §2, §3, §5), 023 (§3, "After it ends")
 
-A session is an id with keys today. Its table for content, `session_entries`, exists, but nothing writes to it. An agent run lives in the memory of one Pod: when the Pod is lost, the event is handled again from the start, which pays for the same model calls twice and may reach another conclusion.
+Before this design a session was an id with keys: its table for content, `session_entries`, existed, but nothing wrote to it. An agent run lives in the memory of one Pod: when the Pod is lost, the event is handled again from the start, which pays for the same model calls twice and may reach another conclusion.
 
 With this design everything that happens in a session is written to its log, and a run whose Pod was lost goes on from the last entry. Waiting without a Pod, deleting everything a session left behind, and workspaces that can be rebuilt all need this first.
 
@@ -38,25 +38,25 @@ From `queued`, `running` and `waiting` alike, a run becomes `failed` when it is 
 
 | `kind` | Written | `body` |
 |---|---|---|
-| `message` | with the inbox event, in one transaction; a GitLab or GitHub comment by its handler, once it is read and its author's permission checked | who, the text, a link; for an alert its name, labels and status |
+| `message` | with the inbox event, in one transaction; a GitLab or GitHub comment by its handler, once it is read and its author's permission checked | who, the text; for an alert its name, labels and status |
 | `model` | by a run, one per model message and tool result, as each ends | role, turn, call, tool, whether it failed, whether it belongs to the last turn |
 | `result` | with the end of a run | answer or structured output, state, `errorType` |
-| `job` | with the end of a coding or review job | job, kind, state, a summary |
+| `job` | with the end of a coding or review job | job, kind, state, whose code, the outcome's status and reason |
 | `action` | with each step of an action, next to `action_audit` | action, event, who |
 | `note` | by code | what a reader must know: went on after a lost Pod, stopped by a person |
 
 `body` is what a reader may get. A second column, `data`, is for the run's own code and no reader: the message of a `model` entry in pi's format, the whole `RunResult` of a `result`.
 
-- **What is logged.** What comes through the inbox: Slack with `inbox.slack`, alerts with `inbox.triage`, GitLab and GitHub comments, and another agent's late answer (031 §4), as that agent's message. The O2 panel and routines are not logged yet. A message is stored before its run exists, so it is kept when the run does not start.
+- **What is logged.** What comes through the inbox: Slack with `inbox.slack`, alerts with `inbox.triage`, GitLab and GitHub comments, and another agent's late answer (031 §4), as that agent's message. The O2 panel and routines are not logged yet. A message is stored before its run exists, so it is kept when the run does not start. The code in an `identity link` is left out.
 - **Private runs** are those that answer in a channel for the asker alone (`ephemeral`) and those that hold data fetched as the asker: the route's own (`auth: requester`), or in the thread before it, where such answers are marked (`src/replies/relayed.ts`; not those posted before the mark existed, 031 §2). The log has the question, and of the run its state and `errorType`: no answer, no tool result and nothing the model was sent. When its event is handled again it starts again, even if it had ended, as today.
 - **Once.** `dedupe_key` is made from the source's own id: `slack:<event id>`, `job:<id>`, `action:<id>:<event>`, and for a run `run:<id>:<epoch>:<n>`, where `n` counts the writes of the Pod that holds it. A write whose commit had an unknown outcome adds nothing the second time. Only an event that is new to the inbox writes its message, so a redelivery does not bring back what was deleted.
 - **Type of work** is on the run (`chat`, `triage`) or is the job's `kind` (`code`, `review`, `command`), never on the session.
-- **Audience.** Each entry has the audience of the place it came from (014 §5), a run's entries that of the thread whose event started it. A Slack channel shared with another company must become a `place` with `external`: Slack says which ones are, but `src/integrations/slack.ts` does not read it yet. This has to come with step 1.
-- **`key`** is the session key it came through, as now. A run looks its session up by key at each write, so a merge or its undo while it runs puts every entry in the right session. An undo moves `runs` rows with their key too.
+- **Audience.** Each entry has the audience of the place it came from (014 §5), a run's entries that of the thread whose event started it. A Slack channel shared with another company is a `place` with `external`. What is read of a place is kept for a minute. A place whose platform does not answer within a second counts as narrow: what is said there stays there, and what is read there is only its own and public. An internal note in GitLab, and a merge request that only its project's members see, belong to those members, whoever sees the project.
+- **`key`** is the session key it came through, as now. A run looks its session up by key at each write, so a merge or its undo while it runs puts every entry in the right session. A row in `runs` names keys and no session, so it needs no move.
 - **Redaction** comes before writing, for every message whatever its role. Prompts and most tool results are redacted before the model gets them, but not the error text of an MCP server or arguments that pi repeats in an error.
 - **`details`** of a tool result, which the model does not see, are dropped except for named fields, redacted and bounded: the arguments that ran, and what the caller's code needs to go on. For triage that is the ledger's record of the call, for a peer its answer's origin and the keys of its images. The MCP client puts whole unredacted lists there today.
 - **The exact copy.** Redaction may change a message, for example `token: expired` in the model's reasoning, and L5 needs the original. So `replay` holds the message as it was sent, with the provider's signed thinking blocks, when either differs from `data`. **It counts as unredacted.** Only the run itself reads it. It is cleared in the transaction that ends the run or starts it again. A run lives at most a day (§8), and so does its `replay`.
-- **Size.** An entry is stored in its row up to 256 KB. Most tool outputs are at most `agent.toolOutputChars` (16,000 characters, about 4 KB once PostgreSQL has compressed it), an agent's answer 16 KB; a skill file may be larger. An entry over the limit, or with an image, is not stored: its `body` says what is missing, and its run starts again instead of going on.
+- **Size.** Each text of a message is cut after 16,000 characters, after redaction. Any other entry is stored in its row up to 256 KB. Most tool outputs are at most `agent.toolOutputChars` (16,000 characters, about 4 KB once PostgreSQL has compressed it), an agent's answer 16 KB; a skill file may be larger. An entry over the limit, or with an image, is not stored: its `body` says what is missing, and its run starts again instead of going on.
 - **Object storage** is for what is larger by nature, such as images or a job's output, and comes with the first entry that needs it. The row then holds the object's key, size, hash and first lines. The key is recorded for deletion before the upload, and that record is removed with the commit of the entry, so a Pod lost in between leaves no object behind.
 
 ## 3. Tables
@@ -65,34 +65,37 @@ Step 1:
 
 ```sql
 CREATE TABLE runs (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id text NOT NULL DEFAULT …,          -- as in every table (029)
   origin text NOT NULL UNIQUE,                -- its event and its name there, the same when the event is handled again:
                                               --   slack:<event id>:answer, slack:<event id>:<triage record>:full
   event_id uuid,                              -- inbox_events; null when no event started it
-  session_id uuid NOT NULL,
-  key text NOT NULL,                          -- the session key it works for
+  keys text[] NOT NULL,                       -- the session keys it was asked under (§8); its entries go through the first
   work text NOT NULL CHECK (work IN ('chat', 'triage')),
   route text NOT NULL,                        -- who handles it again
   phase text,                                 -- triage: first_look, full, followup
-  state text NOT NULL DEFAULT 'queued' CHECK (state IN
+  state text NOT NULL CHECK (state IN
     ('queued', 'running', 'waiting', 'done', 'budget_exhausted', 'failed', 'cancelled')),
-  epoch int NOT NULL DEFAULT 0,               -- rises each time a Pod takes the run
-  private boolean NOT NULL DEFAULT false,
-  versions jsonb NOT NULL DEFAULT '{}',       -- Moose, pi, model, skill packs
+  epoch int NOT NULL DEFAULT 1,               -- rises each time a Pod takes the run
+  asked_by text,                              -- who may stop it; null for an alert
+  asked_at timestamptz NOT NULL,              -- when the event it is for arrived (§8)
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   ended_at timestamptz
 );
-CREATE INDEX runs_session ON runs (session_id);
 CREATE INDEX runs_open ON runs (created_at) WHERE state IN ('queued', 'running', 'waiting');
+CREATE INDEX runs_event ON runs (event_id) WHERE event_id IS NOT NULL;
+CREATE INDEX runs_created ON runs (created_at);
+CREATE INDEX runs_ended ON runs (ended_at);
 
-ALTER TABLE session_entries ADD COLUMN run_id uuid, ADD COLUMN dedupe_key text, ADD COLUMN data json;
+ALTER TABLE session_entries
+  ADD COLUMN run_id uuid, ADD COLUMN dedupe_key text, ADD COLUMN data json,
+  ADD COLUMN asked_at timestamptz;            -- when what it belongs to was asked (§8)
 CREATE UNIQUE INDEX session_entries_dedupe ON session_entries (dedupe_key) WHERE dedupe_key IS NOT NULL;
 CREATE INDEX session_entries_run ON session_entries (run_id, seq) WHERE run_id IS NOT NULL;
 
 ALTER TABLE session_erasures                  -- one row for each key of the session (§8)
-  ADD COLUMN key text, ADD COLUMN event_id uuid, ADD COLUMN asked_at timestamptz;
-CREATE INDEX session_erasures_key ON session_erasures (key) WHERE key IS NOT NULL;
+  ADD COLUMN key text, ADD COLUMN event text, ADD COLUMN asked_at timestamptz;
+CREATE INDEX session_erasures_key ON session_erasures (key, asked_at) WHERE key IS NOT NULL;
 ```
 
 Step 2:
@@ -106,6 +109,8 @@ CREATE TABLE run_prompts (                    -- system prompt and tool definiti
 );
 ALTER TABLE runs
   ADD COLUMN resumable boolean NOT NULL DEFAULT false,   -- begun under `resume`, and every entry stored
+  ADD COLUMN private boolean NOT NULL DEFAULT false,
+  ADD COLUMN versions jsonb NOT NULL DEFAULT '{}',       -- Moose, pi, model, skill packs
   ADD COLUMN prompt text,                     -- run_prompts.hash
   ADD COLUMN resumes int NOT NULL DEFAULT 0,
   ADD COLUMN active_ms bigint NOT NULL DEFAULT 0,
@@ -120,7 +125,7 @@ Step 3 adds `runs.waiting_for jsonb`.
 - **`json`, not `jsonb`,** for messages: `jsonb` refuses `\u0000` and lone surrogates, which logs contain, and reorders keys, which makes the provider's prompt cache miss.
 - **`run_prompts`** holds the deployment's own text: bot name, skill packs, tool definitions, servers that are down. Private runs, whose tool list may depend on the asker, have no row.
 - **Migrations:** one file per table that is in use already (migrations/README.md). Every new column is nullable or has a constant default, so no table is rewritten, and an old Pod's reads and writes go on. Unique keys do not include the tenant, as in the other tables (029 §2). `session_entries` is empty until step 1 is switched on, so its indexes are built at once.
-- **Lock order:** inbox lease; session; job or action; run; entries. A run's write locks its session `FOR SHARE`, as `PgSessions.append` does, then its run. Finishing a job and each step of an action lock their own row first today. They have to lock the session before it, because their entry needs it and a deletion comes from the other side. The sweeps and an executor's claim (`ActionService.take`) lock several rows at once today; they then end or claim one per transaction.
+- **Lock order:** inbox lease; session; job or action; run; entries. A run's write locks its session `FOR SHARE`, as `PgSessions.append` does, then its run. Finishing a job and each step of an action lock the session before their own row, because their entry needs it and a deletion comes from the other side. What works on several rows, such as a sweep or an executor's claim (`ActionService.take`), looks for them first, then locks all their sessions, then the rows. **Several sessions are locked in one statement, in the order of their ids.** One that waited looks again: if a merge has changed which session a key has, it gives the locks back, by a savepoint, and starts over. Taking the new ones on top would be out of order and deadlock. For the same reason a transaction that stores an event holds the sessions of all its keys before it attaches them.
 
 ## 4. One request, transaction by transaction
 
@@ -232,12 +237,12 @@ Built in step 3; what it needs from the tables is settled here.
 
 - **180 days after the last activity** replaces "after it was written" (docs/database.md); a session in use keeps older entries. The last activity is the time of the newest entry of the session and those merged with it, read by query. All its entries are deleted together, and `history` and `outline` lose their own age limit. No column on `sessions`: updating one in the transactions that hold its row `FOR SHARE` can deadlock two messages that arrive together.
 - **A run lives at most a day** from `created_at`, waits included. The hourly pass ends what is older as `failed`, whatever became of its event, and clears its `replay`. It also deletes prompts and ended runs without entries after 180 days.
-- **`session delete`** cancels, in its transaction, the session's open runs whose event arrived before the command. Their rows, which hold no content, stay: a late result is refused, and an event handled again finds its run `cancelled`. Other open runs may have read what is deleted, so they start again (§5); an event of theirs that is done already is queued again. While the session has an open job, or a run to cancel that this person may not stop (§6), the command refuses and names it: who may read a session may not stop everything in it. Proposals stay as they are: only an approver or the requester ends one, and its entries name just the action. Until step 5 the command says, as today, what it does not cover.
+- **`session delete`** cancels, in its transaction, the session's open runs whose event arrived before the command. Their rows, which hold no content, stay: a late result is refused, and an event handled again finds its run `cancelled`. Other open runs may have read what is deleted, so they start again (§5); an event of theirs that is done already is queued again. In step 1 nothing starts again: all open runs of the session end, and whoever asked is told to ask again. While the session has an open job, one whose result is still to be posted, or a run to cancel that this person may not stop (§6), the command refuses and says which. A review of the session's merge request, or a question on it, counts, though its job has a session of its own. A job that no runner has touched for an hour is ended instead, as when its runner is lost (cancelled without a word if its feature is off, since nothing would handle its end), and a result that nobody has taken up for a day does not count, so that nothing refuses for good. It refuses because who may read a session may not stop everything in it. Proposals stay as they are: only an approver or the requester ends one, and its entries name just the action. Until step 5 the command says, as today, what it does not cover.
 - **What was asked before a deletion stays deleted** (step 1). Ending the run under way is not enough: a triage has several, and other messages may wait behind it. So `session_erasures` records when the command arrived, for each key of the session, merged ones included. For what arrived earlier under such a key nothing is logged, and no run, job or proposal starts, private ones included. This is checked under the session's lock.
   - By key, because keys keep their meaning when sessions are merged or a merge is undone later. An alert is stored under two, its firing and its thread, and grouping moves only the first. Either one counts. After a split they are in two sessions: a run of the alert then locks both when it starts, in the order of their ids, and a deletion in either one reaches it.
   - By the command's arrival, because it may wait behind a run. Messages that arrive after it keep their entry and are handled. Handled again, the command finds its own rows and deletes nothing more.
-  - An event that Moose makes from another carries the key and the time of the first: a triage handed on (`command:`, `followup:`), an agent's wake and its late answer. So does a run without an event, such as one of triage's sweep, from its alert. But a person who asks for a triage with a button counts from the click, and a run that a new alert causes counts from that alert, also when it joins an older incident. Such a run gets nothing from before the deletion: no earlier conclusion, evidence or alerts.
-  - A person whose waiting question is dropped is told so. A late answer is dropped without a word, also one that would only be posted. Rows in `a2a_tasks` end with the deletion, and a run adds one only under its `epoch` check.
+  - An event that Moose makes from another carries the key and the time of the first: a triage handed on (`command:`, `followup:`), an agent's wake and its late answer. So does a run without an event, such as one of triage's sweep, from its alert. But a person who asks for a triage with a button counts from the click, and a run that a new alert causes counts from that alert, also when it joins an older incident. Such a run gets nothing from before the deletion: no earlier conclusion, evidence or alerts. So a new alert does not join an incident whose content was deleted; it leads one of its own. The same holds for a burst whose triage was stopped, and the alerts that triage answered for are triaged alone.
+  - A person whose waiting question is dropped is told so, and an alert's thread that its triage was stopped. A late answer is dropped without a word, also one that would only be posted. Rows in `a2a_tasks` end with the deletion, and a run adds one only under its `epoch` check.
 - **Step 5** covers the rest: inbox payloads, task titles and handover notes in the same transaction; objects, Redis keys and traces through a table of pending deletions written with it, tried again until each is confirmed, holding places and never content.
 
 ## 9. Connections and load
@@ -288,7 +293,7 @@ config:
 
 **Old and new Pods together.** An old Pod neither reads nor writes `runs`. If it takes over an event of a new Pod, it starts from the beginning, and the unfinished row is closed by the hourly pass. If a new Pod takes over an old one's, there is no row, so it starts from the beginning too. The current code passes its database tests on the tables of §3.
 
-**When the database fails.** An event cannot be stored, so the sender tries again, and a new alert's thread is told that triage is unavailable: as today. With `resume`, a run whose write fails tries again until its lease has run out (30 s) and is then interrupted.
+**When the database fails.** An event cannot be stored, so the sender tries again, and a new alert's thread is told that triage is unavailable: as today. In step 1 a run's record that the database does not take after a few tries is left out: the answer matters more. With `resume`, a run whose write fails tries again until its lease has run out (30 s) and is then interrupted.
 
 ## 11. What changes in earlier designs
 

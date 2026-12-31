@@ -9,6 +9,10 @@ import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } f
 import { PermanentError, type Handler } from "../inbox/worker.js";
 import { answerLang } from "../lang.js";
 import type { GitlabBody, GitlabTarget } from "../replies/gitlab.js";
+import { cause, type Cause } from "../sessions/cause.js";
+import { SessionErased, type SessionLog } from "../sessions/log.js";
+import { membersOf } from "../sessions/places.js";
+import type { Audience } from "../sessions/visibility.js";
 import type { Transactor, Tx } from "../store/index.js";
 import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
@@ -48,6 +52,8 @@ export interface GitlabEntryOptions {
   inbox: Inbox;
   sessions: Pick<Sessions, "resolve">;
   outbox: Pick<ReplyOutbox, "add">;
+  /** With sessionLog.enabled: commands are written there. */
+  sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
   /** `@bot fix` (src/code-changes/); without it such a comment is a question. Returns the reply. */
   fix?: (c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }) => Promise<string>;
@@ -156,21 +162,22 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     const zh = answerLang(note.body) === "zh";
     // Nothing runs reviews or reads code yet: say so where it was asked.
     const at = { project, iid: ref.iid, note, discussion };
-    const reviewed =
-      command === "review" ? await o.review?.request(at)
-      : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
-      : command === "improve" ? await o.review?.improve(at)
-      // The thread's lines are its first note's.
-      : command === "ask" ? await o.review?.ask({ ...at, thread: gitlabThread(discussion.notes[0]?.position), bare: bareAsk(note.body, bot.username) })
-      : undefined;
-    const text =
-      reviewed !== undefined
+    const text = await carryOut(o, { place: `gitlab:${host}:${project}`, note }, async () => {
+      const reviewed =
+        command === "review" ? await o.review?.request(at)
+        : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
+        : command === "improve" ? await o.review?.improve(at)
+        // The thread's lines are its first note's.
+        : command === "ask" ? await o.review?.ask({ ...at, thread: gitlabThread(discussion.notes[0]?.position), bare: bareAsk(note.body, bot.username) })
+        : undefined;
+      return reviewed !== undefined
         ? reviewed
         : command === "fix" && o.fix
         ? await o.fix(at)
         : command === "review"
         ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
         : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet."));
+    });
     const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };
     const body: GitlabBody = { text };
     return { idempotencyKey: replyKey(ref), sessionId, target, body };
@@ -183,6 +190,7 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
 
   const handler = commentHandler<NoteRef>({
     answer,
+    key: (ref) => sessionKey.gitlabMr(host, ref.project, ref.iid),
     outbox: o.outbox,
     // No reply: who asked may be someone without permission, which could not be checked.
     skip: (ref, sessionId) => unsent(ref, sessionId, `skip:${replyKey(ref)}`, "gave up on the comment"),
@@ -306,11 +314,39 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
 export type GitlabEntry = ReturnType<typeof createGitlabEntry>;
 
 /**
+ * Carries a comment's command out and returns the reply, once its author's permission is checked. With the session log,
+ * the comment is written there first. One that a deletion of the merge request's stored content came after is left out,
+ * and the reply says so.
+ */
+export async function carryOut(o: { db: Transactor; sessionLog?: SessionLog | undefined }, c: { place: string; note: GitlabNote }, run: () => Promise<string>): Promise<string> {
+  const { sessionLog: log } = o;
+  const { author, body, internal } = c.note;
+  try {
+    if (log) {
+      const { keys, event } = cause.getStore()!;
+      const visibility: Audience = internal ? { kind: "place", place: membersOf(c.place) } : await log.places.source(c.place);
+      await o.db.transaction(async (tx) => {
+        if (!(await log.asked(tx))) throw new SessionErased();
+        await log.message(tx, { event: event!.id, key: keys[0]!, dedupeKey: event!.key, body: { from: author.username, text: body }, visibility });
+      });
+    }
+    return await run();
+  } catch (err) {
+    if (!(err instanceof SessionErased)) throw err;
+    return answerLang(body) === "zh"
+      ? "这个 MR 保存的内容在你评论之后被删除了，所以没有处理这条评论。如果仍然需要，请重新评论。"
+      : "This merge request's stored content was deleted after your comment, so I left it out. Comment again if you still need it.";
+  }
+}
+
+/**
  * The inbox handler of a code host's comment events. Each is completed with its reply as it is ready, so that only the
  * failing ones are retried and given up.
  */
 export function commentHandler<Ref>(o: {
   answer: (ref: Ref, sessionId: string) => Promise<NewReply | undefined>;
+  /** The session key of its merge request. */
+  key: (ref: Ref) => string;
   outbox: Pick<ReplyOutbox, "add">;
   /** The record that an event given up gets no reply. */
   skip: (ref: Ref, sessionId: string) => NewReply;
@@ -323,7 +359,9 @@ export function commentHandler<Ref>(o: {
       for (const e of events) {
         if (signal.aborted) return;
         try {
-          const reply = await o.answer(e.payload as unknown as Ref, sessionId);
+          const ref = e.payload as unknown as Ref;
+          const asked: Cause = { keys: [o.key(ref)], at: e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
+          const reply = await cause.run(asked, () => o.answer(ref, sessionId));
           await complete([e], reply && ((tx) => o.outbox.add(tx, reply)));
         } catch (err) {
           failures.push(err);

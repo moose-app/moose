@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { sharedStateErrors } from "../entries/metrics.js";
+import type { AlertEvent } from "./event.js";
 import type { TriageMemory } from "./followup.js";
 import type { PeerImage } from "../peers/contract.js";
 import type { Rendered } from "./render.js";
@@ -38,6 +39,8 @@ export interface BurstMember {
   channel: string;
   groupKey: string;
   labels: Record<string, string>;
+  /** With the session log: to triage it alone if the burst's triage is stopped. */
+  alert?: AlertEvent;
 }
 
 /** A burst as its triage sees it: the alert's firings that joined it, the leader's included, and whether it is gathered. */

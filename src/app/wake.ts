@@ -3,6 +3,10 @@ import { LeaseLost } from "../store/index.js";
 import type { Inbox, InboxEvent } from "../store/inbox.js";
 import type { Json, Tx } from "../store/index.js";
 import type { ReplyOutbox } from "../store/replies.js";
+import type { Cause } from "../sessions/cause.js";
+import type { SessionLog } from "../sessions/log.js";
+import { slackPlace } from "../sessions/places.js";
+import type { Audience } from "../sessions/visibility.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { Arrival, PeerThread } from "../peers/contract.js";
 import { RELAYED_EVENT } from "../replies/relayed.js";
@@ -47,8 +51,10 @@ export function wakeHandler(o: {
   onWake: NonNullable<ExtensionParts["onWake"]>;
   outbox: Pick<ReplyOutbox, "add">;
   sessions: Pick<Sessions, "resolve">;
-  /** Stores an agent's answer in `tx`, for a run that goes on with the request; once for a key. */
-  goOn(tx: Tx, a: { key: string; team: string; arrival: Arrival }): Promise<void>;
+  /** Stores an agent's answer in `tx`, for a run that goes on with the request; once for a key. `at`: when that was asked. */
+  goOn(tx: Tx, a: { key: string; team: string; arrival: Arrival; at?: string; visibility?: Audience }): Promise<void>;
+  /** With sessionLog.enabled: what was asked before its thread's content was deleted is neither gone on with nor posted. */
+  sessionLog?: SessionLog | undefined;
   /** The Slack workspace's id; undefined while Slack does not say. */
   team: () => Promise<string | undefined>;
   backoffMs?: number[];
@@ -67,12 +73,21 @@ export function wakeHandler(o: {
     if (!got) return batch.complete([e]);
     const inTeam = await team();
     const { asked } = thread;
+    const log = o.sessionLog;
+    // Without a request, it is the extension that asked, when it woke the thread.
+    const at = new Date(asked ? Number(asked.ts) * 1000 : e.createdAt).toISOString();
+    const c: Cause = { keys: [sessionKey.slack(inTeam, thread.channel, thread.threadTs)], at };
     if (typeof got !== "string" && asked) {
       const arrival = { thread: { ...thread, asked }, from: got.from, text: storable(got.text), post: storable(got.post) };
-      return batch.complete([e], (tx) => o.goOn(tx, { key: `${wakeKind(o.extension)}:${e.dedupeKey}`, team: inTeam, arrival }));
+      const visibility = await log?.places.source(slackPlace(inTeam, thread.channel));
+      return batch.complete([e], async (tx) => {
+        if (log && !(await log.asked(tx, c))) return;
+        await o.goOn(tx, { key: `${wakeKind(o.extension)}:${e.dedupeKey}`, team: inTeam, arrival, ...(visibility && { at, visibility }) });
+      });
     }
     const text = typeof got === "string" ? got : got.post;
     await batch.complete([e], async (tx) => {
+      if (log && !(await log.asked(tx, c))) return;
       const { sessionId } = await o.sessions.resolve(tx, sessionKey.slack(inTeam, thread.channel, thread.threadTs));
       await o.outbox.add(tx, {
         idempotencyKey: `${wakeKind(o.extension)}:${e.dedupeKey}`,

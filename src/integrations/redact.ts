@@ -1,3 +1,5 @@
+import type { Json } from "../store/index.js";
+
 export interface RedactResult {
   text: string;
   /** Number of redactions made, reported in the summary footer. */
@@ -313,6 +315,17 @@ function replaceUrlsAndTokens(text: string, urlRest: RegExp, replace: (match: st
 const URL_REST = /:\/\/[^\s"'`<>,;]+/y;
 /** In Slack's escaped text too, where `&` is written `&amp;`. */
 const ESCAPED_URL_REST = /:\/\/(?:&amp;|[^\s"'`<>,;])+/y;
+
+/** Every text in a JSON value redacted. One that is only a secret by the name it stands under goes whole. */
+export function redactJson(v: Json, name?: string): Json {
+  if (typeof v === "string") {
+    const { text } = redact(v);
+    return text === v && name !== undefined && redact(`${name}: ${v}`).count > 0 ? MARK : text;
+  }
+  if (Array.isArray(v)) return v.map((x) => redactJson(x, name));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactJson(x, k)]));
+  return v;
+}
 
 /**
  * `keepUrls` leaves http(s) URLs out of the random-token scan, for text whose links must still open (encoded queries,

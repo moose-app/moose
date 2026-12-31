@@ -17,10 +17,20 @@ export interface GitlabUser {
   username: string;
 }
 
+export interface GitlabProject {
+  default_branch: string;
+  visibility: string;
+  /** `private`: only its members see merge requests, whoever sees the project. */
+  merge_requests_access_level?: string;
+  ci_config_path?: string | null;
+}
+
 export interface GitlabNote {
   id: number;
   body: string;
   system: boolean;
+  /** Only the project's members see it. */
+  internal?: boolean;
   author: GitlabUser;
   created_at: string;
   /** Of a comment on a diff line. */
@@ -189,8 +199,8 @@ export class GitlabApi {
 
   // For publishing code changes. There is deliberately no call that merges or approves.
 
-  async project(project: string): Promise<{ default_branch: string; visibility: string; ci_config_path?: string | null }> {
-    return (await this.call<{ default_branch: string; visibility: string; ci_config_path?: string | null }>(path(project))).body;
+  async project(project: string): Promise<GitlabProject> {
+    return (await this.call<GitlabProject>(path(project))).body;
   }
 
   async branch(project: string, name: string): Promise<{ commit: { id: string; message: string } } | undefined> {

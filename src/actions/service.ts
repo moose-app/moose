@@ -5,8 +5,13 @@ import { redact } from "../integrations/redact.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { WriteControls, WriteDecision, WriteTarget } from "../store/write-controls.js";
 import { Refused, type WriteControlService } from "../write-controls/service.js";
+import { cause } from "../sessions/cause.js";
+import type { SessionLog } from "../sessions/log.js";
+import { slackPlace } from "../sessions/places.js";
+import { sessionKey } from "../store/sessions.js";
 import { quoted, renderCard, who, type Card } from "./card.js";
-import { PgActions, type Action, type AuditEntry, type AuditFilter } from "./store.js";
+import { stepsOf, type WriteStep } from "./steps.js";
+import { PgActions, type Action, type AuditEntry, type AuditEvent, type AuditFilter } from "./store.js";
 import { DEPLOYMENT, NAMESPACE, paramsHash, resolveTarget, RESTART, type Catalogued, type Params } from "./targets.js";
 import type { AlertRef } from "./verify.js";
 
@@ -41,6 +46,8 @@ export interface ActionServiceOptions {
   /** Who may read the audit log (writeControls.sre). */
   auditors: readonly string[];
   log: Pick<Logger, "info" | "warn" | "error">;
+  /** With sessionLog.enabled: the steps of an action are written to its thread's session. */
+  sessionLog?: SessionLog | undefined;
   store?: PgActions;
 }
 
@@ -110,10 +117,12 @@ export class ActionService {
    */
   async sweep(): Promise<void> {
     const lapsed = await this.o.db.transaction(async (tx) => {
-      const rows = await this.store.lapsed(tx);
-      for (const a of rows) await this.end(tx, a, "expired", "expired", "system");
-      const lost = await this.store.lost(tx, LEASE_MS);
-      for (const a of lost) await this.end(tx, a, "unknown", "unknown", "system", "no result from the executor");
+      const ids = this.o.sessionLog && (await this.store.overdueIds(tx, LEASE_MS));
+      const step = await this.steps(tx, ids ?? []);
+      const rows = await this.store.lapsed(tx, ids);
+      for (const a of rows) await this.end(tx, step, a, "expired", "expired", "system");
+      const lost = await this.store.lost(tx, LEASE_MS, ids);
+      for (const a of lost) await this.end(tx, step, a, "unknown", "unknown", "system", "no result from the executor");
       return [...rows, ...lost];
     });
     for (const a of lapsed) await this.showAround(a.id);
@@ -148,7 +157,15 @@ export class ActionService {
       channel: p.channel,
       threadTs: p.threadTs ?? null,
     };
+    const log = this.o.sessionLog;
+    const team = p.threadTs && (await log?.places.team());
+    const at = team && { key: sessionKey.slack(team, p.channel, p.threadTs!), visibility: await log!.places.source(slackPlace(team, p.channel)) };
+    const asked = cause.getStore();
+    const keys = [...(asked?.keys ?? []), ...(at ? [at.key] : [])];
     const made = await this.o.db.transaction(async (tx) => {
+      // First: it holds the sessions of what is handled and of the thread, for all that follows.
+      if (!asked) await log?.hold(tx, keys);
+      else if (log && !(await log.asked(tx, { ...asked, keys }))) return { refused: "this thread's stored content was deleted after that was asked" };
       const decision = await this.o.controls.check(tx, { kind: "action", cluster: t.cluster, actionType: RESTART, service: t.service });
       // A freeze holds execution, not the proposal: an exemption needs one to exist.
       if (!decision.allowed && decision.by !== "freeze") return { refused: decision.reason };
@@ -159,11 +176,12 @@ export class ActionService {
         // A stop since then has voided it, though no click or claim has recorded that yet. What runs is past that.
         const since = await this.o.controls.check(tx, target(open), open.createdAt);
         if (open.state === "executing" || since.allowed || since.by !== "stop") return { action: open, existing: true };
-        await this.end(tx, open, "void", "voided", p.requester, since.reason);
+        await this.end(tx, await this.steps(tx, [open.id]), open, "void", "voided", p.requester, since.reason);
         voided = open.id;
       }
       const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes);
       await this.store.audit(tx, action, "proposed", p.requester, fields.reason);
+      if (at) await log!.proposed(tx, { ...params, id: action.id, event: "proposed", actor: p.requester, at: asked ? new Date(asked.at) : action.createdAt }, at);
       if (this.o.cfg.verify.enabled) await this.store.followUp(tx, action.id, (p.alert ?? null) as Json | null);
       return { action, existing: false, voided };
     });
@@ -190,9 +208,10 @@ export class ActionService {
     // Asked outside the transaction: a user group is a Slack call.
     const owner = await this.isApprover(user, known.service);
     const answer = await this.o.db.transaction(async (tx): Promise<Answer> => {
+      const step = await this.steps(tx, [id]);
       const a = (await this.store.get(tx, id, true))!;
       const refuse = async (message: string) => {
-        await this.store.audit(tx, a, "refused", user, message);
+        await step(a, "refused", user, message);
         return no(message);
       };
       if (channel !== a.channel || hash !== a.paramsHash || paramsHash(a) !== a.paramsHash) return refuse("That card's parameters do not match the action's.");
@@ -201,24 +220,24 @@ export class ActionService {
       if (a.state !== "pending") return refuse(`That action is ${a.state} already.`);
       if (a.expired) {
         await this.store.set(tx, id, "expired");
-        await this.store.audit(tx, a, "expired", user);
+        await step(a, "expired", user);
         return no("That proposal has expired. Propose it again.");
       }
       if (to === "rejected") {
         await this.store.set(tx, id, to, { approver: user });
-        await this.store.audit(tx, a, to, user, undefined, user);
+        await step(a, to, user, undefined, user);
         return { ok: true, message: "Rejected." };
       }
       // Since the proposal: a stop voids it, resumed since or not.
       const decision = await this.o.controls.check(tx, target(a), a.createdAt);
       if (!decision.allowed && decision.by === "stop") {
         await this.store.set(tx, id, "void");
-        await this.store.audit(tx, a, "voided", user, decision.reason);
+        await step(a, "voided", user, decision.reason);
         return no(`Not approved: ${decision.reason}. Propose it again after it is resumed.`);
       }
       if (!decision.allowed && decision.by === "unavailable") throw new Error(decision.reason);
       await this.store.set(tx, id, to, { approver: user });
-      await this.store.audit(tx, a, to, user, decision.allowed ? undefined : `held: ${decision.reason}`, user);
+      await step(a, to, user, decision.allowed ? undefined : `held: ${decision.reason}`, user);
       return { ok: true, message: "Approved." };
     });
     this.o.log.info({ actionId: id, user, decision: to, accepted: answer.ok, ...(!answer.ok && { reason: answer.message }) }, "action decision");
@@ -233,7 +252,7 @@ export class ActionService {
     if (a.expired || (a.state !== "pending" && a.state !== "approved")) return no(`That action is ${a.expired ? "expired" : a.state}: there is nothing to exempt.`);
     try {
       // The record's id: the typed one may differ in case, and the control compares text.
-      await this.o.exemptions.approveExemption(user, { actionId: a.id, requester: a.requester, reason }, (tx) => this.store.audit(tx, a, "exempted", user, redact(reason).text));
+      await this.o.exemptions.approveExemption(user, { actionId: a.id, requester: a.requester, reason }, async (tx) => (await this.steps(tx, [a.id]))(a, "exempted", user, redact(reason).text));
     } catch (err) {
       if (err instanceof Refused) return no(err.message);
       throw err;
@@ -249,10 +268,11 @@ export class ActionService {
     if (!(await this.isApprover(user, known.service))) return no(`Only an owner or on-call of ${known.service} can resolve this.`);
     if (!reason.trim()) return no("Say what you checked: `reason=<text>`.");
     const answer = await this.o.db.transaction(async (tx): Promise<Answer> => {
+      const step = await this.steps(tx, [id]);
       const a = (await this.store.get(tx, id, true))!;
       if (a.state !== "unknown") return no(`That action is ${a.state}, not unknown.`);
       await this.store.set(tx, id, outcome);
-      await this.store.audit(tx, a, "resolved", user, `${outcome}: ${redact(reason).text}`);
+      await step(a, "resolved", user, `${outcome}: ${redact(reason).text}`);
       return { ok: true, message: `Recorded as ${outcome}; the target is free.` };
     });
     if (answer.ok) await this.showAround(id);
@@ -299,9 +319,11 @@ export class ActionService {
       const asks: Action[] = [];
       const claimed = await this.o.db.transaction(async (tx): Promise<Claimed | undefined> => {
         await this.store.lockCluster(tx, cluster);
-        for (const a of await this.store.approved(tx, cluster)) {
+        const ids = this.o.sessionLog && (await this.store.approvedIds(tx, cluster));
+        const step = await this.steps(tx, ids ?? []);
+        for (const a of await this.store.approved(tx, cluster, ids)) {
           const drop = async (state: "expired" | "void", reason?: string) => {
-            await this.end(tx, a, state, state === "void" ? "voided" : state, executor, reason);
+            await this.end(tx, step, a, state, state === "void" ? "voided" : state, executor, reason);
             changed.push(a.id);
           };
           if (a.expired) {
@@ -330,7 +352,7 @@ export class ActionService {
           const may = rights.get(a.id);
           if (may === false) await drop("void", `its approver is no longer an owner or on-call of ${a.service}`);
           else if (may === undefined && (await this.store.lastStep(tx, a.id))?.event !== "held") {
-            await this.store.audit(tx, a, "held", executor, `the user groups of ${a.service} could not be read, so its approver was not confirmed`);
+            await step(a, "held", executor, `the user groups of ${a.service} could not be read, so its approver was not confirmed`);
             this.o.log.warn({ actionId: a.id, approver: a.approver, service: a.service }, "action held: its approver could not be checked");
             changed.push(a.id);
           }
@@ -338,7 +360,7 @@ export class ActionService {
           await this.store.set(tx, a.id, "executing", { executor });
           const version = checksVersion ? (a.version ?? NO_VERSION) : undefined;
           const note = !checksVersion ? "the Deployment's version is not checked: the executor is older" : a.version ? undefined : "no version was recorded: the executor is to change nothing";
-          await this.store.audit(tx, a, "claimed", executor, note);
+          await step(a, "claimed", executor, note);
           changed.push(a.id);
           const { id, type, namespace, name, requester, expiresAt } = a;
           return { id, type, cluster, namespace, name, paramsHash: a.paramsHash, requester, approver: a.approver!, approvedAt: a.decidedAt!, expiresAt, ...(version && { version }) };
@@ -371,10 +393,11 @@ export class ActionService {
    */
   async finish(id: string, executor: string, outcome: Outcome, detail?: string): Promise<boolean> {
     const done = await this.o.db.transaction(async (tx) => {
+      const step = await this.steps(tx, [id]);
       const a = await this.store.get(tx, id, true);
       if (!a || a.state !== "executing" || a.executor !== executor) return false;
       const voids = outcome === "failed" && (detail?.startsWith(CHANGED) || detail?.startsWith(UNRECORDED));
-      await this.end(tx, a, voids ? "void" : outcome, voids ? "voided" : outcome, executor, detail && redact(detail).text.slice(0, MAX_REASON));
+      await this.end(tx, step, a, voids ? "void" : outcome, voids ? "voided" : outcome, executor, detail && redact(detail).text.slice(0, MAX_REASON));
       return true;
     });
     if (done) await this.showSoon([id]);
@@ -387,9 +410,13 @@ export class ActionService {
     return this.o.db.transaction((tx) => this.store.log(tx, filter));
   }
 
-  private async end(tx: Tx, a: Action, state: Action["state"], event: Parameters<PgActions["audit"]>[2], actor: string, detail?: string): Promise<void> {
+  private steps(tx: Tx, ids: readonly string[]): Promise<WriteStep> {
+    return stepsOf(tx, this.store, this.o.sessionLog, ids);
+  }
+
+  private async end(tx: Tx, step: WriteStep, a: Action, state: Action["state"], event: AuditEvent, actor: string, detail?: string): Promise<void> {
     await this.store.set(tx, a.id, state);
-    await this.store.audit(tx, a, event, actor, detail);
+    await step(a, event, actor, detail);
   }
 
   /** Whom to tell that a service got worse: its on-call, else its owners. */
@@ -532,9 +559,10 @@ export class ActionService {
 
   private async voidPending(id: string): Promise<boolean> {
     return this.o.db.transaction(async (tx) => {
+      const step = await this.steps(tx, [id]);
       const a = (await this.store.get(tx, id, true))!;
       if (a.state !== "pending") return false;
-      await this.end(tx, a, "void", "voided", "system", "its card could not be posted or recorded");
+      await this.end(tx, step, a, "void", "voided", "system", "its card could not be posted or recorded");
       return true;
     });
   }

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -74,7 +74,7 @@ describe.skipIf(!admin)("the bot's write controls", () => {
     await sql(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
   });
 
-  async function start(llm: boolean) {
+  async function start(llm: boolean, more = "") {
     const [slackPort, apiPort] = [await freePort(), await freePort()];
     const at = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
     const config = join(mkdtempSync(join(tmpdir(), "wc-")), "config.yaml");
@@ -92,7 +92,7 @@ writeControls:
   notifyChannel: CSRE
   apiKeys: { UBBB: { keyFromEnv: KEY_B } }
 tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
-`,
+${more}`,
     );
     const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], {
       env: { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, KEY_T: tasksKey, DATABASE_URL: url },
@@ -169,6 +169,27 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
     await bot.click("ticket-create:create", draft);
     await until(() => seen.some((s) => s.includes("I did not write that")) && bot.out().includes("The draft is still there"), bot.out);
     expect(seen.filter((s) => /^(DELETE|POST \/rest\/api\/2\/issue )/.test(s))).toEqual([]);
+  }, 60_000);
+
+  it("writes a mention and its answer to the session log", async () => {
+    // Stored events are any bot's to handle.
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const bot = await start(true, `inbox: { slack: true }\nsessionLog: { enabled: true }\nskillPacks: { dir: "${dir}", packs: [guide] }\nroutes: { kb: { description: answers, packs: [guide], triggers: ["ask why.*"] } }\n`);
+    await bot.mention("ask why it is slow");
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    let rows: { kind: string; key: string; body: Record<string, unknown>; state: string | null }[] = [];
+    for (let i = 0; i < 200 && rows.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      ({ rows } = await c.query("SELECT e.kind, e.key, e.body, r.state FROM session_entries e LEFT JOIN runs r ON r.id = e.run_id ORDER BY e.seq"));
+    }
+    await c.end();
+    expect(rows.map((r) => [r.kind, r.key, r.state]), bot.out().slice(-3000)).toEqual([["message", "slack:T:C1:1.0", null], ["result", "slack:T:C1:1.0", "done"]]);
+    expect(rows[0]!.body).toMatchObject({ from: "UAAA", text: "ask why it is slow" });
+    expect(rows[1]!.body).toMatchObject({ route: "kb", answer: expect.stringContaining("Onboard the cluster") });
   }, 60_000);
 
   it("serves the API without a model", async () => {

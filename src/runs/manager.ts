@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Span } from "@opentelemetry/api";
 import type { Logger } from "pino";
@@ -83,6 +84,8 @@ interface Run {
   controller: AbortController;
   enqueuedAt: number;
   rateLimitExempt: boolean;
+  /** Runs a function in the async context of `submit`: a queued run starts in that of whatever freed its slot. */
+  inContext: <R>(fn: () => R) => R;
   startedAt?: number;
   ahead?: number;
   timer?: NodeJS.Timeout;
@@ -179,6 +182,7 @@ export class RunManager {
       controller: new AbortController(),
       enqueuedAt: this.now(),
       rateLimitExempt: exempt,
+      inContext: AsyncLocalStorage.snapshot(),
       resolve,
       result,
     };
@@ -383,7 +387,7 @@ export class RunManager {
     };
     // Defer so a runner that throws synchronously still goes through the same path.
     void Promise.resolve()
-      .then(() => withSpan(run.span!, () => this.o.runner.run(input, ctx), { conversation: input.sessionId, agent: input.source }))
+      .then(() => run.inContext(() => withSpan(run.span!, () => this.o.runner.run(input, ctx), { conversation: input.sessionId, agent: input.source })))
       .then(
         (outcome) => this.finish(run, this.fromOutcome(run, outcome)),
         (err: unknown) => this.finish(run, this.fromError(run, err)),

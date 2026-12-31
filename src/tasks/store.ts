@@ -89,10 +89,19 @@ const MEMBERS = `up(task_id, sid, parent) AS (
 
 // A `job_done` event is work waiting only for a code change's job, whose handler publishes its result and retries for
 // hours. Other jobs' events are not counted: a review runs in a session of its own, which has no task.
+// Agent runs (`runs`) name session keys, not a session. They are read once for all tasks, from their own small indexes:
+// the open ones, and those that began or ended in the last day. One open longer lost its Pod.
 const STATES = (where: string) => `WITH RECURSIVE picked AS (SELECT * FROM tasks ${where}), ${MEMBERS},
-per_session AS (
+recent_runs AS MATERIALIZED (
+  SELECT k.session_id AS sid, bool_or(r.ended_at IS NULL) AS open, max(greatest(r.created_at, r.ended_at)) AS changed_at
+  FROM (
+    SELECT keys, created_at, ended_at FROM runs WHERE created_at > now() - interval '24 hours'
+    UNION SELECT keys, created_at, ended_at FROM runs WHERE ended_at > now() - interval '24 hours'
+  ) r JOIN session_keys k ON k.key = ANY(r.keys) GROUP BY k.session_id
+), per_session AS (
   SELECT m.task_id,
-    EXISTS (SELECT 1 FROM session_leases l WHERE l.session_id = m.sid::text AND l.held AND l.expires_at > clock_timestamp())
+    EXISTS (SELECT 1 FROM recent_runs r WHERE r.sid = m.sid AND r.open)
+      OR EXISTS (SELECT 1 FROM session_leases l WHERE l.session_id = m.sid::text AND l.held AND l.expires_at > clock_timestamp())
       OR EXISTS (SELECT 1 FROM workspace_jobs w WHERE w.session_id = m.sid AND w.state = 'running' AND w.lease_expires_at > now()) AS running,
     EXISTS (SELECT 1 FROM workspace_jobs w WHERE w.session_id = m.sid AND w.state IN ('queued', 'running'))
       OR EXISTS (SELECT 1 FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('queued', 'claimed')
@@ -108,7 +117,8 @@ per_session AS (
       (SELECT max(changed_at) FROM inbox_events e WHERE e.session_id = m.sid::text AND e.state IN ('done', 'dead') AND e.kind <> 'job_done'),
       (SELECT max(changed_at) FROM reply_outbox r WHERE r.session_id = m.sid::text),
       (SELECT max(changed_at) FROM timers t WHERE t.session_id = m.sid::text),
-      (SELECT changed_at FROM session_leases l WHERE l.session_id = m.sid::text)) AS changed_at
+      (SELECT changed_at FROM session_leases l WHERE l.session_id = m.sid::text),
+      (SELECT changed_at FROM recent_runs r WHERE r.sid = m.sid)) AS changed_at
   FROM member m
   LEFT JOIN LATERAL (SELECT seq, state, changed_at FROM workspace_jobs w WHERE w.session_id = m.sid ORDER BY seq DESC LIMIT 1) j ON true
 ), facts AS (
@@ -251,6 +261,10 @@ export class PgTasks {
          UNION SELECT session_id FROM timers, cut WHERE changed_at > at
          UNION SELECT session_id FROM session_leases, cut WHERE changed_at > at OR (held AND expires_at BETWEEN at AND clock_timestamp())
          UNION SELECT unnest(ARRAY[from_id, into_id])::text FROM session_merges, cut WHERE merged_at > at OR undone_at > at
+         -- now(), whose value the planner knows: it reads the few latest runs by index, not all.
+         UNION SELECT k.session_id::text FROM (
+           SELECT keys FROM runs WHERE created_at > now() - $1 * interval '1 millisecond' UNION SELECT keys FROM runs WHERE ended_at > now() - $1 * interval '1 millisecond'
+         ) r JOIN session_keys k ON k.key = ANY(r.keys)
        ), up(id, parent) AS (
          -- The cast is guarded: other tables also hold session ids that are no UUID.
          SELECT s.id, s.merged_into FROM sessions s
@@ -290,6 +304,8 @@ export class PgTasks {
     );
     for (const c of changes.rows.reverse()) items.push({ type: "change", at: c.at.toISOString(), actor: c.actor, action: c.action, before: c.before, after: c.after });
     for (const e of await this.sessions.outline(tx, task.session_id, VIEWER, MAX_TIMELINE)) {
+      // The jobs themselves are listed below.
+      if (e.kind === "job") continue;
       items.push({ type: "entry", at: e.at.toISOString(), kind: e.kind, restricted: e.body === undefined, ...(e.body !== undefined && { body: e.body }) });
     }
     for (const sid of members) {

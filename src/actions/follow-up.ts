@@ -3,10 +3,12 @@ import { RESTARTED } from "../action-executor/protocol.js";
 import { pgTx } from "../db/index.js";
 import { poll, type Poller } from "../db/poll.js";
 import { redact } from "../integrations/redact.js";
+import type { SessionLog } from "../sessions/log.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { esc } from "../triage/render.js";
 import { quoted, who, type Card } from "./card.js";
 import type { ActionService, Cards } from "./service.js";
+import { stepsOf } from "./steps.js";
 import { PgActions, type Action } from "./store.js";
 import type { AlertCheck, AlertRef, ClusterCheck } from "./verify.js";
 
@@ -36,6 +38,8 @@ export interface FollowUpOptions {
   alert: (alert: AlertRef, restartedAt: number, a: Action) => Promise<AlertCheck>;
   settleMinutes: number;
   recheckMinutes: number;
+  /** With sessionLog.enabled: that a check was made is written there. */
+  sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
@@ -121,9 +125,10 @@ export class FollowUps {
     }
     const detail = `cluster=${cluster.status} (${cluster.detail}); alert=${alert.status} (${alert.detail})${cluster.pods.length ? `; not ready: ${cluster.pods.join(" | ")}` : ""}`;
     await this.o.db.transaction(async (tx) => {
+      const step = await stepsOf(tx, this.store, this.o.sessionLog, [a.id]);
       // Another replica may have taken over a claim that ran out.
       if (!(await this.done(tx, d, d.checks + 1, told ? { ...seen, untold: true } : seen))) return;
-      await this.store.audit(tx, a, first ? "verified" : "rechecked", "moose", redact(`${detail}${changed ? "" : "; unchanged"}${told}`).text.slice(0, 1000));
+      await step(a, first ? "verified" : "rechecked", "moose", redact(`${detail}${changed ? "" : "; unchanged"}${told}`).text.slice(0, 1000));
     });
     this.o.log.info({ actionId: a.id, check: d.checks + 1, ...seen, changed }, "action checked");
     return true;

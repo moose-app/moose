@@ -765,8 +765,8 @@ export function triageEvent(span: Span, name: string, attributes: Attributes = {
 }
 
 export interface TriageSpanOutcome {
-  /** triaged (the full run's answer), first_look_only, failed (neither run answered), grouped (another triage's). */
-  outcome: "triaged" | "first_look_only" | "failed" | "grouped";
+  /** triaged (the full run's answer), first_look_only, failed (neither run answered), grouped (another triage's), stopped (its session's content was deleted). */
+  outcome: "triaged" | "first_look_only" | "failed" | "grouped" | "stopped";
   /** Each run's state, by phase (first_look, full); a phase that never started is absent. */
   phases: Record<string, string>;
   threads: number;

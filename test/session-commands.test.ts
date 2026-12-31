@@ -10,7 +10,9 @@ import { Router } from "../src/router/index.js";
 import { buildRoutes } from "../src/router/registry.js";
 import { DEFAULT_TRIGGERS, sessionRoute, trigger } from "../src/router/routes.js";
 import { SessionCommands, threadOf } from "../src/sessions/commands.js";
+import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
+import { membersOf, Places } from "../src/sessions/places.js";
 import type { Audience } from "../src/sessions/visibility.js";
 import type { Tx } from "../src/store/index.js";
 import { sessionKey } from "../src/store/sessions.js";
@@ -277,5 +279,23 @@ describe.skipIf(!admin)("session commands on PostgreSQL", () => {
     for (const text of ["session delete", "session delete confirm"]) expect(await send(text)).toContain("only an admin");
     expect(await tx((t) => sessions.audiences(t, a))).toHaveLength(1);
     expect(await send("session delete confirm", A, "UADMIN")).toContain("Deleted 1");
+  });
+
+  it("with the log, goes by who reads an entry's place now: it may not have been known when the entry was stored", async () => {
+    const places = new Places({ slack: () => slack, gitlab: { project: async (p) => ({ visibility: p === "g/open" ? "internal" : "private", merge_requests_access_level: "enabled" }) }, log: quiet });
+    const logged = new SessionCommands({ db, tasks, cfg, sessionLog: new SessionLog({ db, places, log: quiet }), log: quiet });
+    const ask = (at = A) =>
+      logged.run({ id: `e${++events}`, source: "slack", actor: { id: "U1" }, text: "session delete confirm", reply: { kind: "slack", channel: at.channel, threadTs: at.ts }, thread: { ts: at.ts } }, slack);
+    const a = await session(A);
+    for (const place of [`slack:T1:${A.channel}`, "gitlab:git.example.com:g/open"]) await say(a, { kind: "place", place });
+    expect(await ask()).toContain("Deleted 2");
+    // A private project's comment, and an internal note in one that everyone sees.
+    for (const place of ["gitlab:git.example.com:g/closed", membersOf("gitlab:git.example.com:g/open")]) {
+      await say(a, { kind: "place", place });
+      expect(await ask()).toContain("only an admin");
+      await tx((t) => pgTx(t).query("DELETE FROM session_entries"));
+    }
+    await say(await session(SECRET), { kind: "place", place: `slack:T1:${SECRET.channel}` });
+    expect(await ask(SECRET)).toContain("Deleted 1");
   });
 });

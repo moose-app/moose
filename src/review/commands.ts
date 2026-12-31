@@ -260,25 +260,29 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
     // After a start or an outage a runner gets the queue's grace to come back before its job is taken.
     if (now - lastPass > GRACE_MS) steadySince = now;
     const settled = now - steadySince >= GRACE_MS;
-    await db.transaction(async (tx) => {
+    /** Cancels one; false when there is none. */
+    const cancelOne = () => db.transaction(async (tx) => {
       const { rows } = await pgTx(tx).query<{ id: string }>(
         `SELECT id FROM workspace_jobs
-         WHERE kind = 'command' AND (state = 'queued' AND created_at < $1 OR $4 AND state = 'running' AND attempts < $2 AND lease_expires_at < $1)
-         ORDER BY seq LIMIT $3 FOR UPDATE SKIP LOCKED`,
-        [new Date(now - RUNNER_WAIT_MS), MAX_JOB_ATTEMPTS, MAX_QUEUED, settled],
+         WHERE kind = 'command' AND (state = 'queued' AND created_at < $1 OR $3 AND state = 'running' AND attempts < $2 AND lease_expires_at < $1)
+         ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED`,
+        [new Date(now - RUNNER_WAIT_MS), MAX_JOB_ATTEMPTS, settled],
       );
-      for (const { id } of rows) {
-        const found = await jobOf(tx, { jobId: id });
-        await jobs.cancel(tx, id);
-        if (!found || !h.hosted(found.spec)) continue;
-        const text: Text = (await o.mayWrite(tx))
-          ? ["No runner took your question within 15 minutes, so I cancelled it. Ask again later.", "15 分钟内没有执行器接手这个问题，已取消，请稍后再问。"]
-          : ["Writes are stopped or frozen, so your question did not run and I cancelled it. Ask again afterwards.", "当前写操作已停止或冻结，问题没有执行，已取消。解除后请重新提问。"];
-        await notice(tx, found.job, found.spec, text);
-        counts.failed++;
-        log.warn({ jobId: id }, "command cancelled: no runner took it");
-      }
+      if (!rows[0]) return false;
+      const { id } = rows[0];
+      const found = await jobOf(tx, { jobId: id });
+      await jobs.cancel(tx, id);
+      if (!found || !h.hosted(found.spec)) return true;
+      const text: Text = (await o.mayWrite(tx))
+        ? ["No runner took your question within 15 minutes, so I cancelled it. Ask again later.", "15 分钟内没有执行器接手这个问题，已取消，请稍后再问。"]
+        : ["Writes are stopped or frozen, so your question did not run and I cancelled it. Ask again afterwards.", "当前写操作已停止或冻结，问题没有执行，已取消。解除后请重新提问。"];
+      await notice(tx, found.job, found.spec, text);
+      counts.failed++;
+      log.warn({ jobId: id }, "command cancelled: no runner took it");
+      return true;
     });
+    // One in a transaction: cancelling locks the sessions that hear of it, and those of several could deadlock with a merge.
+    for (let left = MAX_QUEUED; left > 0 && (await cancelOne()); left--);
     lastPass = now;
   }
 

@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import type { z } from "zod";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "../entries/http.js";
 import { DatabaseUnavailable } from "../db/tx.js";
+import type { SessionLog } from "../sessions/log.js";
 import type { Inbox } from "../store/inbox.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Job, JobHost, JobKind } from "../store/jobs.js";
@@ -40,6 +41,8 @@ export interface JobQueueOptions {
   /** Whether a job may be handed out now, asked in the claim's transaction; a throw hands out none. */
   mayClaim: (tx: Tx) => Promise<boolean>;
   isDraining: () => boolean;
+  /** With sessionLog.enabled: `jobs` writes ends of jobs there. */
+  sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
   /** Tests only, as are the other times. */
   leaseMs?: number;
@@ -49,6 +52,10 @@ export interface JobQueueOptions {
   pollWaitMs?: number;
   sweepMs?: number;
 }
+
+/** The event that wakes a job's session: in the transaction that ends the job. */
+export const jobEnded = (inbox: Inbox, tx: Tx, job: Pick<Job, "id" | "sessionId">) =>
+  inbox.add(tx, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } });
 
 export function createJobQueue(o: JobQueueOptions) {
   const { jobs, log, leaseMs = LEASE_MS, graceMs = GRACE_MS, outageMs = GRACE_MS } = o;
@@ -83,7 +90,7 @@ export function createJobQueue(o: JobQueueOptions) {
     return result;
   }
 
-  const wake = (tx: Tx, job: Job) => o.inbox.add(tx, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } });
+  const wake = (tx: Tx, job: Job) => jobEnded(o.inbox, tx, job);
 
   async function sweep(): Promise<void> {
     const lost = await takeover(async (tx) => {
@@ -153,6 +160,8 @@ export function createJobQueue(o: JobQueueOptions) {
     uploads.set(runner, active + 1);
     try {
       const { epoch, state, result } = parse(completeRequestSchema, await readBody(req, MAX_RESULT_BYTES, 413));
+      // Asked of the code host before the transaction, which only looks it up.
+      if (o.sessionLog) await o.sessionLog.jobAudience(await transaction((tx) => own(tx, runner, id)));
       return await transaction(async (tx) => {
         await own(tx, runner, id);
         const job = await jobs.complete(tx, { jobId: id, epoch }, { state, result });

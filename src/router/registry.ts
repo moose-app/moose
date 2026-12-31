@@ -11,6 +11,7 @@ import type { RunManager } from "../runs/index.js";
 import type { CodeSkill, SkillContext } from "../skills/types.js";
 import type { TaskCommands } from "../tasks/commands.js";
 import type { PeerRoute } from "../peers/contract.js";
+import type { SessionLog } from "../sessions/log.js";
 import type { Notifier, Task } from "../task.js";
 import { agentRoute } from "./agent.js";
 import { DEFAULT_TRIGGERS, admissionRoute, codeChangeRoute, codeRoute, handoverRoute, identityRoute, incidentRecordRoute, sessionRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
@@ -46,6 +47,8 @@ export interface RegistryDeps {
   runs?: () => RunManager | undefined;
   /** The artifact store peer images come from; absent means they cannot be posted. */
   files?: ArtifactStore;
+  /** With sessionLog.enabled: agent routes record their runs. */
+  sessionLog?: SessionLog | undefined;
   log: Logger;
 }
 
@@ -98,6 +101,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           emailDomains,
           ...(d.slack && { slack: d.slack }),
           ...(d.files && { files: d.files }),
+          sessionLog: d.sessionLog,
         },
       ),
     );
@@ -136,6 +140,7 @@ export function buildPeerRoutes(d: Omit<RegistryDeps, "skills">, peers: readonly
         userName: (id) => d.context()?.slack.userName(id),
         ...(d.slack && { slack: d.slack }),
         ...(d.files && { files: d.files }),
+        sessionLog: d.sessionLog,
       },
     );
     return {

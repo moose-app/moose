@@ -12,6 +12,12 @@ import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from ".
 import type { Route, RouteContext } from "./routes.js";
 import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
 import { ASKER_EVENT, holdsAskerData, isRelayed } from "../replies/relayed.js";
+import { inboxRun } from "../inbox/context.js";
+import { erasedNotice, SessionErased, type SessionLog } from "../sessions/log.js";
+import { slackPlace } from "../sessions/places.js";
+import { RECALL_NOTE } from "../sessions/recall.js";
+import { LeaseLost } from "../store/index.js";
+import { sessionKey } from "../store/sessions.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */
 export interface AgentRouteSpec {
@@ -152,6 +158,8 @@ export function agentRoute(
     emailDomains?: readonly string[];
     /** The artifact store holding peer images; absent means images cannot be posted. */
     files?: ArtifactStore;
+    /** With sessionLog.enabled: runs of requests that came through the inbox are recorded there. */
+    sessionLog?: SessionLog | undefined;
   },
 ): Route {
   /**
@@ -216,6 +224,11 @@ export function agentRoute(
             },
           }),
       };
+      const log = deps.sessionLog;
+      const team = log && inboxRun.getStore()?.team;
+      const at = team ? { key: sessionKey.slack(team, task.reply.channel, task.reply.threadTs ?? task.id), place: slackPlace(team, task.reply.channel) } : undefined;
+      const elsewhere = at ? await log!.recall(at.key, at.place) : [];
+      const notes = [...(spec.notes ?? []), ...(arrival ? [ARRIVED_NOTE(arrival.from)] : []), ...(elsewhere.length ? [RECALL_NOTE] : [])];
       const input: RunInput = {
         source: "slack",
         sessionId,
@@ -223,14 +236,17 @@ export function agentRoute(
         ...(userLabel && { userLabel }),
         question: redact(task.text).text,
         history: [...threadHistory(c, task), ...(arrival ? [{ role: "user" as const, content: fenceLateAnswer(cleanPeerText(arrival.text)) }] : [])],
-        ...((spec.notes?.length || arrival) && { notes: [...(spec.notes ?? []), ...(arrival ? [ARRIVED_NOTE(arrival.from)] : [])] }),
+        ...(elsewhere.length > 0 && { context: { session: elsewhere } }),
+        ...(notes.length > 0 && { notes }),
         ...(!askerData && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
         packs: spec.packs,
         ...(spec.chain && { chain: spec.chain }),
         mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
       };
+      const recorded = at && (await log!.start({ name: "answer", work: "chat", route: name, askedBy: task.actor.id, ...at, private: privateReply || askerData }));
       const submitted = runs.submit(input);
       if (!submitted.ok) {
+        await log?.notStarted(recorded);
         deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
         if (arrival && submitted.code !== "rate_limited") throw new Error("the bot is restarting");
         return await sorry(
@@ -243,6 +259,7 @@ export function agentRoute(
         await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
       }
       const r = await submitted.run.result;
+      await log?.finish(recorded, r);
       deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls, peerCalls: r.peerCalls ?? 0 }, "agent route answered");
       if (arrival && r.state !== "done" && r.state !== "budget_exhausted") {
         if (r.errorType === "interrupted") throw new Error("the run was interrupted: the bot is restarting");
@@ -267,7 +284,14 @@ export function agentRoute(
       }
       return true;
     } catch (err) {
-      if (arrival) throw err;
+      if (err instanceof SessionErased) {
+        deps.log.info({ taskId: task.id, route: name }, "agent route left out: the session's content was deleted");
+        // An agent's answer that nobody waits for any more is not posted either.
+        if (!arrival) await say(erasedNotice(task.text));
+        return true;
+      }
+      // Another Pod has the request by now, and answers it.
+      if (arrival || err instanceof LeaseLost) throw err;
       deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
       await say("Something went wrong handling that. It has been logged.").catch(() => {});
       return false;

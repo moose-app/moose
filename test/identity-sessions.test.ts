@@ -7,6 +7,7 @@ import { IdentityCommands, type SlackIdentityReader } from "../src/identity/comm
 import { PgIdentities } from "../src/identity/store.js";
 import { attach } from "../src/sessions/attach.js";
 import { PgSessions, RETENTION_DAYS } from "../src/sessions/pg.js";
+import { startRetention } from "../src/sessions/retention.js";
 import type { Audience } from "../src/sessions/visibility.js";
 import type { Tx } from "../src/store/index.js";
 import { KeyTaken, sessionKey } from "../src/store/sessions.js";
@@ -135,16 +136,29 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     for (const [key, id] of [["alert:o:a", a], ["alert:o:b", b], ["alert:o:c", c]] as const) expect(await session(key)).toBe(id);
   });
 
-  it("drops content after 180 days, and on request", async () => {
+  const age = (days: number) => tx((t) => pgTx(t).query("UPDATE session_entries SET created_at = now() - make_interval(days => $1)", [days]));
+
+  it("keeps a session's content for 180 days after its last entry, merged ones counted as one", async () => {
     const [a, b] = [await session(threadA), await session(threadB)];
     await say(a, "old", org);
-    await tx((t) => pgTx(t).query("UPDATE session_entries SET created_at = now() - make_interval(days => $1)", [RETENTION_DAYS + 1]));
-    await say(a, "new", org);
+    await say(b, "old too", org);
+    await age(RETENTION_DAYS + 1);
+    await say(b, "new", org);
+    const { mergeId } = await tx((t) => sessions.merge(t, { from: a, into: b, confirmedBy: "u" }));
+    expect(await tx((t) => sessions.purge(t))).toEqual({ deleted: 0 });
+    expect(await read(b, org)).toEqual(["old", "old too", "new"]);
+    await tx((t) => sessions.unmerge(t, { mergeId, actor: "u" }));
+    expect(await tx((t) => sessions.purge(t))).toEqual({ deleted: 1 });
+    expect(await read(a, org)).toEqual([]);
+    expect(await read(b, org)).toEqual(["old too", "new"]);
+  });
+
+  it("drops the content of a session and those merged into it on request", async () => {
+    const [a, b] = [await session(threadA), await session(threadB)];
+    await say(a, "one", org);
     await say(b, "other", org);
-    expect(await read(a, org)).toEqual(["new"]);
-    expect(await tx((t) => sessions.purge(t))).toBe(1);
     await tx((t) => sessions.merge(t, { from: b, into: a, confirmedBy: "u" }));
-    expect(await tx((t) => sessions.erase(t, b, "u"))).toBe(2);
+    expect(await tx((t) => sessions.erase(t, b, "u"))).toEqual({ entries: 2 });
     expect(await read(a, org)).toEqual([]);
     expect(await session(threadA)).toBe(a);
   });
@@ -194,12 +208,12 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
   it("erases what an append under way writes", async () => {
     const a = await session(threadA);
     const end = await held((t) => sessions.append(t, { sessionId: a, kind: "message", body: "pending", visibility: org }));
-    let erased: number | undefined;
+    let erased: unknown;
     const erase = tx((t) => sessions.erase(t, a, "u")).then((n) => (erased = n));
     await new Promise((r) => setTimeout(r, 200));
     expect(erased).toBeUndefined();
     await end();
-    expect(await erase).toBe(1);
+    expect(await erase).toEqual({ entries: 1 });
     expect(await read(a, org)).toEqual([]);
   });
 
@@ -214,12 +228,21 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     await Promise.all([end(lock(b)), erase]);
   });
 
-  it("purges at most a batch at a time", async () => {
-    const a = await session(threadA);
-    for (const text of ["1", "2", "3"]) await say(a, text, org);
-    await tx((t) => pgTx(t).query("UPDATE session_entries SET created_at = now() - make_interval(days => $1)", [RETENTION_DAYS + 1]));
-    expect(await tx((t) => sessions.purge(t, 2))).toBe(2);
-    expect(await tx((t) => sessions.purge(t, 2))).toBe(1);
+  it("purges in batches, past the old entries of sessions still in use", async () => {
+    const [a, b, c] = [await session(threadA), await session(threadB), await session("alert:o:c")];
+    for (const id of [a, a, b, c]) await say(id, "old", org);
+    await age(RETENTION_DAYS + 1);
+    await say(a, "new", org);
+    // The first batch finds only entries of the session in use.
+    const first = await tx((t) => sessions.purge(t, 2));
+    expect(first).toEqual({ deleted: 0, next: expect.anything() });
+    const second = await tx((t) => sessions.purge(t, 2, first.next));
+    expect(second.deleted).toBe(2);
+    expect(await tx((t) => sessions.purge(t, 2, second.next))).toEqual({ deleted: 0 });
+    expect(await read(a, org)).toHaveLength(3);
+    const pass = startRetention(db, quiet);
+    await pass.stop();
+    expect(await read(a, org)).toHaveLength(3);
   });
 
   describe("identity commands", () => {

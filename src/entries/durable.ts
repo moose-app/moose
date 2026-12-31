@@ -6,6 +6,10 @@ import type { Arrival } from "../peers/contract.js";
 import { RELAYED_EVENT } from "../replies/relayed.js";
 import type { SlackBody, SlackTarget } from "../replies/slack.js";
 import { attach } from "../sessions/attach.js";
+import { cause, type Cause } from "../sessions/cause.js";
+import { erasedNotice, type SessionLog } from "../sessions/log.js";
+import { slackPlace } from "../sessions/places.js";
+import type { Audience } from "../sessions/visibility.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent } from "../store/inbox.js";
 import type { Reply, ReplyOutbox } from "../store/replies.js";
@@ -45,6 +49,8 @@ export interface DurableOptions {
   switches: { slack: boolean; triage: boolean };
   /** Read on each event: triage starts after the entry. */
   triage(): TriageService | undefined;
+  /** With sessionLog.enabled: messages are written with their events, and what a deletion came after is left out. */
+  sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
   pollMs?: number;
   leaseMs?: number;
@@ -59,8 +65,21 @@ type AlertPayload = { alert: AlertEvent; via: EventVia; team: string };
 type TextPayload = { message: AlertMessage; via: EventVia; team: string };
 type ArrivedPayload = { arrival: Arrival; team: string };
 type DetachedPayload = { work: Detached; reply: Task["reply"]; team: string };
+/** In a payload: the session keys it was asked under and, when another event led to it, when that one arrived. */
+type Asked = { asked?: { keys: string[]; at?: string } };
+/** What a stored event writes to the session log. */
+type Said = { key: string; dedupeKey: string; channel: string; body: { [key: string]: Json } };
 
 const json = (v: unknown) => v as Json;
+
+/** Whom and when an event is for. */
+function causeOf(e: InboxEvent): Cause {
+  const { asked } = e.payload as Asked;
+  return { keys: asked?.keys ?? [], at: asked?.at ?? e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
+}
+
+/** A one-time code may follow. */
+const LINK_COMMAND = /^\s*identity\s+link\b/i;
 
 export function createDurableEntries(o: DurableOptions) {
   const worker = new InboxWorker({
@@ -230,8 +249,15 @@ export function createDurableEntries(o: DurableOptions) {
     };
   }
 
-  /** Runs each event with its own InboxRun and waits for what it started. */
-  const handler = (run: (e: InboxEvent) => Promise<void>, dead: (tx: Tx, e: InboxEvent) => Promise<unknown>, detaches = false): Handler => ({
+  /**
+   * Runs each event with its own InboxRun and waits for what it started. With `erased`, one asked before its session's
+   * content was deleted is not run, and that is told instead; without, it sees to that itself.
+   */
+  const handler = (
+    run: (e: InboxEvent) => Promise<void>,
+    dead: (tx: Tx, e: InboxEvent) => Promise<unknown>,
+    { detaches = false, erased }: { detaches?: boolean; erased?: (tx: Tx, e: InboxEvent) => Promise<unknown> } = {},
+  ): Handler => ({
     async run(batch: Batch) {
       for (const e of batch.events) {
         const ctx: InboxRun = {
@@ -243,28 +269,42 @@ export function createDurableEntries(o: DurableOptions) {
           pending: new Set(),
         };
         if (detaches) ctx.detach = (work) => written(ctx, () => ctx.write((tx) => addDetached(tx, e, work)));
-        await inboxRun.run(ctx, async () => {
+        const c = causeOf(e);
+        await cause.run(c, () => inboxRun.run(ctx, async () => {
+          const log = o.sessionLog;
+          if (log && erased && !(await ctx.write((tx) => log.asked(tx, c)))) {
+            o.log.info({ kind: e.kind, dedupeKey: e.dedupeKey }, "inbox: event left out; its session's content was deleted after it arrived");
+            await ctx.write((tx) => erased(tx, e));
+            return o.wake();
+          }
           await run(e);
           // More may be added while waiting.
           for (let n = -1; n !== ctx.pending.size; ) {
             n = ctx.pending.size;
             await Promise.allSettled([...ctx.pending]);
           }
-        });
+        }));
         if (ctx.failed !== undefined) throw ctx.failed;
         if (batch.signal.aborted) return;
       }
     },
     async dead(tx, events) {
       for (const e of events) await dead(tx, e);
+      // Last: `dead` may take sessions, which come before runs.
+      for (const e of events) await o.sessionLog?.dead(tx, e.id);
     },
   });
 
   async function addDetached(tx: Tx, e: InboxEvent, work: Detached): Promise<void> {
     const key = `${"command" in work ? "command" : "followup"}:${e.dedupeKey}`;
     const { task, team } = e.payload as unknown as TaskPayload;
-    await o.inbox.add(tx, { source: "slack", dedupeKey: key, sessionId: key, kind: DETACHED, payload: json({ work, reply: task.reply, team }) });
+    const { keys, at } = causeOf(e);
+    await o.inbox.add(tx, { source: "slack", dedupeKey: key, sessionId: key, kind: DETACHED, payload: json({ work, reply: task.reply, team, ...(o.sessionLog && { asked: { keys, at } }) }) });
   }
+
+  /** The notice for a person whose request a deletion came after, as the event's first reply. */
+  const tellErased = (tx: Tx, e: InboxEvent, team: string, to: Task["reply"], request: string) =>
+    addReply(tx, `slack:${e.dedupeKey}:0`, team, to.channel, to.threadTs, { text: erasedNotice(request) });
 
   const unavailableReply = (tx: Tx, e: InboxEvent, channel: string, ts: string) => {
     const t = o.triage();
@@ -275,16 +315,23 @@ export function createDurableEntries(o: DurableOptions) {
 
   /** Posts an agent's words where no run went on with them. As the event's first reply: not after one it has already. */
   const relay = async (tx: Tx, e: InboxEvent): Promise<void> => {
+    if (o.sessionLog && !(await o.sessionLog.asked(tx, causeOf(e)))) return;
     const { arrival, team } = e.payload as unknown as ArrivedPayload;
     const { channel, threadTs } = arrival.thread;
     await addReply(tx, `slack:${e.dedupeKey}:0`, team, channel, threadTs, { text: arrival.post, keepLinks: false, metadata: { event_type: RELAYED_EVENT, event_payload: {} } });
   };
 
-  const add = (kind: string, eventId: string, lease: string, keys: [string, ...string[]], payload: unknown) =>
-    o.db.transaction(async (tx) => {
+  async function add(kind: string, eventId: string, lease: string, keys: [string, ...string[]], payload: TaskPayload | AlertPayload | TextPayload, said: Said): Promise<void> {
+    const log = o.sessionLog;
+    // Asked of Slack before the transaction.
+    const visibility = await log?.places.source(slackPlace(payload.team, said.channel));
+    await o.db.transaction(async (tx) => {
+      await log?.hold(tx, keys);
       const { sessionId } = await attach(tx, o.sessions, keys);
-      await o.inbox.add(tx, { source: "slack", dedupeKey: eventId, sessionId: lease || sessionId, kind, payload: json(payload) });
+      const added = await o.inbox.add(tx, { source: "slack", dedupeKey: eventId, sessionId: lease || sessionId, kind, payload: json({ ...payload, ...(log && { asked: { keys } }) }) });
+      if (log && !added.duplicate) await log.message(tx, { event: added.id, key: said.key, dedupeKey: said.dedupeKey, body: said.body, visibility: visibility! });
     });
+  }
 
   return {
     on: o.switches,
@@ -326,7 +373,13 @@ export function createDurableEntries(o: DurableOptions) {
             const { task: t, team } = e.payload as unknown as TaskPayload;
             return addReply(tx, `dead:${e.dedupeKey}`, team, t.reply.channel, t.reply.threadTs, { text: FAILED });
           },
-          true,
+          {
+            detaches: true,
+            erased: (tx, e) => {
+              const { task: t, team } = e.payload as unknown as TaskPayload;
+              return tellErased(tx, e, team, t.reply, t.text);
+            },
+          },
         ),
       );
       worker.handle(
@@ -342,16 +395,27 @@ export function createDurableEntries(o: DurableOptions) {
             if ("command" in work) return unavailableReply(tx, e, reply.channel, work.command.threadTs);
             return addReply(tx, `dead:${e.dedupeKey}`, team, reply.channel, reply.threadTs, { text: FAILED });
           },
+          {
+            erased: (tx, e) => {
+              const { work, reply, team } = e.payload as unknown as DetachedPayload;
+              return tellErased(tx, e, team, reply, "followUp" in work ? work.followUp.text : "");
+            },
+          },
         ),
       );
       worker.handle(
         ARRIVED,
-        handler(async (e) => {
-          const run = inboxRun.getStore()!;
-          if (await arrived(e.dedupeKey, (e.payload as unknown as ArrivedPayload).arrival)) return;
-          await written(run, () => run.write((tx) => relay(tx, e)));
-          o.wake();
-        }, relay),
+        handler(
+          async (e) => {
+            const run = inboxRun.getStore()!;
+            if (await arrived(e.dedupeKey, (e.payload as unknown as ArrivedPayload).arrival)) return;
+            await written(run, () => run.write((tx) => relay(tx, e)));
+            o.wake();
+          },
+          relay,
+          // Nobody waits for it any more.
+          { erased: async () => {} },
+        ),
       );
       worker.handle(
         ALERT,
@@ -382,26 +446,46 @@ export function createDurableEntries(o: DurableOptions) {
         "alerts",
       );
     },
-    /** Stores another agent's answer in `tx`, to be gone on with between the thread's messages. */
-    async storeArrival(tx: Tx, a: { key: string; team: string; arrival: Arrival }): Promise<void> {
-      const { channel, threadTs } = a.arrival.thread;
-      const { sessionId } = await attach(tx, o.sessions, [threadKey(a.team, channel, threadTs)]);
-      await o.inbox.add(tx, { source: "slack", dedupeKey: `arrived:${a.key}`, sessionId, kind: ARRIVED, payload: json({ arrival: a.arrival, team: a.team }) });
+    /**
+     * Stores another agent's answer in `tx`, to be gone on with between the thread's messages. `at`: when it was asked
+     * for; `visibility`: the thread's. With the log, the caller holds the thread's session (`SessionLog.asked`).
+     */
+    async storeArrival(tx: Tx, a: { key: string; team: string; arrival: Arrival; at?: string; visibility?: Audience }): Promise<void> {
+      const { from, text, thread } = a.arrival;
+      const key = threadKey(a.team, thread.channel, thread.threadTs);
+      const { sessionId } = await attach(tx, o.sessions, [key]);
+      const dedupeKey = `arrived:${a.key}`;
+      const asked = a.at && { keys: [key], at: a.at };
+      const added = await o.inbox.add(tx, { source: "slack", dedupeKey, sessionId, kind: ARRIVED, payload: json({ arrival: a.arrival, team: a.team, ...(asked && { asked }) }) });
+      if (o.sessionLog && a.at && a.visibility && !added.duplicate) {
+        await o.sessionLog.message(tx, { event: added.id, key, dedupeKey: `slack:${dedupeKey}`, body: { agent: from, text }, visibility: a.visibility, askedAt: new Date(a.at) });
+      }
     },
     /** Stores a mention or DM. A thread's messages run one at a time. */
     storeTask(task: Task, team: string): Promise<void> {
-      const key = threadKey(team, task.reply.channel, task.reply.threadTs ?? task.id);
-      return add(TASK, task.id, "", [key], { task, team });
+      const { channel, threadTs } = task.reply;
+      const key = threadKey(team, channel, threadTs ?? task.id);
+      const text = LINK_COMMAND.test(task.text) ? "identity link" : task.text;
+      return add(TASK, task.id, "", [key], { task, team }, {
+        key, channel, dedupeKey: `slack:${task.id}`, body: { from: task.actor.id, text, ...(task.triggerTs && { ts: task.triggerTs }), ...(task.viaApp && { viaApp: true }) },
+      });
     },
     /** Stores an alert event under a lease of its own, so that questions in its thread don't wait for its triage. */
     storeAlert(alert: AlertEvent, via: EventVia, team: string): Promise<void> {
       const id = via.eventId ?? `${via.type}:${alert.channel}:${alert.ts}`;
-      return add(ALERT, id, `alert:${alert.channel}:${alert.ts}`, [sessionKey.alert(alert.org, firingKey(alert)), threadKey(team, alert.channel, alert.ts)], { alert, via, team });
+      const { channel, ts, alertName, status, priority, org, groupLabels: labels } = alert;
+      const key = threadKey(team, channel, ts);
+      return add(ALERT, id, `alert:${channel}:${ts}`, [sessionKey.alert(org, firingKey(alert)), key], { alert, via, team }, {
+        // Its post stays with its thread when the alert is grouped with another.
+        key, channel, dedupeKey: `post:${key}`, body: { alert: alertName, status, priority, org, labels, ts },
+      });
     },
     storeText(message: AlertMessage, via: EventVia, team: string): Promise<void> {
-      const id = via.eventId ?? `message:${message.channel}:${message.ts}`;
-      // Not the alert's lease: this one waits for the post's metadata event.
-      return add(TEXT, id, `text:${message.channel}:${message.ts}`, [threadKey(team, message.channel, message.ts)], { message, via, team });
+      const { channel, ts, botId, title, text } = message;
+      const id = via.eventId ?? `message:${channel}:${ts}`;
+      const key = threadKey(team, channel, ts);
+      // Not the alert's lease: this one waits for the post's metadata event. The post is written once, by whichever comes first.
+      return add(TEXT, id, `text:${channel}:${ts}`, [key], { message, via, team }, { key, channel, dedupeKey: `post:${key}`, body: { alert: title, from: botId, text, ts } });
     },
   };
 }

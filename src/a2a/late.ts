@@ -77,6 +77,12 @@ export class PgLateTasks implements LateTasks {
     return rowCount === 1;
   }
 
+  /** Ends what is waited for in these threads, given by their session keys. */
+  async drop(tx: Tx, keys: readonly string[]): Promise<void> {
+    const threads = keys.filter((k) => k.startsWith("slack:")).map((k) => k.split(":").slice(2).join(":"));
+    await pgTx(tx).query("UPDATE a2a_tasks SET ended_at = now() WHERE ended_at IS NULL AND (thread->>'channel') || ':' || (thread->>'threadTs') = ANY($1)", [threads]);
+  }
+
   async purge(tx: Tx) {
     await pgTx(tx).query(`DELETE FROM a2a_tasks WHERE ended_at < now() - interval '${KEEP_DAYS} days'`);
   }

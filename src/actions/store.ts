@@ -79,6 +79,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Later, a rollout since the proposal would pass for the proposed version.
 const VERSION_DUE = "created_at > clock_timestamp() - interval '2 minutes'";
 
+const LAPSED = "state IN ('pending', 'approved') AND expires_at <= clock_timestamp()";
+const LOST = "state = 'executing' AND claimed_at <= clock_timestamp() - make_interval(secs => $1)";
+
 const COLUMNS = `id, type, cluster, namespace, name, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
   thread_ts AS "threadTs", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
   card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor, target_version AS version, ${VERSION_DUE} AS "versionDue"`;
@@ -161,9 +164,16 @@ export class PgActions {
     await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.actions.claim:' || $1, 0))", [cluster]);
   }
 
-  /** The cluster's approved actions, first approved first. */
-  async approved(tx: Tx, cluster: string): Promise<Action[]> {
-    return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND state = 'approved' ORDER BY decided_at FOR UPDATE`, [cluster])).rows;
+  /** The cluster's approved actions, not locked. */
+  async approvedIds(tx: Tx, cluster: string): Promise<string[]> {
+    return (await pgTx(tx).query<{ id: string }>("SELECT id FROM actions WHERE cluster = $1 AND state = 'approved'", [cluster])).rows.map((r) => r.id);
+  }
+
+  /** The cluster's approved actions, of `ids` if given, first approved first. */
+  async approved(tx: Tx, cluster: string, ids?: readonly string[]): Promise<Action[]> {
+    return (
+      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND state = 'approved' AND ($2::uuid[] IS NULL OR id = ANY($2)) ORDER BY decided_at FOR UPDATE`, [cluster, ids ?? null])
+    ).rows;
   }
 
   async set(tx: Tx, id: string, state: ActionState, more: { approver?: string; executor?: string } = {}): Promise<void> {
@@ -185,18 +195,20 @@ export class PgActions {
     return rowCount === 1;
   }
 
-  /** Pending and approved actions past their expiry, locked; another replica's are skipped. */
-  async lapsed(tx: Tx): Promise<Action[]> {
-    return (
-      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE state IN ('pending', 'approved') AND expires_at <= clock_timestamp() LIMIT 50 FOR UPDATE SKIP LOCKED`)
-    ).rows;
+  /** What `lapsed` and `lost` would return, not locked. */
+  async overdueIds(tx: Tx, leaseMs: number): Promise<string[]> {
+    const { rows } = await pgTx(tx).query<{ id: string }>(`(SELECT id FROM actions WHERE ${LAPSED} LIMIT 50) UNION ALL (SELECT id FROM actions WHERE ${LOST} LIMIT 50)`, [leaseMs / 1000]);
+    return rows.map((r) => r.id);
   }
 
-  /** Actions taken `leaseMs` ago with no result since, locked; another replica's are skipped. */
-  async lost(tx: Tx, leaseMs: number): Promise<Action[]> {
-    return (
-      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE state = 'executing' AND claimed_at <= clock_timestamp() - make_interval(secs => $1) LIMIT 50 FOR UPDATE SKIP LOCKED`, [leaseMs / 1000])
-    ).rows;
+  /** Pending and approved actions past their expiry, of `ids` if given, locked; another replica's are skipped. */
+  async lapsed(tx: Tx, ids?: readonly string[]): Promise<Action[]> {
+    return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE ${LAPSED} AND ($1::uuid[] IS NULL OR id = ANY($1)) LIMIT 50 FOR UPDATE SKIP LOCKED`, [ids ?? null])).rows;
+  }
+
+  /** Actions taken `leaseMs` ago with no result since, of `ids` if given, locked; another replica's are skipped. */
+  async lost(tx: Tx, leaseMs: number, ids?: readonly string[]): Promise<Action[]> {
+    return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE ${LOST} AND ($2::uuid[] IS NULL OR id = ANY($2)) LIMIT 50 FOR UPDATE SKIP LOCKED`, [leaseMs / 1000, ids ?? null])).rows;
   }
 
   async setCard(tx: Tx, id: string, ts: string): Promise<void> {

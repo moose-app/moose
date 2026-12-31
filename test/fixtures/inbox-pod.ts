@@ -16,7 +16,10 @@ import { PgReplyOutbox } from "../../src/replies/store.js";
 import type { ReplyOutbox } from "../../src/store/replies.js";
 import type { RunHandle, SubmitResult } from "../../src/runs/manager.js";
 import type { RunInput, RunResult } from "../../src/runs/types.js";
+import { agentRoute } from "../../src/router/agent.js";
+import { SessionLog } from "../../src/sessions/log.js";
 import { PgSessions } from "../../src/sessions/pg.js";
+import { Places } from "../../src/sessions/places.js";
 import type { Notifier, Task } from "../../src/task.js";
 import type { TriageOutput } from "../../src/triage/output.js";
 import { TriageService } from "../../src/triage/service.js";
@@ -65,6 +68,12 @@ export interface PodOptions {
   store?: ArtifactStore;
   /** Edits of a triage's final answer never end. */
   stuckAtFinal?: boolean;
+  /** With the session log. */
+  logged?: boolean;
+  /** Private channels; the others are public. */
+  privateChannels?: string[];
+  /** Before a run ends. */
+  during?: (input: RunInput) => Promise<void>;
 }
 
 export function pod(o: PodOptions) {
@@ -120,20 +129,28 @@ agent: { entries: { triage: [p] } }
 triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }, channels: [C1], platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }], burst: ${o.burst ? JSON.stringify(o.burst) : "{ enabled: false }"} }
 `);
 
+  const slack = {
+    channel: async (id: string) => ({ id, name: id, kind: o.privateChannels?.includes(id) ? ("private" as const) : ("public" as const) }),
+    botWorkspace: async () => ({ teamId: "T1" }),
+  };
+  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1] }) : undefined;
+
   let runCount = 0;
+  const inputs: RunInput[] = [];
   const runs = {
     submit(input: RunInput): SubmitResult {
       const id = `run${++runCount}`;
+      inputs.push(input);
       input.annotateTool?.({ id: "q1", name: "o2__SearchSQL", args: { request_body: { query: { sql: 'SELECT 1 FROM "t"', start_time: 1, end_time: 2 } } }, isError: false });
-      const result: RunResult = { id, sessionId: input.sessionId, state: "done", answer: `answer to ${input.question.slice(0, 40)}`, output: out(`summary from ${input.phase}`), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
+      const result: RunResult = { id, sessionId: input.sessionId, state: "done", answer: `answer to ${input.question.slice(0, 40)}`, ...(input.outputSchema && { output: out(`summary from ${input.phase}`) }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
       if (mode === "hang") said("running");
-      return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: mode === "hang" ? new Promise(() => {}) : Promise.resolve(result) } as unknown as RunHandle };
+      return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: mode === "hang" ? new Promise(() => {}) : Promise.resolve(o.during?.(input)).then(() => result) } as unknown as RunHandle };
     },
   };
 
   const delivery = startDelivery({ db, outbox: new PgReplyOutbox(), senders: { slack: slackReplySender(api as unknown as ReplySlackApi, silent) }, sessions: new PgSessions(), holder: o.name, log: silent, leaseMs: 1500, laneGapMs: 0 });
   let triage: TriageService | undefined;
-  const durable = createDurableEntries({ db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
+  const durable = createDurableEntries({ db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, sessionLog, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
   const routed: Task[] = [];
   let notifier: Notifier;
   const slackEntry = createSlack(
@@ -141,7 +158,13 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
     silent,
     (d) => {
       notifier = d.notifier;
+      const ask = agentRoute(
+        "kb",
+        { description: "d", packs: [], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: false, linkHosts: [], requester: false },
+        { runs: () => runs as never, notifier, log: silent, sessionLog },
+      );
       return {
+        goOn: async () => false,
         async handle(task: Task) {
           routed.push(task);
           if (task.text === "triage" || task.text === "triage again") {
@@ -155,6 +178,9 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
           if (task.text === "look into this") {
             await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: false });
             return;
+          }
+          if (task.text.startsWith("ask")) {
+            return ask.run(task, { channel: task.reply.channel, dm: false, user: task.actor.id, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false });
           }
           if (task.text === "slow") await new Promise(() => {});
           await notifier.reply(task.reply, `re: ${task.text}`);
@@ -173,7 +199,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);
   (slackEntry.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: BOT, botId: "B1", botToken: "xoxb-1", teamId: "T1" });
-  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.store && { store: o.store }), log: silent });
+  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.store && { store: o.store }), sessionLog, log: silent });
   durable.worker.start();
 
   const send = async (eventId: string, event: Record<string, unknown>) => {
@@ -193,8 +219,11 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
     },
     durable,
     routed,
+    sessionLog: sessionLog!,
+    /** What each run was given. */
+    inputs,
     send,
-    mention: (eventId: string, ts: string, text: string, threadTs?: string) => send(eventId, { type: "app_mention", user: "U7", channel: "C1", ts, ...(threadTs && { thread_ts: threadTs }), text: `<@${BOT}> ${text}` }),
+    mention: (eventId: string, ts: string, text: string, threadTs?: string, channel = "C1") => send(eventId, { type: "app_mention", user: "U7", channel, ts, ...(threadTs && { thread_ts: threadTs }), text: `<@${BOT}> ${text}` }),
     alert: (eventId: string, ts: string, over: Record<string, unknown> = {}) =>
       send(eventId, {
         type: "message_metadata_posted",
