@@ -122,7 +122,7 @@ One thing is new: **an action may need no person.** 023 always waits for one. Th
 - asks the stop switch, as every write does today; `start_code_job` asks for freezes too, and in `auto` it needs an event caused by a person who may start jobs (019 §4), such as the label in §9;
 - applies `maxPerDay` and the project, repository and labels of the definition, which the model cannot name;
 - builds **the key** from the event, not from the model's text, so that one rule gets one ticket. The patterns are those of `src/rule-tickets/rules.ts`, matched in linear time; they know no alerts and move to the core;
-- checks **`requires`**: the named command ran in this run and exited with 0. This is how a scenario makes a check binding without its rule being in the core;
+- checks **`requires`**: the named command ran in this run and exited with 0. It must read what it checks from `event.json` (§6), or the model could have it check something else. This is how a scenario makes a check binding without its rule being in the core;
 - redacts the text and makes it plain, adds the audit entry, and executes it once.
 
 Creating an issue once is built (`src/tickets/`) and has no caller. The type calls it.
@@ -134,6 +134,7 @@ A check often needs data that the Runtime queries with its own credential, and a
 So a read tool's call may name a file: `save_as: "before.json"`. The Runtime stores the result for the run and gives the model the name, size and first lines. `run_skill_command` gets `files: ["before.json"]`, and the sandbox finds them under `/work`. The executor's API takes files already; the tool the model gets does not offer them.
 
 - **What a file holds:** the tool, **the arguments that ran**, the time, and the result, redacted by the tool guard but not cut. A script can so check that it was given the query it needs. The files of one command are at most 4 MB together, which is the executor's limit. A result over that is an error, never a shorter file.
+- **`event.json` is always there,** written by code from the event that started the run; the model cannot name a file so. A check takes its subject from it, never from an argument the model chose.
 - Files belong to the run and are deleted with it. They have the run's audience.
 - Output of a command can be kept as a file in the same way.
 - A run that goes on after a lost Pod (033) needs them again, so they go to the object storage that run records use today. 033 has no place for them yet.
@@ -183,9 +184,9 @@ interface JobSpec {
 | 1 | An alert is posted; triage runs and answers `false_positive` | Runtime |
 | 2 | `run.completed` matches `alert-rule-ticket`; a timer waits 10 minutes | Runtime |
 | 3 | Nobody contradicted it: the agent runs. It reads the rule and judges whether the rule is at fault | Runtime |
-| 4 | `replay-rule plan` turns the rule into the range queries to make | command sandbox |
+| 4 | `replay-rule plan` checks that the saved rule is the one in `event.json`, and turns it into the range queries to make | command sandbox |
 | 5 | The agent makes them through MCP, each saved as a file | Runtime |
-| 6 | `replay-rule check` compares the files' arguments with the plan and computes the result. It exits with 0 only if the rule fires | command sandbox |
+| 6 | `replay-rule check` works the plan out again from `event.json` and the saved rule, compares the files' arguments with it, and computes the result. It exits with 0 only if the rule fires | command sandbox |
 | 7 | The agent proposes `create_ticket` with its text | Runtime |
 | 8 | Code checks key, limit, `requires` and stops, creates the issue once and tells the thread | Runtime |
 | 9 | Later: an SRE adds the label, `jira.labeled` starts another agent, which proposes `start_code_job` | Runtime, then a coding workspace |
@@ -220,7 +221,7 @@ The model's judgment varies more than code's. That is why the shadow of 032 keep
 |---|---|---|---|
 | 0 | the import test and its list | a new import from a scenario fails; a stale entry fails | it runs in CI |
 | 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as` | two agents each get an event once with two replicas and a redelivery; one fails, the other does not; no loop; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
-| 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused | shadow proposals are recorded |
+| 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused, and so is one whose check ran on another rule | shadow proposals are recorded |
 | 3 | the pack for 032, in shadow beside the old one | the old replay's tests pass on the script; an altered or missing file is refused | for two weeks and at least 20 false positives, both agree on at least 90%, and a person has judged each difference. Then `src/rule-tickets` is deleted |
 | 4 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
 | 5 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose |
