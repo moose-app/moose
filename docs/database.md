@@ -198,11 +198,14 @@ Not recorded: what has no session (alert admission's `suppress`, routines' repor
 (alert edits, recoveries and re-fires).
 
 A rate limit is logged (`reply rate limited`) and retried without counting as an attempt; a reply still rate limited a
-day after it was written ends as `failed`, or `unknown` when it was the marker search that was limited.
+day after it was written, or after a stop last held it, ends as `failed`, or `unknown` when it was the marker search that was limited.
 
 A reply in state `unknown` may or may not be in the channel: its marker (the message metadata `moose_reply`, naming the
 reply's `idempotency_key`) could not be searched for, and it is not sent again. Check the channel; the error is in
 `error`.
+
+A Jira issue that Moose creates without a click is a row of `tickets` in the same way (nothing asks for one yet). In state
+`unknown` it may exist: search Jira for the label `moose-ref-<id>`.
 
 ```sql
 SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
@@ -345,6 +348,12 @@ Restore into a new, empty database, never over the live one.
 
    ```sh
    psql "$NEW_ADMIN_URL" -c "UPDATE reply_outbox SET maybe_sent = true WHERE state IN ('pending', 'sending')"
+   ```
+
+   The same for a Jira issue still to be created: search for it first.
+
+   ```sh
+   psql "$NEW_ADMIN_URL" -c "UPDATE tickets SET lost_at = now() WHERE state = 'pending'"
    ```
 
 6. Point both Secrets at the new database, scale the bot up, check `moose_db_schema_ready` is 1, start the runners.

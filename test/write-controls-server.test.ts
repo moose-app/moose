@@ -62,7 +62,7 @@ describe.skipIf(!admin)("the bot's write controls", () => {
           const chunk = (delta: object, finish: string | null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "m", choices: [{ index: 0, delta, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1 } })}\n\n`;
           return void res.writeHead(200, { "content-type": "text/event-stream" }).end(`${chunk({ role: "assistant", content: JSON.stringify(draft) }, null)}${chunk({}, "stop")}data: [DONE]\n\n`);
         }
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ issues: [], key: "SRE-7" }));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ issues: [], id: "7", key: "SRE-7" }));
       });
     });
     await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
@@ -126,6 +126,24 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
       },
     };
   }
+
+  it("writes to Jira what is asked for in the database, and nothing else", async () => {
+    const jira = () => seen.filter((s) => s.startsWith("POST /rest/"));
+    const idle = await start(false);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(jira()).toEqual([]);
+    bots.pop()!.kill("SIGKILL");
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    await c.query("INSERT INTO tickets (source, key, state, project, issue_type, labels, summary, description, due_at) VALUES ('t', 'k', 'pending', 'SRE', 'Task', '{}', 's', '[]', now())");
+    await c.query(`INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) VALUES ('k', gen_random_uuid(), '{"kind":"jira","issueId":"7","channel":"7"}', '{"parts":[{"text":"t"}]}', 'pending')`);
+    await c.end();
+    const bot = await start(false);
+    await until(() => jira().length === 2, () => `${idle.out()}${bot.out()}`);
+    expect(jira().sort()).toEqual(["POST /rest/api/2/issue ", "POST /rest/api/2/issue/7/comment "]);
+    bots.pop()!.kill("SIGTERM");
+    seen.length = 0;
+  }, 60_000);
 
   it("gates Onyx and Jira, answers the command and serves the API", async () => {
     const bot = await start(true);

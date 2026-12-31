@@ -1,6 +1,6 @@
 # Moose — Design 032: Tickets for faulty alert rules, and fixes from them
 
-Status: **phase 1a built** (shadow, [how to use it](../openobserve.md#faulty-alert-rules-shadow)), the rest proposed · Date: 2026-12-30 · Builds on: 006 (triage), 013 §8 (live queries), 019 (sessions, reply outbox, coding jobs), [code changes](../code-changes.md) · Amends: 006 §12, 014 §10, 019 §4, 023 H1 and §9
+Status: **phase 1a built** (shadow, [how to use it](../openobserve.md#faulty-alert-rules-shadow)); of 1b, creating an issue once and the `jira` reply sender are built and have no caller yet; the rest proposed · Date: 2026-12-30 · Builds on: 006 (triage), 013 §8 (live queries), 019 (sessions, reply outbox, coding jobs), [code changes](../code-changes.md) · Amends: 006 §12, 014 §10, 019 §4, 023 H1 and §9
 
 A triage may conclude that an alert is a false positive because its rule is wrong. Today that ends as one line in a Slack thread. With this design Moose replays the rule to check that conclusion, files a Jira ticket, starts a `code` job when an SRE labels it, replays the changed rule, and only then opens a **draft** merge request. A person reviews and merges; Moose then watches whether the rule still fires falsely.
 
@@ -84,16 +84,19 @@ A rule is often deployed once per cluster, with another alert id and a name such
 
 The alert's thread gets one line saying which. Shadow rows are no tickets once the mode is `on`.
 
-**The ticket** is code's text: rule, alert link, firings, live settings and the replay's result; the triage's `summary`, `cause`, `rule` and actions, marked as unreviewed; a link to the thread, and how to start. Its labels are `labels` and `moose-ref-<id>`, never the start label. The model's text is redacted and plain: no live link of its own, and on Data Center its wiki markup escaped, which `markdownToWiki` does not do today.
+**The ticket** is code's text: rule, alert link, firings, live settings and the replay's result; the triage's `summary`, `cause`, `rule` and actions, marked as unreviewed; a link to the thread, and how to start. Its labels are `labels` and `moose-ref-<id>`, never the start label. The model's text is redacted and plain: no live link, mention or markup of its own, and cut before code's text when the whole is too long. On Data Center its wiki markup is written as character references: a backslash leaves some emoticons working [9]. `ticket-create`'s text, which a person approved, is rendered as before.
 
-**Creating once.** Jira documents no idempotency key for creating an issue, so the row comes first and the label finds the issue. A unique index allows one live ticket per key; a worker leases a due row, commits, and only then calls Jira.
+**Creating once** (`src/tickets/`, for any caller). Jira documents no idempotency key for creating an issue, so the row comes first and the label finds the issue. The caller writes the row in its own transaction, under its name (`source`) and a `key` that gets one issue at most; a worker leases a due row, commits, and only then calls Jira. The caller is told the outcome in the transaction that records it, and puts it in the thread. The search asks for the label and `creator = currentUser()`, because a clone of the issue keeps its labels.
 
 | Outcome | Then |
 |---|---|
-| 429, or a `writes` stop | not created: tried again for a day; then given up, and the thread is told |
+| A `writes` stop | not created: waits for as long as the stop lasts, and the day of the next row starts again |
+| 429, 401 (a token being replaced), no connection | not created: tried again for a day, no sooner than `Retry-After` says; then `failed` |
 | Other 4xx | `failed`, with Jira's reason in the thread. The next firing tries again |
-| Timeout, 5xx, crash before the id was saved, lease lost | `unknown`: search for `moose-ref-<id>` at each poll for an hour, since Jira Cloud's search may lag by minutes [1]. Found: adopted |
-| Still not found | the thread is told that it may exist, with the label. A firing a day later searches once more, then files |
+| Timeout, 408, 5xx, crash before the id was saved, lease lost | `unknown`: search for `moose-ref-<id>` at each poll for an hour, since Jira Cloud's search may lag by minutes [1]. Found: adopted. A search that fails proves nothing and does not end the hour; after a day of them it ends as the next row |
+| Still not found | `unknown` for good; the thread is told that it may exist, with the label. A firing a day later searches once more, then files |
+
+`maxPerDay` counts the issues created in the last 24 hours, those that may have been, and those that wait. So a long stop does not end in more than one day's tickets, and over the limit no row is written.
 
 ## 5. Starting
 
@@ -118,7 +121,7 @@ A start refused in steps 2 to 4 is over: remove the label and add it again, as a
 
 - gates and publisher checks are the same; the requester is the Slack user of `startUsers`;
 - session and `origin` are the alert thread's. If it has a live change of the repository, the ticket gets the link and nothing starts;
-- results go to the thread and to a new reply target `{kind: "jira", issueId}`. Its sender ends each comment in a reference made from the idempotency key and looks for it after a lost answer, as the GitLab sender does;
+- results go to the thread and to the reply target `{kind: "jira", issueId}` (built; `channel` repeats the issue, so that each is paced by itself). Its sender ends each comment in a visible line `moose-ref-<hash of the idempotency key>`, since Jira hides nothing, and looks for its own comment that ends so after a lost answer. A `writes` stop holds a comment without using up its attempts;
 - the title is `Draft: OPS-12 <rule>: fix a false positive`; the commit names `OPS-12`; the description has the ticket's link and the replay table.
 
 **The prompt** says that the diagnosis may be wrong in its cause, its file and its remedy: confirm the cause in this repository first. Find where the rule is really defined, its other instances and the files generated from it. Use only settings the replay covers. Say how much later, or no longer, a real problem would fire. If the cause is not confirmed or lies elsewhere: "No change, because …". Today an empty patch is refused and the agent's words are dropped. For a ticket it ends as `no_change`: the ticket gets the agent's last message as unverified plain text and stays open for a person.
@@ -159,7 +162,7 @@ In the 14 days the ticket gets a comment for a false firing of the key, by the t
 
 | What happens | Result |
 |---|---|
-| Jira down | rows and starts wait; comments retry in the outbox. Triage is not affected |
+| Jira down | without a connection, rows and starts wait; a 5xx makes a row `unknown` (§4). Comments retry in the outbox. Triage is not affected |
 | O2 down | before filing: a day of retries (§2); at the start: it waits (§5); before the merge request: inconclusive (§6); in the watch: read again an hour later |
 | Data expired | at the start: refused (§5); before the merge request: inconclusive (§6) |
 | Job failed, timed out or refused by the publisher | the reason on the ticket and in the thread; add the label again |
@@ -169,15 +172,16 @@ In the 14 days the ticket gets a comment for a false firing of the key, by the t
 | Database down, or a Pod lost before the triage's row is written | nothing is filed or started; the next firing, or poll, does it |
 
 - **Untrusted text** reaches the triage, the ticket and the job, but cannot choose the project, repository, requester or start. At worst a job writes a wrong patch, and a person reviews a draft. A passed replay does not replace that review.
-- **Write controls.** Filing and the comments on repeated firings are `ticket` writes, so `gateJira` must cover them: a `writes` stop holds them, a change freeze does not. Both hold starting, sending back and publishing (`code`).
+- **Write controls.** Filing and the comments on repeated firings are `ticket` writes, behind `gateJira`: a `writes` stop holds them, a change freeze does not. Both hold starting, sending back and publishing (`code`).
 - **Merging may deploy.** Before phase 2, the project needs what [code changes](../code-changes.md#set-in-gitlab) asks for.
-- **Jira.** The account needs Browse projects, Create issues and, new, Add comments; Edit issues only from phase 4 [2]. To check live on Cloud [2] and Data Center [3]: that a `labels` item of the changelog holds the whole list, that a long changelog is not cut, and that the create screen has the Labels field.
+- **Jira.** The account needs Browse projects, Create issues and, new, Add comments; Edit issues only from phase 4 [2]. To check live on Cloud [2] and Data Center [3]: that a `labels` item of the changelog holds the whole list, that a long changelog is not cut, that the create screen has the Labels field, that `creator` can be searched, and that the wiki renderer shows character references as characters.
 
 ## 9. Data, metrics, configuration
 
 `code_changes` gains `ticket_id`, `replay` and `replay_attempts`. New tables, with `tenant_id` as in 029:
 
-- `rule_tickets`: key, state (`shadow`, `pending`, `creating`, `unknown`, `open`, `closed`, `failed`), lease, issue, stored text (redacted), rule settings (redacted) and replay, origin thread, triage record, last comment, last start, watch.
+- `rule_tickets`: key, state (`shadow`, and for a real ticket whether it is wanted, open or closed), its row in `tickets`, stored text (redacted), rule settings (redacted) and replay, origin thread, triage record, last comment, last start, watch. A unique index allows one live ticket per key.
+- `tickets` (built): one issue to create, for any caller: source, key (unique together), state (`pending`, `creating`, `unknown`, `created`, `failed`), lease, issue. A table of its own, because the module that creates issues knows no rules, and because a shadow row is one firing, not one ticket. Its text is emptied once the outcome is known; the row stays, since without it the same key would get a second issue.
 - `rule_firings`: rule key, alert id, firing (unique), onset, group labels, verdict, `rule_fault`, replay. Kept 180 days. The labels, and the firing's key that holds them, are not redacted: the replay selects by them.
 - `rule_overturns`: the firing's id and when a `triage again` that does not qualify was asked for and concluded, for a firing that had no row in `rule_firings` then. It stays beside a row made later. Kept 180 days.
 
@@ -215,8 +219,8 @@ All of it runs in the bot's process. The agent loop does not change, and triage 
 flowchart LR
     T["triage<br/>src/triage"] -- "TriageObserver:<br/>concluded, rated" --> P["policy<br/>src/rule-tickets"]
     P --> R["replay of an O2 rule<br/>src/rule-tickets/replay.ts"]
-    P --> C["creating an issue once<br/>src/tickets (1b)"]
-    P --> S["comments<br/>src/replies, a jira sender (1b)"]
+    P -. "next" .-> C["creating an issue once<br/>src/tickets"]
+    P -. "next" .-> S["comments<br/>src/replies, a jira sender"]
 ```
 
 | Part | Knows | Does not know |
@@ -224,7 +228,7 @@ flowchart LR
 | `src/triage` | that an observer may be told each full conclusion and each rating, and whether to ask for `rule_fault` | rules' tickets, Jira, `ruleTickets` |
 | `src/rule-tickets` | §2 and §4: what qualifies, the rule's key, what an open or closed ticket means | how O2 evaluates, how an issue is created once |
 | `replay.ts` | O2's rules and steps (§3) | tickets |
-| `src/tickets` (1b) | §4's "Creating once" for any caller: row, lease, reference label, search, stops, `maxPerDay` | alerts and rules |
+| `src/tickets` | §4's "Creating once" for any caller: row, lease, reference label, search, stops, `maxPerDay` | alerts and rules |
 
 - `TriageObserver` and the conclusion it is told are declared in `src/triage`; `src/rule-tickets` implements them. `src/server.ts` gives triage the observer when `ruleTickets` is on; the observer says that it needs `rule_fault`, so there is no second setting. An observer never throws, and triage waits for it for 5 seconds at most.
 - There is one observer. A list of them, or a workflow engine, waits for a second use.
@@ -240,7 +244,7 @@ flowchart LR
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
 | 1a. Shadow | `rule_fault`, keys, the three tables, the old rule's replay | each condition of §2 alone prevents a row; §3's example fires in the replay and not in an instant query; a per-series rule is judged by its last sample; an uncovered or unknown setting is refused by name; O2 down is not "does not fire"; a hostile 512-character name is matched in linear time; `off` leaves schema and prompts byte-identical | an SRE read two weeks of shadow rows and would have filed at least 80% of those that reproduced |
-| 1b. Tickets | filing, comments, `jira` sender | two replicas, a lost answer, 5xx and a crash each file one issue; every row of §4's tables; a stop; a channel that is not listed files and records nothing; markup, mentions and a secret in the model's text are harmless on both flavours | a reproduced false positive has one ticket, a second firing one comment |
+| 1b. Tickets | filing, comments (creating once and the `jira` sender are built) | two replicas, a lost answer, 5xx and a crash each file one issue; every row of §4's tables; a stop; a channel that is not listed files and records nothing; markup, mentions and a secret in the model's text are harmless on both flavours | a reproduced false positive has one ticket, a second firing one comment |
 | 2. Fixes | polling, starts, `no_change`, the runner's `rules`, the new rule's replay | every row of §6's table and §8's; a label by a non-SRE or by automation; an edited comment is left out; one job from two replicas; a crash, cancel or stop during the replay; no commit before a pass; a third failure ends it; a hostile expression is refused; a disabled rule does not pass; a revision by `@bot fix`; a Slack `fix` behaves as today | one ticket ends in a draft with the table, one in "no change", one in a failed replay without a merge request |
 | 3. Watch | §7 | the 14 days start only once the live rule is the replayed one; a restart across the deadline gives one result; a ticket closed early | a merged fix has its result on the ticket |
 | 4. Automatic label | `autofix.auto: true`, off by default | a start by Moose's own account is accepted only with `auto` | the conditions below hold |
@@ -266,10 +270,14 @@ flowchart LR
 
 ## Sources
 
-Read on 2026-12-30; nothing was tried on a live Jira.
+Read on 2026-12-30 and 31; nothing was tried on a live Jira.
 
 1. [Search and reconcile](https://developer.atlassian.com/cloud/jira/platform/search-and-reconcile/)
 2. [Cloud REST v3](https://developer.atlassian.com/cloud/jira/platform/rest/v3/intro/), its OpenAPI file
 3. [Data Center 9.17 REST v2](https://docs.atlassian.com/software/jira/docs/api/REST/9.17.0/)
 4. [OpenObserve](https://github.com/openobserve/openobserve), main branch: `src/core/src/alerts/mod.rs` and `dry_run.rs`, `src/promql/src/lib.rs`, `src/api/management/src/request/alerts/evaluate.rs`
 5. OpenObserve v1.3.0: `src/core/src/alerts/mod.rs` (the query of an alert), `src/api/search/src/promql/mod.rs` (`search`, always 400), `src/mcp/src/protocol.rs` (`Error <status>: <body>`), and promql-parser 0.11 (`check_ast_for_binary_expr`)
+6. [Rate limiting, Cloud](https://developer.atlassian.com/cloud/jira/platform/rate-limiting/): 429 with `Retry-After` in seconds; per issue, 20 writes in 2 seconds and 100 in 30
+7. [Adjusting your code for rate limiting, Data Center](https://confluence.atlassian.com/adminjiraserver/adjusting-your-code-for-rate-limiting-987143384.html): 429 with `retry-after`
+8. Comments: paged by `startAt`, `maxResults` and `total` in both APIs [2][3]. A text field takes 32,767 characters [by default](https://support.atlassian.com/jira/kb/how-to-resolve-the-exception-comatlassianjiraexceptionissuefieldscharacterlimitexceededexception)
+9. Wiki markup: [some emoticons cannot be escaped](https://jira.atlassian.com/browse/JRASERVER-27360); [a character reference as the workaround for a backslash](https://jira.atlassian.com/browse/JRASERVER-76901)
