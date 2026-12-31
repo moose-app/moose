@@ -1,6 +1,6 @@
 # Moose — Design 023: Human approvals
 
-Status: **proposed**; the base is built for one action, restarting a Deployment ([actions.md](../actions.md)) · Date: 2026-12-27 · Builds on: 014 §10 (the approval step), 017 §4 (identity checks), 019 §1 (PostgreSQL, inbox), 022 (service catalog) · First new user: 024 (API operations)
+Status: **proposed**; the base is built for one action, restarting a Deployment ([actions.md](../actions.md)) · Date: 2026-12-27 · Builds on: 014 §10 (the approval step), 017 §4 (identity checks), 019 §1 (PostgreSQL, inbox), 022 (service catalog) · First new user: 024 (API operations) · Amended by: [033](033-session-log.md) (proposed: §3, "After it ends")
 
 Moose can already propose restarting a Deployment, get it approved on a Slack card, have an executor run it once and record every step. More features need a person's yes: changes through a service's API, publishing a record, choosing between two clusters. This design makes the built module the **one** place where Moose waits for a person. A feature registers an action type; no feature builds its own approval.
 

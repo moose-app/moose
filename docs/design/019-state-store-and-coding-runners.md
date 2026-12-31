@@ -1,6 +1,6 @@
 # Moose — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below) · Amended by: [033](033-session-log.md) (proposed: §1's lease of runs, what a session's log holds)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003, 015 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below) · Amended by: [033](033-session-log.md) (proposed: §1's lease of runs, what a session's log holds in §2 and §3, Moose's own runs in §5)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
