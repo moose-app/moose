@@ -44,8 +44,8 @@ export interface NewMember {
   link?: string;
 }
 
-/** Whether the firing may join this open incident; `concluded` once its primary's triage ended. */
-export type MayJoin = (primary: Member, concluded: boolean) => Promise<boolean>;
+/** Whether the firing may join this open incident; `concluded` once its primary's triage ended. Asked in the join's transaction. */
+export type MayJoin = (primary: Member, concluded: boolean, tx: Tx) => Promise<boolean>;
 
 export interface Incidents {
   /**
@@ -124,7 +124,7 @@ export class PgIncidents implements Incidents {
       let primary: Member | undefined;
       for (const r of rows) {
         const p = member(r);
-        if (matches(p.alert) && (await mayJoin(p, r.concluded))) {
+        if (matches(p.alert) && (await mayJoin(p, r.concluded, tx))) {
           primary = p;
           break;
         }

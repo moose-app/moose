@@ -12,6 +12,7 @@ import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
+import { erasedNotice, SessionErased } from "../sessions/log.js";
 import { FOLLOW_UP_MISSING } from "../router/routes.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
 import type { DurableEntries } from "./durable.js";
@@ -199,12 +200,13 @@ export function createSlack(
       if (run && (run.failed !== undefined || run.signal.aborted)) throw err;
       // A stop or freeze is deliberate: keep it out of error alerts.
       if (isDeliberate(err)) log.info({ taskId: task.id, reason: err.reason }, "task refused");
+      else if (err instanceof SessionErased) log.info({ taskId: task.id }, "task left out: its session's content was deleted");
       else log.error({ err, taskId: task.id }, "task failed");
       // Let a retry of this event run again instead of dropping it as a duplicate.
       if (!run) await dedupe.forget(task.id);
       await safely(
         "reply",
-        () => notifier.reply(task.reply, err instanceof WriteRefused ? err.message : "Something went wrong handling that. It has been logged."),
+        () => notifier.reply(task.reply, err instanceof WriteRefused ? err.message : err instanceof SessionErased ? erasedNotice(task.text) : "Something went wrong handling that. It has been logged."),
         { eventId: task.id },
       );
     }

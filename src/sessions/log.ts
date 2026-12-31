@@ -5,6 +5,7 @@ import { pgTx } from "../db/index.js";
 import { DatabaseUnavailable } from "../db/tx.js";
 import { inboxRun } from "../inbox/context.js";
 import { redactJson } from "../integrations/redact.js";
+import { answerLang } from "../lang.js";
 import type { RunResult } from "../runs/types.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Job } from "../store/jobs.js";
@@ -34,6 +35,12 @@ export class SessionErased extends Error {
     this.name = "SessionErased";
   }
 }
+
+/** For the person whose request it was; in its language. */
+export const erasedNotice = (request: string): string =>
+  answerLang(request) === "zh"
+    ? "这个话题保存的内容在你提问之后被删除了，所以没有处理这条消息。如果仍然需要，请重新发送。"
+    : "This thread's stored content was deleted after you asked, so I left this out. Ask again if you still need it.";
 
 export interface RunSpec {
   /** Its name within its event: the same when the event is handled again. */
@@ -107,20 +114,31 @@ export class SessionLog {
     return !(await this.sessions.erased(tx, c.keys, new Date(c.at)));
   }
 
-  /** `asked` in a transaction of its own. */
-  stillAsked(c?: Cause): Promise<boolean> {
-    return this.o.db.transaction((tx) => this.asked(tx, c));
+  /**
+   * Holds the sessions of these keys. First in a transaction that attaches keys and then writes under one: the sessions of
+   * both have to be taken at once, or it deadlocks with a merge of the two or its undo.
+   */
+  async hold(tx: Tx, keys: readonly string[]): Promise<void> {
+    await this.sessions.holdAll(tx, keys);
   }
 
-  /** What somebody wrote, or an alert's post. `event` is the inbox event stored in this transaction. */
-  async message(tx: Tx, m: { event: string; key: string; dedupeKey: string; body: { [key: string]: Json }; visibility: Audience }): Promise<void> {
-    const { rows } = await pgTx(tx).query<{ at: Date }>("SELECT created_at AS at FROM inbox_events WHERE id = $1", [m.event]);
-    await this.write(tx, { key: m.key, kind: "message", body: m.body, visibility: m.visibility, dedupeKey: m.dedupeKey, askedAt: rows[0]!.at });
+  /** `asked` in a transaction of its own; true when the database cannot say. */
+  async stillAsked(c: Cause | undefined = cause.getStore()): Promise<boolean> {
+    return !c?.keys.length || (await this.attempt("check", (tx) => this.asked(tx, c))) !== false;
   }
 
   /**
-   * Records that a run of the event being handled starts. Undefined when the database does not take it: the run goes on
-   * unrecorded. SessionErased when it is not to run.
+   * What somebody wrote, or an alert's post. `event` is its inbox event, stored in this transaction or before; `askedAt`
+   * when that one was made from an earlier one.
+   */
+  async message(tx: Tx, m: { event: string; key: string; dedupeKey: string; body: { [key: string]: Json }; visibility: Audience; askedAt?: Date }): Promise<void> {
+    const askedAt = m.askedAt ?? (await pgTx(tx).query<{ at: Date }>("SELECT created_at AS at FROM inbox_events WHERE id = $1", [m.event])).rows[0]!.at;
+    await this.write(tx, { key: m.key, kind: "message", body: m.body, visibility: m.visibility, dedupeKey: m.dedupeKey, askedAt });
+  }
+
+  /**
+   * Records that a run of what is being handled starts. Undefined, and the run goes on unrecorded, when its thread has no
+   * session (it did not come through the inbox) or the database does not take it. SessionErased when it is not to run.
    */
   async start(spec: RunSpec): Promise<LoggedRun | undefined> {
     const c = cause.getStore() ?? { keys: [spec.key], at: new Date().toISOString() };
@@ -130,7 +148,9 @@ export class SessionLog {
     // Nothing goes on with a run that no event started, so it needs no name to be found by.
     const origin = c.event ? `${c.event.key}:${spec.name}` : randomUUID();
     const started = await this.attempt("start", async (tx) => {
-      if (!(await this.asked(tx, { ...c, keys }))) return "erased";
+      const held = await this.sessions.holdAll(tx, keys);
+      if (await this.sessions.erased(tx, keys, askedAt)) return "erased";
+      if (!held.has(spec.key)) return undefined;
       const { rows } = await pgTx(tx).query<{ id: string; epoch: number }>(
         `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at) VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, $8)
          ON CONFLICT (origin) DO UPDATE SET state = 'running', epoch = runs.epoch + 1, event_id = EXCLUDED.event_id, created_at = clock_timestamp(), ended_at = NULL
@@ -141,6 +161,11 @@ export class SessionLog {
     });
     if (started === "erased") throw new SessionErased();
     return started && { ...started, spec, askedAt, visibility };
+  }
+
+  /** The run was refused before it began: too many of the person's, or the Pod stops. */
+  async notStarted(run: LoggedRun | undefined): Promise<void> {
+    if (run) await this.attempt("end", (tx) => pgTx(tx).query("DELETE FROM runs WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch]));
   }
 
   /** Records how it ended. SessionErased when it was cancelled meanwhile: its answer is not to be posted. */
@@ -312,7 +337,7 @@ export class SessionLog {
         }
         const wait = err instanceof DatabaseUnavailable ? waits.shift() : undefined;
         if (wait === undefined) {
-          this.o.log.warn({ err, what }, "session log: a run's record was not written");
+          this.o.log.warn({ err, what }, "session log: the database did not take this; the run goes on without it");
           return undefined;
         }
         await delay(wait);

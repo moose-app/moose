@@ -34,6 +34,11 @@ import { evidenceUrl, type Shortener } from "./links.js";
 import type { TriageObserver } from "./observer.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
 import { inboxRun } from "../inbox/context.js";
+import { cause, type Cause } from "../sessions/cause.js";
+import { erasedNotice, SessionErased, type SessionLog } from "../sessions/log.js";
+import { slackPlace } from "../sessions/places.js";
+import { RECALL_NOTE } from "../sessions/recall.js";
+import { sessionKey } from "../store/sessions.js";
 import { FIRING_TTL_MS, isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
 import {
   citedIds,
@@ -47,8 +52,10 @@ import {
   renderIncidentMember,
   renderNoFirstLook,
   renderNoteView,
+  renderNotice,
   type Rating,
   renderPending,
+  renderStopped,
   renderTriage,
   renderUnavailable,
   renderUrgentJoin,
@@ -165,6 +172,8 @@ export interface TriageOptions {
   store?: ArtifactStore;
   /** The artifact store holding peer images (C5); absent means images cannot be posted. */
   files?: ArtifactStore;
+  /** With sessionLog.enabled: runs of alerts and questions that came through the inbox are recorded there. */
+  sessionLog?: SessionLog | undefined;
   /** Agent versions (skill packs) of the triage entry, kept with each record. */
   version?: string;
   /** Put the alert's context and the answer shown on the triage's root span (telemetry.captureContent). */
@@ -173,6 +182,24 @@ export interface TriageOptions {
   shorten?: Shortener;
   log: Pick<Logger, "info" | "warn" | "error">;
   now?: () => Date;
+}
+
+/** What a run is recorded as in the session log. */
+interface RunAs {
+  /** The thread it answers. */
+  thread: AlertThread;
+  route: "triage" | "triage-followup";
+  /** Its name within its event: the same when the event is handled again. */
+  name: string;
+  askedBy?: string;
+}
+
+/** A finished run, with the ledger its answer cites. */
+interface PhaseRun {
+  record: PhaseRecord;
+  ledger: Ledger;
+  answer: string;
+  peerImages?: PeerImage[];
 }
 
 /** Longest alert message text the model gets. */
@@ -399,6 +426,23 @@ export class TriageService {
 
   private now(): Date {
     return this.o.now?.() ?? new Date();
+  }
+
+  /** The workspace, for the session log; undefined without the log, or while Slack does not say. */
+  private async team(): Promise<string | undefined> {
+    return this.o.sessionLog && (inboxRun.getStore()?.team ?? (await this.o.sessionLog.places.team()));
+  }
+
+  /** The thread's session key and place, for the session log. */
+  private async logged(t: AlertThread): Promise<{ key: string; place: string } | undefined> {
+    const team = await this.team();
+    return team ? { key: sessionKey.slack(team, t.channel, t.ts), place: slackPlace(team, t.channel) } : undefined;
+  }
+
+  /** Why an alert's triage runs, whatever brings it about: its own post, not the event or the alert handled now. */
+  private causeOf(e: AlertEvent, team: string): Cause {
+    const event = cause.getStore()?.event;
+    return { keys: [sessionKey.alert(e.org, firingKey(e)), sessionKey.slack(team, e.channel, e.ts)], at: new Date(Number(e.ts) * 1000).toISOString(), ...(event && { event }) };
   }
 
   /**
@@ -761,6 +805,8 @@ export class TriageService {
       const r = replyOf(m, f.botUserId);
       return !!r && (!r.followUp || !r.answered);
     };
+    const at = await this.logged({ channel: f.channel, ts: f.threadTs });
+    const elsewhere = at ? await this.o.sessionLog!.recall(at.key, at.place) : [];
     const input: RunInput = {
       source: "triage",
       phase: "followup",
@@ -774,15 +820,24 @@ export class TriageService {
         ...(o.threadAlert && { thread_alert: alertContext(o.threadAlert) }),
         ...(message && { message: message.slice(0, MESSAGE_CHARS) }),
         triage: memoryContext(memory),
+        ...(elsewhere.length > 0 && { session: elsewhere }),
       },
-      notes: [...FOLLOW_UP_NOTES, FOLLOW_UP_LANGUAGE[lang], `The alert's org is ${e.org}; query it with the ${o.server}__ tools.`],
+      notes: [...FOLLOW_UP_NOTES, FOLLOW_UP_LANGUAGE[lang], `The alert's org is ${e.org}; query it with the ${o.server}__ tools.`, ...(elsewhere.length ? [RECALL_NOTE] : [])],
       mcp: { only: [o.server] },
       packs: this.packsOf(f.channel),
       ...(this.o.cfg.triage.requestedChain && { chain: this.o.cfg.triage.requestedChain }),
     };
     let refused: string | undefined;
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
-    const run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, prior, { refused: (why) => (refused = why) });
+    let run: PhaseRun | undefined;
+    try {
+      const as: RunAs = { thread: { channel: f.channel, ts: f.threadTs }, route: "triage-followup", name: "followup", askedBy: f.user };
+      run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, as, prior, { refused: (why) => (refused = why) });
+    } catch (err) {
+      if (!(err instanceof SessionErased)) throw err;
+      this.o.log.info(ctx, "triage: follow-up left out; its session's content was deleted");
+      return this.update(o.firing, { channel: f.channel, ts: f.threadTs }, replyTs, renderNotice(erasedNotice(f.text)));
+    }
     const answered = run && (run.record.state === "done" || run.record.state === "budget_exhausted") && run.answer.trim() ? run : undefined;
     // The memory as it is now: a follow-up that finished meanwhile may have added to it.
     const latest = answered ? ((await this.o.state.memory(o.firing)) ?? memory) : memory;
@@ -1060,21 +1115,26 @@ export class TriageService {
     const end: Omit<TriageSpanOutcome, "threads"> = { outcome: "failed", phases: {}, input: "", captureContent: this.o.captureContent ?? false };
     let threads = 0;
     let letGo: (() => Promise<void>) | undefined;
+    // Only O2's own posts are grouped: never a request, a follow-up or an alert split out.
+    let leads = run.incidentId;
     try {
+      // Before it can join, or be joined by, other alerts.
+      if (this.o.sessionLog && !(await this.o.sessionLog.stillAsked())) throw new SessionErased();
       await this.show(firing, own, 1, renderPending(lang));
       triageEvent(span, "reply.pending");
       this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key, traceId: spanTraceId(span) }, "triage started");
       const burst = run.burst && this.o.cfg.triage.burst.enabled;
       const waitedMs = burst ? await this.awaitBurst(firing) : 0;
-      // Only O2's own posts are grouped: never a request, a follow-up or an alert split out.
-      let leads = run.incidentId;
       if (run.burst && this.grouping) {
+        const team = await this.team();
         // Only a firing that is all of its burst joins another's incident, and its burst ends as it does, so none joins
         // it after. A primary keeps its burst open until the full run.
-        const mayJoin: MayJoin = async (primary, concluded) => {
+        const mayJoin: MayJoin = async (primary, concluded, tx) => {
           // A restart without Redis, or a Pod lost before the final reply, leaves nothing to list this alert in.
           const s = await this.o.state.snapshot(primary.firing);
           if (!s || (concluded && s.seq < FINAL_SEQ)) return false;
+          // Nor is there a conclusion to join once its content was deleted.
+          if (team && !(await this.o.sessionLog!.asked(tx, this.causeOf(primary.alert, team)))) return false;
           if (!burst) return true;
           const alone = async () => (await this.o.state.burst(firing)).members.length <= 1;
           if (!(await alone())) return false;
@@ -1125,7 +1185,8 @@ export class TriageService {
       const phases: Record<string, PhaseRecord> = {};
 
       const ids = { firing, record: key };
-      const first = await this.phase({ ...base, ...(chain && { chain }), notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids);
+      const as = (phase: string): RunAs => ({ thread: { channel: e.channel, ts: e.ts }, route: "triage", name: `${key}:${phase}`, ...(run.requestedBy && { askedBy: run.requestedBy }) });
+      const first = await this.phase({ ...base, ...(chain && { chain }), notes: notesFor(groups), phase: "first_look", question: questions.first, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids, as("first_look"));
       const firstGroups = groups;
       if (first) {
         phases.firstLook = first.record;
@@ -1182,6 +1243,7 @@ export class TriageService {
         },
         orgOf,
         ids,
+        as("full"),
         {},
         { ledger: fullLedger, ...(propose && { tools: () => () => [propose] }) },
       );
@@ -1266,8 +1328,18 @@ export class TriageService {
       await record();
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
     } catch (err) {
-      end.error = err instanceof Error ? err.message : String(err);
-      throw err;
+      if (!(err instanceof SessionErased)) {
+        end.error = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
+      end.outcome = "stopped";
+      this.o.log.info({ firing, record: key }, "triage: stopped; its session's content was deleted");
+      // As after no answer: the alerts that joined get their own triages.
+      if (leads) await this.concluded(leads, [], false);
+      await this.show(firing, own, FINAL_SEQ, renderStopped(lang));
+      await letGo?.();
+      letGo = undefined;
+      if (leads) this.background(this.disband(leads, firing), { firing });
     } finally {
       await letGo?.();
       endTriageSpan(span, { ...end, threads });
@@ -1407,9 +1479,11 @@ export class TriageService {
   private async disband(id: string, primary: string): Promise<void> {
     const i = await this.o.incidents!.get(id);
     if (i?.primary.firing !== primary) return;
+    const team = await this.team();
     for (const m of i.members) {
       const out = await this.o.incidents!.split(m.id);
-      if (out) this.background(this.triageAlone(out.member), { firing: m.firing });
+      if (!out) continue;
+      this.background(team ? cause.run(this.causeOf(m.alert, team), () => this.triageAlone(out.member)) : this.triageAlone(out.member), { firing: m.firing });
     }
   }
 
@@ -1454,7 +1528,7 @@ export class TriageService {
 
   /**
    * One full run over the incident as it is now; its answer replaces the conclusion and joins the record. False without
-   * an answer: the old conclusion, and what it covers, stay.
+   * an answer, or when the content of the incident's session was deleted: the old conclusion, and what it covers, stay.
    */
   private async reconclude(id: string): Promise<boolean> {
     const incidents = this.o.incidents!;
@@ -1473,7 +1547,8 @@ export class TriageService {
     // After the evidence the memory has, which follow-ups may cite.
     const ledger = new Ledger(orgOf, memory && { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) });
     const chain = this.chainOf(e, {}, incident.members);
-    const run = await this.phase(
+    const as: RunAs = { thread: { channel: e.channel, ts: e.ts }, route: "triage", name: `${key}:update:${incident.updates}` };
+    const update = () => this.phase(
       {
         source: "triage",
         ...(chain && { chain }),
@@ -1495,9 +1570,20 @@ export class TriageService {
       },
       orgOf,
       { firing, record: key },
+      as,
       {},
       { ledger },
     );
+    // It goes on from the conclusion, so it is the primary's, whichever alert brings it about.
+    const team = await this.team();
+    let run: PhaseRun | undefined;
+    try {
+      run = await (team ? cause.run(this.causeOf(e, team), update) : update());
+    } catch (err) {
+      if (!(err instanceof SessionErased)) throw err;
+      this.o.log.info({ firing, incident: id }, "triage: incident conclusion not updated; its session's content was deleted");
+      return false;
+    }
     // Never submitted (shutting down, rate limited): no attempt to count.
     if (!run) return false;
     const out = run.record.output;
@@ -1599,6 +1685,8 @@ export class TriageService {
     if (theirs.incident.id === mine.incident.id) return say("These two are one incident already.");
     if (theirs.incident.closed) return say("That alert's triage gave no answer: there is no conclusion to join.");
     const primary = theirs.incident.primary;
+    const team = await this.team();
+    if (team && !(await this.o.sessionLog!.stillAsked(this.causeOf(primary.alert, team)))) return say("That alert's stored content was deleted: there is no conclusion to join.");
     if (primary.alert.baseUrl !== mine.member.alert.baseUrl || primary.alert.org !== mine.member.alert.org) return say("Alerts of different O2 platforms or orgs can't be one incident.");
     const moved = [mine.incident.primary, ...mine.incident.members];
     if (moved.some((m) => m.alert.channel !== primary.alert.channel)) return say("Alerts of different channels stay apart: their readers may differ.");
@@ -1693,24 +1781,30 @@ export class TriageService {
 
   /**
    * One run with its own ledger (after `prior`'s entries, which the answer may cite too); undefined when it couldn't
-   * be submitted (queue full, shutting down).
+   * be submitted (queue full, shutting down). SessionErased when its session's content was deleted after it was asked.
    */
   private async phase(
     input: RunInput,
     orgOf: (server: string) => string | undefined,
     ctx: { firing: string; record: string },
+    as: RunAs,
     prior: ConstructorParameters<typeof Ledger>[1] = {},
     opts: { refused?: (why: string) => void; tools?: () => RunInput["runTools"]; ledger?: Ledger } = {},
-  ): Promise<{ record: PhaseRecord; ledger: Ledger; answer: string; peerImages?: PeerImage[] } | undefined> {
+  ): Promise<PhaseRun | undefined> {
     const ledger = opts.ledger ?? new Ledger(orgOf, prior);
     const runTools = opts.tools?.();
+    const at = await this.logged(as.thread);
+    const recorded =
+      at && (await this.o.sessionLog!.start({ name: as.name, work: "triage", route: as.route, ...(input.phase && { phase: input.phase }), ...(as.askedBy && { askedBy: as.askedBy }), ...at, private: false }));
     const submitted = this.o.runs.submit({ ...input, ...(runTools && { runTools }), annotateTool: ledger.annotate }, { toolEnd: (c) => ledger.record(c) });
     if (!submitted.ok) {
       this.o.log.warn({ ...ctx, phase: input.phase, sessionId: input.sessionId, code: submitted.code, why: submitted.message }, "triage run not started");
       opts.refused?.(submitted.message);
+      await this.o.sessionLog?.notStarted(recorded);
       return undefined;
     }
     const r = await submitted.run.result;
+    await this.o.sessionLog?.finish(recorded, r);
     const record: PhaseRecord = {
       runId: r.id,
       ...(r.traceId && { traceId: r.traceId }),

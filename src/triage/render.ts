@@ -408,6 +408,18 @@ export function renderUnavailable(lang: Lang): Rendered {
   return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
 }
 
+/** The alert's stored content was deleted while it was triaged, or before. */
+export function renderStopped(lang: Lang): Rendered {
+  return renderNotice(
+    lang === "zh"
+      ? "保存的内容已被删除，分诊已停止。@ 我发送 `triage again` 可以重新分诊。"
+      : "The triage was stopped, because its stored content was deleted. Mention me with `triage again` to triage it anew.",
+  );
+}
+
+/** One plain line in place of an answer. */
+export const renderNotice = (text: string): Rendered => ({ text, blocks: [context(text)] });
+
 /** Neither run answered: what is left is to say so. */
 export function renderFailed(reason: string, lang: Lang): Rendered {
   const t = LABELS[lang].failed(esc(cut(reason, 200)));

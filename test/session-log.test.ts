@@ -117,6 +117,7 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
   /** A message as its entry stores it: with its inbox event, in one transaction. */
   const say = (key: string, text: string, o: { event?: string; visibility?: Audience } = {}) =>
     tx(async (t) => {
+      await log.hold(t, [key]);
       const { sessionId } = await attach(t, sessions, [key]);
       const dedupeKey = o.event ?? `Ev${++events}`;
       const added = await inbox.add(t, { source: "slack", dedupeKey, sessionId, kind: "x", payload: {} });

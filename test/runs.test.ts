@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, expect, it, vi } from "vitest";
 import { compactToBudget, STUB } from "../src/runs/budget.js";
 import { contextPackage } from "../src/runs/degrade.js";
@@ -89,6 +90,16 @@ describe("RunManager", () => {
     await a.result;
     expect([b.state, c.state]).toEqual(["running", "queued"]);
     expect(aheads).toEqual([[0], [1, 0]]);
+  });
+
+  it("runs each run in the async context it was submitted in, also one that waited for another's slot", async () => {
+    const context = new AsyncLocalStorage<string>();
+    const seen: (string | undefined)[] = [];
+    const runner: AgentRunner = { run: async (input) => (await tick(), seen.push(`${input.sessionId}:${context.getStore()}`), ok()) };
+    const m = manager(runner, { concurrency: 1 });
+    const runs = ["s1", "s2"].map((s) => context.run(s, () => submitted(m, q(s))));
+    await Promise.all(runs.map((r) => r.result));
+    expect(seen).toEqual(["s1:s1", "s2:s2"]);
   });
 
   it("runs one run per session at a time, letting other sessions pass", async () => {

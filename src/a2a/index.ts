@@ -3,6 +3,7 @@ import type { AgentAnswer, ExtensionParts, SessionWaker } from "../app/extension
 import type { Config } from "../config/index.js";
 import type { Poller } from "../db/poll.js";
 import type { PeerRoute } from "../peers/contract.js";
+import type { SessionLog } from "../sessions/log.js";
 import { markdownToMrkdwn } from "../skills/kb-ask/index.js";
 import type { Transactor } from "../store/index.js";
 import { type A2aAgent, type A2aOutcome, type AskOptions, createAskAgent } from "./ask.js";
@@ -46,6 +47,8 @@ export function createA2a(o: {
   cfg: Config;
   db?: Transactor;
   sessions?: SessionWaker;
+  /** With sessionLog.enabled: nothing is waited for once the thread's content was deleted. */
+  sessionLog?: SessionLog | undefined;
   log: Logger;
   /** For tests: how a run waits. */
   clock?: Pick<AskOptions, "now" | "sleep">;
@@ -87,8 +90,11 @@ export function createA2a(o: {
         ...(late && {
           later: (t) =>
             late.db
-              .transaction((tx) => late.tasks.add(tx, t))
-              .then(() => true)
+              .transaction(async (tx) => {
+                if (o.sessionLog && !(await o.sessionLog.asked(tx))) return false;
+                await late.tasks.add(tx, t);
+                return true;
+              })
               .catch((err: unknown) => {
                 log.warn({ err: (err as Error).message, agent: t.agent }, "a2a: a late answer could not be waited for");
                 return false;

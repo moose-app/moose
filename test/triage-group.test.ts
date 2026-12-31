@@ -11,7 +11,9 @@ import { migrate } from "../src/db/migrate.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
+import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
+import { Places } from "../src/sessions/places.js";
 import type { AlertEvent } from "../src/triage/event.js";
 import { related } from "../src/triage/group.js";
 import { primaryClaim, PgIncidents, type Incidents } from "../src/triage/incidents.js";
@@ -226,11 +228,11 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
   });
   beforeEach(() => sql(url(), "DELETE FROM alert_incidents"));
 
-  function service(runs = fakeRuns(), cfg = config(), o: { state?: MemoryTriageState; incidents?: Incidents; store?: MemoryArtifactStore } = {}) {
+  function service(runs = fakeRuns(), cfg = config(), o: { state?: MemoryTriageState; incidents?: Incidents; store?: MemoryArtifactStore; sessionLog?: SessionLog } = {}) {
     const slack = fakeSlack();
     const state = o.state ?? new MemoryTriageState();
     const incidents = o.incidents ?? new PgIncidents(db, new PgSessions());
-    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), log: pino({ level: "silent" }) });
+    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), sessionLog: o.sessionLog, log: pino({ level: "silent" }) });
     const fire = async (e: AlertEvent) => {
       await t.onAlert(e);
       expect(await t.drain(5000)).toBe(true);
@@ -549,6 +551,64 @@ llm:
     expect(later.thread(b)[0]).toContain("triage.rate.up");
     await sql(url(), "UPDATE alert_incidents SET created_at = now() - interval '25 hours'");
     expect(await later.t.onSplit(buttons(s.thread(c)[0]!)[0]!, "U1", { channel: "C1" })).toContain("too old to split");
+  });
+
+  describe("with the session log", () => {
+    const silent = pino({ level: "silent" });
+    const key = (e: AlertEvent) => `alert:default:default/${e.alertId}/${e.groupKey}/${e.firingStartedAt}`;
+    const logged = (runs = fakeRuns()) => {
+      const slack = { channel: async (id: string) => ({ id, name: id, kind: "public" as const }), botWorkspace: async () => ({ teamId: "T1" }) };
+      const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent });
+      const s = service(runs, config(), { sessionLog });
+      /** An alert whose inbox event made its session. */
+      const arrive = async (e: AlertEvent) => {
+        await db.transaction((tx) => attach(tx, new PgSessions(), [key(e), `slack:T1:C1:${e.ts}`]));
+        await s.t.onAlert(e);
+      };
+      const erase = (e: AlertEvent) =>
+        db.transaction(async (tx) => sessionLog.erase(tx, { sessionId: (await new PgSessions().find(tx, key(e)))!, actor: "slack:U1", may: () => true, mayStop: () => true, event: `delete-${e.ts}`, askedAt: new Date() }));
+      return { ...s, arrive, erase, drain: async () => expect(await s.t.drain(5000)).toBe(true) };
+    };
+
+    it("starts nothing from an incident whose content was deleted: a later alert leads its own, a split one leaves it as it is", async () => {
+      const s = logged();
+      const [a, b, c] = [event("A40", { host: "h40" }), event("B40", { host: "h40" }, 30), event("C40", { host: "h40" }, 60)];
+      await s.arrive(a);
+      await s.drain();
+      await s.arrive(b);
+      await s.drain();
+      expect(s.thread(b)[0]).toContain("Grouped with");
+      expect(await s.erase(a)).toEqual({ entries: 3 });
+      const before = s.runs.inputs.length;
+      await s.arrive(c);
+      await s.drain();
+      expect(s.thread(c)[0]).toContain("triage.rate.up");
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["C40", "first_look"], ["C40", "full"]]);
+      await s.command(c, { op: "merge", channel: "C1", threadTs: a.ts });
+      expect(s.notices.at(-1)).toContain("stored content was deleted");
+      await s.command(b, { op: "split" });
+      expect(s.thread(b)[0]).toContain("triage.rate.up");
+      expect(s.runs.inputs.slice(before + 2).map((i) => ctx(i).alert.name)).toEqual(["B40", "B40"]);
+    });
+
+    it("stops the triage of an incident whose content is deleted, and says so in each of its alerts' threads", async () => {
+      const runs = fakeRuns();
+      const release = hold(runs, 1);
+      const s = logged(runs);
+      const [a, b] = [event("A41", { host: "h41" }), event("B41", { host: "h41" }, 30)];
+      await s.arrive(a);
+      await expect.poll(() => runs.inputs.length).toBe(1);
+      await s.arrive(b);
+      await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+      await s.erase(a);
+      release();
+      await s.drain();
+      for (const e of [a, b]) {
+        expect(s.thread(e)).toHaveLength(1);
+        expect(s.thread(e)[0]).toContain("The triage was stopped");
+      }
+      expect(runs.inputs).toHaveLength(1);
+    });
   });
 
   it("does not join an incident whose reply a restart lost, and joins a newer one", async () => {
