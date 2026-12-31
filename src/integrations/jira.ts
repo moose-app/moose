@@ -295,7 +295,8 @@ export class HttpJiraClient implements JiraApi {
     }
     if (!res.ok) {
       // Jira's field errors name what it refused (a label, an issue type).
-      let detail = text.slice(0, 300);
+      // Cleaned before it is cut: half a credential is not recognized.
+      let detail = this.clean(text.slice(0, 10_000)).slice(0, 300);
       try {
         const j = JSON.parse(text) as { errorMessages?: string[]; errors?: Record<string, string> };
         detail = [...(j.errorMessages ?? []), ...Object.entries(j.errors ?? {}).map(([k, v]) => `${k}: ${v}`)].join("; ") || detail;

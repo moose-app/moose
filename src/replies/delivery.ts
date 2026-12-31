@@ -188,7 +188,11 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
       const e = err instanceof SendError ? err : new SendError((err as Error).message, "unsure");
       if (e.outcome === "rejected") return failed(c, e.message);
       if (e.outcome === "rate_limited") return rateLimited(e, failed);
-      if (e.outcome === "held") return write((tx) => o.outbox.release(tx, lease, { retryAt: new Date(Date.now() + (o.heldMs ?? HELD_MS)), error: e.message, held: true }));
+      if (e.outcome === "held") {
+        // The whole channel waits, so that its oldest reply goes first afterwards.
+        const until = (lane().held = Math.max(lane().held, Date.now() + (o.heldMs ?? HELD_MS)));
+        return write((tx) => o.outbox.release(tx, lease, { retryAt: new Date(until), error: e.message, held: true }));
+      }
       if (e.outcome === "retry") return reply.attempts < MAX_ATTEMPTS ? again(e.message) : failed(c, e.message);
       // The lease is left to lapse: the next claim searches for the marker first.
       o.log.warn({ reply: reply.id, error: e.message }, "reply may or may not have been posted");

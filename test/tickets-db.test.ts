@@ -340,6 +340,35 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       expect(await row()).toMatchObject({ state: "unknown", lease: null });
     });
 
+    it("starts no creation while stopping, once the search has ended", async () => {
+      await request();
+      await sql("UPDATE tickets SET lost_at = now()");
+      let stopping = false;
+      const jiraApi: JiraApi = { ...api(), findByLabel: async () => void (stopping = true) };
+      await worker({ jira: jiraApi }).runDue(() => stopping);
+      expect(await row()).toMatchObject({ state: "pending", lost_at: expect.any(Date), lease: null });
+      expect(jira.writes).toBe(0);
+      await worker().runDue();
+      expect(await row()).toMatchObject({ state: "created" });
+    });
+
+    it("is searched for again a minute after a search that failed, however many went before", async () => {
+      await request();
+      await sql("UPDATE tickets SET state = 'unknown', lost_at = now(), tries = 9");
+      jira.searchStatus = 503;
+      await worker().runDue();
+      expect((await row()).due_at.getTime()).toBeLessThan(Date.now() + 61_000);
+    });
+
+    it("has an error without a credential that Jira's answer cuts off", async () => {
+      const echo = `${"x ".repeat(140)}${TOKEN}`;
+      const client = new HttpJiraClient(jira.settings, async () => new Response(echo, { status: 502 }));
+      await request();
+      await worker({ jira: client }).runDue();
+      expect((await row()).error).toContain("Jira answered 502");
+      expect((await row()).error).not.toContain(TOKEN.slice(0, 6));
+    });
+
     it("stores the text redacted, whatever is in it", async () => {
       const secret = ["abcd1234", "efgh5678", "ijkl"].join("");
       await request({ key: "k\0", summary: `a\nb token=${secret} ${"x".repeat(300)}`, description: [{ text: `token=${secret} \0 \ud800` }, { md: `password=${secret}` }] });
@@ -439,6 +468,23 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       await deliver();
       expect(await replies()).toMatchObject([{ state: "sent" }]);
       expect(jira.writes).toBe(2);
+    });
+
+    it("comes after an older one that a stop held too", async () => {
+      const id = await stop();
+      await add([{ text: "first" }]);
+      const d = replyDelivery({ db: dbs[0], outbox, senders: { jira: jiraReplySender(api()) }, holder: "p", log, heldMs: 600 });
+      const tick = async () => (await d.tick()).done;
+      await tick();
+      await new Promise((r) => setTimeout(r, 300));
+      await add([{ text: "second" }]);
+      await tick();
+      // The first is held once more, so by itself it would be due after the second.
+      await new Promise((r) => setTimeout(r, 350));
+      await tick();
+      await resume(id);
+      await vi.waitFor(async () => { await tick(); expect(comments()).toHaveLength(2); }, { timeout: 5000 });
+      expect(JSON.stringify(comments()[0]!.body)).toContain("first");
     });
 
     it("does not wait for another issue's backlog", async () => {

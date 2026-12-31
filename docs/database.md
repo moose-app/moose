@@ -353,7 +353,7 @@ Restore into a new, empty database, never over the live one.
    The same for a Jira issue still to be created: search for it first.
 
    ```sh
-   psql "$NEW_ADMIN_URL" -c "UPDATE tickets SET lost_at = now() WHERE state = 'pending'"
+   psql "$NEW_ADMIN_URL" -c "UPDATE tickets SET lost_at = now(), since = now() WHERE state IN ('pending', 'failed')"
    ```
 
 6. Point both Secrets at the new database, scale the bot up, check `moose_db_schema_ready` is 1, start the runners.

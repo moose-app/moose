@@ -531,7 +531,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // get agent.drainSec too, which the pod's grace period must cover.
     // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
     // period again, to a Pod that is not going away.
-    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , , extensionsDone, passesDone] = await Promise.all([
+    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , ticketsDone, extensionsDone, passesDone] = await Promise.all([
       slackEntry.drain(within(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
       runs?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
       routines?.drain(within(DRAIN_TIMEOUT_MS)) ?? true,
@@ -543,7 +543,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       durable?.worker.drain(within(runs ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)) ?? true,
       timers?.stop(),
       // Longer than a pass: a call to Jira cut short leaves a ticket nobody knows of, to be searched for.
-      ticketCreation && bounded(ticketCreation.stop(), within(DRAIN_TIMEOUT_MS)),
+      ticketCreation ? bounded(ticketCreation.stop(), within(DRAIN_TIMEOUT_MS)) : true,
       // With the drains, not after them: the grace period has no room for more. The database is still open.
       extensions.stop(),
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
@@ -571,6 +571,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     }
     if (!repliesDone) {
       log.warn("replies still being delivered after the drain timeout");
+      code = 1;
+    }
+    if (!ticketsDone) {
+      log.warn("a ticket still being created after the drain timeout; it will be searched for");
       code = 1;
     }
     if (!extensionsDone) code = 1;

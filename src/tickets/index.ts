@@ -37,7 +37,7 @@ export interface Settled {
 
 /**
  * Runs in the transaction that records the outcome. When it throws, the outcome is not recorded and is found again
- * later, so it may write but not call anyone.
+ * later, so it may write but not call anyone. The ticket's row is locked: see `request`.
  */
 export type OnSettled = (tx: Tx, s: Settled) => Promise<void>;
 
@@ -69,7 +69,8 @@ export class Tickets {
   /**
    * Asks for an issue in the caller's transaction. The same `source` and `key` again changes nothing, but for a failed
    * one, which is tried again with this text, and for one unknown for over a day, which is searched for once more and
-   * then created. Within `perDay` issues of the source in any 24 hours; those that wait count too.
+   * then created. Within `perDay` issues of the source in any 24 hours; those that wait count too. Call it before
+   * locking a row that `settled` writes: the other order can deadlock.
    */
   async request(tx: Tx, t: NewTicket, perDay: number): Promise<Requested> {
     const { source, key } = t;
@@ -89,20 +90,20 @@ export class Tickets {
 
   start(ms = POLL_MS): Poller {
     return poll("ticket creation", ms, async (stopped) => {
-      while (!stopped() && (await this.runDue()));
+      while (!stopped() && (await this.runDue(stopped)));
     }, this.o.log);
   }
 
   /** Works on the rows that are due; false when there is none. */
-  async runDue(): Promise<boolean> {
+  async runDue(stopped = () => false): Promise<boolean> {
     const sources = Object.keys(this.o.settled);
     if (!sources.length) return false;
     const due = await this.o.db.transaction((tx) => this.store.claim(tx, sources, AT_ONCE, LEASE_MS));
-    await Promise.all(due.map((t) => this.run(t).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends"))));
+    await Promise.all(due.map((t) => this.run(t, stopped).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends"))));
     return due.length > 0;
   }
 
-  private async run(t: Leased): Promise<unknown> {
+  private async run(t: Leased, stopped: () => boolean): Promise<unknown> {
     if (t.state === "creating") return this.create(t);
     let found: Awaited<ReturnType<JiraApi["findByLabel"]>>;
     try {
@@ -113,10 +114,12 @@ export class Tickets {
       this.o.log.warn({ ...this.ctx(t), error }, "ticket: search failed; trying again");
       const waited = t.state === "pending" ? t.sinceMs : t.lostMs;
       if (waited > DAY_MS) return this.settle(t, { state: "unknown", error });
-      return this.save(t, (tx) => this.store.search(tx, t, wait(err, t), error));
+      return this.save(t, (tx) => this.store.search(tx, t, Math.max(AGAIN_MS, retryAfter(err)), error));
     }
     if (found?.id) return this.settle(t, { state: "created", issue: { id: found.id, key: found.key } });
     if (t.state === "pending") {
+      // Shutdown has no time for another call.
+      if (stopped()) return this.save(t, (tx) => this.store.later(tx, t, 0, "Moose restarted", true));
       if (!(await this.o.db.transaction((tx) => this.store.creating(tx, t, LEASE_MS)))) return;
       return this.create({ ...t, state: "creating" });
     }
@@ -170,6 +173,8 @@ export class Tickets {
   }
 }
 
+const retryAfter = (err: unknown) => (err instanceof JiraError ? (err.retryAfterMs ?? 0) : 0);
+
 /** As long as Jira asks for, and longer with each try up to an hour. */
 const wait = (err: unknown, t: Leased) =>
-  Math.max(err instanceof JiraError ? (err.retryAfterMs ?? 0) : 0, Math.min(HOUR_MS, AGAIN_MS * 2 ** Math.min(t.tries - 1, 10)));
+  Math.max(retryAfter(err), Math.min(HOUR_MS, AGAIN_MS * 2 ** Math.min(t.tries - 1, 10)));
