@@ -255,6 +255,8 @@ export class PiAgentRunner implements AgentRunner {
     let lastTurn: LastTurn | undefined;
     let wrap: "steps" | "time" | "tokens" | undefined;
     let answered = false;
+    /** The model has answered here: `answered` is also set by answers from before the run went on. */
+    let heard = false;
     let streamed = "";
     // Effort of the request being made; the stream wrapper adds that effort's effortBody.
     let effortNow: Effort | undefined = step.effort;
@@ -410,7 +412,10 @@ export class PiAgentRunner implements AgentRunner {
           break;
         case "message_end": {
           const m = ev.message;
-          if (isAnswer(m)) counted(m);
+          if (isAnswer(m)) {
+            counted(m);
+            heard ||= stands(m);
+          }
           // A result is stored as its call ends, before the others of its turn.
           if (isResult(m) || !stands(m)) break;
           const blocks = isAnswer(m) && thinking.length > thoughts ? thinking[(thoughts = thinking.length) - 1]!.blocks : undefined;
@@ -601,7 +606,7 @@ export class PiAgentRunner implements AgentRunner {
       ctx.signal.removeEventListener("abort", onAbort);
       cleanup();
       if (outcome === "failure") lease.failure(failure);
-      else if (outcome === "success" || answered) lease.success();
+      else if (heard) lease.success();
       else lease.release();
     }
   }

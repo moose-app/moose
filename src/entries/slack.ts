@@ -496,9 +496,8 @@ export function createSlack(
 
   durable?.handle(
     async (task) => {
-      const route = await durable.route();
-      if (route && !stillAllowed(task.reply.channel, task.actor.id, task.dm)) return notifier.reply(task.reply, NOT_HERE);
-      return handleTask(task, route);
+      if (!stillAllowed(task.reply.channel, task.actor.id, task.dm)) return notifier.reply(task.reply, NOT_HERE);
+      return handleTask(task, await durable.route());
     },
     async (work, reply) => {
       const hooks = triage();

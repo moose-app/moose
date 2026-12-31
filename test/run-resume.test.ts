@@ -282,6 +282,25 @@ describe("a run that goes on", () => {
     expect(JSON.stringify(rest.journal.begin!.system)).toContain("in the new version");
   });
 
+  it("does not count answers from before as answers of the model it goes on with", async () => {
+    const s = { replies: [calls(["submit_output", { verdict: "real" }, "c1"])], input: { outputSchema: SCHEMA }, agent: plain };
+    const good: string[] = [];
+    const watched = () => {
+      const llmModels = createLlmModels(cfg(plain));
+      const pick = llmModels.policy.pick.bind(llmModels.policy);
+      llmModels.policy.pick = (...a) => {
+        const p = pick(...a);
+        return p && { ...p, lease: { success: () => void good.push("success"), failure: () => void good.push("failure"), release: () => void good.push("release") } as typeof p.lease };
+      };
+      return { llmModels };
+    };
+    const whole = await run({ ...s, replies: [...s.replies], opts: watched() });
+    const rest = await run({ ...s, replies: [], opts: watched(), journal: new Kept(whole.journal.cut(3)) });
+    expect(rest.requests).toBe(0);
+    expect(rest.out).toMatchObject({ output: { verdict: "real" } });
+    expect(good).toEqual(["success", "release"]);
+  });
+
   it("stores nothing of what an abort cut off, nor an answer that failed", async () => {
     const ac = new AbortController();
     const journal = new Kept();

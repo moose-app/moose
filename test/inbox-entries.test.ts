@@ -113,6 +113,17 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     expect(p.routed).toEqual([]);
   });
 
+  it("asks the allowlists again before a request that is handled again", async () => {
+    const p = start();
+    await p.mention("Ev1", "1796549900.000001", "slow");
+    await expect.poll(() => p.routed.length).toBe(1);
+    p.lose();
+    const q = start({ allowedUsers: ["U1"] });
+    await idle();
+    await expect.poll(async () => (await posts()).map((x) => x.text)).toEqual([expect.stringContaining("no longer open to you")]);
+    expect(q.routed).toEqual([]);
+  });
+
   it("asks the allowlists again before the work of a triage command or follow-up that is handled again", async () => {
     const state = new MemoryTriageState();
     const p = start({ state, during: (i) => (i.phase === "followup" ? new Promise(() => {}) : Promise.resolve()) });
