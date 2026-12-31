@@ -441,6 +441,13 @@ export class CallRefused extends Error {}
 /** The guard cut the answer, so it is not whole. */
 export class AnswerCut extends Error {}
 
+/** The tool answered an error; the message leaves out what it said. */
+export class ToolFailed extends Error {
+  constructor(readonly answer: string) {
+    super("the tool answered an error");
+  }
+}
+
 /** One call of an O2 tool by code, through the guard, traced. Throws on a refusal, a failure, or an answer `read` finds nothing in. */
 export async function askTool<T>(o: Pick<LiveOptions, "hub" | "captureContent">, call: { id: string; name: string; args: object }, read: (text: string) => T | undefined, signal: AbortSignal): Promise<T> {
   const { id, name } = call;
@@ -455,7 +462,7 @@ export async function askTool<T>(o: Pick<LiveOptions, "hub" | "captureContent">,
     if (!verdict.ok) throw new CallRefused(verdict.reason);
     const res = await tool.execute(id, args as never, signal);
     output = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
-    if ((res as { isError?: boolean }).isError) throw new Error("the tool answered an error");
+    if ((res as { isError?: boolean }).isError) throw new ToolFailed(output);
     const out = read(output);
     if (out === undefined) throw output.includes(CUT_NOTE) ? new AnswerCut("the answer is too long") : new Error("no result in the answer");
     spans.end({ id, isError: false, output });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { McpGuard } from "../src/guardrails/tools.js";
 import { outputValidator } from "../src/runs/output.js";
+import { mayKeep } from "../src/rule-tickets/index.js";
 import { readRule, replayRule, stepsOf, type Replay } from "../src/rule-tickets/replay.js";
 import { ruleKey, rulePart } from "../src/rule-tickets/rules.js";
 import { FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT } from "../src/triage/output.js";
@@ -47,6 +48,25 @@ ${ruleTickets && `ruleTickets: ${ruleTickets}`}
     ["a later phase's setting", "{ mode: shadow, project: OPS, channels: [C1], maxPerDay: 5 }", {}, /maxPerDay/],
   ])("refuses %s", (_what, yaml, o, message) => {
     expect(() => load(yaml, o)).toThrow(message);
+  });
+});
+
+describe("a channel's content", () => {
+  it.each([
+    ["public", true],
+    ["private", false],
+    ["dm", false],
+    // What Slack's reader says without groups:read.
+    ["unknown", false],
+  ] as const)("of a %s channel is kept without slack.allowPrivateChannels: %s, always with it", async (kind, off) => {
+    const slack = { channel: async (id: string) => ({ id, name: id, kind }) };
+    expect(await mayKeep({ slack: { allowPrivateChannels: false } }, slack, "C1")).toBe(off);
+    expect(await mayKeep({ slack: { allowPrivateChannels: true } }, slack, "C1")).toBe(true);
+  });
+
+  it("is not decided when Slack fails", async () => {
+    const slack = { channel: async () => Promise.reject(new Error("down")) };
+    await expect(mayKeep({ slack: { allowPrivateChannels: false } }, slack, "C1")).rejects.toThrow("down");
   });
 });
 
@@ -243,6 +263,11 @@ interface Asked {
   step: string;
 }
 
+/** An answer with `isError`. */
+class ToolError {
+  constructor(readonly text: string) {}
+}
+
 /** O2 behind the real guard, evaluating each step of the asked range. `raw`: what a rule with one alert per series is asked for. */
 function o2(o: { rule?: unknown; data?: (a: Asked, n: number) => unknown; guard?: McpGuard } = {}) {
   const g = o.guard ?? guard();
@@ -257,7 +282,11 @@ function o2(o: { rule?: unknown; data?: (a: Asked, n: number) => unknown; guard?
   };
   const tool = (name: string, answer: (args: any) => unknown) => ({
     name,
-    execute: async (_id: string, args: unknown) => ({ content: [{ type: "text", text: g.result(name, args, JSON.stringify(answer(args)), false).text }] }),
+    execute: async (_id: string, args: unknown) => {
+      const got = answer(args);
+      if (got instanceof ToolError) return { content: [{ type: "text", text: g.result(name, args, got.text, true).text }], isError: true };
+      return { content: [{ type: "text", text: g.result(name, args, JSON.stringify(got), false).text }] };
+    },
   });
   const tools = [
     tool("o2__tools_call", (args) => {
@@ -395,6 +424,54 @@ describe("the replay of a firing", () => {
     expect(points).toMatchObject({ outcome: "refused", refusals: [{ code: "guard", detail: expect.stringContaining("points per series") }] });
     expect(await replay(o2(), { alertId: "../x" })).toMatchObject({ outcome: "refused", refusals: [{ code: "alert_id" }] });
     expect(await replay(o2({ rule: rule({ pending_period_sec: 60 }) }))).toEqual({ outcome: "refused", refusals: [{ code: "pending_period", detail: "pending_period_sec" }] });
+  });
+
+  // As O2 v1.3.0's MCP server passes on its API's errors: 400 for every range query that fails.
+  const bad = (error: string) => `Error 400: ${JSON.stringify({ status: "error", errorType: "bad_data", error, trace_id: "t" })}`;
+
+  it.each([
+    ["a scalar expression", bad("comparisons between scalars must use BOOL modifier")],
+    ["a scalar expression with a group", bad("set operator 'and' not allowed in binary scalar expression")],
+    ["too many points", bad("too many points per series must be returned on the given, you can change the limit by ZO_METRICS_MAX_POINTS_PER_SERIES")],
+    ["an unknown function", bad("unknown function with name 'f'")],
+    ["another 4xx", "Error 422: no"],
+  ])("refuses a query that O2 rejects for good: %s", async (_what, text) => {
+    const got = await replay(o2({ data: () => new ToolError(text) }));
+    expect(got).toMatchObject({ outcome: "refused", refusals: [{ code: "o2_rejected", detail: `a query's answer: ${text}`.slice(0, 317) }] });
+  });
+
+  it.each([
+    ["a search timeout, which is a 400 too", bad("promql->search: search timeout")],
+    ["no querier", bad("no querier node found")],
+    ["an error that quotes the query", bad("node failed on: comparisons between scalars")],
+    ["a request timeout", "Error 408: slow"],
+    ["a rate limit", "Error 429: slow down"],
+    ["a refused sign-in", "Error 401: Unauthorized"],
+    ["no access", "Error 403: Forbidden"],
+    ["a 5xx", "Error 503: busy"],
+    ["no status", "Tool execution failed: the request timed out"],
+  ])("tries again after %s", async (_what, text) => {
+    expect(await replay(o2({ data: () => new ToolError(text) }))).toEqual({ outcome: "down", error: text });
+  });
+
+  it("refuses a rule that O2 no longer has, and tries again when its read fails", async () => {
+    expect(await replay(o2({ rule: new ToolError('Error 404: {"code":404,"message":"alert a1 not found"}') }))).toMatchObject({ outcome: "refused", refusals: [{ code: "o2_rejected", detail: expect.stringContaining("the rule: Error 404") }] });
+    expect(await replay(o2({ rule: new ToolError("Error 500: db") }))).toEqual({ outcome: "down", error: "the rule was not read: Error 500: db" });
+    // The status of the MCP endpoint itself, as src/mcp/hub.ts words it.
+    expect(await replay(o2({ rule: new Error("Data source o2 answered HTTP 413: too large. Do not send the same call again") }))).toMatchObject({ outcome: "refused" });
+    expect(await replay(o2({ rule: new Error("Data source o2 answered HTTP 400: no session. Do not send the same call again") }))).toMatchObject({ outcome: "down" });
+  });
+
+  it("reads a hostile error in linear time", async () => {
+    const started = performance.now();
+    await replay(o2({ data: () => new ToolError(`Error 400: ${'"error": '.repeat(100_000)}${" ".repeat(500_000)}`), guard: guard({}, 5_000_000) }));
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("replays a scalar expression with one alert per series, as O2 does", async () => {
+    const x = o2({ rule: rule({}, { promql: "scalar(up)", promql_multi_alert: true }), data: () => ({ data: { result: [{ metric: {}, values: [[1, "1"]] }] } }) });
+    expect(await replay(x)).toMatchObject({ outcome: "fires" });
+    expect(x.asked[0]!.query).toBe("(scalar(up)\n)");
   });
 
   it("waits for the last check's time when the others are silent", async () => {

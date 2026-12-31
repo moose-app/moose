@@ -190,6 +190,8 @@ const MAX_LINKED = 12;
  * paced first post and its link.
  */
 const MEMBER_GRACE_MS = 60_000;
+/** How long the final reply waits for ruleTickets. */
+const RULE_TICKETS_MS = 5_000;
 
 const NOTES = [
   "This answer goes to the alert's Slack thread through submit_output: code writes the message from it, so the skill's Slack form and its link rules don't apply.",
@@ -276,6 +278,12 @@ const asAlert = (m: Member): IncidentAlert => ({ memberId: m.id, name: m.alert.a
 const incidentContext = (members: readonly Member[]) => members.slice(0, MODEL_GROUPS).map((m) => ({ ...alertContext(m.alert) }));
 
 const burstKey = (e: Pick<AlertEvent, "baseUrl" | "org" | "alertId">) => `${e.baseUrl}|${e.org}/${e.alertId}`;
+
+/** When a person asked for this triage with `triage again` (onCommand's firing). */
+const askedAt = (firing: string): { asked?: number } => {
+  const ts = /#again:(\d+\.\d+)$/.exec(firing)?.[1];
+  return ts ? { asked: Number(ts) } : {};
+};
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
 
@@ -1264,18 +1272,23 @@ export class TriageService {
     }
   }
 
-  /** Called once the answer is remembered: a thread that `threads` misses finds it there (joinedLate). */
+  /**
+   * Called once the answer is remembered: a thread that `threads` misses finds it there (joinedLate). Tries that take
+   * longer than RULE_TICKETS_MS go on in the background.
+   */
   private async tellRuleTickets(e: AlertEvent, firing: string, record: string, out: TriageOutput, unread: Unread | undefined): Promise<void> {
     if (!this.o.ruleTickets) return;
     const others = (await this.o.state.threads(firing)).filter((t) => t.channel !== e.channel);
-    await this.o.ruleTickets.concluded({ event: e, record, out, unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others] });
+    const told = this.o.ruleTickets.concluded({ event: e, record, out, unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
+    this.background(told, { firing });
+    await Promise.race([told, sleep(RULE_TICKETS_MS)]);
   }
 
   /** Another thread of a firing that is triaged already: it may be the first in a channel ruleTickets lists. */
   private async joinedLate(e: AlertEvent, firing: string): Promise<void> {
     const m = await this.o.state.memory(firing);
     if (m?.shown !== "full" || !m.answer) return;
-    await this.o.ruleTickets!.concluded({ event: e, record: m.record, out: m.answer, unread: unreadNames(m.unread).length > 0, late: true });
+    await this.o.ruleTickets!.concluded({ event: e, record: m.record, out: m.answer, unread: unreadNames(m.unread).length > 0, late: true, ...askedAt(firing) });
   }
 
   private get fullSchema() {

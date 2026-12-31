@@ -58,7 +58,7 @@ It then waits 10 minutes. An incident update (`reconclude` in `src/triage/servic
 | fires | files or updates the ticket (§4) |
 | does not fire | no ticket; the thread is told that the diagnosis was not reproduced |
 | not possible: a rule §3 does not cover, or one that cannot be read | no ticket; the thread is told why |
-| O2 down or slow | tries again for a day, then as "not possible" |
+| O2 down or slow | tries again for a day after the last check became possible, then as "not possible" |
 
 ## 3. Replay
 
@@ -224,7 +224,7 @@ Startup refuses: a mode other than `off` without `database` and `triage.enabled`
 
 **Private GitLab.** `codeChanges` with `gitlab.via` is refused at startup today. Phase 2 there needs `publish` in the connector (027's third phase) and a `code` runner inside the network with `hosts: [gitlab]`; phases 1a and 1b need neither. GitHub is out: code changes publish to GitLab only.
 
-**As built, 1a**: a shadow row is one qualifying firing, not one rule, so that each is judged. A qualifying update does not restart the 10 minutes. The channel's privacy is checked when the triage ends, or when a listed channel gets the alert's post after that. A rating that the database cannot take for 6 seconds is lost, and a 👍 does not take back a 👎. A rule that is disabled when it is replayed is not covered. An answer O2 marks as partial counts as O2 down, and so does an alert that `GetAlert` cannot read.
+**As built, 1a**: a shadow row is one qualifying firing, not one rule, so that each is judged. A qualifying update does not restart the 10 minutes. The channel's privacy is checked when the triage ends, or when a listed channel gets the alert's post after that. A firing has one row however often it is triaged: conclusions are ordered by the `triage again` they come from and by time, so one that is saved late replaces nothing newer, and an incident update of the first triage never makes a row after `triage again`. One that does not qualify deletes the row whatever its channel, before Slack is asked about it. Ratings are kept per triage. The final reply waits 5 seconds at most for all this. A rating or such a conclusion that the database cannot take for 6 seconds is lost, and a 👍 does not take back a 👎. A rule that is disabled when it is replayed is not covered. An answer O2 marks as partial counts as O2 down, and so does an alert that `GetAlert` cannot read, unless O2 answers a 4xx such as 404. A failed range query is a 400 in O2 v1.3.0 whatever the cause, timeouts included, so only the texts of its PromQL parser and limits count as a refusal (`o2_rejected`). One of them is a scalar expression without per-series alerts: O2 accepts such a rule, but cannot evaluate it either [5].
 
 ## 12. Alternatives
 
@@ -247,3 +247,4 @@ Read on 2026-12-30; nothing was tried on a live Jira.
 2. [Cloud REST v3](https://developer.atlassian.com/cloud/jira/platform/rest/v3/intro/), its OpenAPI file
 3. [Data Center 9.17 REST v2](https://docs.atlassian.com/software/jira/docs/api/REST/9.17.0/)
 4. [OpenObserve](https://github.com/openobserve/openobserve), main branch: `src/core/src/alerts/mod.rs` and `dry_run.rs`, `src/promql/src/lib.rs`, `src/api/management/src/request/alerts/evaluate.rs`
+5. OpenObserve v1.3.0: `src/core/src/alerts/mod.rs` (the query of an alert), `src/api/search/src/promql/mod.rs` (`search`, always 400), `src/mcp/src/protocol.rs` (`Error <status>: <body>`), and promql-parser 0.11 (`check_ast_for_binary_expr`)

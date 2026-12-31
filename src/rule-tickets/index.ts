@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
 import { poll, type Poller } from "../db/poll.js";
 import { redact } from "../integrations/redact.js";
+import type { SlackReader } from "../integrations/slack.js";
 import type { Transactor } from "../store/index.js";
 import { firingKey, type AlertEvent } from "../triage/event.js";
 import type { TriageOutput } from "../triage/output.js";
@@ -27,10 +28,10 @@ const RETRY_MS = 5 * 60_000;
 const MAX_RETRY_MS = 3600_000;
 /** A row left longer, as with the mode off meanwhile: O2 may no longer have the data, which would look like "does not fire". */
 const STALE_MS = 2 * DAY_MS;
-/** Tries to save a rating, which nothing sends again. */
-const RATING_TRIES = 4;
+/** Tries to save what ends a row's wait: nothing sends it again. */
+const TRIES = 4;
 
-/** The triage's final reply waits for the record: Slack's client may wait out a rate limit for minutes. */
+/** Slack's client may wait out a rate limit for minutes. */
 const CHANNEL_MS = 5_000;
 
 /** Ratings that say the triage was wrong. */
@@ -48,18 +49,24 @@ export interface Conclusion {
   threads?: AlertThread[];
   /** `threads` joined after the triage had concluded: the firing is recorded unless it is already. */
   late?: boolean;
+  /** When `triage again` asked for this triage, in seconds; absent for the alert's own. */
+  asked?: number;
 }
 
 /** Whether the triage alone calls for a ticket (§2). That the alert is its incident's primary, the store checks. */
 export const qualifies = ({ event, out, unread }: Conclusion): boolean =>
   out.verdict === "false_positive" && out.confidence === "high" && out.rule_fault === "defect" && !!out.rule?.trim() && event.identity === "o2" && !unread;
 
+/** Whether the channel's content may be kept. A kind Slack does not tell counts as private. */
+export const mayKeep = async (cfg: { slack: Pick<Config["slack"], "allowPrivateChannels"> }, slack: Pick<SlackReader, "channel">, channel: string): Promise<boolean> =>
+  cfg.slack.allowPrivateChannels || (await slack.channel(channel)).kind === "public";
+
 export interface RuleTicketsOptions {
   cfg: Pick<Config, "ruleTickets" | "triage">;
   db: Transactor;
   /** The replay (replay.ts). */
   replay: (f: ReplayedFiring) => Promise<Replay>;
-  /** Whether slack.allowPrivateChannels lets the channel's content be kept. */
+  /** `mayKeep`. */
   allowed: (channel: string) => Promise<boolean>;
   /** The record name of a firing. */
   idOf: (e: AlertEvent) => string;
@@ -72,6 +79,7 @@ export class RuleTickets {
   private store = new PgRuleTickets();
   private tickets = new Map<string, number>();
   private replays = new Map<string, number>();
+  private saving = new Set<Promise<void>>();
 
   constructor(private o: RuleTicketsOptions) {}
 
@@ -81,62 +89,80 @@ export class RuleTickets {
     }, this.o.log);
   }
 
-  /** Never throws: the triage goes on without it, and the rule's next firing is another chance. */
-  async concluded(c: Conclusion): Promise<void> {
-    const { event, record } = c;
+  /**
+   * Never throws. One that qualifies is tried once: the rule's next firing is another chance. Any other may have to end
+   * a row's wait, so it is tried again, for longer than a reply should wait.
+   */
+  concluded(c: Conclusion): Promise<void> {
     // A thread someone asked about is no firing.
-    if (event.identity === "request") return;
+    if (c.event.identity === "request") return Promise.resolve();
+    // A late thread shows an answer of an unknown time: any other is newer.
+    const saving = this.conclude(c, c.late ? 0 : Date.now()).finally(() => this.saving.delete(saving));
+    this.saving.add(saving);
+    return saving;
+  }
+
+  private async conclude(c: Conclusion, at: number): Promise<void> {
+    const { event, record } = c;
     const good = qualifies(c);
     const listed = (c.threads ?? [event]).filter((t) => this.o.cfg.ruleTickets.channels.includes(t.channel));
-    if (!listed[0]) {
-      if (good && !c.late) count(this.tickets, "unlisted_channel");
-      return;
-    }
-    let ctx = { channel: listed[0].channel, ts: listed[0].ts, record };
+    if (!listed[0] && good && !c.late) count(this.tickets, "unlisted_channel");
+    // Only O2's alerts have rows that wait.
+    const overturns = !good && !c.late && event.identity === "o2";
+    const ctx = { ...(listed[0] && { channel: listed[0].channel, ts: listed[0].ts }), record };
     try {
-      const asked = await Promise.allSettled(listed.map((t) => inTime(this.o.allowed(t.channel))));
-      const at = listed[asked.findIndex((a) => a.status === "fulfilled" && a.value)];
-      if (!at) {
-        const failed = asked.find((a) => a.status === "rejected");
-        if (failed) throw failed.reason;
-        if (good) count(this.tickets, "private_channel");
-        this.o.log.warn(ctx, "rule ticket: the channel is private or cannot be seen, and slack.allowPrivateChannels does not allow it; nothing recorded");
-        return;
-      }
-      ctx = { ...ctx, channel: at.channel, ts: at.ts };
-      const key = safeKey(ruleKey(this.o.cfg.ruleTickets.rules, event));
-      const { out } = c;
-      const text = (s: string) => redact(s).text;
-      const answer = good && { summary: text(out.summary), cause: text(out.cause), rule: text(out.rule!), actions: out.actions.map((a) => ({ action: text(a.action), who: text(a.who) })) };
-      const id = this.o.idOf(event);
-      // Exact for O2's alerts: it finds the alert in its incident, and holds the group's labels, which are kept too.
-      const firing = event.identity === "o2" ? firingKey(event) : name(firingKey(event));
-      const done = await this.o.db.transaction((tx) =>
-        this.store.conclude(tx, { id, firing, record, ruleKey: key, alertName: name(event.alertName), event, channel: at.channel, ts: at.ts, late: c.late ?? false, verdict: out.verdict, ruleFault: out.rule_fault, ...(answer && { answer }) }, this.o.waitMs ?? WAIT_MS),
-      );
-      if (done === "known") return;
-      if (done !== "recorded") count(this.tickets, done);
-      this.o.log.info({ ...ctx, rule: key, verdict: out.verdict, ruleFault: out.rule_fault, result: done }, "rule ticket: firing recorded");
+      await tried(overturns ? TRIES : 1, async () => {
+        // Whatever the channel, and before Slack is asked about it.
+        if (overturns && (await this.o.db.transaction((tx) => this.store.overturn(tx, { id: this.o.idOf(event), asked: c.asked ?? 0, at })))) {
+          count(this.tickets, "dropped");
+          this.o.log.info(ctx, "rule ticket: dropped, a newer conclusion does not call for one");
+        }
+        if (listed[0]) await this.record(c, good, at, listed);
+      });
     } catch (err) {
       count(this.tickets, "error");
       this.o.log.error({ err, ...ctx, qualifies: good }, "rule ticket: firing not recorded");
     }
   }
 
+  private async record(c: Conclusion, good: boolean, at: number, listed: AlertThread[]): Promise<void> {
+    const { event, record, out } = c;
+    const asked = await Promise.allSettled(listed.map((t) => inTime(this.o.allowed(t.channel))));
+    const shown = listed[asked.findIndex((a) => a.status === "fulfilled" && a.value)];
+    if (!shown) {
+      const failed = asked.find((a) => a.status === "rejected");
+      if (failed) throw failed.reason;
+      if (good) count(this.tickets, "private_channel");
+      this.o.log.warn({ channel: listed[0]!.channel, ts: listed[0]!.ts, record }, "rule ticket: the channel is private or cannot be seen, and slack.allowPrivateChannels does not allow it; nothing recorded");
+      return;
+    }
+    const { channel, ts } = shown;
+    const key = safeKey(ruleKey(this.o.cfg.ruleTickets.rules, event));
+    const text = (s: string) => redact(s).text;
+    const answer = good && { summary: text(out.summary), cause: text(out.cause), rule: text(out.rule!), actions: out.actions.map((a) => ({ action: text(a.action), who: text(a.who) })) };
+    const id = this.o.idOf(event);
+    // Exact for O2's alerts: it finds the alert in its incident, and holds the group's labels, which are kept too.
+    const firing = event.identity === "o2" ? firingKey(event) : name(firingKey(event));
+    const done = await this.o.db.transaction((tx) =>
+      this.store.conclude(tx, { id, firing, record, ruleKey: key, alertName: name(event.alertName), event, channel, ts, late: c.late ?? false, asked: c.asked ?? 0, at, verdict: out.verdict, ruleFault: out.rule_fault, ...(answer && { answer }) }, this.o.waitMs ?? WAIT_MS),
+    );
+    if (done === "known") return;
+    if (done !== "recorded") count(this.tickets, done);
+    this.o.log.info({ channel, ts, record, rule: key, verdict: out.verdict, ruleFault: out.rule_fault, result: done }, "rule ticket: firing recorded");
+  }
+
   /** A person's rating of a triage; one that says it was wrong ends the wait. Never throws. */
   async rated(record: string, rating: string): Promise<void> {
     if (!AGAINST.has(rating)) return;
-    for (let i = 1; ; i++) {
-      try {
-        if (await this.o.db.transaction((tx) => this.store.rated(tx, record, rating))) {
-          count(this.tickets, "dropped");
-          this.o.log.info({ record, rating }, "rule ticket: dropped, a person rated the triage as wrong");
-        }
-        return;
-      } catch (err) {
-        if (i === RATING_TRIES) return this.o.log.error({ err, record, rating }, "rule ticket: rating not saved");
-        await new Promise((r) => setTimeout(r, i * 1000).unref());
+    // The reply may be up before its firing is saved.
+    await Promise.all(this.saving);
+    try {
+      if (await tried(TRIES, () => this.o.db.transaction((tx) => this.store.rated(tx, record, rating)))) {
+        count(this.tickets, "dropped");
+        this.o.log.info({ record, rating }, "rule ticket: dropped, a person rated the triage as wrong");
       }
+    } catch (err) {
+      this.o.log.error({ err, record, rating }, "rule ticket: rating not saved");
     }
   }
 
@@ -156,7 +182,7 @@ export class RuleTickets {
     else if (d.ageMs > STALE_MS) result = { outcome: "not_possible", reasons: ["not replayed in time"] };
     else {
       const r = await this.o.replay({ server, alertId: d.alertId, onset: d.onset, labels: d.labels });
-      if (r.outcome === "early") return this.o.db.transaction((tx) => this.store.retry(tx, d, Math.max(0, r.until.getTime() - Date.now())));
+      if (r.outcome === "early") return this.o.db.transaction((tx) => this.store.retry(tx, d, Math.max(0, r.until.getTime() - Date.now()), r.until));
       if (r.outcome === "down") {
         count(this.replays, "o2_down");
         if (d.ageMs < DAY_MS + (this.o.waitMs ?? WAIT_MS)) {
@@ -209,6 +235,18 @@ function safeKey(key: string): string {
 
 const TICKET_OUTCOME = { fires: "would_file", does_not_fire: "not_reproduced", not_possible: "not_possible" } as const;
 const SAYS = { fires: "would be filed", does_not_fire: "not filed, the replay does not reproduce the firing", not_possible: "not filed, the rule cannot be replayed" } as const;
+
+/** `run`, up to `tries` times, a second longer apart each time. */
+async function tried<T>(tries: number, run: () => Promise<T>): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (i >= tries) throw err;
+      await new Promise((r) => setTimeout(r, i * 1000).unref());
+    }
+  }
+}
 
 async function inTime<T>(p: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;

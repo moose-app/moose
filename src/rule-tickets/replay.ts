@@ -1,6 +1,6 @@
 import { compare, OPERATORS, REDACTED, SAFE_ID } from "../actions/verify.js";
 import { redact } from "../integrations/redact.js";
-import { AnswerCut, askTool, CallRefused, groupExpr, pastExpr, rangeQuery, type LiveOptions, type Series } from "../admission/live.js";
+import { AnswerCut, askTool, CallRefused, groupExpr, pastExpr, rangeQuery, ToolFailed, type LiveOptions, type Series } from "../admission/live.js";
 
 // Whether an alert's live rule reproduces a firing (docs/design/032 §3). Code reads the rule and judges it as O2 does:
 // it steps through the rule's whole period, where an instant query sees the last point only. It only reads.
@@ -25,6 +25,7 @@ export type RefusalCode =
   | "frequency"
   | "guard"
   | "labels"
+  | "o2_rejected"
   | "pending_period"
   | "period"
   | "query_type"
@@ -227,11 +228,30 @@ function parseRule(text: string): Obj | undefined {
 
 /** Text from O2 as it is stored and logged: redacted before it is cut, since half a secret passes. */
 const said = (v: unknown, max: number) => redact(String(v)).text.slice(0, max);
-const message = (err: unknown) => said(err instanceof Error ? err.message : err, 300);
+const answerOf = (err: unknown) => (err instanceof ToolFailed ? err.answer : err instanceof Error ? err.message : String(err));
+const message = (err: unknown) => said(answerOf(err), 300);
+
+// O2's MCP server answers "Error <status>: <body>", the hub "... answered HTTP <status>: <body>".
+const STATUS = /^(?:Error|Data source \S+ answered HTTP) (4\d\d): /;
+/** Say nothing about the call: O2's sign-in, a timeout, a rate limit. */
+const RETRIED = new Set(["401", "403", "408", "429"]);
+/**
+ * O2 v1.3.0 answers 400 to any range query that fails, its own timeouts too, so only what it says tells them apart: these
+ * are its PromQL parser's errors and its limits. One that is not listed is tried again. A rule whose expression is a scalar
+ * is here ("comparisons between scalars"): O2 cannot evaluate it either, unless it has one alert per series.
+ */
+const BAD_QUERY =
+  /"error":\s*"(?:comparisons between scalars|set operator '|binary expression must contain|vector matching only allowed|expected type |expected (?:at least |at most )?\d+ argument|unknown function with name|no expression found in input|invalid expression type|unclosed left parenthesis|unexpected (?:character|identifier|right|left)|subquery evaluates \d+ steps|too many points per series)/;
+
+function rejected(answer: string): boolean {
+  const status = STATUS.exec(answer)?.[1];
+  return !!status && (status === "400" ? BAD_QUERY.test(answer) : !RETRIED.has(status));
+}
 
 /** Asking again would not help. */
 function refusalOf(err: unknown, what: string): Refusal | undefined {
   if (err instanceof AnswerCut) return { code: "cut", detail: `${what} is too long (agent.toolOutputChars)` };
   if (err instanceof CallRefused) return { code: "guard", detail: message(err) };
+  if (rejected(answerOf(err))) return { code: "o2_rejected", detail: `${what}: ${message(err)}` };
   return undefined;
 }

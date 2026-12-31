@@ -34,10 +34,13 @@ It needs `database` (migrated), `triage.enabled`, and for each MCP server of `tr
    another channel first. A false positive of high confidence with a `defect` and a proposed rule change also gets a
    row in `rule_tickets`, with that channel and thread, unless a cluster was unread or the alert belongs to another
    one's incident.
-3. For 10 minutes, an incident update that no longer qualifies, or 👎, "real issue" or "wrong conclusion", deletes that
-   row. Then the live rule is replayed at the alert's onset and one frequency earlier and later.
+3. For 10 minutes, an incident update or a `triage again` that does not qualify, in whichever channel, or 👎, "real
+   issue" or "wrong conclusion" on the triage the row is from, deletes that row. After `triage again`, only that triage
+   can have a row: an update of the first one no longer makes one. Then the live rule is replayed at the alert's onset
+   and one frequency earlier and later.
 4. `outcome` is `fires` (would be filed), `does_not_fire` (the replay does not reproduce the firing) or `not_possible`,
-   with `reasons`. While O2 is down the row waits, for a day at most. A restart loses nothing.
+   with `reasons`. While O2 is down the row waits, for a day at most, counted from when the last check became
+   possible. A restart loses nothing.
 
 What would be filed, newest first (read-only; the model's text is unreviewed):
 
@@ -50,16 +53,20 @@ WHERE t.state = 'shadow' AND t.created_at > now() - interval '14 days'
 ORDER BY t.created_at DESC;
 ```
 
-`rating` shows a 👎 that came after the replay. The alert's name, `rule_key`, the model's text, `reasons` and the stored
-expression are redacted; where that changes a key, a short hash keeps different rules apart. **Not redacted**: the values
+`rating` shows a 👎 that came after the replay; `rule_firings.ratings` has one per triage of the firing. The alert's
+name, `rule_key`, the model's text, `reasons` and the stored expression are redacted; where that changes a key, a short hash keeps different rules apart. **Not redacted**: the values
 of `group_labels`, also part of `firing`, since the replay must select exactly that group; so whoever can read the tables
 sees them. A character PostgreSQL cannot store (NUL, half a surrogate pair) is stored as `U+FFFD`; when a group label had
 one, the rule is not replayed (`labels`).
 
 Known limits:
 
-- A 👎 is saved with four tries over about 6 seconds. If the database is away for longer, it is lost here (the log says
-  `rating not saved`) and the row stays.
+- A 👎, and an answer that should delete a row, are saved with four tries over about 6 seconds. If the database is away
+  for longer, they are lost here (the log says `rating not saved` or `firing not recorded`) and the row stays.
+- The final reply waits for the record for 5 seconds at most. A 👎 that another replica gets before the record is saved
+  does not count.
+- Of a triage in a channel that is not listed, only the time is stored. If it deletes a row, `rule_firings` keeps the
+  earlier verdict.
 - A 👍 does not take back an earlier 👎 or reason, not even the same person's: the row stays deleted.
 - A listed channel that gets its post after the triage ended is covered for 24 hours, and only while the triage state
   lasts (Redis, or the process without it). A 👎 given before that post does not count.
@@ -67,4 +74,7 @@ Known limits:
 Rows are deleted after 180 days. `/metrics` has
 `moose_rule_tickets_total{outcome}` (`waiting`, `dropped`, `would_file`, `not_reproduced`, `not_possible`,
 `unlisted_channel`, `private_channel`, `error`) and `moose_rule_replays_total{stage="ticket",outcome}`: `fires`,
-`does_not_fire`, `o2_down`, or why the rule is not covered, such as `cron`, `query_type` or `unknown_setting`.
+`does_not_fire`, `o2_down`, or why the rule is not covered, such as `cron`, `query_type`, `unknown_setting` or
+`o2_rejected`. That one means O2 refuses the rule's read or its query for good: the alert is deleted, say, or its
+expression is a scalar and it is not one alert per series. O2 v1.3.0 answers 400 to its own timeouts too, so a 400 counts only with a text that names a
+bad query or a limit; any other is tried again, like a 401, 403, 408, 429 or 5xx.

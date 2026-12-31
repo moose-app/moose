@@ -342,7 +342,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     expect((await tickets())[0]).toMatchObject({ outcome: null, tries: 1, lease: null });
     await t.runDue();
     expect((await tickets())[0]).toMatchObject({ outcome: null, tries: 2 });
-    await sql("UPDATE rule_tickets SET created_at = now() - interval '25 hours'");
+    await sql("UPDATE rule_tickets SET created_at = now() - interval '25 hours', ready_at = now() - interval '25 hours'");
     await t.runDue();
     expect((await tickets())[0]).toMatchObject({ outcome: "not_possible", reasons: ["O2 did not answer for a day: 503"] });
     // The wait grows from the configured one to an hour.
@@ -411,6 +411,130 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     expect((await firings())[0]).toMatchObject({ rating: "down" });
   });
 
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const flaky = (fails: number): RuleTicketsOptions["db"] => ({ transaction: (fn) => (fails-- > 0 ? Promise.reject(new Error("down")) : db.transaction(fn)) });
+
+  it("drops the wait of an overturned triage while Slack does not answer, and records the verdict once it does", async () => {
+    const c = conclusion();
+    await recorder().t.concluded(c);
+    let asked = 0;
+    const { t, metrics } = recorder([], { allowed: async () => (++asked === 1 ? Promise.reject(new Error("rate limited")) : true) });
+    const done = t.concluded({ ...c, out: output({ verdict: "real" }) });
+    await vi.waitFor(async () => expect(await tickets()).toEqual([]), { timeout: 900 });
+    expect(await firings()).toMatchObject([{ verdict: "false_positive" }]);
+    await done;
+    expect(await firings()).toMatchObject([{ verdict: "real" }]);
+    expect(metrics()).toEqual(['moose_rule_tickets_total{outcome="dropped"} 1']);
+  });
+
+  it("drops the wait of an overturned triage after the database came back", async () => {
+    const c = conclusion();
+    await recorder().t.concluded(c);
+    await recorder([], { db: flaky(2) }).t.concluded({ ...c, out: output({ confidence: "medium" }) });
+    expect(await tickets()).toEqual([]);
+  });
+
+  it("does not let a conclusion that is saved late replace a newer one", async () => {
+    const c = conclusion();
+    const late = recorder([], { db: flaky(1) }).t.concluded({ ...c, out: output({ verdict: "real" }) });
+    await pause(5);
+    await recorder().t.concluded({ ...c, out: output({ cause: "newer" }) });
+    await late;
+    expect(await tickets()).toMatchObject([{ answer: { cause: "newer" } }]);
+    expect(await firings()).toMatchObject([{ verdict: "false_positive" }]);
+    // `triage again` is newer than what the first triage said since, but creates no row against it.
+    const again = recorder([], { db: flaky(1) }).t.concluded({ ...c, record: "again", asked: 5, out: output({ verdict: "real" }) });
+    await pause(5);
+    await recorder().t.concluded(c);
+    await again;
+    expect(await tickets()).toEqual([]);
+    expect(await firings()).toMatchObject([{ record: "again", verdict: "real" }]);
+  });
+
+  it("keeps each triage's rating, and makes no row when the first triage is updated after `triage again`", async () => {
+    const { t } = recorder();
+    const c = conclusion();
+    const again = { ...c, record: "again", asked: 5 };
+    await t.concluded(c);
+    await t.rated(c.record, "down");
+    await t.concluded({ ...again, out: output({ verdict: "real" }) });
+    await t.concluded(c);
+    expect(await tickets()).toEqual([]);
+    expect(await firings()).toMatchObject([{ record: "again", verdict: "real", ratings: { [c.record]: "down", again: null } }]);
+
+    // The rating of the new answer, then an update of the first.
+    const d = conclusion();
+    const newer = { ...d, record: "newer", asked: 5 };
+    await t.concluded(d);
+    await t.concluded(newer);
+    expect(await tickets()).toMatchObject([{ record: "newer" }]);
+    await t.rated(d.record, "wrong");
+    expect(await tickets()).toHaveLength(1);
+    await t.rated("newer", "down");
+    await t.concluded(d);
+    expect(await tickets()).toEqual([]);
+    expect((await firings())[1]).toMatchObject({ rating: "down", ratings: { [d.record]: "wrong", newer: "down" } });
+    // An update that contradicts it still counts, and the new answer's rating with it.
+    await t.concluded({ ...d, out: output({ verdict: "real" }) });
+    await t.rated("newer", "real");
+    expect((await firings())[1]).toMatchObject({ record: d.record, verdict: "real", rating: "wrong", ratings: { newer: "real" } });
+  });
+
+  it("drops the wait when an update of the first triage contradicts `triage again`", async () => {
+    const { t } = recorder();
+    const c = conclusion();
+    await t.concluded(c);
+    await t.concluded({ ...c, record: "again", asked: 5 });
+    await t.concluded({ ...c, out: output({ verdict: "real" }) });
+    expect(await tickets()).toEqual([]);
+    await t.concluded(c);
+    expect(await tickets()).toEqual([]);
+  });
+
+  it("drops the wait for a contradicting answer in an unlisted channel, and stores nothing of it", async () => {
+    const { t, metrics } = recorder();
+    const c = conclusion();
+    await t.concluded(c);
+    const [before] = await firings();
+    const at = { threads: [{ channel: "C2", ts: "9.9" }], record: "elsewhere", asked: 5 };
+    await t.concluded({ ...c, ...at, out: output({ verdict: "real", summary: "secret" }) });
+    expect(await tickets()).toEqual([]);
+    const [{ asked_at, concluded_at, ...after }] = (await firings()) as [Record<string, unknown>];
+    expect({ ...before, asked_at, concluded_at }).toEqual({ ...after, asked_at, concluded_at });
+    expect(metrics()).toContain('moose_rule_tickets_total{outcome="dropped"} 1');
+    // The first triage's update does not bring it back.
+    await t.concluded(c);
+    expect(await tickets()).toEqual([]);
+  });
+
+  it("counts a rating given while the firing is still being saved", async () => {
+    let answer!: (v: boolean) => void;
+    const { t } = recorder([], { allowed: () => new Promise((r) => (answer = r)) });
+    const c = conclusion();
+    const saving = t.concluded(c);
+    const rated = t.rated(c.record, "down");
+    await pause(50);
+    answer(true);
+    await Promise.all([saving, rated]);
+    expect(await tickets()).toEqual([]);
+    expect(await firings()).toMatchObject([{ rating: "down" }]);
+  });
+
+  it("counts the day of tries and the limit of two days from when the last check became possible", async () => {
+    const { t } = recorder([{ outcome: "early", until: new Date() }, { outcome: "down", error: "503" }, fires]);
+    await t.concluded(conclusion());
+    await t.runDue();
+    // A frequency of three days.
+    await sql("UPDATE rule_tickets SET created_at = now() - interval '3 days'");
+    await t.runDue();
+    expect(await tickets()).toMatchObject([{ outcome: null, tries: 2 }]);
+    await t.runDue();
+    expect(await tickets()).toMatchObject([{ outcome: "fires" }]);
+    await sql("UPDATE rule_tickets SET outcome = NULL, due_at = now(), ready_at = now() - interval '49 hours'");
+    await t.runDue();
+    expect(await tickets()).toMatchObject([{ outcome: "not_possible", reasons: ["not replayed in time"] }]);
+  });
+
   it("deletes both after 180 days", async () => {
     const { t } = recorder();
     await t.concluded(conclusion());
@@ -423,7 +547,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   });
 
   /** A triage service whose full runs answer `outs` in order. */
-  function triage(outs: TriageOutput[], mode = "shadow") {
+  function triage(outs: TriageOutput[], mode = "shadow", o: { root?: AlertEvent; ruleTickets?: Pick<RuleTickets, "concluded" | "rated"> } = {}) {
     const cfg = config(mode);
     const inputs: RunInput[] = [];
     const posted: string[] = [];
@@ -439,13 +563,21 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     const slack = {
       reply: async (_c: string, _t: string, m: unknown) => `1796550000.${String(posted.push(JSON.stringify(m))).padStart(6, "0")}`,
       update: async (_c: string, _t: string, m: unknown) => void posted.push(JSON.stringify(m)),
-      message: async () => ({ text: "alert" }),
+      message: async () => ({
+        text: "alert",
+        ...(o.root && {
+          metadata: {
+            event_type: "o2_alert",
+            event_payload: { v: 1, org: o.root.org, alert_id: o.root.alertId, alert_name: o.root.alertName, group_key: o.root.groupKey, group_labels: o.root.groupLabels, firing_started_at: o.root.firingStartedAt, status: "firing", priority: 3, refire_count: 0, base_url: o.root.baseUrl },
+          },
+        }),
+      }),
       thread: async () => [],
       replies: async () => [],
       permalink: async () => "https://x.slack.com/archives/C1/p1",
       notice: async () => {},
     } as unknown as TriageSlack;
-    const { t: ruleTickets } = recorder([], { waitMs: 600_000 });
+    const ruleTickets = o.ruleTickets ?? recorder([], { waitMs: 600_000 }).t;
     const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), ...(mode !== "off" && { ruleTickets }), log: pino({ level: "silent" }) });
     const settled = async () => expect(await t.drain(5000)).toBe(true);
     return { t, inputs, posted, settled };
@@ -474,6 +606,35 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     expect(await tickets()).toEqual([]);
     expect(s.posted.join("\n")).not.toMatch(/OPS|ticket|replay/i);
   });
+
+  it("ends the wait on `triage again` in an unlisted channel, whatever the first triage says after it", async () => {
+    const e = event({ groupLabels: { host: "h9" } });
+    const s = triage([output(), output({ verdict: "real" }), output()], "shadow", { root: e });
+    await s.t.onAlert(e);
+    await s.settled();
+    expect(await tickets()).toHaveLength(1);
+    await s.t.onCommand({ channel: "C2", threadTs: "1796549001.000009", ts: "1796549500.000001", user: "U1", again: true });
+    await s.settled();
+    expect(await tickets()).toEqual([]);
+    await s.t.onAlert(event({ groupLabels: { host: "h9" } }));
+    await s.settled();
+    expect(s.inputs.filter((i) => i.phase === "full")).toHaveLength(3);
+    expect(await tickets()).toEqual([]);
+  });
+
+  it("posts the final reply after 5 s when the record takes longer, and a shutdown waits for the record", async () => {
+    let saved!: () => void;
+    const told = new Promise<void>((r) => (saved = r));
+    const s = triage([output({ summary: "The full answer" })], "shadow", { ruleTickets: { concluded: () => told, rated: async () => {} } });
+    const started = Date.now();
+    await s.t.onAlert(event());
+    await vi.waitFor(() => expect(s.posted.join()).toContain("The full answer"), { timeout: 10_000 });
+    expect(Date.now() - started).toBeGreaterThan(4500);
+    expect(Date.now() - started).toBeLessThan(8000);
+    expect(await s.t.drain(200)).toBe(false);
+    saved();
+    await s.settled();
+  }, 20_000);
 
   it("records a firing whose listed channel got its post second, while the triage ran or after it", async () => {
     const e = event({ channel: "C2" });

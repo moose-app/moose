@@ -20,8 +20,14 @@ CREATE TABLE rule_firings (
   group_labels jsonb NOT NULL,
   verdict text NOT NULL,
   rule_fault text,
-  -- A person's rating against the verdict: down, real or wrong.
+  -- When `triage again` asked for the newest triage; the epoch for the alert's own one.
+  asked_at timestamptz NOT NULL DEFAULT to_timestamp(0),
+  -- When the newest conclusion came. An older one that is saved late does not replace it.
+  concluded_at timestamptz NOT NULL DEFAULT now(),
+  -- A person's rating against the verdict of `record`: down, real or wrong.
   rating text,
+  -- The same for each run record this firing had, null while unrated.
+  ratings jsonb NOT NULL DEFAULT '{}',
   -- {outcome, reasons, checks} of the live rule's replay.
   replay jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -45,6 +51,8 @@ CREATE TABLE rule_tickets (
   -- When it is replayed next; while a replica replays it, when another may.
   due_at timestamptz NOT NULL,
   lease uuid,
+  -- When the last check became possible, if that was still to come: retries count from here.
+  ready_at timestamptz,
   tries int NOT NULL DEFAULT 0,
   -- Null until the replay is done.
   outcome text CHECK (outcome IN ('fires', 'does_not_fire', 'not_possible')),

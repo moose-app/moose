@@ -79,7 +79,7 @@ import type { SkillContext } from "./skills/types.js";
 import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, redisReady, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import type { SlackReader } from "./integrations/slack.js";
-import { RuleTickets } from "./rule-tickets/index.js";
+import { mayKeep, RuleTickets } from "./rule-tickets/index.js";
 import { replayRule } from "./rule-tickets/replay.js";
 import { ruleTicketRecords } from "./rule-tickets/store.js";
 import { recordKey, TriageService } from "./triage/service.js";
@@ -782,7 +782,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             cfg,
             db: database,
             replay: (f) => replayRule({ hub, captureContent: cfg.telemetry.captureContent }, f),
-            allowed: async (channel) => cfg.slack.allowPrivateChannels || (await slackReader!.channel(channel)).kind === "public",
+            allowed: (channel) => mayKeep(cfg, slackReader!, channel),
             idOf: (e) => recordKey(e),
             log,
           });
