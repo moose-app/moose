@@ -1,6 +1,6 @@
 # Moose — Design 006: Alert triage in the alert's Slack thread
 
-Status: **step 1 built** (§11), step 2's alert bursts and incident groups built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09 · Amended by: [034](034-platform-boundaries.md) (proposed: triage becomes an agent definition and a pack)
+Status: **step 1 built** (§11), step 2's alert bursts and incident groups built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09 · Amended by: [034](034-platform-boundaries.md) (proposed: triage becomes an agent definition and a pack), [036](036-investigation-workspace.md) (draft: §5, evidence from code)
 
 When an OpenObserve (O2) alert fires, the bot posts a first look in the alert's Slack thread within minutes and
 replaces it with a full triage when the investigation ends. It groups related alerts deterministically, remembers
