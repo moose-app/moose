@@ -1,7 +1,10 @@
+import { WebClient } from "@slack/web-api";
 import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { createWaker, wakeHandler, wakeKind } from "../src/app/wake.js";
-import { createDurableEntries } from "../src/entries/durable.js";
+import { loadConfig } from "../src/config/index.js";
+import { createDurableEntries, type DurableEntries } from "../src/entries/durable.js";
+import { createSlack } from "../src/entries/slack.js";
 import { InboxWorker } from "../src/inbox/index.js";
 import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 import type { Arrival } from "../src/peers/contract.js";
@@ -89,6 +92,27 @@ describe("going on with a request once another agent has answered", () => {
   });
 });
 
+describe("the Slack allowlists, when an answer comes", () => {
+  it("are asked again: neither a user nor a channel taken off them is run for; a DM has no channel to be on them", async () => {
+    // Bolt asks Slack who the token is as soon as it is made.
+    const api = vi.spyOn(WebClient.prototype, "apiCall").mockResolvedValue({ ok: true });
+    const goOn = vi.fn(async () => true);
+    const tried = async (slack: string, over: Partial<Arrival["thread"]["asked"]> = {}) => {
+      goOn.mockClear();
+      let arrived!: (id: string, a: Arrival) => Promise<boolean>;
+      const durable = { on: { slack: false, triage: false }, notifier: (n: Notifier) => n, handle: (_t: unknown, _d: unknown, f: typeof arrived) => void (arrived = f) } as unknown as DurableEntries;
+      const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => `slack: { ${slack} }`);
+      createSlack(cfg, log, () => ({ goOn }) as never, undefined, undefined, undefined, durable);
+      return [await arrived("e1", { ...arrival, thread: { ...arrival.thread, asked: { ...asked, ...over } } }), goOn.mock.calls.length];
+    };
+    expect(await tried("allowedChannels: [C1], allowedUsers: [U1]")).toEqual([true, 1]);
+    expect(await tried("allowedUsers: [U2]")).toEqual([false, 0]);
+    expect(await tried("allowedChannels: [C2]")).toEqual([false, 0]);
+    expect(await tried("allowedChannels: [C2]", { dm: true })).toEqual([true, 1]);
+    api.mockRestore();
+  });
+});
+
 describe("data fetched as the asker", () => {
   const dm = (text: string, thread?: string): Task => ({ id: "e", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "D1", threadTs: "1.1" }, triggerTs: "1.9", dm: true, botUserId: "UBOT", ...(thread && { thread: { ts: thread } }) });
   const held = message("1.2", "UBOT", "your invoices: 1, 2", { metadata: { event_type: "moose_asker_data", event_payload: {} } });
@@ -107,6 +131,8 @@ describe("data fetched as the asker", () => {
     await s.router.handle(dm("why so many?", "1.1"));
     expect(s.submitted[0]!.history!.map((t) => t.content).join()).toContain("your invoices");
     expect(s.submitted[0]).not.toHaveProperty("peers");
+    // That answer may repeat the data: it counts as well, should the first be deleted.
+    expect(s.reply.mock.calls[0]![3]).toBe("moose_asker_data");
     // Without it the same thread may ask.
     const clean = setup({ messages: [message("1.1", "U1", "my invoices?")] });
     await clean.router.handle(dm("why so many?", "1.1"));

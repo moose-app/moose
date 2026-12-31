@@ -495,7 +495,12 @@ export function createSlack(
       if ("command" in work) return hooks.onCommand(work.command);
       if (!(await hooks.onFollowUp(work.followUp))) await notifier.reply(reply, FOLLOW_UP_MISSING);
     },
-    (id, a) => router.goOn(id, a),
+    // The allowlists may have changed since the request.
+    async (id, a) => {
+      const { asked, channel } = a.thread;
+      const decision = authorize({ allowedChannels: asked.dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, asked.user);
+      return decision.ok && router.goOn(id, a);
+    },
   );
 
   return {

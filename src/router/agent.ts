@@ -195,7 +195,7 @@ export function agentRoute(
       const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
       // Other teams' agents: offered to every agent route, except where the run holds data fetched as the asker, its own
       // (a requester route) or in the thread before it. `contextKey` names the thread's session.
-      const mayAsk = !spec.requester && !c.messages.some(holdsAskerData);
+      const askerData = spec.requester || c.messages.some(holdsAskerData);
       const threadTs = task.reply.threadTs ?? task.triggerTs;
       const peerPlace: PeerPlace = {
         source: "slack",
@@ -224,7 +224,7 @@ export function agentRoute(
         question: redact(task.text).text,
         history: [...threadHistory(c, task), ...(arrival ? [{ role: "user" as const, content: fenceLateAnswer(cleanPeerText(arrival.text)) }] : [])],
         ...((spec.notes?.length || arrival) && { notes: [...(spec.notes ?? []), ...(arrival ? [ARRIVED_NOTE(arrival.from)] : [])] }),
-        ...(mayAsk && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
+        ...(!askerData && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
         packs: spec.packs,
         ...(spec.chain && { chain: spec.chain }),
         mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
@@ -259,7 +259,8 @@ export function agentRoute(
       } catch (err) {
         deps.log.warn({ err, taskId: task.id }, "answer blocks failed; sending text only");
       }
-      await say(fallback, blocks, spec.requester ? ASKER_EVENT : undefined);
+      // An answer that could draw on such data counts as holding it.
+      await say(fallback, blocks, askerData ? ASKER_EVENT : undefined);
       if (!privateReply && peerImages.length) {
         const target = { ...task.reply, threadTs: task.reply.threadTs ?? task.triggerTs };
         await postPeerImages({ images: peerImages, files: deps.files, notifier: deps.notifier, target, log: deps.log });
