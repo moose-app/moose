@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { ExtensionParts, SessionWaker } from "../app/extension.js";
+import type { AgentAnswer, ExtensionParts, SessionWaker } from "../app/extension.js";
 import type { Config } from "../config/index.js";
 import type { Poller } from "../db/poll.js";
 import type { PeerRoute } from "../peers/contract.js";
@@ -20,7 +20,7 @@ const IDLE_TICK_MS = 60_000;
 const routeNote = (displayName: string) =>
   `Answer the user's request by asking ${displayName} with ask_agent; keep the facts of its answer, say they come from it; if it needs input, ask the user for exactly that; if it fails, say so plainly.`;
 
-/** The post for an answer that came after its run. */
+/** The post for an answer that came after its run, where no run goes on with it. */
 export function lateText(a: LateAnswer): string {
   const zh = a.lang === "zh";
   // Escapes every `<`: nothing of the agent's can mention anyone or pose as a link.
@@ -32,9 +32,15 @@ export function lateText(a: LateAnswer): string {
     a.state === "input_required" ? (zh ? `*${name} 需要更多信息才能回答：*` : `*${name} needs more information to answer:*`)
     : zh ? `*${name} 的答复*（由该团队的 agent 给出，未经核实）：`
     : `*Answer of ${name}* (that team's agent, not verified):`;
-  const files = a.files ? (zh ? `\n\n（附带的 ${a.files} 个文件无法在此显示）` : `\n\n(${a.files === 1 ? "1 attached file" : `${a.files} attached files`} cannot be shown here)`) : "";
-  return `${head}\n${said}${files}`;
+  return `${head}\n${said}${filesNote(a)}`;
 }
+
+const filesNote = ({ files, lang }: LateAnswer): string =>
+  !files ? "" : lang === "zh" ? `\n\n（附带的 ${files} 个文件无法在此显示）` : `\n\n(${files === 1 ? "1 attached file" : `${files} attached files`} cannot be shown here)`;
+
+/** An answer is gone on with. What the agent asks is for a person, and a failure leaves nothing to go on with: both are posted. */
+const woken = (a: LateAnswer): string | AgentAnswer =>
+  a.state === "completed" && a.text.trim() ? { from: a.displayName, text: `${a.text}${filesNote(a)}`, post: lateText(a) } : lateText(a);
 
 export function createA2a(o: {
   cfg: Config;
@@ -99,7 +105,7 @@ export function createA2a(o: {
     ...(late && {
       start: () => void (poller = startLateTasks(late, agents.some((a) => a.cfg.lateAnswers) ? undefined : IDLE_TICK_MS)),
       stop: () => poller?.stop(),
-      onWake: async (w) => lateText(w.data as unknown as LateAnswer),
+      onWake: async (w) => woken(w.data as unknown as LateAnswer),
     }),
   };
 }

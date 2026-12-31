@@ -20,7 +20,7 @@ An agent that Moose cannot reach needs something that carries the call; that is 
 
 `a2a.agents.<name>` in the configuration ([example](../../config/moose.example.yaml)) gives runs the tool `ask_agent {agent, question}`:
 
-- **Where:** triage's full run, Slack agent routes and the O2 panel, as `entries` and the allowlists say. Never a route that reads data as the asker (`auth: requester`), whose data must not leave, and never a routine.
+- **Where:** triage's full run, Slack agent routes and the O2 panel, as `entries` and the allowlists say. Never a route that reads data as the asker (`auth: requester`), whose data must not leave, nor a later run in a thread that holds such an answer (a DM: it is marked, `src/replies/relayed.ts`). Never a routine.
 - **How much:** 4 questions a run, none twice, one at a time. A question may take `timeoutSec`, and at most what is left of the run less 10 seconds; under 15 seconds it is not sent.
 - **`mode: [delegate]`** also makes the agent a route of the router: a run whose only tool is `ask_agent` for it.
 - Later questions of one run go on in the conversation (`contextId`) the agent opened, and what it asked for goes to the task that asked (`taskId`). The next run in the thread starts a new conversation, so its question must say what it builds on.
@@ -33,14 +33,16 @@ Text and data parts are the answer, at most 16 KB. Files are not fetched, and th
 
 ## 4. Answers that come after the run
 
-An agent that reads code can take longer than a run lasts. With `lateAnswers: true` and a database, a question from a Slack thread that is still open at the run's end is not canceled. The run says that the answer will follow, and:
+An agent that reads code can take longer than a run lasts. With `lateAnswers: true` and a database, a question from a Slack thread that is still open at the run's end is not canceled. The run says what it has and that more follows, and:
 
-1. The task is kept in `a2a_tasks`: agent, task id, thread, language and deadline (`timeoutSec` from the question). Not the question.
+1. The task is kept in `a2a_tasks`: agent, task id, thread, the message that asked and the route that took it (ids only), language and deadline (`timeoutSec` from the question). Not the question.
 2. Every Pod looks for due tasks, each taken by one Pod at a time, and asks the agent every 15 seconds, for the first time after two minutes, so that the run's own reply comes first.
-3. The end is recorded and the thread woken in one transaction, so an answer is neither lost nor posted twice when a Pod stops in between.
-4. The post names the agent and says that its answer is not verified. It is marked (`src/replies/relayed.ts`), so that whoever reads the thread later, the router or a run, takes it for the agent's words and not for Moose's. An agent that fails or runs out of time is reported too: somebody was told to expect an answer. For the same reason tasks under way are followed to their end when `lateAnswers` is turned off or the agent is removed.
+3. The end is recorded and the thread woken in one transaction, so an answer is neither lost nor used twice when a Pod stops in between.
+4. **Moose goes on with the investigation.** The same route runs again for the same user, on the request as Slack has it now, with the thread so far and the agent's answer as untrusted text. It checks the answer with its own tools and posts what it makes of both. Such a run may ask agents again, but gets no further late answer: two agents must not keep each other busy when nobody asks.
+5. **When Moose cannot go on,** the agent's own words are posted: the route or the request is gone, the thread is no longer where the route answers, the asker's hourly limit is used up, or the run fails. The post names the agent and says that its answer is not verified. It is marked (`src/replies/relayed.ts`), so that whoever reads the thread later, the router or a run, takes it for the agent's words and not for Moose's.
+6. A question of the agent's, a failure and a timeout are posted too: the first is for a person to answer, and in the others somebody was told to expect an answer. For the same reason tasks under way are followed to their end when `lateAnswers` is turned off or the agent is removed.
 
-A message that is handled again after its Pod died asks again, so its question can be answered twice.
+A message that is handled again after its Pod died asks again, so Moose can go on with it twice.
 
 A private reply (`ephemeral`), the O2 panel and triage have no late answers: there is no thread that only the readers of the first answer can read, or the triage has given its verdict. There the task is canceled and reported as a timeout.
 

@@ -687,7 +687,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     log.info({ port: cfg.peerRelay.port, paths: Object.keys(dialInRoutes) }, "relay listening");
   }
   for (const { name, onWake } of extensions.wakes) {
-    inbox!.worker.handle(wakeKind(name), wakeHandler({ extension: name, onWake, outbox: new PgReplyOutbox(), sessions: new PgSessions(), team: workspace }));
+    inbox!.worker.handle(wakeKind(name), wakeHandler({ extension: name, onWake, outbox: new PgReplyOutbox(), sessions: new PgSessions(), team: workspace, goOn: durable!.storeArrival }));
   }
   const peerConsult = combineConsults(extensions.consults, log);
   if (jobQueue) {

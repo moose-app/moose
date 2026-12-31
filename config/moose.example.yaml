@@ -241,7 +241,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #       allowedChannels: []       # as for routes.<name>; not the O2 panel (drop o2 from entries to keep it out)
 #       allowedDmUsers: []
 #       timeoutSec: 1200          # 15-3600, from the question
-#       lateAnswers: false        # true: an answer that comes after the run is posted in the Slack thread; needs database
+#       lateAnswers: false        # true: Moose goes on in the Slack thread when an answer comes after the run; needs database
 # mcp:                            # MCP servers over Streamable HTTP (agent runs)
 #   servers:
 #     - name: o2                  # prefix of tool names <name>__<tool>; lowercase letters, digits and dashes

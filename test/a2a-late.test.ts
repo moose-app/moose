@@ -19,7 +19,7 @@ import type { Tx } from "../src/store/index.js";
 import { MemoryDatabase, MemoryInbox, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
-const thread = { channel: "C1", threadTs: "1.1" };
+const thread = { channel: "C1", threadTs: "1.1", asked: { route: "ops", user: "U1", ts: "1.1" } };
 
 describe("waking a thread", () => {
   /** An extension's waker, handler and a worker on the in-memory stores. */
@@ -30,7 +30,7 @@ describe("waking a thread", () => {
     const sessions = new MemorySessions(db);
     const worker = new InboxWorker({ db, inbox, holder: "pod", log: quiet, settleMs: 0, concurrency: 2, pollMs: 5 });
     const at: { team: string | undefined } = { team };
-    worker.handle(wakeKind("demo"), wakeHandler({ extension: "demo", onWake, outbox, sessions, team: async () => at.team, backoffMs: [5, 5, 5] }));
+    worker.handle(wakeKind("demo"), wakeHandler({ extension: "demo", onWake, outbox, sessions, goOn: async () => {}, team: async () => at.team, backoffMs: [5, 5, 5] }));
     worker.start();
     const waker = createWaker({ extension: "demo", inbox });
     const replies = () => db.transaction(async (tx) => outbox.list(tx, (await sessions.resolve(tx, "slack:T1:C1:1.1")).sessionId));
@@ -150,7 +150,7 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     await due();
   };
   const due = () => rows("UPDATE a2a_tasks SET next_check_at = now() - interval '1 second'");
-  const wakes = () => rows<{ payload: { data: LateAnswer } }>("SELECT payload FROM inbox_events");
+  const wakes = () => rows<{ payload: { data: LateAnswer; thread: object } }>("SELECT payload FROM inbox_events");
 
   it("asks until the task ends, then posts the answer once", async () => {
     let s: A2aState = { state: "working", taskId: "t1" };
@@ -175,7 +175,7 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     expect(client.get).toHaveBeenCalledTimes(2);
 
     const worker = new InboxWorker({ db, inbox: new PgInbox(), holder: "pod", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
-    worker.handle(wakeKind("a2a"), wakeHandler({ extension: "a2a", onWake: async (w) => lateText(w.data as unknown as LateAnswer), outbox: new PgReplyOutbox(), sessions: new PgSessions(), team: async () => "T1" }));
+    worker.handle(wakeKind("a2a"), wakeHandler({ extension: "a2a", onWake: async (w) => lateText(w.data as unknown as LateAnswer), outbox: new PgReplyOutbox(), sessions: new PgSessions(), goOn: async () => {}, team: async () => "T1" }));
     worker.start();
     await vi.waitFor(async () => expect(await rows("SELECT body FROM reply_outbox")).toHaveLength(1), 5000);
     await worker.drain(1000);
@@ -207,14 +207,21 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     try {
       const run = await on.peers!.consult.forRun({ place: { source: "slack", channel: "C1", user: "U1", lang: "en", thread } });
       const r: any = await run!.tools!({ softDeadline: Date.now() + 30_000 })[0]!.execute("1", { agent: "storage", question: "why?" });
-      expect(r.content[0].text).toContain("will be posted in this thread");
+      expect(r.content[0].text).toContain("go on with this request");
       state = "TASK_STATE_COMPLETED";
       await due();
       const off = parts(false);
       await off.start!();
       await vi.waitFor(async () => expect(await wakes()).toHaveLength(1), 5000);
       await off.stop!();
-      expect(await off.onWake!({ key: "k", thread, data: (await wakes())[0]!.payload.data as never, signal: new AbortController().signal })).toContain("the late truth");
+      const woken = (over: object = {}) => off.onWake!({ key: "k", thread, data: { ...data, ...over } as never, signal: new AbortController().signal });
+      const { data, thread: kept } = (await wakes())[0]!.payload;
+      expect(kept).toEqual(thread);
+      expect(await woken()).toEqual({ from: "Storage agent", text: "the late truth", post: expect.stringMatching(/Answer of Storage agent[^]*the late truth/) });
+      // Nothing to go on with: these are posted.
+      expect(await woken({ state: "input_required" })).toContain("needs more information");
+      expect(await woken({ state: "failed" })).toContain("could not answer");
+      expect(await woken({ text: " " })).toContain("could not answer");
       expect(on.metrics!().join("\n")).toContain('moose_a2a_tasks_total{agent="storage",outcome="late"} 1');
     } finally {
       server.close();

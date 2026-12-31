@@ -123,10 +123,16 @@ These are rules for the author. The migration account owns both sets of tables, 
 
 ## 7. Waking a thread
 
-A run cannot wait for hours, and a Pod does not live for ever. An extension that waits for something keeps it in a table of its own. When it ends, one transaction records the end and calls `ctx.sessions.wake(tx, { key, thread, data })`. `onWake` then gets the wake on some Pod, and what it returns is posted in the thread.
+A run cannot wait for hours, and a Pod does not live for ever. An extension that waits for something keeps it in a table of its own. When it ends, one transaction records the end and calls `ctx.sessions.wake(tx, { key, thread, data })`. `onWake` then gets the wake on some Pod, and returns one of these:
+
+- **A text:** it is posted in the thread.
+- **An agent's answer** (`{ from, text, post }`): Moose goes on with the request in the thread. The route that took it runs again with the answer as untrusted text, and posts its own (031 §4). `post` is posted instead when it cannot. This needs `thread` as `PeerPlace.thread` gave it, with `asked`; without that, `post` is posted.
+- **Nothing:** nothing happens.
+
+What holds for all of them:
 
 - The wake is stored in the inbox (019 §1) in that transaction, so it happens if and only if the end was recorded. A `key` used before changes nothing.
-- `onWake` may run more than once: when it throws (five more tries, over some 20 minutes; then the wake is dead and logged) or its Pod stops. Its text is posted once, by the reply outbox, in the transaction that completes the wake.
+- `onWake` may run more than once: when it throws (five more tries, over some 20 minutes; then the wake is dead and logged) or its Pod stops. Its text is posted once, by the reply outbox, in the transaction that completes the wake. A run that goes on is an inbox event of the thread's own, stored in that transaction: it takes its turn with the thread's messages, and is tried three more times.
 - Wakes of one thread are taken one after another. They have an inbox session of their own, so one that fails holds back no message of the thread's.
 - Take an extension out of the build only when no wake of its waits: without its handler they stay queued (`moose_inbox_oldest_queued_seconds`), and are cleared by hand ([database.md](../database.md)).
 - Post only what everyone in the thread may read. `PeerPlace.thread` is there only when the run's own answer goes to that thread.

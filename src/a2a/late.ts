@@ -25,8 +25,7 @@ export interface LateTask {
   id: string;
   agent: string;
   taskId: string;
-  channel: string;
-  threadTs: string;
+  thread: PeerThread;
   lang: "en" | "zh";
   /** By the database's clock. */
   overdue: boolean;
@@ -50,12 +49,11 @@ export interface LateTasks {
 
 export class PgLateTasks implements LateTasks {
   async add(tx: Tx, t: { agent: string; taskId: string; thread: PeerThread; lang: "en" | "zh"; deadlineAt: Date }) {
-    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, channel, thread_ts, lang, deadline_at, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now() + interval '2 minutes')", [
+    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, thread, lang, deadline_at, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, now() + interval '2 minutes')", [
       uuidv7(),
       t.agent,
       t.taskId,
-      t.thread.channel,
-      t.thread.threadTs,
+      JSON.stringify(t.thread),
       t.lang,
       t.deadlineAt,
     ]);
@@ -65,7 +63,7 @@ export class PgLateTasks implements LateTasks {
     const { rows } = await pgTx(tx).query<LateTask>(
       `UPDATE a2a_tasks SET next_check_at = now() + make_interval(secs => ${CLAIM_SEC})
        WHERE id IN (SELECT id FROM a2a_tasks WHERE ended_at IS NULL AND next_check_at <= now() ORDER BY next_check_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)
-       RETURNING id, agent, task_id AS "taskId", channel, thread_ts AS "threadTs", lang, deadline_at <= now() AS overdue`,
+       RETURNING id, agent, task_id AS "taskId", thread, lang, deadline_at <= now() AS overdue`,
     );
     return rows;
   }
@@ -132,7 +130,7 @@ async function check(o: LateOptions, t: LateTask): Promise<void> {
     : { ...about, state: "timeout", text: "" };
   const ended = await o.db.transaction(async (tx) => {
     if (!(await o.tasks.end(tx, t.id))) return false;
-    await o.sessions.wake(tx, { key: t.id, thread: { channel: t.channel, threadTs: t.threadTs }, data: { ...answer } });
+    await o.sessions.wake(tx, { key: t.id, thread: t.thread, data: { ...answer } });
     return true;
   });
   if (!ended) return;

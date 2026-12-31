@@ -10,6 +10,7 @@ import type { Notifier, Task } from "../task.js";
 import { agentAttrs, inSpan } from "../telemetry/spans.js";
 import { redact } from "../integrations/redact.js";
 import type { SlackMessage, SlackReader } from "../integrations/slack.js";
+import type { Arrival } from "../peers/contract.js";
 import { ALERT_EVENT_TYPE } from "../triage/event.js";
 import { hasTriageReply } from "../triage/service.js";
 import { recordRouteDecision } from "./metrics.js";
@@ -114,8 +115,8 @@ export class Router {
     }
   }
 
-  private async contextOf(task: Task): Promise<RouteContext> {
-    const messages = await this.messages(task);
+  private async contextOf(task: Task, read?: SlackMessage[]): Promise<RouteContext> {
+    const messages = read ?? (await this.messages(task));
     const triageChannel = !!task.thread && !task.dm && (this.d.triageChannels ?? []).includes(task.reply.channel);
     return {
       channel: task.reply.channel,
@@ -195,8 +196,44 @@ export class Router {
     throw new Error(`router returned invalid output twice: ${lastError}`);
   }
 
-  /** One trace per task: the routing call and the route's LLM calls or agent run are its children. */
   async handle(task: Task): Promise<void> {
+    return this.traced(task, (routed) => this.route(task, routed));
+  }
+
+  /**
+   * Goes on with a request in a thread now that another team's agent has answered what was asked for it. False when it
+   * cannot, or no answer came of it: nothing was posted. Throws to be tried again.
+   */
+  async goOn(id: string, a: Arrival): Promise<boolean> {
+    const { channel, threadTs, asked } = a.thread;
+    const { slack } = this.d;
+    const route = this.d.routes.find((r) => r.name === asked.route);
+    if (!route?.goOn || !slack) return false;
+    const messages = await slack.thread(channel, threadTs);
+    const request = messages.find((m) => m.ts === asked.ts && m.userId === asked.user);
+    if (!request) return false;
+    const mention = asked.botUserId && `@${await slack.userName(asked.botUserId)}`;
+    const task: Task = {
+      id,
+      source: "slack",
+      actor: { id: asked.user },
+      text: (mention ? request.text.replace(mention, "") : request.text).trim(),
+      reply: { kind: "slack", channel, threadTs },
+      triggerTs: asked.ts,
+      thread: { ts: threadTs },
+      ...(asked.dm && { dm: true }),
+      ...(asked.botUserId && { botUserId: asked.botUserId }),
+    };
+    const c = await this.contextOf(task, messages);
+    if (!route.available(c)) return false;
+    return this.traced(task, (routed) => {
+      routed(route.name);
+      return inSpan(`route ${route.name}`, { "moose.route": route.name, "moose.route.kind": route.kind }, () => route.goOn!(task, c, a));
+    });
+  }
+
+  /** One trace per task: the routing call and the route's LLM calls or agent run are its children. */
+  private async traced<T>(task: Task, fn: (routed: (route: string) => void) => Promise<T>): Promise<T> {
     const anchor = task.thread?.ts ?? task.triggerTs;
     const session = anchor && `${task.reply.channel}:${anchor}`;
     return inSpan(
@@ -214,7 +251,7 @@ export class Router {
         ...(session && { "gen_ai.conversation.id": session, "session.id": session }),
       },
       // moose.skill: the attribute's name before routes; kept for one release so saved queries keep working.
-      (span) => this.route(task, (route) => span.setAttributes({ "moose.route": route, "moose.skill": route })),
+      (span) => fn((route) => span.setAttributes({ "moose.route": route, "moose.skill": route })),
       { conversation: session || undefined, agent: task.source },
     );
   }

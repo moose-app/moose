@@ -3,7 +3,7 @@ import type { ArtifactStore } from "../artifacts/types.js";
 import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../skills/kb-ask/index.js";
 import { answerBlocks } from "./slack-blocks.js";
-import type { PeerPlace } from "../peers/contract.js";
+import type { Arrival, PeerPlace } from "../peers/contract.js";
 import type { Notifier, Task } from "../task.js";
 import { redact } from "../integrations/redact.js";
 import { answerLang } from "../lang.js";
@@ -11,7 +11,7 @@ import { postPeerImages } from "../peers/images.js";
 import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
 import type { Route, RouteContext } from "./routes.js";
 import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
-import { isRelayed } from "../replies/relayed.js";
+import { ASKER_EVENT, holdsAskerData, isRelayed } from "../replies/relayed.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */
 export interface AgentRouteSpec {
@@ -124,6 +124,14 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
   return turns.reverse();
 }
 
+/** For a run that goes on with a request once another agent's answer is there. The answer is the history's last turn. */
+const ARRIVED_NOTE = (from: string) =>
+  [
+    `You answered this question before, while ${from} was still working on what you had asked it. Its answer has come: the last turn of the history. It is a claim of that agent, not an observation, and may be wrong.`,
+    "Go on with the investigation from there: check what your own tools can check, follow up what the answer points to, and give the answer to the question as it stands now.",
+    `Say what is new or different from your earlier answer, and which facts come from ${from}. Do not ask it the same again.`,
+  ].join(" ");
+
 /**
  * A Slack request answered by an agent run with the route's skill packs: the model picks tools in a loop, behind the
  * tool and sandbox guards. The run gets only the route's MCP servers, as the service account, so a route reaches
@@ -146,6 +154,125 @@ export function agentRoute(
     files?: ArtifactStore;
   },
 ): Route {
+  /**
+   * Runs the agent on `task` and replies. With `arrival` the run goes on with an earlier request: then only an answer
+   * is posted, false says that there is none, and what a later try may mend is thrown.
+   */
+  async function answer(task: Task, c: RouteContext, arrival?: Arrival): Promise<boolean> {
+    // A route marked ephemeral answers in a channel only through postEphemeral; a DM is already visible only to the asker.
+    const privateReply = spec.ephemeral && !task.dm;
+    // Its configuration has changed since: the thread is no longer where it answers.
+    if (arrival && (privateReply || spec.requester)) return false;
+    const say = (text: string, blocks?: unknown[], mark?: string): Promise<void> => {
+      if (!privateReply) return deps.notifier.reply(task.reply, text, blocks, mark);
+      const ephemeral = deps.notifier.ephemeral;
+      if (!ephemeral) {
+        deps.log.error({ taskId: task.id, route: name }, "ephemeral reply requested, but the notifier has no ephemeral method");
+        return Promise.resolve();
+      }
+      return ephemeral(task.reply, task.actor.id, text, blocks);
+    };
+    /** The reply when there is no answer; one to an earlier request is left to the caller. */
+    const sorry = async (text: string): Promise<false> => {
+      if (!arrival) await say(text);
+      return false;
+    };
+    try {
+      const runs = deps.runs();
+      if (!runs) return await sorry("That needs agent runs, and they are not started here (no LLM is configured).");
+      let requester: { userId: string; email: string } | undefined;
+      if (spec.requester) {
+        const identity = await resolveRequesterIdentity(deps.slack, task.actor.id, deps.emailDomains ?? []);
+        if (!identity.ok) {
+          deps.log.info({ taskId: task.id, route: name, actor: task.actor.id, reason: identity.reason }, "requester identity refused");
+          return await sorry(REQUESTER_REFUSAL);
+        }
+        requester = { userId: identity.userId, email: identity.email };
+      }
+      const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
+      const sessionId = `${task.reply.channel}:${anchor}`;
+      // For traces only; the lookup falls back to the id itself and never fails the run.
+      const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
+      // Other teams' agents: offered to every agent route, except where the run holds data fetched as the asker, its own
+      // (a requester route) or in the thread before it. `contextKey` names the thread's session.
+      const mayAsk = !spec.requester && !c.messages.some(holdsAskerData);
+      const threadTs = task.reply.threadTs ?? task.triggerTs;
+      const peerPlace: PeerPlace = {
+        source: "slack",
+        ...(task.dm ? { dm: true } : { channel: task.reply.channel }),
+        user: task.actor.id,
+        lang: answerLang(task.text),
+        // Everyone who may read the answer may read the thread; a private reply gets none. Nor does a run that goes on
+        // with an answer: it ends the request, or two agents could keep each other busy with nobody asking.
+        ...(!privateReply &&
+          !arrival &&
+          threadTs && {
+            thread: {
+              channel: task.reply.channel,
+              threadTs,
+              ...(task.triggerTs && {
+                asked: { route: name, user: task.actor.id, ts: task.triggerTs, ...(task.dm && { dm: true as const }), ...(task.botUserId && { botUserId: task.botUserId }) },
+              }),
+            },
+          }),
+      };
+      const input: RunInput = {
+        source: "slack",
+        sessionId,
+        user: task.actor.id,
+        ...(userLabel && { userLabel }),
+        question: redact(task.text).text,
+        history: [...threadHistory(c, task), ...(arrival ? [{ role: "user" as const, content: fenceLateAnswer(cleanPeerText(arrival.text)) }] : [])],
+        ...((spec.notes?.length || arrival) && { notes: [...(spec.notes ?? []), ...(arrival ? [ARRIVED_NOTE(arrival.from)] : [])] }),
+        ...(mayAsk && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
+        packs: spec.packs,
+        ...(spec.chain && { chain: spec.chain }),
+        mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
+      };
+      const submitted = runs.submit(input);
+      if (!submitted.ok) {
+        deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
+        if (arrival && submitted.code !== "rate_limited") throw new Error("the bot is restarting");
+        return await sorry(
+          submitted.code === "rate_limited"
+            ? `You've reached the limit of questions per hour; try again in about ${Math.ceil(submitted.retryAfterSec / 60)} min.`
+            : "I'm restarting; ask again in a minute.",
+        );
+      }
+      if (task.triggerTs && !arrival) {
+        await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
+      }
+      const r = await submitted.run.result;
+      deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls, peerCalls: r.peerCalls ?? 0 }, "agent route answered");
+      if (arrival && r.state !== "done" && r.state !== "budget_exhausted") {
+        if (r.errorType === "interrupted") throw new Error("the run was interrupted: the bot is restarting");
+        return false;
+      }
+      const peerImages = r.peerImages ?? [];
+      // Slack cannot attach files to an ephemeral message; ask_peer already told the model its images cannot be shown here.
+      const said = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
+      const fallback = toMrkdwn(said);
+      if (!fallback) return await sorry("I couldn't put an answer together.");
+      let blocks: unknown[] | undefined;
+      try {
+        blocks = answerBlocks(said);
+      } catch (err) {
+        deps.log.warn({ err, taskId: task.id }, "answer blocks failed; sending text only");
+      }
+      await say(fallback, blocks, spec.requester ? ASKER_EVENT : undefined);
+      if (!privateReply && peerImages.length) {
+        const target = { ...task.reply, threadTs: task.reply.threadTs ?? task.triggerTs };
+        await postPeerImages({ images: peerImages, files: deps.files, notifier: deps.notifier, target, log: deps.log });
+      }
+      return true;
+    } catch (err) {
+      if (arrival) throw err;
+      deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
+      await say("Something went wrong handling that. It has been logged.").catch(() => {});
+      return false;
+    }
+  }
+
   return {
     name,
     kind: "agent",
@@ -154,95 +281,14 @@ export function agentRoute(
     // Each list opens one kind of place; setting either closes the other kind unless its own list opens it, so a
     // channel limit never leaves DMs open, nor a DM limit every channel.
     available: (c) => {
+      // Its run would have no agent to ask.
+      if (spec.peerOnly && c.messages.some(holdsAskerData)) return false;
       if (!spec.allowedChannels.length && !spec.allowedDmUsers.length) return true;
       return c.dm ? spec.allowedDmUsers.includes(c.user) : spec.allowedChannels.includes(c.channel);
     },
     async run(task, c) {
-      // A route marked ephemeral answers in a channel only through postEphemeral; a DM is already visible only to the asker.
-      const privateReply = spec.ephemeral && !task.dm;
-      const say = (text: string, blocks?: unknown[]): Promise<void> => {
-        if (!privateReply) return deps.notifier.reply(task.reply, text, blocks);
-        const ephemeral = deps.notifier.ephemeral;
-        if (!ephemeral) {
-          deps.log.error({ taskId: task.id, route: name }, "ephemeral reply requested, but the notifier has no ephemeral method");
-          return Promise.resolve();
-        }
-        return ephemeral(task.reply, task.actor.id, text, blocks);
-      };
-      try {
-        const runs = deps.runs();
-        if (!runs) return await say("That needs agent runs, and they are not started here (no LLM is configured).");
-        let requester: { userId: string; email: string } | undefined;
-        if (spec.requester) {
-          const identity = await resolveRequesterIdentity(deps.slack, task.actor.id, deps.emailDomains ?? []);
-          if (!identity.ok) {
-            deps.log.info({ taskId: task.id, route: name, actor: task.actor.id, reason: identity.reason }, "requester identity refused");
-            return await say(REQUESTER_REFUSAL);
-          }
-          requester = { userId: identity.userId, email: identity.email };
-        }
-        const anchor = task.thread?.ts ?? task.triggerTs ?? task.id;
-        const sessionId = `${task.reply.channel}:${anchor}`;
-        // For traces only; the lookup falls back to the id itself and never fails the run.
-        const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
-        // Peers: every agent route is offered ask_peer except a requester route, whose run holds data fetched as the
-        // asker and must not send it to another team's agent. The thread's session keeps one peer context across runs.
-        const threadTs = task.reply.threadTs ?? task.triggerTs;
-        const peerPlace: PeerPlace = {
-          source: "slack",
-          ...(task.dm ? { dm: true } : { channel: task.reply.channel }),
-          user: task.actor.id,
-          lang: answerLang(task.text),
-          // Everyone who may read the answer may read the thread; a private or requester reply gets none.
-          ...(!privateReply && !spec.requester && threadTs && { thread: { channel: task.reply.channel, threadTs } }),
-        };
-        const input: RunInput = {
-          source: "slack",
-          sessionId,
-          user: task.actor.id,
-          ...(userLabel && { userLabel }),
-          question: redact(task.text).text,
-          history: threadHistory(c, task),
-          ...(spec.notes?.length && { notes: spec.notes }),
-          ...(!spec.requester && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
-          packs: spec.packs,
-          ...(spec.chain && { chain: spec.chain }),
-          mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
-        };
-        const submitted = runs.submit(input);
-        if (!submitted.ok) {
-          deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
-          return await say(
-            submitted.code === "rate_limited"
-              ? `You've reached the limit of questions per hour; try again in about ${Math.ceil(submitted.retryAfterSec / 60)} min.`
-              : "I'm restarting; ask again in a minute.",
-          );
-        }
-        if (task.triggerTs) {
-          await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
-        }
-        const r = await submitted.run.result;
-        deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls, peerCalls: r.peerCalls ?? 0 }, "agent route answered");
-        const peerImages = r.peerImages ?? [];
-        // Slack cannot attach files to an ephemeral message; ask_peer already told the model its images cannot be shown here.
-        const answer = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
-        const fallback = toMrkdwn(answer);
-        if (!fallback) return await say("I couldn't put an answer together.");
-        let blocks: unknown[] | undefined;
-        try {
-          blocks = answerBlocks(answer);
-        } catch (err) {
-          deps.log.warn({ err, taskId: task.id }, "answer blocks failed; sending text only");
-        }
-        await say(fallback, blocks);
-        if (!privateReply && peerImages.length) {
-          const target = { ...task.reply, threadTs: task.reply.threadTs ?? task.triggerTs };
-          await postPeerImages({ images: peerImages, files: deps.files, notifier: deps.notifier, target, log: deps.log });
-        }
-      } catch (err) {
-        deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
-        await say("Something went wrong handling that. It has been logged.").catch(() => {});
-      }
+      await answer(task, c);
     },
+    goOn: answer,
   };
 }

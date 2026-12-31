@@ -6,9 +6,8 @@ CREATE TABLE a2a_tasks (
   -- The agent's name in the configuration, and the task's id there.
   agent text NOT NULL,
   task_id text NOT NULL,
-  -- Where the answer is posted.
-  channel text NOT NULL,
-  thread_ts text NOT NULL,
+  -- The Slack thread, and the request in it to go on with: ids only (PeerThread, src/peers/contract.ts).
+  thread jsonb NOT NULL,
   lang text NOT NULL CHECK (lang IN ('en', 'zh')),
   deadline_at timestamptz NOT NULL,
   next_check_at timestamptz NOT NULL DEFAULT now(),
