@@ -20,6 +20,7 @@ import { RuleTickets, type RuleTicketsOptions } from "../src/rule-tickets/index.
 import type { Replay } from "../src/rule-tickets/replay.js";
 import { PgRuleTickets, ruleTicketRecords } from "../src/rule-tickets/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
+import type { Tx } from "../src/store/index.js";
 import type { AlertEvent } from "../src/triage/event.js";
 import { PgIncidents } from "../src/triage/incidents.js";
 import type { Conclusion, TriageObserver } from "../src/triage/observer.js";
@@ -107,7 +108,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await c.end();
   });
-  beforeEach(() => sql("DELETE FROM rule_tickets; DELETE FROM rule_firings; DELETE FROM alert_incidents"));
+  beforeEach(() => sql("DELETE FROM rule_tickets; DELETE FROM rule_firings; DELETE FROM rule_overturns; DELETE FROM alert_incidents"));
 
   /** The recorder with a replay that answers `plan`, one after the other; nothing waits unless `waitMs` is given. */
   function recorder(plan: (Replay | (() => Promise<Replay>))[] = [], o: Partial<RuleTicketsOptions> = {}) {
@@ -121,6 +122,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   const conclusion = (e = event(), out: Partial<TriageOutput> = {}, over: Partial<Conclusion> = {}): Conclusion => ({ event: e, record: recordKey(e), out: output(out), unread: false, ...over });
   const tickets = () => sql("SELECT * FROM rule_tickets ORDER BY created_at");
   const firings = () => sql("SELECT * FROM rule_firings ORDER BY created_at");
+  const overturned = () => sql("SELECT * FROM rule_overturns ORDER BY created_at");
 
   it("records a firing the triage blames on its rule, waits, replays and says what would be filed", async () => {
     const { t, replay, metrics } = recorder([fires], { waitMs: 600_000 });
@@ -508,6 +510,90 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     expect(await tickets()).toEqual([]);
   });
 
+  it("records nothing of an older conclusion once `triage again` contradicted it in an unlisted channel", async () => {
+    const { t } = recorder();
+    const c = conclusion();
+    const elsewhere = { event: { ...c.event, channel: "C2" }, record: "again", asked: 5 };
+    const before = Date.now();
+    await t.concluded({ ...c, ...elsewhere, out: output({ verdict: "real", summary: "secret" }) });
+    const [mark] = await overturned();
+    expect(mark).toEqual({ id: c.record, tenant_id: "0", asked_at: new Date(5000), concluded_at: expect.any(Date), created_at: expect.any(Date) });
+    expect(mark!.concluded_at.getTime()).toBeGreaterThanOrEqual(before);
+    // The listed channel's post comes late, and the first triage is updated.
+    await t.concluded({ ...c, late: true });
+    await t.concluded(c);
+    expect(await firings()).toEqual([]);
+    // Newer: what contradicts the first triage too, but it makes no row possible for it again.
+    await t.concluded({ ...c, out: output({ verdict: "real" }) });
+    expect(await firings()).toMatchObject([{ record: c.record, verdict: "real" }]);
+    await t.concluded(c);
+    expect(await tickets()).toEqual([]);
+    // A newer `triage again` counts as usual.
+    await t.concluded({ ...c, record: "newest", asked: 6 });
+    expect(await tickets()).toMatchObject([{ record: "newest" }]);
+  });
+
+  it("keeps no time of the alert's own triage, nor of a firing that is recorded", async () => {
+    const { t } = recorder();
+    const c = conclusion(event({ channel: "C2" }), { verdict: "real" });
+    await t.concluded(c);
+    const listed = conclusion();
+    await t.concluded(listed);
+    await t.concluded({ ...listed, threads: [{ channel: "C2", ts: "9.9" }], record: "again", asked: 5, out: output({ verdict: "real" }) });
+    expect(await overturned()).toEqual([]);
+    // Recorded by the same conclusion: its verdict is kept as well.
+    const both = conclusion(event(), { verdict: "real" }, { record: "again", asked: 5 });
+    await t.concluded(both);
+    expect((await firings()).at(-1)).toMatchObject({ record: "again", verdict: "real" });
+  });
+
+  it("keeps the greatest times of several overturns, whenever each is saved", async () => {
+    const store = new PgRuleTickets();
+    const mark = (asked: number, at: number) => db.transaction((tx) => store.overturn(tx, { id: "x", asked, at }));
+    await mark(5, 9000);
+    await mark(7, 8000);
+    await mark(6, 1000);
+    expect(await overturned()).toMatchObject([{ asked_at: new Date(7000), concluded_at: new Date(9000) }]);
+  });
+
+  /** A connection's transaction that stays open until `commit`, once `run` is done in it. */
+  async function held(run: (tx: Tx) => Promise<unknown>) {
+    let commit!: () => void;
+    let ran!: () => void;
+    const open = new Promise<void>((r) => (commit = r));
+    const inside = new Promise<void>((r) => (ran = r));
+    const done = db.transaction(async (tx) => (await run(tx), ran(), await open));
+    await Promise.race([inside, done]);
+    return { commit: () => (commit(), done) };
+  }
+
+  it.each(["overturn", "conclude"])("leaves no row waiting when an overturn and an older conclusion overlap, the %s first", async (first) => {
+    const store = new PgRuleTickets();
+    const e = event();
+    const id = recordKey(e);
+    const late = { id, firing: "f", record: id, ruleKey: "k", alertName: "n", event: e, channel: "C1", ts: "1.1", verdict: "false_positive", ruleFault: "defect", answer: {}, late: true, asked: 0, at: 0 } as const;
+    const steps: Record<string, (tx: Tx) => Promise<unknown>> = { overturn: (tx: Tx) => store.overturn(tx, { id, asked: 5, at: Date.now() }), conclude: (tx: Tx) => store.conclude(tx, late, 0) };
+    const one = await held(steps[first]!);
+    let ended = false;
+    const other = db.transaction(steps[first === "overturn" ? "conclude" : "overturn"]!).finally(() => (ended = true));
+    // On its own connection, and held up by the first.
+    await vi.waitFor(async () => expect(ended || (await sql("SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")).length > 0).toBe(true));
+    await one.commit();
+    expect(await other).toBe(first === "overturn" ? "known" : true);
+    expect(await tickets()).toEqual([]);
+  });
+
+  it("does not deadlock when many conclusions, overturns and ratings of a firing come at once", async () => {
+    const [a, b] = [recorder(), recorder()];
+    for (let i = 0; i < 10; i++) {
+      const c = conclusion();
+      const again = { ...c, record: "again", asked: 5, threads: [{ channel: "C2", ts: "9.9" }], out: output({ verdict: "real" }) };
+      await Promise.all([a.t.concluded({ ...c, late: true }), b.t.concluded(again), a.t.concluded(c), b.t.rated(c.record, "down"), a.t.runDue(), b.t.concluded({ ...c, late: true })]);
+      expect((await tickets()).filter((x) => x.firing === c.record && !x.outcome)).toEqual([]);
+    }
+    expect([...a.metrics(), ...b.metrics()].join()).not.toContain("error");
+  });
+
   it("counts a rating given while the firing is still being saved", async () => {
     let answer!: (v: boolean) => void;
     const { t } = recorder([], { allowed: () => new Promise((r) => (answer = r)) });
@@ -536,7 +622,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     expect(await tickets()).toMatchObject([{ outcome: "not_possible", reasons: ["not replayed in time"] }]);
   });
 
-  it("deletes both after 180 days", async () => {
+  it("deletes all after 180 days", async () => {
     const { t } = recorder();
     await t.concluded(conclusion());
     await t.concluded(conclusion());
@@ -545,6 +631,10 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     await sql("UPDATE rule_tickets SET created_at = now() - interval '181 days' WHERE firing = $1", [old]);
     expect(await db.transaction((tx) => ruleTicketRecords.purge(tx))).toBe(1);
     expect([(await firings()).length, (await tickets()).length]).toEqual([1, 1]);
+    for (const c of [conclusion(), conclusion()]) await t.concluded({ ...c, threads: [{ channel: "C2", ts: "9.9" }], asked: 5, out: output({ verdict: "real" }) });
+    await sql("UPDATE rule_overturns SET created_at = now() - interval '181 days' WHERE id = $1", [(await overturned())[0]!.id]);
+    expect(await db.transaction((tx) => ruleTicketRecords.purge(tx))).toBe(1);
+    expect(await overturned()).toHaveLength(1);
   });
 
   /** A triage service whose full runs answer `outs` in order. */
@@ -621,6 +711,19 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     await s.settled();
     expect(s.inputs.filter((i) => i.phase === "full")).toHaveLength(3);
     expect(await tickets()).toEqual([]);
+  });
+
+  it("records nothing for a listed channel that joins after `triage again` in an unlisted one answered real", async () => {
+    const e = event({ channel: "C2" });
+    const s = triage([output(), output({ verdict: "real" })], "shadow", { root: e });
+    await s.t.onAlert(e);
+    await s.settled();
+    await s.t.onCommand({ channel: "C2", threadTs: e.ts, ts: "1796549500.000001", user: "U1", again: true });
+    await s.settled();
+    expect(s.inputs.filter((i) => i.phase === "full")).toHaveLength(2);
+    await s.t.onAlert({ ...e, channel: "C1", ts: "1796549600.000001" });
+    await s.settled();
+    expect([await firings(), await tickets()]).toEqual([[], []]);
   });
 
   it("posts the final reply after 5 s when the record takes longer, and a shutdown waits for the record", async () => {

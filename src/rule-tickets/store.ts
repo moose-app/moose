@@ -5,7 +5,8 @@ import type { AlertEvent } from "../triage/event.js";
 import type { TriageOutput } from "../triage/output.js";
 import type { Check, RuleSettings } from "./replay.js";
 
-// rule_firings and rule_tickets (docs/design/032 §9). Every transaction locks the firing's row before its ticket's.
+// rule_firings, rule_tickets and rule_overturns (docs/design/032 §9). Every transaction locks in this order: the
+// firing's advisory lock, its row, its overturn, its ticket.
 
 export interface Concluded {
   /** rule_firings.id */
@@ -67,16 +68,26 @@ const MEMBER = "EXISTS (SELECT 1 FROM alert_incident_members WHERE firing = $1 A
 
 // The order of a firing's conclusions, whenever each is saved. One that qualifies must be the newest and of the newest
 // triage: an incident update of the first triage does not undo `triage again`. One that does not may be either.
-const NEWEST = "EXCLUDED.concluded_at >= f.concluded_at AND EXCLUDED.asked_at >= f.asked_at";
+const newest = (concluded: string, asked: string) => `(${concluded} >= f.concluded_at AND ${asked} >= f.asked_at)`;
 /** `overturn` has just set the time of this `triage again`, but not what it said. */
 const OVERTURNED = "(EXCLUDED.asked_at = f.asked_at AND EXCLUDED.record <> f.record)";
 const overturns = (concluded: string, asked: string) => `(${concluded} >= f.concluded_at OR ${asked} > f.asked_at)`;
 
+/** `$2` and `$3`: `asked` and `at` of a conclusion. */
+const [ASKED, AT] = ["to_timestamp($2::float8)", "to_timestamp($3::float8 / 1000)"];
+
 export class PgRuleTickets {
-  /** Records the firing; the row for its replay is made, kept or dropped to match. `known`: what is recorded stands. */
+  /**
+   * Records the firing; the row for its replay is made, kept or dropped to match. `known`: what is recorded, or a newer
+   * overturn, stands.
+   */
   async conclude(tx: Tx, c: Concluded, waitMs: number): Promise<"waiting" | "dropped" | "recorded" | "known"> {
     const { event: e } = c;
     const [firing, key] = [clean(c.firing), clean(c.ruleKey)];
+    await this.lock(tx, c.id);
+    const newer = (c.answer ? newest : overturns)(AT, ASKED);
+    const overturned = await pgTx(tx).query(`SELECT 1 FROM rule_overturns AS f WHERE id = $1 AND NOT ${newer}`, [c.id, c.asked, c.at]);
+    if (overturned.rowCount) return "known";
     const { rows } = await pgTx(tx).query<{ rating: string | null }>(
       `INSERT INTO rule_firings AS f (id, firing, record, rule_key, base_url, org, alert_id, alert_name, onset, group_labels, verdict, rule_fault, asked_at, concluded_at, ratings)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9::float8 / 1000000), $10, $11, $12, to_timestamp($13::float8), to_timestamp($14::float8 / 1000), jsonb_build_object($3::text, null))
@@ -86,7 +97,7 @@ export class PgRuleTickets {
            : `UPDATE SET record = EXCLUDED.record, rule_key = EXCLUDED.rule_key, verdict = EXCLUDED.verdict, rule_fault = EXCLUDED.rule_fault,
          rating = f.ratings->>EXCLUDED.record, ratings = EXCLUDED.ratings || f.ratings,
          asked_at = greatest(f.asked_at, EXCLUDED.asked_at), concluded_at = greatest(f.concluded_at, EXCLUDED.concluded_at)
-         WHERE ${c.answer ? NEWEST : `${overturns("EXCLUDED.concluded_at", "EXCLUDED.asked_at")} OR ${OVERTURNED}`}`
+         WHERE ${c.answer ? newest("EXCLUDED.concluded_at", "EXCLUDED.asked_at") : `${overturns("EXCLUDED.concluded_at", "EXCLUDED.asked_at")} OR ${OVERTURNED}`}`
        }
        RETURNING rating`,
       [c.id, firing, c.record, key, e.baseUrl, e.org, clean(e.alertId), clean(c.alertName), e.firingStartedAt, json(e.groupLabels), c.verdict, c.ruleFault ?? null, c.asked, c.at],
@@ -104,14 +115,25 @@ export class PgRuleTickets {
     return put.rows[0]?.added ? "waiting" : "recorded";
   }
 
-  /** A conclusion that does not qualify ends the firing's wait; nothing of it is stored but its time. True when a replay was still to come. */
+  /**
+   * A conclusion that does not qualify ends the firing's wait; nothing of it is stored but its time, for `triage again`
+   * also when the firing has no row yet. True when a replay was still to come.
+   */
   async overturn(tx: Tx, c: Pick<Concluded, "id" | "asked" | "at">): Promise<boolean> {
-    const [asked, at] = ["to_timestamp($2::float8)", "to_timestamp($3::float8 / 1000)"];
+    await this.lock(tx, c.id);
     const { rowCount } = await pgTx(tx).query(
-      `UPDATE rule_firings AS f SET asked_at = greatest(f.asked_at, ${asked}), concluded_at = greatest(f.concluded_at, ${at}) WHERE id = $1 AND ${overturns(at, asked)}`,
+      `UPDATE rule_firings AS f SET asked_at = greatest(f.asked_at, ${ASKED}), concluded_at = greatest(f.concluded_at, ${AT}) WHERE id = $1 AND ${overturns(AT, ASKED)}`,
       [c.id, c.asked, c.at],
     );
-    return !!rowCount && this.drop(tx, c.id);
+    if (rowCount) return this.drop(tx, c.id);
+    if (c.asked > 0) {
+      await pgTx(tx).query(
+        `INSERT INTO rule_overturns AS o (id, asked_at, concluded_at) SELECT $1, ${ASKED}, ${AT} WHERE NOT EXISTS (SELECT 1 FROM rule_firings WHERE id = $1)
+         ON CONFLICT (id) DO UPDATE SET asked_at = greatest(o.asked_at, EXCLUDED.asked_at), concluded_at = greatest(o.concluded_at, EXCLUDED.concluded_at)`,
+        [c.id, c.asked, c.at],
+      );
+    }
+    return false;
   }
 
   /** A person rated the triage of `record` as wrong. True when a replay of it was still to come. */
@@ -163,6 +185,11 @@ export class PgRuleTickets {
     return "saved";
   }
 
+  /** With no row to lock yet, an overturn and an older conclusion would not see each other. */
+  private async lock(tx: Tx, firingId: string): Promise<void> {
+    await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.rule_firings:' || $1, 0))", [firingId]);
+  }
+
   private async drop(tx: Tx, firingId: string): Promise<boolean> {
     return !!(await pgTx(tx).query("DELETE FROM rule_tickets WHERE firing = $1 AND state = 'shadow' AND outcome IS NULL", [firingId])).rowCount;
   }
@@ -172,7 +199,7 @@ export class PgRuleTickets {
 export const ruleTicketRecords = {
   async purge(tx: Tx): Promise<number> {
     let most = 0;
-    for (const [table, only] of [["rule_tickets", "AND state = 'shadow'"], ["rule_firings", ""]] as const) {
+    for (const [table, only] of [["rule_tickets", "AND state = 'shadow'"], ["rule_firings", ""], ["rule_overturns", ""]] as const) {
       const r = await pgTx(tx).query(
         `DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE created_at < now() - make_interval(days => $1) ${only} LIMIT $2)`,
         [RETENTION_DAYS, PURGE_BATCH],
