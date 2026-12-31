@@ -31,6 +31,7 @@ onyx:
   baseUrl: https://onyx.example.com
   ingestionPath: /api/ingestion
   searchPath: /api/search   # used by kb-ask; the API key also needs READ_SEARCH
+  searchDocumentSets: []    # document sets kb-ask also searches on their own, e.g. [code-docs]
   ccPairId: 1
   maxResults: 8             # sections fetched from Onyx per question
 jira:                    # ticket-create: draft a Jira ticket from a thread, created when someone clicks Create. Off without baseUrl.

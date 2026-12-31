@@ -48,6 +48,7 @@ config:
     baseUrl: https://onyx.example.com
     ingestionPath: /api/ingestion
     searchPath: /api/search       # Q&A (kb-ask); the API key needs READ_SEARCH
+    searchDocumentSets: []        # also searched on their own, so other documents cannot crowd them out
     ccPairId: 1
     maxResults: 8
   # jira:                         # ticket-create (Secret: JIRA_API_TOKEN, + JIRA_EMAIL with flavor cloud); see the config example

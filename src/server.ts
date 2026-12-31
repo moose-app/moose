@@ -180,6 +180,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       baseUrl: cfg.onyx.baseUrl,
       ingestionPath: cfg.onyx.ingestionPath,
       searchPath: cfg.onyx.searchPath,
+      searchDocumentSets: cfg.onyx.searchDocumentSets,
       ccPairId: cfg.onyx.ccPairId,
       apiKey: cfg.secrets.onyxApiKey,
     });

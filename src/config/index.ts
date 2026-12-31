@@ -227,6 +227,8 @@ const fileSchema = z.object({
       baseUrl: z.string().url().optional(),
       ingestionPath: z.string().default("/api/ingestion"),
       searchPath: z.string().default("/api/search"),
+      // Each is also searched on its own and merged in; every one adds an Onyx search per question.
+      searchDocumentSets: z.array(z.string().min(1)).default([]),
       ccPairId: z.number().int().default(1),
       // Sections fetched from Onyx to answer one question.
       maxResults: z.number().int().positive().default(8),

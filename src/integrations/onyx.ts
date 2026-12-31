@@ -38,6 +38,8 @@ export interface OnyxSettings {
   ingestionPath: string;
   /** Onyx search API (`POST {path}` with `{query}`); needs READ_SEARCH. */
   searchPath?: string;
+  /** Document sets also searched on their own, so a larger corpus cannot crowd them out. */
+  searchDocumentSets?: string[];
   ccPairId: number;
   apiKey?: string;
   timeoutMs?: number;
@@ -93,10 +95,27 @@ export class HttpOnyxClient implements OnyxClient {
   }
 
   async search(query: string, limit: number): Promise<OnyxSearchResult[]> {
+    const lists = await Promise.all(
+      [undefined, ...(this.s.searchDocumentSets ?? [])].map((set) => this.searchScope(query, set)),
+    );
+    // Take each search's next best in turn: scores from separate searches do not compare.
+    const merged = new Map<string, OnyxSearchResult>();
+    for (let rank = 0; lists.some((l) => rank < l.length); rank++) {
+      for (const r of lists.map((l) => l[rank])) {
+        if (r) merged.set(JSON.stringify([r.title, r.link, r.content]), r);
+      }
+    }
+    return [...merged.values()].slice(0, limit);
+  }
+
+  private async searchScope(query: string, documentSet?: string): Promise<OnyxSearchResult[]> {
     // Onyx rejects queries over 2048 characters.
     const res = await this.call(
       this.searchUrl,
-      { method: "POST", body: JSON.stringify({ query: query.slice(0, 2048) }) },
+      {
+        method: "POST",
+        body: JSON.stringify({ query: query.slice(0, 2048), ...(documentSet && { document_sets: [documentSet] }) }),
+      },
       this.s.searchTimeoutMs ?? 90_000,
     );
     const j = (await res.json().catch(() => ({}))) as {
@@ -104,7 +123,6 @@ export class HttpOnyxClient implements OnyxClient {
     };
     return (j.results ?? [])
       .filter((r) => r.content)
-      .slice(0, limit)
       .map((r) => ({
         title: r.title || "Untitled",
         content: r.content!,

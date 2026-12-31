@@ -102,6 +102,18 @@ describe("HttpOnyxClient", () => {
     expect(OnyxError).toBeDefined();
   });
 
+  it("searches each document set on its own and interleaves the results by rank", async () => {
+    const hits = (...names: string[]) => names.map((n) => ({ title: n, content: n }));
+    const f = vi.fn(async (_url: string, init: { body: string }) => {
+      const scoped = "document_sets" in JSON.parse(init.body);
+      return new Response(JSON.stringify({ results: scoped ? hits("code1", "both") : hits("wiki1", "both", "wiki3") }));
+    });
+    const client = new HttpOnyxClient({ ...settings, searchDocumentSets: ["code"] }, f as unknown as typeof fetch);
+    const r = await client.search("q", 3);
+    expect(r.map((x) => x.title)).toEqual(["wiki1", "code1", "both"]);
+    expect(f.mock.calls.map((c) => JSON.parse(c[1].body))).toEqual([{ query: "q" }, { query: "q", document_sets: ["code"] }]);
+  });
+
   it("wraps network failures", async () => {
     const f = vi.fn().mockRejectedValue(new Error("ECONNREFUSED"));
     await expect(new HttpOnyxClient(settings, f as unknown as typeof fetch).delete("x")).rejects.toThrow(/ECONNREFUSED/);
