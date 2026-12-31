@@ -60,6 +60,7 @@ export interface RuleTicketsOptions {
 }
 
 export class RuleTickets implements TriageObserver {
+  readonly asksRuleFault = true;
   private store = new PgRuleTickets();
   private tickets = new Map<string, number>();
   private replays = new Map<string, number>();

@@ -102,5 +102,5 @@ export function triageOutputSchema(full: boolean, ruleFault = false): Record<str
 /** Built once: the run's validator is cached per schema object. */
 export const FIRST_LOOK_SCHEMA = triageOutputSchema(false);
 export const FULL_SCHEMA = triageOutputSchema(true);
-/** For TriageOptions.askRuleFault. */
+/** For TriageObserver.asksRuleFault. */
 export const FULL_SCHEMA_RULE_FAULT = triageOutputSchema(true, true);

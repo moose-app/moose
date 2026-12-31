@@ -20,6 +20,8 @@ export interface Conclusion {
 
 /** Told what triages conclude and how people rate them. Neither call may throw. */
 export interface TriageObserver {
+  /** Its conclusions need `rule_fault`, so the full run is asked for it. */
+  readonly asksRuleFault: boolean;
   concluded(c: Conclusion): Promise<void>;
   rated(record: string, rating: string): Promise<void>;
 }

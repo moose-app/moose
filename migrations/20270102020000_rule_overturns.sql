@@ -1,5 +1,5 @@
--- A `triage again` that does not call for a ticket, for a firing without a row in rule_firings
--- (docs/design/032-ticket-driven-fixes.md §11). An older conclusion that is saved later records nothing.
+-- A `triage again` that does not call for a ticket, for a firing that had no row in
+-- rule_firings then (docs/design/032-ticket-driven-fixes.md §11). It stays beside a row made later. An older conclusion that is saved later records nothing.
 CREATE TABLE rule_overturns (
   -- As rule_firings.id.
   id text PRIMARY KEY,

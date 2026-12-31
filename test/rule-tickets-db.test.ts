@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -533,7 +533,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     expect(await tickets()).toMatchObject([{ record: "newest" }]);
   });
 
-  it("keeps no time of the alert's own triage, nor of a firing that is recorded", async () => {
+  it("keeps no mark of the alert's own triage, nor of a firing that is recorded already", async () => {
     const { t } = recorder();
     const c = conclusion(event({ channel: "C2" }), { verdict: "real" });
     await t.concluded(c);
@@ -541,10 +541,17 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     await t.concluded(listed);
     await t.concluded({ ...listed, threads: [{ channel: "C2", ts: "9.9" }], record: "again", asked: 5, out: output({ verdict: "real" }) });
     expect(await overturned()).toEqual([]);
-    // Recorded by the same conclusion: its verdict is kept as well.
-    const both = conclusion(event(), { verdict: "real" }, { record: "again", asked: 5 });
-    await t.concluded(both);
-    expect((await firings()).at(-1)).toMatchObject({ record: "again", verdict: "real" });
+  });
+
+  it("records a firing whose first conclusion is a `triage again` that does not qualify", async () => {
+    const { t } = recorder();
+    const c = conclusion();
+    await t.concluded({ ...c, record: "again", asked: 5, out: output({ verdict: "real" }) });
+    expect(await firings()).toMatchObject([{ record: "again", verdict: "real" }]);
+    // Its mark stays, and agrees with the row.
+    expect(await overturned()).toMatchObject([{ id: c.record, asked_at: new Date(5000) }]);
+    await t.concluded(c);
+    expect(await tickets()).toEqual([]);
   });
 
   it("keeps the greatest times of several overturns, whenever each is saved", async () => {
@@ -669,7 +676,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
       notice: async () => {},
     } as unknown as TriageSlack;
     const observer = o.observer ?? recorder([], { waitMs: 600_000 }).t;
-    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), ...(mode !== "off" && { observer, askRuleFault: true }), log: pino({ level: "silent" }) });
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), ...(mode !== "off" && { observer }), log: pino({ level: "silent" }) });
     const settled = async () => expect(await t.drain(5000)).toBe(true);
     return { t, inputs, posted, settled };
   }
@@ -729,7 +736,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   it("posts the final reply after 5 s when the record takes longer, and a shutdown waits for the record", async () => {
     let saved!: () => void;
     const told = new Promise<void>((r) => (saved = r));
-    const s = triage([output({ summary: "The full answer" })], "shadow", { observer: { concluded: () => told, rated: async () => {} } });
+    const s = triage([output({ summary: "The full answer" })], "shadow", { observer: { asksRuleFault: true, concluded: () => told, rated: async () => {} } });
     const started = Date.now();
     await s.t.onAlert(event());
     await vi.waitFor(() => expect(s.posted.join()).toContain("The full answer"), { timeout: 10_000 });
@@ -854,6 +861,16 @@ ruleTickets: { mode: shadow, project: OPS, channels: [C1] }
       expect(out).toContain("rule tickets enabled");
       const metrics = await (await fetch(`http://127.0.0.1:${apiPort}/metrics`)).text();
       expect(metrics).toContain('moose_rule_tickets_total{outcome="would_file"} 1');
+      // A click on "wrong conclusion" reaches it through triage.
+      const c = conclusion(event({ groupKey: "g2" }));
+      await recorder([], { waitMs: 600_000 }).t.concluded(c);
+      const action = { type: "button", action_id: "triage.rate.wrong", value: `${c.record}|wrong` };
+      const body = `payload=${encodeURIComponent(JSON.stringify({ type: "block_actions", team: { id: "T" }, user: { id: "UAAA" }, channel: { id: "C1" }, container: { type: "message", message_ts: "1.1", channel_id: "C1" }, actions: [action] }))}`;
+      const at = String(Math.floor(Date.now() / 1000));
+      const signature = `v0=${createHmac("sha256", "s").update(`v0:${at}:${body}`).digest("hex")}`;
+      await fetch(`http://127.0.0.1:${slackPort}/slack/events`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-request-timestamp": at, "x-slack-signature": signature }, body });
+      for (let i = 0; i < 200 && (await tickets()).length > 1; i++) await new Promise((r) => setTimeout(r, 50));
+      expect(await tickets(), out.slice(-3000)).toHaveLength(1);
       bot.kill("SIGTERM");
       expect(await exited).toBe(0);
       expect(out).not.toContain("chat.postMessage");

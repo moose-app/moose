@@ -199,7 +199,8 @@ export class PgRuleTickets {
 export const ruleTicketRecords = {
   async purge(tx: Tx): Promise<number> {
     let most = 0;
-    for (const [table, only] of [["rule_tickets", "AND state = 'shadow'"], ["rule_firings", ""], ["rule_overturns", ""]] as const) {
+    // In the order of the locks above.
+    for (const [table, only] of [["rule_firings", ""], ["rule_overturns", ""], ["rule_tickets", "AND state = 'shadow'"]] as const) {
       const r = await pgTx(tx).query(
         `DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE created_at < now() - make_interval(days => $1) ${only} LIMIT $2)`,
         [RETENTION_DAYS, PURGE_BATCH],

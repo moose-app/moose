@@ -153,7 +153,7 @@ export interface TriageOptions {
   incidents?: Incidents;
   /** Told what each full run concluded, and how people rate it. */
   observer?: TriageObserver;
-  /** The full run also answers `rule_fault`. */
+  /** The full run also answers `rule_fault`, without an observer that asks for it: for replays (src/evalset). */
   askRuleFault?: boolean;
   /** The service catalog's service of an alert, for grouping. */
   serviceOf?: ServiceOf;
@@ -1294,7 +1294,7 @@ export class TriageService {
   }
 
   private get fullSchema() {
-    return this.o.askRuleFault ? FULL_SCHEMA_RULE_FAULT : FULL_SCHEMA;
+    return (this.o.observer?.asksRuleFault ?? this.o.askRuleFault) ? FULL_SCHEMA_RULE_FAULT : FULL_SCHEMA;
   }
 
   /** Whether `split` and `merge` mean anything (triage.grouping). */

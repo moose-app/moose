@@ -809,7 +809,6 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           }),
           ...(actions && { proposals: actions }),
           ...(ruleTickets && { observer: ruleTickets }),
-          askRuleFault: cfg.ruleTickets.mode !== "off",
           log,
         });
         log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");

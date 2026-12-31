@@ -67,7 +67,8 @@ Known limits:
   does not count.
 - Of a triage in a channel that is not listed, only the time is stored. If it deletes a row, `rule_firings` keeps the
   earlier verdict. If the firing had no row in `rule_firings` yet, `rule_overturns` keeps the time of a `triage again`
-  that does not qualify, and a listed channel that gets its post later does not record the first triage's answer.
+  that does not qualify, and a listed channel that gets its post later does not record the first triage's answer, not
+  even when yet another `triage again` in the unlisted channel agreed with it.
 - If O2 is down at every try before the last check became possible, the day counts from the triage. This matters only
   for a rule checked about once a day or less often.
 - A 👍 does not take back an earlier 👎 or reason, not even the same person's: the row stays deleted.
