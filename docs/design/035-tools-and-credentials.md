@@ -17,7 +17,7 @@ So the rule becomes: **a workspace may use a credential, but should not be able 
 | C5 | A credential reaches a tool in one of three ways, the first that works: added by an egress proxy, short-lived, or long-lived in a container of its own (§5). |
 | C6 | The third way is part of the design, although nobody has needed it yet. An admin approves each use, and it is refused in workspaces that run repository code. |
 | C7 | **Decided 2026-12-31: a tenant's command-line tools run in the workspace, writes included, without Moose's approval step.** The workspace is the sandbox. §6 says what that does not cover. |
-| C8 | **Decided 2026-12-31: a tenant's programs run in a sandbox of their own,** never in the command sandbox beside Moose, which shares Moose's Pod and kernel (§4). |
+| C8 | **Decided 2026-12-31: a tenant's programs get a sandbox of their own, in two stages.** First the command sandbox built today (bubblewrap, in Moose's Pod), under four conditions. Then a separate one outside the Pod (§4). |
 | C9 | A `writes` stop cuts credentials off where they are handed out: at the proxy and at the issuer (§7). |
 | C10 | Credentials for production that the platform holds stay with the action executor (019, [actions](../actions.md)). No connection offers them. |
 
@@ -80,7 +80,21 @@ agents:                                   # grants (034 §3)
 | Local MCP server (`mcp-stdio`), platform's or tenant's | workspace | it is a program |
 | Command-line tool, script of a skill | workspace | as above |
 
-**Which workspace.** The command sandbox built today runs in Moose's own Pod, on its kernel, and its proxy uses the Pod's network. It is for scripts and commands that whoever runs Moose has reviewed. A tenant's programs (its command-line tools, its local MCP servers, the scripts of its packs, and the client that calls its remote MCP servers) run in a separate sandbox: outside Moose's Pod, with an egress proxy of its own, and shared with no other tenant. **It is not built, so no tenant tool runs before it is.** A tool that asks for it where none is provided stops the start; it never falls back to the command sandbox.
+**Which workspace for a tenant's programs.** These are its command-line tools, its local MCP servers, the scripts of its packs, and the client that calls its remote MCP servers.
+
+| Stage | Sandbox | For |
+|---|---|---|
+| 1 | the command sandbox: bubblewrap in the executor's container, new for each call | one tenant's reviewed commands |
+| 2 | a separate one outside Moose's Pod, with an egress proxy of its own, shared with no other tenant | several tenants, programs nobody reviewed, MCP servers, write access to production |
+
+Stage 1 shares the node's kernel and the Pod's network with Moose. A program that breaks out of bubblewrap can read every credential the executor holds, though not Moose's own, which are in another container. So it holds only while all four are true:
+
+1. **One tenant.** A second one needs stage 2 first.
+2. **Reviewed programs.** Whoever runs Moose reviews each program and pins its version; a tenant cannot upload one.
+3. **No write credential for production,** and otherwise only credentials with few rights.
+4. **One command per call.** Nothing stays up between calls, so no MCP server.
+
+Moose refuses to start when the configuration breaks 1, 3 or 4. For 3, a tenant's write connection must state `production: true` or `false`; one that states neither is refused. That is a claim, like `access`, and the operator's review covers it together with 2. Both stages have the same interface, so moving to stage 2 changes no agent definition and no skill.
 
 The model's loop stays where 034 §2 has it. When it is in the Runtime, one tool call goes out to the workspace and one result comes back. The command sandbox does that for commands today. For an MCP server, which has to stay up between calls, the interface does not exist yet. The guard (allowlists, argument checks, output limits, redaction) stays in the Runtime and applies to both.
 
@@ -167,9 +181,9 @@ A tenant's tool may write to the tenant's systems, and Moose asks nobody (C7). I
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
 | 1 | the three records in configuration, read from `mcp.servers` and packs too; the audit line | today's configuration behaves as before; a tenant's tool with a platform name is refused; a run nobody started gets no person's connection; no fall back | an agent gets a tool through a grant |
-| 2 | the proxy ends TLS; stops at the proxy | the value is in no file, variable, output or log; another host, a redirect, another header and a repeated value get nothing; a stop during a long call; the control store away | a command-line tool with a write connection works, and a stop ends it within 5 seconds |
+| 2 | the proxy ends TLS; stops at the proxy; tenants' commands in the command sandbox (§4, stage 1) | the value is in no file, variable, output or log; another host, a redirect, another header and a repeated value get nothing; a stop during a long call; the control store away; a second tenant, a production write connection or an MCP server in stage 1 stops the start | a command-line tool with a write connection works, and a stop ends it within 5 seconds |
 | 3 | short-lived credentials | expiry during a call; revoked at a stop; the lost Pod does not repeat a write; nothing left on a volume | one tool that signs its requests |
-| 4 | the tenants' sandbox (§4); MCP servers in it, tenants' remote ones included | a tenant's tool where there is no such sandbox stops the start; it reaches neither Moose's Pod nor another tenant's files; a server that names internal addresses; one that never answers; a description with instructions | an agent uses one tenant's command-line tool and one tenant's server, both outside Moose's Pod |
+| 4 | the separate sandbox (§4, stage 2); MCP servers in it, tenants' remote ones included | a tenant's tool reaches neither Moose's Pod nor another tenant's files; a server that names internal addresses; one that never answers; a description with instructions | an agent uses one tenant's command-line tool and one tenant's server, both outside Moose's Pod |
 | 5 | long-lived, apart | the agent's process cannot read the other container's files, memory or environment; a new digest asks again; refused in a coding workspace | **waits for a first real need** |
 | 6 | persons' connections | someone else asks in the same thread; the link is deleted | a tool answers two people in one thread, each with their own data |
 
@@ -186,10 +200,10 @@ Tickets for alert rules (034 §9) need none of this: their tool is the platform'
 
 **Open**
 
-1. **Does C7 hold for production?** A tenant's credential may reach its own production cluster. Proposed: allowed, as the tenant's own decision, with the warning of §6. The alternative is to refuse write connections marked `production` until an action executor serves them.
+1. **Does C7 hold for production in stage 2?** Stage 1 refuses it (§4). Later a tenant's credential may reach its own production cluster. Proposed: allowed, as the tenant's own decision, with the warning of §6. The alternative is to refuse write connections marked `production` until an action executor serves them.
 2. **Where are tenants' secrets kept** once they are not in the configuration, and who may read them there?
 3. **Personal connections:** is OAuth with a refresh token kept by Moose acceptable, or only 017's signed tokens?
-4. **What provides the tenants' sandbox first:** a container on a registered host, a VM, or a Pod with gVisor? And does it live for a call, a run or a session?
+4. **What provides stage 2:** a Pod of its own, with gVisor or not, a VM, or a product such as OpenShell, which has not been tried? And does it live for a call, a run or a session?
 5. **Which tool would need the third way?** Without one, phase 5 is not started.
 
 **To correct when it is built:** write controls ("Not gated"), 019 §4 (what a coding host may hold), `executor/README.md` (TLS), [agent runs](../agent-runs.md) (`mcp.servers`, packs' credentials), 033 §5 (tools that may be repeated), AGENTS.md (layout, vocabulary).

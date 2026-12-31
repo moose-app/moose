@@ -38,7 +38,7 @@ What must hold whatever a model says stays in code: at most one ticket, a limit 
 | Workspace | For | State |
 |---|---|---|
 | Command sandbox | one command of a skill pack, a new sandbox each time | built (`src/sandbox/`, `executor/`) |
-| Tenants' sandbox | a tenant's own programs, outside Moose's Pod ([035](035-tools-and-credentials.md) §4) | not built |
+| Tenants' sandbox | a tenant's own programs ([035](035-tools-and-credentials.md) §4) | at first the command sandbox, under conditions; a separate one outside Moose's Pod is not built |
 | Read-only investigation | reading code across repositories | not built |
 | Coding, review | a job with a harness or a review engine | built on registered hosts and Pods (019, 021) |
 
