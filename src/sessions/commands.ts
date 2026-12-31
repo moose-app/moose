@@ -232,7 +232,7 @@ export class SessionCommands {
           })
         : await this.sessions.erase(tx, sessionId, actor, may);
       if ("refused" in out) {
-        if (out.refused === "job") return "A coding or review job of this session is still going, or its result is on its way. Send this again when it is done, or cancel its task first.";
+        if (out.refused === "job") return "A coding or review job of this session is still going, or its result is on its way. Send this again when it is done; one that no runner has touched for an hour does not count.";
         if (out.refused === "run") return "I'm still working on someone else's request in this session. Send this again when I have answered it, or ask an admin.";
         return no;
       }

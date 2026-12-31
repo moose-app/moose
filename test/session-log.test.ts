@@ -26,7 +26,7 @@ const onMr = (j: { spec: unknown }) => !!j.spec && typeof j.spec === "object" &&
 const placesOf = (more: Partial<ConstructorParameters<typeof Places>[0]> = {}) =>
   new Places({
     slack: () => ({ channel: async (id: string) => ({ id, name: id, ...(channels[id] as { kind: "public" }) }), botWorkspace: async () => ({ teamId: "T1" }) }),
-    gitlab: { project: async (p) => ({ visibility: p === "g/open" ? "public" : p === "g/internal" ? "internal" : "private" }) },
+    gitlab: { project: async (p) => ({ visibility: p === "g/open" ? "public" : p === "g/internal" ? "internal" : "private", merge_requests_access_level: "enabled" }) },
     log: quiet,
     ...more,
   });
@@ -45,8 +45,11 @@ describe("places", () => {
     expect(await p.source("gitlab:git.example.com:g/p")).toEqual({ kind: "place", place: "gitlab:git.example.com:g/p" });
     expect(p.known("slack:T1:CPUB")).toEqual({ kind: "org" });
     // GitLab may keep a project's merge requests from those who see the project.
-    const members = placesOf({ gitlab: { project: async () => ({ visibility: "public", merge_requests_access_level: "private" }) } });
-    expect(await members.source("gitlab:git.example.com:g/open")).toEqual({ kind: "place", place: "gitlab:git.example.com:g/open" });
+    for (const access of [{ merge_requests_access_level: "private" }, {}]) {
+      const members = placesOf({ gitlab: { project: async () => ({ visibility: "public", ...access }) } });
+      expect(await members.source("gitlab:git.example.com:g/open")).toEqual({ kind: "place", place: "gitlab:git.example.com:g/open" });
+    }
+    expect(await placesOf({ github: { project: async () => ({ visibility: "public" }) } }).source("github:github.com:acme/app")).toEqual({ kind: "public" });
     expect(p.known("slack:T1:CNEW")).toEqual({ kind: "place", place: "slack:T1:CNEW" });
   });
 

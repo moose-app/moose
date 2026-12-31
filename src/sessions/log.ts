@@ -280,9 +280,9 @@ export class SessionLog {
       event: e.event,
       ...(e.askedAt && { askedAt: e.askedAt }),
       first: async (root, keys) => {
-        if (await this.jobGoing(tx, root, keys)) return "job";
         const { rows } = await db.query<{ asked_by: string | null }>(`SELECT DISTINCT asked_by FROM runs WHERE ${OPEN} AND keys && $1 AND created_at > now() - make_interval(hours => $2)`, [keys, RUN_HOURS]);
         if (!rows.every((r) => e.mayStop(r.asked_by ?? undefined))) return "run";
+        if (!(await this.endJobs(tx, root, keys))) return "job";
         // The epoch rises: what they still find is not written.
         await db.query(`UPDATE runs SET state = 'cancelled', epoch = epoch + 1, ended_at = clock_timestamp() WHERE ${OPEN} AND keys && $1`, [keys]);
         await this.o.onErase?.(tx, keys);
@@ -292,18 +292,25 @@ export class SessionLog {
   }
 
   /**
-   * Whether a job of the session goes on, or its result is still to be handled: posted, for a review. A review or a
-   * question on a merge request runs in a session of its own; `jobKey` names the merge request's.
+   * False while a job of the session goes on, or its result is still to be handled: posted, for a review. A review or a
+   * question on a merge request runs in a session of its own; `jobKey` names the merge request's. Jobs that no runner has
+   * touched for an hour are cancelled, and a result that nobody handles counts for a day: neither may refuse for good.
    */
-  private async jobGoing(tx: Tx, root: string, keys: readonly string[]): Promise<boolean> {
-    const { rows } = await pgTx(tx).query<{ own: boolean; spec: Json }>(
+  private async endJobs(tx: Tx, root: string, keys: readonly string[]): Promise<boolean> {
+    const idle = "(state = 'queued' OR state = 'running' AND lease_expires_at <= now()) AND changed_at < now() - interval '1 hour'";
+    const { rows } = await pgTx(tx).query<{ id: string; own: boolean; idle: boolean; spec: Json }>(
       `${TREE}, going AS (
          SELECT id FROM workspace_jobs WHERE state IN ('queued', 'running')
-         UNION SELECT (payload->>'jobId')::uuid FROM inbox_events WHERE kind = 'job_done' AND state IN ('queued', 'claimed')
-       ) SELECT session_id IN (SELECT id FROM tree) AS own, spec - 'context' - 'prompt' AS spec FROM workspace_jobs WHERE id IN (SELECT id FROM going)`,
+         UNION SELECT (payload->>'jobId')::uuid FROM inbox_events WHERE kind = 'job_done' AND state IN ('queued', 'claimed') AND created_at > now() - interval '1 day'
+       ) SELECT id, session_id IN (SELECT id FROM tree) AS own, ${idle} AS idle, spec - 'context' - 'prompt' AS spec FROM workspace_jobs WHERE id IN (SELECT id FROM going)`,
       [root],
     );
-    return rows.some((j) => j.own || keys.includes(this.o.jobKey?.(j) ?? ""));
+    const mine = rows.filter((j) => j.own || keys.includes(this.o.jobKey?.(j) ?? ""));
+    if (!mine.length) return true;
+    if (!mine.every((j) => j.idle)) return false;
+    // Fewer: a runner has just taken one.
+    const ended = await pgTx(tx).query(`UPDATE workspace_jobs SET state = 'cancelled' WHERE id = ANY($1) AND ${idle}`, [mine.map((j) => j.id)]);
+    return ended.rowCount === mine.length;
   }
 
   /** One entry, redacted; none when its session was deleted after it was asked. `held`: its key's session, if the caller holds it. */

@@ -68,7 +68,7 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
     url.pathname = `/${name}`;
     await migrate({ url: url.href, log: quiet });
     db = new Database({ url: url.href, poolSize: 12, queryTimeoutMs: 5000, log: quiet });
-    const project = async () => ({ visibility: "internal", default_branch: "main" });
+    const project = async () => ({ visibility: "internal", merge_requests_access_level: "enabled", default_branch: "main" });
     log = createSessionLog({
       cfg: { sessionLog: { enabled: true }, gitlab, github, codeChanges: { repos: { app: { project: "g/p" } } } } as never,
       db, log: quiet, gitlab: { project }, github: { project },
@@ -179,8 +179,16 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: {} }));
       await tx((t) => inbox.add(t, { source: "job", dedupeKey: id, sessionId: own, kind: "job_done", payload: { jobId: id } }));
       expect(await erase(thread)).toEqual({ refused: "job" });
-      await sql("UPDATE inbox_events SET state = 'done'");
+      await sql("UPDATE inbox_events SET created_at = now() - interval '25 hours'");
       expect(await erase(thread)).toEqual({ entries: 1 });
+      // One that no runner takes does not keep it for good.
+      const { id: waiting } = await enqueue(own, { kind: "review", spec: { project: "g/p", iid: 7, headSha: SHA, context: "x", minConfidence: 5 } });
+      expect(await erase(thread)).toEqual({ refused: "job" });
+      await sql("ALTER TABLE workspace_jobs DISABLE TRIGGER USER");
+      await sql("UPDATE workspace_jobs SET changed_at = now() - interval '61 minutes'");
+      await sql("ALTER TABLE workspace_jobs ENABLE TRIGGER USER");
+      expect(await erase(thread)).toEqual({ entries: 0 });
+      expect((await tx((t) => jobs.get(t, waiting)))!.state).toBe("cancelled");
     });
 
     it("ends jobs without a deadlock while their sessions are merged and separated", async () => {
@@ -270,7 +278,7 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       for (const n of notes) await onGitlab().relayed({ project: "g/p", iid: 7, noteId: n.id });
       await handle();
       const [internal, long] = await entries(MR);
-      expect(internal!.visibility).toEqual({ kind: "place", place: "gitlab:git.example.com:g/p" });
+      expect(internal!.visibility).toEqual({ kind: "place", place: "gitlab:git.example.com:g/p#members" });
       expect(long!.visibility).toEqual({ kind: "org" });
       expect(long!.body.text.length).toBeLessThan(17_000);
     });

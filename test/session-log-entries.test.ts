@@ -243,6 +243,25 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
       await expect.poll(async () => (await texts()).at(-1)).toContain("summary from full");
     });
 
+    it("leaves a burst's member alone that triages itself, and triages one that is listed twice once", async () => {
+      const state = new MemoryTriageState();
+      const first = gate((i) => i.phase === "first_look");
+      const p = start({ state, burst: { windowSec: 30, quietSec: 0.2 }, during: first.during });
+      await p.alert("Ev1", ALERT_TS);
+      await expect.poll(first.reached).toBe(1);
+      for (const n of [2, 3]) await p.alert(`Ev${n}`, `179654978${n}.000001`, { group_key: `g${n}`, firing_started_at: 1796549774980630 + n * 1e6 });
+      await expect.poll(async () => (await texts()).length).toBe(3);
+      const leader = (await sql(url, "SELECT metadata->'event_payload'->>'triage' AS leader FROM fake_slack WHERE metadata->'event_payload'->>'triage' IS NOT NULL"))[0]!.leader as string;
+      const [, two, three] = (await state.burst(leader)).members;
+      await state.publish(two!.firing, { seq: 3, rendered: { text: "its own answer", blocks: [] }, shows: { firing: two!.firing, record: "r" } });
+      await state.joinBurst("https://o2.example.com|default/a1", three!, 30_000);
+      expect((await state.burst(leader)).members).toHaveLength(4);
+      await erase(p);
+      first.release();
+      await idle();
+      expect(p.inputs.map((i) => i.phase)).toEqual(["first_look", "first_look", "full"]);
+    });
+
     it("posts no conclusion of a run that ended just before", async () => {
       const store = new MemoryArtifactStore();
       const saved = gate(() => true);

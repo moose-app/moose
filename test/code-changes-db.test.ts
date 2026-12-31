@@ -81,6 +81,7 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
       pipelineJobs: async () => [{ id: 1, name: "unit", status: "failed" }],
       jobTrace: async () => "boom",
     };
+    const sessionLog = new SessionLog({ db, places: new Places({ slack: () => undefined, log: quiet }), log: quiet });
     const changes = createCodeChanges({
       cfg: codeChangesSchema.parse({ repos: { app: { project: "group/app" } }, gitlabUsers: [5] }),
       botName: "Moose",
@@ -89,11 +90,11 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
       api: api as never,
       commentBot: async () => ({ id: 2 }),
       db,
-      jobs,
+      jobs: new PgWorkspaceJobs(sessionLog),
       sessions,
       outbox: new PgReplyOutbox(),
       mayWrite: async () => gate.open,
-      sessionLog: new SessionLog({ db, places: new Places({ slack: () => undefined, log: quiet }), log: quiet }),
+      sessionLog,
       log: quiet,
     });
     return { changes, gitlab, gate, api };
@@ -278,10 +279,18 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     await m.changes.request(task(), [], slack("public"));
     await run(m);
     const key = sessionKey.slack("T1", "C1", "1.0");
-    await rows(`INSERT INTO session_erasures (session_id, erased_by, entries, key, event, asked_at) SELECT session_id, 'slack:U1', 0, key, 'd', clock_timestamp() FROM session_keys WHERE key = '${key}'`);
+    const erased = `INSERT INTO session_erasures (session_id, erased_by, entries, key, event, asked_at) SELECT session_id, 'slack:U1', 0, key, 'd', clock_timestamp() FROM session_keys WHERE key = '${key}'`;
+    await rows(erased);
     failPipeline(m, 11);
     await m.changes.checkPipelines();
     expect(await skips()).toEqual(["the session's stored content was deleted: no automatic fix of the failed pipeline"]);
+    expect(await jobSpecs()).toHaveLength(1);
+    await rows("DELETE FROM session_erasures");
+    // Deleted while it reads the pipeline's log.
+    const jobTrace = m.api.jobTrace;
+    m.api.jobTrace = async () => (await rows(erased), "boom");
+    await m.changes.checkPipelines();
+    m.api.jobTrace = jobTrace;
     expect(await jobSpecs()).toHaveLength(1);
     const note = { id: 9, body: "@moose fix the name", author: { id: 5, username: "sam" }, system: false, created_at: "" };
     await m.changes.fix({ project: "group/app", iid: 7, note, discussion: { id: "d", notes: [note] } });

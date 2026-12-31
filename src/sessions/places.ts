@@ -13,6 +13,9 @@ const MAX_KEPT = 5_000;
 
 /** Named as an audience's `place`: `slack:{team}:{channel}`, `gitlab:{host}:{project}`, `github:{host}:{repo}`. */
 export const slackPlace = (team: string, channel: string): string => `slack:${team}:${channel}`;
+/** What only a project's members read, whoever sees the project: a place of its own, so that it is never taken for the project's. */
+export const membersOf = (project: string): string => `${project}${MEMBERS}`;
+const MEMBERS = "#members";
 
 interface Project {
   /** `merge_requests_access_level`: GitLab's, which may keep merge requests to the members of a project all can see. */
@@ -77,7 +80,7 @@ export class Places {
   private async ask(place: string): Promise<Audience | undefined> {
     const [platform, scope, ...rest] = place.split(":");
     const name = rest.join(":");
-    if (!scope || !name) return undefined;
+    if (!scope || !name || name.endsWith(MEMBERS)) return undefined;
     if (platform === "slack") {
       const c = await this.o.slack()?.channel(name);
       if (!c || c.kind === "unknown") return undefined;
@@ -86,8 +89,8 @@ export class Places {
     }
     const api = platform === "gitlab" ? this.o.gitlab : platform === "github" ? this.o.github : undefined;
     if (!api) return undefined;
-    const { visibility, merge_requests_access_level: access = "enabled" } = await api.project(name);
-    if (access !== "enabled") return { kind: "place", place };
+    const { visibility, merge_requests_access_level: access } = await api.project(name);
+    if (platform === "gitlab" && access !== "enabled") return { kind: "place", place };
     return visibility === "public" ? { kind: "public" } : visibility === "internal" ? { kind: "org" } : { kind: "place", place };
   }
 
