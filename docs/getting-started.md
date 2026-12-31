@@ -109,6 +109,7 @@ Each is off until configured. In Helm, config keys go under `config:`, except `r
 | Your own routes | `routes.<name>`, `skillPacks`, `mcp.servers` | Skill packs | [Routing](slack-requests.md#routing), [how it works](how-it-works.html) |
 | OpenObserve panel | `o2Gateway.enabled`, `o2Gateway.orgs` | `O2_AGENT_API_KEY`, MCP server | [OpenObserve](openobserve.md) |
 | Alert triage | `triage.enabled`, `channels`, `platforms` | `agent.entries.triage`; `o2Gateway` or `jobsApi` | [OpenObserve](openobserve.md) |
+| Faulty alert rules (shadow: only recorded) | `ruleTickets.mode`, `project`, `channels` | `triage.enabled`; `database` | [OpenObserve](openobserve.md#faulty-alert-rules-shadow) |
 | Routines | `jobsApi.enabled`, `outbox`, `artifacts.s3`, `routines` (chart: top-level, not under `config:`) | A key per caller, S3 | [Routines](routines.md) |
 | Alert admission | `admission.enabled` | `jobsApi`, `O2_ADMISSION_KEY` | [Design 013](design/013-alert-admission.md) |
 | Sandboxed commands | chart `executor.enabled` (sets `sandbox`) | The executor image | [Agent runs](agent-runs.md#command-execution-agent-runs), [executor](../executor/README.md) |

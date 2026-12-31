@@ -1,6 +1,6 @@
 # Moose — Design 032: Tickets for faulty alert rules, and fixes from them
 
-Status: **proposed**, nothing built · Date: 2026-12-30 · Builds on: 006 (triage), 013 §8 (live queries), 019 (sessions, reply outbox, coding jobs), [code changes](../code-changes.md) · Amends: 006 §12, 014 §10, 019 §4, 023 H1 and §9
+Status: **phase 1a built** (shadow, [how to use it](../openobserve.md#faulty-alert-rules-shadow)), the rest proposed · Date: 2026-12-30 · Builds on: 006 (triage), 013 §8 (live queries), 019 (sessions, reply outbox, coding jobs), [code changes](../code-changes.md) · Amends: 006 §12, 014 §10, 019 §4, 023 H1 and §9
 
 A triage may conclude that an alert is a false positive because its rule is wrong. Today that ends as one line in a Slack thread. With this design Moose replays the rule to check that conclusion, files a Jira ticket, starts a `code` job when an SRE labels it, replays the changed rule, and only then opens a **draft** merge request. A person reviews and merges; Moose then watches whether the rule still fires falsely.
 
@@ -49,7 +49,7 @@ sequenceDiagram
 
 `false_positive` alone is not enough: it also covers normal behaviour that a sound rule reported. So with `ruleTickets` on, the full run's schema (`src/triage/output.ts`) gains a required `rule_fault`: `none`, `defect`, `priority` or `noise`. `defect`: the alert's own rule fires on a normal state because of its expression, threshold or window.
 
-A triage qualifies when the full run answered `false_positive` with confidence `high`, `rule_fault: defect` and a `rule` text; the alert's identity is `o2` and it is the primary of its incident; and no cluster is listed as unread. Only triages in the channels that `channels` lists count; the others are only counted, never filed or recorded. Alert channels are often private, so leaving those out would leave out most alerts, but listing one is a decision of its own: whoever can read the Jira project then sees its triages, and whoever can read the rule's repository its replay tables. Every other firing with a full answer in a listed channel is recorded: §6 needs the real ones.
+A triage qualifies when the full run answered `false_positive` with confidence `high`, `rule_fault: defect` and a `rule` text; the alert's identity is `o2` and it is the primary of its incident; and no cluster is listed as unread. Only triages in the channels that `channels` lists count; the others are only counted, never filed or recorded. Alert channels are often private, so leaving those out would leave out most alerts, but listing one is a decision of its own: whoever can read the Jira project then sees its triages, and whoever can read the rule's repository its replay tables. Every other firing with a full answer in a listed channel is recorded: §6 needs the real ones. An alert posted to several channels has one triage and one record, with the first listed channel that shows the answer and may be kept, whichever channel got the alert first.
 
 It then waits 10 minutes. An incident update (`reconclude` in `src/triage/service.ts`) that no longer qualifies, or a person who rates the answer 👎, "real issue" or "wrong conclusion", drops it. Then the rule is replayed (§3); `shadow` only records the result:
 
@@ -58,15 +58,15 @@ It then waits 10 minutes. An incident update (`reconclude` in `src/triage/servic
 | fires | files or updates the ticket (§4) |
 | does not fire | no ticket; the thread is told that the diagnosis was not reproduced |
 | not possible: a rule §3 does not cover, or one that cannot be read | no ticket; the thread is told why |
-| O2 down or slow | tries again for a day, then as "not possible" |
+| O2 down or slow | tries again for a day after the last check became possible, then as "not possible" |
 
 ## 3. Replay
 
 **Why not an instant query.** A rule `min_over_time(x[10m]) > 0` had a period of 30 minutes and ran every 5. A new series was 1 for 30 seconds, then 0. O2 steps through the whole period and fires if any step matches; where the 10-minute window held only the 1s, it did. The triage ran the expression once, got 0, and wrongly blamed partial data. Replayed on the live server as below, the check before the onset was silent, the six from the onset on fired, and the seventh was silent: that is when the alert had recovered.
 
-**How.** Code reads the rule with `GetAlert`, as `src/actions/verify.ts` does, not from the model. A **check** is one `PrometheusRangeQuery` through the tool guard: over the rule's period, at O2's step, the larger of 1 second and period / 256 [4]. The client in `src/admission/live.ts` has only two fixed windows; it gains a given start, end and step. The query selects the firing's group (the leader's, of a burst), because the guard cuts long answers. A check fires if any step is past the threshold or, for a rule with one alert per series (`promql_multi_alert`), if the last sample is [4]. The rule reproduces a firing if the check that ends at the onset, or one a frequency earlier or later, fires.
+**How.** Code reads the rule with `GetAlert`, as `src/actions/verify.ts` does, not from the model. A **check** is one `PrometheusRangeQuery` through the tool guard: over the rule's period, at O2's step, the larger of 1 second and period / 256 [4]. The client in `src/admission/live.ts` has only two fixed windows; it gains a given start, end and step. The query selects the firing's group (the leader's, of a burst), because the guard cuts long answers. A check fires if any step is past the threshold or, for a rule with one alert per series (`promql_multi_alert`), if the last sample is [4]. An infinite value or NaN never is: O2 v1.3.0 turns it into null before it compares. One difference is left: O2 judges a rule without per-series alerts by the last step past the threshold, so a finite match followed by one that is not finite fires here only. The rule reproduces a firing if the check that ends at the onset, or one a frequency earlier or later, fires.
 
-**Assumptions**: that check ended about at the onset; O2's step is as above (at least 10 seconds before v0.15); the group's labels are labels of the result; O2 saw the data that is there now, so a firing caused by late data does not reproduce. The old rule's replay tests these for each rule, which is why it always runs first.
+**Assumptions**: that check ended about at the onset; O2's step is as above (at least 10 seconds before v0.15), though its query API takes whole milliseconds only, so the steps are counted back from the end; O2 v1.3.0 then moves the steps of any range query, its own checks' too, back to multiples of the step (`adjust_start_end`), so unless the period is under 5 or a multiple of 8 minutes, the last step here and O2's can be up to one step (period / 256) apart; the group's labels are labels of the result; O2 saw the data that is there now, so a firing caused by late data does not reproduce. The old rule's replay tests these for each rule, which is why it always runs first.
 
 **The first version covers** PromQL rules on a fixed frequency no longer than the period, where one series is enough to fire. Not SQL and log rules, cron schedules, a count of several series, "must last" (`pending_period_sec`), warning levels, VRL, a rule the guard redacted or cut, or **any setting the code does not know**. Shadow counts each reason.
 
@@ -177,8 +177,8 @@ In the 14 days the ticket gets a comment for a false firing of the key, by the t
 
 `code_changes` gains `ticket_id`, `replay` and `replay_attempts`. Two new tables, with `tenant_id` as in 029:
 
-- `rule_tickets`: key, state (`shadow`, `pending`, `creating`, `unknown`, `open`, `closed`, `failed`), lease, issue, stored text (redacted), rule settings and replay, origin thread, triage record, last comment, last start, watch.
-- `rule_firings`: rule key, alert id, firing (unique), onset, group labels, verdict, `rule_fault`, replay. Kept 180 days.
+- `rule_tickets`: key, state (`shadow`, `pending`, `creating`, `unknown`, `open`, `closed`, `failed`), lease, issue, stored text (redacted), rule settings (redacted) and replay, origin thread, triage record, last comment, last start, watch.
+- `rule_firings`: rule key, alert id, firing (unique), onset, group labels, verdict, `rule_fault`, replay. Kept 180 days. The labels, and the firing's key that holds them, are not redacted: the replay selects by them.
 
 Metrics: `moose_rule_tickets_total{outcome}`, `moose_rule_replays_total{stage, outcome}`, `moose_ticket_starts_total{outcome}`, `moose_rule_ticket_poll_age_seconds`.
 
@@ -224,6 +224,8 @@ Startup refuses: a mode other than `off` without `database` and `triage.enabled`
 
 **Private GitLab.** `codeChanges` with `gitlab.via` is refused at startup today. Phase 2 there needs `publish` in the connector (027's third phase) and a `code` runner inside the network with `hosts: [gitlab]`; phases 1a and 1b need neither. GitHub is out: code changes publish to GitLab only.
 
+**As built, 1a**: a shadow row is one qualifying firing, not one rule, so that each is judged. A qualifying update does not restart the 10 minutes. The channel's privacy is checked when the triage ends, or when a listed channel gets the alert's post after that. A firing has one row however often it is triaged: conclusions are ordered by the `triage again` they come from and by time, so one that is saved late replaces nothing newer, and an incident update of the first triage never makes a row after `triage again`. One that does not qualify deletes the row whatever its channel, before Slack is asked about it. Ratings are kept per triage. The final reply waits 5 seconds at most for all this. A rating or such a conclusion that the database cannot take for 6 seconds is lost, and a 👍 does not take back a 👎. A rule that is disabled when it is replayed is not covered. An answer O2 marks as partial counts as O2 down, and so does an alert that `GetAlert` cannot read, unless O2 answers a 4xx such as 404. A failed range query is a 400 in O2 v1.3.0 whatever the cause, timeouts included, so only the texts of its PromQL parser and limits count as a refusal (`o2_rejected`). One of them is a scalar expression without per-series alerts: O2 accepts such a rule, but cannot evaluate it either [5].
+
 ## 12. Alternatives
 
 - **Replay after the merge request opens.** A reviewer would spend time on a fix that does not work, and a wrong diagnosis would already have cost a ticket and a job.
@@ -245,3 +247,4 @@ Read on 2026-12-30; nothing was tried on a live Jira.
 2. [Cloud REST v3](https://developer.atlassian.com/cloud/jira/platform/rest/v3/intro/), its OpenAPI file
 3. [Data Center 9.17 REST v2](https://docs.atlassian.com/software/jira/docs/api/REST/9.17.0/)
 4. [OpenObserve](https://github.com/openobserve/openobserve), main branch: `src/core/src/alerts/mod.rs` and `dry_run.rs`, `src/promql/src/lib.rs`, `src/api/management/src/request/alerts/evaluate.rs`
+5. OpenObserve v1.3.0: `src/core/src/alerts/mod.rs` (the query of an alert), `src/api/search/src/promql/mod.rs` (`search`, always 400), `src/mcp/src/protocol.rs` (`Error <status>: <body>`), and promql-parser 0.11 (`check_ast_for_binary_expr`)

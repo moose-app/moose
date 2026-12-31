@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { CUT_NOTE } from "../guardrails/tools.js";
 import type { McpHub } from "../mcp/index.js";
 import { ToolSpans } from "../telemetry/spans.js";
 import type { Group } from "./decide.js";
@@ -185,16 +186,19 @@ export const thresholdOf = (group: Group, alert: Pick<AdmissionRequest["alert"],
  * 1 per series of the group past the threshold, else 0. Undefined when a label name cannot be written in a query.
  */
 export function pastExpr(promql: string, labels: Record<string, string>, op: string, threshold: number): string | undefined {
+  const expr = groupExpr(promql, labels);
+  // `>= -Inf` drops NaN series.
+  return expr && `((${expr} >= -Inf) ${op} bool ${threshold})`;
+}
+
+/** The expression's series that have these labels. Undefined when a label name cannot be written in a query. */
+export function groupExpr(promql: string, labels: Record<string, string>): string | undefined {
   const names = Object.keys(labels);
   if (!names.every((l) => LABEL.test(l))) return undefined;
-  let expr = wrap(promql);
-  if (names.length) {
-    // `$$`: label_replace expands `$` in the replacement.
-    const own = names.reduce((v, l) => `label_replace(${v}, "${l}", ${quoted(labels[l]!.replaceAll("$", "$$$$"))}, "", "")`, "vector(1)");
-    expr = `(${expr} and on (${names.join(", ")}) ${own})`;
-  }
-  // `>= -Inf` drops NaN series.
-  return `((${expr} >= -Inf) ${op} bool ${threshold})`;
+  if (!names.length) return wrap(promql);
+  // `$$`: label_replace expands `$` in the replacement.
+  const own = names.reduce((v, l) => `label_replace(${v}, "${l}", ${quoted(labels[l]!.replaceAll("$", "$$$$"))}, "", "")`, "vector(1)");
+  return `(${wrap(promql)} and on (${names.join(", ")}) ${own})`;
 }
 
 /**
@@ -403,7 +407,7 @@ export function fixedPlan(promql: string, labels: Record<string, string>, low = 
 
 // --- Running them ----------------------------------------------------------------------------------------------
 
-function parse(text: string): Series[] | undefined {
+function parse(text: string): Matrix | undefined {
   let d: unknown;
   try {
     d = JSON.parse(text);
@@ -415,13 +419,71 @@ function parse(text: string): Series[] | undefined {
   const body = obj(d) && obj(d.data) ? d.data : d;
   const result = obj(body) ? body.result : body;
   if (!Array.isArray(result)) return undefined;
-  return result.filter(obj).map((r) => {
+  const partial = obj(d) && Array.isArray(d.warnings) && d.warnings.length > 0;
+  const series = result.filter(obj).map((r) => {
     const raw = Array.isArray(r.values) ? r.values : Array.isArray(r.value) ? [r.value] : [];
     return {
       metric: obj(r.metric) ? Object.fromEntries(Object.entries(r.metric).map(([k, v]) => [k, String(v)])) : {},
-      values: raw.filter((p): p is [number, string] => Array.isArray(p) && p.length === 2).map(([t, v]) => [Number(t), String(v)]),
+      values: raw.filter((p): p is [number, string] => Array.isArray(p) && p.length === 2).map(([t, v]): [number, string] => [Number(t), String(v)]),
     };
   });
+  return { series, partial };
+}
+
+export interface Matrix {
+  series: Series[];
+  /** O2 answered from part of the data only. */
+  partial: boolean;
+}
+
+/** The tool guard refused the call: it would refuse it again. */
+export class CallRefused extends Error {}
+/** The guard cut the answer, so it is not whole. */
+export class AnswerCut extends Error {}
+
+/** The tool answered an error; the message leaves out what it said. */
+export class ToolFailed extends Error {
+  constructor(readonly answer: string) {
+    super("the tool answered an error");
+  }
+}
+
+/** One call of an O2 tool by code, through the guard, traced. Throws on a refusal, a failure, or an answer `read` finds nothing in. */
+export async function askTool<T>(o: Pick<LiveOptions, "hub" | "captureContent">, call: { id: string; name: string; args: object }, read: (text: string) => T | undefined, signal: AbortSignal): Promise<T> {
+  const { id, name } = call;
+  const tool = o.hub.tools().find((t) => t.name === name);
+  if (!tool) throw new Error(`${name} is not available`);
+  const args = o.hub.guard.prepare(name, call.args);
+  const spans = new ToolSpans({ captureContent: o.captureContent });
+  spans.start({ id, name, args });
+  let output = "";
+  try {
+    const verdict = o.hub.guard.check({ name, args });
+    if (!verdict.ok) throw new CallRefused(verdict.reason);
+    const res = await tool.execute(id, args as never, signal);
+    output = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+    if ((res as { isError?: boolean }).isError) throw new ToolFailed(output);
+    const out = read(output);
+    if (out === undefined) throw output.includes(CUT_NOTE) ? new AnswerCut("the answer is too long") : new Error("no result in the answer");
+    spans.end({ id, isError: false, output });
+    return out;
+  } catch (err) {
+    spans.end({ id, isError: true, output });
+    throw err;
+  }
+}
+
+/** Unix seconds; `step` as Prometheus writes it. */
+export interface Range {
+  start: number;
+  end: number;
+  step: string;
+}
+
+/** One PrometheusRangeQuery on `server`; throws as `askTool` does. */
+export function rangeQuery(o: Pick<LiveOptions, "hub" | "captureContent">, q: { id: string; server: string; promql: string } & Range, signal: AbortSignal): Promise<Matrix> {
+  const iso = (s: number) => new Date(s * 1000).toISOString();
+  return askTool(o, { id: q.id, name: `${q.server}__PrometheusRangeQuery`, args: { query: q.promql, start: iso(q.start), end: iso(q.end), step: q.step } }, parse, signal);
 }
 
 const RANGE: Record<Kind, { back: number; span: number; step: string }> = {
@@ -438,8 +500,7 @@ export function createLiveQueries(o: LiveOptions): LiveQueries {
   async function call(org: string, q: LiveQuery, endSec: number, signal: AbortSignal): Promise<Series[] | undefined> {
     const server = o.serverFor(org);
     const name = server && `${server}__PrometheusRangeQuery`;
-    const tool = name && o.hub.tools().find((t) => t.name === name);
-    if (!tool || !name) {
+    if (!name || !o.hub.tools().some((t) => t.name === name)) {
       if (!warned) {
         warned = true;
         o.log.warn({ org, server }, "admission: no PrometheusRangeQuery tool for the org's O2 server (o2Gateway.orgs, allowTools); admission queries have no data");
@@ -448,24 +509,9 @@ export function createLiveQueries(o: LiveOptions): LiveQueries {
     }
     const r = RANGE[q.kind];
     const end = endSec - r.back;
-    const iso = (s: number) => new Date(s * 1000).toISOString();
-    const args = o.hub.guard.prepare(name, { query: q.promql, start: iso(end - r.span), end: iso(end), step: r.step });
-    const spans = new ToolSpans({ captureContent: o.captureContent });
-    const id = `admission-${now()}-${q.id}`;
-    spans.start({ id, name, args });
-    let output = "";
     try {
-      const verdict = o.hub.guard.check({ name, args });
-      if (!verdict.ok) throw new Error(verdict.reason);
-      const res = await tool.execute(id, args, signal);
-      output = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
-      if (res.isError) throw new Error("the tool answered an error");
-      const out = parse(output);
-      if (!out) throw new Error("no result in the answer");
-      spans.end({ id, isError: false, output });
-      return out;
+      return (await rangeQuery(o, { id: `admission-${now()}-${q.id}`, server: server!, promql: q.promql, start: end - r.span, end, step: r.step }, signal)).series;
     } catch (err) {
-      spans.end({ id, isError: true, output });
       o.log.warn({ org, err: (err as Error)?.message ?? String(err) }, "admission live query failed; no data");
       return undefined;
     }

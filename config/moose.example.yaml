@@ -309,6 +309,14 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #                                 # full run starts; later ones start their own
 #     quietSec: 10                # the triage starts once no firing has joined for this long (at most windowSec);
 #                                 # the other firings' threads get a short reply linking to it
+# ruleTickets:                    # alert rules that triage calls faulty: replays them and records what a ticket would say.
+#                                 # Files nothing yet (docs/openobserve.md "Faulty alert rules"). Needs database, triage.enabled,
+#                                 # and PrometheusRangeQuery, tools_call and its inner GetAlert on each server of triage.platforms
+#   mode: off                     # off | shadow
+#   project: OPS                  # one of jira.projects
+#   channels: [C0123456789]       # of triage.channels; a private one also needs slack.allowPrivateChannels
+#   rules:                        # alerts that are one rule; `*` (the shortest) and {rule} match any characters, first match counts
+#     - { id: cluster-rules, orgs: [default], names: ["[*]_{rule}"] }
 # routines:                       # by name (lowercase, digits, dashes; at most 52): the CronJob's name. Each one is
 #                                 # checked in full at startup, enabled or not; unknown keys are refused
 #   example-daily:

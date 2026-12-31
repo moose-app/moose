@@ -22,6 +22,8 @@ export interface TriageOutput {
   duplicate_of?: string;
   /** The full run's answer against the first look. */
   revision?: "kept" | "revised" | "overturned";
+  /** What is wrong with the alert's own rule; only with ruleTickets on (docs/design/032 §2). */
+  rule_fault?: "none" | "defect" | "priority" | "noise";
 }
 
 /**
@@ -37,13 +39,13 @@ export const SHOWN_EVIDENCE = 8;
 const text = (description: string) => ({ type: "string", minLength: 1, description });
 const CITE = "Cite the results it rests on inline as [E<n>], e.g. [E3] or [E3][E5].";
 
-/** JSON Schema of {@link TriageOutput}; `revision` is required of the full run only. */
-export function triageOutputSchema(full: boolean): Record<string, unknown> {
+/** JSON Schema of {@link TriageOutput}; `revision` is required of the full run only, as is `rule_fault` with `ruleFault`. */
+export function triageOutputSchema(full: boolean, ruleFault = false): Record<string, unknown> {
   const required = ["verdict", "confidence", "urgency", "state", "summary", "problem", "cause", "impact", "actions", "evidence"];
   return {
     type: "object",
     additionalProperties: false,
-    required: full ? [...required, "revision"] : required,
+    required: full ? [...required, "revision", ...(ruleFault ? ["rule_fault"] : [])] : required,
     properties: {
       verdict: { enum: ["real", "false_positive", "duplicate", "unconfirmed"], description: "The skill's verdict rules." },
       confidence: { enum: ["high", "medium", "low"] },
@@ -86,6 +88,13 @@ export function triageOutputSchema(full: boolean): Record<string, unknown> {
       detail: text("Optional: the reasoning in full (findings with numbers, what was ruled out, what wasn't checked). Not shown in the reply; kept for review."),
       duplicate_of: text("With verdict duplicate: the alert that covers the same cause."),
       revision: { enum: ["kept", "revised", "overturned"], description: "Against the first look: kept, revised (details changed), or overturned (another verdict)." },
+      ...(ruleFault && {
+        rule_fault: {
+          enum: ["none", "defect", "priority", "noise"],
+          description:
+            "What is wrong with the alert's own rule. defect: it fires on a normal state because of its expression, threshold or window. priority: only its priority is wrong. noise: it is right, but notifies too often. none: the rule is sound, also when the state it reported is normal behaviour. With any but none, `rule` says what.",
+        },
+      }),
     },
   };
 }
@@ -93,3 +102,5 @@ export function triageOutputSchema(full: boolean): Record<string, unknown> {
 /** Built once: the run's validator is cached per schema object. */
 export const FIRST_LOOK_SCHEMA = triageOutputSchema(false);
 export const FULL_SCHEMA = triageOutputSchema(true);
+/** With ruleTickets on. */
+export const FULL_SCHEMA_RULE_FAULT = triageOutputSchema(true, true);

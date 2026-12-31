@@ -31,7 +31,8 @@ import { related, type ServiceOf } from "./group.js";
 import { CLAIM_MS, primaryClaim, type Incident, type Incidents, type MayJoin, type Member } from "./incidents.js";
 import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";
 import { evidenceUrl, type Shortener } from "./links.js";
-import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
+import type { RuleTickets } from "../rule-tickets/index.js";
+import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
 import { inboxRun } from "../inbox/context.js";
 import { FIRING_TTL_MS, isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
 import {
@@ -143,13 +144,15 @@ export const MERGE_COMMAND = /^\s*merge(?:\s+into)?\s+<?https:\/\/[^\s|>]*\/arch
 export const TRIAGE_COMMAND = /^\s*triage(?:\s+(?:this|it))?(\s+again)?[\s.!?]*$/i;
 
 export interface TriageOptions {
-  cfg: Pick<Config, "triage" | "agent">;
+  cfg: Pick<Config, "triage" | "agent"> & Partial<Pick<Config, "ruleTickets">>;
   /** Production actions the full run may propose (`propose_restart`); absent when `actions` is not configured. */
   proposals?: ActionService;
   /** Which of the alert's clusters have no reader up (`cluster` label); absent when none is configured. */
   clusters?: Pick<ClusterReader, "offline">;
   /** Alerts of one incident share one triage (triage.grouping); absent without a database. */
   incidents?: Incidents;
+  /** Told what each full run concluded, and how people rate it (ruleTickets). */
+  ruleTickets?: Pick<RuleTickets, "concluded" | "rated">;
   /** The service catalog's service of an alert, for grouping. */
   serviceOf?: ServiceOf;
   runs: Pick<RunManager, "submit">;
@@ -187,6 +190,8 @@ const MAX_LINKED = 12;
  * paced first post and its link.
  */
 const MEMBER_GRACE_MS = 60_000;
+/** How long the final reply waits for ruleTickets. */
+const RULE_TICKETS_MS = 5_000;
 
 const NOTES = [
   "This answer goes to the alert's Slack thread through submit_output: code writes the message from it, so the skill's Slack form and its link rules don't apply.",
@@ -273,6 +278,12 @@ const asAlert = (m: Member): IncidentAlert => ({ memberId: m.id, name: m.alert.a
 const incidentContext = (members: readonly Member[]) => members.slice(0, MODEL_GROUPS).map((m) => ({ ...alertContext(m.alert) }));
 
 const burstKey = (e: Pick<AlertEvent, "baseUrl" | "org" | "alertId">) => `${e.baseUrl}|${e.org}/${e.alertId}`;
+
+/** When a person asked for this triage with `triage again` (onCommand's firing). */
+const askedAt = (firing: string): { asked?: number } => {
+  const ts = /#again:(\d+\.\d+)$/.exec(firing)?.[1];
+  return ts ? { asked: Number(ts) } : {};
+};
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
 
@@ -850,6 +861,7 @@ export class TriageService {
     } else {
       this.o.log.info({ ...ctx, alert: e.alertName }, "triage: another thread of a firing under triage");
       this.background(this.catchUp(firing, thread), ctx);
+      if (this.o.ruleTickets) this.background(this.joinedLate(e, firing), ctx);
     }
   }
 
@@ -1164,7 +1176,7 @@ export class TriageService {
           phase: "full",
           question: questions.full,
           context: { ...fullContext, ...(firstOut && { first_look: firstOut }) },
-          outputSchema: FULL_SCHEMA,
+          outputSchema: this.fullSchema,
         },
         orgOf,
         ids,
@@ -1241,6 +1253,8 @@ export class TriageService {
       // No answer on a Pod that is going away: left unconcluded, for another to triage the members (sweep).
       const settled = !!shown || !this.stopping;
       if (leads && settled) await this.concluded(leads, fullOut ? grouped.map((m) => m.firing) : [], !!shown);
+      // Before the reply that people rate.
+      if (fullOut) await this.tellRuleTickets(e, firing, key, fullOut, unread);
       await this.show(firing, own, FINAL_SEQ, await listed(final, true), full?.peerImages);
       // Alerts that joined or left while the runs went on, or, after no answer at all, their own triages.
       await letGo?.();
@@ -1256,6 +1270,29 @@ export class TriageService {
       await letGo?.();
       endTriageSpan(span, { ...end, threads });
     }
+  }
+
+  /**
+   * Called once the answer is remembered: a thread that `threads` misses finds it there (joinedLate). Tries that take
+   * longer than RULE_TICKETS_MS go on in the background.
+   */
+  private async tellRuleTickets(e: AlertEvent, firing: string, record: string, out: TriageOutput, unread: Unread | undefined): Promise<void> {
+    if (!this.o.ruleTickets) return;
+    const others = (await this.o.state.threads(firing)).filter((t) => t.channel !== e.channel);
+    const told = this.o.ruleTickets.concluded({ event: e, record, out, unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
+    this.background(told, { firing });
+    await Promise.race([told, sleep(RULE_TICKETS_MS)]);
+  }
+
+  /** Another thread of a firing that is triaged already: it may be the first in a channel ruleTickets lists. */
+  private async joinedLate(e: AlertEvent, firing: string): Promise<void> {
+    const m = await this.o.state.memory(firing);
+    if (m?.shown !== "full" || !m.answer) return;
+    await this.o.ruleTickets!.concluded({ event: e, record: m.record, out: m.answer, unread: unreadNames(m.unread).length > 0, late: true, ...askedAt(firing) });
+  }
+
+  private get fullSchema() {
+    return (this.o.cfg.ruleTickets?.mode ?? "off") === "off" ? FULL_SCHEMA : FULL_SCHEMA_RULE_FAULT;
   }
 
   /** Whether `split` and `merge` mean anything (triage.grouping). */
@@ -1452,7 +1489,7 @@ export class TriageService {
           ...(memory?.answer && { previous_conclusion: memory.answer }),
         },
         notes: [...NOTES, ...(LANGUAGE_NOTE[lang] ? [LANGUAGE_NOTE[lang]!] : []), INCIDENT_NOTE, `The alert's org is ${e.org}; query it with the ${server}__ tools.`],
-        outputSchema: FULL_SCHEMA,
+        outputSchema: this.fullSchema,
       },
       orgOf,
       { firing, record: key },
@@ -1483,6 +1520,7 @@ export class TriageService {
     });
     await this.o.state.remember(firing, memoryOf(key, { alert: e, phases: { full: run.record }, groups: groups.map((labels) => ({ labels })), unread }));
     await incidents.conclude(id, seen, true);
+    await this.tellRuleTickets(e, firing, key, out, unread);
     const now = await incidents.get(id);
     if (!now) return false;
     const s = await this.o.state.snapshot(firing);
@@ -1724,6 +1762,7 @@ export class TriageService {
     const fb = { v: 1, ...(rating === "up" || rating === "down" ? { rating } : { label: rating, ...(verdict && { verdict }) }), user, at: at.toISOString(), channel: where.channel, ...(where.messageTs && { messageTs: where.messageTs }) };
     this.o.log.info({ record: key, rating, user, channel: where.channel }, "triage rated");
     recordTriageRating({ record: key, sessionId: `triage:${key.slice("triage/".length)}`, rating, user, channel: where.channel, ...(traceparent && { traceparent }) });
+    if (this.o.ruleTickets) this.background(this.o.ruleTickets.rated(key, rating), { record: key });
     await this.save(`${key}/feedback/${at.getTime()}-${user}.json`, fb);
     return ratingThanks(rating, this.langOf(where.channel));
   }

@@ -331,6 +331,9 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** Begins the note at the end of an output that was cut. */
+export const CUT_NOTE = "\n\n[Output truncated: ";
+
 /** `text` redacted, then cut to `max` characters with a note ending in `hint`. */
 export function boundedOutput(text: string, max: number, hint: string): string {
   // Redaction is linear but not cheap, and a result can be megabytes: only a prefix is scanned. The scanned prefix must
@@ -343,7 +346,7 @@ export function boundedOutput(text: string, max: number, hint: string): string {
     clean = redact(text.slice(0, window)).text;
   }
   if (clean.length <= max && window >= text.length) return clean;
-  return `${clean.slice(0, max)}\n\n[Output truncated: ${max} of ${text.length} characters shown. ${hint}]`;
+  return `${clean.slice(0, max)}${CUT_NOTE}${max} of ${text.length} characters shown. ${hint}]`;
 }
 
 /**

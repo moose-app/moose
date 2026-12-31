@@ -46,7 +46,7 @@ export function accepted(expected: EvalCase["expected"], verdict: TriageOutput["
 const CASE_TIMEOUT_MS = 30 * 60_000;
 
 type Deps = {
-  cfg: Pick<Config, "triage" | "agent">;
+  cfg: Pick<Config, "triage" | "agent" | "ruleTickets">;
   runs: Pick<RunManager, "submit">;
   log: TriageOptions["log"];
   /** Id of the agent chain's first model: the one under test. */
@@ -81,6 +81,8 @@ export async function replayCase(c: EvalCase, deps: Deps): Promise<CaseResult> {
   const t = deps.cfg.triage;
   const cfg = {
     agent: deps.cfg.agent,
+    // Decides the full run's schema.
+    ruleTickets: deps.cfg.ruleTickets,
     triage: {
       ...t,
       enabled: true,
