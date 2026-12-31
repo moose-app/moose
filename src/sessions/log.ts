@@ -128,6 +128,12 @@ export class SessionLog {
     await this.sessions.holdAll(tx, keys);
   }
 
+  /** Now, by the clock that deletions go by; by this Pod's while the database is away. */
+  async now(): Promise<string> {
+    const at = await this.attempt("clock", async (tx) => (await pgTx(tx).query<{ at: Date }>("SELECT clock_timestamp() AS at")).rows[0]!.at);
+    return (at ?? new Date()).toISOString();
+  }
+
   /** `asked` in a transaction of its own; true when the database cannot say. */
   async stillAsked(c: Cause | undefined = cause.getStore()): Promise<boolean> {
     return !c?.keys.length || (await this.attempt("check", (tx) => this.asked(tx, c))) !== false;

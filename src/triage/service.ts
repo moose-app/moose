@@ -445,6 +445,14 @@ export class TriageService {
     return { keys: [sessionKey.alert(e.org, firingKey(e)), sessionKey.slack(team, e.channel, e.ts)], at: new Date(Number(e.ts) * 1000).toISOString(), ...(event && { event }) };
   }
 
+  /** For what a person asks for now: the cause of an alert's runs, counted from the click or the command. */
+  private async askedNow(): Promise<((e: AlertEvent) => Cause) | undefined> {
+    const team = await this.team();
+    if (!team) return undefined;
+    const at = cause.getStore()?.at ?? (await this.o.sessionLog!.now());
+    return (e) => ({ ...this.causeOf(e, team), at });
+  }
+
   /** False when a deletion came after what is handled was asked: nothing more is run or posted for it. */
   private async wanted(): Promise<boolean> {
     return !this.o.sessionLog || (await this.o.sessionLog.stillAsked());
@@ -902,6 +910,12 @@ export class TriageService {
    * that joins its alert's burst (triage.burst) as a member gets the short reply instead of a triage of its own.
    */
   private async start(e: AlertEvent, server: string, run: RunOptions = {}, firing = firingKey(e)): Promise<void> {
+    const team = cause.getStore() ? undefined : await this.team();
+    if (team) {
+      // Not through the inbox: no event says since when it is asked.
+      const asked = (run.requested && (await this.askedNow())?.(e)) || this.causeOf(e, team);
+      return cause.run(asked, () => this.start(e, server, run, firing));
+    }
     const thread = { channel: e.channel, ts: e.ts };
     await this.o.state.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
@@ -1689,14 +1703,14 @@ export class TriageService {
     if (at && this.now().getTime() - at.createdAt.getTime() > FIRING_TTL_MS) return "That incident is too old to split. `triage again` in the alert's thread triages it anew.";
     // Without Redis a restart loses the replies' state: the split still works, the first alert's reply stays as it is.
     const lost = at && !(await this.o.state.snapshot(at.primary.firing));
+    // Before the split: a Pod that stops waits for a triage it has begun, not for one it is about to begin.
+    const asked = await this.askedNow();
     const out = await this.o.incidents!.split(memberId);
     if (!out) return "That alert isn't grouped with another anymore.";
     const { member, from } = out;
     this.o.log.info({ firing: member.firing, incident: from, user }, "triage: alert split from its incident");
-    const team = await this.team();
     const alone = () => this.triageAlone(member);
-    // Asked for now, by the click or the command, for all its runs.
-    this.background(team ? cause.run({ ...this.causeOf(member.alert, team), at: cause.getStore()?.at ?? new Date().toISOString() }, alone) : alone(), { firing: member.firing });
+    this.background(asked ? cause.run(asked(member.alert), alone) : alone(), { firing: member.firing });
     this.background(this.refresh(from), { firing: member.firing });
     const stale = lost ? " The first alert's reply can't be updated: its state was lost in a restart." : "";
     return `Split out ${member.alert.alertName}: it gets a triage of its own, in its thread.${stale}`;

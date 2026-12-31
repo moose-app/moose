@@ -142,6 +142,20 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
     expect(await said()).toEqual([["message", "[obs]_CollectorRestarted"], ["result", "first_look"], ["result", "full"]]);
   });
 
+  it("counts an alert that does not come through the inbox from its post, for all its runs", async () => {
+    const p = start({ on: false });
+    // Somebody has mentioned the bot in its thread before.
+    await p.db.transaction((tx) => new PgSessions().resolve(tx, THREAD));
+    await p.alert("Ev1", ALERT_TS);
+    await expect.poll(async () => await texts(), { timeout: 15_000 }).toEqual([expect.stringContaining("summary from full")]);
+    const rows = await sql(url, "SELECT phase, state, asked_at, keys FROM runs ORDER BY created_at");
+    expect(rows.map((r) => [r.phase, r.state])).toEqual([["first_look", "done"], ["full", "done"]]);
+    for (const r of rows) {
+      expect(r.asked_at).toEqual(new Date(Number(ALERT_TS) * 1000));
+      expect(r.keys).toEqual([THREAD, expect.stringMatching(/^alert:default:/)]);
+    }
+  });
+
   it("answers as before when the log's tables cannot be written", async () => {
     await sql(url, "ALTER TABLE runs RENAME TO runs_gone");
     try {
