@@ -16,7 +16,7 @@ import { alertEventIssue, firingKey, parseAlertEvent, type AlertEvent } from "..
 import { withFollowUp, type FollowUp } from "../src/triage/followup.js";
 import { Ledger, logsLink } from "../src/triage/ledger.js";
 import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
-import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
+import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
 import { outputValidator } from "../src/runs/output.js";
 import { citedIds, groupsLine, renderFollowUp, renderPending, renderTriage, type Rendered } from "../src/triage/render.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
@@ -1835,6 +1835,14 @@ describe("reason labels and eval cases", () => {
     const triage = { ...cfg.triage, chainByPriority: { [String(alert.priority)]: "premium" }, requestedChain: "premium" };
     await replayCase(made, { cfg: { ...cfg, triage }, runs, log, model: "first-model" });
     expect(runs.inputs.map((i) => i.chain)).toEqual([undefined, undefined]);
+  });
+
+  it("replays with the schema the bot asks the full run for", async () => {
+    for (const [mode, schema] of [["off", FULL_SCHEMA], ["shadow", FULL_SCHEMA_RULE_FAULT]] as const) {
+      const runs = verdicts();
+      await replayCase(made, { cfg: { ...cfg, ruleTickets: { ...cfg.ruleTickets, mode } }, runs, log, model: "first-model" });
+      expect(runs.inputs[1]!.outputSchema).toBe(schema);
+    }
   });
 
   it("takes a case a phase of which another model answered for an error", async () => {

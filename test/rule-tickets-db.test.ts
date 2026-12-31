@@ -16,12 +16,13 @@ import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
 import type { SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunResult } from "../src/runs/types.js";
-import { RuleTickets, type Conclusion, type RuleTicketsOptions } from "../src/rule-tickets/index.js";
+import { RuleTickets, type RuleTicketsOptions } from "../src/rule-tickets/index.js";
 import type { Replay } from "../src/rule-tickets/replay.js";
 import { PgRuleTickets, ruleTicketRecords } from "../src/rule-tickets/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { AlertEvent } from "../src/triage/event.js";
 import { PgIncidents } from "../src/triage/incidents.js";
+import type { Conclusion, TriageObserver } from "../src/triage/observer.js";
 import { FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "../src/triage/output.js";
 import { recordKey, TriageService, type TriageSlack } from "../src/triage/service.js";
 import { MemoryTriageState } from "../src/triage/state.js";
@@ -547,7 +548,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   });
 
   /** A triage service whose full runs answer `outs` in order. */
-  function triage(outs: TriageOutput[], mode = "shadow", o: { root?: AlertEvent; ruleTickets?: Pick<RuleTickets, "concluded" | "rated"> } = {}) {
+  function triage(outs: TriageOutput[], mode = "shadow", o: { root?: AlertEvent; observer?: TriageObserver } = {}) {
     const cfg = config(mode);
     const inputs: RunInput[] = [];
     const posted: string[] = [];
@@ -577,8 +578,8 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
       permalink: async () => "https://x.slack.com/archives/C1/p1",
       notice: async () => {},
     } as unknown as TriageSlack;
-    const ruleTickets = o.ruleTickets ?? recorder([], { waitMs: 600_000 }).t;
-    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), ...(mode !== "off" && { ruleTickets }), log: pino({ level: "silent" }) });
+    const observer = o.observer ?? recorder([], { waitMs: 600_000 }).t;
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), ...(mode !== "off" && { observer, askRuleFault: true }), log: pino({ level: "silent" }) });
     const settled = async () => expect(await t.drain(5000)).toBe(true);
     return { t, inputs, posted, settled };
   }
@@ -625,7 +626,7 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   it("posts the final reply after 5 s when the record takes longer, and a shutdown waits for the record", async () => {
     let saved!: () => void;
     const told = new Promise<void>((r) => (saved = r));
-    const s = triage([output({ summary: "The full answer" })], "shadow", { ruleTickets: { concluded: () => told, rated: async () => {} } });
+    const s = triage([output({ summary: "The full answer" })], "shadow", { observer: { concluded: () => told, rated: async () => {} } });
     const started = Date.now();
     await s.t.onAlert(event());
     await vi.waitFor(() => expect(s.posted.join()).toContain("The full answer"), { timeout: 10_000 });

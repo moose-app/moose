@@ -6,7 +6,7 @@ import { redact } from "../integrations/redact.js";
 import type { SlackReader } from "../integrations/slack.js";
 import type { Transactor } from "../store/index.js";
 import { firingKey, type AlertEvent } from "../triage/event.js";
-import type { TriageOutput } from "../triage/output.js";
+import type { Conclusion, TriageObserver } from "../triage/observer.js";
 import type { AlertThread } from "../triage/state.js";
 import type { Replay, ReplayedFiring } from "./replay.js";
 import { ruleKey } from "./rules.js";
@@ -37,22 +37,6 @@ const CHANNEL_MS = 5_000;
 /** Ratings that say the triage was wrong. */
 const AGAINST = new Set(["down", "real", "wrong"]);
 
-/** What the full run, or an incident's update, answered. */
-export interface Conclusion {
-  event: AlertEvent;
-  /** The triage's run record. */
-  record: string;
-  out: TriageOutput;
-  /** A cluster is listed as unread. */
-  unread: boolean;
-  /** The Slack threads that show the answer, the alert's own when absent. */
-  threads?: AlertThread[];
-  /** `threads` joined after the triage had concluded: the firing is recorded unless it is already. */
-  late?: boolean;
-  /** When `triage again` asked for this triage, in seconds; absent for the alert's own. */
-  asked?: number;
-}
-
 /** Whether the triage alone calls for a ticket (§2). That the alert is its incident's primary, the store checks. */
 export const qualifies = ({ event, out, unread }: Conclusion): boolean =>
   out.verdict === "false_positive" && out.confidence === "high" && out.rule_fault === "defect" && !!out.rule?.trim() && event.identity === "o2" && !unread;
@@ -75,7 +59,7 @@ export interface RuleTicketsOptions {
   retryMs?: number;
 }
 
-export class RuleTickets {
+export class RuleTickets implements TriageObserver {
   private store = new PgRuleTickets();
   private tickets = new Map<string, number>();
   private replays = new Map<string, number>();

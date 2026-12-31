@@ -81,8 +81,6 @@ export async function replayCase(c: EvalCase, deps: Deps): Promise<CaseResult> {
   const t = deps.cfg.triage;
   const cfg = {
     agent: deps.cfg.agent,
-    // Decides the full run's schema.
-    ruleTickets: deps.cfg.ruleTickets,
     triage: {
       ...t,
       enabled: true,
@@ -114,6 +112,8 @@ export async function replayCase(c: EvalCase, deps: Deps): Promise<CaseResult> {
   };
   const triage = new TriageService({
     cfg,
+    // The same schema as in the bot.
+    askRuleFault: deps.cfg.ruleTickets.mode !== "off",
     runs: deps.runs,
     state,
     store,
