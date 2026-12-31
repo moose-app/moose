@@ -86,12 +86,12 @@ The alert's thread gets one line saying which. Shadow rows are no tickets once t
 
 **The ticket** is code's text: rule, alert link, firings, live settings and the replay's result; the triage's `summary`, `cause`, `rule` and actions, marked as unreviewed; a link to the thread, and how to start. Its labels are `labels` and `moose-ref-<id>`, never the start label. The model's text is redacted and plain: no live link, mention or markup of its own, and cut before code's text when the whole is too long. On Data Center its wiki markup is written as character references: a backslash leaves some emoticons working [9]. `ticket-create`'s text, which a person approved, is rendered as before.
 
-**Creating once** (`src/tickets/`, for any caller). Jira documents no idempotency key for creating an issue, so the row comes first and the label finds the issue. The caller writes the row in its own transaction, under its name (`source`) and a `key` that gets one issue at most; a worker leases a due row, commits, and only then calls Jira. The caller is told the outcome in the transaction that records it, and puts it in the thread. The search asks for the label and `creator = currentUser()`, because a clone of the issue keeps its labels.
+**Creating once** (`src/tickets/`, for any caller). Jira documents no idempotency key for creating an issue, so the row comes first and the label finds the issue. The caller writes the row in its own transaction, under its name (`source`) and a `key` that gets one issue at most; a worker that knows the caller leases a due row, commits, and only then calls Jira. The caller is told the outcome in the transaction that records it, and puts it in the thread. The search asks for the label and `creator = currentUser()`, because a clone of the issue keeps its labels.
 
 | Outcome | Then |
 |---|---|
 | A `writes` stop | not created: waits for as long as the stop lasts, and the day of the next row starts again |
-| 429, 401 (a token being replaced), no connection | not created: tried again for a day, no sooner than `Retry-After` says; then `failed` |
+| 429, 401 (a token being replaced), no connection, a certificate that is not trusted | not created: tried again for a day, no sooner than `Retry-After` says (a day at most); then `failed` |
 | Other 4xx | `failed`, with Jira's reason in the thread. The next firing tries again |
 | Timeout, 408, 5xx, crash before the id was saved, lease lost | `unknown`: search for `moose-ref-<id>` at each poll for an hour, since Jira Cloud's search may lag by minutes [1]. Found: adopted. A search that fails proves nothing and does not end the hour; after a day of them it ends as the next row |
 | Still not found | `unknown` for good; the thread is told that it may exist, with the label. A firing a day later searches once more, then files |

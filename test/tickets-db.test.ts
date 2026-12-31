@@ -87,10 +87,49 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       const { id } = await row();
       expect(jira.issues).toMatchObject([{ fields: { project: { key: "OPS" }, issuetype: { name: "Task" }, summary: "Fix the rule", labels: ["alert-rule", `moose-ref-${id}`] } }]);
       expect(await row()).toMatchObject({ state: "created", issue_id: "10001", issue_key: "OPS-1", due_at: null, lease: null, summary: "", description: [], tenant_id: "0" });
-      expect(outcomes).toEqual([{ id, key: "k", label: `moose-ref-${id}`, state: "created", issue: { id: "10001", key: "OPS-1" } }]);
+      expect(outcomes).toEqual([{ id, label: `moose-ref-${id}`, state: "created", issue: { id: "10001", key: "OPS-1" } }]);
       expect(await request()).toEqual({ outcome: "created", id, issue: { id: "10001", key: "OPS-1" } });
       expect(await w.runDue()).toBe(false);
       expect(jira.writes).toBe(1);
+    });
+
+    it("is one per key, also for keys that look the same once redacted", async () => {
+      const keys = ["o2/default/token: expired_soon", "o2/default/token: missing_scope"];
+      for (const key of keys) expect(await request({ key })).toMatchObject({ outcome: "queued" });
+      for (const key of keys) expect(await request({ key })).toMatchObject({ outcome: "waiting" });
+      const [a, b] = await rows();
+      expect(a!.key).toBe(b!.key);
+      expect(a!.key).not.toContain("expired_soon");
+    });
+
+    it("is left to a replica that can tell its caller", async () => {
+      await request();
+      expect(await worker({ settled: { other: settled } }).runDue()).toBe(false);
+      expect(await worker({ settled: {} }).runDue()).toBe(false);
+      expect(await row()).toMatchObject({ state: "pending", tries: 0 });
+    });
+
+    it("has a summary within Jira's limit in UTF-16 units", async () => {
+      await request({ summary: `a${"\u{1f98c}".repeat(300)}` });
+      const { summary } = await row();
+      expect(summary.length).toBeLessThanOrEqual(255);
+      expect(summary.isWellFormed()).toBe(true);
+      expect(summary.endsWith("\u{1f98c}…")).toBe(true);
+    });
+
+    it("waits a day at most, however long Jira asks for", async () => {
+      const huge: JiraApi = { ...api(), create: async () => Promise.reject(await new HttpJiraClient(jira.settings, async () => new Response("", { status: 429, headers: { "retry-after": "1000000000000000" } })).create({ project: "OPS", type: "Task", summary: "s", description: "d", labels: [] }).catch((e: unknown) => e)) };
+      await request();
+      await worker({ jira: huge }).runDue();
+      expect(await row()).toMatchObject({ state: "pending" });
+      expect((await row()).due_at.getTime()).toBeLessThan(Date.now() + 25 * 3600_000);
+    });
+
+    it("waits while Jira's certificate is not trusted", async () => {
+      const untrusted = new HttpJiraClient(jira.settings, async () => Promise.reject(new TypeError("fetch failed", { cause: { code: "DEPTH_ZERO_SELF_SIGNED_CERT" } })));
+      await request();
+      await worker({ jira: untrusted }).runDue();
+      expect(await row()).toMatchObject({ state: "pending", lost_at: null, error: expect.stringContaining("SELF_SIGNED") });
     });
 
     it("is not asked for when the caller's transaction fails", async () => {

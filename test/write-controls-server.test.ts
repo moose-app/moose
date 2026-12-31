@@ -127,7 +127,7 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
     };
   }
 
-  it("writes to Jira what is asked for in the database, and nothing else", async () => {
+  it("posts a comment that is asked for, and leaves a ticket whose caller it does not know", async () => {
     const jira = () => seen.filter((s) => s.startsWith("POST /rest/"));
     const idle = await start(false);
     await new Promise((r) => setTimeout(r, 1500));
@@ -135,12 +135,14 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
     bots.pop()!.kill("SIGKILL");
     const c = new pg.Client({ connectionString: url });
     await c.connect();
-    await c.query("INSERT INTO tickets (source, key, state, project, issue_type, labels, summary, description, due_at) VALUES ('t', 'k', 'pending', 'SRE', 'Task', '{}', 's', '[]', now())");
+    await c.query("INSERT INTO tickets (source, key, key_hash, state, project, issue_type, labels, summary, description, due_at) VALUES ('t', 'k', 'h', 'pending', 'OPS', 'Task', '{}', 's', '[]', now())");
     await c.query(`INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) VALUES ('k', gen_random_uuid(), '{"kind":"jira","issueId":"7","channel":"7"}', '{"parts":[{"text":"t"}]}', 'pending')`);
-    await c.end();
     const bot = await start(false);
-    await until(() => jira().length === 2, () => `${idle.out()}${bot.out()}`);
-    expect(jira().sort()).toEqual(["POST /rest/api/2/issue ", "POST /rest/api/2/issue/7/comment "]);
+    await until(() => jira().length > 0, () => `${idle.out()}${bot.out()}`);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(jira()).toEqual(["POST /rest/api/2/issue/7/comment "]);
+    expect((await c.query("SELECT state FROM tickets")).rows).toEqual([{ state: "pending" }]);
+    await c.end();
     bots.pop()!.kill("SIGTERM");
     seen.length = 0;
   }, 60_000);

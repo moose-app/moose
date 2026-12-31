@@ -24,6 +24,7 @@ const HOSTILE = [
   "[~admin] [~accountid:5b10] @here",
   "h1. Title",
   "  bq. quote",
+  "fn1. note",
   "* a", "- b", "# c", "|| x || y |", "----",
   "{code}x{code} {noformat} {color:red}r{color} {jira:project=OPS}",
   "[click|https://evil.example.com] https://evil.example.com www.evil.example.com mailto:a@example.com",

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { pgTx } from "../db/index.js";
 import type { JiraPart } from "../integrations/jira.js";
 import type { Tx } from "../store/index.js";
@@ -24,7 +25,7 @@ export interface NewTicket {
   labels: string[];
 }
 
-export interface Leased extends NewTicket {
+export interface Leased extends Omit<NewTicket, "key"> {
   id: string;
   lease: string;
   /** `pending`: search once, then create. `creating`: create. `unknown`: only search. */
@@ -33,6 +34,8 @@ export interface Leased extends NewTicket {
   sinceMs: number;
   lostMs: number;
 }
+
+const hash = (key: string) => createHash("sha256").update(key).digest("hex");
 
 const secs = (ms: number) => ms / 1000;
 
@@ -46,8 +49,8 @@ export class PgTickets {
     const { rows } = await pgTx(tx).query<{ id: string; state: TicketState; issueId: string | null; issueKey: string | null; again: boolean }>(
       `SELECT id, state, issue_id AS "issueId", issue_key AS "issueKey",
          state = 'failed' OR (state = 'unknown' AND settled_at IS NOT NULL AND settled_at < clock_timestamp() - make_interval(secs => $3)) AS again
-       FROM tickets WHERE source = $1 AND md5(key) = md5($2) FOR UPDATE`,
-      [source, key, secs(askAgainMs)],
+       FROM tickets WHERE source = $1 AND key_hash = $2 FOR UPDATE`,
+      [source, hash(key), secs(askAgainMs)],
     );
     return rows[0];
   }
@@ -62,35 +65,35 @@ export class PgTickets {
     return rows[0]!.n;
   }
 
-  /** A new row, or the text and another try for the one `find` returned. */
-  async put(tx: Tx, t: NewTicket): Promise<string> {
+  /** A new row, or the text and another try for the one `find` returned. `shown`: the key, redacted. */
+  async put(tx: Tx, t: NewTicket, shown: string): Promise<string> {
     const { rows } = await pgTx(tx).query<{ id: string }>(
-      `INSERT INTO tickets AS t (source, key, state, project, issue_type, labels, summary, description, due_at)
-       VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, clock_timestamp())
-       ON CONFLICT (source, md5(key)) DO UPDATE SET state = 'pending', project = EXCLUDED.project, issue_type = EXCLUDED.issue_type, labels = EXCLUDED.labels,
+      `INSERT INTO tickets AS t (source, key, state, project, issue_type, labels, summary, description, due_at, key_hash)
+       VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, clock_timestamp(), $8)
+       ON CONFLICT (source, key_hash) DO UPDATE SET state = 'pending', project = EXCLUDED.project, issue_type = EXCLUDED.issue_type, labels = EXCLUDED.labels,
          summary = EXCLUDED.summary, description = EXCLUDED.description, due_at = EXCLUDED.due_at, tries = 0, since = clock_timestamp(), settled_at = NULL, error = NULL
        RETURNING id`,
-      [t.source, t.key, t.project, t.type, t.labels, t.summary, JSON.stringify(t.description)],
+      [t.source, shown, t.project, t.type, t.labels, t.summary, JSON.stringify(t.description), hash(t.key)],
     );
     return rows[0]!.id;
   }
 
   /**
-   * Leases rows that are due. A `creating` one was left by a replica that died or lost the database: Jira may have been
+   * Leases rows of these sources that are due. A `creating` one was left by a replica that died or lost the database: Jira may have been
    * asked.
    */
-  async claim(tx: Tx, limit: number, leaseMs: number): Promise<Leased[]> {
+  async claim(tx: Tx, sources: string[], limit: number, leaseMs: number): Promise<Leased[]> {
     const { rows } = await pgTx(tx).query<Leased>(
-      `WITH due AS (SELECT id FROM tickets WHERE due_at <= clock_timestamp() ORDER BY due_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+      `WITH due AS (SELECT id FROM tickets WHERE due_at <= clock_timestamp() AND source = ANY($3) ORDER BY due_at LIMIT $1 FOR UPDATE SKIP LOCKED)
        UPDATE tickets t SET lease = gen_random_uuid(), due_at = clock_timestamp() + make_interval(secs => $2), tries = t.tries + 1,
          state = CASE WHEN t.state = 'creating' THEN 'unknown' WHEN t.state = 'pending' AND t.lost_at IS NULL THEN 'creating' ELSE t.state END,
          lost_at = CASE WHEN t.state = 'creating' THEN clock_timestamp() ELSE t.lost_at END,
          called_at = CASE WHEN t.state = 'pending' AND t.lost_at IS NULL THEN clock_timestamp() ELSE t.called_at END
        FROM due WHERE t.id = due.id
-       RETURNING t.id, t.lease, t.state, t.source, t.key, t.project, t.issue_type AS type, t.labels, t.summary, t.description, t.tries,
+       RETURNING t.id, t.lease, t.state, t.source, t.project, t.issue_type AS type, t.labels, t.summary, t.description, t.tries,
          (extract(epoch FROM clock_timestamp() - t.since) * 1000)::float8 AS "sinceMs",
          (extract(epoch FROM clock_timestamp() - coalesce(t.lost_at, clock_timestamp())) * 1000)::float8 AS "lostMs"`,
-      [limit, secs(leaseMs)],
+      [limit, secs(leaseMs), sources],
     );
     return rows;
   }

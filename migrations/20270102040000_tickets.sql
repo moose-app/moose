@@ -6,7 +6,9 @@ CREATE TABLE tickets (
     CHECK (tenant_id ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
   -- Whose ticket it is, and what it is about there.
   source text NOT NULL,
+  -- Redacted, to read: two keys may look the same. The hash, of the key as given, tells them apart.
   key text NOT NULL,
+  key_hash text NOT NULL,
   state text NOT NULL CHECK (state IN ('pending', 'creating', 'unknown', 'created', 'failed')),
   project text NOT NULL,
   issue_type text NOT NULL,
@@ -31,6 +33,5 @@ CREATE TABLE tickets (
   error text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
--- A key can be too long for an index.
-CREATE UNIQUE INDEX tickets_key ON tickets (source, md5(key));
+CREATE UNIQUE INDEX tickets_key ON tickets (source, key_hash);
 CREATE INDEX tickets_due ON tickets (due_at) WHERE due_at IS NOT NULL;

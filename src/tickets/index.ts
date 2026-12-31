@@ -20,13 +20,13 @@ const DAY_MS = 24 * HOUR_MS;
 /** Between two searches, and between two tries under a stop. */
 const AGAIN_MS = 60_000;
 const SAVE_TRIES = 4;
-/** Jira's limit. */
+/** Jira's limit, in UTF-16 units to be safe. */
 const MAX_SUMMARY = 255;
 
 /** What became of a ticket. */
 export interface Settled {
+  /** As `request` returned it. */
   id: string;
-  key: string;
   /** `unknown`: it may exist, under the label `label`; it is not created again unless it is requested again a day later. */
   state: "created" | "failed" | "unknown";
   label: string;
@@ -46,8 +46,11 @@ export interface TicketsOptions {
   /** Behind `gateJira`: a stop holds the work. */
   jira: Pick<JiraApi, "create" | "findByLabel">;
   log: Pick<Logger, "info" | "warn" | "error">;
-  /** By `source`. */
-  settled?: Record<string, OnSettled>;
+  /**
+   * By `source`. Rows of any other source are left alone: in a rolling update, a replica that cannot tell a caller must
+   * not take its ticket.
+   */
+  settled: Record<string, OnSettled>;
 }
 
 /** `queued`: it will be created. `waiting`: an earlier request still is. `over_limit`: nothing was stored. */
@@ -69,8 +72,7 @@ export class Tickets {
    * then created. Within `perDay` issues of the source in any 24 hours; those that wait count too.
    */
   async request(tx: Tx, t: NewTicket, perDay: number): Promise<Requested> {
-    const { source } = t;
-    const key = safeText(t.key);
+    const { source, key } = t;
     await this.store.lock(tx, source);
     const known = await this.store.find(tx, source, key, DAY_MS);
     if (known && !known.again) {
@@ -78,13 +80,10 @@ export class Tickets {
       return { outcome: known.state === "unknown" ? "unknown" : "waiting", id: known.id };
     }
     if ((await this.store.today(tx, source)) >= perDay) return { outcome: "over_limit" };
-    const summary = [...safeText(t.summary).replace(/\s+/g, " ").trim()];
-    const id = await this.store.put(tx, {
-      ...t,
-      key,
-      summary: summary.length > MAX_SUMMARY ? `${summary.slice(0, MAX_SUMMARY - 1).join("")}…` : summary.join(""),
-      description: safeParts(t.description),
-    });
+    const summary = safeText(t.summary).replace(/\s+/g, " ").trim();
+    const cut = summary.slice(0, MAX_SUMMARY - 1).replace(/[\ud800-\udbff]$/, "");
+    const put = { ...t, summary: summary.length > MAX_SUMMARY ? `${cut}…` : summary, description: safeParts(t.description) };
+    const id = await this.store.put(tx, put, safeText(key));
     return { outcome: "queued", id };
   }
 
@@ -96,7 +95,9 @@ export class Tickets {
 
   /** Works on the rows that are due; false when there is none. */
   async runDue(): Promise<boolean> {
-    const due = await this.o.db.transaction((tx) => this.store.claim(tx, AT_ONCE, LEASE_MS));
+    const sources = Object.keys(this.o.settled);
+    if (!sources.length) return false;
+    const due = await this.o.db.transaction((tx) => this.store.claim(tx, sources, AT_ONCE, LEASE_MS));
     await Promise.all(due.map((t) => this.run(t).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends"))));
     return due.length > 0;
   }
@@ -144,7 +145,7 @@ export class Tickets {
   private async settle(t: Leased, r: { state: Settled["state"]; issue?: Issue; error?: string }): Promise<void> {
     const saved = await this.save(t, async (tx) => {
       if (!(await this.store.settle(tx, t, r))) return false;
-      await this.o.settled?.[t.source]?.(tx, { id: t.id, key: t.key, label: labelOf(t.id), ...r });
+      await this.o.settled[t.source]!(tx, { id: t.id, label: labelOf(t.id), ...r });
       return true;
     });
     if (saved) this.o.log[r.state === "created" ? "info" : "error"]({ ...this.ctx(t), ...r }, `ticket: ${r.state}`);

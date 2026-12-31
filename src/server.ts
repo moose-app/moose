@@ -264,7 +264,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     });
   opened.push(() => replies?.stop(0));
   // Jira issues created once (docs/design/032 §4). Nothing asks for one yet.
-  const ticketCreation = database && jira && new Tickets({ db: database, jira, log }).start();
+  const ticketCreation = database && jira && new Tickets({ db: database, jira, log, settled: {} }).start();
   opened.push(() => ticketCreation?.stop());
   let gitlab: GitlabEntry | undefined;
   let gitlabPort: PortServer | undefined;

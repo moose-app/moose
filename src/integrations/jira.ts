@@ -24,7 +24,8 @@ export interface NewIssue {
 
 /**
  * A piece of a text that nobody approved. `md`: Moose's own words, in that simple Markdown. `text`: anyone else's (a
- * model, an alert's name), shown as it is: no markup, mention or link of it works.
+ * model, an alert's name), shown as it is: no markup, mention or link of it works. Each is redacted by itself, so do
+ * not split a text in two.
  */
 export type JiraPart = { md: string } | { text: string };
 
@@ -79,8 +80,14 @@ export class JiraError extends Error {
   }
 }
 
-/** Failures before a request leaves. */
-const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+/** Failures before a request leaves: no connection, or a certificate that is not trusted. */
+const NOT_SENT = new Set([
+  ...["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"],
+  ...["DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"],
+  ...["CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "ERR_TLS_CERT_ALTNAME_INVALID"],
+]);
+/** The longest wait taken from an answer. */
+const MAX_RETRY_AFTER_SEC = 86_400;
 
 export interface JiraSettings {
   baseUrl: string;
@@ -198,7 +205,7 @@ export const safeParts = (parts: JiraPart[]): JiraPart[] =>
 const wikiPlain = (text: string) =>
   text
     .replace(/[!#&()*+\-:<>?@[\\\]^_{|}~]/g, (c) => `&#${c.charCodeAt(0)};`)
-    .replace(/^([^\S\n]*(?:h[1-6]|bq|fn))\./gim, "$1&#46;")
+    .replace(/^([^\S\n]*(?:h[1-6]|bq|fn\d*))\./gim, "$1&#46;")
     .replace(/\bwww\./gi, (w) => `${w.slice(0, 3)}&#46;`);
 
 /** Text as ADF, where only marks and nodes have a meaning. */
@@ -296,7 +303,7 @@ export class HttpJiraClient implements JiraApi {
         /* not JSON */
       }
       const after = Number(res.headers.get("retry-after"));
-      throw new JiraError(this.clean(`Jira answered ${res.status}: ${detail}`), res.status, after > 0 ? { retryAfterMs: after * 1000 } : {});
+      throw new JiraError(this.clean(`Jira answered ${res.status}: ${detail}`), res.status, after > 0 ? { retryAfterMs: Math.min(after, MAX_RETRY_AFTER_SEC) * 1000 } : {});
     }
     try {
       return text ? JSON.parse(text) : {};
