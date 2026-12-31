@@ -4,7 +4,7 @@ import type { Config } from "../src/config/index.js";
 import type { AdmissionCommands } from "../src/admission/commands.js";
 import type { ArtifactStore } from "../src/artifacts/types.js";
 import { Router } from "../src/router/index.js";
-import { peerRoutesOf } from "../src/peers/builtin.js";
+import type { PeerRoute } from "../src/peers/contract.js";
 import { buildPeerRoutes, buildRoutes, type RegistryDeps } from "../src/router/registry.js";
 import type { TriageRouteHooks } from "../src/router/routes.js";
 import type { RunManager } from "../src/runs/index.js";
@@ -22,7 +22,7 @@ export function routerFor(o: {
   llm?: LlmClient | undefined;
   slack?: SlackReader;
   routes?: Config["routes"];
-  peers?: Config["peers"];
+  peers?: PeerRoute[];
   mcp?: Config["mcp"];
   triage?: () => TriageRouteHooks | undefined;
   admission?: () => AdmissionCommands | undefined;
@@ -53,6 +53,6 @@ export function routerFor(o: {
     ...(slack && { slack }),
     ...(o.triageChannels && { triageChannels: o.triageChannels }),
     ...(o.commands && { commands: o.commands }),
-    routes: [...routes, ...buildPeerRoutes(deps, peerRoutesOf(o.peers ?? {}), routes)],
+    routes: [...routes, ...buildPeerRoutes(deps, o.peers ?? [], routes)],
   });
 }

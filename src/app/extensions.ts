@@ -18,7 +18,7 @@ import { createWaker } from "./wake.js";
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const ENV_SUFFIX = /^[A-Z][A-Z0-9_]*$/;
 /** What the bot itself plugs in the way of an extension (`builtIn`). */
-const BUILT_IN_NAMES = new Set(["relay", "a2a"]);
+const BUILT_IN_NAMES = new Set(["a2a"]);
 /** On the relay port: a word and a version, as the bot's own there. */
 const RELAY_PREFIX = /^\/([a-z][a-z0-9-]*)\/v[0-9]+\/$/;
 /** The bot's own words on the relay port, in any version and whether or not this deployment uses them. */
@@ -81,7 +81,7 @@ export async function checkExtensions(extensions: readonly Extension[], sections
 }
 
 /** A part of the bot that is plugged in as an extension is: no section below `extensions`, no context. */
-export const builtIn = (name: "relay" | "a2a", parts: ExtensionParts): CheckedExtension => ({ extension: { name, setup: () => parts }, config: undefined });
+export const builtIn = (name: "a2a", parts: ExtensionParts): CheckedExtension => ({ extension: { name, setup: () => parts }, config: undefined });
 
 /** `settled` within `ms`: its outcome, or "timeout". */
 export async function bounded<T>(settled: Promise<T>, ms: number): Promise<T | "timeout"> {

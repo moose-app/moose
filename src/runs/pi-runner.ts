@@ -40,7 +40,7 @@ export interface PiRunnerOptions {
   unavailable?: (input: RunInput) => string[];
   /** Checked after the built-in rule that only registered tools run. */
   guard?: ToolGuard;
-  /** Resolves peers for a run whose `input.peers` is set (`ask_peer` tool + prompt notes); absent: no peers. */
+  /** Resolves peers for a run whose `input.peers` is set (their tools and prompt notes); absent: no peers. */
   peerConsult?: PeerConsult;
   firstTokenTimeoutMs: number;
   /** A streamed request whose output stalls this long is aborted (llm.timeoutMs). */

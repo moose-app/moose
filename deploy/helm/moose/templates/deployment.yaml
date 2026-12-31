@@ -1,3 +1,4 @@
+{{- include "moose.refuseRelayForAgents" . -}}
 {{- $port := include "moose.port3001Enabled" . -}}
 {{- $relay := include "moose.peerRelayEnabled" . -}}
 {{- $exec := .Values.executor -}}
@@ -165,7 +166,7 @@ spec:
               containerPort: {{ include "moose.githubPort" . }}
             {{- end }}
             {{- if $relay }}
-            # The peer relay (docs/design/015): peers dial out here.
+            # The relay port: runners, cluster readers, executors, connectors and extensions' callers dial in here.
             - name: relay
               containerPort: {{ include "moose.peerRelayPort" . }}
             {{- end }}

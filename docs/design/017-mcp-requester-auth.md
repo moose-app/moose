@@ -1,6 +1,6 @@
 # Moose — Design 017: MCP servers that authenticate the requester
 
-Status: **built** · Date: 2026-12-21 · Amends: none · Related: 015 (peer agents, whose relay also signs requester JWTs with its own key)
+Status: **built** · Date: 2026-12-21 · Amends: none
 
 A route can give an agent run the tools of an MCP server that must know **who** is asking. With `auth: requester` the
 bot does not call the server as one shared service account. For every tool call it signs a short-lived JWT that names
@@ -18,7 +18,7 @@ mcp:
       argAllow: { manage_rules: { operation: [list, get] } }
       argPatternAllow: { gateway_get: { path: ["/api/v1/items/"] } }
   requester:
-    issuer: moose-requester      # optional, default bot.name; must differ from the peer relay's issuer
+    issuer: moose-requester      # optional, default bot.name
     tokenTtlSec: 30              # 5..60, default 30
     emailDomains: [example.com]  # required (non-empty) when any server has auth: requester
 
@@ -34,7 +34,7 @@ routes:
 
 The signing key is `MCP_REQUESTER_SIGNING_KEY` (PKCS#8 PEM Ed25519, make one with `openssl genpkey -algorithm
 ed25519`); `MCP_REQUESTER_NEXT_SIGNING_KEY` is optional for rotation. Both are required only when a server has `auth:
-requester`, and must be distinct from the peer relay's key.
+requester`, and each must be distinct from every other key the bot uses.
 
 ## 1. Why
 
@@ -68,7 +68,7 @@ EdDSA over Ed25519, header `{ alg: "EdDSA", typ: "JWT", kid }`, claims:
 
 | Claim | Value |
 |---|---|
-| `iss` | `mcp.requester.issuer`, else `bot.name`. Distinct from the peer relay's issuer when that relay is on. |
+| `iss` | `mcp.requester.issuer`, else `bot.name` |
 | `aud` | the server's `audience`, else the server's `name` in `mcp.servers` |
 | `sub` | `slack:<userId>` (Slack user id, not a display name) |
 | `email` | the email in the asker's Slack profile, trimmed and lowercased |
@@ -79,8 +79,8 @@ EdDSA over Ed25519, header `{ alg: "EdDSA", typ: "JWT", kid }`, claims:
 | `run` | the run id, when the run has one; for the server's audit log, never an authorization input |
 
 The JWKS is `{ keys: [current, next?] }`, one key when there is no next key or it is the same key. The signer's key
-must parse as Ed25519 and differ from the peer relay's signing key: the requester token and a peer relay token are
-different kinds of bearer and must never share an issuer or key.
+must parse as Ed25519, and must not be the same key as any other signing key the bot holds: one key must never sign
+two kinds of bearer token.
 
 ## 4. Identity checks
 
@@ -181,7 +181,7 @@ Requester servers change the default posture in a few places. Keep these rules i
 | route has `ephemeral: true` and notifier lacks `ephemeral` | error logged; nothing posted publicly |
 | route with requester server lacks `ephemeral: true` (not DM-only) | startup refuses the config |
 | requester server and `mcp.requester.emailDomains` empty | startup refuses the config |
-| requester signing key missing, not Ed25519, or equal to the relay key | startup refuses |
+| requester signing key missing or not Ed25519 | startup refuses |
 | sandbox pack reaches a requester server's host or Kubernetes service alias | startup refuses |
 | O2 entry, routine or triage lists a requester server | startup refuses |
 | requester route answer has a link outside `linkHosts` | replaced with `[link removed]` |

@@ -113,7 +113,7 @@ Each is off until configured. In Helm, config keys go under `config:`, except `r
 | Routines | `jobsApi.enabled`, `outbox`, `artifacts.s3`, `routines` (chart: top-level, not under `config:`) | A key per caller, S3 | [Routines](routines.md) |
 | Alert admission | `admission.enabled` | `jobsApi`, `O2_ADMISSION_KEY` | [Design 013](design/013-alert-admission.md) |
 | Sandboxed commands | chart `executor.enabled` (sets `sandbox`) | The executor image | [Agent runs](agent-runs.md#command-execution-agent-runs), [executor](../executor/README.md) |
-| Peer agents, cluster reads | `peers`, `clusterReaders` | The relay port; a reader per cluster | [Agent runs](agent-runs.md) |
+| Team agents, cluster reads | `a2a.agents`, `clusterReaders` | An A2A agent's URL (optional token); the relay port; a reader per cluster | [Agent runs](agent-runs.md) |
 | PostgreSQL features | `database.urlFromEnv`, chart `databaseMigration.enabled: true` | `DATABASE_URL`; `DATABASE_MIGRATION_URL` in a separate Secret named by `databaseMigration.existingSecret`, never `moose-secrets` | [Database](database.md) |
 | Write controls | `writeControls.sre`, `notifyChannel` | Database; two SREs | [Write controls](write-controls.md) |
 | Restarts with approval | `actions.clusters` | Database, catalog, executor chart | [Actions](actions.md) |

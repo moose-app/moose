@@ -502,7 +502,7 @@ The `evalset` command (`src/evalset/`) reads and replays:
   an incident update) is left out and counted. Its audience is the channels it was triaged in, taken as private. It refuses to write
   inside a git checkout: real cases stay in internal storage. Prints the labelled share and both counts.
 - `replay --cases DIR --out FILE`: each case through this build's triage with `MOOSE_CONFIG` (the bot's env), with
-  no Slack, record store, peers, proposals or cluster readers. Tools query O2 as it is at replay time. A case whose
+  no Slack, record store, A2A agents, proposals or cluster readers. Tools query O2 as it is at replay time. A case whose
   full run failed or never ran, or that ran on another model than the agent chain's first, is an error, not an
   answer; an unavailable O2 server stops the replay. Replay ignores `triage.chainByPriority` and tests the agent chain.
   It prints the summary and the failed cases, and exits 1 when there is one.

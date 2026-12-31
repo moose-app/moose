@@ -4,10 +4,9 @@ import { pino, type Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { fenceLateAnswer } from "../src/peers/text.js";
-import type { PeerImage } from "../src/peers/contract.js";
+import type { PeerImage, PeerRoute } from "../src/peers/contract.js";
 import { loadConfig, type Config } from "../src/config/index.js";
 import { createMetrics } from "../src/entries/metrics.js";
-import { PEER_ROUTE_NOTE } from "../src/peers/builtin.js";
 import type { RunInput, RunManager } from "../src/runs/index.js";
 import { createKbAsk } from "../src/skills/kb-ask/index.js";
 import { createKbCollect } from "../src/skills/kb-collect/index.js";
@@ -52,7 +51,7 @@ function setup(
     commands?: string[];
     answer?: string;
     ephemeral?: boolean;
-    peers?: Config["peers"];
+    peers?: PeerRoute[];
     peerImages?: PeerImage[];
     files?: MemoryArtifactStore;
   } = {},
@@ -650,26 +649,18 @@ describe("agent routes", () => {
 });
 
 describe("peer routes", () => {
-  const peerCfg = (over: Partial<Config["peers"][string]> = {}): Config["peers"] => ({
-    net: {
+  const peerCfg = (over: Partial<PeerRoute> = {}): PeerRoute[] => [
+    {
+      name: "net",
       displayName: "Networking agent",
-      owner: { team: "networking", slack: "C1" },
-      transport: "relay",
-      keyFromEnv: "PEER_NET_KEY",
       description: "Network reachability and topology",
       notFor: "application logs and database queries",
-      skills: ["qa", "path"],
-      entries: ["triage", "slack", "o2"],
-      mode: ["delegate"],
-      state: "on",
       allowedChannels: [],
       allowedDmUsers: [],
-      shareThread: false,
-      timeoutSec: 1200,
-      queueWaitSec: { default: 60, qa: 300 },
+      note: "ask the networking agent",
       ...over,
     },
-  });
+  ];
   const page = () => createMetrics({ runs: { stats: () => ({ running: 0, queued: 0 }) }, capacity: 0, draining: () => false })();
   const metric = (p: string, series: string): number => {
     const line = p.split("\n").find((l) => l.startsWith(`${series} `));
@@ -686,14 +677,14 @@ describe("peer routes", () => {
     expect(s.submitted[0]).toMatchObject({
       packs: [],
       mcp: { only: [] },
-      notes: [PEER_ROUTE_NOTE("Networking agent")],
+      notes: ["ask the networking agent"],
       peers: { place: { source: "slack", channel: "C9", user: "U1", lang: "en" }, only: ["net"], contextKey: "C9:100", images: "post" },
     });
   });
 
   it("keeps a shadow peer route out of the help list", async () => {
     // Help lines are `• *net*: …`, so the check matches the bold name, not a `- net:` hint bullet.
-    const s = setup({ channel: "C9", peers: peerCfg({ state: "shadow" }), llm: ['{"route":"net"}'] });
+    const s = setup({ channel: "C9", peers: peerCfg({ shadow: true }), llm: ['{"route":"net"}'] });
     await s.router.handle(s.task(""));
     expect(s.sent.at(-1)).not.toContain("*net*");
     const on = setup({ channel: "C9", peers: peerCfg(), llm: ['{"route":"net"}'] });
@@ -701,22 +692,22 @@ describe("peer routes", () => {
     expect(on.sent.at(-1)).toContain("*net*: Networking agent");
   });
 
-  it("is absent without delegate mode or when off, and present when on or shadow", async () => {
+  it("is there live and in shadow, and only while its source has it", async () => {
     for (const [peers, shown] of [
-      [peerCfg({ mode: ["consult"], state: "on" }), false],
-      [peerCfg({ mode: ["consult", "delegate"], state: "off" }), false],
-      [peerCfg({ mode: ["delegate"], state: "shadow" }), true],
-      [peerCfg({ mode: ["delegate"], state: "on" }), true],
+      [[], false],
+      [peerCfg({ available: () => false }), false],
+      [peerCfg({ shadow: true }), true],
+      [peerCfg(), true],
     ] as const) {
-      const s = setup({ channel: "C9", peers, llm: ['{"route":"none"}'] });
+      const s = setup({ channel: "C9", peers: [...peers], llm: ['{"route":"none"}'] });
       await s.router.handle(s.task("can checkout reach the database?"));
       expect(s.system().includes("- net:"), JSON.stringify(peers)).toBe(shown);
     }
   });
 
-  it("is available only with slack in entries and where its channel and DM lists open it", async () => {
+  it("is available only when its source says so and where its channel and DM lists open it", async () => {
     const none = '{"route":"none"}';
-    const noSlack = setup({ channel: "C9", peers: peerCfg({ entries: ["triage", "o2"] }), llm: [none] });
+    const noSlack = setup({ channel: "C9", peers: peerCfg({ available: () => false }), llm: [none] });
     await noSlack.router.handle(noSlack.task("is checkout reachable?"));
     expect(noSlack.system()).not.toContain("- net:");
 
@@ -742,7 +733,7 @@ describe("peer routes", () => {
     const lines: string[] = [];
     const capture = pino({ level: "info" }, { write: (line: string) => void lines.push(line) });
     const before = page();
-    const s = setup({ channel: "C9", peers: peerCfg({ state: "shadow" }), log: capture, llm: ['{"route":"net"}', '{"route":"kb-ask"}'] });
+    const s = setup({ channel: "C9", peers: peerCfg({ shadow: true }), log: capture, llm: ['{"route":"net"}', '{"route":"kb-ask"}'] });
     await s.router.handle(s.task("can checkout reach the database?"));
     expect(s.chat).toHaveBeenCalledTimes(2);
     expect(s.system(0)).toContain("- net:");

@@ -173,7 +173,7 @@ Code reads the commands and answers the sender alone; no reply quotes content or
   handover notes or incident records. No entry records content yet, so today it finds none.
 - `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what, both as
   `slack:<user id>`.
-- `session` is a built-in route name: an agent route or peer of that name stops startup.
+- `session` is a built-in route name: an agent route or A2A agent of that name stops startup.
 
 ## Reply outbox and timers
 
@@ -232,7 +232,7 @@ networkPolicy:
 
 A key is at least 32 characters. Everyone behind a caller sees every task's title, owner and next step; content that
 not everyone in the company may read is never returned. The Slack command refuses guests, external and app accounts.
-`tasks` is now a built-in route name: an agent route or peer of that name stops startup.
+`tasks` is now a built-in route name: an agent route or A2A agent of that name stops startup.
 
 | State | When (the first that holds) |
 |---|---|

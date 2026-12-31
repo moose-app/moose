@@ -162,7 +162,7 @@ export function parseRunRecord(body: string): RunRecord | undefined {
 
 const iso = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
 
-/** A peer's answer kept in memory is fenced as untrusted data again, as ask_peer fenced it in the run. */
+/** A peer's answer kept in memory is fenced as untrusted data again, as the agent's tool fenced it in the run. */
 function memoryOutput(e: Evidence): string | undefined {
   if (!e.output) return undefined;
   if (e.trust !== "agent") return e.output;

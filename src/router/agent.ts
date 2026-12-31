@@ -249,7 +249,7 @@ export function agentRoute(
         return false;
       }
       const peerImages = r.peerImages ?? [];
-      // Slack cannot attach files to an ephemeral message; ask_peer already told the model its images cannot be shown here.
+      // Slack cannot attach files to an ephemeral message; the agent's tool already told the model its images cannot be shown here.
       const said = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
       const fallback = toMrkdwn(said);
       if (!fallback) return await sorry("I couldn't put an answer together.");

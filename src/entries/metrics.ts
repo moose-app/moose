@@ -9,6 +9,7 @@ import { renderRouteDecisionMetrics } from "../router/metrics.js";
 // GET /metrics on the in-cluster port, in the Prometheus text format. Only counts under fixed labels: no session,
 // user or question ever becomes a label.
 
+/** `peer_task`: the task store of an extension that reaches other teams' agents. */
 export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission" | "peer_task" | "cluster_read" | "connector";
 
 /** Shared-state (Redis) errors this process fell back on, by operation; the shared-state client counts them. */

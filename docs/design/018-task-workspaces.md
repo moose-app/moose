@@ -326,7 +326,7 @@ Each phase is useful alone and brings Moose one step closer to a teammate.
 
 Phases 0 and 1 do not depend on each other and can run side by side.
 
-**Reading code during a triage is not a phase here.** Triage lacked code and configuration in many of the cases it did worst on (015 §11.1), but 015's `ask_peer` now answers those questions. If a gap remains, a read-only git tool closes it more cheaply: reading code does not run it, so it needs no workspace.
+**Reading code during a triage is not a phase here.** Triage lacked code and configuration in many of the cases it did worst on, but an A2A agent Moose can ask ([031](031-direct-a2a.md)) answers those questions. If a gap remains, a read-only git tool closes it more cheaply: reading code does not run it, so it needs no workspace.
 
 **Measure from phase 3:** share of PRs merged, how much people changed them, time from request to PR, cost per merged PR, and how often Moose asked for help. The number of PRs opened is not a goal.
 

@@ -49,7 +49,6 @@ import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
 import { jiraReplySender } from "./replies/jira.js";
 import { createReplyDelivery } from "./replies/index.js";
-import { createBuiltinPeers } from "./peers/builtin.js";
 import { combineConsults } from "./peers/combine.js";
 import type { PeerRoute } from "./peers/contract.js";
 import { createConfluence, createOutbox, type SlackApi } from "./outbox/index.js";
@@ -195,7 +194,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     await redisReady(redis);
   }
   const sessionLock = redis && new RedisSessionLock(redis, log);
-  // The artifact store for peer images (C5): one instance shared by the relay, agent routes and triage.
+  // The artifact store for images of other teams' agents: one instance shared by extensions, agent routes and triage.
   const artifactFiles = cfg.artifacts.s3?.bucket ? new S3ArtifactStore({ bucket: cfg.artifacts.s3.bucket }) : undefined;
 
   // Process state (docs/design/019 §1). Not awaited: startup, admission and the O2 panel do not wait for it.
@@ -491,11 +490,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     ...(tasksApi && { [TASKS_PATH]: tasksApi.route }),
   };
 
-  // Other teams' agents (docs/design/031) are plugged in as extensions are. Last, so that they stop first: the relay
-  // hands out no more work from the moment the bot stops.
-  const relayPeers = createBuiltinPeers({ cfg, ...(redis && { redis }), ...(artifactFiles && { files: artifactFiles }), pod, log });
+  // Other teams' agents over A2A (docs/design/031) are plugged in as an extension is.
   const a2a = createA2a({ cfg, ...(inbox && { db: database!, sessions: createWaker({ extension: "a2a", inbox: inbox.inbox }) }), log });
-  const extensions = new Extensions([...checkedExtensions, ...(a2a ? [builtIn("a2a", a2a)] : []), ...(relayPeers ? [builtIn("relay", relayPeers)] : [])], {
+  const extensions = new Extensions([...checkedExtensions, ...(a2a ? [builtIn("a2a", a2a)] : [])], {
     log,
     bot: {
       name: cfg.bot.name,
@@ -524,7 +521,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     shuttingDown = true;
     const within = (ms: number) => Math.min(ms, maxDrainMs);
     let code = exitCode;
-    // First, and beside everything below: from here on the relay hands out no more work. The database is still open.
+    // First, and beside everything below: from here on no extension's relay route hands out more work. The database is still open.
     const extensionsStopped = extensions.stop();
     const sweep = actions?.stop();
     // No further tick. A process that exits does not wait for the one under way: the next Pod's covers what it leaves,
@@ -663,7 +660,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     inbox!.worker.handle(JOB_DONE, jobDoneHandler({ db: database!, jobs: new PgWorkspaceJobs(), byKind, log }));
   }
 
-  // Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the same port as the peers.
+  // Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the relay port.
   const clusterReader = createClusterReader({ cfg, redis, isDraining: () => shuttingDown, log });
   const clusterRoutes: Record<string, Route> = clusterReader ? { "/clusters/v1/": clusterReader.route } : {};
 

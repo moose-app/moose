@@ -303,38 +303,22 @@ ${yaml}`),
     expect(await listening(relayPort)).toBe(false);
   }, 30_000);
 
-  it("runs the built-in relay, and offers a peer that is a route, alone, to the router", async () => {
-    const relayPort = await freePort();
+  it("offers another team's agent that is a route, alone, to the router", async () => {
     const seen: string[] = [];
     const gateway = gatewayFor(seen);
-    const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-    const key = "n".repeat(32);
-    const yaml = `peerRelay: { port: ${relayPort} }
-peers: { net: { displayName: Networking agent, owner: { team: net, slack: C9 }, keyFromEnv: PEER_NET_KEY, description: reachability, skills: [qa], mode: [delegate], state: "on" } }`;
-    const app = await createApp({ config: config(yaml, false, { ...gateway.env, PEER_NET_KEY: key, PEER_RELAY_SIGNING_KEY: pem }) });
-    const relay = (path: string, body?: unknown) =>
-      fetch(`http://127.0.0.1:${relayPort}/peers/v1/${path}`, { headers: { connection: "close", authorization: `Bearer ${key}` }, ...(body !== undefined && { method: "POST", body: JSON.stringify(body) }) });
-    let pulled: Promise<Response> | undefined;
+    const app = await createApp({ config: config('a2a: { agents: { net: { displayName: Networking agent, description: reachability, url: "https://net.example.com/a2a", mode: [delegate] } } }', false, gateway.env) });
     try {
-      expect(((await (await relay("jwks.json")).json()) as { keys: unknown[] }).keys).toHaveLength(1);
-      const card = { name: "net", version: "1", skills: [{ name: "qa", kind: "ask", readOnly: true, deadlineSec: 60 }] };
-      expect((await relay("hello", { agent: { name: "net", version: "1" }, card, slots: { ask: 1 } })).status).toBe(200);
-      // The only agent route there is starts agent runs, and with them their port. The sweeper has counted the peer.
-      await vi.waitFor(async () => expect(await (await get("/metrics")).text()).toContain('moose_peer_up{peer="net"}'));
-
+      // The only agent route there is starts agent runs, and with them their port.
+      expect(await (await get("/metrics")).text()).toContain('moose_a2a_tasks_total{agent="net",outcome="completed"} 0');
       const event = JSON.stringify({ type: "event_callback", team_id: "T1", event_id: "Ev1", event: { type: "app_mention", user: "U1", channel: "C1", ts: "1.1", text: "<@UBOT> can A reach B?" } });
       const at = String(Math.floor(Date.now() / 1000));
       const signature = `v0=${createHmac("sha256", "s").update(`v0:${at}:${event}`).digest("hex")}`;
       await fetch(`http://127.0.0.1:${slackPort}/slack/events`, { method: "POST", body: event, headers: { connection: "close", "content-type": "application/json", "x-slack-request-timestamp": at, "x-slack-signature": signature } });
       await vi.waitFor(() => expect(seen.join()).toContain("- net: Networking agent: reachability"));
-      pulled = relay("pull", { slots: { ask: 1 } });
-      await new Promise((r) => setTimeout(r, 100));
     } finally {
       await app.stop();
       gateway.server.close();
     }
-    // Held for 20 s otherwise: the stop has let it go, without work.
-    expect((await pulled!).status).toBe(503);
   }, 30_000);
 
   it("stops with a database that cannot be reached", async () => {
