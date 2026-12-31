@@ -299,4 +299,4 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 2. **Definitions in one file or one each?** One each would let a team own its own, but who reviews `actions` then?
 3. **Example packs.** Should this repository have any, outside `src/`, so that a new deployment starts with a working triage once phase 6 is done?
 
-**To correct when it is built:** AGENTS.md (layout, "New capabilities are new code skills", the vocabulary for agent, event and workspace), 023 §3 and §4 (an action without a person), 019 §2 (kinds), 006 (entry and output), 032 as in §9, `docs/how-it-works.html`, `docs/architecture.json`.
+**To correct when it is built:** AGENTS.md (layout; its "Architecture principles" already say what this design decides; the vocabulary for agent, event and workspace), 023 §3 and §4 (an action without a person), 019 §2 (kinds), 006 (entry and output), 032 as in §9, `docs/how-it-works.html`, `docs/architecture.json`.
