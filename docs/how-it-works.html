@@ -732,7 +732,7 @@ config:
             <li>Alert triage: one investigation per alert firing, replies in every thread, follow-up questions, 👍/👎 ratings</li>
             <li>Alert admission (SRE-113): admit, suppress or annotate before an alert notifies; off by default, design still a draft</li>
             <li>Shared state in Redis across replicas; traces for every LLM and tool call</li>
-            <li>Team agents (A2A, design 031): <code>ask_agent</code> in Slack agent routes (except requester routes), the O2 panel and triage full runs; delegate routes (<code>mode: [delegate]</code>); answers fenced, redacted and mention-neutralised; triage ledger evidence with <code>agent</code> trust and verdict cap; late answers kept in PostgreSQL and posted later, marked as the agent's</li>
+            <li>Team agents (A2A, design 031): <code>ask_agent</code> in Slack agent routes (except requester routes), the O2 panel and triage full runs; delegate routes (<code>mode: [delegate]</code>); answers fenced, redacted and mention-neutralised; triage ledger evidence with <code>agent</code> trust and verdict cap; late answers: Moose goes on with the request when one comes, or posts it, marked as the agent's</li>
             <li>Stop switch and change freezes (with a database): Onyx, Jira and Confluence writes and job claims ask them; action proposals, approvals and claims ask them too</li>
           </ul>
         </div>
