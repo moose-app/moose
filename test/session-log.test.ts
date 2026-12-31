@@ -49,6 +49,7 @@ describe("places", () => {
       const members = placesOf({ gitlab: { project: async () => ({ visibility: "public", ...access }) } });
       expect(await members.source("gitlab:git.example.com:g/open")).toEqual({ kind: "place", place: "gitlab:git.example.com:g/open" });
     }
+    expect(await p.source("gitlab:git.example.com:8443:g/open")).toEqual({ kind: "public" });
     expect(await placesOf({ github: { project: async () => ({ visibility: "public" }) } }).source("github:github.com:acme/app")).toEqual({ kind: "public" });
     expect(p.known("slack:T1:CNEW")).toEqual({ kind: "place", place: "slack:T1:CNEW" });
   });

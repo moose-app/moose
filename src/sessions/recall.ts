@@ -51,7 +51,8 @@ function whereOf(key: string | undefined): string {
   if (key === undefined) return "this session";
   const [platform, ...rest] = key.split(":");
   if (platform === "slack") return `Slack thread ${rest[2]} in <#${rest[1]}>`;
-  if (platform === "gitlab") return `merge request ${rest[1]}!${rest[3]}`;
-  if (platform === "github") return `pull request ${rest[1]}#${rest[3]}`;
+  // From the end: the host may come with its port.
+  if (platform === "gitlab") return `merge request ${rest.at(-3)}!${rest.at(-1)}`;
+  if (platform === "github") return `pull request ${rest.at(-3)}#${rest.at(-1)}`;
   return platform === "alert" ? "an alert" : "elsewhere";
 }

@@ -2,7 +2,9 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { PgLateTasks } from "../a2a/late.js";
 import type { Config } from "../config/index.js";
+import { PgInbox } from "../inbox/pg.js";
 import { reviewJobSpecSchema } from "../job-queue/protocol.js";
+import { jobEnded } from "../job-queue/queue.js";
 import { SessionLog } from "../sessions/log.js";
 import { Places, type PlacesOptions } from "../sessions/places.js";
 import type { Transactor } from "../store/index.js";
@@ -24,6 +26,7 @@ export function createSessionLog(o: PlacesOptions & {
   const gitlabHost = cfg.gitlab ? new URL(cfg.gitlab.baseUrl).host : "";
   const githubHost = cfg.github ? new URL(cfg.github.webUrl).host : "";
   const late = new PgLateTasks();
+  const inbox = new PgInbox();
   return new SessionLog({
     db,
     log,
@@ -40,6 +43,7 @@ export function createSessionLog(o: PlacesOptions & {
       const project = code && cfg.codeChanges?.repos[code.repo]?.project;
       return project && `gitlab:${gitlabHost}:${project}`;
     },
+    jobEnded: (tx, job) => jobEnded(inbox, tx, job),
     onErase: (tx, keys) => late.drop(tx, keys),
   });
 }

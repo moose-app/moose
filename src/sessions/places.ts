@@ -78,9 +78,9 @@ export class Places {
   }
 
   private async ask(place: string): Promise<Audience | undefined> {
-    const [platform, scope, ...rest] = place.split(":");
-    const name = rest.join(":");
-    if (!scope || !name || name.endsWith(MEMBERS)) return undefined;
+    // A code host may come with its port.
+    const [, platform, name] = /^(slack|gitlab|github):[^:]+(?::\d+)?:([^:]+)$/.exec(place) ?? [];
+    if (!name || name.endsWith(MEMBERS)) return undefined;
     if (platform === "slack") {
       const c = await this.o.slack()?.channel(name);
       if (!c || c.kind === "unknown") return undefined;

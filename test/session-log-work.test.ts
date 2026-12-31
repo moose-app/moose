@@ -186,9 +186,21 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       expect(await erase(thread)).toEqual({ refused: "job" });
       await sql("ALTER TABLE workspace_jobs DISABLE TRIGGER USER");
       await sql("UPDATE workspace_jobs SET changed_at = now() - interval '61 minutes'");
+      // Started long ago, and touched by its runner a moment ago: `changed_at` does not tell.
+      await sql("UPDATE workspace_jobs SET state = 'running', lease_expires_at = now() - interval '1 minute' WHERE id = $1", [waiting]);
+      expect(await erase(thread)).toEqual({ refused: "job" });
+      const code = await enqueue(sessionId);
+      await sql("UPDATE workspace_jobs SET lease_expires_at = now() - interval '61 minutes' WHERE id = $1", [waiting]);
+      // All or none.
+      expect(await erase(thread)).toEqual({ refused: "job" });
+      expect((await tx((t) => jobs.get(t, waiting)))!.state).toBe("running");
+      await tx((t) => jobs.cancel(t, code.id));
       await sql("ALTER TABLE workspace_jobs ENABLE TRIGGER USER");
-      expect(await erase(thread)).toEqual({ entries: 0 });
-      expect((await tx((t) => jobs.get(t, waiting)))!.state).toBe("cancelled");
+      await sql("DELETE FROM inbox_events");
+      expect(await erase(thread)).toEqual({ entries: 1 });
+      expect((await tx((t) => jobs.get(t, waiting)))!.state).toBe("failed");
+      // Its handler tells whoever waits for it.
+      expect(await sql("SELECT kind, session_id, payload FROM inbox_events")).toEqual([{ kind: "job_done", session_id: own, payload: { jobId: waiting } }]);
     });
 
     it("ends jobs without a deadlock while their sessions are merged and separated", async () => {

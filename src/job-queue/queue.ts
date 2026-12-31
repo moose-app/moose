@@ -53,6 +53,10 @@ export interface JobQueueOptions {
   sweepMs?: number;
 }
 
+/** The event that wakes a job's session: in the transaction that ends the job. */
+export const jobEnded = (inbox: Inbox, tx: Tx, job: Pick<Job, "id" | "sessionId">) =>
+  inbox.add(tx, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } });
+
 export function createJobQueue(o: JobQueueOptions) {
   const { jobs, log, leaseMs = LEASE_MS, graceMs = GRACE_MS, outageMs = GRACE_MS } = o;
   /** Cleared by an outage: leases that ran out while no runner could heartbeat get the grace period first. */
@@ -86,7 +90,7 @@ export function createJobQueue(o: JobQueueOptions) {
     return result;
   }
 
-  const wake = (tx: Tx, job: Job) => o.inbox.add(tx, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } });
+  const wake = (tx: Tx, job: Job) => jobEnded(o.inbox, tx, job);
 
   async function sweep(): Promise<void> {
     const lost = await takeover(async (tx) => {

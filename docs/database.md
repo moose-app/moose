@@ -206,7 +206,8 @@ answers of other teams' agents. The O2 panel and routines are not.
   dropped. Nothing that was asked before the command is started or written after it; what is asked later is. A pipeline
   of a change asked for before gets no automatic fix. The command refuses while a coding or review job of the session or
   its merge requests is open, or its result on its way, and unless an admin asks, while a run that another person
-  started is. A job that no runner has touched for an hour does not count: it is cancelled.
+  started is. A job that no runner has touched for an hour does not count: it is ended, which whoever waits for it is
+  told.
 - Switch it on once every Pod has this version: an older one writes nothing, and its `session delete` stops nothing.
   Switching it off keeps what is written, which is deleted 180 days after its last entry as before.
 
