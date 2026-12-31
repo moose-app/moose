@@ -175,10 +175,11 @@ In the 14 days the ticket gets a comment for a false firing of the key, by the t
 
 ## 9. Data, metrics, configuration
 
-`code_changes` gains `ticket_id`, `replay` and `replay_attempts`. Two new tables, with `tenant_id` as in 029:
+`code_changes` gains `ticket_id`, `replay` and `replay_attempts`. New tables, with `tenant_id` as in 029:
 
 - `rule_tickets`: key, state (`shadow`, `pending`, `creating`, `unknown`, `open`, `closed`, `failed`), lease, issue, stored text (redacted), rule settings (redacted) and replay, origin thread, triage record, last comment, last start, watch.
 - `rule_firings`: rule key, alert id, firing (unique), onset, group labels, verdict, `rule_fault`, replay. Kept 180 days. The labels, and the firing's key that holds them, are not redacted: the replay selects by them.
+- `rule_overturns`: the firing's id and when a `triage again` that does not qualify was asked for and concluded, for a firing with no row in `rule_firings`. Kept 180 days.
 
 Metrics: `moose_rule_tickets_total{outcome}`, `moose_rule_replays_total{stage, outcome}`, `moose_ticket_starts_total{outcome}`, `moose_rule_ticket_poll_age_seconds`.
 
@@ -206,6 +207,30 @@ config:
 
 Startup refuses: a mode other than `off` without `database` and `triage.enabled`, or while an O2 server of `triage.platforms` does not allow `PrometheusRangeQuery`, `tools_call` and its inner `GetAlert`; an empty `channels`; `on` without `jira.baseUrl`; a `project`, `orgs` or `repo` that `jira.projects`, `triage.platforms` or `codeChanges.repos` lacks; a repeated `id`; a name without exactly one `{rule}`; `autofix` without `mode: on` or `codeChanges`; empty `startUsers`, or one whose Slack user is not in `writeControls.sre`; a `startLabel` that is also in `labels` or `jira.labels`. Moose cannot see the runner's file: without `rules` there, the job fails before the agent starts. Runners are upgraded before Moose, because their job schema refuses unknown fields.
 
+### Where the code lives
+
+All of it runs in the bot's process. The agent loop does not change, and triage does not know who uses its conclusions:
+
+```mermaid
+flowchart LR
+    T["triage<br/>src/triage"] -- "TriageObserver:<br/>concluded, rated" --> P["policy<br/>src/rule-tickets"]
+    P --> R["replay of an O2 rule<br/>src/rule-tickets/replay.ts"]
+    P --> C["creating an issue once<br/>src/tickets (1b)"]
+    P --> S["comments<br/>src/replies, a jira sender (1b)"]
+```
+
+| Part | Knows | Does not know |
+|---|---|---|
+| `src/triage` | that an observer may be told each full conclusion and each rating, and whether to ask for `rule_fault` | rules' tickets, Jira, `ruleTickets` |
+| `src/rule-tickets` | §2 and §4: what qualifies, the rule's key, what an open or closed ticket means | how O2 evaluates, how an issue is created once |
+| `replay.ts` | O2's rules and steps (§3) | tickets |
+| `src/tickets` (1b) | §4's "Creating once" for any caller: row, lease, reference label, search, stops, `maxPerDay` | alerts and rules |
+
+- `TriageObserver` and the conclusion it is told are declared in `src/triage`; `src/rule-tickets` implements them. `src/server.ts` connects the two and turns `rule_fault` on with `ruleTickets`, so there is no second setting. An observer never throws, and triage waits for it for 5 seconds at most.
+- There is one observer. A list of them, or a workflow engine, waits for a second use.
+- Not a service of its own: it would need the bot's Jira, O2 and Slack credentials and a reliable way to get conclusions and ratings, for a few rows a day.
+- Not an extension (026) yet: extensions get no triage conclusions, O2 queries, Jira or Slack replies. This boundary is what an extension would need.
+
 ## 10. What the implementation must correct
 
 "Written only by a click" in `src/integrations/jira.ts`, `README.md`, `docs/how-it-works.html`, `docs/architecture.json` and its HTML; the account's permissions in `docs/slack-requests.md`; the exception of §5 in `AGENTS.md` and 023 H1 and §9; a write by code without an approval step in 014 §10; "Nothing links a triage to a ticket or merge request" in 006 §12; how a coding job may start in 019 §4; the third origin and the replay in `docs/code-changes.md`.
@@ -224,7 +249,7 @@ Startup refuses: a mode other than `off` without `database` and `triage.enabled`
 
 **Private GitLab.** `codeChanges` with `gitlab.via` is refused at startup today. Phase 2 there needs `publish` in the connector (027's third phase) and a `code` runner inside the network with `hosts: [gitlab]`; phases 1a and 1b need neither. GitHub is out: code changes publish to GitLab only.
 
-**As built, 1a**: a shadow row is one qualifying firing, not one rule, so that each is judged. A qualifying update does not restart the 10 minutes. The channel's privacy is checked when the triage ends, or when a listed channel gets the alert's post after that. A firing has one row however often it is triaged: conclusions are ordered by the `triage again` they come from and by time, so one that is saved late replaces nothing newer, and an incident update of the first triage never makes a row after `triage again`. One that does not qualify deletes the row whatever its channel, before Slack is asked about it. Ratings are kept per triage. The final reply waits 5 seconds at most for all this. A rating or such a conclusion that the database cannot take for 6 seconds is lost, and a 👍 does not take back a 👎. A rule that is disabled when it is replayed is not covered. An answer O2 marks as partial counts as O2 down, and so does an alert that `GetAlert` cannot read, unless O2 answers a 4xx such as 404. A failed range query is a 400 in O2 v1.3.0 whatever the cause, timeouts included, so only the texts of its PromQL parser and limits count as a refusal (`o2_rejected`). One of them is a scalar expression without per-series alerts: O2 accepts such a rule, but cannot evaluate it either [5].
+**As built, 1a**: a shadow row is one qualifying firing, not one rule, so that each is judged. A qualifying update does not restart the 10 minutes. The channel's privacy is checked when the triage ends, or when a listed channel gets the alert's post after that. A firing has one row however often it is triaged: conclusions are ordered by the `triage again` they come from and by time, so one that is saved late replaces nothing newer, and an incident update of the first triage never makes a row after `triage again`. One that does not qualify deletes the row whatever its channel, before Slack is asked about it. If a `triage again` does so before the firing is recorded, `rule_overturns` keeps the firing's id and the two times, nothing of what was said, and an older conclusion that comes later, as from a listed channel that joins late, records nothing. Ratings are kept per triage. The final reply waits 5 seconds at most for all this. A rating or such a conclusion that the database cannot take for 6 seconds is lost, and a 👍 does not take back a 👎. A rule that is disabled when it is replayed is not covered. An answer O2 marks as partial counts as O2 down, and so does an alert that `GetAlert` cannot read, unless O2 answers a 4xx such as 404. A failed range query is a 400 in O2 v1.3.0 whatever the cause, timeouts included, so only the texts of its PromQL parser and limits count as a refusal (`o2_rejected`). One of them is a scalar expression without per-series alerts: O2 accepts such a rule, but cannot evaluate it either [5].
 
 ## 12. Alternatives
 
