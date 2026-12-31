@@ -87,7 +87,7 @@ executor/               executor sidecar image (Python stdlib + bubblewrap): san
 .github/workflows/      ci.yml, build-image.yml (GHCR, multi-arch); executor-check.yml (reusable: Trivy + sandbox tests per arch), build-executor-image.yml (GHCR moose-executor)
 ```
 
-Planned (don't pre-build): triage's memory and helper runs (docs/design/006 §6, §4); the other entries recording into sessions, and tasks in PostgreSQL (the pool, migrations, the contracts in `src/store/`, the session store and the job queue are built) (docs/design/019).
+Planned (don't pre-build): triage's memory and helper runs (docs/design/006 §6, §4); the entries and runs writing to the session log, and runs that go on from it after a lost Pod (docs/design/033; the pool, migrations, the contracts in `src/store/`, the session store, tasks and the job queue are built, docs/design/019).
 
 ## Vocabulary
 

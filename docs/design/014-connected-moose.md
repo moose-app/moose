@@ -1,6 +1,6 @@
 # Moose — Design 014: Connected Moose
 
-Status: **Draft** · Date: 2026-12-14 · Builds on: 004 (shared state), 006 (alert triage) · Amended by: [019](019-state-store-and-coding-runners.md) (§4 storage, §15; an exception to §6 and §10's read-only rule, for coding jobs only); [031](031-direct-a2a.md) (other teams' agents are asked directly over A2A, §7)
+Status: **Draft** · Date: 2026-12-14 · Builds on: 004 (shared state), 006 (alert triage) · Amended by: [019](019-state-store-and-coding-runners.md) (§4 storage, §15; an exception to §6 and §10's read-only rule, for coding jobs only); [031](031-direct-a2a.md) (other teams' agents are asked directly over A2A, §7), [033](033-session-log.md) (proposed: §4's shape, where §5's entries are, §12 P1, §13 Q1)
 
 Moose should answer with **everything it can reach** and should **work with other teams' agents**, so that an alert triage, a question in a thread or a routine report is as complete as the people and systems behind it can make it. Today a request goes to one route, and each route has its own memory and tools: a triage cannot read the KB, a KB answer cannot reach a triage, and no route can ask another team's agent. This design changes the structure so that those things follow from it, and so that the next source, agent, entry or capability is an addition, not a rework.
 
@@ -68,6 +68,8 @@ flowchart TB
 ## 4. Work object
 
 > **Amended by [019](019-state-store-and-coding-runners.md):** the storage bullet below is replaced. The work object is 019's session; its keys and binding rules stay.
+>
+> **Amended by [033](033-session-log.md) (proposed):** the interface below is replaced. A session has no `kind` and stores no state: runs are rows, and the ledger and the findings are entries of the session's log.
 
 ```ts
 interface WorkObject {
@@ -99,7 +101,7 @@ One function derives a key from an entry; the key is the only coupling between a
 
 ## 5. Evidence ledger
 
-> **019:** kept; the entries are also indexed in PostgreSQL.
+> **019:** kept; the entries are also indexed in PostgreSQL. **033 (proposed):** they are the tool results in the session's log, which has the output as the model saw it; `ref` is for what is too large for a row.
 
 One list per work object; entries are written by code, never by the model.
 
@@ -215,7 +217,7 @@ Each phase ships alone; behavior is unchanged until the change it names.
 | Phase | Scope | Pick up when / exit |
 |---|---|---|
 | **P0 Foundations** | Replay harness and routing-set format (synthetic fixtures). `Principal` produced at every entry. Ledger entries widened with `source`, `trust`, `digest`; triage is the only writer. `gen_ai.conversation.id` carries a stable investigation id. | Now. Exit: the harness grades existing triage; every entry makes a Principal; triage output unchanged. |
-| **P1 Work object** | `src/work/` grown from `TriageState`; keys and bindings; `Notifier.send()` receipts; triage, its follow-up and the panel run as modes on the work object. | After P0. Exit: an alert in two channels and the panel share one ledger; a follow-up cites the first run's `E#`; no regression on the harness. *(019: the work object is stored in PostgreSQL.)* |
+| **P1 Work object** | `src/work/` grown from `TriageState`; keys and bindings; `Notifier.send()` receipts; triage, its follow-up and the panel run as modes on the work object. | After P0. Exit: an alert in two channels and the panel share one ledger; a follow-up cites the first run's `E#`; no regression on the harness. *(019: the work object is stored in PostgreSQL. 033: in `src/sessions/`, in the steps of its §10.)* |
 | **P2 Tool plane** | Providers for KB and Slack; per-capability allowlists in place of `mcp.only [server]`; `ask` capability; verifier; `inconclusive` and `partial` outcomes with blind spots. Code skills stay. | After P1. Exit: a synthetic incident cites KB, O2 and Slack in one `E#` namespace; a failed source appears as a blind spot. |
 | **P3 Agents** | Direct A2A client (`src/a2a/`), `a2a.agents` with reviewed text, `ask_agent`, budgets, unfurls off; delegate routes (`mode: [delegate]`). | The **delegate** half can start beside P0 and P1; **consult** from triage runs on triage's own ledger and starts with it; consult from other runs needs P1. Exit: agent routing beats the baseline; no agent answer posted without provenance. |
 | **P4 Grow** | Children investigators, catalog provider, `steer`, shortlist, configuration in a config repo, A2A server. | When the earlier phases show the need. |
@@ -233,7 +235,7 @@ Each phase ships alone; behavior is unchanged until the change it names.
 
 | # | Open question |
 |---|---|
-| Q1 | Do `ask` runs queue behind a long `full` triage (today's lock), or run read-only beside it? Decide from P1 latency. |
+| Q1 | Do `ask` runs queue behind a long `full` triage (today's lock), or run read-only beside it? Decide from P1 latency. *(033: beside it.)* |
 | Q2 | ~~Is the asserted requester enough for the first agent, or does the signed token come with P3?~~ Resolved by [031](031-direct-a2a.md) A5: Moose makes every call and the agent is not told who asks, so the allowlists are by who may read its answers. |
 | Q3 | Who approves an agent being offered to runs, and in which places (`entries`, allowlists), with SRE/L1 when its answers reach alerts? |
 | Q4 | Is `ask` the default for unbound questions with `kb-ask` kept for documentation questions, or the reverse? Decide from the routing set. |

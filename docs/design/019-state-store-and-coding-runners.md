@@ -1,6 +1,6 @@
 # Moose — Design 019: PostgreSQL for workflow state, coding on EC2
 
-Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below)
+Status: **Decided** 2026-12-26; built so far: the PostgreSQL layer, the job queue (§2), the GitLab comment entry with its reconciliation (§1) the coding host's runner (§4), publishing on request ([code changes](../code-changes.md)) and [code review](../code-review.md) · Builds on: 003 · Replaces parts of: 004 (§1 below), 014 (§3 below), 018 (§5 below) · Amended by: [033](033-session-log.md) (proposed: §1's lease of runs, what a session's log holds in §2 and §3, Moose's own runs in §5)
 
 Events must not be lost, an approval must survive a restart, and a job must outlive the Pod that queued it. This design records two decisions: Moose keeps its workflow state in PostgreSQL, and coding jobs run a harness on EC2.
 
@@ -20,12 +20,12 @@ PostgreSQL is the source of truth for process state: the event inbox, sessions a
 - The database URL comes from the environment only. Migrations and the running bot use separate accounts.
 - The inbox takes what arrives asynchronously: Slack events, GitLab and Jira webhooks, job results and timers. An entry moves onto it in its own change.
 - For those events, dedupe and one-worker-per-session are PostgreSQL's (a unique key, a lease with a rising number), not 004's Redis keys, which let a run go ahead when Redis fails.
-- Every run that writes to a session takes that lease, from the inbox or not. With the database down, the O2 panel still answers but records nothing on the session. Triage's thread bindings and claim stay authoritative in Redis until triage moves onto the work object (014 §12, P1), and in PostgreSQL after.
+- Every run that writes to a session takes that lease, from the inbox or not. *([033](033-session-log.md): a run gets a lease number of its own, because runs of one session may interleave.)* With the database down, the O2 panel still answers but records nothing on the session. Triage's thread bindings and claim stay authoritative in Redis until triage moves onto the work object (014 §12, P1), and in PostgreSQL after.
 - GitLab and Jira are reconciled on a schedule, to find missed webhooks. Slack has no such list: an outage longer than Slack's retries loses those events. **Open:** whether to reconcile from channel history; the change that moves Slack onto the inbox decides.
 
 ## 2. Sessions, tasks and jobs
 
-A **session** is 014's work object: one durable investigation or conversation, with its runs, evidence, findings, pending approvals and sent messages. Its keys keep 014 §4's format, one line per source:
+A **session** is 014's work object: one durable investigation or conversation, with its runs, evidence, findings, pending approvals and sent messages. What happens in it is written to its log, and a run goes on from there after a lost Pod ([033](033-session-log.md), proposed). Its keys keep 014 §4's format, one line per source:
 
 | Source | Key |
 |---|---|
@@ -67,7 +67,7 @@ Runners `POST` under `/runners/v1/` with their key (`jobQueue.runners`: a name, 
 | 014 | Now |
 |---|---|
 | §4, Storage: hot state in Redis with the Pod's own state as fallback, the record in S3, **"No new datastore"** | **Replaced.** The work object, its keys, runs, findings versions and locks are in PostgreSQL. Redis keeps caches and triage's hot state; S3 keeps full output and run records |
-| §5: a ledger entry's `ref` is the S3 key of the full output | **Kept.** The entries themselves are indexed in PostgreSQL |
+| §5: a ledger entry's `ref` is the S3 key of the full output | **Kept.** The entries themselves are indexed in PostgreSQL *([033](033-session-log.md): they are the tool results in the session's log)* |
 | §4: the work object, its keys and binding rules | **Kept**; this is the session |
 | §6 and §10: a `write` provider needs an approval step first | **Kept**, with one exception, adopted from 018 §8: for coding jobs, code pushes the job's own branch and opens a merge request without that step, and the person who merges is the approval. A public repo is not excepted: a person approves the diff before the push |
 | §15: code review is another team's agent with its own entry, a read-only context server serves it, and changes are keyed `change:{host}:{repo}:{number}` | **Replaced.** Code review is Moose's own capability: review jobs in the queue of §4, a GitLab entry, the merge request key of §2. No agent registration or context server is needed for it. **Kept** from §15.3: a review comment may be read by more people than the source of a fact, so nothing from a narrower audience (a private channel, restricted KB content) goes into one (§4) |
@@ -115,7 +115,7 @@ Rules:
 | §7: no write credential with the code; egress allowlist; no internal data tools for a coding run beyond its brief; own branches only; no pipeline file changes; secret and internal-name check before publishing; short-lived tokens; no CI secrets for the bot's branches; a person approves the diff before publishing to a public repo | **Kept**. The control plane does the broker's checks |
 | §7: nothing secret inside the workspace; gVisor; NetworkPolicy | **Replaced** by the rules and the accepted risk above |
 | §8: who decides what, and whom Moose listens to | **Kept**, narrowed while this backend is in use: only the operating team starts a job, directly or by review feedback |
-| §9: task record and event log in S3, claim numbers, resuming a run mid-way | **Replaced**: PostgreSQL, leases, and re-running a lost job from its commit |
+| §9: task record and event log in S3, claim numbers, resuming a run mid-way | **Replaced**: PostgreSQL, leases, and re-running a lost job from its commit. Moose's own runs, not jobs, go on from the log ([033](033-session-log.md)) |
 | §9: Moose logs its own tool calls and publishes before they run (a harness runs its tools on the host, where Moose cannot); an interrupted publish is looked up on the git host; CI failures get two automatic fixes; a person can stop a task in any state; per-task cost, run and age limits | **Kept** |
 | §9: a task becomes a kind of work object; its state machine | **Replaced**: a task belongs to a session (§2 above), and code derives its state |
 | §10: what breaks | **Replaced** where it names S3 or a workspace; the time and attempt limits stay |
