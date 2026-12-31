@@ -18,7 +18,7 @@ This design draws two lines and adds the few parts that let a scenario live outs
 | B4 | A model decides whether something should be done. Code decides whether it may be, and does it: a write of Moose's own is a proposal (§5), never an ordinary tool. |
 | B5 | A skill pack brings steps, knowledge and scripts. It brings no permission: events, tools, limits and credentials are in the agent definition, which whoever runs Moose reviews. |
 | B6 | A test keeps the core from importing scenarios. Today's violations are a list that may only get shorter. |
-| B7 | Scenarios move one at a time, each compared with what it replaces before the old code is deleted. |
+| B7 | Scenarios move one at a time. The old code is deleted as soon as its replacement works and passes its tests; the two do not run side by side for a trial period. |
 
 ## 2. The two lines
 
@@ -207,7 +207,7 @@ interface JobSpec {
 | §9: `rule_firings`, `rule_tickets`, `rule_overturns` | Dropped a release after the code. Replaying a **new** rule on earlier firings (032 §6) needs their history: §13 |
 | §11, phase 1b | The policy is not built in the core. What 1b has built stays |
 
-The model's judgment varies more than code's. That is why the shadow of 032 keeps running until both have been compared.
+The model's judgment varies more than code's. The pack starts in `shadow`, which files nothing, so a person can read its proposals before `auto` is set. `src/rule-tickets` does not wait for that: it is deleted once the pack does its work (decided 2026-12-31).
 
 ## 10. With 033
 
@@ -223,7 +223,7 @@ The model's judgment varies more than code's. That is why the shadow of 032 keep
 | 0 | the import test and its list | a new import from a scenario fails; a stale entry fails | it runs in CI |
 | 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as` | two agents each get an event once with two replicas and a redelivery; one fails, the other does not; no loop; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
 | 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused, and so is one whose check ran on another rule | shadow proposals are recorded |
-| 3 | the pack for 032, in shadow beside the old one | the old replay's tests pass on the script; an altered or missing file is refused | for two weeks and at least 20 false positives, both agree on at least 90%, and a person has judged each difference. Then `src/rule-tickets` is deleted |
+| 3 | the pack for 032, in `shadow`; `src/rule-tickets` is deleted | the old replay's tests pass on the script; an altered or missing file is refused | a real false positive goes through the pack to a recorded proposal, and `src/rule-tickets`, `TriageObserver`, `rule_fault` and `ruleTickets` are gone |
 | 4 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
 | 5 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose |
 | 6 | triage | the evaluation set, before and after | no worse on a set that people labelled, and the list is empty but for admission |
@@ -257,8 +257,7 @@ The model's judgment varies more than code's. That is why the shadow of 032 keep
 **Open**
 
 1. **History of firings.** 032 §6 replays a new rule on earlier false and real firings. A general query over past `run.completed` events would serve it, for as long as sessions are kept (180 days). To settle before phase 2 of 032.
-2. **The share of agreement in phase 3** (90%) and the number of cases are guesses. How many false positives are there in two weeks?
-3. **Definitions in one file or one each?** One each would let a team own its own, but who reviews `actions` then?
-4. **Example packs.** Should this repository have any, outside `src/`, so that a new deployment starts with a working triage once phase 6 is done?
+2. **Definitions in one file or one each?** One each would let a team own its own, but who reviews `actions` then?
+3. **Example packs.** Should this repository have any, outside `src/`, so that a new deployment starts with a working triage once phase 6 is done?
 
 **To correct when it is built:** AGENTS.md (layout, "New capabilities are new code skills", the vocabulary for agent, event and workspace), 023 §3 and §4 (an action without a person), 019 §2 (kinds), 006 (entry and output), 032 as in §9, `docs/how-it-works.html`, `docs/architecture.json`.
