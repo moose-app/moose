@@ -13,7 +13,7 @@ export const HEAD = "a".repeat(40);
 export const APP = ["def handler(req):", "    user = req.body.user", "    query = 'select ' + user", "    run(query)"].join("\n");
 const P = "/projects/group%2Fapp";
 
-type Tree = Record<string, { text: string; last: string }>;
+type Tree = Map<string, { text: string; last: string }>;
 export interface FakeMr {
   iid: number;
   web_url: string;
@@ -38,7 +38,7 @@ export function fakeGitlab() {
   /** Each write of the publishing account, as `METHOD path`, with its body. */
   const writes: { call: string; body: any }[] = [];
   const BASE = "0".repeat(40);
-  const commits = new Map<string, { id: string; message: string; files: Tree }>([[BASE, { id: BASE, message: "base", files: { "app.py": { text: APP, last: BASE } } }]]);
+  const commits = new Map<string, { id: string; message: string; files: Tree }>([[BASE, { id: BASE, message: "base", files: new Map([["app.py", { text: APP, last: BASE }]]) }]]);
   const branches = new Map<string, { sha: string; protected: boolean }>([["main", { sha: BASE, protected: true }]]);
   const mrs: FakeMr[] = [];
   const project: { ci_config_path?: string } = {};
@@ -56,10 +56,13 @@ export function fakeGitlab() {
   function publishing(method: string, path: string, search: URLSearchParams, body: any, publisher: boolean): { status: number; body?: unknown } | undefined {
     const branch = path.startsWith(`${P}/repository/branches/`) && branches.get(decodeURIComponent(path.split("/").at(-1)!));
     if (branch) return { status: 200, body: { commit: commits.get(branch.sha), protected: branch.protected, default: path.endsWith("/main") } };
+    const start = path.match(/\/repository\/commits\/([0-9a-f]+)\/refs$/)?.[1];
+    // Every branch here starts at BASE.
+    if (start) return commits.has(start) ? { status: 200, body: [...branches].filter(([, b]) => b.sha === start || start === BASE).map(([name]) => ({ type: "branch", name })) } : { status: 404 };
     if (path === `${P}/repository/tree`) {
       const dir = search.get("path");
-      const files = commits.get(search.get("ref")!)?.files ?? {};
-      return { status: 200, body: Object.keys(files).filter((f) => (dir ? f.startsWith(`${dir}/`) : !f.includes("/"))).map((f) => ({ name: f.split("/").at(-1), mode: "100644" })) };
+      const files: Tree = commits.get(search.get("ref")!)?.files ?? new Map();
+      return { status: 200, body: [...files.keys()].filter((f) => (dir ? f.startsWith(`${dir}/`) : !f.includes("/"))).map((f) => ({ name: f.split("/").at(-1), mode: "100644" })) };
     }
     if (path === `${P}/merge_requests` && search.has("source_branch")) return { status: 200, body: mrs.filter((m) => m.source_branch === search.get("source_branch")) };
     const own = mrs.find((m) => path === `${P}/merge_requests/${m.iid}`);
@@ -80,13 +83,13 @@ export function fakeGitlab() {
     const at = branches.get(body.branch);
     // Without `force`, a branch that exists is not started again.
     if (at ? body.start_sha : !body.start_sha) return { status: 400 };
-    const files = { ...commits.get(at?.sha ?? body.start_sha)!.files };
+    const files: Tree = new Map(commits.get(at?.sha ?? body.start_sha)!.files);
     const id = createHash("sha1").update(JSON.stringify([body, commits.size])).digest("hex");
     for (const a of body.actions as GitlabCommitAction[]) {
-      const old = files[a.file_path];
+      const old = files.get(a.file_path);
       if (a.action === "create" ? old : !old || old.last !== a.last_commit_id) return { status: 400 };
-      if (a.action === "delete") delete files[a.file_path];
-      else files[a.file_path] = { text: Buffer.from(a.content!, "base64").toString(), last: id };
+      if (a.action === "delete") files.delete(a.file_path);
+      else files.set(a.file_path, { text: Buffer.from(a.content!, "base64").toString(), last: id });
     }
     commits.set(id, { id, message: body.commit_message, files });
     branches.set(body.branch, { sha: id, protected: at?.protected ?? false });
@@ -112,7 +115,7 @@ export function fakeGitlab() {
     if (path === `${mr}/diffs`) return ok([{ old_path: "app.py", new_path: "app.py", diff: `@@ -0,0 +1,${APP.split("\n").length} @@\n${APP.split("\n").map((l) => `+${l}`).join("\n")}\n` }]);
     if (path.startsWith(`${P}/repository/files/`)) {
       const files = (commits.get(search.get("ref")!) ?? commits.get(BASE)!).files;
-      const file = files[decodeURIComponent(path.split("/").at(-1)!)];
+      const file = files.get(decodeURIComponent(path.split("/").at(-1)!));
       return file ? ok({ content: Buffer.from(file.text).toString("base64"), last_commit_id: file.last }) : { status: 404 };
     }
     if (path === `${mr}/discussions` && method === "GET") {

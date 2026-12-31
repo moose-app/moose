@@ -121,8 +121,12 @@ function checkCommit(b: z.infer<typeof commitBody>, o: CheckOptions): string | L
   if (!files.every(plainPath)) return "a file path is not plain";
   if (files.some((f) => DENIED_PATHS.some((p) => pathMatches(p, f)))) return "it changes a CI or protected file";
   return {
-    paths: [project, `${project}/repository/branches/${encodeURIComponent(b.branch)}`],
-    refuse([found, branch]) {
+    paths: [
+      project,
+      `${project}/repository/branches/${encodeURIComponent(b.branch)}`,
+      ...(b.start_sha ? [`${project}/repository/commits/${b.start_sha}/refs?type=branch&per_page=1`] : []),
+    ],
+    refuse([found, branch, startIn]) {
       const info = found as { default_branch?: string; ci_config_path?: string | null } | undefined;
       const at = branch as { default?: boolean; protected?: boolean } | undefined;
       if (!info) return "the project cannot be read";
@@ -131,11 +135,13 @@ function checkCommit(b: z.infer<typeof commitBody>, o: CheckOptions): string | L
       if (!at && !b.start_sha) return "the branch does not exist, and there is no start_sha to make it from";
       try {
         const ci = ciPath(info.ci_config_path ?? "", o.project);
-        return files.some((f) => pathMatches(ci, f)) ? "it changes the project's CI file" : undefined;
+        if (files.some((f) => pathMatches(ci, f))) return "it changes the project's CI file";
       } catch (err) {
         if (err instanceof Refused) return err.message;
         throw err;
       }
+      // GitLab also holds the commits of forks' merge requests, whose CI files nobody here accepted.
+      return b.start_sha && !(Array.isArray(startIn) && startIn.length) ? "start_sha is on no branch of the project" : undefined;
     },
   };
 }

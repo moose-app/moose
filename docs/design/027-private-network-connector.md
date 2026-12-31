@@ -103,12 +103,12 @@ A refusal answers 403, which `ForgeError` (`src/integrations/forge-error.ts`) tr
 
 Any other combination is refused, never answered with the other token.
 
-**Publishing.** The connector checks again what Moose's publisher checks and can be told from the call, or from one or two reads it makes itself, with the publishing token, right before the write:
+**Publishing.** The connector checks again what Moose's publisher checks and can be told from the call, or from up to three reads it makes itself, with the publishing token, right before the write:
 
 | Write | Refused unless |
 |---|---|
 | any | the branch is `branchPrefix` and one plain segment; the text has no quick action, in a code block or not |
-| commit | each action creates, updates or deletes a file, with no `force`, `start_branch`, `start_project`, `previous_path` or `execute_filemode`; an update or deletion names `last_commit_id`, so that GitLab refuses it a second time; no path is on `DENIED_PATHS` (`src/code-changes/patch.ts`, the publisher's own list), is not plain (`.`, `..`, empty or `.git` segments, a backslash, `%xx`, blanks at a segment's ends) or is the project's `ci_config_path`, which must be in the project; the branch is neither the default nor protected; `start_sha` is there exactly when the branch does not exist |
+| commit | each action creates, updates or deletes a file, with no `force`, `start_branch`, `start_project`, `previous_path` or `execute_filemode`; an update or deletion names `last_commit_id`, so that GitLab refuses it a second time; no path is on `DENIED_PATHS` (`src/code-changes/patch.ts`, the publisher's own list), is not plain (`.`, `..`, empty or `.git` segments, a backslash, a line separator, `%xx`, blanks at a segment's ends) or is the project's `ci_config_path`, which must be in the project; the branch is neither the default nor protected; `start_sha` is there exactly when the branch does not exist, and is on a branch of the project: GitLab also holds the commits of forks' merge requests |
 | merge request | it stays in the project; the title is one line starting with `Draft: ` |
 | description | only that field; the merge request's source branch is under the prefix, in the same project |
 

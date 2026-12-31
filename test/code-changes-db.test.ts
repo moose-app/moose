@@ -379,6 +379,20 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect(await jobSpecs()).toHaveLength(before);
   });
 
+  it("updates the merge request it knows, also when the list of its branch does not show it", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const described: number[] = [];
+    let created = 0;
+    m.api.mergeRequestFrom = async () => undefined;
+    m.api.createMergeRequest = async () => (created++, m.gitlab.mr as never);
+    m.api.describeMergeRequest = (async (_p: string, iid: number) => void described.push(iid)) as never;
+    await m.changes.fix({ project: "group/app", iid: 7, note: { id: 44, body: "@moose fix that", author: { id: 5 } }, discussion: { id: "d", notes: [] } } as never);
+    await run(m);
+    expect({ created, described }).toEqual({ created: 0, described: [7] });
+  });
+
   it("says a publish too large to read will not mend by asking again", async () => {
     const m = setup();
     await m.changes.request(task(), [], slack("public"));

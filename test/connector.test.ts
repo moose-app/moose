@@ -276,7 +276,7 @@ describe("the route table", () => {
     ["a new executable", file({ execute_filemode: true }), "body is not allowed"],
     ["an update that would apply twice", file({ action: "update" }), "body is not allowed"],
     ...[".gitlab-ci.yml", ".GitLab-CI.yml", "deploy/x.gitlab-ci.yml", ".github/workflows/a.yml", ".gitlab/ci/a.yml", "ci/run.sh", "Jenkinsfile", "docs/CODEOWNERS", ".gitmodules"].map((p): [string, ConnectorQuery, string] => [`the CI or protected file ${p}`, file({ file_path: p }), "CI or protected"]),
-    ...["./.gitlab-ci.yml", "a/../.gitlab-ci.yml", "/.gitlab-ci.yml", "a//b", ".gitlab%2Dci.yml", "%2e%2e/x", "a\\..\\.gitlab-ci.yml", ".gitlab-ci.yml ", " ci/run.sh", ".gitlab-ci.yml\n", ".git/config", "a/./b"].map((p): [string, ConnectorQuery, string] => [`the path ${JSON.stringify(p)}`, file({ file_path: p }), "not plain"]),
+    ...["./.gitlab-ci.yml", "a/../.gitlab-ci.yml", "/.gitlab-ci.yml", "a//b", ".gitlab%2Dci.yml", "%2e%2e/x", "a\\..\\.gitlab-ci.yml", ".gitlab-ci.yml ", " ci/run.sh", ".gitlab-ci.yml\n", ".git/config", "a/./b", "ci/a\u2028b.yml", ".github/a\u2029b"].map((p): [string, ConnectorQuery, string] => [`the path ${JSON.stringify(p)}`, file({ file_path: p }), "not plain"]),
     ["a denied file behind an allowed one", commitOf({ actions: [commit.actions[0], { ...commit.actions[0], file_path: "ci/x" }] }), "CI or protected"],
     ["a merge request from another branch", mr({ source_branch: "main" }), "branchPrefix"],
     ["a merge request to another project", mr({ target_project_id: 2 }), "body is not allowed"],
@@ -313,8 +313,8 @@ describe("the route table", () => {
   it("counts the reads before a write towards the 600", async () => {
     const gl = fakeGitlab();
     const c = publishing(gl);
-    // Two reads and the write each.
-    for (let i = 0; i < 200; i++) await c.answer(commitOf({ branch: `moose/n${i}` }), 1000);
+    // Three reads and the write each.
+    for (let i = 0; i < 150; i++) await c.answer(commitOf({ branch: `moose/n${i}`, start_sha: gl.BASE }), 1000);
     expect(gl.calls).toHaveLength(600);
     expect(await c.answer(commitOf({ branch: "moose/last" }), 1000)).toMatchObject({ status: 429 });
     expect(gl.calls).toHaveLength(600);
@@ -363,6 +363,12 @@ describe("the route table", () => {
     await refused(file({ file_path: "Build/pipeline.yml" }), "the project's CI file");
     gl.project.ci_config_path = "x.yml@group/pipelines";
     await refused(commitOf({}), "outside this repository");
+    gl.project.ci_config_path = undefined;
+    await refused(commitOf({ start_sha: "f".repeat(40) }), "on no branch");
+    const fork = "e".repeat(40);
+    gl.commits.set(fork, { id: fork, message: "a fork's", files: new Map() });
+    await refused(commitOf({ start_sha: fork }), "on no branch");
+    await refused({ ...commitOf({}), later: 1 } as never, "not a query this version knows");
     await refused(publish("PUT", "/merge_requests/8", { description: "d" }), "no such merge request");
     const other = { iid: 8, web_url: "", title: "t", state: "opened", sha: HEAD, source_branch: "feature", source_project_id: 1, target_project_id: 1, description: "", head_pipeline: null };
     gl.mrs.push(other);
@@ -813,7 +819,7 @@ describe("publishing through a connector", { timeout: 30_000 }, () => {
     // The claim's own lines pass the check for quick actions.
     const { sha, mr } = await attempt(m, { claim: "I changed\n/merge\n  /usr/bin/x" });
     expect(gl.writes.map((w) => w.call)).toEqual(["POST /projects/group%2Fapp/repository/commits", "POST /projects/group%2Fapp/merge_requests"]);
-    expect(gl.commits.get(sha)!.files["app.py"]!.text).toContain("run(safe)");
+    expect(gl.commits.get(sha)!.files.get("app.py")!.text).toContain("run(safe)");
     expect(gl.mrs).toMatchObject([{ iid: 8, title: "Draft: fix the query", source_branch: "moose/ab12-3" }]);
     const second = await attempt(m, { change: { headSha: sha, mrIid: mr.iid }, job: "job-2", base: sha, from: "    run(safe)", to: "    run(safer)" });
     expect(gl.branches.get("moose/ab12-3")!.sha).toBe(second.sha);
@@ -936,7 +942,7 @@ describe("publishing through a connector", { timeout: 30_000 }, () => {
   it("does not take someone else's commit for its own when the write is refused", async () => {
     const { gl, m } = await up();
     const gate = async () => {
-      gl.commits.set(HEAD, { id: HEAD, message: "theirs", files: {} });
+      gl.commits.set(HEAD, { id: HEAD, message: "theirs", files: new Map() });
       gl.branches.set("moose/ab12-3", { sha: HEAD, protected: false });
       return undefined;
     };
@@ -955,7 +961,7 @@ describe("publishing through a connector", { timeout: 30_000 }, () => {
     const { gl, m, c } = await up({}, { ...(r && { redis: r }), waitMs: 9_000 });
     const rest = Buffer.byteLength(JSON.stringify(big(0)));
     const { id } = await m.publisher.commit("group/app", big(MAX_COMMIT_BYTES - rest));
-    expect(gl.commits.get(id)!.files["big.txt"]!.text.length).toBeGreaterThan(6_000_000);
+    expect(gl.commits.get(id)!.files.get("big.txt")!.text.length).toBeGreaterThan(6_000_000);
     await expect(m.publisher.commit("group/app", big(MAX_COMMIT_BYTES - rest + 1))).rejects.toMatchObject({ status: 422, message: expect.stringContaining(`at most ${MAX_COMMIT_BYTES} go through the private network connector`) });
     expect(gl.writes).toHaveLength(1);
     // Every other row keeps its limit, on both sides.

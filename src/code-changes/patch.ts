@@ -44,7 +44,7 @@ export function pathMatches(pattern: string, path: string): boolean {
     .split(/(\*\*\/|\*\*|\*)/)
     .map((part) => (part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
     .join("");
-  return new RegExp(`^${source}$`, "i").test(path);
+  return new RegExp(`^${source}$`, "is").test(path);
 }
 
 /** Whether `name` is this project, as a CI file may write it. */
@@ -62,7 +62,7 @@ export function ciPath(configured: string, project: string): string {
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
 export function safePath(path: string): boolean {
-  if (!path || path.startsWith("/") || /[\\\u0000-\u001f\u007f"]/.test(path)) return false;
+  if (!path || path.startsWith("/") || /[\\\u0000-\u001f\u007f\u2028\u2029"]/.test(path)) return false;
   return !path.split("/").some((s) => s === "" || s === "." || s === ".." || s.toLowerCase() === ".git");
 }
 

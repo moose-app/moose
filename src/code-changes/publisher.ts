@@ -235,7 +235,7 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi; co
     // Known before the merge request: a failure from here on must not make the branch look like someone else's.
     await hooks.committed(sha);
     const text = description(change, report);
-    const existing = await api.mergeRequestFrom(project, branch);
+    const existing = change.mrIid ? await api.mergeRequest(project, change.mrIid) : await api.mergeRequestFrom(project, branch);
     const held = await hooks.gate();
     if (held) throw new Refused(`${held}; the commit is on \`${branch}\`, and I did not ${existing ? "update" : "open"} a merge request`);
     if (existing) {

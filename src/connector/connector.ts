@@ -82,7 +82,8 @@ export function createConnector(o: ConnectorOptions) {
   async function answer(query: unknown, timeoutMs: number): Promise<ConnectorResult> {
     const parsed = querySchema.safeParse(query);
     const call = parsed.success ? checkCall(parsed.data, { base, ...cfg.gitlab }) : { ok: false as const, reason: "not a query this version knows" };
-    const publishing = parsed.data?.as === "publish";
+    // Also of a query that does not parse: its refusal says why too.
+    const publishing = (query as { as?: unknown } | null | undefined)?.as === "publish";
     const refused = (reason: string): ConnectorResult => {
       // JSON keeps a path of the caller's choice on one line.
       log.warn({ method: parsed.data?.method, path: parsed.data?.path.slice(0, 200), ...(publishing && { as: "publish" }), reason, status: 403 }, "call refused");

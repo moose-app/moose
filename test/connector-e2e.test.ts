@@ -242,7 +242,7 @@ gitlab: { url: "https://127.0.0.1:${(gitlab.address() as AddressInfo).port}", pr
     await until(() => gl.commits.size === 3 && gl.writes.some((w) => w.call.startsWith("PUT")), all);
     expect(jobs[0]).toMatchObject({ repo: "app", baseCommit: gl.BASE });
     expect(jobs[1]!.prompt).toContain("expected 2, got 1");
-    expect(gl.commits.get(mr.sha)!.files["app.py"]!.text).toContain("run(safer)");
+    expect(gl.commits.get(mr.sha)!.files.get("app.py")!.text).toContain("run(safer)");
     // Two commits, one merge request and its new description; each write by the publishing account.
     expect(gl.writes.map((w) => w.call.replace("/projects/group%2Fapp", ""))).toEqual(["POST /repository/commits", "POST /merge_requests", "POST /repository/commits", "PUT /merge_requests/8"]);
     expect([...gl.tokens].sort()).toEqual(["glpat-inside", PUBLISH_TOKEN]);
