@@ -36,6 +36,7 @@ import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
 import { SessionCommands } from "./sessions/commands.js";
 import { PgSessions } from "./sessions/pg.js";
+import { createSessionLog } from "./app/session-log.js";
 import { startRetention } from "./sessions/retention.js";
 import { createTimerWorker } from "./timers/index.js";
 import { PgTimers } from "./timers/store.js";
@@ -262,6 +263,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   // Jira issues created once (docs/design/032 §4). Nothing asks for one yet.
   const ticketCreation = database && jira && new Tickets({ db: database, jira, log, settled: {} }).start();
   opened.push(() => ticketCreation?.stop());
+  // What happens in a session (docs/design/033-session-log.md): written by whatever it is given to below.
+  const sessionLog = createSessionLog({ cfg, db: database, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log });
+  const runRetention = sessionLog && startRetention(database!, log, sessionLog);
+  opened.push(() => runRetention?.stop());
   let gitlab: GitlabEntry | undefined;
   let gitlabPort: PortServer | undefined;
   let gitlabReconciler: Poller | undefined;
@@ -284,13 +289,14 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       holder: pod,
       switches: cfg.inbox,
       triage: () => triage,
+      sessionLog,
       log,
     });
   const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? [])] });
   const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.worker] : []) };
 
   // The task center: the Slack command, and the API the console and other callers read.
-  const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(), timers: new PgTimers(), inbox: new PgInbox() });
+  const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(sessionLog), timers: new PgTimers(), inbox: new PgInbox() });
   const taskCommands = database && new TaskCommands({ db: database, tasks: tasks!, log, emailDomains: cfg.identity.emailDomains });
 
   const sessionCommands =
@@ -299,6 +305,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       db: database,
       tasks: tasks!,
       cfg,
+      sessionLog,
       log,
     });
 
@@ -320,7 +327,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       }),
       commentBot: () => gitlabApi!.me(),
       db: database!,
-      jobs: new PgWorkspaceJobs(),
+      jobs: new PgWorkspaceJobs(sessionLog),
       sessions: new PgSessions(),
       outbox: new PgReplyOutbox(),
       mayWrite: writeControls!.mayClaim,
@@ -356,6 +363,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     slack: () => slackEntry.app.client as unknown as ActionSlack,
     poster: () => cardPoster,
     groups: () => groupReader,
+    sessionLog,
     log,
     verify: { reader: () => clusterReader, hub: () => mcp },
   });
@@ -374,7 +382,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           api: byProject({ gitlab: gitlabApi, github: githubApi, githubRepos: cfg.github?.repos ?? [] }),
           spelled: gitlabSpelled,
           db: database!,
-          jobs: new PgWorkspaceJobs(),
+          jobs: new PgWorkspaceJobs(sessionLog),
           sessions: new PgSessions(),
           outbox: new PgReplyOutbox(),
           mayWrite: writeControls!.mayClaim,
@@ -428,6 +436,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         runs: () => runs,
         slack,
         log,
+        sessionLog,
         ...(artifactFiles && { files: artifactFiles }),
         context: () =>
           llm && {
@@ -494,7 +503,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   // Other teams' agents (docs/design/031) are plugged in as extensions are. Last, so that they stop first: the relay
   // hands out no more work from the moment the bot stops.
   const relayPeers = createBuiltinPeers({ cfg, ...(redis && { redis }), ...(artifactFiles && { files: artifactFiles }), pod, log });
-  const a2a = createA2a({ cfg, ...(inbox && { db: database!, sessions: createWaker({ extension: "a2a", inbox: inbox.inbox }) }), log });
+  const a2a = createA2a({ cfg, ...(inbox && { db: database!, sessions: createWaker({ extension: "a2a", inbox: inbox.inbox }) }), sessionLog, log });
   const extensions = new Extensions([...checkedExtensions, ...(a2a ? [builtIn("a2a", a2a)] : []), ...(relayPeers ? [builtIn("relay", relayPeers)] : [])], {
     log,
     bot: {
@@ -637,6 +646,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       inbox: inbox!.inbox,
       sessions: new PgSessions(),
       outbox: new PgReplyOutbox(),
+      sessionLog,
       log,
       ...(codeChanges && { fix: codeChanges.fix }),
       ...(review && { review }),
@@ -653,6 +663,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       inbox: inbox!.inbox,
       sessions: new PgSessions(),
       outbox: new PgReplyOutbox(),
+      sessionLog,
       log,
       ...(review && { review }),
     });
@@ -660,7 +671,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   }
   if (codeChanges || review) {
     const byKind = { ...(codeChanges && { code: codeChanges.handler }), ...(review && { review: review.handler, command: review.commandHandler }) };
-    inbox!.worker.handle(JOB_DONE, jobDoneHandler({ db: database!, jobs: new PgWorkspaceJobs(), byKind, log }));
+    inbox!.worker.handle(JOB_DONE, jobDoneHandler({ db: database!, jobs: new PgWorkspaceJobs(sessionLog), byKind, log }));
   }
 
   // Clusters' read-only components (docs/design/020-cluster-reader.md) dial out to the same port as the peers.
@@ -671,7 +682,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const runnerNames = Object.keys(cfg.jobQueue.runners);
   // Config validation has made sure runners come with the database.
   if (runnerNames.length > 0) {
-    jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, log });
+    jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(sessionLog), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, sessionLog, log });
   }
   const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
   // The clusters' action executors (docs/actions.md) too.
@@ -687,7 +698,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     log.info({ port: cfg.peerRelay.port, paths: Object.keys(dialInRoutes) }, "relay listening");
   }
   for (const { name, onWake } of extensions.wakes) {
-    inbox!.worker.handle(wakeKind(name), wakeHandler({ extension: name, onWake, outbox: new PgReplyOutbox(), sessions: new PgSessions(), team: workspace, goOn: durable!.storeArrival }));
+    inbox!.worker.handle(wakeKind(name), wakeHandler({ extension: name, onWake, outbox: new PgReplyOutbox(), sessions: new PgSessions(), team: workspace, goOn: durable!.storeArrival, sessionLog }));
   }
   const peerConsult = combineConsults(extensions.consults, log);
   if (jobQueue) {
@@ -824,6 +835,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           }),
           ...(actions && { proposals: actions }),
           ...(ruleTickets && { observer: ruleTickets }),
+          sessionLog,
           log,
         });
         log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");

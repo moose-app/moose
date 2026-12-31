@@ -151,7 +151,7 @@ links grant no access yet. Only an email Slack verifies at the time of the comma
 Slack has no email for, lets the sender list, link or unlink accounts; a binding made by a code is a record that
 authorizes nothing. Guests, external, deactivated and app accounts and other domains are refused.
 
-Session content is deleted 180 days after it was written; each replica purges hourly.
+Session content is deleted 180 days after the last entry of its session, all of it together; each replica purges hourly.
 
 ### Sessions
 
@@ -169,11 +169,48 @@ Code reads the commands and answers the sender alone; no reply quotes content or
   merge would hide: merge from that thread instead, if this one can be linked from there and has neither.
 - No undo while a thread that would leave has an open code change. A task, an incident record and keys added since the
   merge stay with the session that had absorbed the other.
-- A deletion covers the session's stored entries only: not Slack messages, stored events (inbox), replies, tasks,
-  handover notes or incident records. No entry records content yet, so today it finds none.
+- A deletion covers the session's stored entries only: not Slack messages, stored events (inbox), replies, triage
+  records, tasks, handover notes or incident records. Only the session log (below) writes entries: with it off there
+  are none.
 - `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what, both as
   `slack:<user id>`.
 - `session` is a built-in route name: an agent route or peer of that name stops startup.
+
+### The session log
+
+Off by default; needs `database`:
+
+```yaml
+config:
+  sessionLog: { enabled: true }
+```
+
+What happens in a session is then written to it ([design 033](design/033-session-log.md) §2, step 1): Slack messages that
+mention the bot and alerts, both only as far as they go through the inbox (`inbox.slack`, `inbox.triage`); GitLab and
+GitHub comments with a command; what each agent run answered; ends of coding and review jobs; steps of actions; late
+answers of other teams' agents. The O2 panel and routines are not.
+
+- Text is redacted before it is written. Of a run whose answer only the asker sees, or that read data as the asker, the
+  log has the question and the outcome, never the answer. An entry over 256 KB is written without its content.
+- Each entry has the audience of the place it came from: anyone in the company for a public channel, the channel's
+  members for a private one or one shared with another company, a repository's readers by its visibility.
+- **A run gets what happened elsewhere in its session** (linked threads and merge requests, jobs, actions), as far as
+  everyone in its thread may read it.
+- `runs` has a row for each agent run: what started it, its state, when it ended. A task whose session has an open run
+  is `running`. A run never ended, as after a lost Pod, counts for a day, then becomes `failed`.
+- **When the database is away,** a run goes on and answers; its record is tried again, then left out with a warning
+  (`session log: the database did not take this`).
+- **`session delete` then also stops what is open.** The session's runs end without an answer, waiting questions are left
+  out, and their threads are told so; late answers are dropped. Nothing that was asked before the command is started or
+  written after it; what is asked later is. The command refuses while a coding or review job is open, or a run that
+  another person started, unless an admin asks.
+- Switch it on once every Pod has this version: an older one writes nothing, and its `session delete` stops nothing.
+  Switching it off keeps what is written, which is deleted 180 days after its last entry as before.
+
+```sql
+-- Runs of the last day, with how they ended.
+SELECT created_at, work, route, phase, state, ended_at - created_at AS took FROM runs WHERE created_at > now() - interval '1 day' ORDER BY created_at;
+```
 
 ## Reply outbox and timers
 
@@ -237,7 +274,7 @@ not everyone in the company may read is never returned. The Slack command refuse
 | State | When (the first that holds) |
 |---|---|
 | `cancelled` | a person cancelled it |
-| `running` | a run holds the session, or a job runs |
+| `running` | an agent run of the session is open (with `sessionLog`), an event of it is being handled, or a job runs |
 | `queued` | a job, event or unsent reply waits |
 | `waiting_external` | a timer is pending |
 | `failed` | the last job failed, or an event died since and none was done after it |
