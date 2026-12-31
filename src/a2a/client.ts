@@ -114,7 +114,7 @@ export class A2aClient {
   }
 
   private async call(method: string, params: unknown, signal?: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
-    const timeout = AbortSignal.timeout(Math.min(this.o.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, timeoutMs));
+    const timeout = AbortSignal.timeout(Math.ceil(Math.min(this.o.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, timeoutMs)));
     let raw: string;
     let status: number;
     try {

@@ -808,4 +808,12 @@ describe("another team's words in the bot's own posts", () => {
     // Any app can post that metadata: another's stays another's.
     expect(turns[2]!.content).toMatch(/^eve: /);
   });
+
+  it("keep their fence when they are long, and leave room for the people's", async () => {
+    const { threadHistory } = await import("../src/router/agent.js");
+    const relayed = { ts: "2", userId: "UBOT", userName: "moose", text: "x".repeat(10_000), metadata: { event_type: "moose_relayed", event_payload: { from: "a2a" } } };
+    const turns = threadHistory({ messages: [{ ts: "1", userId: "U1", userName: "ann", text: "can A reach B?" }, relayed] } as never, { botUserId: "UBOT", triggerTs: "9" } as never);
+    expect(turns.map((t) => t.content.slice(0, 19))).toEqual(["ann: can A reach B?", "<peer_answer peer=\""]);
+    expect(turns[1]!.content).toMatch(/<\/peer_answer>$/);
+  });
 });

@@ -34,7 +34,10 @@ export interface LateTask {
 
 /** Tasks still waited for (migrations/*_a2a_tasks.sql). */
 export interface LateTasks {
-  /** First looked at after a minute: the run's own answer, which says that this one follows, comes first. */
+  /**
+   * First looked at after two minutes: the run's own answer, which says that this one follows, comes first. It has
+   * agent.finalReserveSec (90 by default) for that.
+   */
   add(tx: Tx, t: { agent: string; taskId: string; thread: PeerThread; lang: "en" | "zh"; deadlineAt: Date }): Promise<void>;
   /** Due ones, which no other caller gets for CLAIM_SEC. */
   claim(tx: Tx): Promise<LateTask[]>;
@@ -47,7 +50,7 @@ export interface LateTasks {
 
 export class PgLateTasks implements LateTasks {
   async add(tx: Tx, t: { agent: string; taskId: string; thread: PeerThread; lang: "en" | "zh"; deadlineAt: Date }) {
-    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, channel, thread_ts, lang, deadline_at, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now() + interval '1 minute')", [
+    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, channel, thread_ts, lang, deadline_at, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now() + interval '2 minutes')", [
       uuidv7(),
       t.agent,
       t.taskId,

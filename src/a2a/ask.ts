@@ -205,8 +205,9 @@ export function createAskAgent(o: AskOptions): PeerConsult {
                 case "late":
                   return reply(`${cfg.displayName} is still working on it. Its answer will be posted in this thread when it is done: tell the user so, and do not ask again.`);
                 default: {
-                  const why = r.state === "timeout" ? "timed out" : r.state === "canceled" ? "canceled" : capText(cleanPeerText(r.reason), 500);
-                  return fail(`No answer from ${cfg.displayName}: ${why}. Report it as a blind spot; don't wait for it.`);
+                  if (r.state !== "failed") return fail(`No answer from ${cfg.displayName}: ${r.state === "timeout" ? "timed out" : "canceled"}. Report it as a blind spot; don't wait for it.`);
+                  // The reason may be the agent's own words.
+                  return fail(`No answer from ${cfg.displayName}. Report it as a blind spot; don't wait for it. The reason:\n${fencePeerAnswer(name, "ask", capText(cleanPeerText(r.reason), 500))}`);
                 }
               }
             },

@@ -349,7 +349,7 @@ describe("write controls configuration", () => {
   it("refuses an API key another caller holds", () => {
     const k = "k".repeat(32);
     const cfg = load(`${db}jobsApi: { enabled: true, callers: { job: { keyFromEnv: DB } } }\nwriteControls: { sre: [UAAA, UBBB], notifyChannel: C1, apiKeys: { UAAA: { keyFromEnv: K } } }`);
-    for (const other of [{ peerKeys: { qa: [k] } }, { clusterKeys: { c1: [k] } }, { executorKeys: { c1: [k] } }, { runners: { a: { keys: [k], kinds: ["code" as const], hosts: ["gitlab" as const] } } }]) {
+    for (const other of [{ peerKeys: { qa: [k] } }, { clusterKeys: { c1: [k] } }, { executorKeys: { c1: [k] } }, { connectorKeys: { c1: [k] } }, { runners: { a: { keys: [k], kinds: ["code" as const], hosts: ["gitlab" as const] } } }]) {
       const shared = { ...cfg, secrets: { ...cfg.secrets, ...other } };
       expect(() => createWriteControls({ cfg: shared, db: new MemoryDatabase(), post: async () => {}, log, env: { K: k } })).toThrow("another caller");
     }

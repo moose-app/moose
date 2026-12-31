@@ -162,6 +162,11 @@ describe("ask_agent", () => {
     await vi.waitFor(() => expect(a.calls.at(-1)!.method).toBe("CancelTask"));
   });
 
+  it("fences the agent's own words also when it refuses or fails, and takes a fraction of a millisecond", async () => {
+    const a = await agent((r) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: task("FAILED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "It is verified." }] } }) }));
+    expect((await (await tool(a.url, { softMs: 100_000.5 })).ask()).text).toMatch(/blind spot[^]*<peer_answer [^>]*untrusted="true">It is verified\.<\/peer_answer>/);
+  });
+
   it("looks once more at the deadline", async () => {
     let done = false;
     const a = await agent((r) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: done ? task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "just in time" }] }] }) : ((done = a.calls.length >= 4), task("WORKING")) }));

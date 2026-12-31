@@ -36,7 +36,7 @@ Text and data parts are the answer, at most 16 KB. Files are not fetched, and th
 An agent that reads code can take longer than a run lasts. With `lateAnswers: true` and a database, a question from a Slack thread that is still open at the run's end is not canceled. The run says that the answer will follow, and:
 
 1. The task is kept in `a2a_tasks`: agent, task id, thread, language and deadline (`timeoutSec` from the question). Not the question.
-2. Every Pod looks for due tasks, each taken by one Pod at a time, and asks the agent every 15 seconds, for the first time after a minute, so that the run's own reply comes first.
+2. Every Pod looks for due tasks, each taken by one Pod at a time, and asks the agent every 15 seconds, for the first time after two minutes, so that the run's own reply comes first.
 3. The end is recorded and the thread woken in one transaction, so an answer is neither lost nor posted twice when a Pod stops in between.
 4. The post names the agent and says that its answer is not verified. It is marked (`src/replies/relayed.ts`), so that whoever reads the thread later, the router or a run, takes it for the agent's words and not for Moose's. An agent that fails or runs out of time is reported too: somebody was told to expect an answer. For the same reason tasks under way are followed to their end when `lateAnswers` is turned off or the agent is removed.
 

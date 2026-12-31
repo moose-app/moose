@@ -98,6 +98,8 @@ export function neutralizeLinks(answer: string, linkHosts: readonly string[]): s
 /** Earlier thread messages a run gets as history: the latest, oldest first, within both caps. */
 const HISTORY_TURNS = 20;
 const HISTORY_CHARS = 8000;
+/** Of another team's answer posted in the thread, so that it does not push the people's messages out. */
+const RELAYED_CHARS = 3000;
 
 /** The thread before the request, as turns: the bot's own messages are the assistant's, everyone else's the user's. */
 export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
@@ -108,8 +110,14 @@ export function threadHistory(c: RouteContext, task: Task): HistoryTurn[] {
     if (left <= 0) break;
     const own = !!task.botUserId && m.userId === task.botUserId;
     const mine = own && !isRelayed(m);
-    const said = own && !mine ? fencePeerAnswer("another team's agent", "late", cleanPeerText(m.text)) : mine ? m.text : `${m.userName}: ${m.text}`;
-    const text = redact(said).text.slice(0, left);
+    let text: string;
+    if (own && !mine) {
+      // Cut before it is fenced: a fence that never closes would take in what follows.
+      const fence = (body: string) => fencePeerAnswer("another team's agent", "late", body);
+      const room = Math.min(RELAYED_CHARS, left - fence("").length);
+      if (room <= 0) break;
+      text = fence(redact(cleanPeerText(m.text)).text.slice(0, room));
+    } else text = redact(mine ? m.text : `${m.userName}: ${m.text}`).text.slice(0, left);
     if (!text.trim()) continue;
     turns.push({ role: mine ? "assistant" : "user", content: text });
     left -= text.length;
