@@ -19,8 +19,11 @@ export interface ReplySender {
 export class SendError extends Error {
   constructor(
     message: string,
-    /** `rejected`: not posted, and will not be. `rate_limited` and `retry`: not posted. `unsure`: may have been. */
-    public readonly outcome: "rejected" | "rate_limited" | "retry" | "unsure",
+    /**
+     * `rejected`: not posted, and will not be. `rate_limited` and `retry`: not posted. `held`: not posted, a stop holds
+     * it. `unsure`: may have been.
+     */
+    public readonly outcome: "rejected" | "rate_limited" | "retry" | "held" | "unsure",
     public readonly retryAfterMs = 0,
   ) {
     super(message);

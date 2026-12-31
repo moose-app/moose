@@ -263,9 +263,11 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     this.held(tx, lease).expiresAt = Date.now() + ttlMs;
   }
 
-  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string }) {
+  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string; held?: boolean }) {
     const row = this.held(tx, lease);
     Object.assign(row, { state: "pending", attempts: row.attempts - 1, retryAt: o.retryAt.getTime(), ...(o.error !== undefined && { error: o.error }) });
+    if (!o.held) return;
+    for (const r of this.rows.values()) if (r.state === "pending" && r.target.kind === row.target.kind && r.target.channel === row.target.channel) r.heldAt = new Date();
   }
 
   async sent(tx: Tx, lease: ReplyLease, receipt: Receipt) {
