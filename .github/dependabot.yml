@@ -1,21 +1,15 @@
 version: 2
+# npm: security updates only; a limit of 0 turns version updates off, not security ones.
+# Actions and base images are pinned by SHA or digest, which security updates don't cover: weekly.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule: { interval: daily }
-    open-pull-requests-limit: 9
-    cooldown: { default-days: 0 }
-    groups:
-      minor-and-patch:
-        update-types: [minor, patch]
-    ignore:
-      # runtime is Node 24 LTS; keep type definitions on the same major
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
+    open-pull-requests-limit: 0
 
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: daily }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }
     groups:
@@ -24,7 +18,7 @@ updates:
 
   - package-ecosystem: docker
     directory: /
-    schedule: { interval: daily }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }
     ignore:
@@ -36,18 +30,11 @@ updates:
   - package-ecosystem: npm
     directory: /console
     schedule: { interval: daily }
-    open-pull-requests-limit: 9
-    cooldown: { default-days: 0 }
-    groups:
-      minor-and-patch:
-        update-types: [minor, patch]
-    ignore:
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
+    open-pull-requests-limit: 0
 
   - package-ecosystem: docker
     directory: /console
-    schedule: { interval: daily }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }
     ignore:
@@ -57,6 +44,6 @@ updates:
   # executor base image (debian:bookworm-slim, pinned by digest)
   - package-ecosystem: docker
     directory: /executor
-    schedule: { interval: daily }
+    schedule: { interval: weekly }
     open-pull-requests-limit: 9
     cooldown: { default-days: 0 }

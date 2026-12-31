@@ -1,7 +1,11 @@
-// Jira REST client for ticket-create: search for open duplicates, create one issue. Code calls it, never the model,
-// and only after a person clicked Create.
+import { redact } from "./redact.js";
+
+// Jira REST client: search, create an issue, comment. Code calls it, never the model: ticket-create after a person
+// clicked Create, src/tickets/ and the reply outbox for whoever wrote a row there.
 
 export interface JiraIssueRef {
+  /** Of an issue just created or found by its label. */
+  id?: string;
   key: string;
   summary: string;
   status: string;
@@ -13,9 +17,24 @@ export interface NewIssue {
   /** Issue type name exactly as Jira spells it. */
   type: string;
   summary: string;
-  /** Simple Markdown: headings, bullets, numbered lists, fenced code, inline code, links. */
-  description: string;
+  /** Simple Markdown that a person approved (headings, bullets, numbered lists, fenced code, inline code, links), or parts. */
+  description: string | JiraPart[];
   labels: string[];
+}
+
+/**
+ * A piece of a text that nobody approved. `md`: Moose's own words, in that simple Markdown. `text`: anyone else's (a
+ * model, an alert's name), shown as it is: no markup, mention or link of it works. Each is redacted by itself, so do
+ * not split a text in two.
+ */
+export type JiraPart = { md: string } | { text: string };
+
+export interface JiraComment {
+  id: string;
+  /** As `me` names an account. */
+  author: string;
+  /** Its last line or block, as plain text. */
+  end: string;
 }
 
 export interface JiraClient {
@@ -24,15 +43,51 @@ export interface JiraClient {
   create(issue: NewIssue): Promise<JiraIssueRef>;
 }
 
+/** What writes without a click need beyond ticket-create. */
+export interface JiraApi extends JiraClient {
+  /** The oldest issue with this label that this account created. Jira's index lags: undefined is no proof that there is none. */
+  findByLabel(label: string): Promise<JiraIssueRef | undefined>;
+  /** This account. */
+  me(): Promise<string>;
+  /** A page of an issue's comments, oldest first, and where the next one starts. */
+  comments(issueId: string, startAt: number): Promise<{ comments: JiraComment[]; next?: number }>;
+  /** Adds a comment that ends in the line `end`; returns its id. */
+  comment(issueId: string, parts: JiraPart[], end: string): Promise<string>;
+}
+
 export class JiraError extends Error {
   constructor(
     message: string,
+    /** Undefined when Jira did not answer, or not as Jira does. */
     readonly status?: number,
+    /** `notSent`: there was no connection, so nothing happened. */
+    private more: { retryAfterMs?: number; notSent?: boolean } = {},
   ) {
     super(message);
     this.name = "JiraError";
   }
+
+  get retryAfterMs(): number | undefined {
+    return this.more.retryAfterMs;
+  }
+
+  /** What a write came to. `later`: not done, try again. `refused`: not done, and will not be. `lost`: may be done. */
+  get outcome(): "later" | "refused" | "lost" {
+    // 401: a token being rotated.
+    if (this.more.notSent || this.status === 429 || this.status === 401) return "later";
+    // 408: a proxy gave up waiting for Jira.
+    return this.status !== undefined && this.status >= 400 && this.status < 500 && this.status !== 408 ? "refused" : "lost";
+  }
 }
+
+/** Failures before a request leaves: no connection, or a certificate that is not trusted. */
+const NOT_SENT = new Set([
+  ...["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"],
+  ...["DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"],
+  ...["CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "ERR_TLS_CERT_ALTNAME_INVALID"],
+]);
+/** The longest wait taken from an answer. */
+const MAX_RETRY_AFTER_SEC = 86_400;
 
 export interface JiraSettings {
   baseUrl: string;
@@ -130,6 +185,71 @@ export function markdownToWiki(md: string): string {
   return out.join("\n");
 }
 
+/** Below Jira's default limit of 32,767 characters for a description or comment. */
+const MAX_CHARS = 30_000;
+const CUT = "… (cut: too long for Jira)";
+
+/** Redacted, and without the control characters Jira or PostgreSQL refuses. Doing it again changes nothing. */
+export const safeText = (s: string, o: { keepUrls?: boolean } = {}) =>
+  redact(s.replace(/\r\n?/g, "\n"), o)
+    .text.replace(/\p{Surrogate}/gu, "\ufffd")
+    .replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "\ufffd");
+
+export const safeParts = (parts: JiraPart[]): JiraPart[] =>
+  parts.map((p) => ("md" in p ? { md: safeText(p.md, { keepUrls: true }) } : { text: safeText(p.text) }));
+
+/**
+ * Text that Jira's wiki renderer shows as it is. Character references instead of backslashes: the renderer leaves some
+ * emoticons working after one, and a mention is looked for in the source text.
+ */
+const wikiPlain = (text: string) =>
+  text
+    .replace(/[!#&()*+\-:<>?@[\\\]^_{|}~]/g, (c) => `&#${c.charCodeAt(0)};`)
+    .replace(/^([^\S\n]*(?:h[1-6]|bq|fn\d*))\./gim, "$1&#46;")
+    .replace(/\bwww\./gi, (w) => `${w.slice(0, 3)}&#46;`);
+
+/** Text as ADF, where only marks and nodes have a meaning. */
+const adfPlain = (text: string): Adf[] =>
+  text
+    .split(/\n{2,}/)
+    .filter((p) => p.trim())
+    .map((p) => ({
+      type: "paragraph",
+      content: p.split("\n").flatMap((l, i) => [...(i ? [{ type: "hardBreak" }] : []), ...(l.trim() ? [{ type: "text", text: l }] : [])]),
+    }));
+
+/** The parts, with other people's text cut where all of it is too long: Moose's own words stay. */
+function fit(parts: JiraPart[], size: (text: string) => number): JiraPart[] {
+  let room = MAX_CHARS - parts.reduce((n, p) => n + ("md" in p ? p.md.length : CUT.length), 0);
+  return parts.map((p) => {
+    if ("md" in p) return p;
+    let kept = "";
+    for (const c of p.text) {
+      room -= size(c);
+      if (room < 0) return (room = 0), { text: kept + CUT };
+      kept += c;
+    }
+    return p;
+  });
+}
+
+const partsToAdf = (parts: JiraPart[], end?: string): Adf => ({
+  type: "doc",
+  version: 1,
+  content: [...fit(safeParts(parts), (c) => c.length).flatMap((p) => ("md" in p ? (markdownToAdf(p.md).content as Adf[]) : adfPlain(p.text))), ...(end ? adfPlain(end) : [])],
+});
+
+const partsToWiki = (parts: JiraPart[], end?: string): string =>
+  [...fit(safeParts(parts), (c) => (c === "." ? 5 : wikiPlain(c).length)).map((p) => ("md" in p ? markdownToWiki(p.md) : wikiPlain(p.text))), ...(end ? [end] : [])].join("\n\n");
+
+const adfText = (n: Adf | undefined): string => (n ? `${typeof n.text === "string" ? n.text : ""}${((n.content as Adf[] | undefined) ?? []).map(adfText).join("")}` : "");
+
+/** The last line of a comment's body, as `end` was given. */
+function endOf(body: unknown): string {
+  if (typeof body === "string") return body.trimEnd().split("\n").at(-1)!;
+  return adfText((body as Adf | null)?.content instanceof Array ? ((body as Adf).content as Adf[]).at(-1) : undefined).trim();
+}
+
 /** A phrase safe inside a JQL string literal: no quotes, backslashes or JQL text-search operators. */
 export function jqlText(words: string): string {
   return words
@@ -139,7 +259,12 @@ export function jqlText(words: string): string {
     .slice(0, 200);
 }
 
-export class HttpJiraClient implements JiraClient {
+interface User {
+  accountId?: string;
+  name?: string;
+}
+
+export class HttpJiraClient implements JiraApi {
   private base: string;
   private api: string;
   private auth: string;
@@ -155,6 +280,7 @@ export class HttpJiraClient implements JiraClient {
 
   private async call(method: string, path: string, body?: unknown): Promise<unknown> {
     let res: Response;
+    let text: string;
     try {
       res = await this.fetchImpl(`${this.api}${path}`, {
         method,
@@ -162,22 +288,39 @@ export class HttpJiraClient implements JiraClient {
         ...(body !== undefined && { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(this.s.timeoutMs ?? 15_000),
       });
+      text = await res.text();
     } catch (err) {
-      throw new JiraError(`Jira is unreachable: ${(err as Error).message}`);
+      const code = ((err as Error).cause as { code?: string } | undefined)?.code;
+      throw new JiraError(this.clean(`Jira is unreachable: ${(err as Error).message}${code ? ` (${code})` : ""}`), undefined, { notSent: NOT_SENT.has(code ?? "") });
     }
-    const text = await res.text();
     if (!res.ok) {
-      // Jira's field errors name what it refused (a label, an issue type); the token is never in a response.
-      let detail = text.slice(0, 300);
+      // Jira's field errors name what it refused (a label, an issue type).
+      // Cleaned before it is cut: half a credential is not recognized.
+      let detail = this.clean(text.slice(0, 10_000)).slice(0, 300);
       try {
         const j = JSON.parse(text) as { errorMessages?: string[]; errors?: Record<string, string> };
         detail = [...(j.errorMessages ?? []), ...Object.entries(j.errors ?? {}).map(([k, v]) => `${k}: ${v}`)].join("; ") || detail;
       } catch {
         /* not JSON */
       }
-      throw new JiraError(`Jira answered ${res.status}: ${detail}`, res.status);
+      const after = Number(res.headers.get("retry-after"));
+      throw new JiraError(this.clean(`Jira answered ${res.status}: ${detail}`), res.status, after > 0 ? { retryAfterMs: Math.min(after, MAX_RETRY_AFTER_SEC) * 1000 } : {});
     }
-    return text ? JSON.parse(text) : {};
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      throw new JiraError("the answer is not Jira's");
+    }
+  }
+
+  /** An error's text without the credentials, which a proxy may echo and `fetch` names in a header it refuses. */
+  private clean(message: string): string {
+    const secrets = [this.auth.replace(/^\w+ /, ""), this.s.token].filter(Boolean);
+    return redact(secrets.reduce((m, s) => m.replaceAll(s, "[REDACTED]"), message)).text;
+  }
+
+  private user(u: User | undefined): string {
+    return (this.s.flavor === "cloud" ? u?.accountId : u?.name) ?? "";
   }
 
   private ref(i: { key: string; fields?: { summary?: string; status?: { name?: string } } }): JiraIssueRef {
@@ -200,10 +343,51 @@ export class HttpJiraClient implements JiraClient {
         project: { key: issue.project },
         issuetype: { name: issue.type },
         summary: issue.summary,
-        description: this.s.flavor === "cloud" ? markdownToAdf(issue.description) : markdownToWiki(issue.description),
+        description: this.text(issue.description),
         ...(issue.labels.length && { labels: issue.labels }),
       },
-    })) as { key: string };
-    return { key: r.key, summary: issue.summary, status: "", url: `${this.base}/browse/${r.key}` };
+    })) as { id?: string; key?: string };
+    if (!r.key) throw new JiraError("Jira's answer names no issue");
+    return { ...(r.id && { id: r.id }), key: r.key, summary: issue.summary, status: "", url: `${this.base}/browse/${r.key}` };
+  }
+
+  private text(t: string | JiraPart[], end?: string): Adf | string {
+    const cloud = this.s.flavor === "cloud";
+    if (typeof t === "string") return cloud ? markdownToAdf(t) : markdownToWiki(t);
+    return cloud ? partsToAdf(t, end) : partsToWiki(t, end);
+  }
+
+  async findByLabel(label: string): Promise<JiraIssueRef | undefined> {
+    // Not by project: an automation rule may have moved it. By creator: a clone keeps the labels.
+    const jql = `labels = "${label}" AND creator = currentUser() ORDER BY created ASC`;
+    const q = `jql=${encodeURIComponent(jql)}&fields=summary,status&maxResults=1`;
+    const r = (await this.call("GET", `${this.s.flavor === "cloud" ? "/search/jql" : "/search"}?${q}`)) as { issues?: (Parameters<HttpJiraClient["ref"]>[0] & { id: string })[] };
+    // Another service's answer must not pass for "none".
+    if (!Array.isArray(r.issues)) throw new JiraError("Jira's answer lists no issues");
+    const i = r.issues[0];
+    return i && { id: i.id, ...this.ref(i) };
+  }
+
+  async me(): Promise<string> {
+    const me = this.user((await this.call("GET", "/myself")) as User);
+    if (!me) throw new JiraError("Jira's answer names no account");
+    return me;
+  }
+
+  async comments(issueId: string, startAt: number): Promise<{ comments: JiraComment[]; next?: number }> {
+    const path = `/issue/${encodeURIComponent(issueId)}/comment?startAt=${startAt}&maxResults=100`;
+    const r = (await this.call("GET", path)) as { total?: number; comments?: { id: string; author?: User; body?: unknown }[] };
+    if (!Array.isArray(r.comments)) throw new JiraError("Jira's answer lists no comments");
+    const next = startAt + r.comments.length;
+    return {
+      comments: r.comments.map((c) => ({ id: c.id, author: this.user(c.author), end: endOf(c.body) })),
+      ...(r.comments.length > 0 && next < (r.total ?? Infinity) && { next }),
+    };
+  }
+
+  async comment(issueId: string, parts: JiraPart[], end: string): Promise<string> {
+    const r = (await this.call("POST", `/issue/${encodeURIComponent(issueId)}/comment`, { body: this.text(parts, end) })) as { id?: string };
+    if (!r.id) throw new JiraError("Jira's answer names no comment");
+    return r.id;
   }
 }

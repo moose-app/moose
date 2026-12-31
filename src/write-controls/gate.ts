@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { JiraClient } from "../integrations/jira.js";
+import type { JiraApi } from "../integrations/jira.js";
 import type { OnyxClient } from "../integrations/onyx.js";
 import type { Transactor } from "../store/index.js";
 import type { Tx } from "../store/index.js";
@@ -60,9 +60,13 @@ export const gateOnyx = (c: OnyxClient, gate: WriteGate): OnyxClient => ({
   search: (...args) => c.search(...args),
 });
 
-export const gateJira = (c: JiraClient, gate: WriteGate): JiraClient => ({
+export const gateJira = (c: JiraApi, gate: WriteGate): JiraApi => ({
   findOpen: (...args) => c.findOpen(...args),
+  findByLabel: (...args) => c.findByLabel(...args),
+  me: () => c.me(),
+  comments: (...args) => c.comments(...args),
   create: async (issue) => (await gate("ticket"), c.create(issue)),
+  comment: async (...args) => (await gate("ticket"), c.comment(...args)),
 });
 
 /** For an HTTP client that takes its `fetch`: reads pass, anything else is a write. */

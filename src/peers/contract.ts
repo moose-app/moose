@@ -54,7 +54,7 @@ export interface PeerRunRequest {
   ledger?: PeerLedger;
   /** Offer only these agents (a peer route's run); absent: all that are allowed in the place. */
   only?: readonly string[];
-  /** Keeps an agent's conversation stable across runs of one thread. */
+  /** The thread or session of the run, for a way that keeps an agent's conversation across runs: the relay does, A2A starts a new one in each run (031). */
   contextKey?: string;
   traceparent?: string;
   /** Whether the entry can post the images an agent attaches ("post", the default) or not ("none"). */

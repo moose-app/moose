@@ -20,6 +20,7 @@ interface Row {
   receipt: Receipt | null;
   error: string | null;
   created_at: Date;
+  held_at: Date | null;
 }
 
 const replyOf = (r: Row): Reply => ({
@@ -31,6 +32,7 @@ const replyOf = (r: Row): Reply => ({
   state: r.state,
   attempts: r.attempts,
   createdAt: r.created_at,
+  ...(r.held_at !== null && { heldAt: r.held_at }),
   ...(r.skip !== null && { skip: r.skip }),
   ...(r.receipt !== null && { receipt: r.receipt }),
   ...(r.error !== null && { error: r.error }),
@@ -94,8 +96,17 @@ export class PgReplyOutbox implements ReplyOutbox {
     await this.held(tx, lease, `expires_at = ${LEASE_END("$3")}`, [ttlMs]);
   }
 
-  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string }) {
+  async release(tx: Tx, lease: ReplyLease, o: { retryAt: Date; error?: string; held?: boolean }) {
     await this.held(tx, lease, "state = 'pending', attempts = attempts - 1, retry_at = $3, error = coalesce($4, error)", [o.retryAt, o.error ?? null]);
+    // A row that is locked is being claimed, and gets its own.
+    if (o.held)
+      await pgTx(tx).query(
+        `UPDATE reply_outbox SET held_at = now() WHERE id IN (
+           SELECT r.id FROM reply_outbox r JOIN reply_outbox h ON h.id = $1
+           WHERE r.state = 'pending' AND r.target->>'kind' = h.target->>'kind' AND r.target->>'channel' IS NOT DISTINCT FROM h.target->>'channel'
+           FOR UPDATE OF r SKIP LOCKED)`,
+        [lease.replyId],
+      );
   }
 
   async sent(tx: Tx, lease: ReplyLease, receipt: Receipt) {

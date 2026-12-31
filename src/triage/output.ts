@@ -22,7 +22,7 @@ export interface TriageOutput {
   duplicate_of?: string;
   /** The full run's answer against the first look. */
   revision?: "kept" | "revised" | "overturned";
-  /** What is wrong with the alert's own rule; only with ruleTickets on (docs/design/032 §2). */
+  /** What is wrong with the alert's own rule; only when the full run is asked for it (docs/design/032 §2). */
   rule_fault?: "none" | "defect" | "priority" | "noise";
 }
 
@@ -102,5 +102,5 @@ export function triageOutputSchema(full: boolean, ruleFault = false): Record<str
 /** Built once: the run's validator is cached per schema object. */
 export const FIRST_LOOK_SCHEMA = triageOutputSchema(false);
 export const FULL_SCHEMA = triageOutputSchema(true);
-/** With ruleTickets on. */
+/** For TriageObserver.asksRuleFault. */
 export const FULL_SCHEMA_RULE_FAULT = triageOutputSchema(true, true);

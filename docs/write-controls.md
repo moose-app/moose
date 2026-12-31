@@ -11,6 +11,8 @@ there is no `stop` command.
 | `writes` | production actions and every other write |
 
 Queries, triage, Slack replies (routines' Slack reports included) and replies to GitLab comments go on at both levels.
+Comments on Jira issues do not: they wait for the end of a `writes` stop, and so does an issue that Moose creates
+without a click. Nothing writes either yet ([design 032](design/032-ticket-driven-fixes.md)).
 
 A stop covers everything, or a `cluster`, a `service` and an `action` type. **It also covers whatever does not name a
 field it sets:** a knowledge base write names no cluster, so `stop writes cluster=c1` refuses it.
@@ -30,7 +32,7 @@ The writes behind the `writes` level today, by action type:
 | Action type | Write |
 |---|---|
 | `kb` | Onyx upsert (recording a thread or files) and delete (Undo) |
-| `ticket` | creating a Jira issue |
+| `ticket` | creating a Jira issue, commenting on one |
 | `page` | routines' Confluence folders, pages and attachments |
 
 ### Coding, review and command jobs
