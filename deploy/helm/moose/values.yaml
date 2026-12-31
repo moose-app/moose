@@ -117,7 +117,8 @@ config:
   # GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET. Set networkPolicy.github with it, and add GitHub to
   # networkPolicy.egress when that is set.
   # github: { appId: 123456, installationId: 7890123, repos: [owner/repo] }
-  # Change code on request (docs/code-changes.md); Secret: GITLAB_PUBLISH_TOKEN, a second bot account.
+  # Change code on request (docs/code-changes.md); Secret: GITLAB_PUBLISH_TOKEN, a second bot account;
+  # with gitlab.via, in the connector's Secret instead.
   # codeChanges: { repos: { app: { project: group/project } }, gitlabUsers: [1234] }
   telemetry:
     captureContent: false   # true: prompts/replies on trace spans (see config example)

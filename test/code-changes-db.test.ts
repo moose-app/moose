@@ -6,6 +6,7 @@ import { codeChangesSchema } from "../src/config/code-changes.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { PgInbox } from "../src/inbox/pg.js";
+import { GitlabError } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { PgSessions } from "../src/sessions/pg.js";
@@ -342,6 +343,54 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     const { jobId } = (await rows<{ jobId: string }>('SELECT job_id AS "jobId" FROM code_changes'))[0]!;
     await tx((t) => m.changes.handler.dead!(t, [{ payload: { jobId } }] as never, "GitLab: HTTP 403"));
     expect((await replies()).at(-1)).toContain("GitLab refused it (HTTP 403)");
+  });
+
+  it("says why a private network connector refused a publish, with nothing that mentions", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    const { jobId } = (await rows<{ jobId: string }>('SELECT job_id AS "jobId" FROM code_changes'))[0]!;
+    await tx((t) => m.changes.handler.dead!(t, [{ payload: { jobId } }] as never, 'GitLab: HTTP 403 (the private network connector refused it: the branch "<!channel>" (x) is not allowed)'));
+    expect((await replies()).at(-1)).toContain('GitLab refused it (HTTP 403: the private network connector refused it: the branch "&lt;!channel&gt;" (x) is not allowed)');
+  });
+
+  it("starts nothing, and says why, when the publishing account may not read the project", async () => {
+    const m = setup();
+    m.api.branch = async () => Promise.reject(new GitlabError("GitLab: HTTP 403 (the private network connector refused it: publish is not allowed)", 403));
+    expect(await m.changes.request(task(), [], slack("public"))).toContain("publish is not allowed");
+    m.api.branch = async () => Promise.reject(new GitlabError("GitLab: HTTP 503", 503));
+    await expect(m.changes.request(task(), [], slack("public"))).rejects.toThrow("503");
+    expect(await jobSpecs()).toEqual([]);
+  });
+
+  it("says why also when the change has a merge request already, in the thread and on the merge request", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const before = (await jobSpecs()).length;
+    const refuse = (status: number, text: string) => (m.api.mergeRequest = async () => Promise.reject(new GitlabError(text, status)));
+    const comment = { project: "group/app", iid: 7, note: { id: 43, body: "@moose fix that", author: { id: 5 } }, discussion: { id: "d", notes: [] } } as never;
+    const again = task({ id: "e2", triggerTs: "3.0" });
+    refuse(403, "GitLab: HTTP 403 (the private network connector refused it: publish is not allowed)");
+    expect(await m.changes.request(again, [], slack("public"))).toContain("publish is not allowed");
+    expect(await m.changes.fix(comment)).toContain("publish is not allowed");
+    refuse(503, "GitLab: HTTP 503");
+    await expect(m.changes.request(again, [], slack("public"))).rejects.toThrow("503");
+    await expect(m.changes.fix(comment)).rejects.toThrow("503");
+    expect(await jobSpecs()).toHaveLength(before);
+  });
+
+  it("updates the merge request it knows, also when the list of its branch does not show it", async () => {
+    const m = setup();
+    await m.changes.request(task(), [], slack("public"));
+    await run(m);
+    const described: number[] = [];
+    let created = 0;
+    m.api.mergeRequestFrom = async () => undefined;
+    m.api.createMergeRequest = async () => (created++, m.gitlab.mr as never);
+    m.api.describeMergeRequest = (async (_p: string, iid: number) => void described.push(iid)) as never;
+    await m.changes.fix({ project: "group/app", iid: 7, note: { id: 44, body: "@moose fix that", author: { id: 5 } }, discussion: { id: "d", notes: [] } } as never);
+    await run(m);
+    expect({ created, described }).toEqual({ created: 0, described: [7] });
   });
 
   it("says a publish too large to read will not mend by asking again", async () => {

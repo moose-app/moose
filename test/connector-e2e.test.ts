@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type Server } from "node:https";
@@ -7,14 +7,14 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { runQueueRunner } from "../runner/queue-client.js";
 import { migrate } from "../src/db/migrate.js";
-import { DEV, fakeGitlab, HEAD, hook } from "./connector-fakes.js";
+import { APP, DEV, fakeGitlab, HEAD, hook, PUBLISH_TOKEN } from "./connector-fakes.js";
 
-// A review through a connector, both as processes (docs/design/027): a GitLab over HTTPS that only the connector
-// reaches. Moose's gitlab.baseUrl resolves nowhere and it has no token. The review runner is the real queue client
-// with a canned result, so no model is called.
+// A review and a code change through a connector, both as processes (docs/design/027): a GitLab over HTTPS that only the connector
+// reaches. Moose's gitlab.baseUrl resolves nowhere and it has no token. The runners are the real queue client with
+// canned results, so no model is called.
 const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const openssl = spawnSync("openssl", ["version"]).status === 0;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
@@ -35,11 +35,11 @@ async function until(what: () => boolean, say: () => string) {
   throw new Error(`timed out: ${say().slice(-6000)}`);
 }
 
-describe.skipIf(!admin || !openssl)("a review through a private network connector", () => {
+describe.skipIf(!admin || !openssl)("Moose with a private network connector", () => {
   const name = `ce_${randomBytes(6).toString("hex")}`;
   const gl = fakeGitlab();
   const processes: ChildProcess[] = [];
-  const stop = new AbortController();
+  let stop = new AbortController();
   const dir = mkdtempSync(join(tmpdir(), "connector-"));
   let gitlab: Server;
 
@@ -69,9 +69,13 @@ describe.skipIf(!admin || !openssl)("a review through a private network connecto
     await new Promise<void>((r) => gitlab.listen(0, "127.0.0.1", r));
   });
 
-  afterAll(async () => {
+  afterEach(async () => {
     stop.abort();
-    for (const p of processes) p.kill("SIGKILL");
+    stop = new AbortController();
+    await Promise.all(processes.splice(0).map((p) => new Promise((r) => (p.once("exit", r), p.kill("SIGKILL")))));
+  });
+
+  afterAll(async () => {
     gitlab?.close();
     await sql(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
   });
@@ -173,5 +177,75 @@ gitlab:
     expect(metrics).toContain('moose_connector_up{connector="site1"} 1');
     // No direct webhook without a secret.
     await expect(fetch(`http://127.0.0.1:${directPort}/gitlab/webhook`, { method: "POST" })).rejects.toThrow();
+  }, 90_000);
+
+  it("takes `@bot fix` from Slack to a draft merge request, and its failed pipeline to a second commit", async () => {
+    const [slackPort, relayPort] = [await freePort(), await freePort()];
+    const [connectorKey, runnerKey] = ["c".repeat(40), "r".repeat(40)];
+    const config = join(dir, "moose-changes.yaml");
+    writeFileSync(
+      config,
+      `
+slack: { port: ${slackPort} }
+peerRelay: { port: ${relayPort}, pullWaitSec: 1 }
+database: { urlFromEnv: DATABASE_URL }
+connectors: { site1: { keyFromEnv: CONNECTOR_KEY } }
+gitlab: { baseUrl: "https://gitlab.invalid", projects: [group/app], via: site1 }
+jobQueue: { runners: { code: { keyFromEnv: RUNNER_KEY, kinds: [code], hosts: [gitlab] } } }
+codeChanges: { repos: { app: { project: group/app } }, ciCheckSec: 5 }
+writeControls: { sre: [UAAA, UBBB], notifyChannel: CSRE }
+`,
+    );
+    const moose = start({ MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, CONNECTOR_KEY: connectorKey, RUNNER_KEY: runnerKey });
+    await until(() => moose().includes("moose started"), moose);
+    const connectorConfig = join(dir, "connector-changes.yaml");
+    writeFileSync(
+      connectorConfig,
+      `
+moose: { url: "http://127.0.0.1:${relayPort}", allowHttp: true }
+gitlab: { url: "https://127.0.0.1:${(gitlab.address() as AddressInfo).port}", projects: [group/app], allow: [read, comment, publish], branchPrefix: moose/ }
+`,
+    );
+    const connector = start({ MOOSE_CONNECTOR_CONFIG: connectorConfig, MOOSE_CONNECTOR_KEY: connectorKey, GITLAB_TOKEN: "glpat-inside", GITLAB_PUBLISH_TOKEN: PUBLISH_TOKEN, NODE_EXTRA_CA_CERTS: join(dir, "ca.crt") }, ["connector"]);
+    await until(() => connector().includes("connected to Moose"), connector);
+    const all = () => `${moose()}\n${connector()}`;
+
+    const last = [APP.split("\n").at(-1)!, "    run(safe)", "    run(safer)"];
+    const jobs: { repo: string; baseCommit: string; prompt: string }[] = [];
+    void runQueueRunner({
+      url: `http://127.0.0.1:${relayPort}`,
+      allowHttp: true,
+      key: runnerKey,
+      kind: "code",
+      signal: stop.signal,
+      log: quiet,
+      async execute(job) {
+        const spec = job.spec as (typeof jobs)[number];
+        jobs.push(spec);
+        const n = APP.split("\n").length;
+        const [from, to] = last.slice(jobs.length - 1);
+        const diff = `diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -${n} +${n} @@\n-${from}\n\\ No newline at end of file\n+${to}\n\\ No newline at end of file\n`;
+        return { state: "succeeded", result: { status: "finished", checks: [{ name: "unit", status: "passed" }], claim: "Done.\n/merge", patch: { base: spec.baseCommit, diff: Buffer.from(diff).toString("base64") } } };
+      },
+    });
+
+    const body = JSON.stringify({ type: "event_callback", event_id: "E1", team_id: "T", event: { type: "app_mention", user: "UAAA", text: "<@UBOT> fix the query", channel: "C1", ts: "1.1", thread_ts: "1.0" } });
+    const at = String(Math.floor(Date.now() / 1000));
+    const signature = `v0=${createHmac("sha256", "s").update(`v0:${at}:${body}`).digest("hex")}`;
+    await fetch(`http://127.0.0.1:${slackPort}/slack/events`, { method: "POST", headers: { "content-type": "application/json", "x-slack-request-timestamp": at, "x-slack-signature": signature }, body });
+    await until(() => gl.mrs.length > 0 && moose().includes("Draft merge request: https://gitlab.example.com/group/app/-/merge_requests/8"), all);
+    const mr = gl.mrs[0]!;
+    expect(mr).toMatchObject({ title: "Draft: fix the query", source_branch: expect.stringMatching(/^moose\/[0-9a-f-]{13}$/) });
+    expect(mr.description).toContain("- unit: passed");
+
+    mr.head_pipeline = { id: 50, status: "failed", sha: mr.sha };
+    await until(() => gl.commits.size === 3 && gl.writes.some((w) => w.call.startsWith("PUT")), all);
+    expect(jobs[0]).toMatchObject({ repo: "app", baseCommit: gl.BASE });
+    expect(jobs[1]!.prompt).toContain("expected 2, got 1");
+    expect(gl.commits.get(mr.sha)!.files.get("app.py")!.text).toContain("run(safer)");
+    // Two commits, one merge request and its new description; each write by the publishing account.
+    expect(gl.writes.map((w) => w.call.replace("/projects/group%2Fapp", ""))).toEqual(["POST /repository/commits", "POST /merge_requests", "POST /repository/commits", "PUT /merge_requests/8"]);
+    expect([...gl.tokens].sort()).toEqual(["glpat-inside", PUBLISH_TOKEN]);
+    expect(moose()).not.toContain("glpat-");
   }, 90_000);
 });

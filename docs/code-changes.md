@@ -40,6 +40,8 @@ config:
   `writeControls.sre`.
 - `GITLAB_PUBLISH_TOKEN` (`api` scope) is a **second** bot account, a **Developer** of each project, neither more nor
   less: Moose refuses to publish otherwise, and refuses the same token or the same account as `GITLAB_TOKEN`.
+- With a GitLab that only a [private network connector](gitlab.md#code-changes-through-a-connector) reaches, both tokens
+  are the connector's, and it checks each write again.
 
 ## What is published
 
@@ -90,7 +92,8 @@ by hand:
 It matches patterns and is not a secret scanner: review the diff before merging.
 
 The description names the requester and lists the runner's checks, or says that none ran. The coding agent's summary is
-in a code block, so that nothing in it is a live link or image.
+in a code block, so that nothing in it is a live link or image; a line of it that starts with `/` and a letter gets an
+invisible character before the slash.
 
 ## Set in GitLab
 

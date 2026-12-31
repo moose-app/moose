@@ -6,7 +6,7 @@ import {
   CONNECTOR_PATH,
   type ConnectorQuery,
   type ConnectorResult,
-  MAX_REQUEST_BYTES,
+  maxRequestBytes,
   MAX_RESULT_BYTES,
   MAX_SLOTS,
   MAX_WEBHOOK_BYTES,
@@ -14,6 +14,7 @@ import {
   noteRefSchema,
   resultSchema,
 } from "../connector/protocol.js";
+import { REFUSAL_HEADER } from "../integrations/gitlab.js";
 import { MemoryQueryStore, type QueryStore, RedisQueryStore } from "../query-store.js";
 import { HttpError, readBody } from "./http.js";
 import { createQueryQueue } from "./query-queue.js";
@@ -98,9 +99,9 @@ export function createConnectors(o: ConnectorsOptions) {
   /**
    * `fetch` for a GitlabApi whose baseUrl only `connector` reaches. It tells a call that was not sent (429) from one
    * that may have been (a thrown error), which the reply outbox treats differently (docs/design/027 §5). The request's
-   * headers go nowhere.
+   * headers go nowhere. `as`: the connector's account for its calls; absent, the one that comments.
    */
-  function fetchVia(connector: string, baseUrl: string): typeof fetch {
+  function fetchVia(connector: string, baseUrl: string, as?: "publish"): typeof fetch {
     const api = `${baseUrl}/api/v4`;
     const count = (outcome: (typeof OUTCOMES)[number]) => void counts.get(connector)![outcome]++;
     return async (input, init) => {
@@ -114,11 +115,13 @@ export function createConnectors(o: ConnectorsOptions) {
         count("not_sent");
         return new Response(null, { status: 429, headers: { "retry-after": String(RETRY_AFTER_SEC) } });
       };
-      if (body !== undefined && Buffer.byteLength(body) > MAX_REQUEST_BYTES) {
+      const to = { method, path: at < 0 ? rest : rest.slice(0, at), ...(as && { as }) };
+      const size = body === undefined ? 0 : Buffer.byteLength(body);
+      if (size > maxRequestBytes(to)) {
         count("rejected");
-        return new Response(null, { status: 422 });
+        return new Response(null, { status: 422, headers: { [REFUSAL_HEADER]: `the request is ${size} bytes; at most ${maxRequestBytes(to)} go through the private network connector` } });
       }
-      const query: ConnectorQuery = { method, path: at < 0 ? rest : rest.slice(0, at), search: at < 0 ? "" : rest.slice(at + 1), ...(body !== undefined && { body: JSON.parse(body) as unknown }) };
+      const query: ConnectorQuery = { ...to, search: at < 0 ? "" : rest.slice(at + 1), ...(body !== undefined && { body: JSON.parse(body) as unknown }) };
       try {
         if (!(await store.up(connector))) return notSent();
       } catch {
@@ -145,6 +148,8 @@ export function createConnectors(o: ConnectorsOptions) {
           const headers = {
             ...(result.nextPage !== undefined && { "x-next-page": result.nextPage }),
             ...(result.retryAfterSec !== undefined && { "retry-after": String(result.retryAfterSec) }),
+            // A header takes no other characters.
+            ...(result.status >= 400 && result.body && { [REFUSAL_HEADER]: `the private network connector refused it: ${result.body.slice(0, 300).replace(/[^\x20-\x7e]/g, "?")}` }),
           };
           return new Response(result.body || null, { status: result.status, headers });
         }

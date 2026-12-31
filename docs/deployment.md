@@ -45,7 +45,7 @@ The Secret `existingSecret` names (default `moose-secrets`) must exist in the na
 | `DATABASE_URL` (or `config.database.urlFromEnv`) | `config.database` |
 | `config.redis.urlFromEnv`, e.g. `REDIS_URL` | `config.redis` |
 | `GITLAB_TOKEN`, `GITLAB_WEBHOOK_SECRET` | `config.gitlab`. With `gitlab.via`: no `GITLAB_TOKEN` (Moose refuses it), and the webhook secret only if GitLab also posts to Moose directly |
-| `GITLAB_PUBLISH_TOKEN` (another account than `GITLAB_TOKEN`'s) | `config.codeChanges` |
+| `GITLAB_PUBLISH_TOKEN` (another account than `GITLAB_TOKEN`'s) | `config.codeChanges`. With `gitlab.via`: refused here, it is the connector's |
 | `GITHUB_APP_PRIVATE_KEY` (PEM), `GITHUB_WEBHOOK_SECRET` | `config.github` |
 | `O2_AGENT_API_KEY` | `config.o2Gateway.enabled` |
 | `config.jobsApi.callers.<name>.keyFromEnv` | `config.jobsApi.enabled`. Routines' Pods read the `job` caller's |

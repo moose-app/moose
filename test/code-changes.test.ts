@@ -244,8 +244,8 @@ describe("publishing", () => {
     const mr = written[1] as { title: string; description: string };
     expect(mr.title).toBe("Draft: raise it");
     expect(mr.description).toContain("No checks were run");
-    // The agent's words are one code block: nothing in them is live.
-    expect(mr.description).toContain("````text\n/merge\n@all ![](https://x.example/?d=1) ``` done\n````");
+    // The agent's words are one code block: nothing in them is live. Its `/merge` starts no line.
+    expect(mr.description).toContain("````text\n\u200B/merge\n@all ![](https://x.example/?d=1) ``` done\n````");
   });
 
   it.each([
@@ -378,6 +378,14 @@ describe("publishing over an existing link", () => {
     expect(urls[0]).toBe("https://gitlab.example.com/api/v4/projects/group%2Fapp/repository/tree?ref=abc&path=conf&per_page=100&page=1");
     expect(await api.fileMode("group/app", "gone", "abc")).toBeUndefined();
     expect(urls[2]).toContain("/repository/tree?ref=abc&per_page=");
+  });
+
+  it("finds the merge request of its own branch, not of a fork's branch of that name", async () => {
+    const own = { iid: 8, source_project_id: 1, target_project_id: 1 };
+    const fork = { iid: 9, source_project_id: 2, target_project_id: 1 };
+    const listing = (mrs: object[]) => new GitlabApi({ baseUrl: "https://gitlab.example.com", token: "t", fetch: async () => Response.json(mrs) }).mergeRequestFrom("group/app", "moose/x");
+    expect(await listing([fork, own])).toEqual(own);
+    expect(await listing([fork])).toBeUndefined();
   });
 });
 

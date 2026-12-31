@@ -1,10 +1,10 @@
 import { parseAllDocuments } from "yaml";
 import { z } from "zod";
 import type { CodeChangesConfig } from "../config/code-changes.js";
-import type { GitlabApi, GitlabCommitAction, GitlabMergeRequest } from "../integrations/gitlab.js";
+import { GitlabError, type GitlabApi, type GitlabCommitAction, type GitlabMergeRequest } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import { inert } from "../replies/gitlab.js";
-import { applyHunks, checkPatch, DENIED_PATHS, parsePatch, Refused, type FileChange } from "./patch.js";
+import { applyHunks, checkPatch, ciPath, DENIED_PATHS, isProject, parsePatch, Refused, type FileChange } from "./patch.js";
 import type { CodeChange } from "./store.js";
 
 // The Git publisher (docs/design/019 §4): checks a job's patch, commits it to the change's own branch and opens a
@@ -44,7 +44,8 @@ const quoted = (text: string, max: number) =>
 
 /** Untrusted text shown as it is: no link, image, mention or quick action is live in a code block. */
 const fenced = (text: string, max: number) => {
-  const body = redact(text).text.slice(0, max).replace(/\r\n|[\r\u2028\u2029]/g, "\n");
+  // The private network connector does not tell a code block from other text: no line may start with a quick action.
+  const body = redact(text).text.slice(0, max).replace(/\r\n|[\r\u2028\u2029]/g, "\n").replace(/^([^\S\n]*)\/(?=[a-z])/gim, "$1\u200B/");
   const fence = "`".repeat(Math.max(2, ...(body.match(/`+/g) ?? []).map((run) => run.length)) + 1);
   return `${fence}text\n${body}\n${fence}`;
 };
@@ -75,9 +76,6 @@ function localPath(value: unknown): string {
   if (typeof value !== "string" || /[*$]/.test(value)) unresolved(value);
   return value.replace(/^(?:\.?\/)+/, "");
 }
-
-/** Whether `name` is this project, as a CI file may write it. */
-const isProject = (name: string, project: string) => name.toLowerCase() === project.toLowerCase() || /^\$\{?CI_PROJECT_PATH\}?$/.test(name);
 
 /** Whether a URL or component names this project: at segment boundaries, so that `group/app-templates` is another. */
 function names(via: string, project: string): boolean {
@@ -110,15 +108,6 @@ function includesOf(doc: unknown, project: string, out: string[] = [], depth = 0
     includesOf(value, project, out, depth + 1);
   }
   return out;
-}
-
-/** The CI file in the project's own repository. One kept elsewhere may include this repository's files. */
-function ciPath(configured: string, project: string): string {
-  const [path, from] = (configured || ".gitlab-ci.yml").split("@");
-  if (path!.includes("://") || (from !== undefined && !isProject(from.split(":")[0]!, project))) {
-    throw new Refused("the CI configuration lives outside this repository, so I cannot tell which files it includes");
-  }
-  return path!.replace(/^(?:\.?\/)+/, "");
 }
 
 export interface PublishHooks {
@@ -234,19 +223,26 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi; co
       };
       const held = await hooks.gate();
       if (held) throw new Refused(held);
-      sha = (await api.commit(project, commit)).id;
+      try {
+        sha = (await api.commit(project, commit)).id;
+      } catch (err) {
+        // Refused because an earlier attempt, its answer lost, has committed since the branch was read.
+        const now = err instanceof GitlabError && err.permanent ? (await api.branch(project, branch))?.commit : undefined;
+        if (!now?.message.includes(marker)) throw err;
+        sha = now.id;
+      }
     }
     // Known before the merge request: a failure from here on must not make the branch look like someone else's.
     await hooks.committed(sha);
     const text = description(change, report);
-    const existing = await api.mergeRequestFrom(project, branch);
+    const existing = change.mrIid ? await api.mergeRequest(project, change.mrIid) : await api.mergeRequestFrom(project, branch);
     const held = await hooks.gate();
     if (held) throw new Refused(`${held}; the commit is on \`${branch}\`, and I did not ${existing ? "update" : "open"} a merge request`);
     if (existing) {
       await api.describeMergeRequest(project, existing.iid, text);
       return { sha, mr: existing };
     }
-    const title = inert(redact(change.instruction).text.replace(/\s+/g, " ").trim().slice(0, 70));
+    const title = inert(redact(change.instruction).text.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, 70));
     const mr = await api.createMergeRequest(project, {
       source_branch: branch,
       target_branch: change.targetBranch,

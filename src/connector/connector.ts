@@ -38,8 +38,11 @@ export const connectorSchema = z
       allow: z.array(z.enum(LEVELS)).refine((a) => a.includes("read"), "needs read"),
       // Absent: Moose finds comments by polling alone.
       webhook: z.strictObject({ port: z.number().int().min(0).max(65535).default(3003) }).optional(),
+      // The branches `publish` may write to: `<Moose's bot.name>/`, in lower case, with `-` for anything but a-z and 0-9.
+      branchPrefix: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*\/$/, "must be the bot's name and a slash, e.g. moose/").optional(),
     }),
   })
+  .refine((c) => !c.gitlab.allow.includes("publish") || c.gitlab.branchPrefix !== undefined, { path: ["gitlab", "branchPrefix"], message: "is needed when allow has publish" })
   .refine((c) => c.moose.allowHttp || c.moose.url.startsWith("https:"), {
     path: ["moose", "url"],
     message: "must be an https URL, or the key and GitLab's data travel in the clear (moose.allowHttp: true for a Moose on the same network)",
@@ -50,6 +53,8 @@ export type ConnectorConfig = z.infer<typeof connectorSchema>;
 export interface ConnectorSecrets {
   key: string;
   token: string;
+  /** A second account's, set with `publish`. */
+  publishToken?: string;
   webhookSecret?: string;
 }
 
@@ -76,46 +81,72 @@ export function createConnector(o: ConnectorOptions) {
   /** Makes one call, or refuses it. Never repeats it. */
   async function answer(query: unknown, timeoutMs: number): Promise<ConnectorResult> {
     const parsed = querySchema.safeParse(query);
-    const call = parsed.success ? checkCall(parsed.data, { base, projects: cfg.gitlab.projects, allow: cfg.gitlab.allow }) : { ok: false as const, reason: "not a query this version knows" };
-    if (!call.ok) {
+    const call = parsed.success ? checkCall(parsed.data, { base, ...cfg.gitlab }) : { ok: false as const, reason: "not a query this version knows" };
+    // Also of a query that does not parse: its refusal says why too.
+    const publishing = (query as { as?: unknown } | null | undefined)?.as === "publish";
+    const refused = (reason: string): ConnectorResult => {
       // JSON keeps a path of the caller's choice on one line.
-      log.warn({ method: parsed.data?.method, path: parsed.data?.path.slice(0, 200), reason: call.reason, status: 403 }, "call refused");
-      return { status: 403, body: "" };
-    }
+      log.warn({ method: parsed.data?.method, path: parsed.data?.path.slice(0, 200), ...(publishing && { as: "publish" }), reason, status: 403 }, "call refused");
+      // Whoever asked for the change is told why.
+      return { status: 403, body: publishing ? reason : "" };
+    };
+    if (!call.ok) return refused(call.reason);
+    const token = publishing ? secrets.publishToken : secrets.token;
+    if (!token) return refused("there is no token for this account");
     const method = parsed.data!.method;
-    const report = (status: number, extra: object = {}) => log.info({ method, row: call.row, project: call.project, ...(call.group !== undefined && { group: call.group }), mr: call.iid, status, ...extra }, "gitlab call");
+    const report = (status: number, extra: object = {}) => log.info({ method, row: call.row, project: call.project, ...(call.group !== undefined && { group: call.group }), ...(publishing && { as: "publish" }), mr: call.iid, status, ...extra }, "gitlab call");
     if (now() - windowStart >= 60_000) [windowStart, calls] = [now(), 0];
-    if (++calls > CALLS_PER_MINUTE) {
+    calls += 1 + (call.look?.urls.length ?? 0);
+    if (calls > CALLS_PER_MINUTE) {
       report(429);
       return { status: 429, retryAfterSec: Math.ceil((windowStart + 60_000 - now()) / 1000), body: "" };
     }
     // A write's answer that cannot be passed on may have happened: 502, which Moose takes for "maybe".
     const tooLarge: ConnectorResult = { status: method === "GET" ? 413 : 502, body: "" };
+    // One limit for the call and what is read before it.
+    const signal = AbortSignal.timeout(timeoutMs);
+    // The token must not follow a redirect elsewhere.
+    const send = (url: string, init: RequestInit = {}) =>
+      doFetch(url, { ...init, headers: { "private-token": token, ...(init.body !== undefined && { "content-type": "application/json" }) }, redirect: "error", signal });
     try {
-      const res = await doFetch(call.url, {
-        method,
-        headers: { "private-token": secrets.token, ...(call.body !== undefined && { "content-type": "application/json" }) },
-        ...(call.body !== undefined && { body: call.body }),
-        // The token must not follow a redirect elsewhere.
-        redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      report(res.status);
-      const retryAfter = Number(res.headers.get("retry-after"));
-      const extra = {
-        ...(/^\d{1,9}$/.test(res.headers.get("x-next-page") ?? "") && { nextPage: res.headers.get("x-next-page")! }),
-        ...(Number.isInteger(retryAfter) && retryAfter > 0 && retryAfter <= 86_400 && { retryAfterSec: retryAfter }),
+      const extra = (res: Response) => {
+        const retryAfter = Number(res.headers.get("retry-after"));
+        return {
+          ...(/^\d{1,9}$/.test(res.headers.get("x-next-page") ?? "") && { nextPage: res.headers.get("x-next-page")! }),
+          ...(Number.isInteger(retryAfter) && retryAfter > 0 && retryAfter <= 86_400 && { retryAfterSec: retryAfter }),
+        };
       };
-      if (!res.ok) {
+      const failed = async (res: Response): Promise<ConnectorResult> => {
         await res.body?.cancel();
         // Under 200 and 3xx do not get here: a redirect throws.
-        return { status: res.status >= 400 ? res.status : 502, ...extra, body: "" };
+        return { status: res.status >= 400 ? res.status : 502, ...extra(res), body: "" };
+      };
+      const answers: unknown[] = [];
+      for (const url of call.look?.urls ?? []) {
+        const res = await send(url);
+        if (res.ok) {
+          const text = await read(res, false);
+          if (text === undefined) throw new Error("what is read before a write is too large");
+          answers.push(JSON.parse(text));
+          continue;
+        }
+        if (res.status !== 404) {
+          report(res.status, { step: "before the write" });
+          return await failed(res);
+        }
+        await res.body?.cancel();
+        answers.push(undefined);
       }
+      const why = call.look?.refuse(answers);
+      if (why) return refused(why);
+      const res = await send(call.url, { method, ...(call.body !== undefined && { body: call.body }) });
+      report(res.status);
+      if (!res.ok) return await failed(res);
       let body = await read(res, call.trace);
       if (body === undefined) return tooLarge;
       // A group's listing may name projects shared with the group.
       if (call.group !== undefined) body = onlyListed(body, projects, log);
-      const result = { status: res.status, ...extra, body };
+      const result = { status: res.status, ...extra(res), body };
       return Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES ? tooLarge : result;
     } catch (err) {
       report(502, { error: reason(err) });
@@ -220,11 +251,14 @@ export function connectorEnv(env: NodeJS.ProcessEnv, readFile = (path: string) =
   }
   const cfg = connectorSchema.safeParse(file);
   if (!cfg.success) return `invalid connector config: ${cfg.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`;
-  const { MOOSE_CONNECTOR_KEY: key, GITLAB_TOKEN: token, GITLAB_WEBHOOK_SECRET: webhookSecret } = env;
+  const { MOOSE_CONNECTOR_KEY: key, GITLAB_TOKEN: token, GITLAB_PUBLISH_TOKEN: publishToken, GITLAB_WEBHOOK_SECRET: webhookSecret } = env;
   if (!key || key.length < 32) return "MOOSE_CONNECTOR_KEY must be set, at least 32 characters";
   if (!token) return "GITLAB_TOKEN is not set";
+  const publish = cfg.data.gitlab.allow.includes("publish");
+  if (publish && !publishToken) return "gitlab.allow has publish, which needs GITLAB_PUBLISH_TOKEN";
+  if (publish && publishToken === token) return "GITLAB_PUBLISH_TOKEN must be another account's token than GITLAB_TOKEN";
   if (cfg.data.gitlab.webhook && (!webhookSecret || webhookSecret.length < 32)) return "gitlab.webhook needs GITLAB_WEBHOOK_SECRET, at least 32 characters";
-  return { cfg: cfg.data, secrets: { key, token, ...(webhookSecret && { webhookSecret }) } };
+  return { cfg: cfg.data, secrets: { key, token, ...(publish && { publishToken: publishToken! }), ...(webhookSecret && { webhookSecret }) } };
 }
 
 /** The `connector` command: runs until SIGTERM. */
@@ -237,12 +271,13 @@ export async function connectorMain(argv: string[], env: NodeJS.ProcessEnv): Pro
   if (argv.length) return usage("connector takes no arguments; it reads the environment");
   const o = connectorEnv(env);
   if (typeof o === "string") return usage(o);
+  if (env.GITLAB_PUBLISH_TOKEN && !o.secrets.publishToken) log.warn("GITLAB_PUBLISH_TOKEN is not used: gitlab.allow has no publish");
   const stop = new AbortController();
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => stop.abort());
   const connector = createConnector({ ...o, log, signal: stop.signal });
   const server = o.cfg.gitlab.webhook && createPortServer({ routes: { "/gitlab/": connector.webhook }, log, name: "gitlab webhook" });
   await server?.listen(o.cfg.gitlab.webhook!.port);
-  log.info({ url: o.cfg.moose.url, projects: o.cfg.gitlab.projects, allow: o.cfg.gitlab.allow, webhookPort: o.cfg.gitlab.webhook?.port }, "connector started");
+  log.info({ url: o.cfg.moose.url, projects: o.cfg.gitlab.projects, allow: o.cfg.gitlab.allow, branchPrefix: o.cfg.gitlab.branchPrefix, webhookPort: o.cfg.gitlab.webhook?.port }, "connector started");
   await connector.run();
   await server?.close();
   return 0;

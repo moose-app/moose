@@ -302,7 +302,11 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       botName: cfg.bot.name,
       sre: cfg.writeControls.sre,
       gitlabUrl: cfg.gitlab!.baseUrl,
-      api: new GitlabApi({ baseUrl: cfg.gitlab!.baseUrl, token: cfg.secrets.gitlabPublishToken! }),
+      api: new GitlabApi({
+        baseUrl: cfg.gitlab!.baseUrl,
+        token: cfg.secrets.gitlabPublishToken ?? "",
+        ...(cfg.gitlab!.via !== undefined && { fetch: connectors!.fetchVia(cfg.gitlab!.via, cfg.gitlab!.baseUrl, "publish") }),
+      }),
       commentBot: () => gitlabApi!.me(),
       db: database!,
       jobs: new PgWorkspaceJobs(),

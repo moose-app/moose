@@ -5,6 +5,8 @@ config:
   gitlab:
     url: https://gitlab.example.com
     projects: [group/app]
+    allow: [read, comment, publish]
+    branchPrefix: moose/
 caConfigMap: internal-ca
 extraEnv:
   - { name: LOG_LEVEL, value: debug }

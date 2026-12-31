@@ -9,6 +9,9 @@ const MAX_PAGES = 100;
 /** Tried in turn when a page is too large (413, docs/design/027 §4). Each divides the one before. */
 const PAGE_SIZES = [PER_PAGE, 20, 5, 1];
 
+/** Of an error response that did not come from GitLab: why (src/entries/connector-queue.ts). */
+export const REFUSAL_HEADER = "x-moose-refusal";
+
 export interface GitlabUser {
   id: number;
   username: string;
@@ -44,6 +47,8 @@ export interface GitlabMergeRequest {
   web_url: string;
   state: string;
   sha?: string;
+  source_project_id?: number;
+  target_project_id?: number;
   head_pipeline?: { id: number; status: string; sha: string } | null;
   title?: string;
   draft?: boolean;
@@ -219,8 +224,10 @@ export class GitlabApi {
     return (await this.found<{ parent_ids?: string[] }>(`${path(project)}/repository/commits/${encodeURIComponent(sha)}`))?.parent_ids ?? [];
   }
 
+  /** The newest merge request of the project's own branch: the list also holds those of forks' branches of that name. */
   async mergeRequestFrom(project: string, branch: string): Promise<GitlabMergeRequest | undefined> {
-    return (await this.call<GitlabMergeRequest[]>(`${path(project)}/merge_requests?scope=all&state=all&source_branch=${encodeURIComponent(branch)}`)).body[0];
+    const { body } = await this.call<GitlabMergeRequest[]>(`${path(project)}/merge_requests?scope=all&state=all&source_branch=${encodeURIComponent(branch)}`);
+    return body.find((mr) => mr.source_project_id === mr.target_project_id);
   }
 
   async createMergeRequest(project: string, mr: { source_branch: string; target_branch: string; title: string; description: string; remove_source_branch: boolean }): Promise<GitlabMergeRequest> {
@@ -289,7 +296,8 @@ export class GitlabApi {
       throw new GitlabError(`GitLab: ${(err as Error).message}`);
     }
     await res.body?.cancel();
-    throw new GitlabError(`GitLab: HTTP ${res.status}`, res.status, Number(res.headers.get("retry-after")) || undefined);
+    const why = res.headers.get(REFUSAL_HEADER);
+    throw new GitlabError(`GitLab: HTTP ${res.status}${why ? ` (${why})` : ""}`, res.status, Number(res.headers.get("retry-after")) || undefined);
   }
 }
 

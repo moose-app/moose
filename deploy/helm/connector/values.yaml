@@ -8,8 +8,8 @@ imagePullSecrets: []
 replicaCount: 1
 
 # The Secret with MOOSE_CONNECTOR_KEY (>= 32 characters; the same value as connectors.<name>.keyFromEnv on the bot's
-# side), GITLAB_TOKEN (read_api for read alone, api for comment) and, with a webhook, GITLAB_WEBHOOK_SECRET
-# (>= 32 characters).
+# side), GITLAB_TOKEN (read_api for read alone, api for comment), with a webhook GITLAB_WEBHOOK_SECRET (>= 32
+# characters), and with publish GITLAB_PUBLISH_TOKEN (api): a second account's, a Developer of each project.
 existingSecret: ""           # required
 
 # The connector's own file, as it is.
@@ -21,7 +21,8 @@ config:
     url: ""                  # required, https only, e.g. https://gitlab.example.com
     projects: []             # required: no other project exists for the bot. group/project, or group/* for every
                              # project under a group (docs/gitlab.md, "Projects and groups")
-    allow: [read, comment]
+    allow: [read, comment]   # publish: branches and draft merge requests for `codeChanges` (docs/code-changes.md)
+    # branchPrefix: moose/     # required with publish, the only branches written to: the bot's name and a slash
     webhook:                 # POST /gitlab/webhook on this port; `webhook: null` for polling only
       port: 3003
 
