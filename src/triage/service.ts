@@ -853,6 +853,7 @@ export class TriageService {
     } else {
       this.o.log.info({ ...ctx, alert: e.alertName }, "triage: another thread of a firing under triage");
       this.background(this.catchUp(firing, thread), ctx);
+      if (this.o.ruleTickets) this.background(this.joinedLate(e, firing), ctx);
     }
   }
 
@@ -1245,7 +1246,7 @@ export class TriageService {
       const settled = !!shown || !this.stopping;
       if (leads && settled) await this.concluded(leads, fullOut ? grouped.map((m) => m.firing) : [], !!shown);
       // Before the reply that people rate.
-      if (fullOut) await this.o.ruleTickets?.concluded({ event: e, record: key, out: fullOut, unread: unreadNames(unread).length > 0 });
+      if (fullOut) await this.tellRuleTickets(e, firing, key, fullOut, unread);
       await this.show(firing, own, FINAL_SEQ, await listed(final, true), full?.peerImages);
       // Alerts that joined or left while the runs went on, or, after no answer at all, their own triages.
       await letGo?.();
@@ -1261,6 +1262,20 @@ export class TriageService {
       await letGo?.();
       endTriageSpan(span, { ...end, threads });
     }
+  }
+
+  /** Called once the answer is remembered: a thread that `threads` misses finds it there (joinedLate). */
+  private async tellRuleTickets(e: AlertEvent, firing: string, record: string, out: TriageOutput, unread: Unread | undefined): Promise<void> {
+    if (!this.o.ruleTickets) return;
+    const others = (await this.o.state.threads(firing)).filter((t) => t.channel !== e.channel);
+    await this.o.ruleTickets.concluded({ event: e, record, out, unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others] });
+  }
+
+  /** Another thread of a firing that is triaged already: it may be the first in a channel ruleTickets lists. */
+  private async joinedLate(e: AlertEvent, firing: string): Promise<void> {
+    const m = await this.o.state.memory(firing);
+    if (m?.shown !== "full" || !m.answer) return;
+    await this.o.ruleTickets!.concluded({ event: e, record: m.record, out: m.answer, unread: unreadNames(m.unread).length > 0, late: true });
   }
 
   private get fullSchema() {
@@ -1492,7 +1507,7 @@ export class TriageService {
     });
     await this.o.state.remember(firing, memoryOf(key, { alert: e, phases: { full: run.record }, groups: groups.map((labels) => ({ labels })), unread }));
     await incidents.conclude(id, seen, true);
-    await this.o.ruleTickets?.concluded({ event: e, record: key, out, unread: unreadNames(unread).length > 0 });
+    await this.tellRuleTickets(e, firing, key, out, unread);
     const now = await incidents.get(id);
     if (!now) return false;
     const s = await this.o.state.snapshot(firing);

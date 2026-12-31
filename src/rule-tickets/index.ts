@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
 import { poll, type Poller } from "../db/poll.js";
@@ -5,6 +6,7 @@ import { redact } from "../integrations/redact.js";
 import type { Transactor } from "../store/index.js";
 import { firingKey, type AlertEvent } from "../triage/event.js";
 import type { TriageOutput } from "../triage/output.js";
+import type { AlertThread } from "../triage/state.js";
 import type { Replay, ReplayedFiring } from "./replay.js";
 import { ruleKey } from "./rules.js";
 import { PgRuleTickets, type Due, type Result } from "./store.js";
@@ -42,6 +44,10 @@ export interface Conclusion {
   out: TriageOutput;
   /** A cluster is listed as unread. */
   unread: boolean;
+  /** The Slack threads that show the answer, the alert's own when absent. */
+  threads?: AlertThread[];
+  /** `threads` joined after the triage had concluded: the firing is recorded unless it is already. */
+  late?: boolean;
 }
 
 /** Whether the triage alone calls for a ticket (§2). That the alert is its incident's primary, the store checks. */
@@ -81,25 +87,34 @@ export class RuleTickets {
     // A thread someone asked about is no firing.
     if (event.identity === "request") return;
     const good = qualifies(c);
-    const ctx = { channel: event.channel, ts: event.ts, record };
+    const listed = (c.threads ?? [event]).filter((t) => this.o.cfg.ruleTickets.channels.includes(t.channel));
+    if (!listed[0]) {
+      if (good && !c.late) count(this.tickets, "unlisted_channel");
+      return;
+    }
+    let ctx = { channel: listed[0].channel, ts: listed[0].ts, record };
     try {
-      if (!this.o.cfg.ruleTickets.channels.includes(event.channel)) {
-        if (good) count(this.tickets, "unlisted_channel");
-        return;
-      }
-      if (!(await inTime(this.o.allowed(event.channel)))) {
+      const asked = await Promise.allSettled(listed.map((t) => inTime(this.o.allowed(t.channel))));
+      const at = listed[asked.findIndex((a) => a.status === "fulfilled" && a.value)];
+      if (!at) {
+        const failed = asked.find((a) => a.status === "rejected");
+        if (failed) throw failed.reason;
         if (good) count(this.tickets, "private_channel");
         this.o.log.warn(ctx, "rule ticket: the channel is private or cannot be seen, and slack.allowPrivateChannels does not allow it; nothing recorded");
         return;
       }
-      const key = ruleKey(this.o.cfg.ruleTickets.rules, event);
+      ctx = { ...ctx, channel: at.channel, ts: at.ts };
+      const key = safeKey(ruleKey(this.o.cfg.ruleTickets.rules, event));
       const { out } = c;
       const text = (s: string) => redact(s).text;
       const answer = good && { summary: text(out.summary), cause: text(out.cause), rule: text(out.rule!), actions: out.actions.map((a) => ({ action: text(a.action), who: text(a.who) })) };
       const id = this.o.idOf(event);
+      // Exact for O2's alerts: it finds the alert in its incident, and holds the group's labels, which are kept too.
+      const firing = event.identity === "o2" ? firingKey(event) : name(firingKey(event));
       const done = await this.o.db.transaction((tx) =>
-        this.store.conclude(tx, { id, firing: firingKey(event), record, ruleKey: key, event, verdict: out.verdict, ruleFault: out.rule_fault, ...(answer && { answer }) }, this.o.waitMs ?? WAIT_MS),
+        this.store.conclude(tx, { id, firing, record, ruleKey: key, alertName: name(event.alertName), event, channel: at.channel, ts: at.ts, late: c.late ?? false, verdict: out.verdict, ruleFault: out.rule_fault, ...(answer && { answer }) }, this.o.waitMs ?? WAIT_MS),
       );
+      if (done === "known") return;
       if (done !== "recorded") count(this.tickets, done);
       this.o.log.info({ ...ctx, rule: key, verdict: out.verdict, ruleFault: out.rule_fault, result: done }, "rule ticket: firing recorded");
     } catch (err) {
@@ -149,7 +164,7 @@ export class RuleTickets {
           this.o.log.warn({ ...ctx, error: r.error, retryInSec: wait / 1000 }, "rule replay: O2 did not answer; trying again");
           return this.o.db.transaction((tx) => this.store.retry(tx, d, wait));
         }
-        result = { outcome: "not_possible", reasons: [`O2 did not answer for a day: ${redact(r.error).text}`] };
+        result = { outcome: "not_possible", reasons: [`O2 did not answer for a day: ${r.error}`] };
       } else {
         const refusals = r.outcome === "refused" ? r.refusals : [];
         for (const outcome of refusals.length ? new Set(refusals.map((x) => x.code)) : [r.outcome]) count(this.replays, outcome);
@@ -182,6 +197,14 @@ export class RuleTickets {
       ...[...this.replays].map(([outcome, n]) => `moose_rule_replays_total{stage="ticket",outcome="${outcome}"} ${n}`),
     ];
   }
+}
+
+const name = (s: string) => redact(s, { names: true }).text;
+
+/** The key as it is stored and logged. Where redaction changes it, a hash keeps two rules apart that differ only there. */
+function safeKey(key: string): string {
+  const safe = name(key);
+  return safe === key ? key : `${safe}#${createHash("sha256").update(key).digest("hex").slice(0, 8)}`;
 }
 
 const TICKET_OUTCOME = { fires: "would_file", does_not_fire: "not_reproduced", not_possible: "not_possible" } as const;

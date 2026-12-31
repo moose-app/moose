@@ -13,11 +13,17 @@ export interface Concluded {
   firing: string;
   record: string;
   ruleKey: string;
+  alertName: string;
   event: AlertEvent;
+  /** The thread that shows the answer. */
+  channel: string;
+  ts: string;
   verdict: TriageOutput["verdict"];
   ruleFault: TriageOutput["rule_fault"];
   /** What a ticket would say, when the triage qualifies for one. */
   answer?: Record<string, unknown>;
+  /** From a thread that joined after the triage: only a firing not recorded yet counts. */
+  late?: boolean;
 }
 
 /** A shadow row leased for its replay. */
@@ -46,29 +52,41 @@ export interface Result {
   checks?: Check[];
 }
 
+// PostgreSQL refuses NUL in text, and NUL or an unpaired surrogate in jsonb: both become U+FFFD, as pg writes a
+// surrogate in text. A replay refuses labels that hold one (replay.ts).
+const clean = (s: string) => s.replaceAll("\0", "\ufffd");
+/** JSON.stringify writes both as escapes; a match of an escaped backslash keeps what follows it from passing for one. */
+const json = (v: unknown) => JSON.stringify(v).replace(/\\\\|\\u(?:0000|d[89a-f][0-9a-f]{2})/g, (m) => (m === "\\\\" ? m : "\\ufffd"));
+
 /** An alert another one's triage answers for: that one is the incident's primary. */
 const MEMBER = "EXISTS (SELECT 1 FROM alert_incident_members WHERE firing = $1 AND NOT is_primary)";
 
 export class PgRuleTickets {
-  /** Records the firing; the row for its replay is made, kept or dropped to match. */
-  async conclude(tx: Tx, c: Concluded, waitMs: number): Promise<"waiting" | "dropped" | "recorded"> {
+  /** Records the firing; the row for its replay is made, kept or dropped to match. `known`: a late one was recorded already. */
+  async conclude(tx: Tx, c: Concluded, waitMs: number): Promise<"waiting" | "dropped" | "recorded" | "known"> {
     const { event: e } = c;
+    const [firing, key] = [clean(c.firing), clean(c.ruleKey)];
     const { rows } = await pgTx(tx).query<{ rating: string | null }>(
       `INSERT INTO rule_firings AS f (id, firing, record, rule_key, base_url, org, alert_id, alert_name, onset, group_labels, verdict, rule_fault)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9::float8 / 1000000), $10, $11, $12)
-       ON CONFLICT (id) DO UPDATE SET record = EXCLUDED.record, rule_key = EXCLUDED.rule_key, verdict = EXCLUDED.verdict, rule_fault = EXCLUDED.rule_fault,
-         rating = CASE WHEN f.record = EXCLUDED.record THEN f.rating END
+       ON CONFLICT (id) DO ${
+         c.late
+           ? "NOTHING"
+           : `UPDATE SET record = EXCLUDED.record, rule_key = EXCLUDED.rule_key, verdict = EXCLUDED.verdict, rule_fault = EXCLUDED.rule_fault,
+         rating = CASE WHEN f.record = EXCLUDED.record THEN f.rating END`
+       }
        RETURNING rating`,
-      [c.id, c.firing, c.record, c.ruleKey, e.baseUrl, e.org, e.alertId, e.alertName, e.firingStartedAt, JSON.stringify(e.groupLabels), c.verdict, c.ruleFault ?? null],
+      [c.id, firing, c.record, key, e.baseUrl, e.org, clean(e.alertId), clean(c.alertName), e.firingStartedAt, json(e.groupLabels), c.verdict, c.ruleFault ?? null],
     );
-    const member = (await pgTx(tx).query<{ member: boolean }>(`SELECT ${MEMBER} AS member`, [c.firing])).rows[0]!.member;
-    if (!c.answer || rows[0]!.rating || member) return (await this.drop(tx, c.id)) ? "dropped" : "recorded";
+    if (!rows[0]) return "known";
+    const member = (await pgTx(tx).query<{ member: boolean }>(`SELECT ${MEMBER} AS member`, [firing])).rows[0]!.member;
+    if (!c.answer || rows[0].rating || member) return (await this.drop(tx, c.id)) ? "dropped" : "recorded";
     const put = await pgTx(tx).query<{ added: boolean }>(
       `INSERT INTO rule_tickets AS t (state, rule_key, firing, channel, thread_ts, record, answer, due_at)
        VALUES ('shadow', $1, $2, $3, $4, $5, $6, clock_timestamp() + make_interval(secs => $7))
-       ON CONFLICT (firing) WHERE state = 'shadow' DO UPDATE SET rule_key = EXCLUDED.rule_key, record = EXCLUDED.record, answer = EXCLUDED.answer WHERE t.outcome IS NULL
+       ON CONFLICT (firing) WHERE state = 'shadow' DO UPDATE SET rule_key = EXCLUDED.rule_key, channel = EXCLUDED.channel, thread_ts = EXCLUDED.thread_ts, record = EXCLUDED.record, answer = EXCLUDED.answer WHERE t.outcome IS NULL
        RETURNING xmax = 0 AS added`,
-      [c.ruleKey, c.id, e.channel, e.ts, c.record, JSON.stringify(c.answer), waitMs / 1000],
+      [key, c.id, c.channel, c.ts, c.record, json(c.answer), waitMs / 1000],
     );
     return put.rows[0]?.added ? "waiting" : "recorded";
   }
@@ -105,14 +123,15 @@ export class PgRuleTickets {
     const { rows } = await q.query<{ member: boolean }>(`SELECT ${MEMBER} AS member FROM rule_firings WHERE id = $2 FOR UPDATE`, [d.firing, d.firingId]);
     // Merged into another alert's incident meanwhile.
     if (rows[0]?.member) return (await this.drop(tx, d.firingId)) ? "dropped" : "lost";
-    const checks = r.checks ? JSON.stringify(r.checks) : null;
+    const checks = r.checks ? json(r.checks) : null;
+    const reasons = r.reasons.map(clean);
     const saved = await q.query(
       `UPDATE rule_tickets SET outcome = $3, reasons = $4, settings = $5, replay = $6, replayed_at = now(), lease = NULL
        WHERE id = $1 AND lease = $2 AND outcome IS NULL`,
-      [d.id, d.lease, r.outcome, r.reasons, r.settings ? JSON.stringify(r.settings) : null, checks],
+      [d.id, d.lease, r.outcome, reasons, r.settings ? json(r.settings) : null, checks],
     );
     if (!saved.rowCount) return "lost";
-    await q.query("UPDATE rule_firings SET replay = $2 WHERE id = $1", [d.firingId, JSON.stringify({ outcome: r.outcome, reasons: r.reasons, ...(r.checks && { checks: r.checks }) })]);
+    await q.query("UPDATE rule_firings SET replay = $2 WHERE id = $1", [d.firingId, json({ outcome: r.outcome, reasons, ...(r.checks && { checks: r.checks }) })]);
     return "saved";
   }
 

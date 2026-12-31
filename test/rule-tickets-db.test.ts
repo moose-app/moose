@@ -179,6 +179,77 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     expect(unknown.metrics()).toEqual(['moose_rule_tickets_total{outcome="error"} 1']);
   });
 
+  it("uses the first listed channel that shows the answer and may be kept", async () => {
+    const cfg = { ...config(), ruleTickets: { ...config().ruleTickets, channels: ["C1", "CP", "CX"] } };
+    const allowed = async (c: string) => (c === "CX" ? Promise.reject(new Error("slack is down")) : c === "C1");
+    const at = (...channels: string[]) => channels.map((channel, i) => ({ channel, ts: `${i}.1` }));
+    const { t, metrics } = recorder([], { cfg, allowed });
+    await t.concluded(conclusion(event({ channel: "C2" }), {}, { threads: at("C2", "CX", "CP", "C1") }));
+    expect(await tickets()).toMatchObject([{ channel: "C1", thread_ts: "3.1" }]);
+    // None that may be kept: one is private, or Slack does not say.
+    await t.concluded(conclusion(event({ channel: "C2" }), {}, { threads: at("C2", "CP") }));
+    await t.concluded(conclusion(event({ channel: "C2" }), {}, { threads: at("C2", "CX", "CP") }));
+    expect(await firings()).toHaveLength(1);
+    expect(metrics()).toEqual(['moose_rule_tickets_total{outcome="error"} 1', 'moose_rule_tickets_total{outcome="private_channel"} 1', 'moose_rule_tickets_total{outcome="waiting"} 1']);
+  });
+
+  it("records a firing from a late thread only once, and leaves what it has alone", async () => {
+    const { t, metrics } = recorder();
+    const c = conclusion();
+    await t.concluded({ ...c, event: { ...c.event, channel: "C2" }, late: true });
+    expect(metrics()).toEqual([]);
+    await Promise.all([1, 2, 3].map(() => t.concluded({ ...c, late: true })));
+    expect(await tickets()).toHaveLength(1);
+    await t.concluded({ ...c, out: output({ verdict: "real" }) });
+    await t.concluded({ ...c, late: true });
+    expect(await tickets()).toEqual([]);
+    expect(await firings()).toMatchObject([{ verdict: "real" }]);
+  });
+
+  it("redacts the alert's name, the key and the log, and keeps different rules apart", async () => {
+    const lines: string[] = [];
+    const log = pino({ level: "info" }, { write: (l: string) => void lines.push(l) });
+    const { t } = recorder([fires], { log });
+    const labels = { url: "https://u:Sup3rS3cret@h/" };
+    for (const [cluster, pw] of [["c1", "Sup3rS3cretOne"], ["c2", "Sup3rS3cretOne"], ["c1", "Sup3rS3cretTwo"]]) {
+      await t.concluded(conclusion(event({ alertName: `[${cluster}]_Login password=${pw}`, groupLabels: labels })));
+    }
+    // Known by its text: the title is in the firing's key too.
+    await t.concluded(conclusion(event({ identity: "text", alertId: "", alertName: "Login password=Sup3rS3cretOne", groupKey: "login password=sup3rs3cretone", groupLabels: {} })));
+    await t.runDue();
+    const rows = await tickets();
+    expect(rows).toHaveLength(3);
+    const [one, sameRule, other] = rows.map((r) => r.rule_key);
+    expect(one).toMatch(/^r\/Login password=\[REDACTED\]#[0-9a-f]{8}$/);
+    expect(sameRule).toBe(one);
+    expect(other).not.toBe(one);
+    // The exception: a replay needs the exact labels.
+    const recorded = await firings();
+    expect(recorded[0]!.group_labels).toEqual(labels);
+    const kept = JSON.stringify([rows, recorded.map(({ group_labels: _, ...r }) => r), lines]);
+    expect(kept).not.toMatch(/sup3r/i);
+  });
+
+  it("keeps a long name that reads as words", async () => {
+    const { t } = recorder();
+    await t.concluded(conclusion(event({ alertName: "[c1]_NodePoolCRUDLatencyBudgetFastBurn" })));
+    await t.concluded(conclusion(event({ alertName: "[c1]_q7ZxKd93mWv0Rt5LpYb2Hs8JcNf4GgTe" })));
+    expect((await firings()).map((f) => f.rule_key)).toEqual(["r/NodePoolCRUDLatencyBudgetFastBurn", expect.stringMatching(/\[REDACTED\]#/)]);
+  });
+
+  it("records text PostgreSQL cannot store, and does not replay labels that changed", async () => {
+    const { t, replay } = recorder([{ ...fires, settings: { ...settings, promql: "x\0" }, checks: [{ end: "e", error: "\ud83e" }] }]);
+    await t.concluded(conclusion(event({ alertName: "[c]_a\0b", groupKey: "g\0" }), { cause: "a\0b \ud83e \ud83e\udd8c \\u0000 \\\0", summary: "\udd8c" }));
+    await t.concluded(conclusion(event({ groupLabels: { "p\0": "a\ud83e" } })));
+    expect((await tickets())[0]).toMatchObject({ rule_key: "r/a\ufffdb", answer: { cause: "a\ufffdb \ufffd \ud83e\udd8c \\u0000 \\\ufffd", summary: "\ufffd" } });
+    expect((await firings())[1]).toMatchObject({ group_labels: { "p\ufffd": "a\ufffd" } });
+    await t.runDue();
+    expect((await tickets()).map((x) => x.outcome)).toEqual(["fires", "fires"]);
+    expect((await tickets())[0]).toMatchObject({ settings: { promql: "x\ufffd" }, replay: [{ error: "\ufffd" }] });
+    // The replay refuses these (test/rule-tickets.test.ts).
+    expect(replay.mock.calls[1]).toMatchObject([{ labels: { "p\ufffd": "a\ufffd" } }]);
+  });
+
   it("drops the wait when an update contradicts the triage, keeps its time when one agrees", async () => {
     const { t, metrics } = recorder([], { waitMs: 600_000 });
     const e = event();
@@ -402,6 +473,40 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     await s.settled();
     expect(await tickets()).toEqual([]);
     expect(s.posted.join("\n")).not.toMatch(/OPS|ticket|replay/i);
+  });
+
+  it("records a firing whose listed channel got its post second, while the triage ran or after it", async () => {
+    const e = event({ channel: "C2" });
+    const during = triage([output()]);
+    await during.t.onAlert(e);
+    await during.t.onAlert({ ...e, channel: "C1", ts: "1796549001.000001" });
+    await during.settled();
+    expect(await tickets()).toMatchObject([{ channel: "C1", thread_ts: "1796549001.000001", record: recordKey(e) }]);
+
+    const after = triage([output(), output({ verdict: "real" })]);
+    const late = event({ channel: "C2", groupLabels: { host: "h3" } });
+    await after.t.onAlert(late);
+    await after.settled();
+    expect(await firings()).toHaveLength(1);
+    await after.t.onAlert({ ...late, channel: "C1", ts: "1796549002.000001" });
+    await after.settled();
+    expect((await tickets())[1]).toMatchObject({ channel: "C1", thread_ts: "1796549002.000001", record: recordKey(late) });
+    expect(after.inputs.filter((i) => i.phase === "full")).toHaveLength(1);
+    // The incident's update is in that thread too.
+    await after.t.onAlert(event({ channel: "C2", groupLabels: { host: "h3" } }));
+    await after.settled();
+    expect(await tickets()).toHaveLength(1);
+    expect((await firings())[1]).toMatchObject({ verdict: "real" });
+  });
+
+  it("records nothing for a late thread of a triage that only had a first look", async () => {
+    const s = triage([]);
+    const e = event({ channel: "C2" });
+    await s.t.onAlert(e);
+    await s.settled();
+    await s.t.onAlert({ ...e, channel: "C1", ts: "1796549003.000001" });
+    await s.settled();
+    expect(await firings()).toEqual([]);
   });
 
   it("changes nothing of a triage while off", async () => {

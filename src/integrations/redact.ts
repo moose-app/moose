@@ -236,11 +236,11 @@ function isKsuid(id: string): boolean {
 }
 
 /**
- * Whether a rule name reads as words: at least 70% of its characters (separators aside) are in letter or digit runs
+ * Whether a rule name reads as words: at least `share` of its characters (separators aside) are in letter or digit runs
  * of 3 or more (`Node`, `CRUD`, `http`, `404`), or in hex segments of 8 or more. Random base62 has few runs that
  * long; long CamelCase names such as `NodePoolCRUDLatencyBudgetFastBurn` pass, though their entropy is high.
  */
-function readsAsWords(name: string): boolean {
+function readsAsWords(name: string, share = 0.7): boolean {
   const segs = name.split(/[-_.]+/).filter(Boolean);
   const total = segs.reduce((n, s) => n + s.length, 0);
   let words = 0;
@@ -248,7 +248,7 @@ function readsAsWords(name: string): boolean {
     if (/^[0-9a-f]{8,}$/i.test(seg)) words += seg.length;
     else for (const run of seg.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g) ?? []) if (run.length >= 3) words += run.length;
   }
-  return total > 0 && words >= 0.7 * total;
+  return total > 0 && words >= share * total;
 }
 
 function isAlertKey(tok: string): boolean {
@@ -316,9 +316,10 @@ const ESCAPED_URL_REST = /:\/\/(?:&amp;|[^\s"'`<>,;])+/y;
 
 /**
  * `keepUrls` leaves http(s) URLs out of the random-token scan, for text whose links must still open (encoded queries,
- * document ids). The patterns of known secrets apply to them all the same.
+ * document ids). The patterns of known secrets apply to them all the same. `names` is for a rule's name or expression:
+ * a long token without digits that reads as words, such as `NodePoolCRUDLatencyBudgetFastBurn`, stays.
  */
-export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
+export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
   const found = (name: string) => {
@@ -336,7 +337,7 @@ export function redact(input: string, o: { keepUrls?: boolean; onMatch?: (patter
     });
   }
   const random = (tok: string) => {
-    if (tok === MARK || isAlertKey(tok) || !looksRandom(tok)) return tok;
+    if (tok === MARK || isAlertKey(tok) || !looksRandom(tok) || (o.names && !/\d/.test(tok) && readsAsWords(tok, 0.85))) return tok;
     count++;
     o.onMatch?.("random-token");
     return MARK;

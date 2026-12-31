@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { McpGuard } from "../src/guardrails/tools.js";
 import { outputValidator } from "../src/runs/output.js";
-import { readRule, replayRule, stepOf, type Replay } from "../src/rule-tickets/replay.js";
+import { readRule, replayRule, stepsOf, type Replay } from "../src/rule-tickets/replay.js";
 import { ruleKey, rulePart } from "../src/rule-tickets/rules.js";
 import { FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT } from "../src/triage/output.js";
 
@@ -202,7 +202,14 @@ describe("reading a rule", () => {
   });
 
   it("steps as O2 does: the larger of 1 s and period / 256", () => {
-    expect([1, 4, 5, 30, 1440].map(stepOf)).toEqual(["1s", "1s", "1171ms", "7031ms", "337500ms"]);
+    expect([1, 4, 5, 30, 1440].map((p) => stepsOf(p).stepMs)).toEqual([1000, 1000, 1171, 7031, 337_500]);
+    for (let p = 1; p <= 1440; p++) {
+      const { stepMs, spanMs } = stepsOf(p);
+      // Whole steps back from the end reach the period's start, never past it.
+      expect(spanMs % stepMs).toBe(0);
+      expect(p * MIN - spanMs).toBeGreaterThanOrEqual(0);
+      expect(p * MIN - spanMs).toBeLessThan(230);
+    }
   });
 });
 
@@ -281,9 +288,9 @@ describe("the replay of a firing", () => {
     expect(fired(got)).toEqual([false, true, true]);
     // At the onset and one frequency either side, each over the rule's whole period.
     expect(x.asked.map((a) => [a.start, a.end, a.step])).toEqual([
-      ["2026-11-30T23:27:00.000Z", "2026-11-30T23:57:00.000Z", "7031ms"],
-      ["2026-11-30T23:32:00.000Z", "2026-12-01T00:02:00.000Z", "7031ms"],
-      ["2026-11-30T23:37:00.000Z", "2026-12-01T00:07:00.000Z", "7031ms"],
+      ["2026-11-30T23:27:00.064Z", "2026-11-30T23:57:00.000Z", "7031ms"],
+      ["2026-11-30T23:32:00.064Z", "2026-12-01T00:02:00.000Z", "7031ms"],
+      ["2026-11-30T23:37:00.064Z", "2026-12-01T00:07:00.000Z", "7031ms"],
     ]);
   });
 
@@ -311,14 +318,53 @@ describe("the replay of a firing", () => {
     const series = (...values: string[]) => ({ data: { result: [{ metric: { pod: "a" }, values: values.map((v, i) => [T0 / 1000 + i, v]) }] } });
     const last = (...values: string[]) => replay(o2({ rule: rule({}, { promql_multi_alert: true }), data: () => series(...values) }), { labels: { pod: "a" } }).then((r) => r.outcome);
     expect(await last("0", "1")).toBe("fires");
-    expect(await last("0", "+Inf")).toBe("fires");
+    // Neither does O2 compare these.
+    for (const v of ["+Inf", "-Inf", "NaN"]) for (const operator of [">", "<", "!="]) {
+      const r = rule({}, { promql_multi_alert: true }, {}, { operator });
+      expect(await replay(o2({ rule: r, data: () => series("0", v) }), { labels: { pod: "a" } })).toMatchObject({ outcome: "does_not_fire" });
+    }
     expect(await last("1", "NaN")).toBe("does_not_fire");
+  });
+
+  it("sees a sample just before the evaluation's end", async () => {
+    // Up 50 ms before the onset, down at the next scrape.
+    const up = (t: number) => t >= ONSET - 50 && t < ONSET + 15_000;
+    for (const period of [5, 10, 30]) {
+      const data = (a: Asked) => {
+        const values: [number, string][] = [];
+        for (let t = Date.parse(a.start); t <= Date.parse(a.end); t += parseInt(a.step)) values.push([t / 1000, up(t) ? "1" : "0"]);
+        return { data: { result: [{ metric: {}, values }] } };
+      };
+      expect(fired(await replay(o2({ rule: rule({}, { promql_multi_alert: true }, { period }), data })))).toEqual([false, true, false]);
+    }
+  });
+
+  it("does not replay for labels that could not be stored as they were", async () => {
+    for (const labels of [{ pod: "a\ufffdb" }, { "a\ufffd": "b" }]) {
+      const x = o2();
+      expect(await replay(x, { labels: labels as never })).toEqual({ outcome: "refused", refusals: [{ code: "labels", detail: expect.stringContaining("cannot be stored") }] });
+      expect(x.asked).toEqual([]);
+    }
+  });
+
+  it("redacts what it repeats of O2's answers, before cutting it", async () => {
+    const secret = `ghp_${"aB3".repeat(12)}`;
+    expect(await replay(o2({ rule: new Error(`401 for ${secret}`) }))).toEqual({ outcome: "down", error: "the rule was not read: 401 for [REDACTED]" });
+    // The rule is asked for as it is, and kept redacted.
+    const token = "ab12".repeat(3);
+    const x = o2({ rule: rule({}, { promql: `x{token="${token}"}` }) });
+    expect(await replay(x)).toMatchObject({ settings: { promql: 'x{token="[REDACTED]"}' } });
+    expect(x.asked[0]!.query).toContain(token);
+    // The cut would leave too little of it to be recognised.
+    const got = readRule(rule({ [`${"x".repeat(88)} ${secret}`]: 1 }, { type: `${"x".repeat(38)} ${secret}` }));
+    expect("refusals" in got && got.refusals).toHaveLength(2);
+    expect(JSON.stringify(got)).not.toContain("ghp_");
   });
 
   it("asks for the firing's group only", async () => {
     const x = o2({ data: () => ({ data: { result: [] } }) });
     await replay(x, { labels: { pod: 'a"b' } });
-    expect(x.asked[0]!.query).toBe('max(((((min_over_time(x[10m])\n) and on (pod) label_replace(vector(1), "pod", "a\\"b", "", "")) >= -Inf) > bool 0))');
+    expect(x.asked[0]!.query).toBe('max((((((min_over_time(x[10m])\n) < Inf > -Inf\n) and on (pod) label_replace(vector(1), "pod", "a\\"b", "", "")) >= -Inf) > bool 0))');
     const multi = o2({ rule: rule({}, { promql_multi_alert: true }), data: () => ({ data: { result: [] } }) });
     await replay(multi, { labels: { pod: "a" } });
     expect(multi.asked[0]!.query).toBe('((min_over_time(x[10m])\n) and on (pod) label_replace(vector(1), "pod", "a", "", ""))');

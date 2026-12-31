@@ -30,9 +30,10 @@ It needs `database` (migrated), `triage.enabled`, and for each MCP server of `tr
 `PrometheusRangeQuery` and `tools_call` in `allowTools` and `GetAlert` in `innerAllow`.
 
 1. The full run also answers `rule_fault`: `none`, `defect`, `priority` or `noise`. With `off`, its schema is unchanged.
-2. Every full answer of a listed channel is a row of `rule_firings`. A false positive of high confidence with a
-   `defect` and a proposed rule change also gets a row in `rule_tickets`, unless a cluster was unread or the alert
-   belongs to another one's incident.
+2. Every firing whose full answer a listed channel shows is a row of `rule_firings`, also when the alert was posted to
+   another channel first. A false positive of high confidence with a `defect` and a proposed rule change also gets a
+   row in `rule_tickets`, with that channel and thread, unless a cluster was unread or the alert belongs to another
+   one's incident.
 3. For 10 minutes, an incident update that no longer qualifies, or 👎, "real issue" or "wrong conclusion", deletes that
    row. Then the live rule is replayed at the alert's onset and one frequency earlier and later.
 4. `outcome` is `fires` (would be filed), `does_not_fire` (the replay does not reproduce the firing) or `not_possible`,
@@ -49,7 +50,21 @@ WHERE t.state = 'shadow' AND t.created_at > now() - interval '14 days'
 ORDER BY t.created_at DESC;
 ```
 
-`rating` shows a 👎 that came after the replay. Rows are deleted after 180 days. `/metrics` has
+`rating` shows a 👎 that came after the replay. The alert's name, `rule_key`, the model's text, `reasons` and the stored
+expression are redacted; where that changes a key, a short hash keeps different rules apart. **Not redacted**: the values
+of `group_labels`, also part of `firing`, since the replay must select exactly that group; so whoever can read the tables
+sees them. A character PostgreSQL cannot store (NUL, half a surrogate pair) is stored as `U+FFFD`; when a group label had
+one, the rule is not replayed (`labels`).
+
+Known limits:
+
+- A 👎 is saved with four tries over about 6 seconds. If the database is away for longer, it is lost here (the log says
+  `rating not saved`) and the row stays.
+- A 👍 does not take back an earlier 👎 or reason, not even the same person's: the row stays deleted.
+- A listed channel that gets its post after the triage ended is covered for 24 hours, and only while the triage state
+  lasts (Redis, or the process without it). A 👎 given before that post does not count.
+
+Rows are deleted after 180 days. `/metrics` has
 `moose_rule_tickets_total{outcome}` (`waiting`, `dropped`, `would_file`, `not_reproduced`, `not_possible`,
 `unlisted_channel`, `private_channel`, `error`) and `moose_rule_replays_total{stage="ticket",outcome}`: `fires`,
 `does_not_fire`, `o2_down`, or why the rule is not covered, such as `cron`, `query_type` or `unknown_setting`.

@@ -1,4 +1,5 @@
 import { compare, OPERATORS, REDACTED, SAFE_ID } from "../actions/verify.js";
+import { redact } from "../integrations/redact.js";
 import { AnswerCut, askTool, CallRefused, groupExpr, pastExpr, rangeQuery, type LiveOptions, type Series } from "../admission/live.js";
 
 // Whether an alert's live rule reproduces a firing (docs/design/032 §3). Code reads the rule and judges it as O2 does:
@@ -95,13 +96,13 @@ export function readRule(rule: Obj): { settings: RuleSettings } | { refusals: Re
   const refusals: Refusal[] = [];
   const no = (code: RefusalCode, detail: string) => refusals.push({ code, detail });
   for (const [prefix, part, known] of [["", rule, RULE], ["query_condition.", q, QUERY], ["query_condition.promql_condition.", c, CONDITION], ["trigger_condition.", t, TRIGGER]] as const) {
-    for (const k of Object.keys(part)) if (!known.has(k)) no("unknown_setting", `${prefix}${k.slice(0, 100)}`);
+    for (const k of Object.keys(part)) if (!known.has(k)) no("unknown_setting", `${prefix}${said(k, 100)}`);
   }
   if (rule.is_real_time) no("real_time", "is_real_time");
   if (rule.enabled === false) no("disabled", "enabled: false");
   if (set(rule.pending_period_sec) && rule.pending_period_sec !== 0) no("pending_period", "pending_period_sec");
   const promql = q.type === "promql" && typeof q.promql === "string" ? q.promql.trim() : "";
-  if (!promql) no("query_type", `query_condition.type: ${String(q.type).slice(0, 50)}`);
+  if (!promql) no("query_type", `query_condition.type: ${said(q.type, 50)}`);
   if (set(q.vrl_function)) no("vrl", "query_condition.vrl_function");
   if (set(q.promql_rule_mode)) no("rule_mode", "query_condition.promql_rule_mode");
   if (set(q.multi_time_range)) no("time_ranges", "query_condition.multi_time_range");
@@ -109,7 +110,7 @@ export function readRule(rule: Obj): { settings: RuleSettings } | { refusals: Re
   if (set(q.promql_warning_value)) no("warning_level", "query_condition.promql_warning_value");
   if (set(t.warning_threshold)) no("warning_level", "trigger_condition.warning_threshold");
   if (t.frequency_type === "cron") no("cron", "trigger_condition.frequency_type: cron");
-  else if (set(t.frequency_type) && t.frequency_type !== "minutes") no("unknown_setting", `trigger_condition.frequency_type: ${String(t.frequency_type).slice(0, 50)}`);
+  else if (set(t.frequency_type) && t.frequency_type !== "minutes") no("unknown_setting", `trigger_condition.frequency_type: ${said(t.frequency_type, 50)}`);
   const periodMin = minutes(t.period);
   const frequencyMin = minutes(t.frequency);
   if (!periodMin) no("period", "trigger_condition.period");
@@ -125,14 +126,15 @@ export function readRule(rule: Obj): { settings: RuleSettings } | { refusals: Re
   return { settings: { promql, operator: operator!, value, multi: q.promql_multi_alert === true, periodMin: periodMin!, frequencyMin: frequencyMin! } };
 }
 
-/** O2 evaluates at the larger of 1 s and period / 256. */
-export const stepOf = (periodMin: number): string => {
-  const ms = Math.max(1000, Math.floor((periodMin * 60_000) / 256));
-  return ms % 1000 ? `${ms}ms` : `${ms / 1000}s`;
-};
-
-const NUMBERS: Record<string, number> = { "+Inf": Infinity, Inf: Infinity, "-Inf": -Infinity };
-const num = (v: string) => NUMBERS[v] ?? Number(v);
+/**
+ * O2 evaluates at the larger of 1 s and period / 256, in microseconds; its query API takes whole milliseconds. The
+ * steps are counted back from the end, so the first one is up to 0.23 s after the period's start, never before it.
+ */
+export function stepsOf(periodMin: number): { stepMs: number; spanMs: number } {
+  const periodMs = periodMin * 60_000;
+  const stepMs = Math.max(1000, Math.floor(periodMs / 256));
+  return { stepMs, spanMs: Math.floor(periodMs / stepMs) * stepMs };
+}
 
 const CALL_TIMEOUT_MS = 30_000;
 
@@ -154,6 +156,8 @@ export async function replayRule(o: ReplayOptions, f: ReplayedFiring): Promise<R
   const now = o.now ?? Date.now;
   const id = `replay-${now()}`;
   if (!SAFE_ID.test(f.alertId)) return { outcome: "refused", refusals: [{ code: "alert_id", detail: "the alert's id cannot be used in a call" }] };
+  // store.ts wrote it for a character that PostgreSQL does not hold: these are not the alert's own labels.
+  if (JSON.stringify(f.labels).includes("\ufffd")) return { outcome: "refused", refusals: [{ code: "labels", detail: "a group label holds a character that cannot be stored" }] };
   let rule: Obj;
   try {
     const args = { tool: "GetAlert", args: { alert_id: f.alertId }, detail: "full" };
@@ -165,22 +169,26 @@ export async function replayRule(o: ReplayOptions, f: ReplayedFiring): Promise<R
   const read = readRule(rule);
   if ("refusals" in read) return { outcome: "refused", refusals: read.refusals };
   const { settings: s } = read;
+  // What is stored and logged of it.
+  const settings = { ...s, promql: redact(s.promql, { names: true }).text };
   // One alert per series is judged by its series' last samples, any other rule by whether any step is past.
-  const promql = s.multi ? groupExpr(s.promql, f.labels) : pastExpr(s.promql, f.labels, s.operator, s.value);
-  if (!promql) return { outcome: "refused", refusals: [{ code: "labels", detail: "a group label's name cannot be written in a query" }], settings: s };
+  // A value that is not finite never fires in O2: it becomes null in JSON before it is compared.
+  const promql = s.multi ? groupExpr(s.promql, f.labels) : pastExpr(`(${s.promql}\n) < Inf > -Inf`, f.labels, s.operator, s.value);
+  if (!promql) return { outcome: "refused", refusals: [{ code: "labels", detail: "a group label's name cannot be written in a query" }], settings };
 
   const frequencyMs = s.frequencyMin * 60_000;
   const ends = [-frequencyMs, 0, frequencyMs].map((d) => f.onset.getTime() + d);
+  const { stepMs, spanMs } = stepsOf(s.periodMin);
   const due = ends.filter((end) => end <= now());
   const refusals: Refusal[] = [];
   const checks = await Promise.all(
     due.map(async (endMs, i): Promise<Check> => {
       const end = new Date(endMs).toISOString();
-      const range = { start: endMs / 1000 - s.periodMin * 60, end: endMs / 1000, step: stepOf(s.periodMin) };
+      const range = { start: (endMs - spanMs) / 1000, end: endMs / 1000, step: `${stepMs}ms` };
       try {
         const got = await rangeQuery(o, { id: `${id}-${i}`, server: f.server, promql: s.multi ? promql : `max(${promql})`, ...range }, AbortSignal.timeout(CALL_TIMEOUT_MS));
         if (got.partial) throw new Error("O2 answered from part of the data only");
-        const past = s.multi ? lastPast(got.series, s) : got.series.flatMap((x) => x.values).find(([, v]) => num(v) === 1);
+        const past = s.multi ? lastPast(got.series, s) : got.series.flatMap((x) => x.values).find(([, v]) => Number(v) === 1);
         // Without the group's labels, another series' firing would pass for this one's.
         if (s.multi && past && !Object.keys(f.labels).length && got.series.some((x) => Object.keys(x.metric).some((l) => l !== "__name__"))) {
           refusals.push({ code: "labels", detail: "the alert names no group of a rule with one alert per series" });
@@ -194,18 +202,18 @@ export async function replayRule(o: ReplayOptions, f: ReplayedFiring): Promise<R
     }),
   );
   const refused = refusals.filter((r, i) => refusals.findIndex((x) => x.code === r.code) === i);
-  if (refused.some((r) => r.code === "labels")) return { outcome: "refused", refusals: refused, settings: s, checks };
-  if (checks.some((c) => c.fires)) return { outcome: "fires", settings: s, checks };
-  if (refused.length) return { outcome: "refused", refusals: refused, settings: s, checks };
+  if (refused.some((r) => r.code === "labels")) return { outcome: "refused", refusals: refused, settings, checks };
+  if (checks.some((c) => c.fires)) return { outcome: "fires", settings, checks };
+  if (refused.length) return { outcome: "refused", refusals: refused, settings, checks };
   const failed = checks.find((c) => c.error);
   if (failed) return { outcome: "down", error: failed.error! };
   if (due.length < ends.length) return { outcome: "early", until: new Date(ends[due.length]!) };
-  return { outcome: "does_not_fire", settings: s, checks };
+  return { outcome: "does_not_fire", settings, checks };
 }
 
-/** The last sample of the first series whose last one is past the threshold. O2 leaves out a last sample that is no number. */
+/** The last sample of the first series whose last one is past the threshold. O2 leaves out one that is not finite. */
 function lastPast(series: Series[], s: RuleSettings): [number, string] | undefined {
-  return series.map((x) => x.values.at(-1)).find((p) => p && !Number.isNaN(num(p[1])) && compare(num(p[1]), s.operator, s.value));
+  return series.map((x) => x.values.at(-1)).find((p) => p && Number.isFinite(Number(p[1])) && compare(Number(p[1]), s.operator, s.value));
 }
 
 function parseRule(text: string): Obj | undefined {
@@ -217,7 +225,9 @@ function parseRule(text: string): Obj | undefined {
   }
 }
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+/** Text from O2 as it is stored and logged: redacted before it is cut, since half a secret passes. */
+const said = (v: unknown, max: number) => redact(String(v)).text.slice(0, max);
+const message = (err: unknown) => said(err instanceof Error ? err.message : err, 300);
 
 /** Asking again would not help. */
 function refusalOf(err: unknown, what: string): Refusal | undefined {
