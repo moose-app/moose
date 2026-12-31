@@ -2,7 +2,7 @@ import { panelTool, sqlCallArgs, type SqlCallArgs } from "../entries/o2-events.j
 import { covers } from "../cluster-reader/schema.js";
 import { type ClusterReadData, clusterReadData, K8S_TOOL } from "../cluster-reader/tool.js";
 import { splitToolName } from "../guardrails/tools.js";
-import type { PeerLedger } from "../peers/ask-peer.js";
+import type { PeerLedger } from "../peers/contract.js";
 
 /** The gaps that none of `reads` includes. */
 export const uncovered = (gaps: readonly ClusterReadData[], reads: readonly ClusterReadData[]): ClusterReadData[] =>

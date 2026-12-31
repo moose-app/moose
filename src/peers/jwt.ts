@@ -1,8 +1,8 @@
 // What the peer keeps for itself (docs/design/015-peer-agents.md §8): the requester's identity, the skill and the
 // task it may do, signed with Ed25519 and checked by the peer against our JWKS. No dependency: node:crypto only.
 
-import { createHash, createPrivateKey, createPublicKey, sign as cryptoSign, verify as cryptoVerify, type KeyObject } from "node:crypto";
-import type { Jwk } from "./types.js";
+import { createPublicKey, sign as cryptoSign, verify as cryptoVerify, type KeyObject } from "node:crypto";
+import { keyPair, NBF_SKEW_SEC, type Jwk } from "../jwt.js";
 
 /** Who the task is for, as the requester saw it. Triage is the bot's own actor, not a person. */
 export interface RequesterIdentity {
@@ -21,27 +21,6 @@ export interface RequesterSigner {
 
 /** The verifier's leeway: a minute each way for `exp` and `nbf` between hosts whose clocks are not the same. */
 const LEEWAY_SEC = 60;
-export const NBF_SKEW_SEC = 5;
-
-export type KeyPair = { privateKey: KeyObject; jwk: Jwk };
-
-/** An Ed25519 PKCS#8 PEM private key and its public JWK (with its `kid` derived from the raw public key). */
-export function keyPair(pem: string, what: string): KeyPair {
-  let privateKey: KeyObject;
-  try {
-    privateKey = createPrivateKey({ key: pem, format: "pem", type: "pkcs8" });
-  } catch {
-    throw new Error(`${what} is not a valid PKCS#8 PEM private key`);
-  }
-  if (privateKey.asymmetricKeyType !== "ed25519") throw new Error(`${what} is not an Ed25519 key`);
-  const pub = createPublicKey(privateKey).export({ format: "jwk" }) as { kty?: string; crv?: string; x?: string };
-  if (pub.kty !== "OKP" || pub.crv !== "Ed25519" || !pub.x) throw new Error(`${what} is not an Ed25519 key`);
-  const raw = Buffer.from(pub.x, "base64url");
-  if (raw.length !== 32) throw new Error(`${what} is not an Ed25519 key`);
-  // First 16 hex of the raw public key's sha256: stable across SPKI encodings and cheap to match in a JWKS.
-  const kid = createHash("sha256").update(raw).digest("hex").slice(0, 16);
-  return { privateKey, jwk: { kty: "OKP", crv: "Ed25519", x: pub.x, kid, alg: "EdDSA", use: "sig" } };
-}
 
 /** The token's `sub`: the requester's identity when there is a person, else the bot's own actor for triage. */
 function subject(requester: RequesterIdentity, actor: string): string {

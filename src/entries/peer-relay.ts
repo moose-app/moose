@@ -11,7 +11,6 @@ import type {
   ArtifactKind,
   HelloRequest,
   HelloResponse,
-  Jwk,
   PeerArtifact,
   PeerChoice,
   PeerEvent,
@@ -20,6 +19,8 @@ import type {
   SkillCard,
 } from "../peers/types.js";
 import { peerImageKey } from "../peers/types.js";
+import type { ImageMime } from "../peers/contract.js";
+import type { Jwk } from "../jwt.js";
 import { header, HttpError, keyMatches, TRACEPARENT, type Route } from "./http.js";
 
 // The peer relay (docs/design/015-peer-agents.md §5.3, local://peer-relay-plan.md §2a): the public API a peer
@@ -48,7 +49,6 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
 
 type Op = "hello" | "pull" | "events" | "heartbeat" | "files" | "jwks" | "unknown";
-type ImageMime = "image/png" | "image/jpeg";
 
 class RelayError extends Error {
   constructor(

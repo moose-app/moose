@@ -5,7 +5,19 @@ import { startTelemetry } from "../telemetry/index.js";
 import type { Extension } from "./extension.js";
 
 export { pgTx } from "../db/index.js";
-export type { AuditFeed, AuditFeedEntry, Extension, ExtensionContext, ExtensionParts } from "./extension.js";
+export type { AgentAnswer, AuditFeed, AuditFeedEntry, BotInfo, Extension, ExtensionContext, ExtensionParts, SessionWaker, Wake } from "./extension.js";
+// For an extension's routes.
+export { header, HttpError, keyMatches, sendJson, TRACEPARENT, type Route } from "../entries/http.js";
+// For one that reaches other teams' agents (docs/design/031): the contract, and how what they say is made safe.
+export type * from "../peers/contract.js";
+export { capText, cleanPeerText, fencePeerAnswer } from "../peers/text.js";
+export { uuidv7 } from "../peers/ids.js";
+export { redact } from "../integrations/redact.js";
+export { schemaErrors, schemaValidator } from "../runs/output.js";
+export { type Jwk, keyPair, NBF_SKEW_SEC } from "../jwt.js";
+export { endRelaySpan, recordPeerTask, startPeerSubmitSpan, startRelaySpan, traceparentOf } from "../telemetry/spans.js";
+export { countSharedStateError } from "../entries/metrics.js";
+export type { ArtifactStore } from "../artifacts/types.js";
 
 // The bot as a library (docs/design/026-extensions.md): `createApp` for a caller that has its own process, `runApp` for
 // a process that is the bot.

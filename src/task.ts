@@ -29,8 +29,8 @@ export interface Task {
 }
 
 export interface Notifier {
-  /** `text` is the plain fallback; `blocks` (Slack Block Kit) carry the rich layout and buttons. */
-  reply(target: ReplyTarget, text: string, blocks?: unknown[]): Promise<void>;
+  /** `text` is the plain fallback; `blocks` (Slack Block Kit) carry the rich layout and buttons. `mark`: src/replies/relayed.ts. */
+  reply(target: ReplyTarget, text: string, blocks?: unknown[], mark?: string): Promise<void>;
   /** Visible only to `user`. `blocks` carry the rich layout like `reply`. */
   ephemeral?(target: ReplyTarget, user: string, text: string, blocks?: unknown[]): Promise<void>;
   /** Posts a file (peer images) into the target's thread. Absent when the transport cannot upload files. */

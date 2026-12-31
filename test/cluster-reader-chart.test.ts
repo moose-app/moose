@@ -114,6 +114,6 @@ describe.skipIf(!helm)("cluster-reader chart, rendered", () => {
     expect(bot()).toEqual([]);
     const docs = bot("config.clusterReaders.clusters.cluster-a.keyFromEnv=CLUSTER_A_KEY");
     expect(docs.map((d) => d.kind).sort()).toEqual(["Ingress", "Service"]);
-    expect(docs.find((d) => d.kind === "Ingress")!.spec.rules[0].http.paths.map((p: { path: string }) => p.path)).toEqual(["/peers/v1/", "/clusters/v1/"]);
+    expect(docs.find((d) => d.kind === "Ingress")!.spec.rules[0].http.paths.map((p: { path: string }) => p.path)).toEqual(["/clusters/v1/"]);
   });
 });

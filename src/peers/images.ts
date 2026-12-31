@@ -6,7 +6,7 @@ import type { ArtifactStore } from "../artifacts/types.js";
 import { redact } from "../integrations/redact.js";
 import { displayName, sniffImage } from "../runs/images.js";
 import type { Notifier, ReplyTarget } from "../task.js";
-import type { PeerImage } from "./types.js";
+import type { PeerImage } from "./contract.js";
 
 /** A peer-supplied file name made safe for Slack: redacted, no markup, restricted to [A-Za-z0-9._-], at most 80 chars. */
 function safeName(name: string): string {

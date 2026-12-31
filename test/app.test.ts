@@ -1,6 +1,6 @@
 import { WebClient } from "@slack/web-api";
 import { spawn } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { createHmac, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -244,6 +244,99 @@ ${yaml}`),
     }
   }, 30_000);
 
+  /** A gateway that refuses every call, and what it was sent. */
+  function gatewayFor(seen: string[]) {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => (seen.push(body), res.writeHead(400).end()));
+    }).listen(0);
+    return { server, env: { ...llm, LLM_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` } };
+  }
+
+  it("serves an extension's relay route until it has stopped, and offers its agent to runs and the router", async () => {
+    const relayPort = await freePort();
+    const order: string[] = [];
+    const seen: string[] = [];
+    const gateway = gatewayFor(seen);
+    const reach: Extension = {
+      name: "reach",
+      setup: ({ bot }) => ({
+        relayRoutes: { "/reach/v1/": async (_req, res) => sendJson(res, { bot: bot.name, wait: bot.pullWaitSec }) },
+        peers: {
+          consult: {
+            forRun: async ({ place }) => ({
+              notes: [`note for ${place.source} ${place.user}`],
+              peers: ["storage"],
+              images: () => [],
+              tools: () => [{ name: "ask_storage", label: "Ask", description: "Asks storage", parameters: { type: "object", properties: {} }, execute: async () => ({ content: [], details: undefined }) }],
+            }),
+          },
+          routes: [{ name: "storage", displayName: "Storage agent", description: "storage questions", allowedChannels: [], allowedDmUsers: [], note: "ask it" }],
+        },
+        stop: async () => {
+          // The bot is stopping, and results of work under way still arrive.
+          order.push(`relay ${(await fetch(`http://127.0.0.1:${relayPort}/reach/v1/x`, { headers: { connection: "close" } })).status}`);
+        },
+      }),
+    };
+    const app = await createApp({ config: config(`peerRelay: { port: ${relayPort} }\na2a: { agents: { ledger: { displayName: Ledger agent, description: ledger questions, url: "https://ledger.example.com/a2a" } } }`, true, gateway.env), extensions: [reach] });
+    try {
+      expect(await (await fetch(`http://127.0.0.1:${relayPort}/reach/v1/x`, { headers: { connection: "close" } })).json()).toEqual({ bot: "moose", wait: 20 });
+      // Not on the in-cluster port, nor the other way round.
+      expect((await get("/reach/v1/x")).status).toBe(404);
+      const res = await fetch(`http://127.0.0.1:${apiPort}/o2_agent/o2/query/stream`, {
+        method: "POST",
+        headers: { connection: "close", "content-type": "application/json", "x-o2-agent-key": "o", "x-o2-assistant-session-id": "0b9a4c1e-2f7d-4a11-9c55-6d2e8f3a1b20", "x-o2-user-email": "u@example.com" },
+        body: JSON.stringify({ query: "why?" }),
+      });
+      await res.text();
+      expect(seen[0]).toContain("ask_storage");
+      // Beside the bot's own way to reach agents.
+      expect(seen[0]).toContain("ledger questions");
+      expect(seen[0]).toContain("note for o2 u@example.com");
+    } finally {
+      await app.stop();
+      gateway.server.close();
+    }
+    expect(order).toEqual(["relay 200"]);
+    expect(await listening(relayPort)).toBe(false);
+  }, 30_000);
+
+  it("runs the built-in relay, and offers a peer that is a route, alone, to the router", async () => {
+    const relayPort = await freePort();
+    const seen: string[] = [];
+    const gateway = gatewayFor(seen);
+    const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const key = "n".repeat(32);
+    const yaml = `peerRelay: { port: ${relayPort} }
+peers: { net: { displayName: Networking agent, owner: { team: net, slack: C9 }, keyFromEnv: PEER_NET_KEY, description: reachability, skills: [qa], mode: [delegate], state: "on" } }`;
+    const app = await createApp({ config: config(yaml, false, { ...gateway.env, PEER_NET_KEY: key, PEER_RELAY_SIGNING_KEY: pem }) });
+    const relay = (path: string, body?: unknown) =>
+      fetch(`http://127.0.0.1:${relayPort}/peers/v1/${path}`, { headers: { connection: "close", authorization: `Bearer ${key}` }, ...(body !== undefined && { method: "POST", body: JSON.stringify(body) }) });
+    let pulled: Promise<Response> | undefined;
+    try {
+      expect(((await (await relay("jwks.json")).json()) as { keys: unknown[] }).keys).toHaveLength(1);
+      const card = { name: "net", version: "1", skills: [{ name: "qa", kind: "ask", readOnly: true, deadlineSec: 60 }] };
+      expect((await relay("hello", { agent: { name: "net", version: "1" }, card, slots: { ask: 1 } })).status).toBe(200);
+      // The only agent route there is starts agent runs, and with them their port. The sweeper has counted the peer.
+      await vi.waitFor(async () => expect(await (await get("/metrics")).text()).toContain('moose_peer_up{peer="net"}'));
+
+      const event = JSON.stringify({ type: "event_callback", team_id: "T1", event_id: "Ev1", event: { type: "app_mention", user: "U1", channel: "C1", ts: "1.1", text: "<@UBOT> can A reach B?" } });
+      const at = String(Math.floor(Date.now() / 1000));
+      const signature = `v0=${createHmac("sha256", "s").update(`v0:${at}:${event}`).digest("hex")}`;
+      await fetch(`http://127.0.0.1:${slackPort}/slack/events`, { method: "POST", body: event, headers: { connection: "close", "content-type": "application/json", "x-slack-request-timestamp": at, "x-slack-signature": signature } });
+      await vi.waitFor(() => expect(seen.join()).toContain("- net: Networking agent: reachability"));
+      pulled = relay("pull", { slots: { ask: 1 } });
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      await app.stop();
+      gateway.server.close();
+    }
+    // Held for 20 s otherwise: the stop has let it go, without work.
+    expect((await pulled!).status).toBe(503);
+  }, 30_000);
+
   it("stops with a database that cannot be reached", async () => {
     const before = await timers();
     const app = await createApp({ config: config(database) });
@@ -276,6 +369,13 @@ ${yaml}`),
       const seen: string[] = [];
       await refused([greeter(seen), greeter(seen, { name: "second", setup: fail })], two, 'extension "second" failed in setup');
       expect(seen).toEqual(["setup greeter", "setup second", "stop greeter"]);
+    }, 30_000);
+
+    it("for a relay route on a port, or an agent of a name, that is taken", async () => {
+      const relay: Extension = { name: "reach", setup: () => ({ relayRoutes: { "/reach/v1/": async () => {} } }) };
+      await refused([relay], `peerRelay: { port: ${apiPort} }`, "must differ from o2Gateway.port");
+      const route = (name: string): Extension => ({ name: "reach", setup: () => ({ peers: { consult: { forRun: async () => undefined }, routes: [{ name, displayName: "X", description: "d", allowedChannels: [], allowedDmUsers: [], note: "n" }] } }) });
+      await refused([route("triage")], "", 'the agent "triage" has another route\'s name');
     }, 30_000);
 
     it("for a start that fails", async () => {

@@ -151,6 +151,15 @@ describe("createSlack notifier", () => {
     }
   });
 
+  it("keeps a reply's mark, also when it is sent again as text", async () => {
+    const seen: { metadata?: unknown; blocks?: unknown }[] = [];
+    const s = build(async (a) => {
+      if (seen.push(a as never) === 1) throw platformError("invalid_blocks");
+    });
+    await s.notifier.reply(t, "yours", blocks, "moose_asker_data");
+    expect(seen.map((m) => [!!m.blocks, m.metadata])).toEqual([true, false].map((b) => [b, { event_type: "moose_asker_data", event_payload: {} }]));
+  });
+
   it("uploads a file into the target's thread with files.uploadV2", async () => {
     const lines: string[] = [];
     const log = pino({ level: "warn" }, { write: (line: string) => void lines.push(line) });

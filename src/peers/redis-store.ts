@@ -7,7 +7,7 @@
 
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
-import { sharedStateErrors } from "../entries/metrics.js";
+import { countSharedStateError } from "../entries/metrics.js";
 import { uuidv7 } from "./ids.js";
 import {
   LEASE_MS,
@@ -361,7 +361,7 @@ export class RedisPeerTaskStore implements PeerTaskStore {
       return out;
     } catch (err) {
       if (err instanceof PeerStoreUnavailable) throw err;
-      sharedStateErrors.peer_task++;
+      countSharedStateError("peer_task");
       const message = (err as Error)?.message ?? String(err);
       if (!this.warned) {
         this.warned = true;

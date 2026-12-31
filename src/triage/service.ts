@@ -26,7 +26,7 @@ import {
 } from "./followup.js";
 import type { ClusterReader, ClusterReadData } from "../cluster-reader/tool.js";
 import { postPeerImages } from "../peers/images.js";
-import type { PeerImage } from "../peers/types.js";
+import type { PeerImage } from "../peers/contract.js";
 import { related, type ServiceOf } from "./group.js";
 import { CLAIM_MS, primaryClaim, type Incident, type Incidents, type MayJoin, type Member } from "./incidents.js";
 import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";

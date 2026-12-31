@@ -4,7 +4,7 @@ import type { ToolGuard } from "../agent/index.js";
 import type { LlmModels } from "../llm/models.js";
 import { JOB_CALLERS, type Config } from "../config/index.js";
 import type { McpHub } from "../mcp/index.js";
-import type { PeerConsult } from "../peers/ask-peer.js";
+import type { PeerConsult } from "../peers/contract.js";
 import { EXEC_TOOL, skillExecTool, type SkillExecutor } from "../sandbox/index.js";
 import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../skillpacks/index.js";
 import { RunManager, type SessionLock } from "./manager.js";

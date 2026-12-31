@@ -8,7 +8,7 @@ import { ModelUnavailableError, isRequestError } from "../llm/client.js";
 import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
-import type { PeerConsult, RunConsult } from "../peers/ask-peer.js";
+import type { PeerConsult, RunConsult } from "../peers/contract.js";
 import { endChatSpan, startChatSpan, ToolSpans, traceparentOf } from "../telemetry/spans.js";
 import { SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
 import { compactToBudget } from "./budget.js";
@@ -210,8 +210,8 @@ export class PiAgentRunner implements AgentRunner {
     // A run's own tool never shadows a shared one: two tools with one name would leave the guard unable to tell them apart.
     // `runTools` and peer tools are built from the run's soft deadline, so a run scoped tool stays inside its budget.
     const runTools = input.runTools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
-    const peerTools = consult?.tools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
-    const own = [...(input.tools ?? []), ...runTools, ...peerTools].filter((t) => {
+    const peerToolList = consult?.tools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
+    const own = [...(input.tools ?? []), ...runTools, ...peerToolList].filter((t) => {
       if (!taken.has(t.name)) {
         taken.add(t.name);
         return true;
@@ -221,6 +221,7 @@ export class PiAgentRunner implements AgentRunner {
     });
     const tools = [...shared, ...own];
     const names = new Set(tools.map((t) => t.name));
+    const peerToolNames = new Set(peerToolList.map((t) => t.name));
     const guard: ToolGuard = async (call) => {
       if (!names.has(call.name)) return { ok: false, reason: `unknown tool ${call.name}` };
       return o.guard ? o.guard({ ...call, packs }) : { ok: true };
@@ -300,7 +301,7 @@ export class PiAgentRunner implements AgentRunner {
       switch (ev.type) {
         case "tool_execution_start":
           stats.toolCalls++;
-          if (ev.toolName === "ask_peer") stats.peerCalls++;
+          if (peerToolNames.has(ev.toolName)) stats.peerCalls++;
           ctx.observer.toolStart?.({ id: ev.toolCallId, name: ev.toolName, args: ev.args });
           break;
         case "tool_execution_end": {

@@ -6,6 +6,8 @@ import type { TriageOutput } from "./output.js";
 import type { Lang } from "./render.js";
 import type { PhaseRecord } from "./service.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
+import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
+import { isRelayed } from "../replies/relayed.js";
 
 /** `@bot <anything but a triage command>` in a thread with a triage (src/entries/slack.ts). */
 export interface FollowUp {
@@ -214,7 +216,8 @@ export function threadHistory(messages: SlackMessageLike[], f: Pick<FollowUp, "t
     if (!m.ts || m.ts === f.threadTs || Number(m.ts) >= Number(f.ts) || skip(m)) continue;
     const text = plainSlack(messageText(m), f.botUserId).slice(0, TURN_CHARS);
     if (!text) continue;
-    if (m.user === f.botUserId) turns.push({ role: "assistant", content: text });
+    if (m.user === f.botUserId && isRelayed(m)) turns.push({ role: "user", content: fenceLateAnswer(cleanPeerText(text)) });
+    else if (m.user === f.botUserId) turns.push({ role: "assistant", content: text });
     else turns.push({ role: "user", content: `${m.user ? `@${m.user}` : "a bot"}: ${text}` });
   }
   return turns.slice(-HISTORY_TURNS);

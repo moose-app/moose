@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import type { CodeSkill, SkillAction, SkillContext } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
 import type { SlackMessage } from "../integrations/slack.js";
+import type { Arrival } from "../peers/contract.js";
 import type { FollowUp } from "../triage/followup.js";
 import { CHANGE_TRIGGERS, type CodeChanges } from "../code-changes/index.js";
 import { ADMISSION_TRIGGERS, ADMISSION_USAGE, parseAdmissionCommand, type AdmissionCommand } from "../admission/commands.js";
@@ -61,6 +62,11 @@ export interface Route {
   defaultFor?(c: RouteContext): boolean;
   /** `match` is the trigger's match when a trigger chose the route. */
   run(task: Task, c: RouteContext, match?: RegExpExecArray): Promise<void>;
+  /**
+   * Answers `task` again, now with what another team's agent says to it. False when no answer came of it: nothing was
+   * posted. Throws to be tried again.
+   */
+  goOn?(task: Task, c: RouteContext, a: Arrival): Promise<boolean>;
   /** Handle a button click; the returned text replaces the original message. */
   onAction?(action: SkillAction): Promise<string | undefined>;
 }

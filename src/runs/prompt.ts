@@ -1,5 +1,6 @@
 import { LANGUAGE_RULE } from "../lang.js";
 import { redact } from "../integrations/redact.js";
+import { fenceLateAnswer } from "../peers/text.js";
 import type { SkillPackIndex } from "../skillpacks/index.js";
 import type { RunInput } from "./types.js";
 
@@ -7,6 +8,17 @@ const TAGS = /<\/?\s*(history|turn|page_context|job_input|question|skill)\b/gi;
 /** Untrusted text cannot close our tags and smuggle in what looks like instructions. */
 const neutralize = (s: string) => s.replace(TAGS, (m) => m.replace("<", "‹"));
 const clean = (s: string) => neutralize(redact(s).text);
+
+const [LATE_OPEN, LATE_CLOSE] = fenceLateAnswer("\n").split("\n") as [string, string];
+/**
+ * A turn that is, whole, another agent's late answer in its fence: only what is inside is redacted, or a value that
+ * ends it (`token: x`) would take the closing tag along. Anything else that looks like a fence, as a log line or a
+ * message may, is ordinary text: what it is part of must be seen whole to be recognised as a secret.
+ */
+function cleanTurn(s: string): string {
+  const late = s.startsWith(LATE_OPEN) && s.endsWith(LATE_CLOSE);
+  return late ? LATE_OPEN + clean(s.slice(LATE_OPEN.length, -LATE_CLOSE.length)) + LATE_CLOSE : clean(s);
+}
 
 /**
  * System prompt of a run. It depends only on the bot name, the loaded packs, the entry packs and which data sources
@@ -66,7 +78,7 @@ export function systemPrompt(o: { botName: string; index: SkillPackIndex; entryP
 export function userPrompt(input: RunInput, now: Date): string {
   const parts: string[] = [];
   if (input.history?.length) {
-    const turns = input.history.map((t) => `<turn role="${t.role === "assistant" ? "assistant" : "user"}">\n${clean(t.content)}\n</turn>`);
+    const turns = input.history.map((t) => `<turn role="${t.role === "assistant" ? "assistant" : "user"}">\n${cleanTurn(t.content)}\n</turn>`);
     parts.push(`<history>\n${turns.join("\n")}\n</history>`);
   }
   const ctx = Object.fromEntries(Object.entries(input.context ?? {}).filter(([, v]) => v !== null && v !== undefined));

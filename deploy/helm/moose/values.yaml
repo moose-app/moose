@@ -269,14 +269,22 @@ service:
   o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
 
 # The relay peers dial out to (docs/design/015 §5.3), its own Service and optional Ingress (templates/peer-relay.yaml;
-# rendered when any config.peers entry's state is not off, or config.clusterReaders.clusters, config.jobQueue.runners or an executor in config.actions is set). The edge needs a proxy read timeout of at least 30 s (a pull
-# holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post answers.
-# Cluster readers (docs/design/020), action executors (docs/actions.md) and job runners (docs/design/019) use it too: their sources belong on the allowlist.
+# rendered when any config.peers entry's state is not off, or config.clusterReaders.clusters, config.jobQueue.runners, an
+# executor in config.actions or peerRelay.extensionPaths is set). The edge needs a proxy read timeout of at least 30 s
+# (a pull holds up to 20 s), a source allowlist and a per-key rate limit: a stolen peer key can pull tasks and post
+# answers. Cluster readers (docs/design/020), action executors (docs/actions.md), job runners (docs/design/019) and
+# extensions use it too: their sources belong on the allowlist.
 # With job runners the edge must take request bodies of 16 MB on /runners/v1/ (ingress-nginx, 1 MB by default:
 # nginx.ingress.kubernetes.io/proxy-body-size: 16m).
 peerRelay:
   service:
     port: 80
+  # Path prefixes that an extension in the image serves on the relay port (docs/design/026-extensions.md), e.g.
+  # [/example/v1/], each matching ^/[a-z][a-z0-9-]*/v[0-9]+/$. When not empty the relay port opens, each path is added
+  # to the relay Ingress, and networkPolicy.peerRelay is required. The relay's built-in paths (/peers/v1/, /clusters/v1/,
+  # /runners/v1/, /executors/v1/, /connectors/v1/) open with their own config; /peers/v1/ here lists it without a peer,
+  # and it is never listed twice.
+  extensionPaths: []
   ingress:
     enabled: false
     className: ""
@@ -296,8 +304,8 @@ networkPolicy:
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: openobserve }
   # Peers of the relay port, e.g. the edge or the peers' egress: [{ namespaceSelector: {...}, podSelector: {...} }].
-  # Required while any peer's state is not off or a cluster reader is configured (add the readers' sources): an empty
-  # list would block them all.
+  # Required while any peer's state is not off, a cluster reader, action executor, job runner or connector is
+  # configured, or peerRelay.extensionPaths is set (add their sources): an empty list would block them all.
   peerRelay: []
   # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab, unless config.gitlab.via is set
   # and GitLab does not post here directly.

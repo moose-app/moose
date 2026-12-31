@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CHAT_CONSULT_NOTE, CONSULT_NOTE, createPeerConsult, type PeerLedger } from "../src/peers/ask-peer.js";
+import { CHAT_CONSULT_NOTE, CONSULT_NOTE, createPeerConsult } from "../src/peers/ask-peer.js";
+import type { PeerLedger } from "../src/peers/contract.js";
 import type { ConsultPeer, Delegator, PeerCall, PeerOutcome } from "../src/peers/delegator.js";
 
 const peers: ConsultPeer[] = [

@@ -2,7 +2,7 @@ import pino from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { postPeerImages } from "../src/peers/images.js";
-import type { PeerImage } from "../src/peers/types.js";
+import type { PeerImage } from "../src/peers/contract.js";
 import type { Notifier } from "../src/task.js";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
