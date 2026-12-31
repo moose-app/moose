@@ -18,8 +18,8 @@ import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { MAX_JOB_ATTEMPTS } from "../src/store/jobs.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
-import { cause } from "../src/sessions/cause.js";
-import { SessionErased, type SessionLog } from "../src/sessions/log.js";
+import { cause, SessionErased } from "../src/sessions/cause.js";
+import type { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 import { sessionKey } from "../src/store/sessions.js";
@@ -39,7 +39,9 @@ describe("the session log's switch", () => {
   it("is off by default and needs the database when on", () => {
     expect(load("bot: { name: moose }").sessionLog.enabled).toBe(false);
     expect(() => load("sessionLog: { enabled: true }")).toThrow(/needs database/);
-    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog.enabled).toBe(true);
+    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog).toEqual({ enabled: true, runs: "off" });
+    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true, runs: off }").sessionLog.runs).toBe("off");
+    expect(() => load("sessionLog: { runs: record }")).toThrow(/needs sessionLog.enabled/);
   });
 });
 

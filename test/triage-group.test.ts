@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { inboxRun } from "../src/inbox/context.js";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
+import { inboxRun, Interrupted, type InboxRun } from "../src/inbox/context.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
@@ -613,6 +613,41 @@ llm:
       }
       expect(runs.inputs).toHaveLength(1);
     });
+  });
+
+  it("keeps the incident of a triage that is interrupted, for when its event is handled again", async () => {
+    const runs = fakeRuns();
+    const release = hold(runs, 1);
+    const submit = runs.submit.bind(runs);
+    runs.submit = (input, observer) => {
+      const r = submit(input, observer);
+      if (r.ok && runs.inputs.length === 1) Object.assign(r.run, { result: r.run.result.then((x) => ({ ...x, state: "cancelled", errorType: "interrupted" })) });
+      return r;
+    };
+    const s = service(runs);
+    const [a, b] = [event("A24", { host: "h33" }), event("B24", { host: "h33" }, 30)];
+    const handle = async () => {
+      const ctx: InboxRun = { owner: "Ev1", team: "T1", signal: new AbortController().signal, write: (fn) => db.transaction(fn), replies: 0, pending: new Set() };
+      await inboxRun.run(ctx, () => s.t.onAlert(a));
+      return ctx;
+    };
+    const first = await handle();
+    await expect.poll(() => runs.inputs.length).toBe(1);
+    await s.t.onAlert(b);
+    await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+    release();
+    await Promise.allSettled([...first.pending]);
+    expect(first.failed).toBeInstanceOf(Interrupted);
+    expect(runs.inputs).toHaveLength(1);
+    // Another Pod looks for what a lost one left.
+    expect(await s.incidents.stranded()).toEqual({ disband: [], refresh: [] });
+    const again = await handle();
+    await Promise.allSettled([...again.pending]);
+    expect(await s.t.drain(5000)).toBe(true);
+    expect(again.failed).toBeUndefined();
+    expect(runs.inputs.map((i) => [ctx(i).alert.name, i.phase])).toEqual([["A24", "first_look"], ["A24", "first_look"], ["A24", "full"]]);
+    expect(s.thread(a)).toHaveLength(1);
+    expect(s.thread(a)[0]).toContain("B24");
   });
 
   it("does not join an incident whose reply a restart lost, and joins a newer one", async () => {

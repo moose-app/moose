@@ -4,6 +4,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, str } from "@earendil-works/pi-schema";
 import { parse } from "yaml";
 import { z } from "zod";
+import { repeatable } from "../agent/parts.js";
 
 // Headers the executor never injects a credential into.
 const HOP_HEADERS = new Set(["host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "proxy-authorization", "proxy-connection"]);
@@ -416,5 +417,5 @@ export function skillPackTools(index: SkillPackIndex): AgentTool<any>[] {
       return text(content);
     },
   };
-  return [readSkill, readRef] as AgentTool<any>[];
+  return [repeatable(readSkill), repeatable(readRef)] as AgentTool<any>[];
 }

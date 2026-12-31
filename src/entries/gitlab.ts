@@ -9,8 +9,8 @@ import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } f
 import { PermanentError, type Handler } from "../inbox/worker.js";
 import { answerLang } from "../lang.js";
 import type { GitlabBody, GitlabTarget } from "../replies/gitlab.js";
-import { cause, type Cause } from "../sessions/cause.js";
-import { SessionErased, type SessionLog } from "../sessions/log.js";
+import { cause, SessionErased, type Cause } from "../sessions/cause.js";
+import type { SessionLog } from "../sessions/log.js";
 import { membersOf } from "../sessions/places.js";
 import type { Audience } from "../sessions/visibility.js";
 import type { Transactor, Tx } from "../store/index.js";

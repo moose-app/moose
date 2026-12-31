@@ -11,3 +11,11 @@ export interface Cause {
 }
 
 export const cause = new AsyncLocalStorage<Cause>();
+
+/** What was asked has been deleted with its session: it is not to be worked on. */
+export class SessionErased extends Error {
+  constructor() {
+    super("the session's content was deleted after this was asked");
+    this.name = "SessionErased";
+  }
+}

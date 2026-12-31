@@ -33,11 +33,12 @@ import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js
 import { evidenceUrl, type Shortener } from "./links.js";
 import type { TriageObserver } from "./observer.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
-import { inboxRun } from "../inbox/context.js";
-import { cause, type Cause } from "../sessions/cause.js";
-import { erasedNotice, SessionErased, type SessionLog } from "../sessions/log.js";
+import { inboxRun, Interrupted } from "../inbox/context.js";
+import { cause, SessionErased, type Cause } from "../sessions/cause.js";
+import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
+import { startRun } from "../sessions/run.js";
 import { sessionKey } from "../store/sessions.js";
 import { FIRING_TTL_MS, isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
 import {
@@ -500,7 +501,10 @@ export class TriageService {
   }
 
   private background(p: Promise<void>, ctx: object): void {
-    const tracked = p.catch((err: unknown) => this.o.log.error({ err, ...ctx }, "triage failed"));
+    const tracked = p.catch((err: unknown) => {
+      if (err instanceof Interrupted) return this.o.log.info({ ...ctx, why: err.message }, "triage interrupted; its event is handled again");
+      this.o.log.error({ err, ...ctx }, "triage failed");
+    });
     this.inflight.add(tracked);
     inboxRun.getStore()?.pending.add(tracked);
     void tracked.finally(() => this.inflight.delete(tracked));
@@ -865,7 +869,7 @@ export class TriageService {
     const latest = answered ? ((await this.o.state.memory(o.firing)) ?? memory) : memory;
     if (answered) {
       // Only its own entries: the ones before them are the memory it started from.
-      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap(), answered.ledger.clusterReads()));
+      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().filter((x) => !memory.evidence.includes(x)), answered.ledger.folderMap(), answered.ledger.clusterReads()));
     }
     const shown = answered
       ? renderFollowUp({
@@ -1159,7 +1163,7 @@ export class TriageService {
     const lang = this.langOf(e.channel);
     const end: Omit<TriageSpanOutcome, "threads"> = { outcome: "failed", phases: {}, input: "", captureContent: this.o.captureContent ?? false };
     let threads = 0;
-    let letGo: (() => Promise<void>) | undefined;
+    let letGo: ((release?: boolean) => Promise<void>) | undefined;
     // Only O2's own posts are grouped: never a request, a follow-up or an alert split out.
     let leads = run.incidentId;
     try {
@@ -1265,16 +1269,22 @@ export class TriageService {
       const fullLedger = new Ledger(orgOf);
       const fullNotes = [...notesFor(groups, joined), ...(grouped.length ? [INCIDENT_NOTE] : []), ...(this.o.proposals ? [PROPOSE_NOTE] : [])];
       const proposals = this.o.proposals;
-      const propose =
+      const propose: RunInput["runTools"] =
         proposals &&
-        proposeTool(proposals, {
-          channel: e.channel,
-          threadTs: e.ts,
-          requester: run.requestedBy ?? "triage",
-          clusters: groups.flatMap((g) => (g.labels.cluster ? [g.labels.cluster] : [])),
-          ledger: fullLedger,
-          ...(e.identity === "o2" && { alert: { org: e.org, baseUrl: e.baseUrl, alertId: e.alertId, name: e.alertName, groups: groups.slice(0, MODEL_GROUPS).map((g) => (g.labels.group_key === g.groupKey ? {} : g.labels)) } }),
-        });
+        ((part) => [
+          proposeTool(
+            proposals,
+            {
+              channel: e.channel,
+              threadTs: e.ts,
+              requester: run.requestedBy ?? "triage",
+              clusters: groups.flatMap((g) => (g.labels.cluster ? [g.labels.cluster] : [])),
+              ledger: fullLedger,
+              ...(e.identity === "o2" && { alert: { org: e.org, baseUrl: e.baseUrl, alertId: e.alertId, name: e.alertName, groups: groups.slice(0, MODEL_GROUPS).map((g) => (g.labels.group_key === g.groupKey ? {} : g.labels)) } }),
+            },
+            part,
+          ),
+        ]);
       const full = await this.phase(
         {
           ...base,
@@ -1290,7 +1300,7 @@ export class TriageService {
         ids,
         as("full"),
         {},
-        { ledger: fullLedger, ...(propose && { tools: () => () => [propose] }) },
+        { ledger: fullLedger, ...(propose && { runTools: propose }) },
       );
       if (full) {
         phases.full = full.record;
@@ -1391,7 +1401,8 @@ export class TriageService {
       letGo = undefined;
       if (leads) this.background(this.disband(leads, firing), { firing });
     } finally {
-      await letGo?.();
+      // An event that is handled again leads its incident still: a sweep before that would triage the other alerts alone.
+      await letGo?.(inboxRun.getStore()?.failed === undefined);
       endTriageSpan(span, { ...end, threads });
     }
   }
@@ -1480,18 +1491,18 @@ export class TriageService {
     }
   }
 
-  /** Claims the incident for `owner` and renews the claim until the returned call, which releases it. */
-  private async hold(id: string, owner: string): Promise<() => Promise<void>> {
+  /** Claims the incident for `owner` and renews the claim until the returned call, which releases it, or lets it run out. */
+  private async hold(id: string, owner: string): Promise<(release?: boolean) => Promise<void>> {
     const incidents = this.o.incidents!;
     const warn = (err: unknown) => this.o.log.warn({ err, incident: id }, "triage: incident claim not kept");
     let last: Promise<unknown> = incidents.claim(id, owner, CLAIM_MS).catch(warn);
     await last;
     const beat = setInterval(() => (last = last.then(() => incidents.claim(id, owner, CLAIM_MS)).catch(warn)), CLAIM_MS / 3).unref();
-    return async () => {
+    return async (release = true) => {
       clearInterval(beat);
       // A renewal still in flight would take the claim again after the release.
       await last;
-      await incidents.release(id, owner).catch(warn);
+      if (release) await incidents.release(id, owner).catch(warn);
     };
   }
 
@@ -1837,7 +1848,8 @@ export class TriageService {
 
   /**
    * One run with its own ledger (after `prior`'s entries, which the answer may cite too); undefined when it couldn't
-   * be submitted (queue full, shutting down). SessionErased when its session's content was deleted after it was asked.
+   * be submitted (queue full, shutting down). SessionErased when its session's content was deleted after it was asked,
+   * Interrupted when its inbox event is to be handled again.
    */
   private async phase(
     input: RunInput,
@@ -1845,22 +1857,23 @@ export class TriageService {
     ctx: { firing: string; record: string },
     as: RunAs,
     prior: ConstructorParameters<typeof Ledger>[1] = {},
-    opts: { refused?: (why: string) => void; tools?: () => RunInput["runTools"]; ledger?: Ledger } = {},
+    { runTools, ...opts }: { refused?: (why: string) => void; runTools?: NonNullable<RunInput["runTools"]>; ledger?: Ledger } = {},
   ): Promise<PhaseRun | undefined> {
     const ledger = opts.ledger ?? new Ledger(orgOf, prior);
-    const runTools = opts.tools?.();
     const at = await this.logged(as.thread);
-    const recorded =
-      at && (await this.o.sessionLog!.start({ name: as.name, work: "triage", route: as.route, ...(input.phase && { phase: input.phase }), ...(as.askedBy && { askedBy: as.askedBy }), ...at, private: false }));
-    const submitted = this.o.runs.submit({ ...input, ...(runTools && { runTools }), annotateTool: ledger.annotate }, { toolEnd: (c) => ledger.record(c) });
+    const submitted = await startRun({
+      runs: this.o.runs,
+      log: this.o.sessionLog,
+      spec: at && { name: as.name, work: "triage", route: as.route, ...(input.phase && { phase: input.phase }), ...(as.askedBy && { askedBy: as.askedBy }), ...at, private: false },
+      input: { ...input, ...(runTools && { runTools }), annotateTool: ledger.annotate, keep: { save: ledger.save, restore: ledger.restore } },
+      observer: { toolEnd: (c) => ledger.record(c) },
+    });
     if (!submitted.ok) {
       this.o.log.warn({ ...ctx, phase: input.phase, sessionId: input.sessionId, code: submitted.code, why: submitted.message }, "triage run not started");
       opts.refused?.(submitted.message);
-      await this.o.sessionLog?.notStarted(recorded);
       return undefined;
     }
-    const r = await submitted.run.result;
-    await this.o.sessionLog?.finish(recorded, r);
+    const r = await submitted.result;
     const record: PhaseRecord = {
       runId: r.id,
       ...(r.traceId && { traceId: r.traceId }),

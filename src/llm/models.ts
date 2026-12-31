@@ -44,11 +44,15 @@ export class ModelPolicy {
 
   /**
    * Undefined when every model of the chain is unavailable; the caller degrades. With `vision`, only models that
-   * take images are considered, and `skip` leaves models out. The lease is the call's slot
-   * on the model's breaker: report the call's outcome on it once, with `success()`, `failure()` or `release()`.
+   * take images are considered, `skip` leaves models out, and `first` is asked before the rest: the model a run was on.
+   * The lease is the call's slot on the model's breaker: report the call's outcome on it once, with `success()`,
+   * `failure()` or `release()`.
    */
-  pick(chain: string, o: { vision?: boolean; skip?: readonly LlmModel[] } = {}): { step: ChainStep; lease: Lease } | undefined {
-    for (const step of this.chains[chain]!) {
+  pick(chain: string, o: { vision?: boolean; skip?: readonly LlmModel[]; first?: { provider: string; id: string } } = {}): { step: ChainStep; lease: Lease } | undefined {
+    const { first } = o;
+    const wasOn = (s: ChainStep) => s.model.provider === first?.provider && s.model.id === first.id;
+    const steps = this.chains[chain]!;
+    for (const step of first ? [...steps.filter(wasOn), ...steps.filter((s) => !wasOn(s))] : steps) {
       if (o.vision && !step.model.input.includes("image")) continue;
       if (o.skip?.includes(step.model)) continue;
       const lease = step.breaker.acquire();

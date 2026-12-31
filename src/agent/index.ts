@@ -1,5 +1,5 @@
 export { EXECUTED_ARGS, executedArgs, RESULT_DATA, resultData, SPAN_ATTRIBUTES, spanAttributes } from "./executed.js";
-import { Agent, type AgentTool, type BeforeToolCallResult, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentEvent, type AgentTool, type BeforeToolCallResult, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Config, Effort } from "../config/index.js";
 import type { Decision } from "../guardrails/policy.js";
 import { endChatSpan, startChatSpan, ToolSpans, type ChatRequest } from "../telemetry/spans.js";
@@ -32,7 +32,7 @@ export function toolOutput(result: unknown): string {
 }
 
 /** One `execute_tool` span per tool call of `agent`; denials are reported through the returned spans' `denied`. */
-export function traceToolCalls(agent: Pick<Agent, "subscribe">, spans: ToolSpans): void {
+export function traceToolCalls(agent: { subscribe(listener: (ev: AgentEvent) => void): unknown }, spans: ToolSpans): void {
   agent.subscribe((ev) => {
     if (ev.type === "tool_execution_start") spans.start({ id: ev.toolCallId, name: ev.toolName, args: ev.args });
     else if (ev.type === "tool_execution_end") {

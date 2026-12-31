@@ -12,10 +12,12 @@ import { REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackReader } from ".
 import type { Route, RouteContext } from "./routes.js";
 import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
 import { ASKER_EVENT, holdsAskerData, isRelayed } from "../replies/relayed.js";
-import { inboxRun } from "../inbox/context.js";
-import { erasedNotice, SessionErased, type SessionLog } from "../sessions/log.js";
+import { inboxRun, Interrupted } from "../inbox/context.js";
+import { SessionErased } from "../sessions/cause.js";
+import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
+import { startRun } from "../sessions/run.js";
 import { LeaseLost } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 
@@ -243,12 +245,9 @@ export function agentRoute(
         ...(spec.chain && { chain: spec.chain }),
         mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
       };
-      const recorded = at && (await log!.start({ name: "answer", work: "chat", route: name, askedBy: task.actor.id, ...at, private: privateReply || askerData }));
-      const submitted = runs.submit(input);
+      const submitted = await startRun({ runs, log, spec: at && { name: "answer", work: "chat", route: name, askedBy: task.actor.id, ...at, private: privateReply || askerData }, input });
       if (!submitted.ok) {
-        await log?.notStarted(recorded);
         deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
-        if (arrival && submitted.code !== "rate_limited") throw new Error("the bot is restarting");
         return await sorry(
           submitted.code === "rate_limited"
             ? `You've reached the limit of questions per hour; try again in about ${Math.ceil(submitted.retryAfterSec / 60)} min.`
@@ -258,13 +257,9 @@ export function agentRoute(
       if (task.triggerTs && !arrival) {
         await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
       }
-      const r = await submitted.run.result;
-      await log?.finish(recorded, r);
+      const r = await submitted.result;
       deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls, peerCalls: r.peerCalls ?? 0 }, "agent route answered");
-      if (arrival && r.state !== "done" && r.state !== "budget_exhausted") {
-        if (r.errorType === "interrupted") throw new Error("the run was interrupted: the bot is restarting");
-        return false;
-      }
+      if (arrival && r.state !== "done" && r.state !== "budget_exhausted") return false;
       const peerImages = r.peerImages ?? [];
       // Slack cannot attach files to an ephemeral message; the agent's tool already told the model its images cannot be shown here.
       const said = spec.requester ? neutralizeLinks(r.answer, spec.linkHosts) : r.answer;
@@ -290,8 +285,8 @@ export function agentRoute(
         if (!arrival) await say(erasedNotice(task.text));
         return true;
       }
-      // Another Pod has the request by now, and answers it.
-      if (arrival || err instanceof LeaseLost) throw err;
+      // Another Pod has the request by now, or will: it answers.
+      if (arrival || err instanceof LeaseLost || err instanceof Interrupted) throw err;
       deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
       await say("Something went wrong handling that. It has been logged.").catch(() => {});
       return false;

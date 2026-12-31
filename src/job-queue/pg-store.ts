@@ -1,6 +1,7 @@
 import { pgTx } from "../db/index.js";
 import { jsonb } from "../db/json.js";
-import { SessionErased, type SessionLog } from "../sessions/log.js";
+import { SessionErased } from "../sessions/cause.js";
+import type { SessionLog } from "../sessions/log.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
 

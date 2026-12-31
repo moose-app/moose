@@ -61,6 +61,39 @@ describe("RunManager", () => {
     await run.result;
   });
 
+  it("ends a run as interrupted, waiting or running, when the event it is for is taken away", async () => {
+    const { runner, pending } = controlled();
+    const m = manager(runner, { concurrency: 1 });
+    const event = new AbortController();
+    const both = ["s1", "s2"].map((s) => m.submit(q(s), {}, { signal: event.signal }));
+    await tick();
+    expect(pending).toHaveLength(1);
+    event.abort();
+    for (const r of both) expect(r.ok && (await r.run.result)).toMatchObject({ state: "cancelled", errorType: "interrupted" });
+    const late = m.submit(q("s3"), {}, { signal: event.signal });
+    expect(late.ok && (await late.run.result)).toMatchObject({ state: "cancelled", errorType: "interrupted" });
+    expect(m.stats()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it("gives a run that goes on the time it has left, and does not count it for its asker again", async () => {
+    const { runner, pending } = controlled();
+    const m = manager(runner, { perUserPerHour: 1, wallClockSec: { o2: 0.2, slack: 360, job: 600, triage: 600 }, finalReserveSec: 0.05 });
+    const journal = { before: { system: { role: "system" as const, content: "", timestamp: 0 }, steps: [], activeMs: 100 }, add: async () => undefined, restart: async () => {} };
+    expect(m.submit(q("s1", { user: "u" })).ok).toBe(true);
+    const at = Date.now();
+    const r = m.submit(q("s2", { user: "u" }), {}, { journal });
+    await tick();
+    const { budget, startedAt } = pending[1]!.ctx;
+    expect(startedAt! - at).toBeLessThan(-90);
+    expect(budget.softDeadline - startedAt!).toBe(150);
+    const res = r.ok && (await r.run.result);
+    expect(res).toMatchObject({ errorType: "deadline" });
+    expect(Date.now() - at).toBeLessThan(180);
+    // Of both parts.
+    expect(res && res.durationMs).toBeGreaterThanOrEqual(195);
+    pending[0]!.finish(ok());
+  });
+
   it("moves a run through queued → running → done and reports it", async () => {
     const { runner, pending } = controlled();
     const m = manager(runner);

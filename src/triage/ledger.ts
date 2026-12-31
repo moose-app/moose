@@ -3,6 +3,7 @@ import { covers } from "../cluster-reader/schema.js";
 import { type ClusterReadData, clusterReadData, K8S_TOOL } from "../cluster-reader/tool.js";
 import { splitToolName } from "../guardrails/tools.js";
 import type { PeerLedger } from "../peers/contract.js";
+import type { Json } from "../store/index.js";
 
 /** The gaps that none of `reads` includes. */
 export const uncovered = (gaps: readonly ClusterReadData[], reads: readonly ClusterReadData[]): ClusterReadData[] =>
@@ -32,6 +33,12 @@ export interface Evidence {
   peer?: { name: string; displayName: string; skill: string; taskId: string; durationMs: number };
 }
 
+/** What a call added to a ledger, as a run's log keeps it. */
+interface Saved {
+  evidence: Evidence[];
+  read?: ClusterReadData;
+}
+
 /** Most entries a run gets; later calls are not numbered, so the answer can't cite past what is shown. */
 const MAX_ENTRIES = 60;
 
@@ -50,6 +57,9 @@ export class Ledger implements PeerLedger {
   /** k8s_read's gaps that no later call has covered, and the reads that returned data. */
   private gaps: ClusterReadData[] = [];
   private reads: ClusterReadData[] = [];
+  private readBy = new Map<string, ClusterReadData>();
+  /** Peers' answers that no `save` has had yet: they come without the id of their call. */
+  private answers: Evidence[] = [];
 
   /**
    * @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed).
@@ -96,7 +106,7 @@ export class Ledger implements PeerLedger {
     if (this.added >= MAX_ENTRIES) return undefined;
     const id = `E${this.next++}`;
     this.added++;
-    this.list.push({
+    const answer: Evidence = {
       id,
       server: `peer:${e.peer}`,
       tool: e.skill,
@@ -104,26 +114,59 @@ export class Ledger implements PeerLedger {
       trust: "agent",
       peer: { name: e.peer, displayName: e.displayName, skill: e.skill, taskId: e.taskId, durationMs: e.durationMs },
       output: e.output,
-    });
+    };
+    this.list.push(answer);
+    this.answers.push(answer);
     return id;
   }
+
+  /** RunInput.keep: what the call added. The tool that asks peers runs alone, so an answer since the last call is its. */
+  save = (callId: string): Json | undefined => {
+    const own = this.byCall.get(callId);
+    const read = this.readBy.get(callId);
+    const evidence = [...(own ? [own] : []), ...this.answers.splice(0)];
+    return evidence.length > 0 || read ? ({ evidence, ...(read && { read }) } satisfies Saved as unknown as Json) : undefined;
+  };
+
+  restore = (saved: readonly Json[]): void => {
+    for (const { evidence, read } of saved as unknown as Saved[]) {
+      // Under the number the model saw: the memory before it may have grown meanwhile.
+      const ids = evidence.map((e) => e.id);
+      this.list = [...this.list.filter((e) => !ids.includes(e.id)), ...evidence];
+      this.next = Math.max(this.next, ...ids.map((id) => Number(id.slice(1)) + 1));
+      this.added += evidence.length;
+      for (const e of evidence) this.learn(e);
+      if (read) this.covered(read);
+    }
+  };
 
   /** RunObserver.toolEnd: keeps what the call returned with its entry, and the folders ListAlerts named. */
   record(end: { id: string; name?: string; output: string; data?: unknown }): void {
     const read = end.name === K8S_TOOL ? clusterReadData(end.data) : undefined;
-    if (read?.noData) this.gaps.push(read);
-    else if (read) {
-      this.reads.push(read);
-      this.gaps = uncovered(this.gaps, [read]);
+    if (read) {
+      this.readBy.set(end.id, read);
+      this.covered(read);
     }
     const e = this.byCall.get(end.id);
     if (!e) return;
     e.output = end.output;
-    if (e.tool === "ListAlerts") {
-      const items = listedAlerts(end.output);
-      for (const a of items) this.folders.set(a.alert_id, a.folder_id);
-      if (items.length === 1) e.alertId = items[0]!.alert_id;
+    this.learn(e);
+  }
+
+  private covered(read: ClusterReadData): void {
+    if (read.noData) this.gaps.push(read);
+    else {
+      this.reads.push(read);
+      this.gaps = uncovered(this.gaps, [read]);
     }
+  }
+
+  /** The folders a ListAlerts result names. */
+  private learn(e: Evidence): void {
+    if (e.tool !== "ListAlerts" || !e.output) return;
+    const items = listedAlerts(e.output);
+    for (const a of items) this.folders.set(a.alert_id, a.folder_id);
+    if (items.length === 1) e.alertId = items[0]!.alert_id;
   }
 
   /** Clusters a k8s_read call got no data from, whatever the answer says about it: the reply names them. */

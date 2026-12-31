@@ -4,6 +4,7 @@ import type { Span } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { endRunSpan, spanTraceId, startRunSpan, withSpan } from "../telemetry/spans.js";
 import { contextPackage, notice, type DegradeReason } from "./degrade.js";
+import type { RunJournal } from "./journal.js";
 import { RateLimiter, limitKey } from "./limits.js";
 import {
   RunAbort,
@@ -61,6 +62,13 @@ export interface SessionLock {
   releaseAll(): Promise<void>;
 }
 
+export interface SubmitOptions {
+  /** Ends the run as `interrupted` when it aborts. */
+  signal?: AbortSignal;
+  /** Where the run stores its transcript. With `before` it goes on: it was counted for its asker's rate limit already, and has the time that is left. */
+  journal?: RunJournal;
+}
+
 export type SubmitResult =
   | { ok: true; run: RunHandle }
   | { ok: false; code: "rate_limited"; message: string; retryAfterSec: number }
@@ -80,6 +88,7 @@ interface Run {
   id: string;
   input: RunInput;
   observer: RunObserver;
+  journal?: RunJournal;
   state: RunState;
   controller: AbortController;
   enqueuedAt: number;
@@ -157,12 +166,12 @@ export class RunManager {
     return { running: this.pooledRunning(), queued: this.queue.filter((r) => this.pooled(r) && !r.locking).length };
   }
 
-  submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
+  submit(input: RunInput, observer: RunObserver = {}, { signal, journal }: SubmitOptions = {}): SubmitResult {
     if (this.draining) return { ok: false, code: "shutting_down", message: notice("shutting_down", input.question) };
     const key = limitKey(input);
     const exempt = this.exempt.has(key);
     // Self-limited sources are not rate limited either, but are not "exempt users" in the logs.
-    const taken = exempt || this.selfLimited.has(input.source) ? { ok: true as const } : this.limiter.take(key);
+    const taken = exempt || journal?.before || this.selfLimited.has(input.source) ? { ok: true as const } : this.limiter.take(key);
     if (!taken.ok) {
       const retryAfterSec = Math.ceil(taken.retryAfterMs / 1000);
       return { ok: false, code: "rate_limited", message: `rate limit: ${this.o.perUserPerHour} runs per hour`, retryAfterSec };
@@ -178,6 +187,7 @@ export class RunManager {
       id,
       input: stamped,
       observer: safeObserver(observer, this.o.log),
+      ...(journal && { journal }),
       state: "queued",
       controller: new AbortController(),
       enqueuedAt: this.now(),
@@ -187,6 +197,14 @@ export class RunManager {
       result,
     };
     this.queue.push(run);
+    if (signal) {
+      const interrupt = () => void this.cancel(run, new RunAbort("interrupted", "interrupted"));
+      if (signal.aborted) queueMicrotask(interrupt);
+      else {
+        signal.addEventListener("abort", interrupt, { once: true });
+        void result.then(() => signal.removeEventListener("abort", interrupt));
+      }
+    }
     this.schedule();
     return {
       ok: true,
@@ -236,7 +254,7 @@ export class RunManager {
     const finished = await Promise.race([pending().then(() => true as const), timedOut]);
     clearTimeout(timer);
     if (finished) return true;
-    for (const r of this.running.values()) r.controller.abort(new RunAbort("shutdown", "shutting down"));
+    for (const r of this.running.values()) r.controller.abort(new RunAbort("interrupted", "shutting down"));
     // Runners honour the signal; do not hang shutdown on one that does not.
     await Promise.race([pending(), new Promise((r) => setTimeout(r, 5000).unref())]);
     return false;
@@ -245,7 +263,8 @@ export class RunManager {
   private cancel(run: Run, why: RunAbort): boolean {
     if (run.state === "queued") {
       this.dequeue(run);
-      this.finish(run, { state: "cancelled", answer: notice("cancelled", run.input.question), reason: why.message, errorType: "cancelled", ...ZERO });
+      const kind = why.kind === "interrupted" ? "interrupted" : "cancelled";
+      this.finish(run, { state: "cancelled", answer: notice(kind, run.input.question), reason: why.message, errorType: kind, ...ZERO });
       this.schedule();
       return true;
     }
@@ -353,7 +372,9 @@ export class RunManager {
     // Tool calls end by the credential deadline (the soft deadline); the final answer needs no credential.
     const cd = input.credentialDeadline;
     const wallMs = cd ? Math.min(configuredMs, cd.at - run.startedAt + reserveMs) : configuredMs;
-    run.timer = setTimeout(() => run.controller.abort(new RunAbort("deadline", "wall clock exceeded")), wallMs);
+    // Every part of a run that went on together gets the time of one.
+    const beganAt = run.startedAt - this.spent(run);
+    run.timer = setTimeout(() => run.controller.abort(new RunAbort("deadline", "wall clock exceeded")), Math.max(0, beganAt + wallMs - run.startedAt));
     run.controller.signal.addEventListener(
       "abort",
       () => {
@@ -382,8 +403,10 @@ export class RunManager {
     const ctx = {
       runId: run.id,
       signal: run.controller.signal,
-      budget: { maxSteps, softDeadline: run.startedAt + wallMs - reserveMs, maxInputTokens: this.o.maxInputTokens },
+      budget: { maxSteps, softDeadline: beganAt + wallMs - reserveMs, maxInputTokens: this.o.maxInputTokens },
       observer: run.observer,
+      startedAt: beganAt,
+      ...(run.journal && { journal: run.journal }),
     };
     // Defer so a runner that throws synchronously still goes through the same path.
     void Promise.resolve()
@@ -394,10 +417,15 @@ export class RunManager {
       );
   }
 
+  /** The time the run had used before it came to this Pod. */
+  private spent(run: Run): number {
+    return run.journal?.before?.activeMs ?? 0;
+  }
+
   private fromOutcome(run: Run, out: RunOutcome): Finished {
     if (out.state !== "cancelled") return out;
     const why = run.controller.signal.reason;
-    const kind = why instanceof RunAbort && why.kind === "shutdown" ? "interrupted" : "cancelled";
+    const kind = why instanceof RunAbort && why.kind === "interrupted" ? "interrupted" : "cancelled";
     return {
       ...out,
       answer: out.answer || notice(kind, run.input.question),
@@ -410,7 +438,7 @@ export class RunManager {
     const partial: typeof ZERO & RunError["partial"] = { ...ZERO, ...(err instanceof RunError ? err.partial : {}) };
     const why = run.controller.signal.reason;
     if (run.controller.signal.aborted && why instanceof RunAbort && why.kind !== "deadline") {
-      const kind = why.kind === "shutdown" ? "interrupted" : "cancelled";
+      const kind = why.kind === "interrupted" ? "interrupted" : "cancelled";
       return { ...partial, state: "cancelled", answer: notice(kind, run.input.question), reason: why.message, errorType: kind };
     }
     const degradeKind: DegradeReason =
@@ -440,7 +468,7 @@ export class RunManager {
       id: run.id,
       sessionId: run.input.sessionId,
       ...(traceId && { traceId }),
-      durationMs: this.now() - (run.startedAt ?? run.enqueuedAt),
+      durationMs: this.now() - (run.startedAt ?? run.enqueuedAt) + this.spent(run),
     };
     // One summary line per run (§15): enough to chart volume, cost and outcomes from the logs.
     this.o.log?.info(

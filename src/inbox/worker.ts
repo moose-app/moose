@@ -3,6 +3,7 @@ import { redact } from "../integrations/redact.js";
 import { DatabaseUnavailable } from "../db/tx.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent, SessionLease } from "../store/inbox.js";
+import { Interrupted } from "./context.js";
 import type { InboxStats } from "./pg.js";
 
 // Works the inbox (docs/design/019 §1): a lease per session, its oldest waiting events of one kind as one run. A run happens
@@ -48,8 +49,8 @@ export interface Handler {
   backoffMs?: number[];
   /**
    * Throw to retry (MAX_RETRIES times or `backoffMs`, with backoff; an error's `retryAfterMs` lengthens the wait),
-   * PermanentError to give up. A returned function writes in the transaction that completes the events: both happen or
-   * neither does.
+   * PermanentError to give up, Interrupted to hand the events back when this Pod stops. A returned function writes in
+   * the transaction that completes the events: both happen or neither does.
    */
   run(batch: Batch): Promise<void | ((tx: Tx) => Promise<void>)>;
   /** Tells the owner, in the transaction that declares the events dead. */
@@ -305,7 +306,7 @@ export class InboxWorker {
       });
     } catch (err) {
       // Stopped, not failed.
-      if (signal.aborted) return true;
+      if (signal.aborted || (this.stopped && err instanceof Interrupted)) return true;
       observe();
       return this.fail(lease, handler, left, err);
     }
