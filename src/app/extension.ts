@@ -4,7 +4,7 @@ import type { z } from "zod";
 import type { ArtifactStore } from "../artifacts/types.js";
 import type { Transactor } from "../db/tx.js";
 import type { Route } from "../entries/http.js";
-import type { PeerSource, PeerThread } from "../peers/contract.js";
+import type { Arrival, PeerSource, PeerThread } from "../peers/contract.js";
 import type { Json, Tx } from "../store/index.js";
 
 // What an extension is and gets (docs/design/026-extensions.md).
@@ -72,6 +72,9 @@ export interface Wake {
   readonly signal: AbortSignal;
 }
 
+/** Another agent's answer: Moose runs again with it and posts what it makes of both, or `post` when it cannot. */
+export type AgentAnswer = Omit<Arrival, "thread">;
+
 export interface ExtensionParts {
   /**
    * On the API port, by path prefix: whole paths below the extension's own, `/ext/<name>/hook`. Each handler
@@ -87,10 +90,11 @@ export interface ExtensionParts {
   /** Other teams' agents that this extension reaches: tools for runs, and routes (docs/design/031). */
   readonly peers?: PeerSource;
   /**
-   * Takes a wake (`ctx.sessions`), those of one thread one after another. What it returns is posted in the thread, once;
-   * undefined posts nothing. Throwing has it tried again, and in the end given up and logged.
+   * Takes a wake (`ctx.sessions`), those of one thread one after another. A text it returns is posted in the thread,
+   * once; with an agent's answer Moose goes on with the request in the thread; undefined does nothing. Throwing has it
+   * tried again, and in the end given up and logged.
    */
-  onWake?(wake: Wake): Promise<string | undefined>;
+  onWake?(wake: Wake): Promise<string | AgentAnswer | undefined>;
   /** Prometheus lines for GET /metrics, which needs no key: no secrets or personal data. */
   readonly metrics?: () => string[];
   /**

@@ -5,7 +5,7 @@ import { startTelemetry } from "../telemetry/index.js";
 import type { Extension } from "./extension.js";
 
 export { pgTx } from "../db/index.js";
-export type { AuditFeed, AuditFeedEntry, BotInfo, Extension, ExtensionContext, ExtensionParts, SessionWaker, Wake } from "./extension.js";
+export type { AgentAnswer, AuditFeed, AuditFeedEntry, BotInfo, Extension, ExtensionContext, ExtensionParts, SessionWaker, Wake } from "./extension.js";
 // For an extension's routes.
 export { header, HttpError, keyMatches, sendJson, TRACEPARENT, type Route } from "../entries/http.js";
 // For one that reaches other teams' agents (docs/design/031): the contract, and how what they say is made safe.

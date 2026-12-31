@@ -15,10 +15,33 @@ export interface PeerImage {
   displayName: string;
 }
 
-/** A Slack thread, where an answer that comes after the run can still be posted. */
+/** A Slack thread, where an answer that comes after the run is still wanted. Whoever waits for the answer keeps it as it is. */
 export interface PeerThread {
   channel: string;
   threadTs: string;
+  /** The request the run answers, for Moose to go on with it; absent: the answer can only be posted. */
+  asked?: AskedInThread;
+}
+
+export interface AskedInThread {
+  /** The route that took it. */
+  route: string;
+  user: string;
+  /** The message's ts: its text is read from Slack again, not kept. */
+  ts: string;
+  dm?: true;
+  botUserId?: string;
+}
+
+/** Another agent's answer to go on with. */
+export interface Arrival {
+  thread: PeerThread & { asked: AskedInThread };
+  /** Who gives it, as people know it: reviewed text, not the agent's. */
+  from: string;
+  /** What it says. */
+  text: string;
+  /** Posted instead when Moose cannot go on. */
+  post: string;
 }
 
 /** Where a run answers from: which source, and the Slack channel/DM user or O2 user it answers. */

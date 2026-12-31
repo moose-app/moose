@@ -204,7 +204,7 @@ export function createAskAgent(o: AskOptions): PeerConsult {
                     ].join("\n"),
                   );
                 case "late":
-                  return reply(`${cfg.displayName} is still working on it. Its answer will be posted in this thread when it is done: tell the user so, and do not ask again.`);
+                  return reply(`${cfg.displayName} is still working on it. When it is done you will be given its answer and go on with this request in the thread: say now what you have, tell the user that more follows, and do not ask again.`);
                 default: {
                   if (r.state !== "failed") return fail(`No answer from ${cfg.displayName}: ${r.state === "timeout" ? "timed out" : "canceled"}. Report it as a blind spot; don't wait for it.`);
                   // The reason may be the agent's own words.

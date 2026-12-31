@@ -105,10 +105,11 @@ export function createSlack(
   };
 
   const direct: Notifier = {
-    async reply(t: ReplyTarget, text: string, blocks?: unknown[]) {
+    async reply(t: ReplyTarget, text: string, blocks?: unknown[], mark?: string) {
+      const metadata = mark && { metadata: { event_type: mark, event_payload: {} } };
       if (blocks) {
         try {
-          await app.client.chat.postMessage({ channel: t.channel, thread_ts: t.threadTs, text, blocks: blocks as never });
+          await app.client.chat.postMessage({ channel: t.channel, thread_ts: t.threadTs, text, blocks: blocks as never, ...metadata });
           return;
         } catch (err) {
           const code = rejectedBlocks(err);
@@ -116,7 +117,7 @@ export function createSlack(
           log.warn({ err, code, what: "reply", channel: t.channel }, "slack rejected blocks; retrying as text");
         }
       }
-      await app.client.chat.postMessage({ channel: t.channel, thread_ts: t.threadTs, text });
+      await app.client.chat.postMessage({ channel: t.channel, thread_ts: t.threadTs, text, ...metadata });
     },
     async ephemeral(t: ReplyTarget, user: string, text: string, blocks?: unknown[]) {
       if (blocks) {
@@ -486,12 +487,16 @@ export function createSlack(
     );
   });
 
-  durable?.handle(handleTask, async (work, reply) => {
-    const hooks = triage();
-    if (!hooks) return;
-    if ("command" in work) return hooks.onCommand(work.command);
-    if (!(await hooks.onFollowUp(work.followUp))) await notifier.reply(reply, FOLLOW_UP_MISSING);
-  });
+  durable?.handle(
+    handleTask,
+    async (work, reply) => {
+      const hooks = triage();
+      if (!hooks) return;
+      if ("command" in work) return hooks.onCommand(work.command);
+      if (!(await hooks.onFollowUp(work.followUp))) await notifier.reply(reply, FOLLOW_UP_MISSING);
+    },
+    (id, a) => router.goOn(id, a),
+  );
 
   return {
     app,

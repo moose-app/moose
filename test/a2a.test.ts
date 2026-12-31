@@ -278,7 +278,7 @@ describe("ask_agent", () => {
       const a = await agent(working);
       const later = vi.fn(async () => true);
       const { ask, outcomes } = await tool(a.url, { cfg: { lateAnswers: true }, place: { ...slack, thread }, later, softMs: 40_000 });
-      expect(await ask()).toMatchObject({ isError: false, text: expect.stringContaining("will be posted in this thread") });
+      expect(await ask()).toMatchObject({ isError: false, text: expect.stringContaining("go on with this request") });
       expect(later).toHaveBeenCalledWith({ agent: "storage", taskId: "t1", thread, lang: "en", deadlineAt: new Date(1200_000) });
       expect(outcomes).toEqual(["late"]);
       expect(a.calls.some((c) => c.method === "CancelTask")).toBe(false);
