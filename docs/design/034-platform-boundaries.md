@@ -263,6 +263,15 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 1. A second scenario on the same event, "prepare a fix for the rule", is added with configuration and a pack, and `src/` does not change.
 2. The command sandbox or a job's back end is replaced by another, and no agent definition or skill changes.
 
+**Must pass before `src/rule-tickets` is deleted.** The review of this design left four cases open. Their exact rules are settled with the code, and these tests decide; the first and the last exist for today's code in `test/rule-tickets-db.test.ts`:
+
+| Phase | Test |
+|---|---|
+| 1 | An alert is posted in a channel that is not listed and in a listed one, in either order, the second also after the triage ended: the agent gets one delivery, and replies in the listed channel |
+| 1 | A matching conclusion from a channel that is not listed changes nothing, the kept times included. A contradiction that is newer by either time stops a waiting delivery, a retry and a run under way |
+| 2 | A proposal and `settled` for one key run at once, without a deadlock: `Tickets.request` is called before a row is locked that `settled` writes |
+| 1, 2 | A run whose proposal was refused, because its event was contradicted, merged or rated as wrong, does not close the subject: a newer `triage again` that matches starts the wait again |
+
 ## 12. Failures
 
 | What fails | Then |
