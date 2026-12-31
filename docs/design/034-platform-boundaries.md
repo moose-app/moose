@@ -18,7 +18,7 @@ This design draws two lines and adds the few parts that let a scenario live outs
 | B4 | A model decides whether something should be done. Code decides whether it may be, and does it: a write of Moose's own is a proposal (§5), never an ordinary tool. |
 | B5 | A skill pack brings steps, knowledge and scripts. It brings no permission: events, tools, limits and credentials are in the agent definition, which whoever runs Moose reviews. |
 | B6 | A test keeps the core from importing scenarios. Today's violations are a list that may only get shorter. |
-| B7 | Scenarios move one at a time. The old code is deleted as soon as its replacement works and passes its tests; the two do not run side by side for a trial period. The core comes first, then triage, which changes most (§11). |
+| B7 | Scenarios move one at a time. The old code is deleted as soon as its replacement works and passes its tests; the two do not run side by side for a trial period. The core comes first, then triage, which changes most, once 033 allows it (§10, §11). |
 | B8 | Everything that follows from one event has one **flow id**. Where a flow stands is a query over what is there, not a state of its own (§4). |
 
 ## 2. The two lines
@@ -289,7 +289,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 **A short transition.** People change triage every week, and two versions of it would have to be changed twice. So:
 
 - Phases 1 and 2, the new core, come first and go to `main` in small changes that do nothing without `agents` in the configuration. There is no long-lived branch.
-- Phase 3 proves the core on the smallest scenario. Triage follows at once.
+- Phase 3 proves the core on the smallest scenario. Triage follows as soon as 033 step 4 is done; if that is late, phases 5 and 6 go first (§10).
 - While a scenario moves, its old directory gets fixes only, and each fix also adds a case to the tests that the pack must pass. New wishes go into the pack.
 - The old code goes in the change that switches the scenario over, or at the latest in the next release.
 
