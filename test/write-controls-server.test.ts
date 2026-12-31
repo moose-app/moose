@@ -62,7 +62,7 @@ describe.skipIf(!admin)("the bot's write controls", () => {
           const chunk = (delta: object, finish: string | null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "m", choices: [{ index: 0, delta, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1 } })}\n\n`;
           return void res.writeHead(200, { "content-type": "text/event-stream" }).end(`${chunk({ role: "assistant", content: JSON.stringify(draft) }, null)}${chunk({}, "stop")}data: [DONE]\n\n`);
         }
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ issues: [], key: "SRE-7" }));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ issues: [], id: "7", key: "SRE-7" }));
       });
     });
     await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
@@ -126,6 +126,29 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
       },
     };
   }
+
+  it("posts a comment that is asked for, and leaves a ticket whose caller it does not know", async () => {
+    const jira = () => seen.filter((s) => s.startsWith("POST /rest/"));
+    const idle = await start(false);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(jira()).toEqual([]);
+    bots.pop()!.kill("SIGKILL");
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    await c.query("INSERT INTO tickets (source, key, key_hash, state, project, issue_type, labels, summary, description, due_at) VALUES ('t', 'k', 'h', 'pending', 'OPS', 'Task', '{}', 's', '[]', now())");
+    await c.query(`INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) VALUES ('k', gen_random_uuid(), '{"kind":"jira","issueId":"7","channel":"7"}', '{"parts":[{"text":"t"}]}', 'pending')`);
+    const bot = await start(false);
+    await until(() => jira().length > 0, () => `${idle.out()}${bot.out()}`);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(jira()).toEqual(["POST /rest/api/2/issue/7/comment "]);
+    expect((await c.query("SELECT state FROM tickets")).rows).toEqual([{ state: "pending" }]);
+    await c.end();
+    const child = bots.pop()!;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    expect(await exited, bot.out().slice(-2000)).toBe(0);
+    seen.length = 0;
+  }, 60_000);
 
   it("gates Onyx and Jira, answers the command and serves the API", async () => {
     const bot = await start(true);

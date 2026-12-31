@@ -47,6 +47,7 @@ import { GitlabApi } from "./integrations/gitlab.js";
 import { createConnectors } from "./entries/connector-queue.js";
 import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
+import { jiraReplySender } from "./replies/jira.js";
 import { createReplyDelivery } from "./replies/index.js";
 import { createBuiltinPeers } from "./peers/builtin.js";
 import { combineConsults } from "./peers/combine.js";
@@ -94,6 +95,7 @@ import { HttpJiraClient } from "./integrations/jira.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 import { MemoryDraftStore, RedisDraftStore } from "./skills/ticket-create/drafts.js";
 import { API_PREFIX } from "./write-controls/api.js";
+import { Tickets } from "./tickets/index.js";
 import { gateJira, gateOnyx } from "./write-controls/gate.js";
 import { routerCommands } from "./write-controls/commands.js";
 import { createWriteControls } from "./write-controls/index.js";
@@ -236,6 +238,11 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       token: cfg.secrets.gitlab!.token ?? "",
       ...(cfg.gitlab.via !== undefined && { fetch: connectors!.fetchVia(cfg.gitlab.via, cfg.gitlab.baseUrl) }),
     });
+  const jiraClient =
+    cfg.jira.baseUrl && cfg.secrets.jira
+      ? new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token })
+      : undefined;
+  const jira = jiraClient && writeControls ? gateJira(jiraClient, writeControls.gate) : jiraClient;
   const githubApi = cfg.github && new GithubApi({ ...cfg.github, privateKey: cfg.secrets.github!.privateKey });
   const replies =
     database &&
@@ -248,9 +255,13 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       senders: {
         ...(gitlabApi && { gitlab: gitlabReplySender(gitlabApi, cfg.gitlab!.baseUrl) }),
         ...(githubApi && { github: githubReplySender(githubApi, cfg.github!.webUrl) }),
+        ...(jira && { jira: jiraReplySender(jira) }),
       },
     });
   opened.push(() => replies?.stop(0));
+  // Jira issues created once (docs/design/032 §4). Nothing asks for one yet.
+  const ticketCreation = database && jira && new Tickets({ db: database, jira, log, settled: {} }).start();
+  opened.push(() => ticketCreation?.stop());
   let gitlab: GitlabEntry | undefined;
   let gitlabPort: PortServer | undefined;
   let gitlabReconciler: Poller | undefined;
@@ -368,7 +379,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           outbox: new PgReplyOutbox(),
           mayWrite: writeControls!.mayClaim,
           ...(catalog && { catalog }),
-          ...(cfg.jira.baseUrl && cfg.secrets.jira && { jira: new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token }) }),
+          ...(jira && { jira }),
           log,
         })
       : undefined;
@@ -384,19 +395,15 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   let admissionCommands: AdmissionCommands | undefined;
   // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
   let runs: RunManager | undefined;
-  let tickets: SkillContext["tickets"] =
-    cfg.jira.baseUrl && cfg.secrets.jira
-      ? {
-          jira: new HttpJiraClient({ baseUrl: cfg.jira.baseUrl, flavor: cfg.jira.flavor, ...(cfg.secrets.jira.email && { email: cfg.secrets.jira.email }), token: cfg.secrets.jira.token }),
-          drafts: redis ? new RedisDraftStore(redis, log) : new MemoryDraftStore(),
-          projects: cfg.jira.projects,
-          issueTypes: cfg.jira.issueTypes,
-          labels: cfg.jira.labels,
-          createdBy: cfg.jira.createdBy,
-          maxDuplicates: cfg.jira.maxDuplicates,
-        }
-      : undefined;
-  if (writeControls && tickets) tickets = { ...tickets, jira: gateJira(tickets.jira, writeControls.gate) };
+  const tickets: SkillContext["tickets"] = jira && {
+    jira,
+    drafts: redis ? new RedisDraftStore(redis, log) : new MemoryDraftStore(),
+    projects: cfg.jira.projects,
+    issueTypes: cfg.jira.issueTypes,
+    labels: cfg.jira.labels,
+    createdBy: cfg.jira.createdBy,
+    maxDuplicates: cfg.jira.maxDuplicates,
+  };
   // Set below, as the entry is made: the routes of other teams' agents are known only once extensions are set up.
   let addPeerRoutes!: (peers: readonly PeerRoute[]) => void;
   let workspace!: () => Promise<string | undefined>;
@@ -545,7 +552,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // get agent.drainSec too, which the pod's grace period must cover.
     // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
     // period again, to a Pod that is not going away.
-    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , extensionsDone, passesDone] = await Promise.all([
+    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , ticketsDone, extensionsDone, passesDone] = await Promise.all([
       slackEntry.drain(within(hasAgentRoutes(cfg, extensions.peerRoutes) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
       runs?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
       routines?.drain(within(DRAIN_TIMEOUT_MS)) ?? true,
@@ -556,6 +563,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       // Stored events' runs are triages and agent routes: they get as long as those.
       durable?.worker.drain(within(runs ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)) ?? true,
       timers?.stop(),
+      // Longer than a pass: a call to Jira cut short leaves a ticket nobody knows of, to be searched for.
+      ticketCreation ? bounded(ticketCreation.stop(), within(DRAIN_TIMEOUT_MS)) : undefined,
       extensionsStopped,
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
     ]);
@@ -582,6 +591,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     }
     if (!repliesDone) {
       log.warn("replies still being delivered after the drain timeout");
+      code = 1;
+    }
+    if (ticketsDone === "timeout") {
+      log.warn("a ticket still being created after the drain timeout; it will be searched for");
       code = 1;
     }
     if (!extensionsDone) code = 1;
@@ -810,7 +823,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             },
           }),
           ...(actions && { proposals: actions }),
-          ...(ruleTickets && { ruleTickets }),
+          ...(ruleTickets && { observer: ruleTickets }),
           log,
         });
         log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
