@@ -17,8 +17,9 @@ So the rule becomes: **a workspace may use a credential, but should not be able 
 | C5 | A credential reaches a tool in one of three ways, the first that works: added by an egress proxy, short-lived, or long-lived in a container of its own (§5). |
 | C6 | The third way is part of the design, although nobody has needed it yet. An admin approves each use, and it is refused in workspaces that run repository code. |
 | C7 | **Decided 2026-12-31: a tenant's command-line tools run in the workspace, writes included, without Moose's approval step.** The workspace is the sandbox. §6 says what that does not cover. |
-| C8 | A `writes` stop cuts credentials off where they are handed out: at the proxy and at the issuer (§7). |
-| C9 | Credentials for production that the platform holds stay with the action executor (019, [actions](../actions.md)). No connection offers them. |
+| C8 | **Decided 2026-12-31: a tenant's programs run in a sandbox of their own,** never in the command sandbox beside Moose, which shares Moose's Pod and kernel (§4). |
+| C9 | A `writes` stop cuts credentials off where they are handed out: at the proxy and at the issuer (§7). |
+| C10 | Credentials for production that the platform holds stay with the action executor (019, [actions](../actions.md)). No connection offers them. |
 
 ## 2. Definition, connection, grant
 
@@ -78,6 +79,8 @@ agents:                                   # grants (034 §3)
 | Tenant's remote MCP server | called from a workspace | its address is a tenant's: the Runtime would be made to call anything it can reach |
 | Local MCP server (`mcp-stdio`), platform's or tenant's | workspace | it is a program |
 | Command-line tool, script of a skill | workspace | as above |
+
+**Which workspace.** The command sandbox built today runs in Moose's own Pod, on its kernel, and its proxy uses the Pod's network. It is for scripts and commands that whoever runs Moose has reviewed. A tenant's programs (its command-line tools, its local MCP servers, the scripts of its packs, and the client that calls its remote MCP servers) run in a separate sandbox: outside Moose's Pod, with an egress proxy of its own, and shared with no other tenant. **It is not built, so no tenant tool runs before it is.** A tool that asks for it where none is provided stops the start; it never falls back to the command sandbox.
 
 The model's loop stays where 034 §2 has it. When it is in the Runtime, one tool call goes out to the workspace and one result comes back. The command sandbox does that for commands today. For an MCP server, which has to stay up between calls, the interface does not exist yet. The guard (allowlists, argument checks, output limits, redaction) stays in the Runtime and applies to both.
 
@@ -166,7 +169,7 @@ A tenant's tool may write to the tenant's systems, and Moose asks nobody (C7). I
 | 1 | the three records in configuration, read from `mcp.servers` and packs too; the audit line | today's configuration behaves as before; a tenant's tool with a platform name is refused; a run nobody started gets no person's connection; no fall back | an agent gets a tool through a grant |
 | 2 | the proxy ends TLS; stops at the proxy | the value is in no file, variable, output or log; another host, a redirect, another header and a repeated value get nothing; a stop during a long call; the control store away | a command-line tool with a write connection works, and a stop ends it within 5 seconds |
 | 3 | short-lived credentials | expiry during a call; revoked at a stop; the lost Pod does not repeat a write; nothing left on a volume | one tool that signs its requests |
-| 4 | MCP servers in a workspace, tenants' remote ones included | a server that names internal addresses; one that never answers; a description with instructions | one tenant's server is used by an agent |
+| 4 | the tenants' sandbox (§4); MCP servers in it, tenants' remote ones included | a tenant's tool where there is no such sandbox stops the start; it reaches neither Moose's Pod nor another tenant's files; a server that names internal addresses; one that never answers; a description with instructions | an agent uses one tenant's command-line tool and one tenant's server, both outside Moose's Pod |
 | 5 | long-lived, apart | the agent's process cannot read the other container's files, memory or environment; a new digest asks again; refused in a coding workspace | **waits for a first real need** |
 | 6 | persons' connections | someone else asks in the same thread; the link is deleted | a tool answers two people in one thread, each with their own data |
 
@@ -186,7 +189,7 @@ Tickets for alert rules (034 §9) need none of this: their tool is the platform'
 1. **Does C7 hold for production?** A tenant's credential may reach its own production cluster. Proposed: allowed, as the tenant's own decision, with the warning of §6. The alternative is to refuse write connections marked `production` until an action executor serves them.
 2. **Where are tenants' secrets kept** once they are not in the configuration, and who may read them there?
 3. **Personal connections:** is OAuth with a refresh token kept by Moose acceptable, or only 017's signed tokens?
-4. **How strong must the workspace be?** The command sandbox runs in Moose's own Pod, on its kernel, and its proxy uses the Pod's network. Is that enough for a program a tenant brings, or only for scripts an operator has reviewed? Proposed: only the latter; tenants' programs wait for a workspace of their own.
+4. **What provides the tenants' sandbox first:** a container on a registered host, a VM, or a Pod with gVisor? And does it live for a call, a run or a session?
 5. **Which tool would need the third way?** Without one, phase 5 is not started.
 
 **To correct when it is built:** write controls ("Not gated"), 019 §4 (what a coding host may hold), `executor/README.md` (TLS), [agent runs](../agent-runs.md) (`mcp.servers`, packs' credentials), 033 §5 (tools that may be repeated), AGENTS.md (layout, vocabulary).

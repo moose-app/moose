@@ -38,6 +38,7 @@ What must hold whatever a model says stays in code: at most one ticket, a limit 
 | Workspace | For | State |
 |---|---|---|
 | Command sandbox | one command of a skill pack, a new sandbox each time | built (`src/sandbox/`, `executor/`) |
+| Tenants' sandbox | a tenant's own programs, outside Moose's Pod ([035](035-tools-and-credentials.md) §4) | not built |
 | Read-only investigation | reading code across repositories | not built |
 | Coding, review | a job with a harness or a review engine | built on registered hosts and Pods (019, 021) |
 
@@ -58,7 +59,7 @@ agents:
         delayMinutes: 10
     packs: [alert-rule-ticket]
     mcp: [o2]
-    workspace: command            # none | command | investigate | code | review
+    workspace: command            # none | command | tenant | investigate | code | review
     chain: agent
     budget: { maxSteps: 20, wallClockSec: 300 }
     reply: thread                 # none | thread
