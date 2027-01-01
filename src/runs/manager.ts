@@ -327,8 +327,9 @@ export class RunManager {
     const { sessionId } = run.input;
     run.locking = true;
     this.busySessions.add(sessionId);
-    void lock
-      .acquire(sessionId, run.id)
+    // In the run's context: the lock is renewed there for as long as it is held.
+    void run
+      .inContext(() => lock.acquire(sessionId, run.id))
       .then((got) => {
         run.locking = false;
         if (run.state === "queued" && got) {

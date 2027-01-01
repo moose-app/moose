@@ -350,15 +350,19 @@ describe("reply delivery", () => {
     await running.stop(1000);
   });
 
-  it("posts others' replies outside the flow of what woke it", async () => {
+  it("posts a reply, and logs its failure, in the reply's flow, not in that of what woke it", async () => {
     const s = await setup({ leaseMs: 5000 });
-    await s.add();
+    const flowId = randomUUID();
+    await inFlow({ flowId }, () => s.add());
+    const lines: unknown[] = [];
     const seen: unknown[] = [];
     const post = s.slack.api.chat.postMessage;
     s.slack.api.chat.postMessage = (a) => (seen.push(flow.getStore()), post(a));
-    const running = startDelivery(s.options());
+    s.slack.fail = platform("channel_not_found");
+    const running = startDelivery({ ...s.options(), log: { ...log, error: (_: unknown, msg: string) => void lines.push([msg, flow.getStore()]) } as never });
     inFlow({ flowId: randomUUID() }, () => running.wake());
-    await vi.waitFor(() => expect(seen).toEqual([undefined]));
+    await vi.waitFor(() => expect(lines).toEqual([["reply not sent", flowId]]));
+    expect(seen).toEqual([flowId]);
     await running.stop(1000);
   });
 

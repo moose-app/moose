@@ -21,6 +21,8 @@ export interface Member {
   alert: AlertEvent;
   /** A link to the alert's post, when Slack gave one. */
   link?: string;
+  /** Its event's flow (src/sessions/cause.ts). Apart from `alert`, which is given to others. */
+  flowId?: string;
   primary: boolean;
 }
 
@@ -42,6 +44,7 @@ export interface NewMember {
   firing: string;
   alert: AlertEvent;
   link?: string;
+  flowId?: string;
 }
 
 /** Whether the firing may join this open incident; `concluded` once its primary's triage ended. Asked in the join's transaction. */
@@ -86,13 +89,15 @@ interface Row {
   id: string;
   incident_id: string;
   firing: string;
-  alert: AlertEvent;
+  alert: AlertEvent & { flowId?: string };
   link: string | null;
   is_primary: boolean;
 }
 
 const COLUMNS = "m.id, m.incident_id, m.firing, m.alert, m.link, m.is_primary";
-const member = (r: Row): Member => ({ id: r.id, incidentId: r.incident_id, firing: r.firing, alert: r.alert, primary: r.is_primary, ...(r.link && { link: r.link }) });
+const member = ({ alert: { flowId, ...alert }, ...r }: Row): Member => ({
+  id: r.id, incidentId: r.incident_id, firing: r.firing, alert, primary: r.is_primary, ...(r.link && { link: r.link }), ...(flowId && { flowId }),
+});
 const scopeOf = (a: AlertEvent) => `${a.baseUrl}|${a.org}`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -135,7 +140,7 @@ export class PgIncidents implements Incidents {
       else await this.create(tx, incidentId, scope, m.firing);
       const added = await pgTx(tx).query<Row>(
         `INSERT INTO alert_incident_members AS m (incident_id, firing, alert, link, is_primary) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
-        [incidentId, m.firing, JSON.stringify(m.alert), m.link ?? null, !primary],
+        [incidentId, m.firing, JSON.stringify({ ...m.alert, flowId: m.flowId }), m.link ?? null, !primary],
       );
       const me = member(added.rows[0]!);
       const alerts = (await this.read(tx, incidentId))!.members.length + 1;

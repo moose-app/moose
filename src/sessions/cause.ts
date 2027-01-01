@@ -24,9 +24,10 @@ export function withoutEvent<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * The id of the flow that is being handled: its first event's (docs/design/034-platform-boundaries.md §4). Apart from
- * `cause`, which work may drop or replace while its flow stays. Undefined: nothing is being handled, so an event stored
- * now starts a flow. Null: what is handled has none, and neither gets what it stores. For no model and nobody outside.
+ * The id of the flow that is being handled: its first event's (docs/design/034-platform-boundaries.md §4), or a random one
+ * for a review of new commits, for which no event is stored. Apart from `cause`, which work may drop or replace while
+ * its flow stays. Undefined: nothing is being handled, so an event stored now starts a flow. Null: what is handled has
+ * none, and neither gets what it stores. For no model and nobody outside.
  */
 export const flow = new AsyncLocalStorage<string | null>();
 

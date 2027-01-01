@@ -21,6 +21,7 @@ import { gitlabReplySender } from "../src/replies/gitlab.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { createReview, PIPELINE_WAIT_MS, PLAN_WAIT_MS } from "../src/review/index.js";
 import { incidentsNaming } from "../src/review/store.js";
+import { inFlow } from "../src/sessions/cause.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 
@@ -268,6 +269,25 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     const own = await flows();
     expect(own).toEqual([expect.any(String)]);
     expect(own).not.toEqual([record]);
+  });
+
+  it("says what became of a replaced run in that run's flow", async () => {
+    const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()];
+    const s = setup({ mode: "manual", commands: ["improve"] });
+    await inFlow({ flowId: first }, () => s.improve());
+    await inFlow({ flowId: second }, () => s.ask());
+    s.gl.head = "b".repeat(40);
+    // No status line of the new run takes the old one's place.
+    s.gl.writes = false;
+    await inFlow({ flowId: third }, () => s.ask("later"));
+    const said = await rows<{ key: string; flow_id: string }>("SELECT split_part(idempotency_key, ':', 1) AS key, flow_id FROM reply_outbox ORDER BY seq");
+    expect(said).toEqual([
+      { key: "improve-end", flow_id: first },
+      { key: "review-status", flow_id: second },
+      { key: "review-skip", flow_id: second },
+      { key: "review-status", flow_id: third },
+      { key: "review-ended", flow_id: second },
+    ]);
   });
 
   it("answers everyone who asked, once", async () => {

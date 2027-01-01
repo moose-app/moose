@@ -73,9 +73,11 @@ describe("RunManager", () => {
     const { runner, pending } = controlled();
     const lines: Record<string, unknown>[] = [];
     const seen: unknown[] = [];
+    const locked: unknown[] = [];
     const m = manager({ run: (i, c) => (seen.push(flowAttribute()["moose.flow_id"]), runner.run(i, c)) }, {
       concurrency: 1,
-      sessionLock: { acquire: async () => true, release: async () => {} } as never,
+      // The lock is renewed in the context it was asked for in.
+      sessionLock: { acquire: async () => (locked.push(flowAttribute()["moose.flow_id"]), true), release: async () => {} } as never,
       log: pino({ mixin: flowAttribute }, { write: (l: string) => void lines.push(JSON.parse(l)) }),
     });
     const [a, b, c] = ["a", "b", "c"].map((id) => inFlow({ flowId: `flow-${id}` }, () => submitted(m, q(id))));
@@ -88,6 +90,7 @@ describe("RunManager", () => {
     await a!.result;
     await tick();
     expect(seen).toEqual(["flow-a", "flow-b"]);
+    expect(locked).toEqual(seen);
     b!.cancel();
   });
 

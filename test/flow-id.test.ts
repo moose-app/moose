@@ -24,6 +24,7 @@ import { jobDoneHandler } from "../src/job-queue/done.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { jobEnded } from "../src/job-queue/queue.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
+import type { RunInput } from "../src/runs/types.js";
 import { flow, flowAttribute, inFlow } from "../src/sessions/cause.js";
 import { PgSessions, type NewEntry } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
@@ -31,6 +32,7 @@ import { PgTasks } from "../src/tasks/store.js";
 import { Tickets } from "../src/tickets/index.js";
 import { fireDueTimers } from "../src/timers/index.js";
 import { PgTimers } from "../src/timers/store.js";
+import { MemoryTriageState } from "../src/triage/state.js";
 import { PgWriteControls } from "../src/write-controls/postgres.js";
 import { callTool, say, scripted } from "./fake-stream.js";
 import { FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
@@ -68,7 +70,7 @@ describe.skipIf(!admin)("the flow's id on PostgreSQL", { timeout: 40_000 }, () =
     db = new Database({ url, poolSize: 8, queryTimeoutMs: 5000, log: quiet });
     await sql(FAKE_SLACK_SQL);
   });
-  beforeEach(() => sql(`TRUNCATE ${TABLES}, fake_slack, session_leases, sessions, session_keys, session_entries, session_merges, session_erasures, run_prompts, action_audit, action_follow_ups, code_changes, tasks, task_events, task_handovers, gitlab_reconcile CASCADE`));
+  beforeEach(() => sql(`TRUNCATE ${TABLES}, fake_slack, session_leases, sessions, session_keys, session_entries, session_merges, session_erasures, run_prompts, action_audit, action_follow_ups, alert_incidents, code_changes, tasks, task_events, task_handovers, gitlab_reconcile CASCADE`));
   afterEach(async () => {
     await Promise.all([...workers.splice(0).map((w) => w.drain(1000)), ...pods.splice(0).map((p) => p.stop())]);
   });
@@ -224,6 +226,99 @@ services:
     const [asked, , alert] = events;
     expect(events.map((e) => e.flow_id)).toEqual([asked!.id, asked!.id, alert!.id]);
     for (const table of ["runs", "reply_outbox"]) expect((await flows(table)).sort()).toEqual([asked!.id, alert!.id].sort());
+  });
+
+  describe("of an alert that meets another in one incident", () => {
+    const [A, B, C] = ["1796549780.000001", "1796549790.000001", "1796549795.000001"] as const;
+    const START = 1796549774980630;
+    /** One after the other on one host, so that the first leads. */
+    const alert = (p: ReturnType<typeof pod>, ts: string, n: number) =>
+      p.alert(`Ev${n}`, ts, { alert_id: `a${Math.floor(n)}`, alert_name: `Alert${Math.floor(n)}`, group_key: `g${n}`, group_labels: { host: "h1" }, firing_started_at: START + n * 1e6, priority: n === 1 ? 3 : 1 });
+    const grouped = (n: number) => expect.poll(async () => (await sql("SELECT 1 FROM alert_incident_members WHERE NOT is_primary")).length, { timeout: 10_000 }).toBe(n);
+    /** Holds the runs of the first alert until released. */
+    const held = () => {
+      let release!: () => void;
+      const open = new Promise<void>((r) => (release = r));
+      return { release, during: async (i: RunInput) => void (named(i) === "Alert1" && (await open)) };
+    };
+    const named = (i: RunInput) => (i.context as { alert: { name: string } }).alert.name;
+    /** Each alert's event, by the alert's ts. */
+    const events = async () => Object.fromEntries((await sql("SELECT id, payload::text AS p FROM inbox_events WHERE kind = 'triage.alert'")).map((e) => [[A, B, C].find((ts) => e.p.includes(ts))!, e.id as string]));
+    const runsOf = async (ts: string) => (await sql("SELECT flow_id FROM runs WHERE $1 = ANY(keys) ORDER BY created_at", [`slack:T1:C1:${ts}`])).map((r) => r.flow_id as string | null);
+    const repliesOf = async (ts: string) => (await sql("SELECT DISTINCT flow_id FROM reply_outbox WHERE target->>'threadTs' = $1", [ts])).map((r) => r.flow_id as string | null);
+    const seenByNobody = async (p: ReturnType<typeof pod>) => {
+      const told = JSON.stringify([p.inputs, await sql("SELECT text, blocks, metadata FROM fake_slack")]);
+      for (const id of Object.values(await events())) expect(told).not.toContain(id);
+    };
+
+    it("is each alert's own when the first gets no answer, and none for one stored without", async () => {
+      const first = held();
+      const p = start({ runs: "off", grouping: true, during: first.during, fails: (i) => named(i) === "Alert1" });
+      await alert(p, A, 1);
+      await expect.poll(() => p.inputs.length).toBe(1);
+      await alert(p, B, 2);
+      await grouped(1);
+      await alert(p, C, 3);
+      await grouped(2);
+      // As an older Pod stores it.
+      await sql("UPDATE alert_incident_members SET alert = alert - 'flowId' WHERE firing LIKE '%a3%'");
+      first.release();
+      await expect.poll(() => p.inputs.filter((i) => named(i) !== "Alert1").length, { timeout: 10_000 }).toBe(4);
+      await idle();
+      const ids = await events();
+      expect({ a: await runsOf(A), b: await runsOf(B), c: await runsOf(C) }).toEqual({ a: [ids[A], ids[A]], b: [ids[B], ids[B]], c: [null, null] });
+      // Also the notice in the first one's thread that an urgent alert joined.
+      expect({ a: await repliesOf(A), b: await repliesOf(B) }).toEqual({ a: [ids[A]], b: [ids[B]] });
+      await seenByNobody(p);
+    });
+
+    it("is each alert's own in the short replies that a burst's first one posts", async () => {
+      const p = start({ runs: "off", burst: { windowSec: 5, quietSec: 1 } });
+      await alert(p, A, 1);
+      await alert(p, B, 1.5);
+      await idle();
+      const ids = await events();
+      expect({ a: await repliesOf(A), b: await repliesOf(B) }).toEqual({ a: [ids[A]], b: [ids[B]] });
+      await seenByNobody(p);
+    });
+
+    it("is each alert's own when another Pod takes up what a lost one left", async () => {
+      const state = new MemoryTriageState();
+      const lost = start({ runs: "off", grouping: true, state, during: held().during });
+      await alert(lost, A, 1);
+      await expect.poll(() => lost.inputs.length).toBe(1);
+      await alert(lost, B, 2);
+      await grouped(1);
+      const ids = await events();
+      await expect.poll(async () => (await sql("SELECT state FROM inbox_events WHERE id = $1", [ids[B]]))[0]!.state).toBe("done");
+      lost.lose();
+      // So that only the sweep works, not the first alert's event again.
+      await sql("UPDATE inbox_events SET state = 'done'");
+      await sql("UPDATE alert_incidents SET claimed_until = now() - interval '1 second'");
+      const next = start({ runs: "off", grouping: true, state });
+      await next.triage.sweep();
+      await expect.poll(() => next.inputs.length, { timeout: 10_000 }).toBe(2);
+      await expect.poll(async () => (await sql("SELECT 1 FROM runs WHERE state = 'running'")).length).toBe(1);
+      expect(await runsOf(B)).toEqual([ids[B], ids[B]]);
+      await seenByNobody(next);
+    });
+
+    it("is the first one's for an update that another brings about, and each one's own after a split", async () => {
+      const p = start({ runs: "off", grouping: true });
+      await alert(p, A, 1);
+      await idle();
+      await alert(p, B, 2);
+      await expect.poll(() => p.inputs.length, { timeout: 10_000 }).toBe(3);
+      await idle();
+      const ids = await events();
+      expect(await runsOf(A)).toEqual([ids[A], ids[A], ids[A]]);
+      const [member] = await sql("SELECT id FROM alert_incident_members WHERE NOT is_primary");
+      // A message asks for it, in a flow of its own.
+      expect(await inFlow({ flowId: randomUUID() }, () => p.triage.onSplit(member!.id, "U7", { channel: "C1" }))).toContain("Split out Alert2");
+      expect(await p.triage.drain(10_000)).toBe(true);
+      expect({ a: await runsOf(A), b: await runsOf(B) }).toEqual({ a: Array(4).fill(ids[A]), b: [ids[B], ids[B]] });
+      await seenByNobody(p);
+    });
   });
 
   it("works on rows without one, as an older Pod leaves them, and fills none in", async () => {

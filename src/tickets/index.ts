@@ -100,7 +100,7 @@ export class Tickets {
     const sources = Object.keys(this.o.settled);
     if (!sources.length) return false;
     const due = await this.o.db.transaction((tx) => this.store.claim(tx, sources, AT_ONCE, LEASE_MS));
-    await Promise.all(due.map((t) => inFlow(t, () => this.run(t, stopped)).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends"))));
+    await Promise.all(due.map((t) => inFlow(t, () => this.run(t, stopped).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends")))));
     return due.length > 0;
   }
 

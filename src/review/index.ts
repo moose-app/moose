@@ -188,7 +188,7 @@ export function createReview(o: ReviewOptions) {
         ? ["可一键应用的修改会在评审评论中给出。", "its comments carry the fixes it finds."]
         : ["这里不发布评审，因此不会有评论。", "reviews are not posted here, so no comments will follow."];
       const text = ask.lang === "zh" ? `代码评审已开始，替代了这次 \`improve\`：${then[0]}` : `A code review started and replaced this \`improve\` run: ${then[1]}`;
-      await answer(tx, `improve-end:${job.id}`, job, at, ask, text);
+      await inFlow(job, () => answer(tx, `improve-end:${job.id}`, job, at, ask, text));
       taken.push(ask);
     }
     return taken;
@@ -281,7 +281,7 @@ export function createReview(o: ReviewOptions) {
       }
       if (running) {
         await jobs.cancel(tx, running.id);
-        await unsent(tx, earlier!, running.id, "a later review replaced this run");
+        await inFlow(running, () => unsent(tx, earlier!, running.id, "a later review replaced this run"));
       }
       const askers = waiting(await supersede(tx, sessionId, req));
       // Automatic runs are told apart by the run they follow: a head pushed again is reviewed again.
@@ -303,7 +303,7 @@ export function createReview(o: ReviewOptions) {
       await putReview(tx, review);
       // The new run's status line takes the old one's place; without one, the old one is closed.
       const announcing = posting && (await announce(tx, review));
-      if (!announcing && running) await replaced(tx, running);
+      if (!announcing && running) await inFlow(running, () => replaced(tx, running));
       log.info({ project, iid, sha, jobId: job.id, mode: cfg.mode }, "review queued");
       return "queued";
     });

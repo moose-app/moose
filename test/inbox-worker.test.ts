@@ -89,6 +89,24 @@ describe("inbox worker", () => {
     expect(flow.getStore()).toBeUndefined();
   });
 
+  it("logs each event's failure in its own flow", async () => {
+    const lines: unknown[][] = [];
+    const line = (about: { events: string[] }, msg: string) => void lines.push([msg, about.events, flow.getStore()]);
+    const { add, start } = setup({ settleMs: 50, backoffMs: [10], log: { ...quiet, warn: line, error: line } as never });
+    start({
+      run: async () => {
+        throw new Error("x");
+      },
+      dead: async () => {
+        throw new Error("no notice");
+      },
+    });
+    const ids = await Promise.all(["a", "b"].map(async (k) => (await add("s", { dedupeKey: k })).id));
+    await expect.poll(() => lines.length, { timeout: 2000 }).toBe(10);
+    const retried = "inbox: events will be retried";
+    expect(lines).toEqual([retried, retried, retried, "inbox: could not tell the owner of dead events", "inbox: events are dead"].flatMap((msg) => ids.map((id) => [msg, [id], id])));
+  });
+
   it("retries and gives up only the events a run did not complete", async () => {
     const { add, start, worker } = setup();
     const ran: string[][] = [];

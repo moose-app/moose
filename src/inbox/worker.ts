@@ -325,7 +325,9 @@ export class InboxWorker {
     const error = redact(err instanceof Error ? err.message : String(err)).text.slice(0, ERROR_CHARS);
     const dead = events.filter((e) => err instanceof PermanentError || e.attempts >= max);
     const retry = events.filter((e) => !dead.includes(e));
-    const about = { session: lease.sessionId, kind: events[0]!.kind, err: error };
+    /** A line for each event, in its flow. */
+    const each = (of: InboxEvent[], say: (about: object) => void) =>
+      of.forEach((e) => inFlow(e, () => say({ session: lease.sessionId, kind: e.kind, err: error, events: [e.id] })));
     const record = (tell: boolean) =>
       db.transaction(async (tx) => {
         if (retry.length) {
@@ -343,17 +345,17 @@ export class InboxWorker {
         const passing = e instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((e as { code?: string }).code ?? "");
         if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing && dead.every((d) => d.attempts <= max + NOTICE_EXTRA))) throw e;
         // A broken notice must not keep the events alive for good.
-        log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events");
+        each(dead, (about) => log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events"));
         await record(false);
       });
     } catch (e) {
-      log.warn({ ...about, cause: (e as Error).message }, "inbox: a failure was not recorded; the events will run again");
+      each(events, (about) => log.warn({ ...about, cause: (e as Error).message }, "inbox: a failure was not recorded; the events will run again"));
       return false;
     }
     this.retries += retry.length;
     this.deadLettered += dead.length;
-    if (retry.length) log.warn({ ...about, events: retry.map((e) => e.id) }, "inbox: events will be retried");
-    if (dead.length) log.error({ ...about, events: dead.map((e) => e.id) }, "inbox: events are dead");
+    each(retry, (about) => log.warn(about, "inbox: events will be retried"));
+    each(dead, (about) => log.error(about, "inbox: events are dead"));
     return true;
   }
 

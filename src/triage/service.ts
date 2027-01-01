@@ -34,7 +34,7 @@ import { evidenceUrl, type Shortener } from "./links.js";
 import type { TriageObserver } from "./observer.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
 import { inboxRun, Interrupted } from "../inbox/context.js";
-import { cause, SessionErased, withoutEvent, type Cause } from "../sessions/cause.js";
+import { cause, flow, inFlow, SessionErased, withoutEvent, type Cause } from "../sessions/cause.js";
 import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
@@ -329,6 +329,12 @@ const askedAt = (firing: string): { asked?: number } => {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
 
+/** The flow of the alert whose own event is being handled, to store with it. */
+const flowOfEvent = (): { flowId?: string } => {
+  const flowId = flow.getStore();
+  return flowId ? { flowId } : {};
+};
+
 /** A run record's key, as recordKey() writes it. */
 const RECORD_KEY = String.raw`triage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-]+-[0-9a-f]{16}`;
 // `<record key>|<rating>[:<verdict>]`, then the triage's traceparent on buttons that carry it.
@@ -523,6 +529,11 @@ export class TriageService {
     this.inflight.add(tracked);
     inboxRun.getStore()?.pending.add(tracked);
     void tracked.finally(() => this.inflight.delete(tracked));
+  }
+
+  /** `background` for another alert than the one handled: in its own flow, or in none if it was stored without one. */
+  private apart(m: { firing: string; flowId?: string | undefined }, work: () => Promise<void>): void {
+    inFlow(m, () => this.background(work(), { firing: m.firing }));
   }
 
   /** Whether the message has had its `o2_alert` event. */
@@ -958,7 +969,7 @@ export class TriageService {
         }
       }
       const b = this.o.cfg.triage.burst;
-      const member: BurstMember = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels, ...(this.o.sessionLog && { alert: e }) };
+      const member: BurstMember = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels, ...flowOfEvent(), ...(this.o.sessionLog && { alert: e }) };
       // A leader run again keeps its burst, whose window may have passed to another firing by now.
       const led = resumed && (await this.o.state.burst(firing)).members.some((m) => m.firing === firing);
       const leader = !led && run.burst && b.enabled ? await this.o.state.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
@@ -1046,7 +1057,7 @@ export class TriageService {
       if (((await this.o.state.snapshot(m.firing))?.seq ?? 0) >= 1) return;
       await this.show(m.firing, leads, 1, renderGrouped(others, link, this.langOf(m.channel)));
     };
-    const replies = members.filter((m) => m.firing !== firing).map(post);
+    const replies = members.filter((m) => m.firing !== firing).map((m) => inFlow(m, () => post(m)));
     if (replies.length) this.background(Promise.all(replies).then(() => {}), { firing });
   }
 
@@ -1059,10 +1070,11 @@ export class TriageService {
     const { gathered, members } = await this.o.state.burst(firing);
     if (!gathered) return;
     // Once each: a member whose event was handled again is listed twice.
-    for (const { alert, firing: other } of new Map(members.map((m) => [m.firing, m])).values()) {
+    for (const m of new Map(members.map((m) => [m.firing, m])).values()) {
+      const { alert, firing: other } = m;
       const shows = (await this.o.state.snapshot(other))?.shows?.firing ?? firing;
       // Another's: it found no mark in time, and triages itself (`member`).
-      if (alert && other !== firing && shows === firing) this.background(this.onItsOwn(alert, () => withoutEvent(() => this.triage(alert, other, server, {}))), { firing: other });
+      if (alert && other !== firing && shows === firing) this.apart(m, () => this.onItsOwn(alert, () => withoutEvent(() => this.triage(alert, other, server, {}))));
     }
   }
 
@@ -1486,7 +1498,7 @@ export class TriageService {
     let at: { member: Member; primary: Member; alerts: number };
     try {
       const link = await this.permalink(e.channel, e.ts, firing);
-      at = await this.o.incidents!.join({ firing, alert: e, ...(link && { link }) }, (p) => related(p, e, g, this.o.serviceOf), g.windowSec * 1_000_000, mayJoin);
+      at = await this.o.incidents!.join({ firing, alert: e, ...flowOfEvent(), ...(link && { link }) }, (p) => related(p, e, g, this.o.serviceOf), g.windowSec * 1_000_000, mayJoin);
     } catch (err) {
       this.o.log.warn({ err, firing }, "triage: incident not joined; triaging the alert alone");
       return { grouped: false };
@@ -1496,7 +1508,10 @@ export class TriageService {
     const link = await this.linkOf(primary.alert, primary.firing);
     await this.showGrouped(member, { ...primary, ...(link && { link }) }, alerts);
     this.o.log.info({ channel: e.channel, ts: e.ts, firing, incident: member.incidentId, primary: primary.firing, alerts }, "triage: alert grouped");
-    if (e.priority !== null && e.priority <= g.urgentPriority) await this.announce(primary, { name: e.alertName, priority: e.priority, ...(member.link && { link: member.link }) });
+    if (e.priority !== null && e.priority <= g.urgentPriority) {
+      const { priority } = e;
+      await inFlow(primary, () => this.announce(primary, { name: e.alertName, priority, ...(member.link && { link: member.link }) }));
+    }
     this.background(this.refresh(member.incidentId), { firing });
     return { grouped: true };
   }
@@ -1569,16 +1584,22 @@ export class TriageService {
     if (i?.primary.firing !== primary) return;
     for (const m of i.members) {
       const out = await this.o.incidents!.split(m.id);
-      if (out) this.background(this.onItsOwn(m.alert, () => withoutEvent(() => this.triageAlone(out.member))), { firing: m.firing });
+      if (out) this.apart(m, () => this.onItsOwn(m.alert, () => withoutEvent(() => this.triageAlone(out.member))));
     }
   }
 
   /**
    * Brings a finished triage up to date with its incident: the list of alerts, and, while triage.grouping.maxUpdates
    * allows, a new run when they are not those the conclusion covers. One caller at a time edits; it looks again after,
-   * for changes that came meanwhile. A triage still running does this itself when it ends.
+   * for changes that came meanwhile. A triage still running does this itself when it ends. All in the primary's flow,
+   * whichever alert brings it about.
    */
   private async refresh(id: string): Promise<void> {
+    const i = await this.o.incidents!.get(id);
+    if (i) await inFlow(i.primary, () => this.bringUpToDate(id));
+  }
+
+  private async bringUpToDate(id: string): Promise<void> {
     const incidents = this.o.incidents!;
     const { triage } = this.o.cfg;
     const owner = randomUUID();
@@ -1609,7 +1630,7 @@ export class TriageService {
     // A change, or the primary's final reply, may have found the claim taken.
     const after = await incidents.get(id);
     const s = after && (await this.o.state.snapshot(after.primary.firing));
-    if (after && s && s.seq >= FINAL_SEQ && (!listed || !sameSet(memberIds(after), listed))) await this.refresh(id);
+    if (after && s && s.seq >= FINAL_SEQ && (!listed || !sameSet(memberIds(after), listed))) await this.bringUpToDate(id);
   }
 
   /**
@@ -1748,7 +1769,7 @@ export class TriageService {
     const { member, from } = out;
     this.o.log.info({ firing: member.firing, incident: from, user }, "triage: alert split from its incident");
     const alone = () => withoutEvent(() => this.triageAlone(member));
-    this.background(asked ? cause.run(asked(member.alert), alone) : alone(), { firing: member.firing });
+    this.apart(member, () => (asked ? cause.run(asked(member.alert), alone) : alone()));
     this.background(withoutEvent(() => this.refresh(from)), { firing: member.firing });
     const stale = lost ? " The first alert's reply can't be updated: its state was lost in a restart." : "";
     return `Split out ${member.alert.alertName}: it gets a triage of its own, in its thread.${stale}`;
@@ -1802,7 +1823,7 @@ export class TriageService {
       this.o.log.info({ from: mine.incident.id, incident: theirs.incident.id, user: c.user, alerts: moved.length }, "triage: incidents merged");
       const link = await this.linkOf(primary.alert, primary.firing);
       const alerts = theirs.incident.members.length + 1 + moved.length;
-      for (const m of moved) await this.showGrouped(m, { ...primary, ...(link && { link }) }, alerts);
+      for (const m of moved) await inFlow(m, () => this.showGrouped(m, { ...primary, ...(link && { link }) }, alerts));
     } finally {
       await incidents.release(mine.incident.id, owner);
       await incidents.release(theirs.incident.id, owner);

@@ -3,7 +3,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { stringify } from "yaml";
 import { z } from "zod";
 import { wasRepaired } from "../src/agent/executed.js";
@@ -15,6 +15,7 @@ import { createMcpRequesterSigner, McpHub, startMcp, type McpRequesterSigner, ty
 import { neutralizeLinks } from "../src/router/agent.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { RunContext } from "../src/runs/types.js";
+import { flow, inFlow } from "../src/sessions/cause.js";
 import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText } from "./fake-stream.js";
 
@@ -304,6 +305,24 @@ describe("MCP client", () => {
     const again = await runToolCall(hub, "o2__tool_search", { query: "b" });
     expect(again.seen).toContain("ok");
     expect(hub.unavailable()).toEqual([]);
+  });
+
+  it("reconnects outside the flow of the run that saw the failure", async () => {
+    const f = await fake();
+    const hub = hubFor([{ name: "o2", url: f.url() }]);
+    await hub.start();
+    const seen: [string, unknown][] = [];
+    const spies = (["warn", "info"] as const).map((l) => vi.spyOn(log, l).mockImplementation(((_: unknown, msg: string) => void seen.push([msg, flow.getStore()])) as never));
+    cleanup.push(async () => spies.forEach((x) => x.mockRestore()));
+    f.down = true;
+    await inFlow({ flowId: "flow-1" }, () => runToolCall(hub, "o2__tool_search", { query: "a" }));
+    await expect.poll(() => seen.length, { timeout: 2000 }).toBeGreaterThan(2);
+    f.down = false;
+    await expect.poll(() => hub.unavailable(), { timeout: 2000 }).toEqual([]);
+    const lines = seen.filter(([msg]) => msg.startsWith("mcp: "));
+    expect(lines[0]).toEqual(["mcp: server unavailable", "flow-1"]);
+    expect(lines.at(-1)).toEqual(["mcp: connected", undefined]);
+    expect(lines.filter(([, f]) => f).length).toBeLessThan(lines.length - 1);
   });
 
   it("a call that loses its connection once (server restart, expired session) reconnects and retries", async () => {

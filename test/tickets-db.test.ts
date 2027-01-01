@@ -114,6 +114,17 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       expect((await row())!.flow_id).toBe(first);
     });
 
+    it("has a failure to save its outcome logged in its flow", async () => {
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => request());
+      const seen: unknown[] = [];
+      const broken = async () => {
+        throw new Error("down");
+      };
+      await worker({ settled: { test: broken }, log: { info: () => {}, warn: () => {}, error: (_: unknown, msg: string) => void seen.push([msg, flow.getStore()]) } as never }).runDue();
+      expect(seen).toEqual([[expect.stringContaining("outcome not saved"), flowId]]);
+    });
+
     it("is left to a replica that can tell its caller", async () => {
       await request();
       expect(await worker({ settled: { other: settled } }).runDue()).toBe(false);

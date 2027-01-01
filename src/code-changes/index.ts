@@ -435,8 +435,9 @@ export function createCodeChanges(o: CodeChangesOptions) {
   /** Looks at the pipeline of every open change. Every replica may run it. */
   async function checkPipelines(): Promise<void> {
     for (const change of await db.transaction((tx) => watched(tx))) {
+      const failed = (err: unknown) => log.warn({ change: change.id, err: (err as Error).message }, "could not check the pipeline; the next pass does");
       const job = db.transaction((tx) => jobs.get(tx, change.jobId ?? ""));
-      await job.then((j) => inFlow(j ?? {}, () => check(change))).catch((err: unknown) => log.warn({ change: change.id, err: (err as Error).message }, "could not check the pipeline; the next pass does"));
+      await job.then((j) => inFlow(j ?? {}, () => check(change).catch(failed)), failed);
     }
   }
 
