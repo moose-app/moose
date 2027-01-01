@@ -181,3 +181,20 @@ jobs:
 
       - name: scan for secrets
         run: gitleaks git --config .gitleaks.toml --verbose .
+
+  migrations:
+    name: released migrations unchanged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Against a pull request's base, or what the branch was before the push. A manual run has neither.
+      - name: compare with the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          case "$BASE" in '' | 0000000000000000000000000000000000000000) exit 0 ;; esac
+          .github/check-migrations.sh "$BASE"
