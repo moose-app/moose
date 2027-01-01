@@ -105,6 +105,25 @@ const dies = (outbox: MemoryReplyOutbox): MemoryReplyOutbox =>
   });
 
 describe("reply delivery", () => {
+  it("changes nothing of a rendered message's links, marks and cut words, and redacts the rest", async () => {
+    const posted: unknown[] = [];
+    const api = { chat: { postMessage: async (m: unknown) => (posted.push(m), { ts: "1.2" }), getPermalink: async () => ({}) } } as unknown as ReplySlackApi;
+    const kept = [
+      "<https://example.com/a|[1] for secret: app-tls>",
+      "secret: <https://example.com/a|[1]>",
+      "(token=[REDACTED])",
+      "password=[REDACTED]<https://example.com/a|[1]>",
+      "password=[REDAC…",
+      "password=abcde…",
+      "secret: [1][2]",
+    ];
+    const text = [...kept, TOKEN].join("\n");
+    const body = { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }], keepLinks: true, rendered: true };
+    await slackReplySender(api, { warn: vi.fn() }).send({ target: { team: "T1", channel: "C1" }, body, idempotencyKey: "k" } as never);
+    const clean = [...kept, "[REDACTED]"].join("\n");
+    expect(posted[0]).toMatchObject({ text: clean, blocks: [{ text: { text: clean } }] });
+  });
+
   it("posts with the marker, keeps the receipt and binds the thread to the session", async () => {
     const s = await setup();
     await s.add();
