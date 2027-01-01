@@ -37,9 +37,10 @@ export interface Timers {
   cancel(tx: Tx, id: string): Promise<boolean>;
   /**
    * Takes up to `limit` due timers, earliest first, marking each `fired`, or `expired` past TIMER_EXPIRY_MS. Add the
-   * inbox events in the same transaction: then each timer wakes its session exactly once, across replicas.
+   * inbox events in the same transaction: then each timer wakes its session exactly once, across replicas. `only`: those
+   * of these purposes, but for some ids; the others stay pending, for a Pod that handles them.
    */
-  fire(tx: Tx, limit: number): Promise<Timer[]>;
+  fire(tx: Tx, limit: number, only?: { purposes: string[]; except: string[] }): Promise<Timer[]>;
   /** Pending timers by due time, of one session or all. */
   pending(tx: Tx, sessionId?: string): Promise<Timer[]>;
 }

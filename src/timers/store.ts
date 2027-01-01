@@ -41,15 +41,16 @@ export class PgTimers implements Timers {
     return r.rowCount === 1;
   }
 
-  async fire(tx: Tx, limit: number) {
+  async fire(tx: Tx, limit: number, only?: { purposes: string[]; except: string[] }) {
     const now = Date.now();
     const { rows } = await pgTx(tx).query<Row>(
       `WITH due AS (
-         SELECT id FROM timers WHERE state = 'pending' AND due_at <= $1 ORDER BY due_at LIMIT $3 FOR UPDATE SKIP LOCKED
+         SELECT id FROM timers WHERE state = 'pending' AND due_at <= $1 AND ($4::text[] IS NULL OR purpose = ANY($4)) AND id <> ALL($5::text[])
+         ORDER BY due_at LIMIT $3 FOR UPDATE SKIP LOCKED
        )
        UPDATE timers t SET state = CASE WHEN t.due_at < $2 THEN 'expired' ELSE 'fired' END
        FROM due WHERE t.id = due.id RETURNING t.*`,
-      [new Date(now), new Date(now - TIMER_EXPIRY_MS), limit],
+      [new Date(now), new Date(now - TIMER_EXPIRY_MS), limit, only?.purposes ?? null, only?.except ?? []],
     );
     return rows.map(timerOf).sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime());
   }
