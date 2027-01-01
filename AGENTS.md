@@ -142,6 +142,7 @@ Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`,
 - The bot name is configuration only. Detect mentions by bot user ID, never by name.
 - Add tests alongside changes (`test/*.test.ts`).
 - zod is v4: use `.prefault({})` for object defaults, not `.default({})`.
+- Pull requests are squash-merged. The title and description become the commit message on `main`: keep them true to the final diff.
 
 ## Security: this is a public repo
 
