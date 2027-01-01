@@ -33,7 +33,7 @@ The writes behind the `writes` level today, by action type:
 | Action type | Write |
 |---|---|
 | `kb` | Onyx upsert (recording a thread or files) and delete (Undo) |
-| `ticket` | creating a Jira issue, commenting on one |
+| `ticket`, or `create_ticket` (the same here) | creating a Jira issue, commenting on one |
 | `page` | routines' Confluence folders, pages and attachments |
 
 ### Coding, review and command jobs

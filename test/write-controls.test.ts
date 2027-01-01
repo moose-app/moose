@@ -466,3 +466,11 @@ describe("a production action the bot runs", () => {
     expect(decide([], freeze as never, { ...write, production: true }, false)).toEqual({ allowed: true });
   });
 });
+
+describe("a stop of create_ticket or ticket", () => {
+  it("holds both, and no other write", () => {
+    const held = (stop: string, target: string) => !decide([{ id: "s", level: "writes", scope: { actionType: stop } }], [], { kind: "write", actionType: target }, false).allowed;
+    expect([held("create_ticket", "ticket"), held("ticket", "create_ticket")]).toEqual([true, true]);
+    expect([held("create_ticket", "kb"), held("kb", "create_ticket")]).toEqual([false, false]);
+  });
+});
