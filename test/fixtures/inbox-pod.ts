@@ -7,6 +7,8 @@ import { pino, type Logger } from "pino";
 import { AgentDeliveries } from "../../src/agents/deliveries.js";
 import { loadConfig } from "../../src/config/index.js";
 import { Database, pgTx } from "../../src/db/index.js";
+import { bounded } from "../../src/app/extensions.js";
+import type { ChannelKind } from "../../src/integrations/slack.js";
 import { Dedupe, type EventDedupe } from "../../src/entries/dedupe.js";
 import { createDurableEntries } from "../../src/entries/durable.js";
 import { createSlack } from "../../src/entries/slack.js";
@@ -87,7 +89,8 @@ export interface PodOptions {
   /** Private channels; the others are public. */
   privateChannels?: string[];
   /** Slack's answer to what a channel is, instead. */
-  channelKind?: () => Promise<"public" | "private">;
+  channelKind?: () => Promise<ChannelKind>;
+  sendRetryMs?: number[];
   /** Slack's answer to a thread's messages, instead. */
   thread?: (ts: string) => Promise<{ ts: string; threadTs?: string }[]>;
   /** Before a run ends. */
@@ -111,6 +114,8 @@ export interface PodOptions {
   triageLog?: Logger;
   /** What the answers say besides, or instead. */
   says?: (input: RunInput) => Partial<TriageOutput>;
+  /** What a run says that submits nothing, instead. */
+  answers?: (input: RunInput) => string;
   /** `sessionLog.triage`. */
   triageRows?: boolean;
   /** Default: C1. */
@@ -225,7 +230,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
       inputs.push(input);
       input.annotateTool?.({ id: "q1", name: "o2__SearchSQL", args: { request_body: { query: { sql: 'SELECT 1 FROM "t"', start_time: 1, end_time: 2 } } }, isError: false });
       const failed = !!o.fails?.(input);
-      const result: RunResult = { id, sessionId: input.sessionId, state: failed ? "failed" : "done", answer: failed ? "" : `answer to ${input.question.slice(0, 40)}`, ...(input.outputSchema && !failed && { output: { ...out(`summary from ${input.phase}`), ...o.says?.(input) } }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
+      const result: RunResult = { id, sessionId: input.sessionId, state: failed ? "failed" : "done", answer: failed ? "" : o.answers?.(input) ?? `answer to ${input.question.slice(0, 40)}`, ...(input.outputSchema && !failed && { output: { ...out(`summary from ${input.phase}`), ...o.says?.(input) } }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
       if (mode === "hang") said("running");
       return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: mode === "hang" ? new Promise(() => {}) : Promise.resolve(o.during?.(input)).then(() => result) } as unknown as RunHandle };
     },
@@ -234,7 +239,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   const delivery = startDelivery({ db, outbox: new PgReplyOutbox(), senders: { slack: slackReplySender(api as unknown as ReplySlackApi, silent) }, sessions: new PgSessions(), holder: o.name, log: silent, leaseMs: 1500, laneGapMs: 0 });
   let triage: TriageService | undefined;
   const log = o.log ?? silent;
-  const deliveries = new AgentDeliveries({ cfg, db, team: async () => "T1", current: withPrimary, sendRetryMs: [50, 50], inbox: new PgInbox(), runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slack, sessions: new PgSessions(), sessionLog, log });
+  const deliveries = new AgentDeliveries({ cfg, db, team: async () => "T1", current: withPrimary, sendRetryMs: o.sendRetryMs ?? [50, 50], inbox: new PgInbox(), runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slack, sessions: new PgSessions(), sessionLog, log });
   const durable = createDurableEntries({ ...(o.agents && { agents: { deliveries, triage: cfg.triage } }), db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, sessionLog, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
   const routed: Task[] = [];
   let notifier: Notifier;
@@ -338,6 +343,8 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
       await agentWorker?.drain(drainMs);
       await delivery.stop(1000);
       await triage!.drain(100);
+      await bounded(deliveries.settled(), drainMs);
+      deliveries.unfinished();
       await real.close();
     },
   };

@@ -584,6 +584,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // get agent.drainSec too, which the pod's grace period must cover.
     // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
     // period again, to a Pod that is not going away.
+    const drainBy = Date.now() + within(cfg.agent.drainSec * 1000);
     const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, agentsDone, , ticketsDone, actionsDone, extensionsDone, passesDone] = await Promise.all([
       slackEntry.drain(within(hasAgentRoutes(cfg, extensions.peerRoutes) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
       runs?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
@@ -602,6 +603,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       extensionsStopped,
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
     ]);
+    // What those left in the background.
+    await (deliveries && bounded(deliveries.settled(), drainBy - Date.now()));
     deliveries?.unfinished();
     if (passesDone === "timeout") log.warn("background passes still running after the drain timeout");
     if (!tasksDone) {

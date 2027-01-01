@@ -9,7 +9,7 @@ import { inboxRun } from "../inbox/context.js";
 import type { PgInbox } from "../inbox/pg.js";
 import { InboxWorker, type WorkerOptions } from "../inbox/worker.js";
 import { toMrkdwn } from "../integrations/mrkdwn.js";
-import type { SlackMessage, SlackReader } from "../integrations/slack.js";
+import type { ChannelKind, SlackMessage, SlackReader } from "../integrations/slack.js";
 import { answerBlocks } from "../router/slack-blocks.js";
 import type { RunManager } from "../runs/manager.js";
 import type { DurableEntries } from "../entries/durable.js";
@@ -54,8 +54,8 @@ const SWEEP_MS = 600_000;
 /** Longer than any rollout. */
 const GONE_HOURS = 24;
 const KEEP_CHANNEL_MS = 60_000;
-/** Slack wants its event acked within 3 s. */
-const CHANNEL_WAIT_MS = 1_000;
+/** Slack wants its event acked within 3 s, and a try to store one is to end. */
+const SLACK_WAIT_MS = 1_000;
 /** Slack's errors for a message that was deleted. */
 const DELETED = new Set<unknown>(["message_not_found", "thread_not_found"]);
 
@@ -108,7 +108,7 @@ export interface AgentDeliveriesOptions {
 
 export class AgentDeliveries {
   private agents: Agents;
-  private channels = new Map<string, { readable: Promise<boolean>; until: number }>();
+  private channels = new Map<string, { kind: Promise<ChannelKind>; until: number }>();
   private totals = new Map<string, number>();
   private subjects = new PgSubjects();
   private timers = new PgTimers();
@@ -120,7 +120,8 @@ export class AgentDeliveries {
   };
 
   /** What `retried` is at. */
-  private open = new Set<{ about: object; failed: string }>();
+  private open = new Map<Promise<void>, { about: object; failed: string }>();
+  private stopped = new AbortController();
 
   constructor(private o: AgentDeliveriesOptions) {
     this.agents = o.cfg.agents ?? {};
@@ -136,16 +137,21 @@ export class AgentDeliveries {
 
   /** False when its channel is private and not for agents: then none of it is stored. If Slack does not say in time, `run` asks. */
   async mayStore(event: PostedEvent): Promise<boolean> {
-    const may = (await this.isReadable(event.channel)) ?? true;
+    const may = (await this.isReadable(event)) ?? true;
     if (!may) for (const name of this.matching(event)) this.end(name, event.name, "private_channel", { event: event.key });
     return may;
   }
 
   /** Whether the channel's content may go to an agent; undefined if Slack does not say in time. */
-  async isReadable(channel: string): Promise<boolean | undefined> {
+  async isReadable(event: Pick<PostedEvent, "name" | "channel">): Promise<boolean | undefined> {
+    return this.inTime(this.readable(event)).catch(() => undefined);
+  }
+
+  /** Slack's client may wait out a rate limit for minutes. A later try gets what this one did not wait for. */
+  private async inTime<T>(asked: Promise<T>): Promise<T> {
     let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), CHANNEL_WAIT_MS)));
-    return Promise.race([this.readable(channel).catch(() => undefined), late]).finally(() => clearTimeout(timer));
+    const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("Slack does not answer in time")), SLACK_WAIT_MS)));
+    return Promise.race([asked, late]).finally(() => clearTimeout(timer));
   }
 
   /**
@@ -178,17 +184,19 @@ export class AgentDeliveries {
 
   /**
    * Hands out an event that nobody sends again. It tries for two minutes, and is safe to send twice. Never throws: what it
-   * is about has happened. Nothing is stored of a channel that is private and not for agents. `keys`: the sessions it
+   * is about has happened. It may outlast the inbox event being handled, so it uses nothing of its lease. Nothing is stored
+   * of a channel that is private and not for agents. `keys`: the sessions it
    * belongs to besides its threads', such as the alert's.
    */
   async send(event: PostedEvent, { keys, team: of }: { team?: string; keys: string[] }): Promise<void> {
     if (!this.concerned(event).length) return;
     await this.retried({ event: event.key }, "event not stored", "no agent gets it", async () => {
-      const team = of ?? inboxRun.getStore()?.team ?? (await this.o.team?.());
+      const team = of ?? inboxRun.getStore()?.team ?? (this.o.team && (await this.inTime(this.o.team())));
       if (team === undefined) throw new Error("Slack does not say which workspace this is");
       const all = event.about?.threads ?? [{ channel: event.channel, ts: event.threadTs }];
-      const readable = await Promise.all(all.map((t) => this.readable(t.channel)));
+      const readable = await Promise.all(all.map((t) => this.inTime(this.readable({ name: event.name, channel: t.channel }))));
       const threads = all.filter((_, i) => readable[i]);
+      this.stopped.signal.throwIfAborted();
       const send = async () => {
         const r = await this.o.db.transaction((tx) => this.sent(tx, event, threads, { team, keys }));
         for (const name of r.overturned) this.end(name, event.name, "overturned", { event: event.key });
@@ -204,14 +212,21 @@ export class AgentDeliveries {
 
   /** Tries for two minutes what nobody asks for again. Never throws. */
   private async retried(about: object, failed: string, so: string, work: () => Promise<void>): Promise<void> {
-    const open = { about, failed };
-    this.open.add(open);
-    await this.tries(about, failed, so, work).finally(() => this.open.delete(open));
+    if (this.stopped.signal.aborted) return this.o.log.warn(about, `${failed} before this Pod stopped`);
+    const trying = this.tries(about, failed, so, work);
+    this.open.set(trying, { about, failed });
+    await trying.finally(() => this.open.delete(trying));
   }
 
-  /** What is still being stored as this Pod ends, for its log. Whoever handed it in has waited for it as long as a drain may take. */
+  /** Once all that is being stored is, or is given up. */
+  async settled(): Promise<void> {
+    await Promise.all(this.open.keys());
+  }
+
+  /** Ends the tries before the database closes, and logs what they leave. */
   unfinished(): void {
-    for (const { about, failed } of this.open) this.o.log.warn(about, `${failed} before this Pod stopped`);
+    this.stopped.abort();
+    for (const { about, failed } of this.open.values()) this.o.log.warn(about, `${failed} before this Pod stopped`);
   }
 
   private async tries(about: object, failed: string, so: string, work: () => Promise<void>): Promise<void> {
@@ -220,9 +235,11 @@ export class AgentDeliveries {
       try {
         return await work();
       } catch (err) {
+        if (this.stopped.signal.aborted) return;
         if (n >= waits.length) return this.o.log.error({ err, ...about }, `${failed}: ${so}`);
         this.o.log.warn({ err: (err as Error).message, ...about }, `${failed}; trying again`);
-        await delay(waits[n]);
+        await delay(waits[n], undefined, { signal: this.stopped.signal }).catch(() => {});
+        if (this.stopped.signal.aborted) return;
       }
     }
   }
@@ -387,7 +404,7 @@ export class AgentDeliveries {
   private async act(e: InboxEvent, name: string, { event, team, keys }: Given, { stands, ending }: { stands?: (tx: Tx) => Promise<boolean>; ending?: (tx: Tx) => Promise<void> } = {}): Promise<Outcome> {
     const a = this.agents[name]!;
     const { channel } = event;
-    if (!(await this.readable(channel))) return "private_channel";
+    if (!(await this.readable(event))) return "private_channel";
     // Undefined: the message was deleted. Asked of Slack at most once.
     let asking: ReturnType<typeof this.threadOf> | undefined;
     const thread = () => (asking ??= this.threadOf(channel, event.threadTs));
@@ -414,7 +431,7 @@ export class AgentDeliveries {
       ...(a.budget && { budget: { ...(a.budget.maxSteps && { maxSteps: a.budget.maxSteps }), ...(a.budget.wallClockSec && { wallClockSec: a.budget.wallClockSec }) } }),
     };
     const run = await this.runName(e, event);
-    const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, stands });
+    const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, recordOnly: a.reply === "none", stands });
     try {
       const started = await startRun({
         runs,
@@ -529,15 +546,24 @@ export class AgentDeliveries {
     if (about && outcome !== "done") this.o.log.info({ agent, outcome, ...about }, "agent delivery dropped");
   }
 
-  /** Whether the channel's content may go to an agent. A kind that Slack does not tell counts as private. */
-  private async readable(channel: string): Promise<boolean> {
-    if (this.o.cfg.slack.allowPrivateChannels) return true;
+  /**
+   * Whether the channel's content may go to an agent. Of a run in a DM, a group's too, nothing does, whatever the
+   * configuration. A kind that Slack does not tell may be any.
+   */
+  private async readable({ name, channel }: Pick<PostedEvent, "name" | "channel">): Promise<boolean> {
+    const { allowPrivateChannels } = this.o.cfg.slack;
+    if (allowPrivateChannels && name !== "run.completed") return true;
+    const kind = await this.kindOf(channel);
+    return kind === "public" || (allowPrivateChannels && kind === "private");
+  }
+
+  private kindOf(channel: string): Promise<ChannelKind> {
     const kept = this.channels.get(channel);
-    if (kept && kept.until > Date.now()) return kept.readable;
-    const readable = this.o.slack()!.channel(channel).then((c) => c.kind === "public");
-    this.channels.set(channel, { readable, until: Date.now() + KEEP_CHANNEL_MS });
-    readable.catch(() => this.channels.delete(channel));
-    return readable;
+    if (kept && kept.until > Date.now()) return kept.kind;
+    const kind = this.o.slack()!.channel(channel).then((c) => c.kind);
+    this.channels.set(channel, { kind, until: Date.now() + KEEP_CHANNEL_MS });
+    kind.catch(() => this.channels.delete(channel));
+    return kind;
   }
 
   /** Whether the delivery may run today (UTC), by what all Pods have started. */

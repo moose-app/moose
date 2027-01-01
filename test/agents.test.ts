@@ -120,7 +120,7 @@ describe("agents in the configuration", () => {
     ["a list of values", { where: { "alert.org": ["a", "b"] } }, /where\.alert\.org: a field is compared with one/],
     ["null", { where: { "alert.org": null } }, /where\.alert\.org: a field is compared with one/],
     ["an agent that does not exist", { where: { agent: "triag" } }, /where\.agent: no agent "triag"/],
-    ["a code skill as the agent", { where: { agent: "kb-ask" } }, /where\.agent: no agent "kb-ask"/],
+    ["a code skill as the agent", { where: { agent: "kb-ask" } }, /where\.agent: "kb-ask" is a built-in route/],
     ["an output of no agent", { where: { "output.verdict": "real" } }, /where\.output\.verdict: needs `agent` beside it/],
   ])("refuses %s", (_, on, message) => {
     expect(refusedOn(on)).toContainEqual(expect.stringMatching(message));
@@ -176,6 +176,8 @@ describe("agents in the configuration", () => {
       return refused({ on: [{ event: "run.completed", where: { agent: "dba" } }] }, { a2a });
     };
     expect(follow({ mode: ["delegate"], entries: ["slack"] })).toEqual([]);
+    expect(follow({ mode: ["delegate"], allowedDmUsers: ["U1"] })).toEqual([expect.stringMatching(/"dba" is another team's agent that is open only in DMs/)]);
+    expect(follow({ mode: ["delegate"], allowedDmUsers: ["U1"], allowedChannels: ["C0000000A"] })).toEqual([]);
     expect(follow({ mode: ["consult"], entries: ["slack"] })).toEqual([expect.stringMatching(/"dba" is another team's agent that runs only ask/)]);
   });
 
@@ -205,6 +207,19 @@ describe("agents in the configuration", () => {
     expect(follow("triage")).toEqual([`${at}triage is off (triage.enabled), so it has no runs`]);
     expect(follow("triage", TRIAGE)).toEqual([]);
     expect(follow("ops-check")).toEqual([]);
+  });
+
+  it("refuses to follow a built-in route, with extensions too", () => {
+    const over = { routes: { "kb-ask": { triggers: ["how do.*"] } } };
+    for (const extensions of [{}, { some: {} }])
+      expect(refused({ on: [{ event: "run.completed", where: { agent: "kb-ask" } }] }, { ...over, extensions })).toEqual(['agents.a.on.0.where.agent: "kb-ask" is a built-in route, which sends no run.completed']);
+  });
+
+  it.each([["complete", true], ["alert.primary", true]])("refuses %s of any but triage", (field, value) => {
+    const on = (where: Obj) => refusedOn({ where: { ...where, [field]: value } });
+    expect(on({ agent: "b" })).toContain(`agents.a.on.0.where.${field}: only triage's run.completed has it`);
+    expect(on({})).toEqual([]);
+    expect(refused({ on: [{ event: "run.completed", where: { agent: "triage", [field]: value } }] }, TRIAGE)).toEqual([]);
   });
 
   it("leaves a name that may be an extension's agent to the start, which knows them", () => {

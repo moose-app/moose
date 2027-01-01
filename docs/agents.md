@@ -67,13 +67,14 @@ agents:
     reply: thread
 ```
 
-- **The agent gets** which agent ran, its run id and `state` (`done` or `budget_exhausted`), and the alert. Of triage also `output`, `complete` and `alert.primary`. **Of a route or an agent it gets no answer text**, only the name and id of the event that started it; with `reply: thread` the answer is in the thread.
+- **The agent gets** which agent ran, its run id and `state` (`done` or `budget_exhausted`), and the alert. Of triage also `output`, `complete` and `alert.primary`. **Of a route or an agent it gets no answer text**, only the name of the event that started it and, if it came through the inbox (`inbox.slack`, or an event that started an agent), its id. The answer is in the thread, unless an agent has `reply: none`.
+- **An agent that reads the thread needs `delayMinutes`:** its event is stored with the result, so without a wait it may start before Slack shows the answer.
 - **Once per alert.** Triage may answer again: an update of its incident, `triage again`, a post of the same alert in another channel. The agent acts once, and only while the answers agree with `where`. One that disagrees ends the wait, also from a channel that is not in `channels`. So does a rating of triage's answer as wrong, for good, and a merge into another incident with `alert.primary: true`.
 - **That holds for triage's answers only, not down a chain.** When triage changes its mind after your agent has answered, an agent that follows yours still runs.
-- **No event** comes of triage's first look, of an answer to a follow-up question, or of a run that failed.
-- **Private runs send none:** an ephemeral answer, one with the asker's own data, any in a DM. A route that can only answer so cannot be followed. One in a private channel sends only with `slack.allowPrivateChannels`.
+- **No event** comes of triage's first look, of an answer to a follow-up question, or of a run that failed or had no answer to post. `complete` and `alert.primary` are in triage's event alone, so the start is refused when `where` names them with another `agent`.
+- **Private runs send none:** an ephemeral answer, one with the asker's own data, any in a DM or group DM. A route, or an agent of `a2a.agents`, that can only answer so cannot be followed. One in a private channel sends only with `slack.allowPrivateChannels`, and the Slack app needs `groups:read`: nothing is sent from a place that Slack does not describe.
 - **Chains** end at the third event: an alert or a mention, the run on it, and the run on that one. An agent never starts again in a chain that it was in.
-- **If the database is away**, the event is tried for two minutes. `event not stored: no agent gets it` in the log means that it was lost; `rating not stored` that an agent may still act on an answer rated as wrong. Without `sessionLog` and `inbox.slack`, a Pod lost right after an answer loses the event of a route. Triage's may be lost so in any case.
+- **If the database or Slack is away**, the event is tried for about two minutes, in the background after the first seconds: the thread's next question does not wait. A Pod that stops waits for it within `agent.drainSec`. `event not stored: no agent gets it` or `event not stored before this Pod stopped` in the log means that it was lost; `rating not stored` that an agent may still act on an answer rated as wrong. Without `sessionLog` and `inbox.slack`, a Pod lost right after an answer loses the event of a route. Triage's may be lost so in any case.
 
 ## When something is wrong
 
@@ -84,7 +85,7 @@ agents:
 | `outcome="over_limit"` | `maxRunsPerDay` is used up |
 | `outcome="expired"` | A delayed event was found more than 6 hours late, as after a long outage |
 | `outcome="removed"` | Events, also delayed ones, of an agent that no Pod has had in its configuration for 24 hours |
-| `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private; the same alert came with metadata; the thread's stored content was deleted (with `sessionLog`), or the message that the agent would reply to |
+| `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private, or for `run.completed` a DM or one that Slack does not describe; the same alert came with metadata; the thread's stored content was deleted (with `sessionLog`), or the message that the agent would reply to |
 | `outcome="overturned"` | Triage gave another answer, its alert was merged into another incident, or a person rated the answer as wrong |
 
 To stop an agent, remove it: its waiting events end after 24 hours. Put back sooner, it runs them.

@@ -15,7 +15,7 @@ import type { Route, RouteContext } from "./routes.js";
 import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
 import { ASKER_EVENT, holdsAskerData, isRelayed } from "../replies/relayed.js";
 import { inboxRun, Interrupted } from "../inbox/context.js";
-import { SessionErased } from "../sessions/cause.js";
+import { cause, SessionErased } from "../sessions/cause.js";
 import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
@@ -251,8 +251,9 @@ export function agentRoute(
       };
       const run = { name: "answer", private: privateReply || askerData };
       // What is said in a DM goes to nobody else, whatever the configuration.
+      const handled = cause.getStore()?.event;
       const end = deps.deliveries && !run.private && !task.dm && threadTs
-        ? runEnd(deps.deliveries, { agent: name, name: run.name, channel: task.reply.channel, threadTs, event: { name: "slack.mention" }, depth: 1 })
+        ? runEnd(deps.deliveries, { agent: name, name: run.name, channel: task.reply.channel, threadTs, event: { name: "slack.mention", ...(handled && { id: handled.key }) }, depth: 1 })
         : undefined;
       const submitted = await startRun({ runs, log, spec: at && { ...run, work: "chat", route: name, askedBy: task.actor.id, ...at }, input, end });
       if (!submitted.ok) {

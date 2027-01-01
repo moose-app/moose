@@ -204,6 +204,24 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(await answers()).toEqual([`C1/${first === "C1" ? TS : TS2}`]);
     });
 
+    it("stays in the thread it was first shown in when another one joins", async () => {
+      const p = start({ agents: { any: agent({ delayMinutes: 5 }, { reply: "thread" }) }, triageChannels: ["C1", "C9"], ...verdicts("real") });
+      await alert(p);
+      await idle();
+      await alert(p, TS2, "C9");
+      await idle();
+      await fire(p);
+      expect(await answers()).toEqual([`C1/${TS}`]);
+    });
+
+    it("starts nothing from a group DM, whatever the configuration", async () => {
+      const p = start({ agents: { any: agent({}) }, allowPrivateChannels: true, channelKind: async () => "dm", ...verdicts("real") });
+      await alert(p);
+      await idle();
+      expect(await stored()).toBe("[[],[],[]]");
+      expect(outcomes(p)).toEqual(["any private_channel"]);
+    });
+
     it("starts nothing from a channel that is not listed", async () => {
       const p = start({ agents: LATER, triageChannels: ["C1", "C9"], ...verdicts("false_positive") });
       await alert(p, TS, "C9");
@@ -275,7 +293,7 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
     it.each([true, false])("follows a route's answer (session log: %s)", async (logged) => {
       const p = start({ agents: AFTER, logged });
       await ask(p);
-      expect(given(p)).toEqual([{ id: `run.completed:slack:Ev${TS}:answer`, name: "run.completed", at: expect.any(String), channel: "C1", thread: TS, agent: "kb", run: "run1", state: "done", event: { name: "slack.mention" } }]);
+      expect(given(p)).toEqual([{ id: `run.completed:slack:Ev${TS}:answer`, name: "run.completed", at: expect.any(String), channel: "C1", thread: TS, agent: "kb", run: "run1", state: "done", event: { name: "slack.mention", id: `slack:Ev${TS}` } }]);
       expect(await stored()).not.toContain("answer to");
       const flows = await sql("SELECT DISTINCT flow_id FROM inbox_events");
       expect(flows).toHaveLength(1);
@@ -285,7 +303,8 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       const p = start({ agents: AFTER, direct: true });
       await p.mention("Ev1", TS, "ask about it");
       await expect.poll(() => given(p).length, { timeout: 10_000 }).toBe(1);
-      expect(given(p)[0]).toMatchObject({ id: "run.completed:run1", thread: TS });
+      expect(given(p)[0]).toMatchObject({ id: "run.completed:run1", thread: TS, event: { name: "slack.mention" } });
+      expect(given(p)[0]!.event).not.toHaveProperty("id");
     });
 
     it("is stored with the result, or neither is", async () => {
@@ -313,6 +332,9 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       ["in a private channel", { privateChannels: ["P1"] }, (p) => ask(p, "P1")],
       ["for the asker alone", { ephemeral: true }, (p) => ask(p)],
       ["in a DM", { allowPrivateChannels: true }, (p) => p.send("Ev1", { type: "message", channel_type: "im", user: "U7", channel: "D1", ts: TS, text: "ask about it" }).then(idle)],
+      ["in a group DM", { allowPrivateChannels: true, channelKind: async () => "dm" }, (p) => ask(p)],
+      ["in a place that Slack does not describe", { allowPrivateChannels: true, channelKind: async () => "unknown" }, (p) => ask(p)],
+      ["that says nothing", { answers: () => " " }, (p) => ask(p)],
       ["without an answer", { fails: (i) => i.source === "slack" }, (p) => ask(p)],
     ])("stores nothing of a route's run %s", async (_, o, go) => {
       for (const logged of [true, false]) {
@@ -339,7 +361,7 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
     });
 
     it("claims nothing about the incident in an agent's own event", async () => {
-      const p = start({ agents: { one: agent({ where: FALSE }), two: agent({ where: { agent: "one" } }), three: agent({ where: { agent: "one", "alert.primary": true } }) }, ...verdicts("false_positive") });
+      const p = start({ agents: { one: agent({ where: FALSE }), two: agent({ where: { agent: "one" } }) }, ...verdicts("false_positive") });
       await alert(p);
       await idle();
       expect(p.inputs.filter((i) => i.source === "event").map((i) => i.userLabel)).toEqual(["one", "two"]);
@@ -356,6 +378,13 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(outcomes(p)).toEqual(["one overturned"]);
     });
 
+    it.each(["none", "thread"])("follows an agent that says nothing only if that is for the record alone (reply: %s)", async (reply) => {
+      const p = start({ agents: { one: { ...agent({}, { reply }), on: [{ event: "alert.posted" }] }, two: agent({ where: { agent: "one" } }) }, noTriage: true, answers: () => "" });
+      await alert(p, TS, "C2");
+      await idle();
+      expect(given(p).filter((e) => e.agent === "one")).toHaveLength(reply === "none" ? 1 : 0);
+    });
+
     it("follows one in a private channel with slack.allowPrivateChannels", async () => {
       const p = start({ agents: AFTER, privateChannels: ["P1"], allowPrivateChannels: true });
       await ask(p, "P1");
@@ -368,10 +397,61 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       const p = start({ agents: AFTER, direct: true, channelKind: () => known });
       const handled = p.mention("Ev1", TS, "ask about it");
       await expect.poll(answered).toBe(1);
+      await handled;
       p.deliveries.unfinished();
       expect(lines.map((l) => l.msg)).toContain("event not stored before this Pod stopped");
       know("public");
+      await p.deliveries.settled();
+      expect(await stored()).toBe("[[],[],[]]");
+      const said = lines.length;
+      // A run that ends only now.
+      await p.mention("Ev2", TS2, "ask about it");
+      expect(lines.slice(said).map((l) => l.msg)).toEqual(["event not stored before this Pod stopped"]);
+    });
+
+    it("stops trying when the Pod stops", async () => {
+      let asked = 0;
+      const p = start({ agents: AFTER, direct: true, sendRetryMs: Array(20).fill(300), channelKind: async () => { asked++; throw new Error("away"); } });
+      const handled = p.mention("Ev1", TS, "ask about it");
+      await expect.poll(() => asked).toBeGreaterThan(1);
+      p.deliveries.unfinished();
+      const before = asked;
+      await p.deliveries.settled();
       await handled;
+      await sleep(700);
+      expect(asked).toBe(before);
+    });
+
+    describe.each(["fails", "hangs"])("while Slack's channel lookup %s", (how) => {
+      let back = false;
+      let know: ((kind: "public") => void)[] = [];
+      beforeEach(() => void ((back = false), (know = [])));
+      const away = { sendRetryMs: Array(200).fill(100), channelKind: () => back ? Promise.resolve("public" as const) : how === "fails" ? Promise.reject(new Error("away")) : new Promise<"public">((r) => void know.push(r)) };
+      const comesBack = () => void ((back = true), know.forEach((r) => r("public")));
+
+      it.each([true, false])("answers a thread's next question soon, and sends the event once Slack is back (session log: %s)", async (logged) => {
+        const p = start({ agents: AFTER, logged, ...away });
+        await p.mention("Ev1", TS, "ask about it");
+        await p.mention("Ev2", TS2, "ask once more", TS);
+        await expect.poll(answered, { timeout: 9_000 }).toBe(2);
+        expect(await stored()).toBe("[[],[],[]]");
+        comesBack();
+        await expect.poll(() => given(p).map((e) => e.event.id).sort(), { timeout: 10_000 }).toEqual(["slack:Ev1", "slack:Ev2"]);
+        // Each in the flow of what was asked, whose own event ended long before.
+        const flows = async (source: string, id: string) => (await sql(`SELECT ${id} AS id FROM inbox_events WHERE source = $1 ORDER BY 1`, [source])).map((r) => r.id);
+        expect(await flows("agent", "flow_id")).toEqual(await flows("slack", "id"));
+      });
+
+      it("frees an agent's slot", async () => {
+        // With private channels too an alert's own event needs no lookup, so the run starts.
+        const p = start({ agents: { one: { ...agent({}), on: [{ event: "alert.posted" }] }, two: agent({ where: { agent: "one" } }) }, noTriage: true, subscribed: 1, allowPrivateChannels: true, ...away });
+        await alert(p, TS, "C2");
+        await alert(p, TS2, "C2");
+        await expect.poll(() => p.inputs.length, { timeout: 9_000 }).toBe(2);
+        expect(p.inputs.map((i) => i.userLabel)).toEqual(["one", "one"]);
+        comesBack();
+        await expect.poll(() => p.inputs.slice(2).map((i) => i.userLabel), { timeout: 15_000 }).toEqual(["two", "two"]);
+      });
     });
 
     it("waits for Slack to say what the channel is, and sends it then", async () => {

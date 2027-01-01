@@ -117,8 +117,8 @@ ${more}`,
       out: () => out,
       tasks: async () => (await fetch(`http://127.0.0.1:${apiPort}/api/v1/tasks`, { headers: { authorization: `Bearer ${tasksKey}` } })).status,
       metrics: async () => (await fetch(`http://127.0.0.1:${apiPort}/metrics`)).text(),
-      mention: (text: string, thread = "1.0") =>
-        slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel: "C1", ts: `1.${n}`, thread_ts: thread } }), "application/json"),
+      mention: (text: string, thread = "1.0", channel = "C1") =>
+        slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel, ts: `1.${n}`, thread_ts: thread } }), "application/json"),
       alert: () =>
         slack(
           JSON.stringify({
@@ -261,6 +261,31 @@ agents: { after-triage: ${follow('agent: triage, output.verdict: false_positive,
     for (const name of ["after-triage", "after-route"])
       await expect.poll(bot.metrics, { timeout: 20_000, message: bot.out().slice(-3000) }).toContain(`moose_agent_deliveries_total{agent="${name}",event="run.completed",outcome="done"} 1`);
     triageAnswer = undefined;
+  }, 60_000);
+
+  it.each([["stores", "CLATE", 30], ["says that it lost", "CHUNG", 5]])("%s an event that waits for Slack as it stops", async (_, channel, drainSec) => {
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const bot = await start(true, `inbox: { slack: true, triage: true }
+skillPacks: { dir: "${dir}", packs: [guide] }
+agent: { drainSec: ${drainSec} }
+routes: { kb: { description: answers, packs: [guide], triggers: ["ask why.*"] } }
+agents: { waits: { description: d, packs: [guide], on: [{ event: run.completed, where: { agent: kb } }] } }
+`);
+    await bot.mention("ask why it is slow", "8.0", channel);
+    await until(() => bot.out().split("\n").some((l) => l.includes("chat.postMessage") && l.includes(channel)), bot.out);
+    const child = bots.pop()!;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    await exited;
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    const { rows } = await c.query("SELECT 1 FROM inbox_events WHERE kind = 'agent:waits' AND payload->'event'->>'channel' = $1", [channel]);
+    await c.end();
+    expect(rows, bot.out().slice(-3000)).toHaveLength(channel === "CLATE" ? 1 : 0);
+    expect(bot.out().includes("event not stored before this Pod stopped")).toBe(channel === "CHUNG");
   }, 60_000);
 
   it.each(["record", "off"])("keeps triage state in PostgreSQL with sessionLog.triage, and clears it (session log: %s)", async (log) => {
