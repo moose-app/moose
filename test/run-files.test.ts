@@ -251,6 +251,14 @@ describe("data files of a run (034 §6)", () => {
     expect(t.audit).toEqual([{ audit: "sandbox_exec", id: expect.stringMatching(/^moose\//), backend: "local", pack: "checker", outcome: "denied", rule: "files" }]);
   });
 
+  it("audits a command the guard refuses before it runs, once", async () => {
+    const t = await setup();
+    const { seen } = await t.run([callTool(EXEC_TOOL, { pack: "checker", argv: ["tok-argv-secret"] })]);
+    expect(seen).toContain("Not allowed:");
+    expect(t.audit).toEqual([{ audit: "sandbox_exec", id: expect.stringMatching(/^moose\//), backend: "local", pack: "checker", outcome: "denied", rule: "tool_not_declared" }]);
+    expect(t.files).toHaveLength(0);
+  });
+
   it("does not tell the model to save a missing event.json", async () => {
     const t = await setup();
     const { seen } = await t.run([command(["event.json"])]);

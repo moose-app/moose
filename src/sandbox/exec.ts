@@ -56,10 +56,16 @@ export class SkillExecutor {
     return all.filter((p) => p.sandbox && p.sandbox.tools.length > 0 && !p.pipeline);
   }
 
-  /** The guard's decision for a `run_skill_command` call of a run with skill packs `packs`, for `beforeToolCall`. */
-  check(args: unknown, packs: readonly string[]): Decision {
+  /**
+   * The guard's decision for a `run_skill_command` call of a run with skill packs `packs`, for `beforeToolCall`. A
+   * refused call never reaches `exec`, so its audit line is written here.
+   */
+  check(args: unknown, packs: readonly string[], toolCallId?: string): Decision {
     const a = isObj(args) ? args : {};
-    return execDecision(checkExec(this.o.index, { pack: typeof a.pack === "string" ? a.pack : "", argv: a.argv, stdin: a.stdin }, packs));
+    const pack = typeof a.pack === "string" ? a.pack : "";
+    const d = checkExec(this.o.index, { pack, argv: a.argv, stdin: a.stdin }, packs);
+    if (!d.ok) this.denied({ ...(toolCallId && { id: `moose/${toolCallId}` }), pack }, d.rule);
+    return execDecision(d);
   }
 
   private audit(id = `moose-${randomUUID()}`) {
