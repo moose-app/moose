@@ -19,7 +19,8 @@ export interface Scope {
 /** A production action names its cluster and type; `actionId` is what a freeze exemption is given to. */
 export type WriteTarget =
   | { kind: "action"; cluster: string; actionType: string; service?: string; actionId?: string }
-  | { kind: "write"; cluster?: string; service?: string; actionType?: string };
+  /** `production`: a production action that counts as a write for freezes, and that an `actions` stop holds too. */
+  | { kind: "write"; cluster?: string; service?: string; actionType?: string; production?: boolean };
 
 /** A change freeze, from configuration: production actions in its scope wait from `start` up to `end`. */
 export interface Freeze {
@@ -86,7 +87,7 @@ export function decide(
   exempted: boolean,
   now = new Date(),
 ): WriteDecision {
-  const stop = stops.find((s) => (s.level === "writes" || target.kind === "action") && covers(s.scope, target));
+  const stop = stops.find((s) => (s.level === "writes" || target.kind === "action" || target.production) && covers(s.scope, target));
   if (stop) return { allowed: false, by: "stop", reason: `stopped: ${stop.level}, ${describeScope(stop.scope)} (stop ${stop.id})` };
   if (target.kind !== "action" || exempted) return { allowed: true };
   const freeze = freezes.find((f) => f.start <= now && now < f.end && covers(f.scope, target));
