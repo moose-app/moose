@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import bolt from "@slack/bolt";
+import { App } from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
 import { pino } from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -38,7 +38,7 @@ describe("the server and its action service", () => {
   };
 
   it("listens for reactions only when a type takes them", async () => {
-    const listen = vi.spyOn(bolt.App.prototype, "event");
+    const listen = vi.spyOn(App.prototype, "event");
     for (const takes of [false, true]) {
       service.takesReactions = takes;
       listen.mockClear();
