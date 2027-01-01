@@ -9,6 +9,7 @@ import type { FollowUp } from "../triage/followup.js";
 import { NOTE_VIEW } from "../triage/render.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
+import { redact } from "../integrations/redact.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
@@ -220,6 +221,8 @@ export function createSlack(
    */
   const runTask = async (input: Incoming) => {
     const { eventId, user, channel, ts } = input;
+    // Before a command or the inbox gets it. Code parses it, so only known shapes; a model gets it redacted in full.
+    const text = redact(input.text, { knownOnly: true }).text;
     await inflight.track(
       (async () => {
         const reply: ReplyTarget = {
@@ -233,7 +236,7 @@ export function createSlack(
           user,
         );
         // Before the router, and whatever the allowlists say of an SRE: no model is asked.
-        const answer = await command?.(input.text, user, !!input.viaApp, decision.ok);
+        const answer = await command?.(text, user, !!input.viaApp, decision.ok);
         if (answer !== undefined) {
           await safely("reply", () => notifier.reply(reply, answer), { eventId });
           return;
@@ -250,7 +253,7 @@ export function createSlack(
           id: eventId,
           source: "slack",
           actor: { id: user },
-          text: input.text,
+          text,
           reply,
           triggerTs: ts,
           ...(input.threadTs && { thread: { ts: input.threadTs } }),
