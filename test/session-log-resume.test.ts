@@ -320,10 +320,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await p.mention("Ev1", ASK_TS, `ask why password=${secret} fails`);
     await expect.poll(stored).toHaveLength(4);
     const all = await steps();
-    const visible = JSON.stringify(all.map((e) => [e.body, e.data]));
-    expect(visible).not.toContain(secret);
-    expect(visible).toContain("[REDACTED]");
-    expect(JSON.stringify(all.map((e) => e.replay))).toContain(secret);
+    for (const table of ["session_entries", "runs", "run_prompts"]) expect(JSON.stringify(await sql(url, `SELECT * FROM ${table}`)), table).not.toContain(secret);
+    expect(JSON.stringify(all.map((e) => e.data))).toContain("[REDACTED]");
+    // All four differ from what was sent; only ciphertext says how.
+    expect(all.map((e) => e.replay)).toEqual(Array(4).fill({ v: 1, sealed: expect.any(String) }));
     waiting();
     await idle();
     expect(JSON.stringify(await sql(url, "SELECT * FROM session_entries"))).not.toContain(secret);
@@ -388,6 +388,19 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await idle();
     expect(asked).toHaveLength(1);
     expect(await sql(url, "SELECT state, ended_at FROM runs")).toEqual([{ state: "cancelled", ended_at: expect.any(Date) }, { state: "cancelled", ended_at: expect.any(Date) }]);
+  });
+
+  it("starts again when the key is another by then, and still answers once", async () => {
+    const a = start(course, { diesAfter: nth(3) });
+    await a.mention("Ev1", ASK_TS, "ask why password=hunter2hunter2 fails");
+    await expect.poll(stored).toHaveLength(3);
+    start(course, { key: "another key of thirty-two letters" });
+    await idle();
+    await expect.poll(texts).toEqual(["the answer"]);
+    expect(ran.filter((q) => q === "a")).toHaveLength(2);
+    expect((await runs())[0]).toMatchObject({ state: "done", epoch: 2, resumes: 0 });
+    // From the question again: nothing of the first try is sent.
+    expect(asked.map((c) => c.messages.filter((m) => m.role !== "system").length).filter((n) => n === 1)).toHaveLength(2);
   });
 
   it("starts again without a message that is too large to store", async () => {

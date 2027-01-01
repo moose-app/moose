@@ -301,10 +301,10 @@ describe("what an extension plugs in besides the API port", () => {
     const [signing, own] = [pem(), pem()];
     const got: Record<string, ExtensionContext> = {};
     const h = await host(["a", "b"].map((name) => ext(name, { setup: (ctx) => ((got[name] = ctx), {}) })), {
-      secrets: { slackBotToken: "x", gatewayKeys: {}, o2AgentKey: "o2", jobKeys: { job: "job" }, clusterKeys: { c: ["c1", "c2"] }, executorKeys: { c: ["executor"] }, connectorKeys: { n: ["connector"] }, investigateKeys: { workspace: ["workspace"] }, runners: { r: { keys: ["r1"] } } as never, requesterSigning: { key: signing }, gitlab: { webhookSecret: "hook" }, a2aTokens: { net: "theirs" }, writeControlKeys: ["sre"] },
+      secrets: { slackBotToken: "x", gatewayKeys: {}, o2AgentKey: "o2", jobKeys: { job: "job" }, clusterKeys: { c: ["c1", "c2"] }, executorKeys: { c: ["executor"] }, connectorKeys: { n: ["connector"] }, investigateKeys: { workspace: ["workspace"] }, runners: { r: { keys: ["r1"] } } as never, requesterSigning: { key: signing }, gitlab: { webhookSecret: "hook" }, a2aTokens: { net: "theirs" }, writeControlKeys: ["sre"], sessionLogKey: "log" },
     });
     await h.setup();
-    for (const key of ["o2", "job", "c2", "executor", "connector", "workspace", "r1", "hook", "theirs", "sre", signing, signing.replace(/\n/g, "\r\n")]) expect(got.a!.keyInUse(key), key.slice(0, 5)).toBe(true);
+    for (const key of ["o2", "job", "c2", "executor", "connector", "workspace", "r1", "hook", "theirs", "sre", "log", signing, signing.replace(/\n/g, "\r\n")]) expect(got.a!.keyInUse(key), key.slice(0, 5)).toBe(true);
     for (const key of ["free", own]) {
       expect(got.a!.keyInUse(key)).toBe(false);
       // Asked again after a restart of the extension's own.

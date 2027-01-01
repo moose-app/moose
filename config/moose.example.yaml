@@ -117,6 +117,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 # sessionLog:                     # writes what happens in a session to the database (docs/database.md "The session
 #   enabled: true                 # log"); needs database. Of Slack and alerts, only what goes through the inbox
 #   runs: record                  # off | record | resume: agent runs' messages too; a run whose Pod is lost goes on
+#   keyFromEnv: SESSION_LOG_KEY   # with runs: >= 32 chars; encrypts the messages that may hold secrets
 # incidentRecord:                 # Slack `write this up` (docs/database.md "Incident records"); needs database, onyx
 #   enabled: true                 # and outbox.confluence
 #   confluence: { space: OPS, parent: "123456" }   # where confirmed records go; space in allowedSpaces
@@ -253,6 +254,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #       audience: o2              # requester only: the JWT aud the server expects; default its name
 #       headersFromEnv: { Authorization: O2_MCP_AUTH }   # header -> env var name; never a value; service only
 #       allowTools: [SearchSQL]   # only these tools are offered to the model
+#       repeatable: [SearchSQL]   # of those (and of innerAllow): called again when a run goes on after a lost Pod; only
+#                                 # tools that read, or that may run twice (sessionLog.runs: resume)
 #       argAllow: {}              # per tool, parameter -> exact values [{ manage_rules: { operation: [list, get] } }]
 #       argPatternAllow: {}       # per tool, parameter -> allowed path patterns [{ gateway_get: { path: ["/api/v1/items/", "/api/{kind}/{id}"] } }]
 #   requester:                    # signing for servers with auth: requester
@@ -366,5 +369,5 @@ telemetry:               # LLM traces over OTLP/HTTP (OpenObserve, Langfuse, an 
 logLevel: info
 # Secrets come from env: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN instead with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with jira.baseUrl), LLM_API_KEY (optional if the gateway needs none),
 # O2_AGENT_API_KEY (with o2Gateway.enabled), each jobsApi caller's keyFromEnv (with jobsApi.enabled), admission.keyFromEnv (with admission.enabled),
-# redis.urlFromEnv (with redis), database.urlFromEnv (with database), each jobQueue runner's keyFromEnv/nextKeyFromEnv, investigate.keyFromEnv/nextKeyFromEnv, each a2a agent's tokenFromEnv, MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
+# redis.urlFromEnv (with redis), database.urlFromEnv (with database), sessionLog.keyFromEnv (with sessionLog.runs), each jobQueue runner's keyFromEnv/nextKeyFromEnv, investigate.keyFromEnv/nextKeyFromEnv, each a2a agent's tokenFromEnv, MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
 # entry auth: requester; Ed25519 PKCS#8 PEM).

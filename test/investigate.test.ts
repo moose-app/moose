@@ -206,6 +206,7 @@ describe("Moose and an investigation workspace executor", () => {
     const bad = await calls.call({ tool: "code_search", workspace: "workspace", allowed: ALLOWED, args: { pattern: "" } } as unknown as CodeQuery);
     expect(bad).toMatchObject({ ok: false, code: "bad_request" });
     expect(calls.render()).toContain('moose_code_calls_total{tool="code_search",outcome="refused"} 1');
+    for (const tool of ["code_everything", undefined]) expect(await calls.call({ tool, workspace: "workspace", allowed: ALLOWED, args: {} } as unknown as CodeQuery)).toMatchObject({ ok: false, code: "bad_request" });
     // Nothing was queued.
     const res = await poll(url);
     expect(await res.json()).toEqual({ queries: [] });
@@ -325,6 +326,10 @@ investigate:
     expect(() => load(withRepo("images: [registry.example.com/payment-api]").replace("https://gitlab.example.com", "http://gitlab.example.com"))).toThrow();
     expect(() => load(YAML.replace("keyFromEnv: WS_KEY", "keyFromEnv: WS_KEY\n  graph: { enabled: true }"))).toThrow();
     expect(() => load(withRepo("at: push"))).toThrow();
+  });
+
+  it("refuses a link with a user or a password in it", () => {
+    for (const who of ["someone", "someone:word", ":word"]) expect(() => load(YAML.replace("https://gitlab.example.com/payments/payment-api", `https://${who}.example.com/payments/payment-api`)), who).toThrow("no user or password in a link");
   });
 
   it("takes the next key for rotation", () => {

@@ -55,7 +55,7 @@ From `queued`, `running` and `waiting` alike, a run becomes `failed` when it is 
 - **`key`** is the session key it came through, as now. A run looks its session up by key at each write, so a merge or its undo while it runs puts every entry in the right session. A row in `runs` names keys and no session, so it needs no move.
 - **Redaction** comes before writing, for every message whatever its role. Prompts and most tool results are redacted before the model gets them, but not the error text of an MCP server or arguments that pi repeats in an error.
 - **`details`** of a tool result, which the model does not see, are dropped except for named fields, redacted and bounded: the arguments that ran, and what the caller's code needs to go on. For triage that is the ledger's record of the call, for a peer its answer's origin and the keys of its images. The MCP client puts whole unredacted lists there today.
-- **The exact copy.** Redaction may change a message, for example `token: expired` in the model's reasoning, and L5 needs the original. So `replay` holds the message as it was sent, with the provider's signed thinking blocks, when either differs from `data`. **It counts as unredacted.** Only the run itself reads it. It is cleared in the transaction that ends the run or starts it again. A run lives at most a day (§8), and so does its `replay`.
+- **The exact copy.** Redaction may change a message, for example `token: expired` in the model's reasoning, and L5 needs the original. So `replay` holds the message as it was sent, with the provider's signed thinking blocks, when either differs from `data`. **It is encrypted** (AES-256-GCM, `src/sessions/seal.ts`), since it counts as unredacted and a backup keeps it longer than the row does. The key is in the environment, never in the database, and each copy opens only as the entry it was sealed for. With another key the run starts again. Only the run itself reads it. It is cleared in the transaction that ends the run or starts it again. A run lives at most a day (§8), and so does its `replay`.
 - **Size.** Each text of a message is cut after 16,000 characters, after redaction. Any other entry is stored in its row up to 256 KB. Most tool outputs are at most `agent.toolOutputChars` (16,000 characters, about 4 KB once PostgreSQL has compressed it), an agent's answer 16 KB; a skill file may be larger. An entry over the limit, or with an image, is not stored: its `body` says what is missing, and its run starts again instead of going on.
 - **Object storage** is for what is larger by nature, such as images or a job's output, and comes with the first entry that needs it. The row then holds the object's key, size, hash and first lines. The key is recorded for deletion before the upload, and that record is removed with the commit of the entry, so a Pod lost in between leaves no object behind.
 
@@ -195,7 +195,8 @@ They run through pi's `runToolCall` with the tool guard of this version, like an
 
 | Tool | What happens |
 |---|---|
-| Reads: MCP tools (the client sends a lost request again already, `src/mcp/hub.ts`), `k8s_read`, `read_skill` | called again |
+| MCP tools that the configuration lists (`mcp.servers[].repeatable`; of `tools_call`, by the tool it runs) | called again |
+| Other reads: `k8s_read`, `read_skill` | called again |
 | Questions to other agents: `ask_agent` | asked again, as today when an event is handled again |
 | `submit_output` | called again: it only checks its arguments |
 | `propose_restart` | called again with the same `run_call`: the action that has it is returned, whatever its state |
@@ -218,7 +219,7 @@ They run through pi's `runToolCall` with the tool guard of this version, like an
 - **At most three times.** The inbox handles an event four times and then gives it up. The transaction that does so ends the event's runs as `failed`, and the thread is told, as today. There is no second limit to configure. A Pod that stops in an orderly way puts its runs back to `queued` and gives its events back, which does not count.
 - A run whose time is used up writes its answer in what is left of `finalReserveSec`.
 - `active_ms` is as of the last entry. What a run did after that, until its Pod was lost, is not known and not counted: at most one model request or call each time.
-- **A run that cannot go on starts again** (`from_seq` moves past its entries): it is not `resumable`, it was written by a pi version this one is not tested to read (`READS_PI`, a fixture for each), its route is gone, or its caller wants an output of another schema by now. When a person retries an event that was given up, `revive` does the same in its transaction. `moose_runs_resumed_total{outcome}` counts each case.
+- **A run that cannot go on starts again** (`from_seq` moves past its entries): it is not `resumable`, it was written by a pi version this one is not tested to read (`READS_PI`, a fixture for each), its route is gone, its exact copies were encrypted with another key (§2), or its caller wants an output of another schema by now. When a person retries an event that was given up, `revive` does the same in its transaction. `moose_runs_resumed_total{outcome}` counts each case.
 - **What a run was told of is kept with it** (`runs.given`): keys and counts that its caller needs once it has ended. A triage is handled again with its incident as it is by then, but the run that goes on knows only the alerts of its first prompt. One that joined in between is not covered by the conclusion, and gets its update as it would have without the loss. Where the run would be about something else by now, its name says so and another run begins: a follow-up is named after its triage, a full run after the groups of its burst.
 - **What an event sets off only once is not handed back** (`withoutEvent`): the triage of an alert that a `split`, or an incident or burst without an answer, sets free, and the update of an incident after `split` and `merge`. Handled again, the event would not start these a second time. A Pod that stops ends them with what they have, as before.
 
@@ -233,7 +234,7 @@ Built in step 3; what it needs from the tables is settled here.
 - **Stopping** sets the run `cancelled`, raises `epoch` and cancels its jobs in one transaction. The run's Pod notices at its next write, so no further tool call or reply follows, and with the lease renewal every 10 s, which aborts a call under way. Actions already executed stay. The person who started the run may stop it, and admins; a triage that an alert started, anyone who may use the bot in that channel. The command is answered before the inbox, as `stop` is, or it would wait behind the run it is to stop.
 - **A stop holds for the whole event** of the run, because a triage has several runs. The stop's `note` names the event, and no further run, job or proposal starts for it or for what Moose made from it (§8). What others asked in the meantime is not touched. The stop locks the session `FOR UPDATE`, as a deletion does, so that a run starting at the same moment sees it.
 - **A Slack message that waits behind a run** of its thread is in the log already (§4). The run reads such entries before each request and hands them over with pi's `steer()`, in tags and cleaned like all untrusted text; the transaction that logs this also marks the message's event done, for which the inbox needs a new method. If the run is cancelled before it has answered, the same transaction queues some of these events again: after a stop those of other people, after a deletion those that arrived after its command. **Only free text:** a message that matches a command or a route's trigger, such as `session delete` or `fix`, keeps its turn and is handled as usual. What others add is information; rights stay those of the person who started the run. A question beside an alert's triage does not wait for it and stays a run of its own.
-- **Timers** go to the handler registered for their purpose, in the transaction that marks them fired or expired (`src/timers/index.ts`). Step 3 registers one that stores the outcome and queues the run.
+- **Timers** go to the handler registered for their purpose, in the transaction that marks them fired or expired (`src/timers/index.ts`). Step 3 registers one that stores the outcome and queues the run. An event that nobody handles no longer holds back its session: a worker passes over the kinds that no worker of its process handles, and they stay queued.
 
 ## 7. Reading the log
 
@@ -284,7 +285,7 @@ The limit for a first reply is one second more at p95. It holds up to a round tr
 config:
   sessionLog:
     enabled: false     # needs `database`
-    runs: "off"        # off | record | resume: every model message is written; a run goes on from them
+    runs: "off"        # off | record | resume: every model message is written; a run goes on from them. Needs SESSION_LOG_KEY (§2)
 ```
 
 | Step | Adds | Switch on | Turn back |

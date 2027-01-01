@@ -6,7 +6,8 @@ import { MAX_DIRS, repoName, repoPath } from "../investigate/protocol.js";
 // to its Git project, so names here are Moose's own.
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const LINK = z.url({ protocol: /^https$/ });
+/** Shown in replies, so nothing that lets someone in. */
+const LINK = z.url({ protocol: /^https$/ }).refine((u) => !URL.canParse(u) || !(new URL(u).username || new URL(u).password), "no user or password in a link");
 
 /** The container image a version came from: a registry and a name, never a tag or a digest. */
 const imageName = z

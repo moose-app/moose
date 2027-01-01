@@ -22,7 +22,7 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const DAY = 24 * 3600_000;
 
 describe("sessionLog.triage", () => {
-  const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x" }, () => yaml);
+  const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x", SESSION_LOG_KEY: "k".repeat(32) }, () => yaml);
   const db = "database: { urlFromEnv: DATABASE_URL }\n";
   it("is off by default, and needs the log, its runs and triage through the inbox", () => {
     expect(load("bot: { name: moose }").sessionLog.triage).toBe(false);
@@ -384,7 +384,7 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
     expect((await pod().burst(F)).members.map((m) => m.alert?.alertId)).toEqual([alert.alertId, alert.alertId]);
 
     // By the alert's key, then by a thread's.
-    const log = createSessionLog({ cfg: { sessionLog: { enabled: true, runs: "record", triage: true } } as never, db, log: quiet, slack: () => undefined as never, onErase: eraseTriageRows })!;
+    const log = createSessionLog({ cfg: { sessionLog: { enabled: true, runs: "record", triage: true } } as never, db, log: quiet, slack: () => undefined as never, onErase: eraseTriageRows, key: "k".repeat(32) })!;
     const erase = (key: string, event: string) =>
       tx(async (t) => {
         const { sessionId } = await new PgSessions().resolve(t, key);
