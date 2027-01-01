@@ -123,8 +123,18 @@ const assignment = (v: string) =>
     String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)${v})?`,
     "gi",
   );
-/** Just after `?name=` or `&name=` of a link. */
-const QUERY = String.raw`(?:[?&]|&amp;)[\w.%-]{0,80}=`;
+// Slack writes a typed `&`, `<` or `>` as an entity. `knownOnly` reads each as one character, so that its `;` ends no
+// value; a raw `<`, `|` or `>` is then a link's own.
+const ENTITIES = ["&amp;", "&lt;", "&gt;"];
+const readEntities = (s: string) => ENTITIES.reduce((t, e, i) => t.replaceAll(e, String.fromCharCode(i + 1)), s);
+const writeEntities = (s: string) => s.replace(/[\x01-\x03]/g, (c) => ENTITIES[c.charCodeAt(0) - 1]!);
+/** Just after `?name=` or `&name=`, in a link or a form body. */
+const QUERY = String.raw`[?&\x01][\w.%-]{0,80}=`;
+const QUERY_CHAR = String.raw`[^\s"'\x60,;&\x01]`;
+/** Where a Slack link goes on after its URL. `#`, and `|`, `<` or `>` elsewhere, may be part of a password. */
+const LINK_END = String.raw`\|[^|<>\r\n]*>|>(?=$|[\s<.,;:)\]"'\x60])|<(?=https?:|mailto:|[/#@!])`;
+// The second part is `assignedValue` that also ends at LINK_END, each scan stopping at the first end to stay linear.
+const QUERY_VALUE = String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${QUERY_CHAR}{1,5}?(?=${NEXT_ANCHOR})|${until(QUERY_CHAR, 6, `${LINK_END}|${NEXT_ANCHOR}`)})`;
 
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
@@ -132,7 +142,7 @@ const QUERY = String.raw`(?:[?&]|&amp;)[\w.%-]{0,80}=`;
 interface Pattern {
   name: string;
   re: RegExp;
-  /** Used instead of `re` with `knownOnly`, whose links are read again. */
+  /** Used instead of `re` with `knownOnly`, on text with its Slack entities read; its links are read again. */
   knownRe?: RegExp;
   replace?: string;
   needs?: number;
@@ -172,7 +182,7 @@ const PATTERNS: Pattern[] = [
     name: "assignment",
     re: assignment(assignedValue(ASSIGNED)),
     // A query parameter's value ends at `&`, so that the link keeps its other parameters.
-    knownRe: assignment(String.raw`(?:(?<=${QUERY})${assignedValue(String.raw`[^\s"'\x60,;&|<>#]`)}|(?<!${QUERY})${assignedValue(ASSIGNED)})`),
+    knownRe: assignment(String.raw`(?:(?<=${QUERY})${QUERY_VALUE}|(?<!${QUERY})${assignedValue(ASSIGNED)})`),
     replace: `$1$2${MARK}`,
     needs: 2,
   },
@@ -363,7 +373,9 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
     o.onMatch?.(name);
   };
   for (const p of PATTERNS) {
-    text = text.replace((o.knownOnly && p.knownRe) || p.re, (...args) => {
+    const known = o.knownOnly ? p.knownRe : undefined;
+    if (known) text = readEntities(text);
+    text = text.replace(known ?? p.re, (...args) => {
       if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[2]))) return String(args[0]);
       if (p.inside) return String(args[1]) + p.inside(String(args[1]), String(args[2]), (_, prefix) => (found(p.name), prefix + MARK));
       found(p.name);
@@ -371,6 +383,7 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
       // expand $1/$2 manually so the replacement can keep captured prefixes
       return p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? ""));
     });
+    if (known) text = writeEntities(text);
   }
   if (o.knownOnly) return { text, count };
   const random = (tok: string) => {

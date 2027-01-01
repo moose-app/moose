@@ -144,7 +144,7 @@ not triaged again. Without Redis, a Pod that restarts has no claim to share, so 
   known shape (tokens, keys, private keys, `password=` and the like) before it is stored or read by a command (`stop` /
   `resume` reasons included). A random string of no known shape stays in what is stored, since commands and alert titles
   are parsed from it; a model gets the text redacted again, such strings included. An alert title that loses something
-  is told apart by a short hash of it. `o2_alert` metadata is stored as sent, since it names the firing.
+  is told apart by a short hash of it; the hash is unkeyed, so whoever reads it can test guesses of a weak password against it. `o2_alert` metadata is stored as sent, since it names the firing.
 
 ## Identities and sessions
 

@@ -10,7 +10,7 @@ import { routerFor } from "./router-fakes.js";
 const token = `glpat-${"a1B2".repeat(6)}`;
 
 describe("a secret typed into a mention", () => {
-  it("is not in the router's LLM request", async () => {
+  const routed = async (text: string) => {
     const asked: string[] = [];
     const llm = { chat: async (messages: unknown) => (asked.push(JSON.stringify(messages)), { text: '{"route":"none"}' }) } as unknown as LlmClient;
     const router = routerFor({
@@ -21,13 +21,23 @@ describe("a secret typed into a mention", () => {
       context: () => undefined,
       llm,
     });
-    const task: Task = { id: "Ev1", source: "slack", actor: { id: "U1" }, text: `why does ${token} fail?`, reply: { kind: "slack", channel: "C1" } };
+    const task: Task = { id: "Ev1", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "C1" } };
     await router.handle(task);
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("why does [REDACTED] fail?");
-    expect(asked[0]).not.toContain(token);
+    return asked[0]!;
+  };
+
+  it("is not in the router's LLM request", async () => {
+    const asked = await routed(`why does ${token} fail?`);
+    expect(asked).toContain("why does [REDACTED] fail?");
+    expect(asked).not.toContain(token);
   });
 
+  // The entry keeps a random string, so only the router's own redaction removes it here.
+  it("has no random string of no known shape in the router's LLM request", async () => {
+    const random = ["aB3dE6gH9j", "K2mN5pQ8sT", "1vW4yZ7cF0", "hL6xR9uIoM"].join("");
+    expect(await routed(`why does ${random} fail?`)).toContain("why does [REDACTED] fail?");
+  });
 });
 
 describe("what the Slack entry removes", () => {
@@ -59,8 +69,24 @@ describe("what the Slack entry removes", () => {
         `<https://o2.example.com/web/logs?token=[REDACTED]${amp}page_token=[REDACTED]${amp}org_identifier=prod|view>`,
       );
     }
-    // Outside a query, `&` may be part of a password.
-    expect(entry("password=abc&defghi")).toBe("password=[REDACTED]");
+    expect(entry("<https://o2.example.com/x?token=abc123def> and <https://o2.example.com/y?token=abc123def|the log>.")).toBe(
+      "<https://o2.example.com/x?token=[REDACTED]> and <https://o2.example.com/y?token=[REDACTED]|the log>.",
+    );
+  });
+
+  // Slack sends a typed `&`, `<` or `>` as an entity. Outside a query it may be part of a password.
+  it("removes a password with characters that Slack escapes", () => {
+    for (const typed of ["a&amp;cdefgh123", "abc&amp;defghi", "abc&lt;defghi", "abc&gt;defghi"]) {
+      expect(entry(`password=${typed} next`)).toBe("password=[REDACTED] next");
+    }
+  });
+
+  it("removes a form-body password with `#`, `|`, `<` or `>`", () => {
+    for (const typed of ["P#ssw0rd99", "Summer#2026pass", "Summer|2026pass", "Summer&lt;2026pass", "Summer&gt;2026pass", "Summer<2026>pass"]) {
+      expect(entry(`curl -d 'grant_type=password&amp;username=a&amp;password=${typed}' https://example.com`)).toBe(
+        "curl -d 'grant_type=password&amp;username=a&amp;password=[REDACTED]' https://example.com",
+      );
+    }
   });
 
   it("redacts a title before it is cut", () => {
@@ -69,7 +95,7 @@ describe("what the Slack entry removes", () => {
   });
 
   it("stays linear on long hostile text", () => {
-    for (const unit of ["?token=", "?token=a&", "token=ab&", `?${"a".repeat(80)}token=`, "&amp;password="]) {
+    for (const unit of ["?token=", "?token=a&", "token=ab&", `?${"a".repeat(80)}token=`, "&amp;password=", "?token=a>", "?token=a|", "?token=abcdef|", "&token=ab>.?", "password=&amp;"]) {
       const start = performance.now();
       entry(unit.repeat(Math.ceil(1_000_000 / unit.length)));
       expect(performance.now() - start, unit).toBeLessThan(2000);

@@ -1319,6 +1319,21 @@ describe("triage command", () => {
   /** The alert message as conversations.history returns it with include_all_metadata. */
   const posted = (p: Record<string, unknown>): SlackMessageLike => ({ ts: alert.ts, bot_id: "BMOOSE1", text: "", metadata: { event_type: "o2_alert", event_payload: p }, attachments: [{ title: "[obs]_CollectorRestarted", text: "Cluster: c1" }] });
 
+  it("removes a secret from a person's message before it names the run", async () => {
+    const runs = twoRuns();
+    const secret = `glpat-${"a1B2".repeat(6)}`;
+    const { slack } = fakeSlack({ [`C1/${alert.ts}`]: { ts: alert.ts, user: "U2", text: `Login fails with ${secret}\nsince noon` } });
+    const store = new MemoryArtifactStore();
+    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store, log, now: () => at });
+    await t.onCommand(asked());
+    await settle(t);
+    expect(runs.inputs[0]!.context).toMatchObject({ message: "Login fails with [REDACTED]\nsince noon" });
+    // The run record names the alert by the message's first line.
+    const record = (await store.list("triage/")).keys.find((k) => k.endsWith("/run.json"))!;
+    expect(JSON.parse((await store.get(record))!.body)).toMatchObject({ alert: { alertName: "Login fails with [REDACTED]" } });
+    expect(JSON.stringify([runs.inputs, record, await store.get(record)])).not.toContain(secret);
+  });
+
   it("triages an alert that resolved and repeated, from its metadata, and tells the run it was asked for", async () => {
     const runs = twoRuns();
     const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload({ status: "resolved", refire_count: 3 })) });
