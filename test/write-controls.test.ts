@@ -7,10 +7,10 @@ import { createPortServer } from "../src/entries/http.js";
 import { createConfluence } from "../src/outbox/index.js";
 import type { JiraApi } from "../src/integrations/jira.js";
 import type { OnyxClient } from "../src/integrations/onyx.js";
-import { checkWrite, decide } from "../src/store/write-controls.js";
+import { covers, checkWrite, decide } from "../src/store/write-controls.js";
 import { API_PREFIX, createApi } from "../src/write-controls/api.js";
 import { createCommands, parseCommand } from "../src/write-controls/commands.js";
-import { createGate, gateFetch, gateJira, gateOnyx, WriteRefused } from "../src/write-controls/gate.js";
+import { WRITE_ONLY, createGate, gateFetch, gateJira, gateOnyx, WriteRefused } from "../src/write-controls/gate.js";
 import { createWriteControls } from "../src/write-controls/index.js";
 import { WriteControlService, type ServiceOptions } from "../src/write-controls/service.js";
 import { MemoryDatabase, MemoryWriteControls } from "./doubles/store.js";
@@ -409,6 +409,13 @@ describe("a stop that names an unknown value", () => {
     }
   });
 
+  it("knows `create_ticket` before a type registers it", () => {
+    const service = make(() => ({ actionType: [...WRITE_ONLY] }));
+    const scope = { actionType: "create_ticket" };
+    expect(service.service.warning({ level: "writes", scope })).toBeUndefined();
+    expect(service.service.warning({ level: "actions", scope })).toContain("use `stop writes action=create_ticket`");
+  });
+
   it("does not warn for known values, or for a field without a list", async () => {
     expect(await make().command("stop writes cluster=c1 service=api action=kb", A, false)).not.toContain(":warning:");
     expect(await make().command("stop cluster=c1 action=restart_deployment", A, false)).not.toContain(":warning:");
@@ -464,5 +471,14 @@ describe("a production action the bot runs", () => {
     expect(decide(stops, [], { ...write, production: true }, false)).toMatchObject({ allowed: false, by: "stop" });
     expect(decide(stops, [], write, false)).toEqual({ allowed: true });
     expect(decide([], freeze as never, { ...write, production: true }, false)).toEqual({ allowed: true });
+  });
+});
+
+describe("a stop of create_ticket or ticket", () => {
+  it("holds both, and no other write", () => {
+    const held = (stop: string, target: string) => !decide([{ id: "s", level: "writes", scope: { actionType: stop } }], [], { kind: "write", actionType: target }, false).allowed;
+    expect([held("create_ticket", "ticket"), held("ticket", "create_ticket")]).toEqual([true, true]);
+    expect([held("create_ticket", "kb"), held("kb", "create_ticket")]).toEqual([false, false]);
+    expect(covers({ service: "create_ticket" }, { service: "ticket" })).toBe(false);
   });
 });

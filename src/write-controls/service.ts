@@ -51,7 +51,7 @@ export class WriteControlService {
 
   constructor(private o: ServiceOptions) {}
 
-  /** The action types features registered: a stop may name them. `bot`: the bot runs it, as a write. */
+  /** The action types features registered: a stop may name them. `bot`: the bot runs or queues it, as a write. */
   register(types: readonly { name: string; bot: boolean }[]): void {
     this.registered = [...types];
   }
@@ -83,7 +83,7 @@ export class WriteControlService {
     const known = this.o.known?.() ?? {};
     const unknown = (["cluster", "service", "actionType"] as const).flatMap((field) => {
       const value = scope[field];
-      const list = field === "actionType" && known[field] ? [...known[field], ...this.registered.map((t) => t.name)] : known[field];
+      const list = field === "actionType" && known[field] ? [...new Set([...known[field], ...this.registered.map((t) => t.name)])] : known[field];
       // A typed value may hold a pasted secret; a configured name stays readable.
       if (value === undefined || !list?.length || list.includes(value)) return [];
       // A match but for the case is listed first, so a long list does not cut it.

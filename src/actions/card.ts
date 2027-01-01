@@ -28,11 +28,14 @@ const oneLine = (s: string) => visible(s.replace(/\s+/g, " ").trim()).replace(/`
 /** Untrusted text as one code span, so it cannot draw lines or links of its own. */
 export const quoted = (s: string, n: number): string => `\`${esc(cut(oneLine(s), n))}\``;
 const at = (d: Date) => `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", text: cut(text, 3000) } });
+const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", text: cut(text, MAX_FACTS) } });
 const context = (text: string) => ({ type: "context", elements: [{ type: "mrkdwn", text: cut(text, 2000) }] });
 
 /** What a button carries of its option: a Pod that lists the options in another order still records the one clicked. */
 export const optionKey = (value: string): string => createHash("sha256").update(value).digest("hex").slice(0, 16);
+
+/** As much as a card's section holds. */
+export const MAX_FACTS = 3000;
 
 /** The facts, uncut: a proposal whose facts do not fit is refused, since what is not shown cannot be approved. */
 export const factsText = (c: ActionCard): string =>
@@ -40,15 +43,20 @@ export const factsText = (c: ActionCard): string =>
 
 function status(a: Action, v: CardView): string {
   const by = a.approver ? `${who(a.approver)}${a.approver === a.requester ? " (their own request)" : ""}` : "";
+  const approved = by && ` Approved by ${by}.`;
   switch (a.state) {
+    case "shadow":
+      return ":memo: Recorded only: nothing is done.";
+    case "waiting":
+      return `:arrows_counterclockwise: Being filed.${approved}`;
     case "pending":
       return a.expired
         ? ":hourglass: Expired. Propose it again if it is still needed."
         : `:raised_hand: Awaiting ${v.by === "nobody" ? "an answer from" : "approval by"} ${v.approvers}. Expires ${at(a.expiresAt)}.`;
     case "approved":
       return a.expired
-        ? `:hourglass: Approved by ${by}, expired before it ran. Propose it again if it is still needed.`
-        : `:white_check_mark: Approved by ${by}. Not run yet${v.by === "executor" ? ": waiting for the cluster's executor" : ""}. Expires ${at(a.expiresAt)}.`;
+        ? `:hourglass:${by ? ` Approved by ${by}, expired` : " Expired"} before it ran. Propose it again if it is still needed.`
+        : `:white_check_mark:${approved} Not run yet${v.by === "executor" ? ": waiting for the cluster's executor" : ""}.${a.approver ? ` Expires ${at(a.expiresAt)}.` : ""}`;
     case "rejected":
       return `:x: Rejected by ${by}.`;
     case "expired":
@@ -59,10 +67,12 @@ function status(a: Action, v: CardView): string {
       return `:arrows_counterclockwise: Running. Approved by ${by}.`;
     case "succeeded":
       if (v.by === "nobody") return `:white_check_mark: ${by} answered ${quoted(v.options?.find((o) => o.value === a.choice)?.label ?? a.choice ?? "", 200)}.`;
-      return `:white_check_mark: Done. Approved by ${by}.`;
+      return `:white_check_mark: Done.${approved}`;
     case "failed":
-      return `:warning: Failed. Approved by ${by}.`;
+      return `:warning: Failed.${approved}`;
     case "unknown":
+      // A queue's action locks no target.
+      if (v.by === "queue") return `:grey_question: *Result unknown.*${approved}`;
       return `:grey_question: *Result unknown.* The target stays locked until a person checks it: \`action resolve ${a.id} succeeded|failed reason=<what you saw>\`.`;
   }
 }
@@ -86,7 +96,8 @@ export function renderCard(a: Action, v: CardView, notes: readonly string[] = []
     text: { type: "plain_text", text: cut(visible(label), 75) },
     value: val,
   });
-  if (!a.expired && (a.state === "pending" || a.state === "approved")) {
+  // What nobody approved, nobody cancels.
+  if (!a.expired && (a.state === "pending" || (a.state === "approved" && a.approver))) {
     const answers =
       a.state === "approved"
         ? [button("cancel", "Cancel")]

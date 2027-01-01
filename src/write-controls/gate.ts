@@ -25,7 +25,7 @@ export const isDeliberate = (err: unknown): err is WriteRefused => err instanceo
 /** The action types of these writes; a job's is `code`. */
 export const WRITE_TYPES = ["kb", "ticket", "page"] as const;
 /** Checked as writes alone, which a `stop actions` does not cover. */
-export const WRITE_ONLY = [...WRITE_TYPES, "code"] as const;
+export const WRITE_ONLY = [...WRITE_TYPES, "code", "create_ticket"] as const;
 
 /** Throws WriteRefused unless a write of this kind may happen now. */
 export type WriteGate = (actionType: (typeof WRITE_TYPES)[number]) => Promise<void>;
@@ -63,6 +63,7 @@ export const gateOnyx = (c: OnyxClient, gate: WriteGate): OnyxClient => ({
 export const gateJira = (c: JiraApi, gate: WriteGate): JiraApi => ({
   findOpen: (...args) => c.findOpen(...args),
   findByLabel: (...args) => c.findByLabel(...args),
+  issue: (id) => c.issue(id),
   me: () => c.me(),
   comments: (...args) => c.comments(...args),
   create: async (issue) => (await gate("ticket"), c.create(issue)),

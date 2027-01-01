@@ -8,12 +8,12 @@ import type { WriteControlService } from "../write-controls/service.js";
 import type { ClusterReader } from "../cluster-reader/tool.js";
 import type { McpHub } from "../mcp/index.js";
 import { FollowUps } from "./follow-up.js";
-import { ActionService, RESTART_ROUTES, type Cards } from "./service.js";
+import { ActionService, RESTART_ROUTES, type ActionServiceOptions, type Cards } from "./service.js";
 import { restartType, type ActionType } from "./types.js";
 import { checkAlert, checkCluster } from "./verify.js";
 
 export { ActionService } from "./service.js";
-export type { ActionCard, ActionType, Option, Result } from "./types.js";
+export type { ActionCard, ActionType, Mode, Option, Queued, Result } from "./types.js";
 
 export interface Actions {
   service: ActionService;
@@ -45,14 +45,16 @@ const cardsOf = (slack: () => ActionSlack, poster: () => ActionSlack): Cards => 
 });
 
 /** Stops startup when `routes.<name>.actions` and the registered types disagree: nothing falls back to another list. */
-export function checkRoutes(routes: Config["routes"], types: readonly ActionType[]): void {
+export function checkRoutes(routes: NonNullable<ActionServiceOptions["routes"]>, types: readonly ActionType[]): void {
   for (const [route, r] of Object.entries(routes)) {
     for (const [name, entry] of Object.entries(r.actions ?? {})) {
+      if (!entry) continue;
       const at = `routes.${route}.actions.${name}`;
       const type = types.find((t) => t.name === name);
       if (!type) throw new Error(`${at}: no such action type`);
       if (name === restartType.name && !RESTART_ROUTES.includes(route)) throw new Error(`${at}: only the routes ${RESTART_ROUTES.join(" and ")} propose a restart`);
-      if (type.approvers.from === "route" && !entry.approvers) throw new Error(`${at}: needs approvers, since this type has none of its own`);
+      if (entry.mode && entry.mode !== "ask" && !type.unattended) throw new Error(`${at}: mode ${entry.mode} is not for this type, which needs a person`);
+      if (type.approvers.from === "route" && !entry.approvers && (entry.mode ?? (type.unattended ? "shadow" : "ask")) === "ask") throw new Error(`${at}: needs approvers, since this type has none of its own`);
       if (type.approvers.from === "fixed" && entry.approvers) throw new Error(`${at}: this type's approver is fixed and takes no approvers`);
     }
   }
@@ -66,6 +68,8 @@ export function createActions(o: {
   cfg: Config;
   /** Types a feature registers, beside the restart. */
   types?: readonly ActionType[];
+  /** Agents with actions, by name: each proposes as a route of its name. */
+  agents?: NonNullable<ActionServiceOptions["routes"]>;
   db: Transactor | undefined;
   writeControls: { controls: WriteControls; service: WriteControlService } | undefined;
   catalog: CatalogStore | undefined;
@@ -85,8 +89,9 @@ export function createActions(o: {
   const all = [restartType, ...types];
   if (new Set(all.map((t) => t.name)).size !== all.length) throw new Error("two action types have one name");
   if (types.some((t) => t.run.by === "executor")) throw new Error("only restarts have an executor");
-  checkRoutes(o.cfg.routes ?? {}, all);
-  if (types.length) o.writeControls?.service.register(types.map((t) => ({ name: t.name, bot: t.run.by === "bot" })));
+  const routes = { ...o.cfg.routes, ...o.agents };
+  checkRoutes(routes, all);
+  if (types.length) o.writeControls?.service.register(types.map((t) => ({ name: t.name, bot: t.run.by === "bot" || t.run.by === "queue" })));
   const restarts = Object.keys(o.cfg.actions.clusters).length > 0;
   if (!restarts && !types.length) return undefined;
   const needsCatalog = restarts || types.some((t) => t.approvers.from === "catalog");
@@ -103,7 +108,7 @@ export function createActions(o: {
     // Only asked for a type whose approvers are the catalog's.
     catalog: o.catalog!,
     types,
-    routes: o.cfg.routes ?? {},
+    routes,
     cards,
     groupMembers: async (usergroup) => (await o.slack().usergroups.users.list({ usergroup })).users ?? [],
     groupMembersNow: async (usergroup) => (await (o.groups ?? o.slack)().usergroups.users.list({ usergroup })).users ?? [],
