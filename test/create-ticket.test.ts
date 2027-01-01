@@ -14,6 +14,7 @@ import { HttpJiraClient } from "../src/integrations/jira.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { inFlow } from "../src/sessions/cause.js";
 import { SessionLog } from "../src/sessions/log.js";
+import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import { Tickets, type OnSettled } from "../src/tickets/index.js";
 import { jiraReplySender } from "../src/replies/jira.js";
@@ -493,6 +494,24 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     expect(await states()).toEqual(["void", "succeeded"]);
     expect(jira.issues).toHaveLength(1);
     expect(await details()).toContain("a person cancelled what asked for it");
+  });
+
+  it("finds a held auto ticket by itself once its run has ended, for an admin", async () => {
+    const id = await stopWrites();
+    const db = dbs[0];
+    const sessionLog = new SessionLog({ db, places: new Places({ slack: () => undefined, log }), log });
+    await inFlow({ flowId: randomUUID() }, () => proposeTicket(pod().service, proposal({ threadTs: "900.1" })));
+    await work();
+    const key = "slack:T1:C1:900.1";
+    await db.transaction((tx) => new PgSessions().resolve(tx, key));
+    const cancel = (admin: boolean) => db.transaction((tx) => sessionLog.cancel(tx, { key, user: "U1", admin, event: "c", visibility: { kind: "org" } }));
+    expect(await cancel(false)).toEqual({ stopped: 0, others: true });
+    expect(await cancel(true)).toEqual({ stopped: 1, others: false });
+    await resume(id);
+    await dueAll();
+    await work();
+    expect(await states()).toEqual(["void"]);
+    expect(jira.issues).toHaveLength(0);
   });
 
   it("keeps a held auto ticket past its expiry, and files it after", async () => {

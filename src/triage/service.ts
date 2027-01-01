@@ -1569,11 +1569,11 @@ export class TriageService {
     await this.triage(e, firing, server, { incidentId: m.incidentId });
   }
 
-  /** The primary got no answer: its members are triaged alone. */
-  private async disband(id: string, primary: string): Promise<void> {
+  /** The primary got no answer, or gets no more: its members, but for those in `keep`, are triaged alone. */
+  private async disband(id: string, primary: string, keep: readonly string[] = []): Promise<void> {
     const i = await this.o.incidents!.get(id);
     if (i?.primary.firing !== primary) return;
-    for (const m of i.members) {
+    for (const m of i.members.filter((x) => !keep.includes(x.firing))) {
       const out = await this.o.incidents!.split(m.id);
       if (out) this.apart(m, () => this.onItsOwn(m.alert, () => withoutEvent(() => this.triageAlone(out.member))));
     }
@@ -1613,7 +1613,10 @@ export class TriageService {
         // Alerts of one incident arrive together: one run for them.
         await sleep(triage.burst.quietSec * 1000);
         // Without an answer the reply keeps saying what it doesn't cover; the next change tries again.
-        if (!(await this.reconclude(id))) break;
+        if (await this.reconclude(id)) continue;
+        // Stopped, it gets no more updates: the alerts that its conclusion does not cover are triaged on their own.
+        if ((await this.onItsOwn(i.primary.alert, async () => this.o.sessionLog?.noLongerAsked())) === "cancelled") await this.disband(id, firing, i.concluded);
+        break;
       }
     } finally {
       await letGo();

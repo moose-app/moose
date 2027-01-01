@@ -149,6 +149,57 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(await stored()).toBe(before);
     });
 
+    it.each([["an alert", null], ["a person", "U7"]])("is %s's to stop, as what led to it, while it waits and while it runs", async (_, by) => {
+      const now = { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) };
+      // The Pod has not loaded the agent's pack: the delivery waits.
+      const p = start({ agents: now, grouping: true, remembers: true, loaded: [], ...(by ? verdicts("real", "false_positive") : verdicts("false_positive")) });
+      await alert(p);
+      if (by) {
+        await expect.poll(() => p.inputs.filter(isFull).length, { timeout: 10_000 }).toBe(1);
+        await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state IN ('queued', 'claimed')")).length, { timeout: 10_000 }).toBe(0);
+        await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
+      }
+      const waits = () => sql("SELECT payload->'for'->>'by' AS by FROM inbox_events WHERE kind LIKE 'agent.subject:%' AND state = 'queued'");
+      await expect.poll(waits, { timeout: 10_000 }).toEqual([{ by }]);
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
+      const cancel = (user: string) => p.db.transaction((tx) => p.sessionLog.cancel(tx, { key: `slack:T1:C1:${TS}`, user, admin: false, event: `c-${user}`, visibility: { kind: "org" } }));
+      if (by) expect(await cancel("U8")).toEqual({ stopped: 0, others: true });
+      // A Pod that has it runs it, in the name of whoever asked.
+      const b = start({ agents: now, grouping: true, remembers: true });
+      await idle();
+      expect(given(b)).toHaveLength(1);
+      expect(await sql("SELECT asked_by FROM runs WHERE route = 'later'")).toEqual([{ asked_by: by }]);
+    });
+
+    it("leaves its subject open when a person stops the answer before it is posted", async () => {
+      const p = start({ agents: { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) }, grouping: true, ...verdicts("false_positive") });
+      const finish = p.sessionLog.finish.bind(p.sessionLog);
+      p.sessionLog.finish = async (...a) => {
+        const r = await finish(...a);
+        if (a[0]?.spec.route === "later") await sql("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT flow_id, 'c', gen_random_uuid(), 'slack:U7' FROM runs WHERE route = 'later'");
+        return r;
+      };
+      await alert(p);
+      await idle();
+      expect(outcomes(p)).toEqual(["later cancelled"]);
+      expect(await answers()).toEqual([]);
+      const subjects = JSON.stringify(await sql("SELECT * FROM agent_subjects"));
+      expect(subjects).toContain("false_positive");
+      expect(subjects).not.toContain('"ended":true');
+    });
+
+    it("is an admin's to stop when an older version did not store who asked", async () => {
+      const agents = { any: agent({}) };
+      const p = start({ agents, loaded: [], ...verdicts("false_positive") });
+      await alert(p);
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE source = 'agent' AND state = 'queued'")).length, { timeout: 10_000 }).toBe(1);
+      await sql("UPDATE inbox_events SET payload = (payload::jsonb - 'for')::json WHERE source = 'agent'");
+      await sql("UPDATE agent_subjects SET given = given - 'by'");
+      start({ agents });
+      await idle();
+      expect(await sql("SELECT asked_by FROM runs WHERE route = 'any'")).toEqual([{ asked_by: "" }]);
+    });
+
     it("is overruled by `triage again`, which an update of the first does not undo", async () => {
       const p = start({ agents: LATER, grouping: true, remembers: true, ...verdicts("false_positive", "real", "false_positive") });
       await alert(p);

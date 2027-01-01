@@ -605,6 +605,22 @@ llm:
       expect(rows[0].asked_at.getTime()).toBeGreaterThan(Number(b.ts) * 1000 + 60_000);
     });
 
+    it("triages an alert on its own that joined before its incident's flow was stopped", async () => {
+      const s = logged(fakeRuns(), "off", config("{ enabled: true }", "{ quietSec: 0.4 }"));
+      const [a, b] = [event("A42", { host: "h42" }), event("B42", { host: "h42" }, 30)];
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => s.arrive(a));
+      await s.drain();
+      const before = s.runs.inputs.length;
+      await inFlow({ flowId: randomUUID() }, () => s.arrive(b));
+      await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+      // While the update waits for more alerts.
+      await sql(url(), `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ('${flowId}', 'e', gen_random_uuid(), 'slack:U1')`);
+      await s.drain();
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["B42", "first_look"], ["B42", "full"]]);
+      expect(s.thread(b)[0]).toContain("triage.rate.up");
+    });
+
     it("lets no alert join an incident whose flow a person stopped: it is triaged on its own", async () => {
       const s = logged();
       const [a, b] = [event("A41", { host: "h41" }), event("B41", { host: "h41" }, 30)];

@@ -68,7 +68,7 @@ export interface RunSpec {
   work: "chat" | "triage";
   route: string;
   phase?: string;
-  /** The person who asked; absent for an alert. */
+  /** The person who asked; absent for an alert, empty when that is not known. */
   askedBy?: string;
   /** The session key its entries go through. */
   key: string;
@@ -168,6 +168,9 @@ export interface SessionLogOptions {
   retryMs?: readonly number[];
 }
 
+/** In an inbox event's payload: the session keys it was asked under, and by whom (`Cause.by`). */
+type Whose = { keys: string[]; by?: string | null };
+
 type Write = Omit<NewEntry, "sessionId" | "askedAt" | "key"> & { askedAt: Date } & ({ key: string } | { sessionId: string });
 
 export class SessionLog {
@@ -242,9 +245,10 @@ export class SessionLog {
 
   /**
    * Stops what goes on in the thread's session and is the user's to stop: runs, events that wait or are between two runs,
-   * and coding jobs until their result is published. Nothing more starts for what their flows were asked until now. What
-   * was executed stays. What an event started, such as an alert, is for those who may use its own thread. `others`:
-   * something else goes on in this thread, which the user may not stop. Of other threads of the session it says nothing.
+   * coding jobs until their result is published, and actions that wait and need no approval. Nothing more starts for
+   * what their flows were asked until now. What was executed stays. What an event started, such as an alert, is for
+   * those who may use its own thread. `others`: something else goes on in this thread, which the user may not stop. Of
+   * other threads of the session it says nothing.
    */
   async cancel(tx: Tx, c: CancelRequest): Promise<{ stopped: number; others: boolean }> {
     const at = await this.sessions.holdAlone(tx, c.key);
@@ -252,21 +256,34 @@ export class SessionLog {
     const db = pgTx(tx);
     const NOT_STOPPED = (row: string) => `NOT EXISTS (SELECT 1 FROM run_stops s WHERE s.flow_id = ${row}.flow_id AND s.asked_at > ${row}.created_at)`;
     // `known`: who asked is recorded, null for an event such as an alert. An older version does not say: for an admin.
-    // `here`: asked in this thread. A job has its session alone, which may have several.
-    type Going = { run: string | null; job: string | null; flow: string | null; by: string | null; known: boolean; here: boolean };
+    // `here`: asked in this thread. A job has its session alone, which may have several. `held`: an action, which has
+    // the agent's name at most: beside other parts of its flow it goes with them, alone it is for an admin.
+    type Going = { run: string | null; job: string | null; flow: string | null; by: string | null; known: boolean; here: boolean; held: boolean };
     const { rows } = await db.query<Going>(
       `${TREE}
-       SELECT id AS run, NULL::uuid AS job, flow_id AS flow, asked_by AS by, true AS known, $3 = ANY(keys) AS here FROM runs
+       SELECT id AS run, NULL::uuid AS job, flow_id AS flow, asked_by AS by, true AS known, $3 = ANY(keys) AS here, false AS held FROM runs
        WHERE ${OPEN} AND keys && $2::text[] AND created_at > now() - make_interval(hours => $4)
        UNION ALL
-       SELECT NULL, NULL, flow_id, payload->'asked'->>'by', (payload->'asked')::jsonb ? 'by', (payload->'asked'->'keys')::jsonb ? $3 FROM inbox_events e
-       WHERE state IN ('queued', 'claimed') AND (payload->'asked'->'keys')::jsonb ?| $2::text[] AND ${NOT_STOPPED("e")}
+       SELECT NULL, id, flow_id, asked_by, asked_by IS NOT NULL, (SELECT count(*) FROM unnest($2::text[]) k WHERE k LIKE 'slack:%') = 1, false FROM workspace_jobs j
+       WHERE session_id IN (SELECT id FROM tree) AND ${NOT_STOPPED("j")} AND (state IN ('queued', 'running') OR flow_id IS NOT NULL
+         AND id IN (SELECT (payload->>'jobId')::uuid FROM inbox_events WHERE kind = 'job_done' AND state IN ('queued', 'claimed')))
        UNION ALL
-       SELECT NULL, id, flow_id, asked_by, asked_by IS NOT NULL, (SELECT count(*) FROM tree) = 1 FROM workspace_jobs j
-       WHERE session_id IN (SELECT id FROM tree) AND ${NOT_STOPPED("j")} AND (state IN ('queued', 'running')
-         OR id IN (SELECT (payload->>'jobId')::uuid FROM inbox_events WHERE kind = 'job_done' AND state IN ('queued', 'claimed')))`,
+       SELECT NULL, NULL, flow_id, requester, true, k = $3, true FROM actions a
+       JOIN unnest($2::text[]) k ON k LIKE 'slack:%' AND split_part(k, ':', 3) = a.channel AND split_part(k, ':', 4) = a.thread_ts
+       WHERE state = 'approved' AND approver IS NULL AND flow_id IS NOT NULL AND ${NOT_STOPPED("a")}`,
       [at.id, at.keys, c.key, RUN_HOURS],
     );
+    // By its text, and read here: in the database, `->` fails on a \u0000 or half an emoji anywhere in a payload.
+    const events = await db.query<{ flow: string; payload: { asked?: Whose; for?: Whose } }>(
+      `SELECT flow_id AS flow, payload FROM inbox_events e WHERE state IN ('queued', 'claimed') AND flow_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM unnest($1::text[]) k WHERE strpos(e.payload::text, k) > 0) AND ${NOT_STOPPED("e")}`,
+      [at.keys.map((k) => JSON.stringify(k))],
+    );
+    for (const { flow, payload } of events.rows) {
+      const whose = payload.asked ?? payload.for;
+      if (!whose?.keys.some((k) => at.keys.includes(k))) continue;
+      rows.push({ run: null, job: null, flow, by: whose.by ?? null, known: whose.by !== undefined, here: whose.keys.includes(c.key), held: false });
+    }
     const going = new Map<string, Going[]>();
     for (const r of rows) {
       const of = (r.flow ?? r.run ?? r.job)!;
@@ -277,7 +294,8 @@ export class SessionLog {
     let stopped = 0;
     let others = false;
     for (const of of going.values()) {
-      if (of.every(may)) {
+      const parts = of.filter((r) => !r.held);
+      if ((parts.length ? parts : of).every(may)) {
         mine.push(...of);
         stopped++;
       } else if (of.some((r) => r.here)) others = true;
@@ -664,7 +682,6 @@ const shortened = (body: Json): Json =>
 export const runRecords: Expiring = {
   async purge(tx) {
     await close(tx, "failed", "created_at <= now() - make_interval(hours => $1)", [RUN_HOURS]);
-    await pgTx(tx).query("DELETE FROM run_stops WHERE asked_at <= now() - make_interval(days => $1)", [RETENTION_DAYS]);
     await pgTx(tx).query("DELETE FROM run_prompts p WHERE used_at <= now() - make_interval(days => $1) AND NOT EXISTS (SELECT 1 FROM runs WHERE prompt = p.hash)", [RETENTION_DAYS]);
     const { rowCount } = await pgTx(tx).query(
       `DELETE FROM runs WHERE id IN (SELECT id FROM runs r WHERE ended_at <= now() - make_interval(days => $1)

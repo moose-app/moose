@@ -222,7 +222,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
   opened.push(() => catalog?.stop());
   // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
-  const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog });
+  const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog, withdrawn: async () => sessionLog?.noLongerAsked() });
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });

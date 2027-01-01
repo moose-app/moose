@@ -225,13 +225,16 @@ answers of other teams' agents. The O2 panel and routines are not.
   without a model. Not to be confused with `stop`, the switch for all writes ([write controls](write-controls.md)).
   - It reaches runs, what would follow in the same triage, questions that still wait for their turn, and coding jobs
     until their merge request is published. A model or tool call under way is cut within 10 seconds. A review on a merge
-    request goes on, and so does a comment that asks for something there.
+    request goes on, and so does a comment there until its coding job is queued: an admin's `cancel` ends that job as
+    well, and nobody tells the comment's author.
   - Whoever asked may cancel, and `identity.admins` and `writeControls.sre`. What an alert or another agent's event
     started, anyone who may use the bot in that thread's channel. A coding job of an older version names nobody: only an
     admin may.
   - What was carried out already stays, and so does an action that a person approved. One that was to run without
-    approval and has not yet is void.
-  - Alerts that come later do not join the incident of a triage that was cancelled: they get their own.
+    approval and has not yet is void. Nothing more is written to the knowledge base or to Jira; what was written just
+    before is still told, with its Undo. A triage's answer that is being posted at that moment may still appear.
+  - Alerts that come later do not join the incident of a triage that was cancelled, and those that its conclusion does
+    not cover yet leave it: they get their own.
 - **`session delete` then also stops what is open.** The session's runs end without an answer, waiting questions are
   left out, and their threads are told so; alerts that a stopped triage answered for are triaged alone; late answers are
   dropped. Nothing that was asked before the command is started or written after it; what is asked later is. A pipeline

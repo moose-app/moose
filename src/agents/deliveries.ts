@@ -70,7 +70,8 @@ type Agents = NonNullable<Config["agents"]>;
 type Keys = Given["keys"];
 /** `at`, when it was asked, only if the inbox event comes later than that. `by`: as `Cause.by`. */
 type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; by?: string | null; at?: string } };
-type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string };
+/** `for`: whose it is, for `cancel` alone. Not `asked`: whether that was deleted is asked of the subject's newest event. */
+type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string; for: { keys: Keys; by?: string | null } };
 /** What becomes an inbox event when a delay is over. */
 type Waiting = { kind: string; payload: Payload | SubjectPayload };
 /** Why an agent must not answer after all; null: its delivery ended already, and was counted unless the Pod or the commit's answer was lost. */
@@ -157,13 +158,12 @@ export class AgentDeliveries {
   /**
    * Stores a delivery for each agent that gets the event, in the transaction that stores the event. `keys`: the sessions
    * it belongs to, its thread's too. `stored`: the event's own id in the inbox; without one the first delivery stands for
-   * it. Returns that id, if any; a random one while the delivery waits for its time.
+   * it. `by`: as `Cause.by`; what a person's run leads to is theirs to stop. Returns that id, if any; a random one while
+   * the delivery waits for its time.
    */
-  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: Keys; stored?: string | undefined }): Promise<string | undefined> {
+  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: Keys; by: string | null | undefined; stored?: string | undefined }): Promise<string | undefined> {
     let id = o.stored;
-    // What a person's run leads to is theirs to stop.
-    const c = cause.getStore();
-    const by = c ? c.by : null;
+    const { by } = o;
     for (const name of this.matching(event)) {
       const add = () => this.deliver(tx, name, event, `${event.key}:${name}`, { kind: deliveryKind(name), payload: { event, team: o.team, asked: { keys: o.keys, ...(by !== undefined && { by }) } } });
       const added = await (id === undefined || flow.getStore() !== undefined ? add() : inFlow({ flowId: id }, add));
@@ -255,10 +255,10 @@ export class AgentDeliveries {
     const about = event.about && { about: { ...event.about, threads: [] } };
     // A deletion in a thread that is not named here is found by the alert's key, which its session has too.
     const kept = (key: string) => !key.startsWith("slack:") || threads.some((t) => key.startsWith(sessionKey.slack(team, t.channel, "")));
-    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
+    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, by: cause.getStore()?.by, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
     if (!event.about) {
       const g = threads[0] && at(threads[0]);
-      if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, g);
+      if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, { ...g, by: g.by });
       return { data, overturned };
     }
     const givens = threads.map(at);
@@ -300,7 +300,8 @@ export class AgentDeliveries {
     else if (next.askedLast!.event === event.key && s.given?.event.key !== event.key) now.given = { ...given!, at: await clock(tx) };
     if (delivery === "start") {
       const key = `${inboxSession(name, event)}:${++now.deliveries}`;
-      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team: now.given!.team, subject } });
+      const { team, keys, by } = now.given!;
+      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team, subject, for: { keys, ...(by !== undefined && { by }) } } });
       now.delivery = key;
     } else if (delivery === "end") {
       for (const t of await this.timers.pending(tx, inboxSession(name, event))) if (t.key === s.delivery) await this.timers.cancel(tx, t.id);
@@ -388,7 +389,7 @@ export class AgentDeliveries {
         if (err instanceof Stopped) return false;
         throw err;
       });
-      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, at: given.at! }, () => this.act(e, name, given, { stands, ending }));
+      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, by: given.by, at: given.at! }, () => this.act(e, name, given, { stands, ending }));
     } catch (err) {
       if (!(err instanceof Stopped)) throw err;
       outcome = err.outcome;
@@ -443,7 +444,7 @@ export class AgentDeliveries {
       const started = await startRun({
         runs,
         log: this.o.sessionLog,
-        spec: { name: run, work: "chat", route: name, ...(by && { askedBy: by }), key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
+        spec: { name: run, work: "chat", route: name, ...(by !== null && { askedBy: by ?? "" }), key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
         input,
         end,
       });
@@ -458,7 +459,8 @@ export class AgentDeliveries {
         const write: typeof handled.write = (fn) =>
           handled.write(async (tx) => {
             const stored = await fn(tx);
-            await ending?.(tx);
+            // Nothing when a person stopped it: the subject has no answer then.
+            if (stored !== undefined) await ending?.(tx);
             return stored;
           });
         await inboxRun.run({ ...handled, write }, () => this.reply({ kind: "slack", channel, threadTs }, r.answer));

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { obj, opt, str } from "@earendil-works/pi-schema";
@@ -7,8 +7,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { KEPT, repeatable } from "../src/agent/parts.js";
 import { DatabaseUnavailable } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
+import { inboxRun } from "../src/inbox/context.js";
 import { PgInbox } from "../src/inbox/index.js";
-import { inFlow } from "../src/sessions/cause.js";
+import { inFlow, Withdrawn } from "../src/sessions/cause.js";
 import { runRecords } from "../src/sessions/log.js";
 import { renderSessionLogMetrics } from "../src/sessions/metrics.js";
 import { PgSessions, type NewEntry } from "../src/sessions/pg.js";
@@ -428,7 +429,50 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       expect((await texts()).filter((t) => !t.includes("triage"))).toEqual(["There is nothing here that you can cancel.", CANCELLED, "There is nothing here that you can cancel.", CANCELLED]);
     });
 
-    it("changes the pending reply of a follow-up whose Pod was lost", async () => {
+    it("works whatever other open events hold, which the database may not be able to read", async () => {
+      const p = start(() => "hang");
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      for (const [i, text] of ["a \u0000 b", "half of \ud83d"].entries()) {
+        await sql(url, "INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, flow_id) VALUES ('other', $1, $1, 'of.another.version', $2, gen_random_uuid())", [`o${i}`, JSON.stringify({ text, asked: { keys: ["slack:T1:C9:1.1"], by: "U9" } })]);
+      }
+      await say(p, "U7", "cancel");
+      await expect.poll(states).toEqual(["cancelled"]);
+      expect(await texts()).toEqual([CANCELLED]);
+      await sql(url, "DELETE FROM inbox_events WHERE source = 'other'");
+      await idle();
+    });
+
+    it("ends an event whose work a stop cut short, whatever it was doing", async () => {
+      const p = start(() => says("unused"));
+      const handled = p.durable.handler(async () => {
+        throw new Withdrawn("cancelled");
+      }, async () => {});
+      const event = { id: "0b8f5c1e-0000-4000-8000-000000000001", source: "slack", dedupeKey: "x", sessionId: "s", kind: "k", payload: { team: "T1" }, attempts: 1, createdAt: new Date() };
+      const batch = { sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} };
+      await expect(handled.run(batch as never)).resolves.toBeTypeOf("function");
+    });
+
+    it("still tells what was written to another system just before the stop", async () => {
+      const p = start(() => says("unused"));
+      const key = `slack:T1:C1:${ASK_TS}`;
+      const flowId = randomUUID();
+      await p.db.transaction((tx) => new PgSessions().resolve(tx, key));
+      const told = async (wrote: boolean) => {
+        const handled = p.durable.handler(async () => {
+          if (wrote) inboxRun.getStore()!.wrote = true;
+          await p.durable.notifier({} as never).reply({ kind: "slack", channel: "C1", threadTs: ASK_TS }, `wrote: ${wrote}`);
+        }, async () => {});
+        const event = { id: randomUUID(), source: "slack", dedupeKey: `w${wrote}`, sessionId: "s", kind: "k", payload: { team: "T1", asked: { keys: [key], by: "U7" } }, attempts: 1, createdAt: new Date(Date.now() - 60_000) };
+        await inFlow({ flowId }, () => handled.run({ sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} } as never));
+      };
+      await sql(url, "INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ($1, 'c', gen_random_uuid(), 'slack:U7')", [flowId]);
+      await told(false);
+      await told(true);
+      expect((await sql(url, "SELECT body->>'text' AS text FROM reply_outbox")).map((r) => r.text)).toEqual(["wrote: true"]);
+    });
+
+    it.each(["lost", "stopped in good order"])("changes the pending reply of a follow-up whose Pod was %s", async (how) => {
       const state = new MemoryTriageState();
       const a = start((n, text) => (text.includes("why?") ? "hang" : triaged(n, text)), { state, tools: [search] });
       await a.alert("Ev1", ALERT_TS);
@@ -437,9 +481,13 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       await a.mention("Ev2", ASK_TS, "why?", ALERT_TS);
       await expect.poll(async () => (await runs()).at(-1)).toMatchObject({ route: "triage-followup", state: "running" });
       await expect.poll(async () => (await texts()).length).toBe(before + 1);
-      a.lose();
+      if (how === "lost") a.lose();
+      else await pods.pop()!.stop();
+      // Not yet claimed again when the command comes.
+      if (how !== "lost") await sql(url, "UPDATE inbox_events SET not_before = now() + interval '1 hour' WHERE state = 'queued'");
       const b = start(() => "hang", { state, tools: [search] });
       await say(b, "U7", "cancel", ALERT_TS);
+      await sql(url, "UPDATE inbox_events SET not_before = NULL WHERE not_before IS NOT NULL");
       await idle();
       expect((await texts()).slice(before)).toEqual(["Stopped, as asked.", CANCELLED]);
     });
@@ -536,11 +584,9 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect((await steps())[0]!.replay).toEqual({});
     await sql(url, "UPDATE runs SET created_at = now() - interval '25 hours'");
     await sql(url, "INSERT INTO run_prompts (hash, body, used_at) VALUES ('old', '{}', now() - interval '181 days')");
-    await sql(url, "INSERT INTO run_stops (flow_id, event, session_id, stopped_by, asked_at) SELECT gen_random_uuid(), e, gen_random_uuid(), 'slack:U1', now() - e::interval FROM unnest(ARRAY['1 day', '181 days']) e");
     await p.db.transaction((tx) => runRecords.purge(tx));
     expect((await steps())[0]!.replay).toBeNull();
     expect((await runs())[0]!.state).toBe("failed");
-    expect(await sql(url, "SELECT event FROM run_stops")).toEqual([{ event: "1 day" }]);
     expect((await sql(url, "SELECT hash = 'old' AS old FROM run_prompts"))).toEqual([{ old: false }]);
   });
 
