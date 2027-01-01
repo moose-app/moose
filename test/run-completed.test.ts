@@ -127,6 +127,15 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       else expect(given(p)[0]).toMatchObject({ thread: TS, run: p.inputs.filter(isFull).length ? `run${p.inputs.findLastIndex(isFull) + 1}` : "", alert: { name: "X" } });
     });
 
+    it("of an incident's update is in the flow of the first alert", async () => {
+      const p = start({ agents: LATER, grouping: true, ...verdicts("real", "false_positive") });
+      await alert(p);
+      await idle();
+      await alert(p, TS2, "C1", { alert_id: "a2", alert_name: "Y" });
+      await idle();
+      expect(await sql("SELECT flow_id FROM timers")).toEqual(await sql("SELECT flow_id FROM inbox_events WHERE kind = 'triage.alert' ORDER BY created_at LIMIT 1"));
+    });
+
     it("is no follow-up's answer, which leaves the wait as it is", async () => {
       const p = start({ agents: { ...LATER, any: agent({}) }, ...verdicts("false_positive") });
       await alert(p);
@@ -212,6 +221,8 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(await timers()).toEqual(["pending"]);
       expect(await stored()).toContain(TS2);
       expect(await stored()).not.toMatch(/P1|777777/);
+      // By the alert too: a thread may not be in its session yet.
+      expect((await sql("SELECT given->'keys' AS keys FROM agent_subjects"))[0]!.keys).toContainEqual(expect.stringMatching(/^alert:/));
       const sessionId = (await sql("SELECT session_id FROM session_keys WHERE key LIKE '%P1%'"))[0]!.session_id;
       await p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId, actor: "slack:U1", may: () => true, mayStop: () => true, event: "00000000-0000-4000-8000-000000000001" }));
       await fire(p);

@@ -193,6 +193,19 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     expect(await sql("SELECT 1 FROM timers WHERE state = 'pending'")).toEqual([]);
   });
 
+  it("keeps no key of a private thread that the sender names, with a subject or without one", async () => {
+    const p = pod({ agents: DELAYED, private: ["P1"] });
+    const keys = ["slack:T1:P1:7.7", "slack:T1:C1:1.1", "alert:prod:x"];
+    const threads = [{ channel: "P1", ts: "7.7" }, { channel: "C1", ts: "1.1" }];
+    await p.d.send(about("s", { threads }), { team: "T1", keys });
+    const { about: _, ...plain } = about("s");
+    await p.d.send(plain, { team: "T1", keys });
+    const kept = JSON.stringify([await sql("SELECT * FROM agent_subjects"), await sql("SELECT * FROM timers"), await sql("SELECT * FROM inbox_events")]);
+    expect(await sql("SELECT 1 FROM timers")).toHaveLength(2);
+    expect(kept).toContain("alert:prod:x");
+    expect(kept).not.toMatch(/P1|7\.7/);
+  });
+
   it("leaves the timers of another kind to the handler that it registers", async () => {
     const p = pod({ agents: DELAYED });
     await send(p, about("s"));
