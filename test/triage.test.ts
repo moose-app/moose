@@ -1334,6 +1334,19 @@ describe("triage command", () => {
     expect(JSON.stringify([runs.inputs, record, await store.get(record)])).not.toContain(secret);
   });
 
+  it.each([
+    ["a NUL", "Disk\u0000Full", "Disk\ufffdFull"],
+    ["half an emoji", `${"x".repeat(119)}🔥`, `${"x".repeat(119)}\ufffd`],
+  ])("names a requested triage of a person's message that holds %s", async (_, text, name) => {
+    const { slack } = fakeSlack({ [`C1/${alert.ts}`]: { ts: alert.ts, user: "U2", text } });
+    const store = new MemoryArtifactStore();
+    const t = new TriageService({ cfg, runs: twoRuns(), slack, state: new MemoryTriageState(), store, log, now: () => at });
+    await t.onCommand(asked());
+    await settle(t);
+    const record = (await store.list("triage/")).keys.find((k) => k.endsWith("/run.json"))!;
+    expect(JSON.parse((await store.get(record))!.body).alert.alertName).toBe(name);
+  });
+
   it("triages an alert that resolved and repeated, from its metadata, and tells the run it was asked for", async () => {
     const runs = twoRuns();
     const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload({ status: "resolved", refire_count: 3 })) });
@@ -2004,5 +2017,29 @@ ${cfgYaml}${triage}`);
       expect(runs.inputs[2]!.phase).toBe("followup");
       expect(runs.inputs[2]!.chain).toBe(chain);
     }
+  });
+});
+
+describe("NUL and lone surrogates in an alert", () => {
+  const o2 = (over: Record<string, unknown>) =>
+    parseAlertEvent({ type: "message_metadata_posted", channel_id: "C1", message_ts: "1796549775.000001", metadata: { event_type: "o2_alert", event_payload: payload(over) } })!;
+  const post = (text: string) => parseAlertMessage({ type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: "1796549775.000001", text })!;
+
+  it("leaves an ordinary alert's firing key as it was", () => {
+    const e = o2({ group_key: "cluster=c1,note=磁盘 🔥\n\t\u0001" });
+    expect(firingKey(e)).toBe(`default/3N41mN98noPaX3Ie15ZkXSLujKB/cluster=c1,note=磁盘 🔥\n\t\u0001/${e.firingStartedAt}`);
+    expect(post("*[obs]_磁盘 🔥 Full* is firing").title).toBe("[obs]_磁盘 🔥 Full is firing");
+  });
+
+  it("are replaced where the alert is read", () => {
+    const e = o2({ alert_id: "a\u0000", alert_name: "n\ud83d", group_key: "g\udd25", group_labels: { "k\u0000": "v\ud83d" } });
+    expect(e).toMatchObject({ alertId: "a\ufffd", alertName: "n\ufffd", groupKey: "g\ufffd", groupLabels: { "k\ufffd": "v\ufffd" } });
+    expect(post("Disk\u0000Full")).toMatchObject({ title: "Disk\ufffdFull", text: "Disk\ufffdFull" });
+    // The title's cut leaves half of the emoji.
+    const long = `${"x".repeat(199)}🔥`;
+    const { title } = post(long);
+    expect(title).toBe(`${"x".repeat(199)}\ufffd`);
+    // Redis, PostgreSQL's text and a hash encode the half as U+FFFD already: a stored key still matches.
+    expect(Buffer.from(title)).toEqual(Buffer.from(long.slice(0, 200)));
   });
 });

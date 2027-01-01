@@ -227,7 +227,7 @@ describe("propose_restart", () => {
       { name: "search", args: {}, isError: false },
     ];
     const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never }, { earlier, runCall: (id) => `call:${id}` });
-    expect(mayRepeat(tool)).toBe(true);
+    expect(mayRepeat(tool, {})).toBe(true);
     // The two earlier calls already used the budget of two.
     expect(await tool.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).toMatchObject({ isError: true });
     expect(propose).not.toHaveBeenCalled();

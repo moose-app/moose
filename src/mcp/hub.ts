@@ -259,8 +259,7 @@ export class McpHub {
   private wrap({ tool: t, full }: ToolDef, call: (args: unknown, signal?: AbortSignal) => Promise<AgentToolResult<McpCallDetails>>): AgentTool<any> {
     // pi validates arguments against the tool's JSON Schema, which comes from the server as is.
     const { $schema: _ignored, ...schema } = t.inputSchema as Record<string, unknown>;
-    // The allowlisted tools only read (callWithRetry).
-    return repeatable({
+    const tool: AgentTool<any> = {
       name: full,
       label: t.title ?? t.annotations?.title ?? t.name,
       description: t.description ?? "",
@@ -268,7 +267,8 @@ export class McpHub {
       executionMode: "parallel",
       prepareArguments: (args: unknown) => this.o.guard.prepare(full, args) as never,
       execute: (_id, params, signal) => call(params, signal),
-    });
+    };
+    return repeatable(tool, (args) => this.o.guard.mayRepeat(full, args));
   }
 
   /**

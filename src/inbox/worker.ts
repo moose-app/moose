@@ -70,6 +70,8 @@ export interface WorkerOptions {
   settleMs: number;
   /** Sessions worked at once on this Pod. */
   concurrency: number;
+  /** The kinds that some worker of this process handles, for its workers to share; each adds its own. Default: one alone. */
+  known?: Set<string>;
   /** Sessions worked at once by all pools together, which then take turns. */
   total?: number;
   /** Events of a session in one run; all that wait without it. */
@@ -109,17 +111,21 @@ export class InboxWorker {
   private waits = { buckets: WAIT_BUCKETS.map(() => 0), count: 0, sum: 0 };
 
   constructor(o: WorkerOptions) {
-    this.o = { pollMs: 200, leaseMs: 30_000, backoffMs: BACKOFF_MS, statsMs: 10_000, ...o };
+    this.o = { pollMs: 200, leaseMs: 30_000, backoffMs: BACKOFF_MS, statsMs: 10_000, known: new Set(), ...o };
   }
 
   /** What runs events of `kind`. Register before `start`. Each `pool` has `concurrency` sessions of its own. */
   handle(kind: string, handler: Handler, pool = ""): void {
     if (this.handlers.has(kind)) throw new Error(`inbox kind ${kind} has a handler already`);
     this.handlers.set(kind, handler);
+    this.o.known.add(kind);
     this.pools.set(pool, [...(this.pools.get(pool) ?? []), kind]);
   }
 
-  /** Claims only registered kinds: others stay queued, for a version that has their handler. */
+  /**
+   * Claims only registered kinds. One that no worker of this process handles stays queued, for a version or a
+   * configuration that has its handler, and holds nothing back.
+   */
   start(): void {
     if (this.o.inbox.stats) {
       void this.refreshStats();
@@ -214,7 +220,7 @@ export class InboxWorker {
         while (!this.stopped && this.running.size < (total ?? Infinity) && [...this.running].filter((r) => r.pool === pool).length < this.o.concurrency) {
           const since = Date.now();
           const claim = await this.o.db.transaction((tx) =>
-            this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs, kinds, ...(this.o.maxEvents && { limit: this.o.maxEvents }) }),
+            this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs, kinds, known: [...this.o.known], ...(this.o.maxEvents && { limit: this.o.maxEvents }) }),
           );
           this.claimFailing = false;
           if (!claim) break;

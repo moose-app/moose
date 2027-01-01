@@ -35,6 +35,8 @@ export function createSessionLog(o: PlacesOptions & {
   cfg: Pick<Config, "sessionLog" | "gitlab" | "github" | "codeChanges" | "review">;
   /** Config validation has made sure of it. */
   db: Transactor | undefined;
+  /** `secrets.sessionLogKey`. */
+  key?: string | undefined;
   log: Pick<Logger, "info" | "warn">;
   /** What else a deletion clears (SessionLog's `onErase`). */
   onErase?: (tx: Tx, keys: string[]) => Promise<void>;
@@ -63,5 +65,6 @@ export function createSessionLog(o: PlacesOptions & {
       await o.onErase?.(tx, keys);
     },
     runs: cfg.sessionLog.runs,
+    key: o.key,
   });
 }

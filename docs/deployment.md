@@ -60,6 +60,7 @@ The Secret `existingSecret` names (default `moose-secrets`) must exist in the na
 | `config.jobsApi.callers.<name>.keyFromEnv` | `config.jobsApi.enabled`. Routines' Pods read the `job` caller's |
 | `O2_ADMISSION_KEY` (or `config.admission.keyFromEnv`) | `config.admission.enabled` |
 | `config.mcp.servers[].headersFromEnv` | The server's headers. Missing, that server is unavailable |
+| `SESSION_LOG_KEY` (or `config.sessionLog.keyFromEnv`), at least 32 characters | `config.sessionLog.runs` other than `off` |
 | `MCP_REQUESTER_SIGNING_KEY` (Ed25519 PKCS#8 PEM); `MCP_REQUESTER_NEXT_SIGNING_KEY` while rotating | An MCP server with `auth: requester` |
 | `config.a2a.agents.<name>.tokenFromEnv`, e.g. `A2A_STORAGE_TOKEN` | The agent wants a Bearer token |
 | `config.clusterReaders.clusters.<name>.keyFromEnv`, `nextKeyFromEnv` | `config.clusterReaders` |
