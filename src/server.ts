@@ -319,6 +319,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       tasks: tasks!,
       cfg,
       sessionLog,
+      onErase: eraseTriageRows,
       log,
     });
 

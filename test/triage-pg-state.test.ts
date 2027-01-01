@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { Redis } from "ioredis";
 import { createSessionLog } from "../src/app/session-log.js";
 import { loadConfig } from "../src/config/index.js";
 import { Database, DatabaseUnavailable, pgTx } from "../src/db/index.js";
@@ -9,9 +10,10 @@ import { renderSessionLogMetrics } from "../src/sessions/metrics.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Transactor, Tx } from "../src/store/index.js";
 import { sessionKey } from "../src/store/sessions.js";
+import { PgIncidents } from "../src/triage/incidents.js";
 import { firingKey, type AlertEvent } from "../src/triage/event.js";
 import { eraseTriageRows, PgTriageState, triageRecords } from "../src/triage/pg-state.js";
-import { MemoryTriageState, POSTING_INBOX, type BurstMember } from "../src/triage/state.js";
+import { MemoryTriageState, POSTING_INBOX, RedisTriageState, type BurstMember, type TriageState } from "../src/triage/state.js";
 
 // Triage state in PostgreSQL (docs/design/033-session-log.md, step 4). Needs MOOSE_TEST_DATABASE_URL (see
 // database.test.ts). A new MemoryTriageState under the same database is a Redis that lost everything.
@@ -45,6 +47,7 @@ const snap = (seq: number) => ({ seq, rendered: { text: `s${seq}`, blocks: [] } 
 describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () => {
   const name = `t_triage_${randomBytes(6).toString("hex")}`;
   let db: Database;
+  let url: URL;
 
   async function server(text: string) {
     const c = new pg.Client({ connectionString: admin });
@@ -57,7 +60,7 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
   }
   beforeAll(async () => {
     await server(`CREATE DATABASE ${name}`);
-    const url = new URL(admin!);
+    url = new URL(admin!);
     url.pathname = `/${name}`;
     await migrate({ url: url.href, log: quiet });
     db = new Database({ url: url.href, poolSize: 5, queryTimeoutMs: 5000, log: quiet });
@@ -71,7 +74,7 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
   beforeEach(() => sql("TRUNCATE triage_firings, triage_threads, sessions, session_keys, session_entries, session_erasures CASCADE"));
 
   /** A Pod; its `inner` is what it has of Redis. */
-  const pod = (inner = new MemoryTriageState(), on: Transactor = db) => new PgTriageState(on, inner, quiet, { retryMs: [1, 1] });
+  const pod = (inner: TriageState = new MemoryTriageState(), on: Transactor = db) => new PgTriageState(on, inner, quiet, { retryMs: [1, 1] });
   const fallbacks = () => Number(renderSessionLogMetrics().find((l) => l.startsWith("moose_session_log_triage_fallback_total "))!.split(" ")[1]);
 
   it("keeps claims, threads, replies, images and the snapshot when Redis loses them", async () => {
@@ -92,8 +95,6 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
     expect(await b.claim(F, "Ev1")).toBe(true);
     expect(await pod().claimedBy(F)).toBe("Ev1");
     expect((await pod().threads(F)).sort((x, y) => x.ts.localeCompare(y.ts))).toEqual([{ ...t1, reply: "1.5" }, t2]);
-    expect(await pod().reported(F)).toBe(true);
-    expect(await pod().reported("other")).toBe(false);
     expect([await b.claimReply(F, t1), await b.claimPeerImages(F, t1)]).toEqual([false, false]);
     expect(await pod().claimReply(F, t2)).toBe(true);
     expect(await pod().claimReply(F, t2)).toBe(false);
@@ -145,6 +146,126 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
     expect((await sql("SELECT burst_until <= clock_timestamp() AS closed FROM triage_firings WHERE firing = 'f1'"))[0]!.closed).toBe(true);
   });
 
+  // The other joins of a storm hold the rest of the pool, waiting for the lock this one holds.
+  it("takes no second connection while an incident join asks it", async () => {
+    const small = new Database({ url: url.href, poolSize: 1, queryTimeoutMs: 1000, log: quiet });
+    try {
+      const incidents = new PgIncidents(small, new PgSessions());
+      const a = pod(new MemoryTriageState(), small);
+      const first = { ...alert, alertId: "a1" };
+      const second = { ...alert, alertId: "a2" };
+      const [f1, f2] = [firingKey(first), firingKey(second)];
+      for (const f of [f1, f2]) {
+        await a.join(f, t1);
+        await a.claim(f);
+        await a.joinBurst(`default/${f}`, member(f), 60_000);
+      }
+      await a.publish(f1, snap(1));
+      const made = await incidents.join({ firing: f1, alert: first }, () => true, 1);
+      await incidents.conclude(made.member.incidentId, [f1]);
+      const before = fallbacks();
+      const b = pod(new MemoryTriageState(), small);
+      const joined = await incidents.join({ firing: f2, alert: second }, () => true, 1, async (primary) => {
+        expect(await b.snapshot(primary.firing)).toEqual(snap(1));
+        expect((await b.burst(f2)).members).toHaveLength(1);
+        await b.closeBurst(`default/${f2}`, f2);
+        return true;
+      });
+      expect(joined.member.incidentId).toBe(made.member.incidentId);
+      expect(fallbacks()).toBe(before);
+      expect((await sql("SELECT burst_until <= clock_timestamp() AS closed FROM triage_firings WHERE firing = $1", [f2]))[0]!.closed).toBe(true);
+    } finally {
+      await small.close();
+    }
+  });
+
+  it("asks the database whether a firing was reported only when Redis fails", async () => {
+    await pod().join(F, t1);
+    let asked = 0;
+    let down = false;
+    const client = new Redis({ lazyConnect: true });
+    client.hlen = (async () => {
+      if (down) throw new Error("down");
+      return 0;
+    }) as typeof client.hlen;
+    const a = pod(new RedisTriageState(client, quiet), { transaction: (fn) => (asked++, db.transaction(fn)) });
+    expect([await a.reported(F), asked]).toEqual([false, 0]);
+    down = true;
+    expect([await a.reported(F), await a.reported("other"), asked]).toEqual([true, false, 2]);
+    client.disconnect();
+  });
+
+  it("releases a reply later when the database misses the release", async () => {
+    let away = false;
+    const redis = new MemoryTriageState();
+    const on: Transactor = { transaction: (fn) => (away ? Promise.reject(new DatabaseUnavailable("away")) : db.transaction(fn)) };
+    const a = new PgTriageState(on, redis, quiet, { retryMs: [1], laterMs: 60_000 });
+    const replies = async () => (await sql("SELECT ts, reply FROM triage_threads ORDER BY ts")).map((r) => r.reply);
+    await a.join(F, t1);
+    await a.claimReply(F, t1);
+    away = true;
+    await a.releaseReply(F, t1);
+    away = false;
+    // This Pod, before the database has heard of it.
+    expect(await a.threads(F)).toEqual([t1]);
+    expect(await a.claimReply(F, t1)).toBe(true);
+    expect(await replies()).toEqual(["posting"]);
+
+    // Any Pod, once the database is back.
+    const b = new PgTriageState(on, redis, quiet, { retryMs: [1], laterMs: 5 });
+    away = true;
+    await b.releaseReply(F, t1);
+    away = false;
+    await expect.poll(replies).toEqual([null]);
+    expect(await pod(redis).claimReply(F, t1)).toBe(true);
+  });
+
+  it("keeps no mark for a reply that a Pod without the switch has claimed in Redis", async () => {
+    const redis = new MemoryTriageState();
+    const a = pod(redis);
+    await a.join(F, t1);
+    await redis.claimReply(F, t1);
+    expect(await a.claimReply(F, t1)).toBe(false);
+    // It releases there only.
+    await redis.releaseReply(F, t1);
+    expect(await a.claimReply(F, t1)).toBe(true);
+  });
+
+  it("keeps no title, nor a group key with a secret, and still knows their firings", async () => {
+    const secret = `ghp_${"a1B2".repeat(9)}`;
+    // A title is stored lowercased, which some patterns miss: none is kept.
+    const title = `deploy failed, key AKIA${"ABCD".repeat(4)}`.toLowerCase();
+    const key = `https://o2.example.com|default|${title}`;
+    const text = firingKey({ org: "default", alertId: "", groupKey: title, firingStartedAt: 100 });
+    expect(await pod().firstSeen(key, 100, 60_000)).toBe(100);
+    expect(await pod().firstSeen(key, 200, 60_000)).toBe(100);
+    const a = pod();
+    await a.join(text, t1);
+    await a.claim(text);
+    expect([await pod().claimedBy(text) !== undefined, await pod().threads(text)]).toEqual([true, [t1]]);
+
+    const groups = [`token=${secret}`, `token=${secret},pod=2`];
+    const alerts = groups.map((groupKey) => ({ ...alert, groupKey }));
+    const firings = alerts.map(firingKey);
+    const redis = new MemoryTriageState();
+    const b = pod(redis);
+    for (const [i, f] of firings.entries()) {
+      await b.join(f, t2);
+      await b.claim(f);
+      expect(await b.joinBurst("default/A", member(f, { groupKey: groups[i]!, alert: alerts[i]! }), 60_000)).toBe(firings[0]);
+    }
+    const dump = JSON.stringify([await sql("SELECT * FROM triage_firings"), await sql("SELECT * FROM triage_threads")]);
+    expect(dump).not.toContain(secret);
+    expect(dump).not.toContain("akia");
+    // With Redis, members keep their keys; without, the hashed ones still find their rows.
+    expect((await b.burst(firings[0]!)).members.map((m) => [m.firing, m.groupKey, m.alert!.groupKey])).toEqual(firings.map((f, i) => [f, groups[i], groups[i]]));
+    const stored = (await pod().burst(firings[0]!)).members;
+    expect(stored).toHaveLength(2);
+    expect(await pod().claimedBy(stored[1]!.firing)).toBe(await b.claimedBy(firings[1]!));
+    await tx((t) => eraseTriageRows(t, [sessionKey.alert("default", firings[0]!)]));
+    expect((await pod().burst(firings[0]!)).members).toHaveLength(1);
+  });
+
   it("leaves a firing claimed without the switch on that path", async () => {
     const redis = new MemoryTriageState();
     await redis.join(F, t1);
@@ -184,7 +305,7 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
     const key = "https://o2.example.com|default|disk | full";
     expect(await pod().firstSeen(key, 100, 60_000)).toBe(100);
     expect(await pod().firstSeen(key, 200, 60_000)).toBe(100);
-    expect((await sql("SELECT firing FROM triage_firings"))[0]!.firing).toBe(firingKey({ org: "default", alertId: "", groupKey: "disk | full", firingStartedAt: 100 }));
+    expect((await sql("SELECT firing FROM triage_firings"))[0]!.firing).toMatch(/^default\/\/~[0-9a-f]{32}\/100$/);
     await sql("UPDATE triage_firings SET created_at = created_at - interval '2 minutes'");
     expect(await pod().firstSeen(key, 300, 60_000)).toBe(300);
 

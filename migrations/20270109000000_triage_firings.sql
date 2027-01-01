@@ -3,14 +3,15 @@
 CREATE TABLE triage_firings (
   tenant_id text NOT NULL DEFAULT coalesce(nullif(current_setting('app.tenant_id', true), ''), '0')
     CHECK (tenant_id ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
-  firing text PRIMARY KEY,          -- `triage again` has its own
+  -- `triage again` has its own. Its group key is hashed if it is a title or holds a secret.
+  firing text PRIMARY KEY,
   record text,                      -- run.json's key, and what a reply's metadata names
   -- The firing as its burst knows it: channel, group, labels, the alert; redacted. json, not jsonb, here and in
   -- snapshot: a label or an answer may hold \u0000, which jsonb refuses.
   alert json,
   claimed_by text,                  -- as the Redis claim: the inbox event, or an id of the claim
   claimed_at timestamptz,           -- the claim, and what follows, hold 24 hours from here
-  seen_key text,                    -- a text alert: platform, org, title
+  seen_key text,                    -- a text alert: platform, org, hash of the title
   snapshot json,
   burst_key text, burst_until timestamptz, burst_leader text, burst_joined timestamptz, burst_link text,
   burst_gathered boolean NOT NULL DEFAULT false,
