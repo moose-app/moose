@@ -193,6 +193,23 @@ describe("durable notifier upload", () => {
     expect(run.failed).toBeUndefined();
   });
 
+  it("queues triage's reply redacted, with its links kept openable", async () => {
+    const { db, outbox, triageSlack } = durable();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    await inboxRun.run(runOf(db, "evt-r"), async () => {
+      const reply = triageSlack.reply("C1", "100", { text: `found ${token}`, blocks: [{ type: "section", text: { type: "mrkdwn", text: token } }] }, { event_type: "triage", event_payload: { firing: "f1" } }, "claim1");
+      let queued;
+      while (!queued) {
+        await tick();
+        [queued] = await db.transaction((tx) => outbox.claim(tx, { holder: "h", ttlMs: 60_000, limit: 1 }));
+      }
+      await db.transaction((tx) => outbox.sent(tx, queued.lease, { ts: "1796549800.000001" }));
+      expect(queued.reply.body).toMatchObject({ keepLinks: true, text: "found [REDACTED]" });
+      expect(JSON.stringify(queued.reply.body)).not.toContain(token);
+      await reply;
+    });
+  });
+
   it("waits once for a reply that is never posted", async () => {
     const { db, outbox, upload, notifier } = durable({ postedWaitMs: 1 });
     const list = vi.spyOn(outbox, "list");

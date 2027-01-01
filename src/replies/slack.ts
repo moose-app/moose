@@ -45,7 +45,7 @@ export interface ReplySlackApi {
 /** Block Kit keys that hold identifiers, not text people read; redaction would break a button's. */
 const IDENTIFIERS = new Set(["type", "action_id", "block_id", "value"]);
 
-function redactStrings(v: Json, keepUrls: boolean): Json {
+export function redactStrings(v: Json, keepUrls: boolean): Json {
   if (typeof v === "string") return redact(v, { keepUrls }).text;
   if (Array.isArray(v)) return v.map((x) => redactStrings(x, keepUrls));
   if (v === null || typeof v !== "object") return v;

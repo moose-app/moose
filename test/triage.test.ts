@@ -1732,6 +1732,60 @@ describe("triage config", () => {
   });
 });
 
+describe("triageSlack redaction", () => {
+  // Built up, so that no scanner takes it for a real one.
+  const token = `ghp_${"a1B2".repeat(9)}`;
+  const link = logsLink(BASE, "default", { stream_name: "k8s_events", stream_type: "logs", request_body: { query: { sql: "SELECT * FROM k8s_events WHERE reason = 'OOMKilling'", start_time: 1, end_time: 2 } } });
+  const recorder = () => {
+    const sent: unknown[] = [];
+    const keep = async (a: unknown) => (sent.push(a), { ts: "2" });
+    const api = { chat: { postMessage: keep, update: keep, postEphemeral: keep }, files: { uploadV2: keep } } as unknown as TriageWebApi;
+    return { sent, slack: triageSlack(api, 0) };
+  };
+
+  it("keeps secrets out of every write, and links, button values and metadata as code wrote them", async () => {
+    const answer = renderTriage({
+      out: out({ state: `token ${token}`, summary: `the pod logs ${token} [E1]`, actions: [{ action: `rotate ${token}`, who: token }], evidence: [{ id: "E1", label: `auth ${token}` }] }),
+      refs: new Map([["E1", { url: link, fallbackLabel: "SQL" }]]),
+      lang: "en",
+      phase: FULL_AT,
+      ratingKey: "triage/2026-12-06/C1-0123456789abcdef",
+    });
+    expect(JSON.stringify(answer)).toContain(token);
+    const metadata = { event_type: "moose_triage", event_payload: { v: 1, firing: "default/3N41mN98noPaX3Ie15ZkXSLujKB/cluster=c1/1796549774980630", record: "triage/2026-12-06/C1-0123456789abcdef" } };
+    const { sent, slack } = recorder();
+    await slack.reply("C1", "1", answer, metadata);
+    await slack.update("C1", "2", answer, metadata);
+    await slack.notice("C1", "1", "U1", `Split out ${token}`);
+    await slack.upload!("C1", "1", { bytes: new Uint8Array(), name: `${token}.png`, title: `peer: ${token}.png` });
+
+    expect(sent).toHaveLength(4);
+    expect(JSON.stringify(sent)).not.toContain(token);
+    const [posted, updated] = sent as { text: string; blocks: { type: string; elements?: { value?: string }[] }[]; metadata: unknown }[];
+    for (const m of [posted!, updated!]) {
+      expect(m.text).toContain("[REDACTED]");
+      expect(m.metadata).toEqual(metadata);
+      expect(JSON.stringify(m.blocks)).toContain(`<${link}|[1]>`);
+      expect(m.blocks.at(-1)).toEqual(answer.blocks.at(-1));
+    }
+  });
+
+  it("keeps a text the mark made longer within Slack's limits", async () => {
+    const short = "password=abc123 ";
+    const { sent, slack } = recorder();
+    const button = { type: "button", action_id: "triage.split", text: { type: "plain_text", text: short.repeat(4) + "x".repeat(11) }, value: "m1" };
+    const link = `<${BASE}/web/logs|[1]>`;
+    const section = (short.repeat(100) + "y".repeat(3000)).slice(0, 3000 - link.length) + link;
+    await slack.update("C1", "2", { text: "t", blocks: [{ type: "section", text: { type: "mrkdwn", text: section } }, { type: "actions", elements: [button] }] });
+    const [a] = sent as { blocks: { text?: { text: string }; elements?: { text: { text: string }; value: string }[] }[] }[];
+    const shown = a!.blocks[0]!.text!.text;
+    expect(shown.length).toBeLessThanOrEqual(3000);
+    expect(shown.endsWith("y…")).toBe(true);
+    expect(a!.blocks[1]!.elements![0]!.text.text.length).toBeLessThanOrEqual(75);
+    expect(a!.blocks[1]!.elements![0]!.value).toBe("m1");
+  });
+});
+
 describe("triageSlack userName", () => {
   const api = (info?: TriageWebApi["users"]) => ({ ...(info && { users: info }) }) as unknown as TriageWebApi;
   it("prefers the display name, caches it, and retries after a failure", async () => {

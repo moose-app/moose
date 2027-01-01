@@ -356,6 +356,17 @@ llm:
     expect(await s.t.onSplit(id!, "U1", { channel: "C1" })).toContain("isn't grouped");
   });
 
+  it("answers a split without the secret in the alert's name", async () => {
+    const s = service();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const [a, b] = [event("A9", { host: "h9" }), event("B9", { host: "h9" }, 30, { alertName: `B9 ${token}` })];
+    await s.fire(a);
+    await s.fire(b);
+    const [id] = buttons(s.thread(b)[0]!);
+    expect(await s.t.onSplit(id!, "U1", { channel: "C1" })).toContain("Split out B9 [REDACTED]");
+    expect(await s.t.drain(5000)).toBe(true);
+  });
+
   it("merges two incidents and splits them by command", async () => {
     const s = service();
     const [a, b] = [event("A3", { host: "h3" }), event("B3", { host: "h4" }, 30)];

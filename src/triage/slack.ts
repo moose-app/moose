@@ -1,4 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { redact } from "../integrations/redact.js";
+import { redactStrings } from "../replies/slack.js";
+import type { Json } from "../store/index.js";
 import type { Rendered } from "./render.js";
 import type { TriageSlack } from "./service.js";
 
@@ -65,6 +68,32 @@ const MAX_PAGES = 50;
 /** Slack takes about one message per second per channel (chat.postMessage; short bursts aside). */
 export const CHANNEL_GAP_MS = 1000;
 
+/** A code-built link must still open, so the random-token scan leaves URLs alone. */
+const safe = (s: string) => redact(s, { keepUrls: true }).text;
+
+type Block = { type?: string; text?: string | { text: string }; elements?: Block[] };
+
+/** Cut to `max`, never inside a `<url|label>` link. */
+function clip(s: string, max: number): string {
+  const t = s.slice(0, max - 1);
+  const open = t.lastIndexOf("<");
+  return `${open > t.lastIndexOf(">") ? t.slice(0, open) : t}…`;
+}
+
+/** A rendered message as it may go to Slack, redacted as a reply is. */
+export function redactRendered(m: Rendered): Rendered {
+  const blocks = redactStrings(m.blocks as Json, true) as Block[];
+  // The mark may be longer than its secret and take a text past Slack's limit, which refuses the message.
+  for (const b of blocks) {
+    const max = b.type === "actions" ? 75 : 3000;
+    for (const e of [b, ...(b.elements ?? [])]) {
+      const o = typeof e.text === "string" ? (e as { text: string }) : e.text;
+      if (o && o.text.length > max) o.text = clip(o.text, max);
+    }
+  }
+  return { text: safe(m.text), blocks };
+}
+
 /**
  * Triage's Slack, with its posts spaced `gapMs` apart per channel: a burst's replies (one per firing group, dozens at
  * once) queue here instead of being refused for the rate limit and retried by the client. Edits aren't paced:
@@ -98,12 +127,12 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
     },
     async reply(channel: string, threadTs: string, m: Rendered, metadata) {
       await turn(channel);
-      const r = await api.chat.postMessage({ channel, thread_ts: threadTs, text: m.text, blocks: m.blocks, metadata, unfurl_links: false });
+      const r = await api.chat.postMessage({ channel, thread_ts: threadTs, ...redactRendered(m), metadata, unfurl_links: false });
       if (!r.ts) throw new Error("chat.postMessage returned no ts");
       return r.ts;
     },
     async update(channel: string, ts: string, m: Rendered, metadata?: { event_type: string; event_payload: Record<string, unknown> }) {
-      await api.chat.update({ channel, ts, text: m.text, blocks: m.blocks, ...(metadata && { metadata }) });
+      await api.chat.update({ channel, ts, ...redactRendered(m), ...(metadata && { metadata }) });
     },
     async permalink(channel: string, ts: string) {
       return (await api.chat.getPermalink({ channel, message_ts: ts })).permalink;
@@ -132,11 +161,11 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
       return all.filter((m) => m.ts === ts || m.metadata?.event_type || latest.has(m));
     },
     async notice(channel: string, threadTs: string, user: string, text: string) {
-      await api.chat.postEphemeral({ channel, user, thread_ts: threadTs, text });
+      await api.chat.postEphemeral({ channel, user, thread_ts: threadTs, text: safe(text) });
     },
     async upload(channel, threadTs, file) {
       if (!api.files) throw new Error("the Slack client cannot upload files");
-      await api.files.uploadV2({ channel_id: channel, thread_ts: threadTs, file: Buffer.from(file.bytes), filename: file.name, title: file.title });
+      await api.files.uploadV2({ channel_id: channel, thread_ts: threadTs, file: Buffer.from(file.bytes), filename: safe(file.name), title: safe(file.title) });
     },
   };
 }
