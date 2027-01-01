@@ -7,7 +7,7 @@ import { createPortServer } from "../src/entries/http.js";
 import { createConfluence } from "../src/outbox/index.js";
 import type { JiraApi } from "../src/integrations/jira.js";
 import type { OnyxClient } from "../src/integrations/onyx.js";
-import { checkWrite } from "../src/store/write-controls.js";
+import { checkWrite, decide } from "../src/store/write-controls.js";
 import { API_PREFIX, createApi } from "../src/write-controls/api.js";
 import { createCommands, parseCommand } from "../src/write-controls/commands.js";
 import { createGate, gateFetch, gateJira, gateOnyx, WriteRefused } from "../src/write-controls/gate.js";
@@ -425,6 +425,18 @@ describe("a stop that names an unknown value", () => {
     await vi.waitFor(() => expect(posts[0]).toMatch(/recorded a stop of \*actions\*[\s\S]*stop writes action=kb/));
   });
 
+  it("says Stopped, with a note, where a bot's type may have actions it does not hold", async () => {
+    const posts: string[] = [];
+    const db = new MemoryDatabase();
+    const service = new WriteControlService({ cfg: { sre: [A], onCall: [], nonProdClusters: [], notifyChannel: "C1", freezes: [] }, db, controls: new MemoryWriteControls(db), post: async (_, text) => void posts.push(text), log, known });
+    service.register([{ name: "api_change", bot: true }]);
+    const reply = await createCommands(service, log)("stop", A, false);
+    expect(reply).toContain("Stopped *actions*");
+    expect(reply).toContain("only the production actions of `api_change`");
+    expect(reply).not.toContain(":warning:");
+    await vi.waitFor(() => expect(posts[0]).toMatch(/> stopped \*actions\*[\s\S]*only the production actions of `api_change`/));
+  });
+
   it("echoes no secret typed as a value, and lists a long configured name whole", () => {
     const name = "payments-Reconciler-Z7qXw2Lk9Rt4Vb8Nm3";
     expect(redact(name).text).not.toBe(name);
@@ -440,5 +452,17 @@ describe("a stop that names an unknown value", () => {
     expect(warning).not.toMatch(/[<>!*]|x{81}/);
     expect(warning).toContain("and 11 more");
     expect(make(() => ({ service: [...many, "zed"] })).service.warning({ level: "actions", scope: { service: "ZED" } })).toContain("known: `zed`, ");
+  });
+});
+
+describe("a production action the bot runs", () => {
+  const stops = [{ id: "s", level: "actions" as const, scope: {} }];
+  const freeze = [{ name: "f", start: new Date(0), end: new Date(8.64e15), scope: {} }];
+
+  it("is held by an actions stop, and by no freeze", () => {
+    const write = { kind: "write" as const, actionType: "api_change" };
+    expect(decide(stops, [], { ...write, production: true }, false)).toMatchObject({ allowed: false, by: "stop" });
+    expect(decide(stops, [], write, false)).toEqual({ allowed: true });
+    expect(decide([], freeze as never, { ...write, production: true }, false)).toEqual({ allowed: true });
   });
 });

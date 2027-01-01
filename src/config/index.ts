@@ -176,6 +176,11 @@ const fileSchema = z.object({
         // Hosts whose http(s) links may stay in an answer of a route that lists a server with auth "requester". Any
         // other http(s) URL, and any Slack <url|text> link, is replaced with "[link removed]" before posting.
         linkHosts: z.array(z.string().min(1)).default([]),
+        // The action types the route may propose, and who approves each (docs/actions.md). Only the routes `triage` and
+        // `action` among the built-in ones take it; an agent route proposes only what is listed here.
+        actions: z
+          .record(z.string().regex(/^[a-z][a-z0-9_]*$/, "an action type's name"), z.strictObject({ approvers: z.array(z.string().regex(/^[UWS][A-Z0-9]+$/, "a Slack user or user group id")).min(1).optional() }))
+          .optional(),
       }),
     )
     .default({}),
@@ -829,9 +834,10 @@ const fileSchema = z.object({
         r.allowedChannels.length ||
         r.allowedDmUsers.length ||
         r.ephemeral ||
-        r.linkHosts.length
+        r.linkHosts.length ||
+        (r.actions && !["triage", "action"].includes(name))
       ) {
-        ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
+        ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers (triage and action also actions)" });
       }
       // Its two commands are told apart by their own patterns.
       if (name === "triage-group" && r.triggers.length) ctx.addIssue({ code: "custom", path: at("triggers"), message: "triage-group takes no triggers" });
@@ -856,6 +862,19 @@ const fileSchema = z.object({
       });
     }
   }
+  // The router's model picks an agent route, so the channel must decide who approves.
+  const proposers = Object.entries(cfg.routes).filter(([name, r]) => r.actions && !(BUILTIN_ROUTES as readonly string[]).includes(name));
+  proposers.forEach(([name, r], i) => {
+    const at = ["routes", name, "actions"];
+    if (r.ephemeral) ctx.addIssue({ code: "custom", path: at, message: "an ephemeral route cannot propose actions: everyone in the thread sees a card" });
+    if (!r.allowedChannels.length) ctx.addIssue({ code: "custom", path: at, message: "a route with actions needs allowedChannels: the channel decides who approves" });
+    for (const [other, o] of proposers.slice(i + 1)) {
+      const type = Object.keys(r.actions!).find((t) => Object.hasOwn(o.actions!, t));
+      if (type && o.allowedChannels.some((c) => r.allowedChannels.includes(c))) {
+        ctx.addIssue({ code: "custom", path: ["routes", other, "actions", type], message: `route "${name}" proposes ${type} in the same channel: only one route of a channel may` });
+      }
+    }
+  });
   const chains = new Set<string>([...CHAINS, ...Object.keys(cfg.llm.chains ?? {})]);
   const refs: [(string | number)[], string | undefined][] = [
     ...Object.entries(cfg.routes).map(([name, r]): [string[], string | undefined] => [["routes", name, "chain"], r.chain]),
