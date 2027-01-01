@@ -31,6 +31,8 @@ export interface CodeReadData {
   unseen?: string[];
   /** Why the call brought no code. */
   none?: ErrorCode;
+  /** All that the model got: an observer is told the beginning only. For taking copies out of an answer; kept nowhere. */
+  text?: string;
 }
 
 export function codeReadData(v: unknown): CodeReadData | undefined {
@@ -178,6 +180,15 @@ function shown(q: ToolQuery, r: ToolResult, linkOf: (repo: string) => string): S
   }
 }
 
+/** A line of code as it is compared: without its number, its mark in a difference or a list, and its indentation. */
+export const bareLine = (line: string): string => line.replace(/^[-+]?\s*(?:(?:\d+\||[-+*•>](?=\s))\s*)*/, "").replace(/\s+/g, " ").trim();
+
+/** The lines of code in what a tool returned, so; not names of files or titles of commits, which an answer may repeat. */
+export function codeLines(tool: string, args: Record<string, unknown>, text: string): string[] {
+  const code = tool === "code_diff" ? (args.path ? /^[-+ ]/ : undefined) : tool === "code_search" || tool === "code_read" ? /^\d+\|/ : undefined;
+  return code ? text.split("\n").filter((l) => code.test(l)).map(bareLine) : [];
+}
+
 const numbered = (from: number, lines: readonly string[]): string[] => lines.map((l, i) => `${from + i}| ${l}`);
 
 /** What the model is told when a call brought nothing; what the executor said stays inside the fence. */
@@ -244,10 +255,12 @@ export function codeTools(o: { cfg: Pick<NonNullable<Config["investigate"]>, "re
           const cut = s.lines.findIndex((l) => (room -= l.length + 1) < 0);
           const lines = cut < 0 ? s.lines : s.lines.slice(0, cut);
           const body = [...notes, ...lines].join("\n").trimEnd();
-          return reply([head, ...(cut < 0 ? [] : ["Cut to fit: ask for less to see the rest."]), ...(body ? [fence(body)] : [])].join("\n"), {
+          const text = [head, ...(cut < 0 ? [] : ["Cut to fit: ask for less to see the rest."]), ...(body ? [fence(body)] : [])].join("\n");
+          return reply(text, {
             repos: [...new Set([...s.sources, ...(r.tool === "code_search" ? r.data.places : []), ...(s.skipped ?? [])].map((x) => x.repo))],
             ...s.cited(lines.length),
             ...(strange.length && { unseen: strange }),
+            text,
           });
         },
       }),

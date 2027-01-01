@@ -11,6 +11,7 @@ import { migrate } from "../src/db/migrate.js";
 import { inboxRun, Interrupted, type InboxRun } from "../src/inbox/context.js";
 import type { RunHandle, SubmitOptions, SubmitResult } from "../src/runs/manager.js";
 import { submitOutputTool } from "../src/runs/output.js";
+import type { Investigator } from "../src/investigate/access.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
 import { cause, type Cause } from "../src/sessions/cause.js";
@@ -18,6 +19,7 @@ import { SessionLog, type RunsMode } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import type { AlertEvent } from "../src/triage/event.js";
+import { firingKey } from "../src/triage/event.js";
 import { related } from "../src/triage/group.js";
 import { primaryClaim, PgIncidents, type Incidents } from "../src/triage/incidents.js";
 import type { TriageOutput } from "../src/triage/output.js";
@@ -238,11 +240,11 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
   });
   beforeEach(() => sql(url(), "DELETE FROM alert_incidents"));
 
-  function service(runs = fakeRuns(), cfg = config(), o: { state?: MemoryTriageState; incidents?: Incidents; store?: MemoryArtifactStore; sessionLog?: SessionLog } = {}) {
+  function service(runs = fakeRuns(), cfg = config(), o: { state?: MemoryTriageState; incidents?: Incidents; store?: MemoryArtifactStore; sessionLog?: SessionLog; code?: Investigator } = {}) {
     const slack = fakeSlack();
     const state = o.state ?? new MemoryTriageState();
     const incidents = o.incidents ?? new PgIncidents(db, new PgSessions());
-    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), sessionLog: o.sessionLog, log: pino({ level: "silent" }) });
+    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), ...(o.code && { code: o.code }), sessionLog: o.sessionLog, log: pino({ level: "silent" }) });
     const fire = async (e: AlertEvent) => {
       await t.onAlert(e);
       expect(await t.drain(5000)).toBe(true);
@@ -254,6 +256,60 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     return { t, runs, ...slack, fire, command, state, incidents };
   }
   const incidents = async () => (await sql(url(), "SELECT count(*)::int AS n FROM alert_incidents")).rows[0].n as number;
+
+  it("keeps the mark of a conclusion that read code when it is brought up to date, and gives its reasoning in full only where the code may be read", async () => {
+    for (const may of [true, false]) {
+      await sql(url(), "DELETE FROM alert_incidents");
+      const runs = fakeRuns();
+      const submit = runs.submit.bind(runs);
+      // The full run reads code; the one that brings the conclusion up to date does not.
+      runs.submit = (input, observer) => {
+        const r = submit(input, observer);
+        if (r.ok && input.phase === "full") {
+          if (runs.inputs.length === 2) {
+            input.annotateTool?.({ id: "c", name: "code_read", args: {}, isError: false });
+            observer?.toolEnd?.({ id: "c", name: "code_read", isError: false, output: "x", data: { repos: ["payment-api"], label: "a.go:1 @ 1", url: "https://gitlab.example.com/a" } });
+          }
+          const result = r.run.result;
+          (r.run as { result: Promise<RunResult> }).result = result.then((x) => ({ ...x, output: { ...out, detail: "in full", summary: "[E2]", cause: "[E2]", evidence: [{ id: "E2", label: "l" }] } }));
+        }
+        return r;
+      };
+      const code: Investigator = { readable: () => may, open: async () => ({ tools: () => [], notes: ["NOTE ON CODE"], offline: false }) };
+      const s = service(runs, config(), { code });
+      const [a, b] = [event("NodeDown", { host: "h1" }), event("DiskFull", { host: "h1" }, 30)];
+      await s.fire(a);
+      await s.fire(b);
+      const update = runs.inputs[2]!;
+      expect(update.confidential).toBe(true);
+      expect(update.notes).toContain("NOTE ON CODE");
+      expect(ctx(update).previous_conclusion).toMatchObject({ verdict: "real", evidence: may ? [{ id: "E2", label: "a.go:1 @ 1" }] : [] });
+      expect(JSON.stringify(ctx(update).previous_conclusion).includes("in full")).toBe(may);
+      // It cites code alone, hidden from the update or not.
+      expect((await s.state.memory(firingKey(a)))!.answer!.confidence).toBe("low");
+      const memory = (await s.state.memory(firingKey(a)))!;
+      expect(memory.code).toEqual(["payment-api"]);
+      // Kept for a follow-up that may read it, under its number.
+      expect(memory.evidence.map((x) => [x.id, x.tool])).toContainEqual(["E2", "code_read"]);
+      expect(new Set(memory.evidence.map((x) => x.id)).size).toBe(memory.evidence.length);
+      // The list of the incident's alerts is in the reply for other channels too.
+      const { code: elsewhere, rendered } = (await s.state.snapshot(firingKey(a)))!;
+      expect(JSON.stringify(rendered)).toContain("DiskFull");
+      if (may) expect(JSON.stringify(elsewhere!.rendered)).toContain("DiskFull");
+      expect(JSON.stringify(rendered)).not.toContain("Source code not read");
+    }
+  });
+
+  it("asks for source code with the channels of every thread of every alert in the incident", async () => {
+    const asked: string[][] = [];
+    const code: Investigator = { readable: () => true, open: async (q) => (asked.push([...q.channels].sort()), undefined) };
+    const s = service(fakeRuns(), config(), { code });
+    const [a, b] = [event("NodeDown", { host: "h1" }), event("DiskFull", { host: "h1" }, 30)];
+    await s.fire(a);
+    await s.state.join(firingKey(b), { channel: "C2", ts: "1796549999.000001" });
+    await s.fire(b);
+    expect(asked).toEqual([["C1"], ["C1", "C2"]]);
+  });
 
   it("answers a later alert of an incident in the first one's reply, and announces an urgent one there", async () => {
     const s = service();

@@ -132,7 +132,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   via: site1                    # a GitLab only a connector reaches (docs/gitlab.md): no GitLab token here
 # connectors:                     # private network connectors, dialing out to peerRelay.port (docs/design/027)
 #   site1: { keyFromEnv: MOOSE_CONNECTOR_SITE1_KEY }   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
-# investigate:                    # read-only code investigation from alert triages (docs/design/036); keyFromEnv is its own
+# investigate:                    # source code for alert triages, read-only (docs/agent-runs.md); keyFromEnv is its own
 #   keyFromEnv: MOOSE_INVESTIGATE_KEY   # >= 32 chars; nextKeyFromEnv optional, for rotation
 #   versions: { metric: kube_pod_container_info, cluster: cluster, image: image }   # which versions ran
 #   repos:                        # by the workspace's repository name

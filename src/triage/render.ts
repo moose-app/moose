@@ -51,6 +51,8 @@ interface Labels {
   followUpPending: string;
   followUpFailed: (reason: string) => string;
   noClusterData: (clusters: string) => string;
+  noCode: string;
+  otherVersion: (read: string) => string;
   incident: (alerts: number) => string;
   incidentMember: (primary: string, alerts: number) => string;
   urgentJoined: (priority: number, alert: string) => string;
@@ -98,6 +100,8 @@ const LABELS: Record<Lang, Labels> = {
     followUpPending: ":mag: looking into it…",
     followUpFailed: (why) => `:warning: I couldn't answer that (${why}). Ask again in a moment.`,
     noClusterData: (c) => `:warning: *Missing cluster data* · no data, or only part of it, from ${c}: this answer does not fully cover its live state`,
+    noCode: ":warning: *Source code not read* · what only the code can tell was not checked",
+    otherVersion: (v) => `:warning: *Code of another version* · not seen running here: ${v}`,
   },
   zh: {
     incident: (n) => `*同一事故：${n} 条告警合并分诊*`,
@@ -137,6 +141,8 @@ const LABELS: Record<Lang, Labels> = {
     followUpPending: ":mag: 正在查看…",
     followUpFailed: (why) => `:warning: 未能回答（${why}），请稍后再问。`,
     noClusterData: (c) => `:warning: *缺少集群数据* · 未能读取或未能完整读取 ${c}，结论未完全覆盖其实时状态`,
+    noCode: ":warning: *未读取源代码* · 只有代码才能说明的部分未核实",
+    otherVersion: (v) => `:warning: *代码版本不同* · 以下版本未见在此运行：${v}`,
   },
 };
 
@@ -281,6 +287,8 @@ export function renderTriage(o: {
   groups?: Record<string, string>[];
   /** Clusters the run got no data from (Ledger.unreadClusters): said by code, whatever the model wrote. */
   unreadClusters?: readonly string[];
+  /** What the run lacks of source code, said by code too: it read none, or read these versions, which did not run. */
+  code?: { none: boolean; unseen: readonly string[] };
 }): Rendered {
   const { out, phase } = o;
   const L = LABELS[o.lang];
@@ -304,6 +312,8 @@ export function renderTriage(o: {
     blocks.push(context(`${head} ${groupsLine(o.groups, CONTEXT_CHARS - head.length - 1)}`));
   }
   if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(esc(cut(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS)))));
+  if (o.code?.none) blocks.push(context(L.noCode));
+  if (o.code?.unseen.length) blocks.push(context(L.otherVersion(esc(cut(o.code.unseen.join(", "), SHOWN_CLUSTER_CHARS)))));
   blocks.push(linked(summary));
 
   const lines = (inline: boolean) => {

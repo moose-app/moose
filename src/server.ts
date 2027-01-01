@@ -54,6 +54,7 @@ import { createO2Entry } from "./entries/o2.js";
 import { GithubApi } from "./integrations/github.js";
 import { GitlabApi } from "./integrations/gitlab.js";
 import { createConnectors } from "./entries/connector-queue.js";
+import { createInvestigator } from "./investigate/access.js";
 import { createCodeCalls } from "./investigate/calls.js";
 import { CALLS_PATH } from "./investigate/protocol.js";
 import { githubReplySender } from "./replies/github.js";
@@ -91,7 +92,7 @@ import { replayRule } from "./rule-tickets/replay.js";
 import { ruleTicketRecords } from "./rule-tickets/store.js";
 import { agentEvents, withPrimary } from "./triage/agent-events.js";
 import { observers } from "./triage/observer.js";
-import { FULL_SCHEMA } from "./triage/output.js";
+import { CODE_FREE_SCHEMA, FULL_SCHEMA } from "./triage/output.js";
 import { recordKey, TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
@@ -783,7 +784,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       const inChannels = extensions.peerRoutes.filter((r) => r.allowedChannels.length || !r.allowedDmUsers.length).map((r) => r.name);
       const whereIssues = [
         ...followIssues(agents, ["triage", ...Object.keys(cfg.routes), ...agentNames, ...Object.keys(cfg.a2a.agents)], inChannels),
-        ...outputIssues(agents, (agent) => (agent === "triage" ? FULL_SCHEMA : undefined)),
+        // An answer that source code may have shaped is told without its texts: a `where` on one would never match.
+        ...outputIssues(agents, (agent) => (agent !== "triage" ? undefined : cfg.investigate ? CODE_FREE_SCHEMA : FULL_SCHEMA)),
       ];
       if (whereIssues.length) throw new Error(`invalid agents: ${whereIssues.join("; ")}`);
       const versions = entryVersions(cfg, index);
@@ -899,6 +901,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           captureContent: cfg.telemetry.captureContent,
           shorten: o2Shortener(cfg.mcp.servers, process.env),
           ...(clusterReader && { clusters: clusterReader }),
+          ...(codeCalls && { code: createInvestigator({ cfg: cfg.investigate!, calls: codeCalls, hub: mcp, captureContent: cfg.telemetry.captureContent, maxChars: cfg.agent.toolOutputChars, log }) }),
           ...(cfg.triage.grouping.enabled && database && { incidents: new PgIncidents(database, new PgSessions()) }),
           // Only counts in the catalog's metrics, as admission's routing does.
           ...(catalog && {

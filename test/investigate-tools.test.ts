@@ -193,7 +193,7 @@ describe("what a run may read", () => {
         "</source_code>",
       ].join("\n"),
     );
-    expect(r.data).toEqual({ repos: ["payment-api", "cluster-config", "ledger"], label: "src/a b/#1.go:11 @ 1.2.3 +1", url: `https://gitlab.example.com/payments/payment-api/-/blob/${A}/src/a%20b/%231.go#L11` });
+    expect(r.data).toEqual({ text: r.text, repos: ["payment-api", "cluster-config", "ledger"], label: "src/a b/#1.go:11 @ 1.2.3 +1", url: `https://gitlab.example.com/payments/payment-api/-/blob/${A}/src/a%20b/%231.go#L11` });
   });
 
   it("names a version that was not seen running, in a comparison only when neither side was", async () => {
@@ -207,7 +207,7 @@ describe("what a run may read", () => {
     expect((await call(run, "code_read", { repo: "payment-api", path: "a.go", version: "v1.2.3", lines: 1 })).data).not.toHaveProperty("unseen");
     answer = () => ({ ok: true, tool: "code_diff", data: { from: at("1.2.3", A), to: at("1.3.0"), commits: [], files: [], changed: [{ from: 3, to: 3, lines: ["-\treturn retry(3)", "+\treturn retry(4)"] }], more: false } });
     const diff = await call(run, "code_diff", { repo: "payment-api", from: "1.2.3", version: "1.3.0", path: "a.go" });
-    expect(diff.data).toEqual({ repos: ["payment-api"], label: "a.go: 1.2.3 to 1.3.0", url: `https://gitlab.example.com/payments/payment-api/-/compare/${A}...${B}` });
+    expect(diff.data).toEqual({ text: diff.text, repos: ["payment-api"], label: "a.go: 1.2.3 to 1.3.0", url: `https://gitlab.example.com/payments/payment-api/-/compare/${A}...${B}` });
     expect(diff.text).toContain("@@ line 3 before, 3 after @@\n-\treturn retry(3)\n+\treturn retry(4)");
   });
 
@@ -298,15 +298,15 @@ describe("source code as evidence", () => {
     // Denied before the tool ran: no data, and no entry.
     l.annotate({ id: "d", name: "code_read", args: {}, isError: true });
     l.record({ id: "d", name: "code_read", output: "Not allowed" });
-    expect(l.codeReads()).toEqual({ read: false, unseen: [] });
+    expect(l.codeReads()).toEqual({ read: false, repos: [], unseen: [] });
     expect(l.entries()).toEqual([]);
     const first = withCode();
     const later = new Ledger(() => undefined);
     later.restore([first.save("c")!]);
-    expect(later.codeReads()).toEqual({ read: true, unseen: ["payment-api 1.3.0"] });
+    expect(later.codeReads()).toEqual({ read: true, repos: ["payment-api"], unseen: ["payment-api 1.3.0"] });
     expect(later.get("E2")!.code).toEqual(read);
     const failed = new Ledger(() => undefined);
     failed.restore([l.save("d")!]);
-    expect(failed.codeReads()).toEqual({ read: false, unseen: [] });
+    expect(failed.codeReads()).toEqual({ read: false, repos: [], unseen: [] });
   });
 });

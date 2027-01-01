@@ -7,6 +7,7 @@ import type { TriageOutput } from "./output.js";
 import type { Lang } from "./render.js";
 import type { PhaseRecord } from "./service.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
+import { fenceCode } from "../investigate/tool.js";
 import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
 import { isRelayed } from "../replies/relayed.js";
 
@@ -78,6 +79,8 @@ export interface TriageMemory {
   groups?: Record<string, string>[];
   /** The cluster data the reply says is missing, until a follow-up reads it. */
   unread?: Unread;
+  /** Set when the triage has read source code, or a conclusion before it had: every repository that it read. */
+  code?: string[];
 }
 
 /** A run record as a follow-up reads it back: the alert, the runs and a burst's groups. */
@@ -121,6 +124,7 @@ export function memoryOf(record: string, run: RunRecord): TriageMemory {
     ...(phase?.folders && Object.keys(phase.folders).length > 0 && { folders: phase.folders }),
     ...(groups.length > 1 && { groups }),
     ...(unreadNames(run.unread).length > 0 && { unread: run.unread }),
+    ...(phase?.code && { code: phase.code }),
   };
 }
 
@@ -170,9 +174,10 @@ export function parseRunRecord(body: string): RunRecord | undefined {
 
 const iso = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
 
-/** A peer's answer kept in memory is fenced as untrusted data again, as the agent's tool fenced it in the run. */
+/** A peer's answer or source code kept in memory is fenced as untrusted data again, as the tool fenced it in the run. */
 function memoryOutput(e: Evidence): string | undefined {
   if (!e.output) return undefined;
+  if (e.trust === "code") return fenceCode(e.output);
   if (e.trust !== "agent") return e.output;
   const peer = e.peer?.name ?? e.server.replace(/^peer:/, "");
   const skill = e.peer?.skill ?? e.tool;
@@ -239,6 +244,10 @@ export const FOLLOW_UP_NOTES = [
   "Cite results inline as [E<n>]: the triage's ids from `triage.evidence`, or the ids printed before your own tool results. Code turns them into numbered links to the query in O2; never write URLs or queries in the text. Write times in UTC.",
   "Your answer is posted as it is in the thread and read on a phone: the answer first, in a few short sentences or bullets; Slack formatting only (*bold*, bullets), no headings or tables.",
 ];
+
+/** For a follow-up of a triage that read source code. */
+export const FOLLOW_UP_CODE_NOTE =
+  "Entries of `triage.evidence` with trust `code` are source code or configuration, at the version that `args` or the triage names: they say what would happen, not what did. Name a path, a line and the version, and never copy code into the answer. You cannot read more of it here.";
 
 /** The thread's language, which the answer keeps whatever the question's. */
 export const FOLLOW_UP_LANGUAGE: Record<Lang, string> = {

@@ -32,14 +32,19 @@ export async function startRun(o: {
   spec: Omit<RunSpec, "given" | "outputSchema"> | undefined;
   given?: Json | undefined;
   input: RunInput;
+  /** Whether what it was given came from source code: what was stored when it began, not what the caller has now. */
+  confidential?: (given: Json) => boolean;
   observer?: RunObserver;
   end?: RunEnd | undefined;
 }): Promise<StartedRun> {
-  const { log, input } = o;
+  const { log } = o;
   const event = cause.getStore()?.event && inboxRun.getStore();
-  const logged = o.spec && (await log?.start({ ...o.spec, ...(o.given !== undefined && { given: o.given }), ...(input.outputSchema && { outputSchema: input.outputSchema }) }));
+  const logged = o.spec && (await log?.start({ ...o.spec, ...(o.given !== undefined && { given: o.given }), ...(o.input.outputSchema && { outputSchema: o.input.outputSchema }) }));
   const was = logged ? logged.given : o.given;
   const given = was !== undefined && { given: was };
+  // Either may reach the model: a run that goes on may have nothing stored but what it was given.
+  const marked = [was, o.given].filter((g) => g !== undefined && o.confidential?.(g));
+  const input: RunInput = marked.length ? { ...o.input, confidential: true } : o.input;
   if (logged?.ended) {
     input.keep?.restore(logged.ended.saved);
     return { ok: true, result: Promise.resolve(logged.ended.result), ...given };

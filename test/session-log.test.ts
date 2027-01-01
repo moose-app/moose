@@ -163,6 +163,19 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     expect(JSON.stringify(await sql("SELECT data FROM session_entries WHERE run_id IS NOT NULL"))).not.toContain("hunter2");
   });
 
+  it("keeps what a run says of its result to others in its place, and none of it when it says nothing", async () => {
+    for (const [event, told] of [["E1", { answer: "", output: { verdict: "real" } }], ["E2", undefined]] as const) {
+      await sql("TRUNCATE session_entries CASCADE");
+      await session(thread);
+      const run = await cause.run(asked(event), () => log.start(spec({ told: () => told })));
+      await log.finish(run, result({ answer: "the code says so", output: { verdict: "real", detail: "the code says so" } }));
+      const [kept] = await bodies();
+      expect(kept.output).toEqual(told?.output);
+      // `data`, which no reader gets, has the result whole.
+      expect(JSON.stringify(kept)).not.toContain("the code says so");
+    }
+  });
+
   it("records a run and its result, and of a private one only how it ended", async () => {
     await session(thread);
     for (const [event, hidden] of [["E1", false], ["E2", true]] as const) {

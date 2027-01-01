@@ -8,6 +8,7 @@ import { isObj } from "../guardrails/tools.js";
 import { redact, redactJson } from "../integrations/redact.js";
 import type { Json, Tx } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
+import { withoutText } from "./code.js";
 import { ALERT_EVENT_TYPE, firingKey, type AlertEvent } from "./event.js";
 import { AGAINST, type Conclusion, type TriageObserver } from "./observer.js";
 import { platformOf, type AlertMessage } from "./text.js";
@@ -69,7 +70,7 @@ export function textPosted(cfg: Config["triage"], m: AlertMessage): PostedEvent 
 }
 
 /** A full run's conclusion, or an incident update's, about its alert's firing. Undefined for one that an older version kept. */
-function completed({ event: e, record, run, out, unread, threads, asked }: Conclusion): PostedEvent | undefined {
+function completed({ event: e, record, run, out, unread, threads, asked, code }: Conclusion): PostedEvent | undefined {
   if (!run) return undefined;
   return {
     name: "run.completed",
@@ -78,7 +79,7 @@ function completed({ event: e, record, run, out, unread, threads, asked }: Concl
     at: new Date(run.endedAt).toISOString(),
     channel: e.channel,
     threadTs: e.ts,
-    data: { agent: "triage", run: run.id, state: run.state, complete: !unread, output: redactJson(out as unknown as Json), alert: alertOf(e) },
+    data: { agent: "triage", run: run.id, state: run.state, complete: !unread, output: redactJson((code ? withoutText(out) : out) as unknown as Json), ...(code && { readCode: true }), alert: alertOf(e) },
     // One deeper than the alert's post, or than the request for it.
     depth: 2,
     by: ["triage"],

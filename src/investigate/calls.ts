@@ -7,7 +7,7 @@ import { askStore, MemoryQueryStore, type QueryStore, RedisQueryStore } from "..
 import { CALL_TIMEOUT_MS, type CodeQuery, type CodeResult, type ErrorCode, issuesText, querySchema, reposOf, TOOLS } from "./protocol.js";
 
 // Moose's side of the investigation workspace (docs/design/036 §4): the route that its executor dials out to, and the
-// single call that a run makes through it. Nothing offers the calls to a run yet.
+// single call that a run makes through it.
 
 /** The one component: a key names it, and the queue is its. */
 const WORKSPACE = "workspace";
