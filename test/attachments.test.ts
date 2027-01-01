@@ -139,8 +139,11 @@ describe("extract", () => {
     const ws = wb.addWorksheet("s");
     ws.addRow(["Service", "Errors", "Paged"]);
     ws.addRow(["api", { formula: "1-1", result: 0 }, { formula: "1=0", result: false }]);
+    ws.addRow(["web"]);
+    ws.mergeCells("B2:B3");
     const r = await extract(Buffer.from(await wb.xlsx.writeBuffer()), "z.xlsx", undefined, limits);
     expect(r.sections[0]!.text).toContain("Service: api | Errors: 0 | Paged: false");
+    expect(r.sections[0]!.text).toContain("Service: web | Errors: 0");
   });
 
   it("reads cells that are objects as text: a linked rich text, and a formula saved without its value", async () => {
