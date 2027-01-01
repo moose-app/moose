@@ -43,10 +43,13 @@ export interface Inbox {
   /**
    * The session waiting longest among those with no live lease whose queued events are all due, the oldest at least
    * `settleMs` old and of one of `kinds` (any without it): its lease and the oldest events of that one kind, up to the
-   * first of another, `limit` at most, oldest first. Only these count an attempt, so a run that takes its worker down costs the events
-   * behind it nothing. Undefined when there is none. Concurrent callers get different sessions.
+   * first of another, `limit` at most, oldest first. Only these count an attempt, so a run that takes its worker down
+   * costs the events behind it nothing. Undefined when there is none. Concurrent callers get different sessions.
+   *
+   * With `known`, an event of another kind is passed over as if it were not there: nobody here handles it, so it would
+   * hold back those behind it for good. It stays queued for a version, or a configuration, that does.
    */
-  claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[]; limit?: number }): Promise<{ lease: SessionLease; events: InboxEvent[] } | undefined>;
+  claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[]; known?: string[]; limit?: number }): Promise<{ lease: SessionLease; events: InboxEvent[] } | undefined>;
 
   /** The lease for a run that does not come from the inbox; undefined while another holds a live one. */
   acquire(tx: Tx, sessionId: string, holder: string, ttlMs: number): Promise<SessionLease | undefined>;

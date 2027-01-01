@@ -82,10 +82,10 @@ export class MemoryInbox implements Inbox {
     return { id, duplicate: false };
   }
 
-  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[]; limit?: number }) {
+  async claim(tx: Tx, o: { holder: string; ttlMs: number; settleMs?: number; kinds?: string[]; known?: string[]; limit?: number }) {
     this.db.use(tx);
     const now = Date.now();
-    const open = [...this.events.values()].filter((r) => (r.state === "queued" || r.state === "claimed") && !this.live(r.sessionId));
+    const open = [...this.events.values()].filter((r) => (r.state === "queued" || r.state === "claimed") && (o.known?.includes(r.kind) ?? true) && !this.live(r.sessionId));
     // Insertion order is age order.
     const session = open.find(
       // The first row of a session is its oldest event.
