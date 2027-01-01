@@ -30,7 +30,7 @@ import { PgSessions, type NewEntry } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 import { PgTasks } from "../src/tasks/store.js";
 import { Tickets } from "../src/tickets/index.js";
-import { fireDueTimers } from "../src/timers/index.js";
+import { fireDueTimers, type TimerHandler } from "../src/timers/index.js";
 import { PgTimers } from "../src/timers/store.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import { PgWriteControls } from "../src/write-controls/postgres.js";
@@ -47,6 +47,7 @@ const TABLES = ["inbox_events", "runs", "actions", "workspace_jobs", "timers", "
 describe.skipIf(!admin)("the flow's id on PostgreSQL", { timeout: 40_000 }, () => {
   const name = `t_flow_${randomBytes(6).toString("hex")}`;
   const [inbox, timers, outbox, sessions] = [new PgInbox(), new PgTimers(), new PgReplyOutbox(), new PgSessions()];
+  const wake: TimerHandler = async (tx, t) => void (await inbox.add(tx, { source: "timer", dedupeKey: t.id, sessionId: t.sessionId, kind: "timer", payload: {} }));
   let url: string;
   let db: Database;
   const pods: ReturnType<typeof pod>[] = [];
@@ -188,7 +189,7 @@ services:
         await jobEnded(inbox, t, claimed.job);
       }
     });
-    await fireDueTimers({ db, timers, inbox, log: quiet });
+    await fireDueTimers({ db, timers, handlers: { p: wake }, log: quiet });
     worker.start();
     await idle();
     expect((await sql("SELECT flow_id FROM runs WHERE route = 'after'")).map((r) => r.flow_id).sort()).toEqual(ids);
@@ -282,6 +283,41 @@ services:
       await seenByNobody(p);
     });
 
+    /** Each failure a triage logs: the alert it names, and its flow. */
+    const failures = () => {
+      const lines: Record<string, any>[] = [];
+      return { lines, triageLog: pino({ mixin: flowAttribute }, { write: (l: string) => void (l.includes('"triage failed"') && lines.push(JSON.parse(l))) }) };
+    };
+
+    it("is the first one's in the log of an update that failed, whichever alert brought it about", async () => {
+      const { lines, triageLog } = failures();
+      class Broken extends MemoryTriageState {
+        override memory(): Promise<never> {
+          return Promise.reject(new Error("no memory"));
+        }
+      }
+      const p = start({ runs: "off", grouping: true, state: new Broken(), triageLog });
+      await alert(p, A, 1);
+      await idle();
+      await alert(p, B, 2);
+      await expect.poll(() => lines.length, { timeout: 10_000 }).toBe(1);
+      expect(lines[0]).toMatchObject({ firing: expect.stringContaining("/a1/"), "moose.flow_id": (await events())[A] });
+    });
+
+    it("is each alert's own in the log of a burst's short reply that failed", async () => {
+      const { lines, triageLog } = failures();
+      class Broken extends MemoryTriageState {
+        override publish(...[firing, s]: Parameters<MemoryTriageState["publish"]>) {
+          return firing.includes("/g1.5/") && s.seq === 1 ? Promise.reject(new Error("not published")) : super.publish(firing, s);
+        }
+      }
+      const p = start({ runs: "off", burst: { windowSec: 5, quietSec: 1 }, state: new Broken(), triageLog });
+      await alert(p, A, 1);
+      await alert(p, B, 1.5);
+      await expect.poll(() => lines.length, { timeout: 10_000 }).toBe(1);
+      expect(lines[0]).toMatchObject({ firing: expect.stringContaining("/g1.5/"), "moose.flow_id": (await events())[B] });
+    });
+
     it("is each alert's own when another Pod takes up what a lost one left", async () => {
       const state = new MemoryTriageState();
       const lost = start({ runs: "off", grouping: true, state, during: held().during });
@@ -342,7 +378,7 @@ services:
       expect(claimed.job).not.toHaveProperty("flowId");
       await jobEnded(inbox, t, claimed.job);
     });
-    await fireDueTimers({ db, timers, inbox, log: quiet });
+    await fireDueTimers({ db, timers, handlers: { p: wake }, log: quiet });
     expect((await sql("SELECT kind FROM inbox_events ORDER BY kind")).map((r) => r.kind)).toEqual(["job_done", "later", "old", "timer"]);
     for (const table of ["inbox_events", "workspace_jobs", "timers", "reply_outbox"]) expect(await flows(table)).toEqual([null]);
   });

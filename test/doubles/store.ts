@@ -324,9 +324,9 @@ export class MemoryTimers implements Timers {
     return true;
   }
 
-  async fire(tx: Tx, limit: number) {
+  async fire(tx: Tx, limit: number, only?: { purposes: string[]; except: string[] }) {
     const now = Date.now();
-    const due = (await this.pending(tx)).filter((t) => t.dueAt.getTime() <= now).slice(0, limit);
+    const due = (await this.pending(tx)).filter((t) => t.dueAt.getTime() <= now && (!only || (only.purposes.includes(t.purpose) && !only.except.includes(t.id)))).slice(0, limit);
     return due.map((t) => {
       const row = this.rows.get(t.id)!;
       row.state = now - t.dueAt.getTime() > TIMER_EXPIRY_MS ? "expired" : "fired";

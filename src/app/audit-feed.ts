@@ -17,7 +17,7 @@ import type { AuditFeed, AuditFeedEntry } from "./extension.js";
 const MAX_SEQ = 9_223_372_036_854_775_807n;
 
 const COLUMNS = `seq, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at, action_id AS "actionId", event, actor, requester,
-  approver, self_approved AS "selfApproved", type, cluster, service, namespace, name, params_hash AS "paramsHash", evidence, detail`;
+  approver, self_approved AS "selfApproved", type, cluster, service, coalesce(namespace, '') AS namespace, coalesce(name, '') AS name, params_hash AS "paramsHash", evidence, detail`;
 
 const entries = async (tx: Tx, after: string, upTo: string, limit: number): Promise<AuditFeedEntry[]> =>
   (await pgTx(tx).query<AuditFeedEntry>(`SELECT ${COLUMNS} FROM action_audit WHERE seq > $1 AND seq <= $2 ORDER BY seq LIMIT $3`, [after, upTo, limit])).rows;

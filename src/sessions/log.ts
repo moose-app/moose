@@ -14,6 +14,7 @@ import type { Job, JobKind } from "../store/jobs.js";
 import { cause, flow, SessionErased, type Cause } from "./cause.js";
 import { forgetReplay, MAX_ENTRY_BYTES, SessionJournal, transcriptOf } from "./journal.js";
 import { countResumed } from "./metrics.js";
+import type { StoreEnd } from "./run.js";
 import { PgSessions, PURGE_BATCH, RETENTION_DAYS, TREE, type NewEntry } from "./pg.js";
 import type { Places } from "./places.js";
 import { RECALL_ENTRIES, recalled, type Recalled } from "./recall.js";
@@ -137,7 +138,7 @@ export interface SessionLogOptions {
   jobPlace?: (job: Pick<Job, "spec">) => string | undefined;
   /**
    * The kinds of job whose end something handles, and what wakes it. A job of another kind, whose feature is off, is
-   * cancelled: an event that nothing handles would hold back its session.
+   * cancelled: nothing would handle its end, and its event would stay queued for good.
    */
   jobEnded?: { kinds: readonly JobKind[]; wake: (tx: Tx, job: { id: string; sessionId: string; flowId: string | null }) => Promise<unknown> };
   /** In the transaction of a deletion, with the session's keys: ends what else would start work for it. */
@@ -188,11 +189,11 @@ export class SessionLog {
   }
 
   /**
-   * What somebody wrote, or an alert's post. `event` is its inbox event, stored in this transaction or before; `askedAt`
-   * when that one was made from an earlier one.
+   * What somebody wrote, or an alert's post. `event` is its inbox event, stored in this transaction or before, if it has
+   * one; `askedAt` when that one was made from an earlier one.
    */
   async message(tx: Tx, m: { event: string; key: string; dedupeKey: string; body: { [key: string]: Json }; visibility: Audience; askedAt?: Date }): Promise<void> {
-    const askedAt = m.askedAt ?? (await pgTx(tx).query<{ at: Date }>("SELECT created_at AS at FROM inbox_events WHERE id = $1", [m.event])).rows[0]!.at;
+    const askedAt = m.askedAt ?? (await pgTx(tx).query<{ at: Date }>("SELECT coalesce((SELECT created_at FROM inbox_events WHERE id = $1), clock_timestamp()) AS at", [m.event])).rows[0]!.at;
     await this.write(tx, { key: m.key, kind: "message", body: m.body, visibility: m.visibility, dedupeKey: m.dedupeKey, askedAt });
   }
 
@@ -307,14 +308,15 @@ export class SessionLog {
 
   /**
    * Records how it ended. SessionErased when it was cancelled meanwhile, Interrupted when it is another Pod's or has to
-   * start again: its answer is not to be posted.
+   * start again: its answer is not to be posted. `storing` is written with it. False: neither was written here.
    */
-  async finish(run: LoggedRun | undefined, r: RunResult): Promise<void> {
-    if (!run) return;
+  async finish(run: LoggedRun | undefined, r: RunResult, storing?: StoreEnd): Promise<boolean> {
+    if (!run) return false;
     const { spec } = run;
+    const keys: [string, ...string[]] = [spec.key, ...(storing ? (cause.getStore()?.keys ?? []).filter((k) => k !== spec.key) : [])];
     const body = { route: spec.route, ...(spec.phase && { phase: spec.phase }), state: r.state, ...(r.errorType && { errorType: r.errorType }) };
     const ended = await this.attempt("end", async (tx) => {
-      const held = await this.sessions.holdAll(tx, [spec.key]);
+      const held = await this.sessions.holdAll(tx, keys);
       const { rowCount } = await pgTx(tx).query("UPDATE runs SET state = $3, ended_at = clock_timestamp() WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch, r.state]);
       if (!rowCount) {
         // Another Pod's by now, or cancelled with its session's content.
@@ -326,10 +328,12 @@ export class SessionLog {
         key: spec.key, kind: "result", visibility: run.visibility, runId: run.id, dedupeKey: `run:${run.id}:${run.epoch}:end`, askedAt: run.askedAt,
         ...(spec.private ? { body } : { body: { ...body, ...(r.output !== undefined ? { output: r.output as Json } : { answer: r.answer }) }, data: r as unknown as Json }),
       }, held);
+      await storing?.(tx, keys);
       return "ended";
     }, run.resumable);
     if (ended === "cancelled") throw new SessionErased();
     if (ended === "lost" && run.resumable) throw new Interrupted("the run was taken over, or has to start again");
+    return ended === "ended";
   }
 
   /**

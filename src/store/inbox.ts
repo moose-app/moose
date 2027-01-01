@@ -66,7 +66,8 @@ export interface Inbox {
   complete(tx: Tx, lease: SessionLease, eventIds: string[]): Promise<void>;
   /**
    * The claimed events failed: queued again from `retryAt`, or dead without it (the caller then tells the owner).
-   * A session with an event waiting to be retried is not claimable, so its events stay in order. Errors as `complete`.
+   * For a worker that knows the kind of that event, a session with an event waiting to be retried is not claimable, so
+   * its events stay in order. Errors as `complete`.
    */
   fail(tx: Tx, lease: SessionLease, eventIds: string[], o: { error: string; retryAt?: Date }): Promise<void>;
   /**

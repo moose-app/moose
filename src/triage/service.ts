@@ -9,6 +9,7 @@ import type { RunInput, RunResult } from "../runs/types.js";
 import { endTriageSpan, recordTriageRating, spanTraceId, startTriageSpan, traceparentOf, triageEvent, type TriageSpanOutcome } from "../telemetry/spans.js";
 import { firingKey, parseAlertEvent, type AlertEvent } from "./event.js";
 import {
+  endedRun,
   FOLLOW_UP_LANGUAGE,
   FOLLOW_UP_NOTES,
   FOLLOW_UP_NOTICE,
@@ -68,7 +69,7 @@ import {
 } from "./render.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
 import { redact } from "../integrations/redact.js";
-import { cleanTitle, linksOf, parseAlertMessage, type AlertMessage } from "./text.js";
+import { cleanTitle, linksOf, parseAlertMessage, platformOf, type AlertMessage } from "./text.js";
 
 /** A reply in the thread before a request, for a triage of a thread that doesn't start with an alert. */
 interface ThreadPost {
@@ -264,6 +265,8 @@ export interface PhaseRecord {
   traceId?: string;
   state: RunResult["state"];
   reason?: string;
+  /** In ms; absent in records of before. */
+  endedAt?: number;
   durationMs: number;
   steps: number;
   toolCalls: number;
@@ -521,7 +524,8 @@ export class TriageService {
     return platform.orgs[e.org]!;
   }
 
-  private background(p: Promise<void>, ctx: object): void {
+  /** The promise returned never rejects. */
+  private background(p: Promise<void>, ctx: object): Promise<void> {
     const tracked = p.catch((err: unknown) => {
       if (err instanceof Interrupted) return this.o.log.info({ ...ctx, why: err.message }, "triage interrupted; its event is handled again");
       this.o.log.error({ err, ...ctx }, "triage failed");
@@ -529,11 +533,12 @@ export class TriageService {
     this.inflight.add(tracked);
     inboxRun.getStore()?.pending.add(tracked);
     void tracked.finally(() => this.inflight.delete(tracked));
+    return tracked;
   }
 
   /** `background` for another alert than the one handled: in its own flow, or in none if it was stored without one. */
-  private apart(m: { firing: string; flowId?: string | undefined }, work: () => Promise<void>): void {
-    inFlow(m, () => this.background(work(), { firing: m.firing }));
+  private apart(m: { firing: string; flowId?: string | undefined }, work: () => Promise<void>): Promise<void> {
+    return inFlow(m, () => this.background(work(), { firing: m.firing }));
   }
 
   /** Whether the message has had its `o2_alert` event. */
@@ -552,7 +557,7 @@ export class TriageService {
   expectsText(m: AlertMessage): boolean {
     const t = this.o.cfg.triage;
     const x = t.textAlerts;
-    return t.enabled && t.channels.includes(m.channel) && x.enabled && !m.hasO2Metadata && !m.resolved && (x.bots.includes("*") || x.bots.includes(m.botId)) && !!this.platformOf(m.links);
+    return t.enabled && t.channels.includes(m.channel) && x.enabled && !m.hasO2Metadata && !m.resolved && (x.bots.includes("*") || x.bots.includes(m.botId)) && !!platformOf(this.o.cfg.triage.platforms, m.links);
   }
 
   /** The reply for a thread whose alert can't be triaged now. */
@@ -600,7 +605,7 @@ export class TriageService {
     if (!x.enabled) return skip("triage.textAlerts is off");
     if (!x.bots.includes("*") && !x.bots.includes(m.botId)) return skip("bot not in triage.textAlerts.bots");
     if (m.resolved) return skip("a resolved post");
-    const where = this.platformOf(m.links);
+    const where = platformOf(this.o.cfg.triage.platforms, m.links);
     if (!where) return skip("no link to a platform in triage.platforms");
     this.background(this.fromText(m, where, via), { channel: m.channel, ts: m.ts });
   }
@@ -619,7 +624,7 @@ export class TriageService {
 
   /** A text alert's event: its title is the group, its window's first post the onset. */
   private async textEvent(m: AlertMessage, { baseUrl, org }: { baseUrl: string; org: string }): Promise<AlertEvent> {
-    const fp = m.title.toLowerCase();
+    const fp = (m.fingerprint ?? m.title).toLowerCase();
     const atUs = Math.round(Number(m.ts) * 1e6);
     const first = await this.o.state.firstSeen(`${baseUrl}|${org}|${fp}`, atUs, this.o.cfg.triage.textAlerts.windowMin * 60_000);
     return {
@@ -665,15 +670,16 @@ export class TriageService {
       return undefined;
     });
     if (!raw) return decline("first message not read", "I couldn't read this thread's first message.");
-    const text = messageText(raw);
+    // As the automatic path reads a post (parseAlertMessage).
+    const text = redact(messageText(raw), { knownOnly: true }).text;
     const run: RunOptions = { message: text, requested: true, requestedBy: c.user };
     let e = parseAlertEvent({ type: "message_metadata_posted", channel_id: c.channel, message_ts: c.threadTs, metadata: raw.metadata });
     if (!e) {
       const m = parseAlertMessage({ ...raw, type: "message", channel: c.channel });
-      const where = m && this.platformOf(m.links);
+      const where = m && platformOf(this.o.cfg.triage.platforms, m.links);
       if (m && where) e = await this.textEvent(m, where);
       else {
-        e = this.requestEvent(c, text, this.platformOf(linksOf(raw)) ?? this.requestOrg());
+        e = this.requestEvent(c, text, platformOf(this.o.cfg.triage.platforms, linksOf(raw)) ?? this.requestOrg());
         run.thread = await this.threadOf(c);
       }
     }
@@ -922,28 +928,6 @@ export class TriageService {
   }
 
   /**
-   * The platform and org a text alert is queried in: its first link to a listed platform whose org is known (the
-   * link's `org_identifier`, else the platform's only org); undefined when there is none.
-   */
-  private platformOf(links: string[]): { baseUrl: string; org: string } | undefined {
-    const { platforms } = this.o.cfg.triage;
-    for (const link of links) {
-      const p = platforms.find((q) => link === q.baseUrl || link.startsWith(`${q.baseUrl}/`) || link.startsWith(`${q.baseUrl}?`));
-      if (!p) continue;
-      let param: string | null = null;
-      try {
-        param = new URL(link).searchParams.get("org_identifier");
-      } catch {
-        // not a URL after all: the platform still matched
-      }
-      const orgs = Object.keys(p.orgs);
-      const org = param && Object.hasOwn(p.orgs, param) ? param : orgs.length === 1 ? orgs[0] : undefined;
-      if (org) return { baseUrl: p.baseUrl, org };
-    }
-    return undefined;
-  }
-
-  /**
    * Joins the event's thread to its firing; the first thread's caller runs the triage, any other catches up. A firing
    * that joins its alert's burst (triage.burst) as a member gets the short reply instead of a triage of its own.
    */
@@ -1057,8 +1041,7 @@ export class TriageService {
       if (((await this.o.state.snapshot(m.firing))?.seq ?? 0) >= 1) return;
       await this.show(m.firing, leads, 1, renderGrouped(others, link, this.langOf(m.channel)));
     };
-    const replies = members.filter((m) => m.firing !== firing).map((m) => inFlow(m, () => post(m)));
-    if (replies.length) this.background(Promise.all(replies).then(() => {}), { firing });
+    for (const m of members) if (m.firing !== firing) this.apart(m, () => post(m));
   }
 
   /**
@@ -1414,7 +1397,7 @@ export class TriageService {
       const settled = !!shown || !this.stopping;
       if (leads && settled) await this.concluded(leads, fullOut ? covered : [], !!shown);
       // Before the reply that people rate.
-      if (fullOut) await this.tellObserver(e, firing, key, fullOut, unread);
+      if (fullOut) await this.tellObserver(e, firing, key, full!.record, unread);
       const shownLast = await listed(final, true);
       if (!(await this.wanted())) throw new SessionErased();
       await this.show(firing, own, FINAL_SEQ, shownLast, full?.peerImages);
@@ -1450,10 +1433,10 @@ export class TriageService {
    * Called once the answer is remembered: a thread that `threads` misses finds it there (joinedLate). Tries that take
    * longer than OBSERVER_MS go on in the background.
    */
-  private async tellObserver(e: AlertEvent, firing: string, record: string, out: TriageOutput, unread: Unread | undefined): Promise<void> {
+  private async tellObserver(e: AlertEvent, firing: string, record: string, full: PhaseRecord, unread: Unread | undefined): Promise<void> {
     if (!this.o.observer) return;
     const others = (await this.o.state.threads(firing)).filter((t) => t.channel !== e.channel);
-    const told = this.o.observer.concluded({ event: e, record, out, unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
+    const told = this.o.observer.concluded({ event: e, record, out: full.output!, ...endedRun(full), unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
     this.background(told, { firing });
     await Promise.race([told, sleep(OBSERVER_MS)]);
   }
@@ -1462,7 +1445,7 @@ export class TriageService {
   private async joinedLate(e: AlertEvent, firing: string): Promise<void> {
     const m = await this.o.state.memory(firing);
     if (m?.shown !== "full" || !m.answer) return;
-    await this.o.observer!.concluded({ event: e, record: m.record, out: m.answer, unread: unreadNames(m.unread).length > 0, late: true, ...askedAt(firing) });
+    await this.o.observer!.concluded({ event: e, record: m.record, out: m.answer, ...(m.run && { run: m.run }), unread: unreadNames(m.unread).length > 0, late: true, ...askedAt(firing) });
   }
 
   private get fullSchema() {
@@ -1592,11 +1575,11 @@ export class TriageService {
    * Brings a finished triage up to date with its incident: the list of alerts, and, while triage.grouping.maxUpdates
    * allows, a new run when they are not those the conclusion covers. One caller at a time edits; it looks again after,
    * for changes that came meanwhile. A triage still running does this itself when it ends. All in the primary's flow,
-   * whichever alert brings it about.
+   * its failure too, whichever alert brings it about.
    */
   private async refresh(id: string): Promise<void> {
     const i = await this.o.incidents!.get(id);
-    if (i) await inFlow(i.primary, () => this.bringUpToDate(id));
+    if (i) await this.apart(i.primary, () => this.bringUpToDate(id));
   }
 
   private async bringUpToDate(id: string): Promise<void> {
@@ -1715,7 +1698,7 @@ export class TriageService {
     if (!(await this.onItsOwn(e, () => this.wanted()))) return false;
     await this.o.state.remember(firing, memoryOf(key, { alert: e, phases: { full: run.record }, groups: groups.map((labels) => ({ labels })), unread }));
     await incidents.conclude(id, seen, true);
-    await this.tellObserver(e, firing, key, out, unread);
+    await this.tellObserver(e, firing, key, run.record, unread);
     const now = await incidents.get(id);
     if (!now) return false;
     const s = await this.o.state.snapshot(firing);
@@ -1928,6 +1911,7 @@ export class TriageService {
       ...(r.traceId && { traceId: r.traceId }),
       state: r.state,
       ...(r.reason && { reason: r.reason }),
+      endedAt: this.now().getTime(),
       durationMs: r.durationMs,
       steps: r.steps,
       toolCalls: r.toolCalls,

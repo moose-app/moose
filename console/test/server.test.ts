@@ -108,7 +108,7 @@ async function signIn(base = app, next = "/") {
 
 describe("sign-in", () => {
   it("shows nothing without a session", async () => {
-    for (const path of ["/", "/runners", `/tasks/${TASK}`]) {
+    for (const path of ["/", "/runners", `/tasks/${TASK}`, `/flows/${TASK}`, "/flows?about=OPS-1"]) {
       const res = await get(app + path);
       expect([res.status, res.headers.get("location")]).toEqual([302, `/auth/login?next=${encodeURIComponent(path)}`]);
     }
@@ -244,6 +244,23 @@ describe("forwarding", () => {
     expect(apiCalls[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
     expect(apiCalls[0]!.headers.cookie).toBeUndefined();
     expect(apiCalls[0]!.headers["x-moose-actor"]).toBeUndefined();
+  });
+
+  it("forwards the read of a flow and serves its page", async () => {
+    const { session } = await signIn(app, `/flows/${TASK}`);
+    const query = `/api/v1/flows?about=${encodeURIComponent("https://example.com/a/-/merge_requests/1?x=1&y=2")}`;
+    expect((await get(app + query, session)).status).toBe(200);
+    expect(apiCalls[0]).toMatchObject({ method: "GET", url: query });
+    for (const path of ["/flows", "/flows?about=OPS-1", `/flows/${TASK}`]) expect([path, (await get(app + path, session)).status]).toEqual([path, 200]);
+    for (const path of [`/api/v1/flows/${TASK}`, "/flows/x", `/flows/${TASK}/x`]) expect([path, (await get(app + path, session)).status]).toEqual([path, 404]);
+  });
+
+  it("says that an older Moose serves no flows", async () => {
+    const { session } = await signIn();
+    apiStatus = 404;
+    const res = await get(`${app}/api/v1/flows?about=OPS-1`, session);
+    expect([res.status, await res.json()]).toEqual([502, { detail: { code: "not_supported", message: expect.stringContaining("older than this console") } }]);
+    expect((await get(`${app}/api/v1/tasks/${TASK}`, session)).status).toBe(404);
   });
 
   it("reaches no write and no other path", async () => {

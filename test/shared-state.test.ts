@@ -52,7 +52,7 @@ const managerOptions = (runner: AgentRunner, sessionLock: SessionLock): RunManag
   perUserPerHour: 100,
   maxSteps: 30,
   maxInputTokens: 100_000,
-  wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600 },
+  wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600, event: 600 },
   finalReserveSec: 90,
   sessionLock,
   lockRetryMs: 50,

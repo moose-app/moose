@@ -71,6 +71,20 @@ export class PgInbox implements Inbox {
     return rows[0]?.id;
   }
 
+  /** The open events of these kinds are done without being handled, for `why`; not those of a session being worked. */
+  async drop(tx: Tx, kinds: string[], why: string): Promise<InboxEvent[]> {
+    const { rows } = await pgTx(tx).query<EventRow>(
+      `WITH free AS (
+         SELECT session_id FROM session_leases l WHERE ${FREE}
+           AND EXISTS (SELECT 1 FROM inbox_events e WHERE e.session_id = l.session_id AND ${OPEN} AND kind = ANY($1)) FOR UPDATE SKIP LOCKED)
+       UPDATE inbox_events SET state = 'done', epoch = NULL, not_before = NULL, last_error = $2
+       WHERE session_id IN (SELECT session_id FROM free) AND ${OPEN} AND kind = ANY($1)
+       RETURNING *, 0 AS waited_ms`,
+      [kinds, why],
+    );
+    return rows.map(eventOf);
+  }
+
   async add(tx: Tx, e: NewEvent) {
     const q = pgTx(tx);
     await q.query("INSERT INTO session_leases (session_id) VALUES ($1) ON CONFLICT DO NOTHING", [e.sessionId]);

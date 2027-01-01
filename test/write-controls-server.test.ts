@@ -6,18 +6,22 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { migrate } from "../src/db/migrate.js";
 
 // The wiring of src/server.ts: the bot as a process, against a real PostgreSQL, with fakes for what it calls.
 const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
+const freePort = (): Promise<number> =>
+  new Promise((resolve) => {
     const s = createServer().listen(0, "127.0.0.1", () => {
       const { port } = s.address() as AddressInfo;
-      s.close(() => resolve(port));
+      s.close(() => {
+        // macOS gives some ports that the bot, which listens on every address, cannot have: ask for it by number.
+        const named = createServer().once("error", () => resolve(freePort()));
+        named.listen(port, () => named.close(() => resolve(port)));
+      });
     });
   });
 
@@ -36,6 +40,8 @@ describe.skipIf(!admin)("the bot's write controls", () => {
   const tasksKey = "t".repeat(32);
   /** What reached Onyx, Jira, Slack's response_url and the model. */
   const seen: string[] = [];
+  /** What triage's runs submit; without it they only talk. */
+  let triageAnswer: object | undefined;
   let fake: Server;
   const bots: ChildProcess[] = [];
 
@@ -60,6 +66,8 @@ describe.skipIf(!admin)("the bot's write controls", () => {
         seen.push(`${req.method} ${req.url!.split("?")[0]} ${req.url === "/respond" ? body : ""}`);
         if (req.url!.startsWith("/v1/")) {
           const chunk = (delta: object, finish: string | null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "m", choices: [{ index: 0, delta, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1 } })}\n\n`;
+          const submits = triageAnswer && body.includes('"submit_output"') && { role: "assistant", tool_calls: [{ index: 0, id: "s", type: "function", function: { name: "submit_output", arguments: JSON.stringify(triageAnswer) } }] };
+          if (submits) return void res.writeHead(200, { "content-type": "text/event-stream" }).end(`${chunk(submits, null)}${chunk({}, "tool_calls")}data: [DONE]\n\n`);
           return void res.writeHead(200, { "content-type": "text/event-stream" }).end(`${chunk({ role: "assistant", content: JSON.stringify(draft) }, null)}${chunk({}, "stop")}data: [DONE]\n\n`);
         }
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ issues: [], id: "7", key: "SRE-7" }));
@@ -113,8 +121,23 @@ ${more}`,
       out: () => out,
       tasks: async () => (await fetch(`http://127.0.0.1:${apiPort}/api/v1/tasks`, { headers: { authorization: `Bearer ${tasksKey}` } })).status,
       metrics: async () => (await fetch(`http://127.0.0.1:${apiPort}/metrics`)).text(),
-      mention: (text: string) =>
-        slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel: "C1", ts: `1.${n}`, thread_ts: "1.0" } }), "application/json"),
+      mention: (text: string, thread = "1.0", channel = "C1") =>
+        slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel, ts: `1.${n}`, thread_ts: thread } }), "application/json"),
+      alert: () =>
+        slack(
+          JSON.stringify({
+            type: "event_callback",
+            event_id: `E${apiPort}-${++n}`,
+            team_id: "T",
+            event: {
+              type: "message_metadata_posted",
+              channel_id: "C1",
+              message_ts: "2.0",
+              metadata: { event_type: "o2_alert", event_payload: { v: 1, org: "default", alert_id: "a1", alert_name: "X", group_key: "g", group_labels: {}, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: "https://o2.example.com" } },
+            },
+          }),
+          "application/json",
+        ),
       click: (action: string, value: string) =>
         slack(
           new URLSearchParams({ payload: JSON.stringify({ type: "block_actions", user: { id: "UAAA" }, team: { id: "T" }, channel: { id: "C1" }, response_url: `${at}/respond`, actions: [{ type: "button", action_id: action, value, action_ts: "1.1" }] }) }).toString(),
@@ -195,11 +218,122 @@ ${more}`,
     expect(rows[3]!.body).toMatchObject({ route: "kb", answer: expect.stringContaining("Onboard the cluster") });
   }, 60_000);
 
+  it("starts an agent on an alert post, and keeps one off whose pack did not load", async () => {
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const on = "description: d, on: [{ event: alert.posted }]";
+    const bot = await start(true, `inbox: { triage: true }\nskillPacks: { dir: "${dir}", packs: [guide, absent] }\nagents: { helper: { ${on}, packs: [guide], reply: thread }, broken: { ${on}, packs: [absent] } }\n`);
+    expect(bot.out()).toMatch(/"agent":"broken".*agent is off/);
+    await bot.alert();
+    // In the alert's thread: this bot may also post the answer that the one of the test before left in the outbox.
+    await until(() => bot.out().split("\n").some((l) => l.includes("chat.postMessage") && l.includes('"thread_ts":"2.0"') && l.includes("Onboard the cluster")), bot.out);
+    const soon = { timeout: 15_000, interval: 50 };
+    await expect.poll(bot.metrics, soon).toContain('moose_agent_deliveries_total{agent="helper",event="alert.posted",outcome="done"} 1');
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    await expect.poll(async () => (await c.query("SELECT kind, state FROM inbox_events WHERE kind LIKE 'agent:%' ORDER BY kind")).rows, soon).toEqual([{ kind: "agent:broken", state: "queued" }, { kind: "agent:helper", state: "done" }]);
+    // The Pod records both.
+    expect((await c.query("SELECT name FROM agents ORDER BY name")).rows).toEqual([{ name: "broken" }, { name: "helper" }]);
+    await c.end();
+    const child = bots.pop()!;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    expect(await exited, bot.out().slice(-2000)).toBe(0);
+  }, 60_000);
+
+  it("starts agents when a triage or a route ends", async () => {
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    triageAnswer = { verdict: "false_positive", confidence: "high", urgency: "no_action", state: "firing", summary: "s", problem: "p", cause: "c", impact: "none", actions: [], evidence: [{ id: "E1", label: "l" }], revision: "kept" };
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const follow = (where: string) => `{ description: d, packs: [guide], on: [{ event: run.completed, where: { ${where} } }] }`;
+    const config = `inbox: { slack: true, triage: true }
+mcp: { servers: [{ name: o2, url: "http://127.0.0.1:1/mcp", allowTools: [SearchSQL] }] }
+skillPacks: { dir: "${dir}", packs: [guide] }
+agent: { entries: { triage: [guide] } }
+triage: { enabled: true, channels: [C1], burst: { enabled: false }, platforms: [{ baseUrl: "https://o2.example.com", orgs: { default: o2 } }] }
+routes: { kb: { description: answers, packs: [guide], triggers: ["ask why.*"] } }
+agents: { after-triage: ${follow('agent: triage, output.verdict: false_positive, "alert.primary": true')}, after-route: ${follow("agent: kb")} }
+`;
+    const bot = await start(true, config);
+    await bot.alert();
+    // A bot killed above may still hold the lease of the other tests' thread.
+    await bot.mention("ask why it is slow", "7.0");
+    for (const name of ["after-triage", "after-route"])
+      await expect.poll(bot.metrics, { timeout: 20_000, message: bot.out().slice(-3000) }).toContain(`moose_agent_deliveries_total{agent="${name}",event="run.completed",outcome="done"} 1`);
+    // Where that stands, asked in its thread, or by a thread that nothing is known of.
+    await bot.mention("flow", "7.0");
+    await until(() => /chat\.postEphemeral.*event slack.task: done.*agent after-route: done/.test(bot.out()), bot.out);
+    await bot.mention("flow", "7.1");
+    await until(() => /chat\.postEphemeral.*I know of no flow/.test(bot.out()), bot.out);
+    triageAnswer = undefined;
+  }, 60_000);
+
+  it.each([["stores", "CLATE", 30], ["says that it lost", "CHUNG", 5]])("%s an event that waits for Slack as it stops", async (_, channel, drainSec) => {
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const bot = await start(true, `inbox: { slack: true, triage: true }
+skillPacks: { dir: "${dir}", packs: [guide] }
+agent: { drainSec: ${drainSec} }
+routes: { kb: { description: answers, packs: [guide], triggers: ["ask why.*"] } }
+agents: { waits: { description: d, packs: [guide], on: [{ event: run.completed, where: { agent: kb } }] } }
+`);
+    await bot.mention("ask why it is slow", "8.0", channel);
+    await until(() => bot.out().split("\n").some((l) => l.includes("chat.postMessage") && l.includes(channel)), bot.out);
+    const child = bots.pop()!;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    await exited;
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    const { rows } = await c.query("SELECT 1 FROM inbox_events WHERE kind = 'agent:waits' AND payload->'event'->>'channel' = $1", [channel]);
+    await c.end();
+    expect(rows, bot.out().slice(-3000)).toHaveLength(channel === "CLATE" ? 1 : 0);
+    expect(bot.out().includes("event may not be stored: this Pod stopped")).toBe(channel === "CHUNG");
+  }, 60_000);
+
+  it.each(["record", "off"])("keeps triage state in PostgreSQL with sessionLog.triage, and clears it (session log: %s)", async (log) => {
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    // Also after a failure: a client left open errs when afterAll drops the database.
+    onTestFinished(() => c.end());
+    await c.query("TRUNCATE triage_firings, triage_threads, inbox_events, session_leases, sessions, session_keys, session_erasures CASCADE");
+    // Past retention: the first pass drops it.
+    await c.query("INSERT INTO triage_firings (firing, created_at) VALUES ('old', now() - interval '200 days')");
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const on = log === "off" ? "" : "sessionLog: { enabled: true, runs: record, triage: true }";
+    const triage = `inbox: { triage: true }\nmcp: { servers: [{ name: o2, url: "http://127.0.0.1:1/mcp", allowTools: [SearchSQL] }] }\nskillPacks: { dir: "${dir}", packs: [guide] }\nagent: { entries: { triage: [guide] } }\ntriage: { enabled: true, channels: [C1], burst: { enabled: false }, platforms: [{ baseUrl: "https://o2.example.com", orgs: { default: o2 } }] }\n`;
+    const bot = await start(true, `${triage}${on || "sessionLog: { enabled: true, runs: record, triage: true }"}\n`);
+    const rows = async (where: string) => (await c.query(`SELECT 1 FROM triage_firings WHERE ${where}`)).rowCount;
+    await bot.alert();
+    await expect.poll(() => rows("snapshot IS NOT NULL"), { timeout: 20_000, message: bot.out().slice(-3000) }).toBe(1);
+    await expect.poll(() => rows("firing = 'old'")).toBe(0);
+    // A triage that the deletion stops leaves a notice as the snapshot.
+    await expect.poll(bot.out, { timeout: 20_000 }).toContain('"msg":"triage done"');
+    // Switched off again, with the log: the deletion still clears the rows.
+    let ask = bot;
+    if (log === "off") {
+      bots.pop()!.kill("SIGKILL");
+      ask = await start(true, triage);
+    }
+    await ask.mention("session delete confirm", "2.0");
+    await expect.poll(() => rows("snapshot IS NOT NULL"), { timeout: 20_000, message: ask.out().slice(-3000) }).toBe(0);
+  }, 60_000);
+
   it("serves the API without a model", async () => {
     const bot = await start(false);
     expect(await bot.api("/stop", { reason: "r" })).toHaveProperty("stopId");
     // The task API shares the port and /api/v1/, and the port has metrics without agent runs.
     expect(await bot.tasks()).toBe(200);
     expect(await bot.metrics()).toContain("moose_db_schema_ready 1");
+    await expect.poll(bot.metrics).toContain('moose_flows_stuck{reason="dead"}');
   }, 60_000);
 });

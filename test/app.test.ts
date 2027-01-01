@@ -120,6 +120,11 @@ ${yaml}`);
     }
   }, 30_000);
 
+  it("does not start with an agent that follows one that neither the configuration nor an extension has", async () => {
+    const follows = `${database}\ninbox: { triage: true }\nskillPacks: { packs: [p] }\nagents: { a: { description: d, packs: [p], on: [{ event: run.completed, where: { agent: nobody } }] } }\n${greeting}`;
+    await expect(createApp({ config: config(follows, false, llm), extensions: [greeter([])] })).rejects.toThrow('invalid agents: agents.a.on.0.where.agent: no agent "nobody" that answers in channels');
+  }, 30_000);
+
   it("opens no API port without extensions", async () => {
     const app = await createApp({ config: config() });
     expect([await listening(slackPort), await listening(apiPort)]).toEqual([true, false]);
@@ -360,6 +365,9 @@ ${yaml}`),
       await refused([relay], `peerRelay: { port: ${apiPort} }`, "must differ from o2Gateway.port");
       const route = (name: string): Extension => ({ name: "reach", setup: () => ({ peers: { consult: { forRun: async () => undefined }, routes: [{ name, displayName: "X", description: "d", allowedChannels: [], allowedDmUsers: [], note: "n" }] } }) });
       await refused([route("triage")], "", 'the agent "triage" has another route\'s name');
+      const agents = "inbox: { triage: true }\nskillPacks: { packs: [p] }\nagents: { noter: { description: d, on: [{ event: alert.posted }], packs: [p] } }";
+      await refused([], `${database}\n${agents}`, "agents needs an LLM");
+      await refused([route("noter")], `${database}\nllm: { baseUrl: "${llm.LLM_BASE_URL}", model: m }\n${agents}`, 'the agent "noter" has another route\'s name');
     }, 30_000);
 
     it("for a start that fails", async () => {

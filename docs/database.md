@@ -89,6 +89,13 @@ change that adds a handler gets the queued events.
 `moose.flow_id`. It is null on rows from before it and on those of an older Pod, and is not filled in later.
 A review that new commits start has an id of its own, which no event has, unless Moose opened the merge request.
 
+[Agents that events start](agents.md) have a kind each, `agent:<name>`, and a worker of their own. A Pod claims only
+those of agents whose packs it has loaded. One with `delayMinutes` is first a timer with the purpose `agent`. The table `agents` has when a Pod last had each in its configuration and its
+runs of the day; `agent_runs` the deliveries counted there, until they have ended.
+
+`agent_subjects` and `wrong_answers` are for several conclusions about one thing, with deliveries of the kind
+`agent.subject:<name>`; only triage's `run.completed` writes them. Both are deleted after 180 days.
+
 ```yaml
 config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
@@ -135,8 +142,13 @@ not triaged again. Without Redis, a Pod that restarts has no claim to share, so 
 - A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
 - A channel's replies go out up to ten at once, then about one a second (below).
 - When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
-  is told that triage is unavailable.
-- Inbox payloads hold the message text and are kept with the event.
+  is told that triage is unavailable. One that an agent subscribes to is not acked either: sent again, only the agents get it. With
+  more than one Pod and no Redis, another Pod may get it and triage the alert under that notice.
+- Inbox payloads hold the message text and are kept with the event. A mention, DM or bot post loses its secrets of a
+  known shape (tokens, keys, private keys, `password=` and the like) before it is stored or read by a command (`stop` /
+  `resume` reasons included). A random string of no known shape stays in what is stored, since commands and alert titles
+  are parsed from it; a model gets the text redacted again, such strings included. An alert title that loses something
+  is told apart by a short hash of it; the hash is unkeyed, so whoever reads it can test guesses of a weak password against it. `o2_alert` metadata is stored as sent, since it names the firing.
 
 ## Identities and sessions
 
@@ -278,6 +290,27 @@ config:
 Before going back to a version without this: `runs: "off"` on every Pod, then
 `UPDATE session_entries SET replay = NULL WHERE replay IS NOT NULL`.
 
+### Triage state
+
+**Do not switch this on yet:** follow-ups do not read the session log so far
+([design 033](design/033-session-log.md), step 4, changes 2 and 3).
+
+```yaml
+config:
+  inbox: { triage: true }
+  sessionLog: { enabled: true, runs: record, triage: true }   # runs: record or resume
+```
+
+Any other combination stops the start. With it, the claims, threads, replies and bursts of alert triage are kept in
+PostgreSQL (`triage_firings`, `triage_threads`) as well as in Redis, and survive a lost Redis. A firing claimed before
+the switch stays as it was. When the database does not take a write, Redis alone carries on, counted in
+`moose_session_log_triage_fallback_total`. Admission's duplicate check asks the database only when Redis fails.
+`session delete` clears the rows' alert and snapshot, and the hourly pass does so after a day, whether the switch (or
+the session log) is on or off. The rows' firing keys hold a hash in place of a text alert's title and of a group key
+with a secret.
+
+Turning back is the switch. Before switching on again: `DELETE FROM triage_firings; DELETE FROM triage_threads;`.
+
 ## Reply outbox and timers
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
@@ -314,8 +347,11 @@ A Jira issue that Moose creates without a click is a row of `tickets` in the sam
 SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
 ```
 
-A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
-marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
+A timer fires within 10 s of its time: the handler of its `purpose` runs in the transaction that marks it `fired`, or
+`expired` when it was found more than 6 hours late. `agent` is the only purpose yet. One without a handler stays `pending`
+for a Pod that has it. One whose handler fails is logged (`timer not handled; trying again`) and holds back no other; if it also fails for an expired one, that becomes
+`cancelled` (`timer not handled; given up`). During
+a rollout an older Pod may turn a timer into an inbox event of the kind `timer`; the new ones handle it alike.
 
 ## Tasks
 
@@ -408,6 +444,67 @@ by code and answered to the sender alone:
   `discard` is refused: publish again.
 - One record per session, kept 180 days after its last change.
 - `incident-record` is a built-in route name.
+
+### Where a flow stands
+
+`flow` in a thread lists what its events have set off: each step with its state, since when, what it waits for, and
+where it is stuck. `flow <id>`, `flow <ticket key>` and `flow <merge request link>` ask about one from anywhere. Company
+members only, answered to the sender alone. What may be shown depends on the channel where you ask: the rest is "a private
+step" with its state ([design 034 §4](design/034-platform-boundaries.md)). Agent runs are listed with
+`sessionLog.enabled` only: without it none is stored, and a request in Slack is "a private step" outside its channel.
+The console's page Flows, `/flows/<id>`, and `GET /api/v1/flows?about=` of the [task API](api/tasks.openapi.yaml) show
+the same to everyone who may use them, for an id, a ticket key, or the link of a merge request or a thread. They show
+what anyone in the company may read, whoever asks; a request in Slack without a stored run is always private there.
+`flow` is a built-in route name: a route or an agent of yours with that name stops the start, so rename it.
+
+`moose_flows_stuck{reason}` is the number of flows with a stuck step, read once a minute. A stuck row without a flow id
+counts as one. Every Pod exports the same total, so do not add them up:
+
+```promql
+max by (reason) (moose_flows_stuck) > 0   # for: 5m
+```
+
+It is absent while the database does not answer. `dead`, `unknown` and `failed` count for 24 hours, then the alert ends
+by itself; `flow` still shows them.
+
+| `reason` | Means | Look at |
+|---|---|---|
+| `unclaimed` | due for 10 minutes, and nobody took it | Is a worker, job runner or executor for it running, and its feature on? After `stop writes`, jobs count too; a held action or reply does not while it is tried again |
+| `lease_lost` | taken, and its lease ended 10 minutes ago | the same: no other Pod took it over |
+| `dead` | a delivery failed on every try | `last_error`; "A finished job whose feature is off" above revives one |
+| `unknown` | an action, ticket or reply that may or may not have happened, and that Moose no longer looks for | check the target by hand before you repeat it |
+| `failed` | a run, job or reply failed and was not tried again | the error in `flow`, then ask again |
+
+To find the flows, as `moose_app`; then `flow <id>` where its thread is. Each flow that counts is here, and some that do
+not, such as a failed run that was tried again or an action that a freeze holds. Where `flow_id` is empty, ask `flow` in
+the thread that the row names, or `flow <merge request link>` for a review. Where it names only a session,
+`SELECT key FROM session_keys WHERE session_id = '<session_id>'` gives the thread, `slack:<team>:<channel>:<thread>`.
+Without a row the session was merged: look again with its `merged_into` from `sessions`. For a `code` job,
+`SELECT origin FROM code_changes WHERE session_id = '<session_id>'` names the thread that asked, also after an undone merge.
+
+```sql
+SELECT e.flow_id, e.id, e.session_id, substring(e.payload::text from '"channel":"([^"]*)"') AS channel,
+  coalesce(substring(e.payload::text from '"threadTs":"([^"]*)"'), substring(e.payload::text from '"ts":"([^"]*)"')) AS thread_ts,
+  e.kind, e.state, e.not_before, e.last_error FROM inbox_events e LEFT JOIN session_leases l USING (session_id)
+  WHERE (e.state IN ('queued', 'claimed') AND e.changed_at <= now() - interval '10 minutes' AND (l.held AND l.expires_at > now()) IS NOT TRUE)
+    OR (e.state = 'dead' AND e.changed_at > now() - interval '1 day');
+SELECT flow_id, id, keys, route FROM runs WHERE state = 'failed' AND ended_at > now() - interval '1 day';
+SELECT flow_id, id, session_id, spec->>'project' AS project, spec->>'iid' AS iid, kind, state, result->>'reason' AS reason FROM workspace_jobs
+  WHERE (state = 'queued' AND changed_at <= now() - interval '10 minutes')
+  OR (state = 'running' AND lease_expires_at <= now() - interval '10 minutes') OR (state = 'failed' AND changed_at > now() - interval '1 day');
+SELECT flow_id, id, channel, thread_ts, type, state, due_at, expires_at FROM actions WHERE (state = 'pending' AND expires_at <= now() - interval '10 minutes')
+  OR (state = 'approved' AND coalesce(due_at, decided_at) <= now() - interval '10 minutes')
+  OR (state = 'executing' AND claimed_at <= now() - interval '10 minutes') OR state = 'unknown';
+SELECT flow_id, id, session_id, data->'payload'->'event'->>'channel' AS channel, data->'payload'->'event'->>'threadTs' AS thread_ts, purpose, due_at FROM timers
+  WHERE state = 'pending' AND due_at <= now() - interval '10 minutes';
+SELECT flow_id, id, (SELECT concat_ws(' ', channel, thread_ts) FROM actions WHERE ticket_id = tickets.id LIMIT 1) AS asked_in, issue_key, state, due_at, error FROM tickets
+  WHERE state IN ('pending', 'creating', 'unknown')
+  AND (due_at <= now() - interval '10 minutes' OR (due_at IS NULL AND settled_at > now() - interval '1 day'));
+SELECT flow_id, id, target, state, error FROM reply_outbox WHERE (state = 'pending' AND greatest(changed_at, retry_at, held_at) <= now() - interval '10 minutes')
+  OR (state = 'sending' AND expires_at <= now() - interval '10 minutes') OR (state IN ('unknown', 'failed') AND changed_at > now() - interval '1 day');
+SELECT flow_id, id, thread, agent, deadline_at FROM a2a_tasks WHERE ended_at IS NULL AND deadline_at <= now() - interval '10 minutes';
+```
+
 ## When the database fails
 
 | | |

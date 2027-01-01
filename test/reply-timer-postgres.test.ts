@@ -6,9 +6,9 @@ import { migrate } from "../src/db/migrate.js";
 import { replyDelivery } from "../src/replies/delivery.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import type { ReplySender } from "../src/replies/sender.js";
-import type { NewEvent } from "../src/store/inbox.js";
 import type { Tx } from "../src/store/index.js";
 import type { Receipt } from "../src/store/replies.js";
+import type { Timer } from "../src/store/timers.js";
 import { fireDueTimers } from "../src/timers/index.js";
 import { PgTimers } from "../src/timers/store.js";
 import { replyOutboxContract, timersContract } from "./contracts/store.js";
@@ -52,18 +52,21 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
   replyOutboxContract(async () => (await empty(), { db, store: new PgReplyOutbox() }));
   timersContract(async () => (await empty(), { db, store: new PgTimers() }));
 
-  const inbox = {
-    async add(tx: Tx, e: NewEvent) {
-      const r = await pgTx(tx).query("INSERT INTO test_events VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [e.source, e.dedupeKey, e.sessionId]);
-      return { id: e.dedupeKey, duplicate: !r.rowCount };
-    },
-  };
+  const recheck = async (tx: Tx, t: Timer) => void (await pgTx(tx).query("INSERT INTO test_events VALUES ('timer', $1, $2)", [t.id, t.sessionId]));
   const events = () => db.transaction(async (tx) => (await pgTx(tx).query("SELECT * FROM test_events")).rows.length);
   const timers = new PgTimers();
   const late = (n: number) =>
     db.transaction(async (tx) => {
       for (let i = 0; i < n; i++) await timers.schedule(tx, { sessionId: randomUUID(), key: randomUUID(), dueAt: new Date(Date.now() - 3_600_000), purpose: "recheck", data: [1] });
     });
+
+  it("stores a reply that says what jsonb refuses", async () => {
+    await empty();
+    const outbox = new PgReplyOutbox();
+    const sessionId = randomUUID();
+    await db.transaction((tx) => outbox.add(tx, { idempotencyKey: "k", sessionId, target: { kind: "x" }, body: { text: "a\0b\ud83dc😀" } }));
+    expect(await db.transaction((tx) => outbox.list(tx, sessionId))).toMatchObject([{ body: { text: "a\ufffdb\ufffdc😀" } }]);
+  });
 
   it("keeps a thread to one live reply while another claim is still open", async () => {
     await empty();
@@ -88,22 +91,20 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
   it("fires each timer once with two replicas scanning at once, an hour late too", async () => {
     await empty();
     await late(250);
-    await Promise.all([db, other].map((d) => fireDueTimers({ db: d, timers, inbox, log })));
+    await Promise.all([db, other].map((d) => fireDueTimers({ db: d, timers, handlers: { recheck }, log })));
     expect(await events()).toBe(250);
   });
 
   it("commits the fired mark and the event together", async () => {
     await empty();
     await late(1);
-    const failing = {
-      async add(tx: Tx, e: NewEvent): Promise<never> {
-        await inbox.add(tx, e);
-        throw new Error("crash");
-      },
+    const failing = async (tx: Tx, t: Timer): Promise<never> => {
+      await recheck(tx, t);
+      throw new Error("crash");
     };
-    await expect(fireDueTimers({ db, timers, inbox: failing, log })).rejects.toThrow("crash");
+    await fireDueTimers({ db, timers, handlers: { recheck: failing }, log });
     expect(await events()).toBe(0);
-    await fireDueTimers({ db: other, timers, inbox, log });
+    await fireDueTimers({ db: other, timers, handlers: { recheck }, log });
     expect(await events()).toBe(1);
   });
 

@@ -7,7 +7,7 @@ import { inFlow } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { esc } from "../integrations/mrkdwn.js";
-import { quoted, who, type Card } from "./card.js";
+import { mention, quoted, who, type Card } from "./card.js";
 import type { ActionService, Cards } from "./service.js";
 import { stepsOf } from "./steps.js";
 import { PgActions, type Action } from "./store.js";
@@ -200,6 +200,3 @@ export class FollowUps {
     return rowCount === 1;
   }
 }
-
-/** A catalog id: a user, or a user group. */
-const mention = (id: string) => (id.startsWith("S") ? `<!subteam^${id}>` : who(id));
