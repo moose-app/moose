@@ -1,21 +1,26 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import formatsPlugin from "ajv-formats";
 import pg from "pg";
+import { parse } from "yaml";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { jobPlaceOf } from "../src/app/session-log.js";
 import { openedRequests } from "../src/code-changes/store.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
+import { createPortServer, type PortServer } from "../src/entries/http.js";
 import type { SlackReader } from "../src/integrations/slack.js";
 import { PgInbox } from "../src/inbox/index.js";
 import { flowRoute } from "../src/router/routes.js";
 import { cause, inFlow } from "../src/sessions/cause.js";
-import { askedFor, createFlows, FLOW_TRIGGERS, FLOW_USAGE } from "../src/sessions/flow-command.js";
+import { askedFor, createFlows, FLOW_TRIGGERS, FLOW_USAGE, searched } from "../src/sessions/flow-command.js";
 import { FlowQuery, STUCK_SQL } from "../src/sessions/flows.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import { sessionKey } from "../src/store/sessions.js";
 import type { Task } from "../src/task.js";
+import { createTasksApi } from "../src/tasks/api.js";
 
 // `flow` and `moose_flows_stuck` (docs/design/034-platform-boundaries.md §4). Needs MOOSE_TEST_DATABASE_URL.
 const admin = process.env.MOOSE_TEST_DATABASE_URL;
@@ -52,6 +57,26 @@ describe("what `flow` asks for", () => {
     }
   });
 
+  it("is the same in plain text, and a Slack thread's link", () => {
+    const id = randomUUID();
+    const request = { provider: "gitlab", host: "gitlab.example.com", project: "a/b", iid: 7 };
+    const thread = { thread: { channel: "C1", ts: TS } };
+    for (const [text, asked] of [
+      [` ${id.toUpperCase()} `, { flow: id }],
+      ["ops-12", { ticket: "OPS-12" }],
+      [`${GITLAB}/a/b/-/merge_requests/7/diffs`, { request }],
+      ["https://github.example.com/o/r/pull/7", { request: { provider: "github", host: "github.example.com", project: "o/r", iid: 7 } }],
+      ["https://acme.slack.com/archives/C1/p1796549775000001", thread],
+      [`https://acme.slack.com/archives/C1/p1796549799000009?thread_ts=${TS}&cid=C1`, thread],
+      ...["", "flow", "ops", "OPS-1 x", `${GITLAB}/a\0/b/-/merge_requests/7`, "https://example.com/a/b/-/merge_requests/7", "https://slack.example.com/archives/C1/p1796549775000001"].map((t) => [t, undefined] as const),
+    ] as const) expect([text, searched(text, hosts)]).toEqual([text, asked]);
+    for (const long of ["a-".repeat(100_000), `${GITLAB}/${"a/-/merge_requests/1".repeat(10_000)}x`, `https://acme.slack.com/archives/C${"1".repeat(100_000)}`]) {
+      const t = performance.now();
+      searched(long, hosts);
+      expect(performance.now() - t).toBeLessThan(500);
+    }
+  });
+
   it("says that it needs a database", async () => {
     const said: unknown[] = [];
     const say = async (...a: unknown[]) => void said.push(a);
@@ -69,16 +94,25 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     await c.connect();
     await c.query(text).finally(() => c.end());
   }
-  const projects: Record<string, string> = { "grp/open": "internal", "grp/secret": "private" };
+  const projects: Record<string, string> = { "grp/open": "internal", "grp/secret": "private", "grp/public": "public" };
   const slack = {
     userIdentity: async (id: string) => ({ bot: false, deleted: false, guest: id === "UGUEST", stranger: false }),
-    botWorkspace: async () => ({ teamId: "T1" }),
+    botWorkspace: async () => (workspace ? { teamId: "T1" } : Promise.reject(new Error("slack is away"))),
     channel: async (id: string) => {
       if (id === "CBROKEN") throw new Error("slack is away");
-      return { id, name: id, kind: id.startsWith("CPRIVATE") ? "private" : "public" };
+      return { id, name: id, kind: id.startsWith("CPRIVATE") ? "private" : id.startsWith("D") ? "dm" : "public", shared: id === "CSHARED" };
     },
   } as unknown as SlackReader;
   let flows: ReturnType<typeof createFlows>;
+  let port: PortServer;
+  let workspace = true;
+  let approvers = "<@UOWNER>";
+  const KEY = "k".repeat(40);
+  const api = async (about: string | undefined, o: { key?: string; method?: string; path?: string } = {}) => {
+    const at = `http://127.0.0.1:${(port.server.address() as { port: number }).port}/api/v1/flows${o.path ?? ""}${about === undefined ? "" : `?${new URLSearchParams({ about })}`}`;
+    const res = await fetch(at, { method: o.method ?? "GET", headers: { authorization: `Bearer ${o.key ?? KEY}` } });
+    return { status: res.status, body: (await res.json()) as any };
+  };
   const say = (text = "flow", over: Partial<Task> = {}) => flows.run(ask(text, over), slack);
   const PTS = "9.000009";
   const inPrivate = { reply: { kind: "slack" as const, channel: "CPRIVATE", threadTs: PTS }, thread: { ts: PTS } };
@@ -95,13 +129,17 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       places: new Places({ slack: () => slack, gitlab: gitlab as never, log: quiet as never }),
       jobPlace: jobPlaceOf({ gitlab: { baseUrl: GITLAB }, codeChanges: { repos: { app: { project: "grp/open" } } } } as never),
       opened: openedRequests,
-      approvers: () => "<@UOWNER>",
+      approvers: () => approvers,
       cfg: { identity: { emailDomains: [] }, gitlab: { baseUrl: GITLAB } },
       log: quiet,
     });
+    const tasksApi = createTasksApi({ keys: { console: [KEY] }, cfg: {} as never, db, tasks: {} as never, flows, log: quiet });
+    port = createPortServer({ routes: { "/api/v1/": tasksApi.route }, log: quiet, name: "test" });
+    await port.listen(0, "127.0.0.1");
   });
   beforeEach(async () => void (await sql("TRUNCATE inbox_events, session_leases, runs, actions, action_audit, workspace_jobs, timers, tickets, reply_outbox, a2a_tasks, code_changes, sessions, session_keys, session_entries, agent_subjects CASCADE")));
   afterAll(async () => {
+    await port?.close(10);
     await flows?.stop();
     await db?.close();
     await server(`DROP DATABASE ${name} WITH (FORCE)`);
@@ -551,6 +589,185 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await say(`flow ${q}`, elsewhere)).toMatch(/\*is stuck\* at a private step\n1\. reply on slack: sent .*\n• a private step, or several: stuck$/);
     await run(q, { event_id: q });
     for (const at of [{}, elsewhere]) expect(await say(`flow ${q}`, at)).toContain("SECRET-ERROR");
+  });
+
+  const note = (project: string, when: string, row: Record<string, unknown> = {}) =>
+    event({ source: "gitlab", kind: "gitlab.note", payload: { project, iid: 3, noteId: 1 }, ...row }, when);
+  const mrSession = (project: string) => session(sessionKey.gitlabMr("gitlab.example.com", project, 3));
+  const said = (id: string, session_id: string, visibility: Record<string, unknown>) =>
+    sql("INSERT INTO session_entries (session_id, kind, body, visibility, dedupe_key) SELECT $2, 'message', '{}', $3, source || ':' || dedupe_key FROM inbox_events WHERE id = $1", [id, session_id, JSON.stringify(visibility)]);
+  const onMr = (project: string, more: Record<string, unknown> = {}) => ({ kind: "gitlab", project, iid: 3, channel: `${project}!3`, ...more });
+
+  it.each([["public", "grp/public", true], ["internal", "grp/open", true], ["private", "grp/secret", false]])("shows what is on a merge request of a %s project to those who may read it", async (kind, project, seen) => {
+    const session_id = await mrSession(project);
+    const link = `${GITLAB}/${project}/-/merge_requests/3`;
+    const f = await note(project, "30 minutes", { session_id });
+    await said(f, session_id, kind === "private" ? { kind: "place", place: `gitlab:gitlab.example.com:${project}` } : { kind: kind === "public" ? "public" : "org" });
+    await reply(f, { session_id, target: onMr(project) });
+    for (const text of [await say(`flow <${link}>`), await say(`flow ${f}`), await say(`flow ${f}`, inPrivate)]) {
+      if (!seen) expect(text).toContain(NONE);
+      else for (const what of ["event gitlab.note: done", `reply on gitlab ${project}!3: sent`]) expect(text).toContain(what);
+    }
+    const { body } = await api(link);
+    expect(body.flows.map((x: any) => x.steps.map((s: any) => s.what))).toEqual(seen ? [["event gitlab.note", `reply on gitlab ${project}!3`]] : []);
+  });
+
+  it("keeps an internal note, and what may answer one, to the project's members", async () => {
+    const session_id = await mrSession("grp/open");
+    const notes = { internal: await note("grp/open", "30 minutes", { session_id }), untold: await note("grp/open", "29 minutes", { session_id }) };
+    await said(notes.internal, session_id, { kind: "place", place: "gitlab:gitlab.example.com:grp/open#members" });
+    await reply(notes.internal, { session_id, target: onMr("grp/open", { discussionId: "d" }) });
+    // Left out: its target does not name the discussion.
+    await reply(notes.internal, { session_id, target: onMr("grp/open"), state: "skipped", skip: "gave up on the comment" });
+    const link = `${GITLAB}/grp/open/-/merge_requests/3`;
+    for (const about of [link, ...Object.values(notes)]) {
+      expect((await api(about)).body).toEqual({ flows: [], more: false });
+      expect(await say(`flow ${about === link ? `<${link}>` : about}`)).toContain(NONE);
+    }
+    const spec = { project: "grp/open", iid: 3 };
+    const on = "gitlab.example.com:grp/open!3";
+    // By the key that each command gives its job.
+    const fix = await session(sessionKey.slack("T1", "C1", TS));
+    for (const [idempotency_key, row] of [
+      [`ask:${on}:note:1`, { kind: "command", session_id, spec }],
+      [`improve:${on}:note:1:en:d`, { kind: "review", session_id, spec }],
+      [`review:${on}:sha:note:1`, { kind: "review", session_id, spec }],
+      [`retry:${randomUUID()}`, { kind: "review", session_id, spec }],
+      ["gitlab:gitlab.example.com:note:1", { kind: "code", session_id: fix }],
+    ] as const) {
+      const j = await job(notes.internal, { idempotency_key, ...row, state: "failed", result: { reason: "PRIVATE-ERROR" } });
+      if (row.kind === "code") await sql("UPDATE code_changes SET job_id = $1, mr_iid = 3", [j.id]);
+      await event({ source: "job", kind: "job_done", payload: { jobId: j.id }, flow_id: notes.internal }, "20 minutes");
+      for (const about of [link, notes.internal]) {
+        expect([idempotency_key, (await api(about)).body]).toEqual([idempotency_key, { flows: [], more: false }]);
+        expect(await say(`flow ${about === link ? `<${link}>` : about}`)).toContain(NONE);
+      }
+      for (const table of ["workspace_jobs", "code_changes", "inbox_events WHERE kind = 'job_done'"]) await sql(`DELETE FROM ${table}`);
+    }
+    // What a push, a failed pipeline or a Slack thread asked for.
+    for (const [idempotency_key, row, what] of [
+      [`review:${on}:sha:auto:`, { kind: "review", session_id, spec }, "review job grp/open!3"],
+      [`ci:${randomUUID()}:7`, { kind: "code", session_id: fix }, "code job in app, grp/open!3"],
+      [`slack:T1:C1:${TS}`, { kind: "code", session_id: fix }, "code job in app, grp/open!3"],
+    ] as const) {
+      const f = randomUUID();
+      const j = await job(f, { idempotency_key, ...row });
+      if (row.kind === "code") await sql("UPDATE code_changes SET job_id = $1, mr_iid = 3", [j.id]);
+      for (const about of [link, f]) expect((await api(about)).body.flows).toMatchObject([{ id: f, steps: [{ what }] }]);
+      for (const table of ["workspace_jobs", "code_changes"]) await sql(`DELETE FROM ${table}`);
+    }
+    // Beside a comment that is the review's, they are a private step.
+    await reply(notes.internal, { session_id, target: onMr("grp/open") });
+    expect(await say(`flow <${link}>`)).toMatch(/1\. reply on gitlab grp\/open!3: sent .*\n• a private step, or several: ended$/);
+  });
+
+  it("names the stuck ticket of a waiting action without a flow id", async () => {
+    const t = await ticket(null, { state: "unknown", error: "jira timed out" }, { settled_at: ago("5 minutes") });
+    await asksFor(null as never, t, { state: "waiting" });
+    expect(await counted()).toEqual({ unknown: 1 });
+    expect(await say()).toMatch(/\*Steps without a flow id\*: \*is stuck\* at ticket in OPS\n/);
+    // Asked for elsewhere, it is not this thread's.
+    await sql("DELETE FROM actions");
+    await asksFor(null as never, t, { state: "waiting", channel: "C2" });
+    await run(null);
+    expect(await say()).not.toContain("ticket in OPS");
+  });
+
+  describe("in the task API", () => {
+    const spec = parse(readFileSync("docs/api/tasks.openapi.yaml", "utf8"));
+    const ajv = new Ajv2020({ strict: false });
+    (formatsPlugin as unknown as (a: Ajv2020) => void)(ajv);
+    ajv.addSchema(spec, "api");
+    const read = async (about: string) => {
+      const res = await api(about);
+      const validate = ajv.getSchema("api#/components/schemas/Flows")!;
+      validate(res.body);
+      expect([res.status, validate.errors ?? []]).toEqual([200, []]);
+      return res.body;
+    };
+    const THREAD = "https://acme.slack.com/archives/C1/p1796549775000001";
+    const nothing = { flows: [], more: false };
+
+    it("answers an id, a ticket and a thread alike, each step with its state, error and what it waits for", async () => {
+      const f = await event();
+      await run(f);
+      const t = await ticket(f, { issue_key: "OPS-1" });
+      await asksFor(f, t);
+      await action(f);
+      const other = randomUUID();
+      await asksFor(other, t);
+      await job(f, { state: "failed", result: { status: "failed", reason: "tests <b>failed</b>" } });
+      const body = await read(f);
+      const time = expect.stringMatching(/^\d{4}-.*Z$/);
+      expect(body).toEqual({
+        more: false,
+        flows: [{
+          id: f, status: "stuck", private: [], noEvent: false, meets: [other],
+          steps: [
+            { what: "event triage.alert", state: "done", status: "ended", since: time },
+            { what: "run of kb", state: "done", status: "ended", since: time },
+            { what: "action restart_deployment", state: "pending", status: "waiting", since: time, waits: { for: "people", until: time } },
+            { what: "action create_ticket for OPS-1", state: "succeeded", status: "ended", since: time },
+            { what: "ticket OPS-1", state: "created", status: "ended", since: time },
+            { what: "code job in app", state: "failed", status: "stuck", since: time, reason: "failed", error: "tests <b>failed</b>" },
+          ],
+        }],
+      });
+      expect(JSON.stringify(body)).not.toMatch(/SECRET|UOWNER/);
+      expect((await read("ops-1")).flows.find((x: any) => x.id === f)).toEqual(body.flows[0]);
+      expect((await read(THREAD)).flows.find((x: any) => x.id === f)).toEqual(body.flows[0]);
+      approvers = "an owner or on-call of payments";
+      expect((await read(f)).flows[0].steps[2].waits.people).toBe(approvers);
+      approvers = "<@UOWNER>";
+    });
+
+    it("tells the status alone of what not everyone may read", async () => {
+      const f = await event();
+      await run(f, { state: "failed", route: "hidden-route" }, "5 minutes", "CPRIVATE", PTS);
+      await run(f, { state: "running", route: "secret-route", private: true });
+      await action(f, { channel: "D1" });
+      const body = await read(f);
+      expect(body.flows).toMatchObject([{ id: f, status: "stuck", private: ["stuck", "running", "waiting"], steps: [{ what: "event triage.alert" }] }]);
+      expect(JSON.stringify(body)).not.toMatch(/hidden|secret|restart_deployment/);
+    });
+
+    it("answers a flow of which nothing may be shown like one that is unknown", async () => {
+      const unknown = await api(randomUUID());
+      expect(unknown).toEqual({ status: 200, body: nothing });
+      const places = [["CPRIVATE", PTS], ["CSHARED", "8.000001"], ["D1", "8.000002"], ["CBROKEN", "8.000003"]] as const;
+      for (const [channel, ts] of places) {
+        const f = await event({}, "60 minutes", {}, channel, ts);
+        const t = await ticket(f, { issue_key: `SEC-${ts.length}` });
+        await asksFor(f, t, { channel, thread_ts: ts });
+        const [s, us] = ts.split(".");
+        // In Slack its own thread says that there is a private step. Here the asker may not be in it.
+        for (const about of [f, `SEC-${ts.length}`, `https://acme.slack.com/archives/${channel}/p${s}${us}`]) expect([about, await api(about)]).toEqual([about, unknown]);
+        await sql("DELETE FROM actions");
+        await sql("DELETE FROM tickets");
+      }
+      // An ephemeral run in a public thread, and a request without a run to tell.
+      const e = await request({ state: "dead" });
+      expect(await say()).toContain("event slack.task");
+      expect([await api(e), await api(THREAD)]).toEqual([unknown, unknown]);
+      await run(e, { event_id: e, private: true });
+      expect([await api(e), await api(THREAD)]).toEqual([unknown, unknown]);
+      await sql("UPDATE runs SET private = false");
+      expect((await read(THREAD)).flows[0].steps.map((s: any) => s.what)).toEqual(["run of kb", "event slack.task"]);
+      // Too many to read says nothing more.
+      const many = randomUUID();
+      await sql("INSERT INTO runs (flow_id, origin, keys, work, route, state, asked_at, private) SELECT $1, gen_random_uuid(), '{k}', 'chat', 'r', 'done', now(), true FROM generate_series(1, 400)", [many]);
+      expect(await api(many)).toEqual(unknown);
+    });
+
+    it("has its neighbours' key, method and errors", async () => {
+      expect(await api("OPS-1", { key: "x".repeat(40) })).toMatchObject({ status: 401, body: { detail: { code: "unauthorized" } } });
+      expect(await api("OPS-1", { method: "POST" })).toMatchObject({ status: 405 });
+      expect(await api(undefined, { path: `/${randomUUID()}` })).toMatchObject({ status: 404 });
+      for (const about of [undefined, "", "why is it stuck", "x".repeat(3000)]) expect(await api(about)).toMatchObject({ status: 400, body: { detail: { code: "bad_request", message: expect.stringMatching(/^(about: |give a flow id)/) } } });
+      workspace = false;
+      for (const about of [await event(), randomUUID()]) expect(await api(about)).toMatchObject({ status: 503, body: { detail: { code: "unavailable", message: expect.stringContaining("Slack") } } });
+      workspace = true;
+    });
   });
 
   it("says what it leaves out", async () => {

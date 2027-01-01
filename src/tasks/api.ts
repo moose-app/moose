@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Config } from "../config/index.js";
 import { DatabaseUnavailable } from "../db/tx.js";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "../entries/http.js";
+import type { createFlows } from "../sessions/flow-command.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { routineSchedules } from "./schedules.js";
 import { CHANGE_WINDOW_MS, MAX_NEXT_STEP, MAX_NOTE, TASK_STATES, TaskRefused, type PgTasks, type Task } from "./store.js";
@@ -26,6 +27,7 @@ const listQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
 });
+const flowsQuery = z.strictObject({ about: z.string().max(2000) });
 const noteBody = z
   .strictObject({ note: z.string().trim().min(1).max(MAX_NOTE).optional(), nextStep: z.string().trim().min(1).max(MAX_NEXT_STEP).nullable().optional() })
   .refine((b) => b.note !== undefined || b.nextStep !== undefined, "give note or nextStep");
@@ -35,6 +37,7 @@ export interface TasksApiOptions {
   cfg: Pick<Config, "routines" | "jobQueue">;
   db: Transactor;
   tasks: PgTasks;
+  flows: Pick<ReturnType<typeof createFlows>, "read">;
   log: Pick<Logger, "info" | "warn" | "error">;
   /** Tests only. */
   streamMs?: number;
@@ -149,7 +152,7 @@ export function createTasksApi(o: TasksApiOptions) {
       more.length === 0 &&
       (resource === "tasks"
         ? id === undefined || (id !== "" && (sub === undefined || sub === "timeline" || writes))
-        : (resource === "schedules" || resource === "runners" || resource === "stream") && id === undefined);
+        : (resource === "flows" || resource === "schedules" || resource === "runners" || resource === "stream") && id === undefined);
     if (!known) throw new HttpError(404, "not_found", "not found");
     const method = writes ? "POST" : "GET";
     if (req.method !== method) throw new HttpError(405, "method_not_allowed", `use ${method}`);
@@ -171,6 +174,12 @@ export function createTasksApi(o: TasksApiOptions) {
     if (resource === "stream") return stream(res);
     if (resource === "schedules") return sendJson(res, { routines: routineSchedules(o.cfg.routines), timers: await tx((t) => tasks.timers(t)) });
     if (resource === "runners") return sendJson(res, await tx((t) => tasks.runners(t, o.cfg.jobQueue.runners)));
+    if (resource === "flows") {
+      const found = await o.flows.read(parse(flowsQuery, Object.fromEntries(url.searchParams)).about);
+      if (found === "unclear") throw new HttpError(400, "bad_request", "give a flow id, a ticket key, or the link of a merge request or a Slack thread");
+      if (found === "no_workspace") throw new HttpError(503, "unavailable", "Slack did not say which workspace this is; send again", 5);
+      return sendJson(res, found);
+    }
     if (id === undefined) {
       const q = url.searchParams;
       const state = q.getAll("state").flatMap((s) => s.split(","));
