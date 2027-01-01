@@ -34,6 +34,22 @@ export interface PostedEvent extends AgentEvent {
   by?: string;
   /** It was read from the message's text: void if the message carries metadata of this type after all. */
   unless?: string;
+  /** It is a conclusion, and may be one of several about one thing: the agent acts once on them (conclusions.ts). */
+  about?: About;
+}
+
+export interface About {
+  /** What it is about, for a triage the firing. At most 200 characters. */
+  subject: string;
+  /** When it was asked for, if it is not the first about the subject, and when it concluded, in ms. */
+  asked?: number;
+  concluded: number;
+  /** All threads that show it: an agent gets the first one that it listens to. */
+  threads: { channel: string; ts: string }[];
+  /** What a person's rating of it names. */
+  answer: string;
+  /** What `AgentDeliveriesOptions.current` finds the subject by. */
+  ref?: string;
 }
 
 /** Own fields of plain objects only: an array's or a string's `length` is no field. */

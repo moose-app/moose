@@ -2,12 +2,15 @@ import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { pino } from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AGENT_TIMER } from "../src/agents/deliveries.js";
 import type { PostedEvent } from "../src/agents/match.js";
 import { migrate } from "../src/db/migrate.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { loadConfig } from "../src/config/index.js";
 import { userPrompt } from "../src/runs/prompt.js";
 import type { RunInput } from "../src/runs/types.js";
+import { fireDueTimers } from "../src/timers/index.js";
+import { PgTimers } from "../src/timers/store.js";
 import { alertPosted, textPosted } from "../src/triage/agent-events.js";
 import type { AlertEvent } from "../src/triage/event.js";
 import { callTool, fail, say, scripted } from "./fake-stream.js";
@@ -118,7 +121,7 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
   });
   beforeEach(async () => {
     lines = [];
-    await sql("TRUNCATE fake_slack, inbox_events, session_leases, reply_outbox, agents, agent_runs, runs, sessions CASCADE");
+    await sql("TRUNCATE fake_slack, inbox_events, timers, agent_subjects, wrong_answers, session_entries, session_leases, reply_outbox, agents, agent_runs, runs, sessions CASCADE");
   });
   afterEach(async () => void (await Promise.all(pods.splice(0).map((p) => p.stop()))));
   afterAll(() => sql(`DROP DATABASE ${name} WITH (FORCE)`, [], admin!));
@@ -368,6 +371,23 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect(ran(p)).toEqual(["two"]);
     expect(metric(p)).toContain(`moose_agent_deliveries_total{agent="one",event="${event}",outcome="deleted"} 1`);
     expect(await posts()).toEqual([]);
+  });
+
+  it("hands an event out only when its delay is over, in the event's flow", async () => {
+    const p = start({ agents: { one: agent({ on: [{ event: "alert.posted", channels: ["C2"], delayMinutes: 5 }] }) }, logged: true });
+    await alert(p, "Ev1");
+    await alert(p, "Ev1b");
+    const fire = () => fireDueTimers({ db: p.db, timers: new PgTimers(), handlers: { [AGENT_TIMER]: p.deliveries.delayed }, log });
+    await fire();
+    const timers = await sql("SELECT extract(epoch FROM due_at - now())::int AS s, flow_id FROM timers");
+    expect(timers).toEqual([{ s: expect.any(Number), flow_id: expect.any(String) }]);
+    expect(timers[0].s).toBeGreaterThan(290);
+    expect(ran(p)).toEqual([]);
+    await sql("UPDATE timers SET due_at = now()");
+    await fire();
+    await until({ "agent:one": "done" });
+    expect(ran(p)).toEqual(["one"]);
+    expect((await deliveries()).map((d) => d.flow_id)).toEqual([timers[0].flow_id]);
   });
 
   it("looks the thread up again after another error of Slack, and counts the delivery once", async () => {
