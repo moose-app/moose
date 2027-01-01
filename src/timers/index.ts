@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import { poll, type Poller } from "../db/poll.js";
+import { inFlow } from "../sessions/cause.js";
 import type { Transactor, Tx } from "../store/index.js";
 import type { Inbox } from "../store/inbox.js";
 import type { NewTimer, Timers } from "../store/timers.js";
@@ -46,13 +47,13 @@ export async function fireDueTimers(o: FireOptions, stopped: () => boolean = () 
       const due = await o.timers.fire(tx, BATCH);
       for (const t of due) {
         if (t.state !== "fired") continue;
-        await o.inbox.add(tx, {
+        await inFlow(t, () => o.inbox.add(tx, {
           source: "timer",
           dedupeKey: t.id,
           sessionId: t.sessionId,
           kind: "timer",
           payload: { timerId: t.id, key: t.key, purpose: t.purpose, data: t.data, dueAt: t.dueAt.toISOString() },
-        });
+        }));
       }
       return due;
     });

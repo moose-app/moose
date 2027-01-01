@@ -1,4 +1,5 @@
 import { pgTx } from "../db/index.js";
+import { flow } from "../sessions/cause.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import type { ChannelRoom, NewReply, Receipt, Reply, ReplyLease, ReplyOutbox, ReplyState } from "../store/replies.js";
 
@@ -21,6 +22,7 @@ interface Row {
   error: string | null;
   created_at: Date;
   held_at: Date | null;
+  flow_id: string | null;
 }
 
 const replyOf = (r: Row): Reply => ({
@@ -47,9 +49,9 @@ export class PgReplyOutbox implements ReplyOutbox {
   async add(tx: Tx, r: NewReply) {
     const db = pgTx(tx);
     const added = await db.query<{ id: string }>(
-      `INSERT INTO reply_outbox (idempotency_key, session_id, target, body, skip, state)
-       VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
-      [r.idempotencyKey, r.sessionId, JSON.stringify(r.target), JSON.stringify(r.body), r.skip ?? null, r.skip === undefined ? "pending" : "skipped"],
+      `INSERT INTO reply_outbox (idempotency_key, session_id, target, body, skip, state, flow_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
+      [r.idempotencyKey, r.sessionId, JSON.stringify(r.target), JSON.stringify(r.body), r.skip ?? null, r.skip === undefined ? "pending" : "skipped", flow.getStore() ?? null],
     );
     if (added.rows[0]) return { id: added.rows[0].id, duplicate: false };
     const found = await db.query<{ id: string }>("SELECT id FROM reply_outbox WHERE idempotency_key = $1", [r.idempotencyKey]);
@@ -89,7 +91,7 @@ export class PgReplyOutbox implements ReplyOutbox {
     );
     return rows
       .sort((a, b) => Number(a.seq) - Number(b.seq))
-      .map((r) => ({ reply: replyOf(r), lease: { replyId: r.id, epoch: r.epoch }, maybeSent: r.maybe_sent }));
+      .map((r) => ({ reply: replyOf(r), lease: { replyId: r.id, epoch: r.epoch }, maybeSent: r.maybe_sent, ...(r.flow_id !== null && { flowId: r.flow_id }) }));
   }
 
   async renew(tx: Tx, lease: ReplyLease, ttlMs: number) {

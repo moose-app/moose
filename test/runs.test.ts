@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { compactToBudget, STUB } from "../src/runs/budget.js";
 import { contextPackage } from "../src/runs/degrade.js";
 import { RateLimiter, limitKey } from "../src/runs/limits.js";
 import { userPrompt } from "../src/runs/prompt.js";
 import { RunManager, type RunManagerOptions } from "../src/runs/manager.js";
+import { flowAttribute, inFlow } from "../src/sessions/cause.js";
 import { RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome } from "../src/runs/types.js";
 
 const ok = (answer = "ok"): RunOutcome => ({ state: "done", answer, steps: 1, toolCalls: 2, usage: { inputTokens: 10, outputTokens: 5 } });
@@ -47,6 +49,51 @@ function submitted(m: RunManager, input: RunInput, observer = {}) {
 }
 
 describe("RunManager", () => {
+  it("names a queued run's own flow on its log line, and does not hand it to the runner", async () => {
+    const { runner, pending } = controlled();
+    const lines: Record<string, unknown>[] = [];
+    const m = manager(runner, { concurrency: 1, log: pino({ mixin: flowAttribute }, { write: (l: string) => void lines.push(JSON.parse(l)) }) });
+    const [a, b] = ["a", "b"].map((id) => inFlow({ flowId: `flow-${id}` }, () => submitted(m, q(id))));
+    await tick();
+    // The end of the first starts the second.
+    inFlow({ flowId: "flow-a" }, () => pending[0]!.finish(ok()));
+    await a!.result;
+    await tick();
+    pending[1]!.finish(ok());
+    await b!.result;
+    submitted(m, q("c"));
+    await tick();
+    pending[2]!.finish(ok());
+    await tick();
+    expect(lines.filter((l) => l.msg === "agent run finished").map((l) => l["moose.flow_id"])).toEqual(["flow-a", "flow-b", undefined]);
+    expect(JSON.stringify(pending.map((p) => p.input))).not.toContain("flow-");
+  });
+
+  it("starts a run in its own flow after the wait for its session, and ends a queued one there", async () => {
+    const { runner, pending } = controlled();
+    const lines: Record<string, unknown>[] = [];
+    const seen: unknown[] = [];
+    const locked: unknown[] = [];
+    const m = manager({ run: (i, c) => (seen.push(flowAttribute()["moose.flow_id"]), runner.run(i, c)) }, {
+      concurrency: 1,
+      // The lock is renewed in the context it was asked for in.
+      sessionLock: { acquire: async () => (locked.push(flowAttribute()["moose.flow_id"]), true), release: async () => {} } as never,
+      log: pino({ mixin: flowAttribute }, { write: (l: string) => void lines.push(JSON.parse(l)) }),
+    });
+    const [a, b, c] = ["a", "b", "c"].map((id) => inFlow({ flowId: `flow-${id}` }, () => submitted(m, q(id))));
+    await tick();
+    inFlow({ flowId: "other" }, () => c!.cancel());
+    await c!.result;
+    expect(lines.map((l) => l["moose.flow_id"])).toEqual(["flow-c"]);
+    // Its end asks for the lock of the next.
+    pending[0]!.finish(ok());
+    await a!.result;
+    await tick();
+    expect(seen).toEqual(["flow-a", "flow-b"]);
+    expect(locked).toEqual(seen);
+    b!.cancel();
+  });
+
   it("stamps the run's own id into a requester identity without mutating the caller's input", async () => {
     const { runner, pending } = controlled();
     const m = manager(runner);

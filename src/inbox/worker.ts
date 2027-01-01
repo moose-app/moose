@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import { redact } from "../integrations/redact.js";
 import { DatabaseUnavailable } from "../db/tx.js";
+import { inFlow } from "../sessions/cause.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent, SessionLease } from "../store/inbox.js";
 import { Interrupted } from "./context.js";
@@ -50,10 +51,11 @@ export interface Handler {
   /**
    * Throw to retry (MAX_RETRIES times or `backoffMs`, with backoff; an error's `retryAfterMs` lengthens the wait),
    * PermanentError to give up, Interrupted to hand the events back when this Pod stops. A returned function writes in
-   * the transaction that completes the events: both happen or neither does.
+   * the transaction that completes the events: both happen or neither does. It runs in the first event's flow: one that
+   * works its events apart runs each in its own (`inFlow`), as `Batch.complete` does the commit it is given.
    */
   run(batch: Batch): Promise<void | ((tx: Tx) => Promise<void>)>;
-  /** Tells the owner, in the transaction that declares the events dead. */
+  /** Tells the owner, in the transaction that declares the events dead: called for each, in its flow. */
   dead?(tx: Tx, events: InboxEvent[], error: string): Promise<void>;
 }
 
@@ -290,18 +292,18 @@ export class InboxWorker {
     let left = batch;
     const complete: Batch["complete"] = async (done, commit) => {
       await write(async (tx) => {
-        await commit?.(tx);
+        if (commit) await inFlow(done[0] ?? {}, () => commit(tx));
         await this.o.inbox.complete(tx, lease, done.map((e) => e.id));
       });
       left = left.filter((e) => !done.includes(e));
     };
     try {
       if (!handler) throw new Error(`no handler for event kind "${batch[0]!.kind}"`);
-      const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal, write, complete });
+      const commit = await inFlow(batch[0]!, () => handler.run({ sessionId: lease.sessionId, events: batch, signal, write, complete }));
       // A handler may return early on abort: what it did not finish must not be completed.
       if (signal.aborted) return true;
       await write(async (tx) => {
-        await commit?.(tx);
+        if (commit) await inFlow(batch[0]!, () => commit(tx));
         await this.o.inbox.complete(tx, lease, left.map((e) => e.id));
       });
     } catch (err) {
@@ -323,7 +325,9 @@ export class InboxWorker {
     const error = redact(err instanceof Error ? err.message : String(err)).text.slice(0, ERROR_CHARS);
     const dead = events.filter((e) => err instanceof PermanentError || e.attempts >= max);
     const retry = events.filter((e) => !dead.includes(e));
-    const about = { session: lease.sessionId, kind: events[0]!.kind, err: error };
+    /** A line for each event, in its flow. */
+    const each = (of: InboxEvent[], say: (about: object) => void) =>
+      of.forEach((e) => inFlow(e, () => say({ session: lease.sessionId, kind: e.kind, err: error, events: [e.id] })));
     const record = (tell: boolean) =>
       db.transaction(async (tx) => {
         if (retry.length) {
@@ -332,7 +336,7 @@ export class InboxWorker {
         }
         if (dead.length) {
           await inbox.fail(tx, lease, dead.map((e) => e.id), { error });
-          if (tell) await handler?.dead?.(tx, dead, error);
+          if (tell) for (const e of dead) await inFlow(e, () => handler?.dead?.(tx, [e], error));
         }
       });
     try {
@@ -341,17 +345,17 @@ export class InboxWorker {
         const passing = e instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((e as { code?: string }).code ?? "");
         if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing && dead.every((d) => d.attempts <= max + NOTICE_EXTRA))) throw e;
         // A broken notice must not keep the events alive for good.
-        log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events");
+        each(dead, (about) => log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events"));
         await record(false);
       });
     } catch (e) {
-      log.warn({ ...about, cause: (e as Error).message }, "inbox: a failure was not recorded; the events will run again");
+      each(events, (about) => log.warn({ ...about, cause: (e as Error).message }, "inbox: a failure was not recorded; the events will run again"));
       return false;
     }
     this.retries += retry.length;
     this.deadLettered += dead.length;
-    if (retry.length) log.warn({ ...about, events: retry.map((e) => e.id) }, "inbox: events will be retried");
-    if (dead.length) log.error({ ...about, events: dead.map((e) => e.id) }, "inbox: events are dead");
+    each(retry, (about) => log.warn(about, "inbox: events will be retried"));
+    each(dead, (about) => log.error(about, "inbox: events are dead"));
     return true;
   }
 

@@ -1,7 +1,8 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodeChanges } from "../src/code-changes/index.js";
+import { mergeRequestFlow } from "../src/code-changes/store.js";
 import { codeChangesSchema } from "../src/config/code-changes.js";
 import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
@@ -9,6 +10,7 @@ import { PgInbox } from "../src/inbox/pg.js";
 import { GitlabError } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
+import { flow, inFlow } from "../src/sessions/cause.js";
 import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
@@ -183,6 +185,30 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     await m.changes.checkPipelines();
     expect(await jobSpecs()).toHaveLength(3);
     expect((await replies()).at(-1)).toContain("after 2 automatic fixes");
+  });
+
+  it("fixes a failed pipeline in the flow of the request", async () => {
+    const m = setup();
+    const flowId = randomUUID();
+    await inFlow({ flowId }, () => m.changes.request(task(), [], slack("public")));
+    await inFlow({ flowId }, () => run(m));
+    expect(await tx((t) => mergeRequestFlow(t, "group/app", 7))).toBe(flowId);
+    expect(await tx((t) => mergeRequestFlow(t, "group/app", 8))).toBeUndefined();
+    // A check that fails says so there too.
+    const { mergeRequest } = m.api;
+    m.api.mergeRequest = async () => {
+      throw new Error("down");
+    };
+    const seen: unknown[] = [];
+    const warn = vi.spyOn(quiet, "warn").mockImplementation(() => void seen.push(flow.getStore()));
+    await m.changes.checkPipelines();
+    warn.mockRestore();
+    expect(seen).toEqual([flowId]);
+    m.api.mergeRequest = mergeRequest;
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    expect(await rows("SELECT flow_id FROM workspace_jobs")).toEqual([{ flow_id: flowId }, { flow_id: flowId }]);
+    expect(await rows("SELECT DISTINCT flow_id FROM reply_outbox")).toEqual([{ flow_id: flowId }]);
   });
 
   it("answers a redelivered comment as it did the first time", async () => {

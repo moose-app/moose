@@ -21,6 +21,7 @@ import { gitlabReplySender } from "../src/replies/gitlab.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { createReview, PIPELINE_WAIT_MS, PLAN_WAIT_MS } from "../src/review/index.js";
 import { incidentsNaming } from "../src/review/store.js";
+import { inFlow } from "../src/sessions/cause.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 
@@ -68,7 +69,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
   });
 
   /** Moose with a GitLab of merge requests that each add app.py. */
-  function setup(o: { mode?: string; visibility?: string; github?: boolean; projects?: string[]; commands?: string[] } = {}) {
+  function setup(o: { mode?: string; visibility?: string; github?: boolean; projects?: string[]; commands?: string[]; recordFlow?: string } = {}) {
     const gl = {
       content: V1,
       head: "a".repeat(40),
@@ -130,6 +131,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       sessions,
       outbox,
       mayWrite: async () => gl.writes,
+      recordFlow: async () => o.recordFlow,
       catalog: { byRepo: () => ({ matched: true, service: { name: "billing", team: "team-billing" } }) },
       log: quiet,
     });
@@ -254,6 +256,38 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     await s.run([finding("SQL injection", 2, 4)]);
     expect(await s.states()).toEqual(["SQL injection:undelivered"]);
     expect(s.summary()).toContain("SQL injection");
+  });
+
+  it("reviews new commits in the flow of Moose's record of the merge request, else in one of their own", async () => {
+    const record = randomUUID();
+    const flows = async () => (await rows<{ flow_id: string }>("SELECT DISTINCT flow_id FROM (SELECT flow_id FROM workspace_jobs UNION ALL SELECT flow_id FROM reply_outbox) x")).map((r) => r.flow_id);
+    await setup({ recordFlow: record }).push();
+    expect(await flows()).toEqual([record]);
+    await rows("TRUNCATE merge_reviews, workspace_jobs, reply_outbox");
+    // GitHub's are no record of Moose's.
+    await setup({ recordFlow: record, github: true }).push();
+    const own = await flows();
+    expect(own).toEqual([expect.any(String)]);
+    expect(own).not.toEqual([record]);
+  });
+
+  it("says what became of a replaced run in that run's flow", async () => {
+    const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()];
+    const s = setup({ mode: "manual", commands: ["improve"] });
+    await inFlow({ flowId: first }, () => s.improve());
+    await inFlow({ flowId: second }, () => s.ask());
+    s.gl.head = "b".repeat(40);
+    // No status line of the new run takes the old one's place.
+    s.gl.writes = false;
+    await inFlow({ flowId: third }, () => s.ask("later"));
+    const said = await rows<{ key: string; flow_id: string }>("SELECT split_part(idempotency_key, ':', 1) AS key, flow_id FROM reply_outbox ORDER BY seq");
+    expect(said).toEqual([
+      { key: "improve-end", flow_id: first },
+      { key: "review-status", flow_id: second },
+      { key: "review-skip", flow_id: second },
+      { key: "review-status", flow_id: third },
+      { key: "review-ended", flow_id: second },
+    ]);
   });
 
   it("answers everyone who asked, once", async () => {

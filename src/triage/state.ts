@@ -39,6 +39,8 @@ export interface BurstMember {
   channel: string;
   groupKey: string;
   labels: Record<string, string>;
+  /** Its event's flow (src/sessions/cause.ts). */
+  flowId?: string;
   /** With the session log: to triage it alone if the burst's triage is stopped. */
   alert?: AlertEvent;
 }

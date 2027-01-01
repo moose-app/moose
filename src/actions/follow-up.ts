@@ -3,6 +3,7 @@ import { RESTARTED } from "../action-executor/protocol.js";
 import { pgTx } from "../db/index.js";
 import { poll, type Poller } from "../db/poll.js";
 import { redact } from "../integrations/redact.js";
+import { inFlow } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { esc } from "../integrations/mrkdwn.js";
@@ -98,11 +99,16 @@ export class FollowUps {
       return false;
     }
     const a = (await this.o.db.transaction((tx) => this.store.get(tx, d.id)))!;
+    await inFlow(a, () => this.check(d, a));
+    return true;
+  }
+
+  private async check(d: Due, a: Action): Promise<void> {
     // Refused before any write: there is nothing to check. An executor not yet upgraded does not say it restarted
     // when the rollout passed its progress deadline.
     if (d.event === "failed" && !d.detail?.startsWith(RESTARTED) && d.detail !== "the rollout passed its progress deadline") {
       await this.o.db.transaction((tx) => this.done(tx, d, 2, null));
-      return true;
+      return;
     }
     const first = d.checks === 0;
     const [cluster, alert] = await Promise.all([
@@ -119,7 +125,7 @@ export class FollowUps {
         await this.o.cards.post(a.channel, a.threadTs ?? a.cardTs ?? undefined, this.message(d, a, seen, cluster, alert, !!got));
       } catch (err) {
         this.o.log.error({ err, actionId: a.id, tries: d.tries }, "action check not posted");
-        if (d.tries < MAX_TRIES) return true;
+        if (d.tries < MAX_TRIES) return;
         told = "; its message could not be posted";
       }
     }
@@ -131,7 +137,6 @@ export class FollowUps {
       await step(a, first ? "verified" : "rechecked", "moose", redact(`${detail}${changed ? "" : "; unchanged"}${told}`).text.slice(0, 1000));
     });
     this.o.log.info({ actionId: a.id, check: d.checks + 1, ...seen, changed }, "action checked");
-    return true;
   }
 
   private message(d: Due, a: Action, seen: Seen, cluster: ClusterCheck, alert: AlertCheck, got: boolean): Card {

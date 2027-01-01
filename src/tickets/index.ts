@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import { poll, type Poller } from "../db/poll.js";
 import { JiraError, safeParts, safeText, type JiraApi } from "../integrations/jira.js";
+import { inFlow } from "../sessions/cause.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { WriteRefused } from "../write-controls/gate.js";
 import { PgTickets, type Issue, type Leased, type NewTicket } from "./store.js";
@@ -99,7 +100,7 @@ export class Tickets {
     const sources = Object.keys(this.o.settled);
     if (!sources.length) return false;
     const due = await this.o.db.transaction((tx) => this.store.claim(tx, sources, AT_ONCE, LEASE_MS));
-    await Promise.all(due.map((t) => this.run(t, stopped).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends"))));
+    await Promise.all(due.map((t) => inFlow(t, () => this.run(t, stopped).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends")))));
     return due.length > 0;
   }
 

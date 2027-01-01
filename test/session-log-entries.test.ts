@@ -251,6 +251,10 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
         ["1796549785.000001", "triaged"],
         ["1796549786.000001", "triaged"],
       ]);
+      // Each triage and reply is in its own alert's flow, whichever event brought it about.
+      const own = "(SELECT id FROM inbox_events WHERE payload::text LIKE '%' || t.ts || '%')";
+      for (const from of ["(SELECT flow_id, target->>'threadTs' AS ts FROM reply_outbox)", "(SELECT flow_id, split_part(k, ':', 4) AS ts FROM runs, unnest(keys) k WHERE k LIKE 'slack:%')"])
+        expect(await sql(url, `SELECT DISTINCT ts, flow_id = ${own} AS own FROM ${from} t ORDER BY ts`)).toEqual([ALERT_TS, "1796549785.000001", "1796549786.000001"].map((ts) => ({ ts, own: true })));
       // The alert's next firing leads a burst of its own.
       await p.alert("Ev4", "1796549787.000001", other(4));
       await idle();

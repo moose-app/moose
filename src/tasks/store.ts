@@ -1,6 +1,7 @@
 import type { PgInbox } from "../inbox/pg.js";
 import { redact } from "../integrations/redact.js";
 import { pgTx } from "../db/index.js";
+import { inFlow } from "../sessions/cause.js";
 import { PgSessions } from "../sessions/pg.js";
 import { mayQuote, type Audience } from "../sessions/visibility.js";
 import type { Json, Tx } from "../store/index.js";
@@ -405,7 +406,7 @@ export class PgTasks {
     if (!event && last && (last.state === "failed" || last.state === "cancelled")) {
       const job = (await this.d.jobs.get(tx, last.id))!;
       try {
-        const added = await this.d.jobs.enqueue(tx, { idempotencyKey: `retry:${job.id}`, sessionId: job.sessionId, kind: job.kind, spec: job.spec });
+        const added = await inFlow(job, () => this.d.jobs.enqueue(tx, { idempotencyKey: `retry:${job.id}`, sessionId: job.sessionId, kind: job.kind, spec: job.spec }));
         again = { job: added.id };
       } catch (err) {
         if (!(err instanceof JobActive)) throw err;

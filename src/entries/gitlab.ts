@@ -9,7 +9,7 @@ import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } f
 import { PermanentError, type Handler } from "../inbox/worker.js";
 import { answerLang } from "../lang.js";
 import type { GitlabBody, GitlabTarget } from "../replies/gitlab.js";
-import { cause, SessionErased, type Cause } from "../sessions/cause.js";
+import { cause, inFlow, SessionErased, type Cause } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { membersOf } from "../sessions/places.js";
 import type { Audience } from "../sessions/visibility.js";
@@ -55,6 +55,8 @@ export interface GitlabEntryOptions {
   /** With sessionLog.enabled: commands are written there. */
   sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
+  /** The flow of Moose's own record of the merge request: its comments belong to it. None: each comment starts one. */
+  recordFlow?: (tx: Tx, project: string, iid: number) => Promise<string | undefined>;
   /** `@bot fix` (src/code-changes/); without it such a comment is a question. Returns the reply. */
   fix?: (c: { project: string; iid: number; note: GitlabNote; discussion: GitlabDiscussion }) => Promise<string>;
   /** Reviews (src/review/): `@bot review`, and ratings of their comments. Undefined: answered as without them. */
@@ -91,7 +93,9 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
   async function store(ref: NoteRef, via: "webhook" | "reconcile"): Promise<void> {
     const added = await db.transaction(async (tx) => {
       const { sessionId } = await o.sessions.resolve(tx, sessionKey.gitlabMr(host, ref.project, ref.iid));
-      return o.inbox.add(tx, { source: "gitlab", dedupeKey: `${host}:note:${ref.noteId}`, sessionId, kind: GITLAB_EVENT, payload: { ...ref } });
+      const flowId = await o.recordFlow?.(tx, ref.project, ref.iid);
+      const add = () => o.inbox.add(tx, { source: "gitlab", dedupeKey: `${host}:note:${ref.noteId}`, sessionId, kind: GITLAB_EVENT, payload: { ...ref } });
+      return flowId ? inFlow({ flowId }, add) : add();
     });
     if (added.duplicate) return;
     counts[via]++;
@@ -361,7 +365,7 @@ export function commentHandler<Ref>(o: {
         try {
           const ref = e.payload as unknown as Ref;
           const asked: Cause = { keys: [o.key(ref)], at: e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
-          const reply = await cause.run(asked, () => o.answer(ref, sessionId));
+          const reply = await inFlow(e, () => cause.run(asked, () => o.answer(ref, sessionId)));
           await complete([e], reply && ((tx) => o.outbox.add(tx, reply)));
         } catch (err) {
           failures.push(err);

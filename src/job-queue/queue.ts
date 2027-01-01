@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import type { z } from "zod";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "../entries/http.js";
 import { DatabaseUnavailable } from "../db/tx.js";
+import { inFlow } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { Inbox } from "../store/inbox.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
@@ -54,8 +55,8 @@ export interface JobQueueOptions {
 }
 
 /** The event that wakes a job's session: in the transaction that ends the job. */
-export const jobEnded = (inbox: Inbox, tx: Tx, job: Pick<Job, "id" | "sessionId">) =>
-  inbox.add(tx, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } });
+export const jobEnded = (inbox: Inbox, tx: Tx, job: Pick<Job, "id" | "sessionId"> & { flowId?: string | null }) =>
+  inFlow(job, () => inbox.add(tx, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } }));
 
 export function createJobQueue(o: JobQueueOptions) {
   const { jobs, log, leaseMs = LEASE_MS, graceMs = GRACE_MS, outageMs = GRACE_MS } = o;
@@ -98,7 +99,7 @@ export function createJobQueue(o: JobQueueOptions) {
       for (const job of failed) await wake(tx, job);
       return failed;
     });
-    for (const j of lost) log.warn({ jobId: j.id, kind: j.kind, runner: j.runnerId, attempts: j.attempts }, "job failed: its runner was lost");
+    for (const j of lost) inFlow(j, () => log.warn({ jobId: j.id, kind: j.kind, runner: j.runnerId, attempts: j.attempts }, "job failed: its runner was lost"));
   }
 
   function authenticate(authorization: string | undefined): string | undefined {
@@ -142,7 +143,7 @@ export function createJobQueue(o: JobQueueOptions) {
       const got = await takeover(async (tx) => ((await o.mayClaim(tx)) ? jobs.claim(tx, { kind, runnerId: runner, ttlMs: leaseMs, hosts: o.runners[runner]!.hosts }) : undefined));
       if (got) {
         const { job, lease } = got;
-        log.info({ jobId: job.id, kind, runner, attempt: job.attempts }, "job claimed");
+        inFlow(job, () => log.info({ jobId: job.id, kind, runner, attempt: job.attempts }, "job claimed"));
         return { job: { id: job.id, kind: job.kind, spec: job.spec, attempt: job.attempts }, lease: { epoch: lease.epoch }, heartbeatSec: o.heartbeatSec ?? HEARTBEAT_SEC };
       }
       if (Date.now() >= until) return { job: null };
@@ -210,7 +211,7 @@ export function createJobQueue(o: JobQueueOptions) {
         return sendJson(res, reply);
       }
       const done = await complete(name, id, req, res);
-      log.info({ jobId: id, runner, state: done.state }, "job completed");
+      inFlow(done, () => log.info({ jobId: id, runner, state: done.state }, "job completed"));
       sendJson(res, { state: done.state, result: done.result });
     } catch (err) {
       if (res.destroyed) return;

@@ -26,6 +26,7 @@ import { PgSessions, type NewEntry } from "../../src/sessions/pg.js";
 import { Places } from "../../src/sessions/places.js";
 import type { Transactor, Tx } from "../../src/store/index.js";
 import type { Notifier, Task } from "../../src/task.js";
+import { PgIncidents } from "../../src/triage/incidents.js";
 import type { TriageOutput } from "../../src/triage/output.js";
 import { TriageService } from "../../src/triage/service.js";
 import { triageSlack, type TriageWebApi } from "../../src/triage/slack.js";
@@ -71,6 +72,10 @@ export interface PodOptions {
   allowedUsers?: string[];
   burst?: { windowSec: number; quietSec: number };
   store?: ArtifactStore;
+  /** With `triage.grouping`. */
+  grouping?: boolean;
+  /** The runs that end without an answer. */
+  fails?: (input: RunInput) => boolean;
   /** Edits of a triage's final answer never end. */
   stuckAtFinal?: boolean;
   /** With the session log. */
@@ -158,7 +163,7 @@ mcp: { servers: [{ name: o2, url: "http://o2.example.com/mcp", allowTools: [Sear
 skillPacks: { packs: [p] }
 o2Gateway: { enabled: true }
 agent: { entries: { triage: [p] } }
-triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }, channels: [C1], platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }], burst: ${o.burst ? JSON.stringify(o.burst) : "{ enabled: false }"} }
+triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }, channels: [C1], platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }], burst: ${o.burst ? JSON.stringify(o.burst) : "{ enabled: false, quietSec: 0 }"}, grouping: { enabled: ${!!o.grouping} } }
 `);
 
   const slack = {
@@ -183,7 +188,8 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
       const id = `run${++runCount}`;
       inputs.push(input);
       input.annotateTool?.({ id: "q1", name: "o2__SearchSQL", args: { request_body: { query: { sql: 'SELECT 1 FROM "t"', start_time: 1, end_time: 2 } } }, isError: false });
-      const result: RunResult = { id, sessionId: input.sessionId, state: "done", answer: `answer to ${input.question.slice(0, 40)}`, ...(input.outputSchema && { output: out(`summary from ${input.phase}`) }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
+      const failed = !!o.fails?.(input);
+      const result: RunResult = { id, sessionId: input.sessionId, state: failed ? "failed" : "done", answer: failed ? "" : `answer to ${input.question.slice(0, 40)}`, ...(input.outputSchema && !failed && { output: out(`summary from ${input.phase}`) }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
       if (mode === "hang") said("running");
       return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: mode === "hang" ? new Promise(() => {}) : Promise.resolve(o.during?.(input)).then(() => result) } as unknown as RunHandle };
     },
@@ -240,7 +246,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);
   (slackEntry.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: BOT, botId: "B1", botToken: "xoxb-1", teamId: "T1" });
-  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.store && { store: o.store }), sessionLog, log: silent });
+  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.grouping && { incidents: new PgIncidents(db, new PgSessions()) }), ...(o.store && { store: o.store }), sessionLog, log: silent });
   durable.worker.start();
 
   const send = async (eventId: string, event: Record<string, unknown>) => {
@@ -262,6 +268,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
       Object.assign(slackEntry.app.client.chat, { postMessage: async (a: { thread_ts?: string; text: string }) => (seen(a), { ts: "1.000001" }) });
     },
     durable,
+    triage,
     routed,
     sessionLog: sessionLog!,
     /** What each run was given. */

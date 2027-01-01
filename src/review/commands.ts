@@ -8,6 +8,7 @@ import { redact } from "../integrations/redact.js";
 import { commandJobSpecSchema, GRACE_MS, type CommandJobSpec } from "../job-queue/protocol.js";
 import { answerLang, type AnswerLang } from "../lang.js";
 import type { GitlabTarget } from "../replies/gitlab.js";
+import { inFlow } from "../sessions/cause.js";
 import { PURGE_BATCH, RETENTION_DAYS } from "../sessions/pg.js";
 import type { Tx } from "../store/index.js";
 import { MAX_JOB_ATTEMPTS, type Job } from "../store/jobs.js";
@@ -277,9 +278,11 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
       const text: Text = (await o.mayWrite(tx))
         ? ["No runner took your question within 15 minutes, so I cancelled it. Ask again later.", "15 分钟内没有执行器接手这个问题，已取消，请稍后再问。"]
         : ["Writes are stopped or frozen, so your question did not run and I cancelled it. Ask again afterwards.", "当前写操作已停止或冻结，问题没有执行，已取消。解除后请重新提问。"];
-      await notice(tx, found.job, found.spec, text);
+      await inFlow(found.job, async () => {
+        await notice(tx, found.job, found.spec, text);
+        log.warn({ jobId: id }, "command cancelled: no runner took it");
+      });
       counts.failed++;
-      log.warn({ jobId: id }, "command cancelled: no runner took it");
       return true;
     });
     // One in a transaction: cancelling locks the sessions that hear of it, and those of several could deadlock with a merge.

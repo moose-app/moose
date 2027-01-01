@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import { poll } from "../db/poll.js";
+import { flow, inFlow } from "../sessions/cause.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { ChannelRoom, ClaimedReply, Receipt, ReplyOutbox } from "../store/replies.js";
 import { KeyTaken, type Sessions } from "../store/sessions.js";
@@ -233,7 +234,7 @@ export function replyDelivery(o: DeliveryOptions, delivered?: () => void): Deliv
         const claimed = limit > 0 ? await claim(limit) : [];
         // Not awaited: a slow channel holds up no other.
         return claimed.map((c) => {
-          const p = one(c, stopped).finally(() => {
+          const p = inFlow(c, () => one(c, stopped)).finally(() => {
             running.delete(p);
             delivered?.();
           });
@@ -267,7 +268,8 @@ export function startDelivery(o: DeliveryOptions): { wake(): void; stop(timeoutM
   };
   const poller = poll("reply delivery", POLL_MS, tick, o.log);
   const wake = () => {
-    if (!stopping) void claim();
+    // It goes on for others: not in the flow of whoever wakes it.
+    if (!stopping) flow.exit(() => void claim());
   };
   /** One claim of `wake` at a time, and one more for what was written meanwhile. */
   let waking = false;

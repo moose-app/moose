@@ -43,6 +43,8 @@ export interface ClaimedReply {
   lease: ReplyLease;
   /** An earlier claim ended with no outcome: look for the marker before posting, and report `unknown` if unsure. */
   maybeSent: boolean;
+  /** The flow it was written in, if any. Not on `reply`, which goes to the sender. */
+  flowId?: string;
 }
 
 export interface ChannelRoom {

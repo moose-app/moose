@@ -18,7 +18,7 @@ import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { MAX_JOB_ATTEMPTS } from "../src/store/jobs.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
-import { cause, SessionErased } from "../src/sessions/cause.js";
+import { cause, inFlow, SessionErased } from "../src/sessions/cause.js";
 import type { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
@@ -187,7 +187,8 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       await sql("UPDATE inbox_events SET created_at = now() - interval '25 hours'");
       expect(await erase(thread)).toEqual({ entries: 1 });
       // One that no runner takes does not keep it for good.
-      const { id: waiting } = await enqueue(own, { kind: "review", spec: { project: "g/p", iid: 7, headSha: SHA, context: "x", minConfidence: 5 } });
+      const flowId = randomUUID();
+      const { id: waiting } = await inFlow({ flowId }, () => enqueue(own, { kind: "review", spec: { project: "g/p", iid: 7, headSha: SHA, context: "x", minConfidence: 5 } }));
       expect(await erase(thread)).toEqual({ refused: "job" });
       await sql("ALTER TABLE workspace_jobs DISABLE TRIGGER USER");
       await sql("UPDATE workspace_jobs SET changed_at = now() - interval '61 minutes'");
@@ -205,7 +206,7 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       expect(await erase(thread)).toEqual({ entries: 1 });
       expect((await tx((t) => jobs.get(t, waiting)))!.state).toBe("failed");
       // Its handler tells whoever waits for it.
-      expect(await sql("SELECT kind, session_id, payload FROM inbox_events")).toEqual([{ kind: "job_done", session_id: own, payload: { jobId: waiting } }]);
+      expect(await sql("SELECT kind, session_id, payload, flow_id FROM inbox_events")).toEqual([{ kind: "job_done", session_id: own, payload: { jobId: waiting }, flow_id: flowId }]);
       // With code changes switched off, nothing would take the event, and the thread's next messages would wait behind it.
       await sql("DELETE FROM inbox_events");
       const left = await enqueue(sessionId);

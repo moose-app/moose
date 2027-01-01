@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { replyDelivery, startDelivery, type DeliveryOptions } from "../src/replies/delivery.js";
 import { MARKER_EVENT, slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
+import { flow, inFlow } from "../src/sessions/cause.js";
 import { KeyTaken, sessionKey } from "../src/store/sessions.js";
 import type { NewReply } from "../src/store/replies.js";
 import { MemoryDatabase, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
@@ -346,6 +347,22 @@ describe("reply delivery", () => {
     await to("C6", "1.0");
     running.wake();
     await vi.waitFor(() => expect(s.slack.posted.map((m) => m.channel)).toContain("C6"), { timeout: 500, interval: 10 });
+    await running.stop(1000);
+  });
+
+  it("posts a reply, and logs its failure, in the reply's flow, not in that of what woke it", async () => {
+    const s = await setup({ leaseMs: 5000 });
+    const flowId = randomUUID();
+    await inFlow({ flowId }, () => s.add());
+    const lines: unknown[] = [];
+    const seen: unknown[] = [];
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = (a) => (seen.push(flow.getStore()), post(a));
+    s.slack.fail = platform("channel_not_found");
+    const running = startDelivery({ ...s.options(), log: { ...log, error: (_: unknown, msg: string) => void lines.push([msg, flow.getStore()]) } as never });
+    inFlow({ flowId: randomUUID() }, () => running.wake());
+    await vi.waitFor(() => expect(lines).toEqual([["reply not sent", flowId]]));
+    expect(seen).toEqual([flowId]);
     await running.stop(1000);
   });
 

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { inFlow } from "../../src/sessions/cause.js";
 import { LeaseLost, type Transactor, type Tx } from "../../src/store/index.js";
 import type { Inbox, NewEvent } from "../../src/store/inbox.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type JobLease, type NewJob, type WorkspaceJobs } from "../../src/store/jobs.js";
@@ -46,6 +47,17 @@ export function inboxContract(make: Make<Inbox>) {
       expect(results.filter((r) => !r.duplicate)).toHaveLength(1);
       expect(new Set(results.map((r) => r.id)).size).toBe(1);
       expect((await run((s, tx) => claim(s, tx)))!.events).toHaveLength(1);
+    });
+
+    it("starts a flow with an event, unless one is handled", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      const first = await run((s, tx) => s.add(tx, event(session, "1")));
+      await inFlow({ flowId: first.id }, () => run((s, tx) => s.add(tx, event(session, "2"))));
+      await inFlow({}, () => run((s, tx) => s.add(tx, event(session, "3"))));
+      // Delivered again, in another flow: it stays as it is.
+      await inFlow({ flowId: randomUUID() }, () => run((s, tx) => s.add(tx, event(session, "1"))));
+      expect((await run((s, tx) => claim(s, tx)))!.events.map((e) => e.flowId)).toEqual([first.id, first.id, undefined]);
     });
 
     it("gives each session to one worker, with all its events in order", async () => {
@@ -290,6 +302,16 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(claims.every((c) => !c.maybeSent)).toBe(true);
     });
 
+    it("names the flow a reply was written in with its claim, not on the reply", async () => {
+      const { run } = await open(make);
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => run((s, tx) => s.add(tx, reply(randomUUID()))));
+      await run((s, tx) => s.add(tx, reply(randomUUID())));
+      const claims = await run((s, tx) => claim(s, tx));
+      expect(claims.map((c) => c.flowId)).toEqual([flowId, undefined]);
+      expect(JSON.stringify(claims.map((c) => c.reply))).not.toContain(flowId);
+    });
+
     it("renews a claim, and tells a worker that lost it before it posts", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.add(tx, reply(randomUUID())));
@@ -463,6 +485,15 @@ export function timersContract(make: Make<Timers>) {
       expect(await run((s, tx) => s.pending(tx, session))).toHaveLength(1);
     });
 
+    it("keeps the flow a timer was scheduled in", async () => {
+      const { run } = await open(make);
+      const flowId = randomUUID();
+      const add = () => run((s, tx) => s.schedule(tx, timer(randomUUID(), ago(1000))));
+      await inFlow({ flowId }, add);
+      await add();
+      expect((await run((s, tx) => s.fire(tx, 10))).map((t) => t.flowId).sort()).toEqual([flowId, undefined]);
+    });
+
     it("leaves a timer pending when the transaction that fired it throws", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.schedule(tx, timer(randomUUID(), ago(1000))));
@@ -510,6 +541,16 @@ export function workspaceJobsContract(make: Make<WorkspaceJobs>) {
       });
       expect((await run((s, tx) => s.list(tx, session))).map((j) => j.state)).toEqual(["cancelled", "queued", "queued"]);
       expect((await run((s, tx) => claim(s, tx)))!.job.id).toBe(next.id);
+    });
+
+    it("keeps the flow a job was enqueued in", async () => {
+      const { run } = await open(make);
+      const flowId = randomUUID();
+      const { id } = await inFlow({ flowId }, () => run((s, tx) => s.enqueue(tx, job(randomUUID()))));
+      const other = await run((s, tx) => s.enqueue(tx, job(randomUUID())));
+      expect((await run((s, tx) => s.get(tx, id)))!.flowId).toBe(flowId);
+      expect(await run((s, tx) => s.get(tx, other.id))).not.toHaveProperty("flowId");
+      expect((await run((s, tx) => claim(s, tx)))!.job.flowId).toBe(flowId);
     });
 
     it("gives each job to one runner of its kind", async () => {

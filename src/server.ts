@@ -9,6 +9,7 @@ import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.
 import { createWaker, wakeHandler, wakeKind } from "./app/wake.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createCodeChanges, JOB_DONE } from "./code-changes/index.js";
+import { mergeRequestFlow } from "./code-changes/store.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
 import { inputBudgetTokens, llmConfigured, type Config } from "./config/index.js";
@@ -386,6 +387,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           sessions: new PgSessions(),
           outbox: new PgReplyOutbox(),
           mayWrite: writeControls!.mayClaim,
+          recordFlow: mergeRequestFlow,
           ...(catalog && { catalog }),
           ...(jira && { jira }),
           log,
@@ -644,6 +646,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       inbox: inbox!.inbox,
       sessions: new PgSessions(),
       outbox: new PgReplyOutbox(),
+      recordFlow: mergeRequestFlow,
       sessionLog,
       log,
       ...(codeChanges && { fix: codeChanges.fix }),

@@ -14,6 +14,7 @@ import { loadConfig } from "../src/config/index.js";
 import { routerFor } from "./router-fakes.js";
 import type { CodeSkill, SkillContext } from "../src/skills/types.js";
 import type { Task } from "../src/task.js";
+import { inFlow } from "../src/sessions/cause.js";
 import { messageText, thinkingChars } from "../src/agent/message.js";
 import { ReportingExporter, startTelemetry, telemetryResource, tracingEnabled } from "../src/telemetry/index.js";
 
@@ -49,6 +50,16 @@ const tracedAgentStream = (inner: ReturnType<typeof scripted>, o: { captureConte
       return (m) => endChatSpan(span, { msg: m as never, captureContent: o.captureContent });
     },
   });
+
+describe("the flow", () => {
+  beforeEach(() => exporter.reset());
+  it("is on the spans of what is handled, and on no other", async () => {
+    await inFlow({ flowId: "flow-1" }, () => inSpan("one", {}, async () => inSpan("inner", {}, async () => {})));
+    await inFlow({}, () => inSpan("none", {}, async () => {}));
+    await inSpan("outside", {}, async () => {});
+    expect(Object.fromEntries((await flushed()).map((s) => [s.name, s.attributes["moose.flow_id"]]))).toEqual({ one: "flow-1", inner: "flow-1", none: undefined, outside: undefined });
+  });
+});
 
 describe("telemetry config", () => {
   it("is on only when an OTLP endpoint is set and the SDK is not disabled", () => {

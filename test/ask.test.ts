@@ -487,6 +487,8 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
     await s.work();
     expect(await s.queued()).toMatchObject([{ state: "cancelled" }]);
     expect(s.replies(c).at(-1)).toContain("No runner took your question");
+    // All in the comment's flow, this too.
+    expect(await rows("SELECT DISTINCT flow_id = (SELECT id FROM inbox_events) AS same FROM reply_outbox")).toEqual([{ same: true }]);
     const again = await s.say("@moose ask why?");
     await s.work();
     expect(s.replies(again)).toEqual([expect.stringContaining("I will answer here")]);

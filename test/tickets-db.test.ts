@@ -7,6 +7,7 @@ import { HttpJiraClient, type JiraApi, type JiraPart } from "../src/integrations
 import { replyDelivery } from "../src/replies/delivery.js";
 import { jiraReplySender, jiraTarget } from "../src/replies/jira.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
+import { flow, inFlow } from "../src/sessions/cause.js";
 import { Tickets, type OnSettled, type Settled, type TicketsOptions } from "../src/tickets/index.js";
 import type { NewTicket } from "../src/tickets/store.js";
 import { createGate, gateJira } from "../src/write-controls/gate.js";
@@ -100,6 +101,28 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       const [a, b] = await rows();
       expect(a!.key).toBe(b!.key);
       expect(a!.key).not.toContain("expired_soon");
+    });
+
+    it("is written and told of in the flow that first asked", async () => {
+      const [first, later] = [randomUUID(), randomUUID()];
+      await inFlow({ flowId: first }, () => request());
+      await sql("UPDATE tickets SET state = 'failed'");
+      await inFlow({ flowId: later }, () => request());
+      const seen: unknown[] = [];
+      expect(await worker({ settled: { test: async () => void seen.push(flow.getStore()) } }).runDue()).toBe(true);
+      expect(seen).toEqual([first]);
+      expect((await row())!.flow_id).toBe(first);
+    });
+
+    it("has a failure to save its outcome logged in its flow", async () => {
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => request());
+      const seen: unknown[] = [];
+      const broken = async () => {
+        throw new Error("down");
+      };
+      await worker({ settled: { test: broken }, log: { info: () => {}, warn: () => {}, error: (_: unknown, msg: string) => void seen.push([msg, flow.getStore()]) } as never }).runDue();
+      expect(seen).toEqual([[expect.stringContaining("outcome not saved"), flowId]]);
     });
 
     it("is left to a replica that can tell its caller", async () => {

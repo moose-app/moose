@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pino } from "pino";
@@ -14,6 +14,7 @@ import { Database, pgTx } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
+import { inFlow } from "../src/sessions/cause.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 import { MemoryDatabase, MemoryInbox, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
@@ -180,6 +181,14 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     await vi.waitFor(async () => expect(await rows("SELECT body FROM reply_outbox")).toHaveLength(1), 5000);
     await worker.drain(1000);
     expect((await rows<{ body: { text: string } }>("SELECT body FROM reply_outbox"))[0]!.body.text).toContain("It is the quota.");
+  });
+
+  it("wakes the thread in the flow that asked", async () => {
+    const { o } = options(async () => ({ state: "completed", taskId: "t1", text: "x", files: 0 }));
+    const flowId = randomUUID();
+    await inFlow({ flowId }, () => add());
+    await checkLateTasks(o);
+    expect(await rows("SELECT flow_id FROM inbox_events")).toEqual([{ flow_id: flowId }]);
   });
 
   it("leaves the run time to say that the answer follows", async () => {

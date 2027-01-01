@@ -33,6 +33,8 @@ export interface Job extends NewJob {
   createdAt: Date;
   runnerId?: string;
   result?: Json;
+  /** The flow it was enqueued in, if any. */
+  flowId?: string;
 }
 
 export interface JobLease {

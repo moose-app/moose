@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type { ReviewConfig } from "../config/review.js";
 import { pgTx } from "../db/index.js";
@@ -11,6 +12,7 @@ import { redact } from "../integrations/redact.js";
 import { reviewJobSpecSchema, type ReviewJobSpec } from "../job-queue/protocol.js";
 import { answerLang, type AnswerLang } from "../lang.js";
 import { marker, type GitlabBody, type GitlabTarget } from "../replies/gitlab.js";
+import { inFlow } from "../sessions/cause.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { JobActive, type Job, type WorkspaceJobs } from "../store/jobs.js";
 import type { Reply, ReplyOutbox } from "../store/replies.js";
@@ -57,6 +59,8 @@ export interface ReviewOptions {
   outbox: Pick<ReplyOutbox, "add" | "list">;
   /** False under a `writes` stop or a change freeze. */
   mayWrite: (tx: Tx) => Promise<boolean>;
+  /** The flow of Moose's own record of a GitLab merge request: what new commits lead to belongs to it. */
+  recordFlow?: (tx: Tx, project: string, iid: number) => Promise<string | undefined>;
   catalog?: ContextSources["catalog"];
   jira?: ContextSources["jira"];
   log: Pick<Logger, "info" | "warn" | "error">;
@@ -184,7 +188,7 @@ export function createReview(o: ReviewOptions) {
         ? ["可一键应用的修改会在评审评论中给出。", "its comments carry the fixes it finds."]
         : ["这里不发布评审，因此不会有评论。", "reviews are not posted here, so no comments will follow."];
       const text = ask.lang === "zh" ? `代码评审已开始，替代了这次 \`improve\`：${then[0]}` : `A code review started and replaced this \`improve\` run: ${then[1]}`;
-      await answer(tx, `improve-end:${job.id}`, job, at, ask, text);
+      await inFlow(job, () => answer(tx, `improve-end:${job.id}`, job, at, ask, text));
       taken.push(ask);
     }
     return taken;
@@ -277,7 +281,7 @@ export function createReview(o: ReviewOptions) {
       }
       if (running) {
         await jobs.cancel(tx, running.id);
-        await unsent(tx, earlier!, running.id, "a later review replaced this run");
+        await inFlow(running, () => unsent(tx, earlier!, running.id, "a later review replaced this run"));
       }
       const askers = waiting(await supersede(tx, sessionId, req));
       // Automatic runs are told apart by the run they follow: a head pushed again is reviewed again.
@@ -299,7 +303,7 @@ export function createReview(o: ReviewOptions) {
       await putReview(tx, review);
       // The new run's status line takes the old one's place; without one, the old one is closed.
       const announcing = posting && (await announce(tx, review));
-      if (!announcing && running) await replaced(tx, running);
+      if (!announcing && running) await inFlow(running, () => replaced(tx, running));
       log.info({ project, iid, sha, jobId: job.id, mode: cfg.mode }, "review queued");
       return "queued";
     });
@@ -918,16 +922,22 @@ export function createReview(o: ReviewOptions) {
       return { review, going: await active(tx, review) };
     });
     if (review?.headSha === mr.sha) return;
+    // No event is stored for new commits, so without a record the flow has an id of its own.
+    const flowId = (onGithub(project) ? undefined : await db.transaction(async (tx) => o.recordFlow?.(tx, project, mr.iid))) ?? randomUUID();
+    await inFlow({ flowId }, () => pushed(project, mr, going, now));
+  }
+
+  async function pushed(project: string, mr: { iid: number; sha: string; draft?: boolean; title: string }, going: Job | undefined, now: number): Promise<void> {
     /** Stops the stale run and tells who asked for it; no later run is sure to answer them. */
     const cancel = async (en: string, zh: string) => {
       if (!going) return;
-      await db.transaction(async (tx) => {
+      await inFlow(going, () => db.transaction(async (tx) => {
         const current = await getReview(tx, project, mr.iid);
         if (current?.jobId !== going.id) return;
         // It may have finished meanwhile: its `job_done` answers then.
         if ((await jobs.cancel(tx, going.id)).state !== "cancelled") return;
         await withhold(current, going, "new commits arrived", en, zh)(tx);
-      });
+      }));
     };
     if ((cfg.mode === "auto" || cfg.mode === "shadow") && !mr.draft) {
       if (await waitsForPlan(project, mr, now)) {

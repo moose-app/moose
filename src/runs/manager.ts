@@ -93,7 +93,7 @@ interface Run {
   controller: AbortController;
   enqueuedAt: number;
   rateLimitExempt: boolean;
-  /** Runs a function in the async context of `submit`: a queued run starts in that of whatever freed its slot. */
+  /** Runs a function in the async context of `submit`: a queued run is started, or dropped, in another one's. */
   inContext: <R>(fn: () => R) => R;
   startedAt?: number;
   ahead?: number;
@@ -307,7 +307,7 @@ export class RunManager {
       if (this.o.sessionLock) this.lockThenStart(run, this.o.sessionLock);
       else {
         this.dequeue(run);
-        this.start(run);
+        run.inContext(() => this.start(run));
       }
     }
     // Positions within a run's own pool: a self-limited run never delays a pooled one, nor the other way round.
@@ -327,13 +327,14 @@ export class RunManager {
     const { sessionId } = run.input;
     run.locking = true;
     this.busySessions.add(sessionId);
-    void lock
-      .acquire(sessionId, run.id)
+    // In the run's context: the lock is renewed there for as long as it is held.
+    void run
+      .inContext(() => lock.acquire(sessionId, run.id))
       .then((got) => {
         run.locking = false;
         if (run.state === "queued" && got) {
           this.dequeue(run);
-          this.start(run);
+          run.inContext(() => this.start(run));
         } else {
           this.busySessions.delete(sessionId);
           // Cancelled or drained while asking.
@@ -410,7 +411,7 @@ export class RunManager {
     };
     // Defer so a runner that throws synchronously still goes through the same path.
     void Promise.resolve()
-      .then(() => run.inContext(() => withSpan(run.span!, () => this.o.runner.run(input, ctx), { conversation: input.sessionId, agent: input.source })))
+      .then(() => withSpan(run.span!, () => this.o.runner.run(input, ctx), { conversation: input.sessionId, agent: input.source }))
       .then(
         (outcome) => this.finish(run, this.fromOutcome(run, outcome)),
         (err: unknown) => this.finish(run, this.fromError(run, err)),
@@ -471,7 +472,7 @@ export class RunManager {
       durationMs: this.now() - (run.startedAt ?? run.enqueuedAt) + this.spent(run),
     };
     // One summary line per run (§15): enough to chart volume, cost and outcomes from the logs.
-    this.o.log?.info(
+    run.inContext(() => this.o.log?.info(
       {
         runId: run.id,
         source: run.input.source,
@@ -497,7 +498,7 @@ export class RunManager {
         queuedMs: (run.startedAt ?? this.now()) - run.enqueuedAt,
       },
       "agent run finished",
-    );
+    ));
     if (run.span) {
       endRunSpan(run.span, {
         ...result,

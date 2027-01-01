@@ -5,7 +5,7 @@ import { redact } from "../integrations/redact.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { WriteControls, WriteDecision, WriteTarget } from "../store/write-controls.js";
 import { Refused, type WriteControlService } from "../write-controls/service.js";
-import { cause } from "../sessions/cause.js";
+import { cause, inFlow } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { sessionKey } from "../store/sessions.js";
@@ -211,6 +211,11 @@ export class ActionService {
   private async decide(id: string, hash: string, user: string, channel: string, to: "approved" | "rejected"): Promise<Answer> {
     const known = await this.o.db.transaction((tx) => this.store.get(tx, id));
     if (!known) return no("There is no such action.");
+    return inFlow(known, () => this.decided(known, hash, user, channel, to));
+  }
+
+  private async decided(known: Action, hash: string, user: string, channel: string, to: "approved" | "rejected"): Promise<Answer> {
+    const { id } = known;
     // Asked outside the transaction: a user group is a Slack call.
     const owner = await this.isApprover(user, known.service);
     const answer = await this.o.db.transaction(async (tx): Promise<Answer> => {
@@ -359,7 +364,7 @@ export class ActionService {
           if (may === false) await drop("void", `its approver is no longer an owner or on-call of ${a.service}`);
           else if (may === undefined && (await this.store.lastStep(tx, a.id))?.event !== "held") {
             await step(a, "held", executor, `the user groups of ${a.service} could not be read, so its approver was not confirmed`);
-            this.o.log.warn({ actionId: a.id, approver: a.approver, service: a.service }, "action held: its approver could not be checked");
+            inFlow(a, () => this.o.log.warn({ actionId: a.id, approver: a.approver, service: a.service }, "action held: its approver could not be checked"));
             changed.push(a.id);
           }
           if (may !== true) continue;
@@ -511,8 +516,10 @@ export class ActionService {
    * Best effort: the record is what counts.
    */
   private async show(id: string): Promise<void> {
+    let known: Action | undefined;
     try {
       let { a, card } = await this.render(id);
+      known = a;
       for (let i = 0; a.cardTs && i < 3; i++) {
         await this.o.cards.update(a.channel, a.cardTs, card);
         const next = await this.render(id);
@@ -520,7 +527,8 @@ export class ActionService {
         ({ a, card } = next);
       }
     } catch (err) {
-      this.o.log.error({ err, actionId: id }, "action card not shown");
+      const say = () => this.o.log.error({ err, actionId: id }, "action card not shown");
+      known ? inFlow(known, say) : say();
     }
   }
 

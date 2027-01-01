@@ -9,6 +9,7 @@ import type { Config } from "../config/index.js";
 import { mcpToolName, type McpGuard } from "../guardrails/tools.js";
 import type { Credential, RunMcpAccess } from "../runs/types.js";
 import { redact } from "../integrations/redact.js";
+import { flow } from "../sessions/cause.js";
 import type { McpRequesterSigner, RequesterIdentity } from "./requester.js";
 
 export type McpServerConfig = Config["mcp"]["servers"][number];
@@ -248,7 +249,8 @@ export class McpHub {
     if (this.closed) return;
     this.o.log.warn({ server: s.cfg.name, error: why, retryInSec: s.retryMs / 1000 }, "mcp: server unavailable");
     clearTimeout(s.timer);
-    s.timer = setTimeout(() => void this.connect(s), s.retryMs);
+    // It goes on for every run: not in the flow of the one that saw the failure.
+    s.timer = flow.exit(() => setTimeout(() => void this.connect(s), s.retryMs));
     s.timer.unref();
     s.retryAt = Date.now() + s.retryMs;
     s.retryMs = Math.min(s.retryMs * 2, this.o.reconnectMaxMs);

@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import { PermanentError, type Handler } from "../inbox/worker.js";
+import { inFlow } from "../sessions/cause.js";
 import type { Transactor } from "../store/index.js";
 import type { JobKind, WorkspaceJobs } from "../store/jobs.js";
 
@@ -20,7 +21,7 @@ export function jobDoneHandler(o: { db: Transactor; jobs: Pick<WorkspaceJobs, "g
         const kind = await kindOf(jobId(e));
         const handler = kind && o.byKind[kind];
         if (handler) {
-          const commit = await handler.run({ ...batch, events: [e] });
+          const commit = await inFlow(e, () => handler.run({ ...batch, events: [e] }));
           if (commit) await batch.complete([e], commit);
         } else if (kind) {
           unhandled.push({ jobId: jobId(e), kind });

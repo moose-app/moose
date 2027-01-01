@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { pgTx } from "../db/index.js";
+import { flow } from "../sessions/cause.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent, NewEvent, SessionLease } from "../store/inbox.js";
 
@@ -25,6 +27,7 @@ interface EventRow {
   created_at: Date;
   waited_ms: number;
   last_error: string | null;
+  flow_id: string | null;
 }
 
 const eventOf = (r: EventRow): InboxEvent => ({
@@ -38,6 +41,7 @@ const eventOf = (r: EventRow): InboxEvent => ({
   createdAt: r.created_at,
   waitedMs: r.waited_ms,
   ...(r.last_error !== null && { lastError: r.last_error }),
+  ...(r.flow_id !== null && { flowId: r.flow_id }),
 });
 
 const IN_MS = (param: string) => `${param}::float8 * interval '1 millisecond'`;
@@ -68,13 +72,15 @@ export class PgInbox implements Inbox {
   async add(tx: Tx, e: NewEvent) {
     const q = pgTx(tx);
     await q.query("INSERT INTO session_leases (session_id) VALUES ($1) ON CONFLICT DO NOTHING", [e.sessionId]);
+    const id = randomUUID();
+    const current = flow.getStore();
     // A concurrent add of the same key waits here for the first to commit, then finds its row.
-    const added = await q.query<{ id: string }>(
-      `INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (source, dedupe_key) DO NOTHING RETURNING id`,
-      [e.source, e.dedupeKey, e.sessionId, e.kind, JSON.stringify(e.payload)],
+    const added = await q.query(
+      `INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, id, flow_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (source, dedupe_key) DO NOTHING RETURNING 1`,
+      [e.source, e.dedupeKey, e.sessionId, e.kind, JSON.stringify(e.payload), id, current === undefined ? id : current],
     );
-    if (added.rows[0]) return { id: added.rows[0].id, duplicate: false };
+    if (added.rows[0]) return { id, duplicate: false };
     const found = await q.query<{ id: string }>("SELECT id FROM inbox_events WHERE source = $1 AND dedupe_key = $2", [e.source, e.dedupeKey]);
     return { id: found.rows[0]!.id, duplicate: true };
   }
