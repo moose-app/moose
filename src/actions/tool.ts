@@ -62,7 +62,7 @@ export function proposeTool(service: ActionService, run: ProposalRun, part?: Pic
       // A peer agent's answer is a claim: it cannot carry a proposal alone.
       if (evidence.every((e) => run.ledger.get(e.id)!.trust === "agent")) return reply("Cite at least one result you observed yourself, not only a peer agent's answer.", true);
       made++;
-      const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert, runCall: part?.runCall?.(toolCallId) });
+      const p = await service.propose({ route: "triage", namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert, runCall: part?.runCall?.(toolCallId) });
       if (!p.ok) return reply(p.message, true, {});
       const { state } = p.action;
       const waits = state === "pending" ? "awaiting approval" : state === "approved" && state;

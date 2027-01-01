@@ -26,6 +26,42 @@ config:
 - Approvers click in Slack, so `slack.allowedUsers` and `slack.allowedChannels` apply to them, triage channels included.
 - `writeControls.sre` reads the audit log; `writeControls.onCall` exempts from a freeze.
 
+## Approvers per route
+
+A route may name who approves what it proposes. The built-in routes `triage` and `action` (a typed `restart`) propose a
+restart with or without an entry:
+
+```yaml
+config:
+  routes:
+    triage:
+      actions:
+        restart_deployment: { approvers: [U0123456789, S0123456789] }   # Slack users or user groups
+```
+
+- **In production** (the cluster's `environment` is `production`) the list only narrows: a person must be listed **and**
+  be an owner or on-call of the service. It never adds anyone. Outside production the list replaces them.
+- The card mentions the listed people. Without a list it says "an owner or on-call" of the service, as above.
+- The list is read when someone answers and again when the action runs, for the route that proposed it.
+- A restart can also be typed, so narrow `action` as well as `triage` for a list that holds for every restart.
+- Upgrade every Pod before you add `actions`: the version before refuses to start with it.
+
+## Other action types
+
+The module takes any registered type (`src/actions/types.ts`: parameters, card, approvers, and who runs it: the bot, or
+nobody when only the answer matters). The release registers none beside the restart. For such a type:
+
+- An agent route lists it under `actions` with its approvers; it must set `allowedChannels`, not be `ephemeral`, and no
+  other route of those channels may list the same type. Startup refuses anything else, an unknown type, and a type
+  without approvers of its own that names none.
+- The same checks, card and audit log apply. A stop of `writes` halts what the bot runs; a freeze does not hold it.
+- A type may take a reaction: 👍 or ✅ on the card approves, for a pending action, from someone who may approve. A
+  refused reaction is recorded once and never counts later; that person uses the button. This needs the Slack scope
+  `reactions:read` and the event `reaction_added` (`deploy/slack-app-manifest.yaml`; reinstall the app). A restart
+  takes no reactions.
+- The bot runs an approved action once. A Pod that dies or an error while it runs leaves `unknown`, for
+  `action resolve`.
+
 ## Propose
 
 - In a channel: `@bot restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`.
@@ -43,8 +79,9 @@ One action, one cluster, with the environment in its header. It shows the reques
 expiry and a hash of the parameters. The parameters cannot change after creation (the database refuses it), and a
 click carries their hash.
 
-- **Approve**: an owner or on-call, the requester included when they are one. Identity is the signed click event's.
-- **Reject**: an owner or on-call, or the requester.
+- **Approve**: an owner or on-call (see "Approvers per route"), the requester included when they are one; the audit
+  log marks that. Identity is the signed click event's.
+- **Reject**, and **Cancel** on an approved action that has not run: someone who may approve, or the requester.
 - An action on the same Deployment that runs first (running, unknown, or approved earlier) is named on the card.
 - The reason and evidence are quoted on one line: text a model or a person wrote cannot pose as the card's own.
 - An expired proposal or approval is recorded and its card rewritten within a minute.
@@ -79,6 +116,9 @@ over 3 s, the action waits and nothing is voided: its card says it was held, and
 |---|---|
 | Executor older than the bot | It records and checks no version: restarts run as before, and the audit log's `claimed` entry says so. An action that already has a version (the executor was rolled back) is voided; its next proposal records none |
 | Bot older than the executor | No version is recorded or compared. The executor asks for proposals again every 30 s |
+
+Restarts proposed before the migration, or by a Pod of the version before during the rollout, belong to the route
+`triage` if they carry evidence and `action` otherwise.
 
 Run the database migration and upgrade the bot first, then the executors: the version check starts with the second.
 Actions then more than 2 minutes old change nothing and are voided when claimed.

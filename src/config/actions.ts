@@ -36,8 +36,18 @@ export const actionsSchema = z
 
 export type ActionsConfig = z.infer<typeof actionsSchema>;
 
-export function actionsIssues(cfg: { actions: ActionsConfig; database?: unknown; catalog: { path?: string | undefined } }): { path: string[]; message: string }[] {
-  if (!Object.keys(cfg.actions.clusters).length) return [];
+export function actionsIssues(cfg: {
+  actions: ActionsConfig;
+  database?: unknown;
+  catalog: { path?: string | undefined };
+  routes: Record<string, { actions?: Record<string, unknown> | undefined }>;
+}): { path: string[]; message: string }[] {
+  if (!Object.keys(cfg.actions.clusters).length) {
+    // Without a cluster there is nothing to restart, and the entry would be ignored.
+    return Object.entries(cfg.routes)
+      .filter(([, r]) => r.actions && Object.hasOwn(r.actions, "restart_deployment"))
+      .map(([name]) => ({ path: ["routes", name, "actions", "restart_deployment"], message: "needs actions.clusters" }));
+  }
   return [
     ...(cfg.database ? [] : [{ path: ["actions"], message: "needs database: proposals and approvals are kept there" }]),
     ...(cfg.catalog.path ? [] : [{ path: ["actions"], message: "needs catalog.path: approvers are a service's owners and on-call" }]),

@@ -1,12 +1,24 @@
 import { pgTx } from "../db/index.js";
 import { flow } from "../sessions/cause.js";
 import type { Json, Tx } from "../store/index.js";
-import type { Params } from "./targets.js";
 
 export type ActionState = "pending" | "approved" | "rejected" | "expired" | "void" | "executing" | "succeeded" | "failed" | "unknown";
 
-export interface Action extends Params {
+export interface Action {
   id: string;
+  type: string;
+  /** Empty but for a restart, as are `namespace` and `name`. */
+  cluster: string;
+  namespace: string;
+  name: string;
+  /** What proposed it: its approvers are read from the configuration when someone answers. */
+  route: string;
+  /** The type's parameters, frozen. */
+  params: Json;
+  targets: string[];
+  production: boolean;
+  /** The option chosen, of a question. */
+  choice: string | null;
   paramsHash: string;
   service: string;
   environment: string;
@@ -87,18 +99,21 @@ const VERSION_DUE = "created_at > clock_timestamp() - interval '2 minutes'";
 const LAPSED = "state IN ('pending', 'approved') AND expires_at <= clock_timestamp()";
 const LOST = "state = 'executing' AND claimed_at <= clock_timestamp() - make_interval(secs => $1)";
 
-const COLUMNS = `id, type, cluster, namespace, name, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
+// Generic actions have no namespace or name: NULL in the table, so the restart's lock index leaves them alone.
+const COLUMNS = `id, type, cluster, coalesce(namespace, '') AS namespace, coalesce(name, '') AS name, route, params, targets, production, choice, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
   thread_ts AS "threadTs", run_call AS "runCall", flow_id AS "flowId", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
   card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor, target_version AS version, ${VERSION_DUE} AS "versionDue"`;
 
-export type NewAction = Pick<Action, keyof Params | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs" | "runCall">;
+export type NewAction = Pick<Action, "type" | "cluster" | "namespace" | "name" | "route" | "params" | "targets" | "production" | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs" | "runCall">;
 
 export class PgActions {
   async insert(tx: Tx, a: NewAction, ttlMinutes: number): Promise<Action> {
     const { rows } = await pgTx(tx).query<Action>(
-      `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, run_call, flow_id, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, clock_timestamp() + make_interval(mins => $15)) RETURNING ${COLUMNS}`,
-      [a.type, a.cluster, a.namespace, a.name, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, a.runCall ?? null, flow.getStore() ?? null, ttlMinutes],
+      `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, run_call, flow_id, expires_at,
+         route, params, targets, production)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, clock_timestamp() + make_interval(mins => $15), $16, $17, $18, $19) RETURNING ${COLUMNS}`,
+      [a.type, a.cluster, a.namespace || null, a.name || null, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, a.runCall ?? null, flow.getStore() ?? null, ttlMinutes,
+        a.route, JSON.stringify(a.params), a.targets, a.production],
     );
     return rows[0]!;
   }
@@ -144,12 +159,12 @@ export class PgActions {
     return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE id = $1${lock ? " FOR UPDATE" : ""}`, [id])).rows[0];
   }
 
-  /** The other actions on the same resource that are not over, oldest first. */
+  /** The other actions that share a target and are not over, oldest first. */
   async sameTarget(tx: Tx, a: Action): Promise<Action[]> {
     const { rows } = await pgTx(tx).query<Action>(
-      `SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND namespace = $2 AND name = $3 AND id <> $4
+      `SELECT ${COLUMNS} FROM actions WHERE targets && $1 AND id <> $2
          AND (state IN ('executing', 'unknown') OR (state IN ('pending', 'approved') AND expires_at > clock_timestamp())) ORDER BY created_at`,
-      [a.cluster, a.namespace, a.name, a.id],
+      [a.targets, a.id],
     );
     return rows;
   }
@@ -169,29 +184,40 @@ export class PgActions {
     return rows[0];
   }
 
-  /** Claims of one cluster take turns, so two cannot both find a target free. */
-  async lockCluster(tx: Tx, cluster: string): Promise<void> {
-    await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.actions.claim:' || $1, 0))", [cluster]);
+  /** Claims of one queue (a cluster's, or the bot's) take turns, so two cannot both find a target free. */
+  async lockQueue(tx: Tx, queue: string): Promise<void> {
+    await pgTx(tx).query("SELECT pg_advisory_xact_lock(hashtextextended('moose.actions.claim:' || $1, 0))", [queue]);
   }
 
-  /** The cluster's approved actions, not locked. */
-  async approvedIds(tx: Tx, cluster: string): Promise<string[]> {
-    return (await pgTx(tx).query<{ id: string }>("SELECT id FROM actions WHERE cluster = $1 AND state = 'approved'", [cluster])).rows.map((r) => r.id);
+  /** The approved actions of `types` on `cluster` (empty: the bot's), not locked. */
+  async approvedIds(tx: Tx, cluster: string, types: readonly string[]): Promise<string[]> {
+    return (await pgTx(tx).query<{ id: string }>("SELECT id FROM actions WHERE cluster = $1 AND type = ANY($2) AND state = 'approved'", [cluster, types])).rows.map((r) => r.id);
   }
 
-  /** The cluster's approved actions, of `ids` if given, first approved first. */
-  async approved(tx: Tx, cluster: string, ids?: readonly string[]): Promise<Action[]> {
+  /** Those, of `ids` if given, first approved first, locked. */
+  async approved(tx: Tx, cluster: string, types: readonly string[], ids?: readonly string[]): Promise<Action[]> {
     return (
-      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND state = 'approved' AND ($2::uuid[] IS NULL OR id = ANY($2)) ORDER BY decided_at FOR UPDATE`, [cluster, ids ?? null])
+      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND type = ANY($2) AND state = 'approved' AND ($3::uuid[] IS NULL OR id = ANY($3)) ORDER BY decided_at FOR UPDATE`, [cluster, types, ids ?? null])
     ).rows;
   }
 
-  async set(tx: Tx, id: string, state: ActionState, more: { approver?: string; executor?: string } = {}): Promise<void> {
+  /** The action whose card this message is. */
+  async byCard(tx: Tx, channel: string, ts: string): Promise<Action | undefined> {
+    return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE channel = $1 AND card_ts = $2`, [channel, ts])).rows[0];
+  }
+
+  /** Whether a reaction of `user` was refused already: it never counts later. */
+  async refusedReaction(tx: Tx, id: string, user: string): Promise<boolean> {
+    const { rowCount } = await pgTx(tx).query("SELECT 1 FROM action_audit WHERE action_id = $1 AND actor = $2 AND event = 'refused' AND starts_with(detail, 'by reaction') LIMIT 1", [id, user]);
+    return rowCount === 1;
+  }
+
+  async set(tx: Tx, id: string, state: ActionState, more: { approver?: string; executor?: string; choice?: string } = {}): Promise<void> {
     await pgTx(tx).query(
-      `UPDATE actions SET state = $2, approver = COALESCE($3, approver), executor = COALESCE($4, executor),
+      `UPDATE actions SET state = $2, approver = COALESCE($3, approver), executor = COALESCE($4, executor), choice = COALESCE($5, choice),
          claimed_at = CASE WHEN $2 = 'executing' THEN clock_timestamp() ELSE claimed_at END,
-         decided_at = CASE WHEN $2 IN ('approved', 'rejected') THEN clock_timestamp() ELSE decided_at END WHERE id = $1`,
-      [id, state, more.approver ?? null, more.executor ?? null],
+         decided_at = CASE WHEN $2 IN ('approved', 'rejected') OR $5::text IS NOT NULL THEN clock_timestamp() ELSE decided_at END WHERE id = $1`,
+      [id, state, more.approver ?? null, more.executor ?? null, more.choice ?? null],
     );
   }
 
@@ -230,7 +256,7 @@ export class PgActions {
     await pgTx(tx).query(
       `INSERT INTO action_audit (action_id, event, actor, requester, approver, self_approved, type, cluster, service, namespace, name, params_hash, evidence, detail)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      [a.id, event, actor, a.requester, approver, approver === null ? null : approver === a.requester, a.type, a.cluster, a.service, a.namespace, a.name, a.paramsHash, JSON.stringify(a.evidence), detail ?? null],
+      [a.id, event, actor, a.requester, approver, approver === null ? null : approver === a.requester, a.type, a.cluster, a.service, a.namespace || null, a.name || null, a.paramsHash, JSON.stringify(a.evidence), detail ?? null],
     );
   }
 
@@ -239,8 +265,8 @@ export class PgActions {
     if (f.actionId !== undefined && !UUID.test(f.actionId)) return [];
     const { rows } = await pgTx(tx).query<AuditEntry>(
       `SELECT * FROM (
-         SELECT seq, at, action_id AS "actionId", event, actor, requester, approver, self_approved AS "selfApproved", type, cluster, service, namespace, name,
-           params_hash AS "paramsHash", evidence, detail FROM action_audit
+         SELECT seq, at, action_id AS "actionId", event, actor, requester, approver, self_approved AS "selfApproved", type, cluster, service, coalesce(namespace, '') AS namespace,
+           coalesce(name, '') AS name, params_hash AS "paramsHash", evidence, detail FROM action_audit
          WHERE ($1::uuid IS NULL OR action_id = $1) AND ($2::text IS NULL OR $2 IN (actor, requester, approver))
            AND ($3::text IS NULL OR cluster = $3) AND ($4::text IS NULL OR service = $4)
          ORDER BY seq DESC LIMIT $5) t ORDER BY seq`,

@@ -25,7 +25,7 @@ the API's `warning` name it and up to 20 known ones. They also say when a `stop 
 |---|---|---|
 | `cluster` | `actions.clusters`, where actions run | `actions.clusters` is empty |
 | `service` | the service catalog's names | no catalog is loaded |
-| `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code` | |
+| `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code`, and the name of a registered action type | |
 
 The writes behind the `writes` level today, by action type:
 

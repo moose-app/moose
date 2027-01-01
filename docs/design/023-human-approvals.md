@@ -1,6 +1,6 @@
 # Moose — Design 023: Human approvals
 
-Status: **proposed**; the base is built for one action, restarting a Deployment ([actions.md](../actions.md)) · Date: 2026-12-27 · Builds on: 014 §10 (the approval step), 017 §4 (identity checks), 019 §1 (PostgreSQL, inbox), 022 (service catalog) · First new user: 024 (API operations) · Amended by: [033](033-session-log.md) (proposed: §3, "After it ends"), [034](034-platform-boundaries.md) (proposed: §3 and §4, an action without a person, and one that waits for its result)
+Status: **proposed**; phase 1 built in part (§10), with restarting a Deployment as the only shipped type ([actions.md](../actions.md)) · Date: 2026-12-27 · Builds on: 014 §10 (the approval step), 017 §4 (identity checks), 019 §1 (PostgreSQL, inbox), 022 (service catalog) · First new user: 024 (API operations) · Amended by: [033](033-session-log.md) (proposed: §3, "After it ends"), [034](034-platform-boundaries.md) (proposed: §3 and §4, an action without a person, and one that waits for its result)
 
 Moose can already propose restarting a Deployment, get it approved on a Slack card, have an executor run it once and record every step. More features need a person's yes: changes through a service's API, publishing a record, choosing between two clusters. This design makes the built module the **one** place where Moose waits for a person. A feature registers an action type; no feature builds its own approval.
 
@@ -41,7 +41,7 @@ interface ActionType<P> {
   scope(p: P): { environment: string; production: boolean; cluster?: string; service?: string };
   approvers:                             // §4
     | { from: "route" }                                               // each route must name its own
-    | { from: "catalog"; service(p: P): string }                      // the default; a route may name its own instead
+    | { from: "catalog"; service(p: P): string }                      // the default; a route may name its own, which in production only narrows it
     | { from: "fixed"; user(p: P): SlackUserId };                     // the requester or one person; no route changes it
   card(p: P): { title: string; facts: Fact[]; warnings: Warning[] };   // §5
   run:
@@ -80,7 +80,7 @@ interface ActionType<P> {
 | `action_reactions` (a table) | Reactions already refused (§5) |
 
 - `namespace` and `name` become nullable here and in the audit log, and the check on `type` goes. New columns are nullable or have a default for one release, because Pods of the old version write rows during a rollout.
-- `cluster` and `service` may be empty. They are still what stops, freezes and the log filter by.
+- `cluster` and `service` may be empty. They are still what stops, freezes and the log filter by. Only a restart may name a cluster until another type has an executor: the table refuses it, so a Pod of the version before, which claims by cluster alone, never takes another type.
 - **Restarts from before, and from an old Pod.** The migration fills the new columns of existing rows, and an insert trigger fills them for a restart that an old Pod writes. The unique index on cluster, namespace and name stays, and claims of a cluster keep the lock key they use now, so old and new Pods still take turns.
 - **A restart keeps its hash formula.** For new types the hash covers the type, route, queue, scope and parameters.
 - **The same change from two routes** makes two actions, since different people answer them. A restart is the exception and stays one action in a thread, as today, with the route and approvers of the first proposal.
@@ -105,8 +105,8 @@ routes:
       api_change: { approvers: [U0222222222] }      # the same type, other people
   triage:                                           # every triage, alerts included
     actions:
-      restart_deployment: { approvers: [S0333333333] }   # instead of the service's owners
-  action:                                           # a typed `restart`: set both to replace the owners everywhere
+      restart_deployment: { approvers: [S0333333333] }   # in production, only those of the owners and on-call listed here
+  action:                                           # a typed `restart`
     actions:
       restart_deployment: { approvers: [S0333333333] }
 ```
@@ -114,6 +114,7 @@ routes:
 | Who | When |
 |---|---|
 | The route's `approvers` | The route that proposed the action names them for that type |
+| Both | A type whose default is the catalog, such as a restart, in production: a person must be in the route's list **and** an owner or on-call. A route's list narrows them and never replaces or adds to them. Outside production it stands alone |
 | The type's default | It names none. For a restart: the service's owners and on-call in the catalog, as today |
 | The requester, or one person chosen by code | A question or confirmation that is only theirs to answer. A route cannot change this |
 
@@ -124,7 +125,8 @@ routes:
 - The people are read from the configuration when someone answers, for the route on record. So removing a person takes effect on open cards, and if the route is gone or may no longer propose that type, nobody can approve. A user group that cannot be read gives nobody the right. If nobody is named, there is no proposal.
 - The same people reject, cancel and resolve an `unknown` result. A person approves only what their own route proposed. If the route or the type is gone, or its approvers cannot be read, `writeControls.sre` may resolve an `unknown` result, so its lock does not stay forever.
 - An approver may approve their own request, unless the route sets `selfApproval: false`. The audit log marks it.
-- An old Pod knows only the catalog's rule. A route may name approvers for a restart only when no Pod of the version before is running.
+- An old Pod knows only the catalog's rule and refuses a configuration with `actions` on a route. Upgrade first, then name approvers.
+- Narrowing holds per route. A restart can also be typed (route `action`), so narrow both routes for a list that holds for every restart. Neither way reaches past the owners and on-call.
 - **The requester or an approver may reject a pending action and cancel an approved one**, until it is claimed.
 - The answer's author is the user of Slack's authenticated event. A name in a message proves nothing. `slack.allowedUsers` and `slack.allowedChannels` apply, but a card in a DM is exempt from the channel list, as a message there is.
 - The **requester** is the author of the message that started the run. They, and whoever is to **receive a key**, must pass the identity checks of 017 §4, so guests, outside users and bots cannot. The recipient is checked at the proposal and again at the approval. Startup requires `mcp.requester.emailDomains` for an agent route with `actions`. A typed `restart` and triage's proposals keep their own rules.
@@ -144,6 +146,8 @@ What is new:
 - **An approved action keeps a Cancel button** until it is claimed.
 - **Options.** A type `by: "nobody"` may list up to five, made by code. A model's text never becomes a button.
 - A card is visible to everyone in its thread, so a route with `ephemeral: true` cannot propose actions. Startup refuses it.
+
+*(Built: the event alone. The sweep does not read reactions, so a lost event counts for nothing and the person uses the button. A refused reaction is found in the audit log, so there is no `action_reactions` table. A restart takes no reactions.)*
 
 **Reactions.** Where the type allows it, 👍 or ✅ on the card means Approve, in any skin tone, with the same checks as a click. It counts only on the card itself, while the action is pending. Removing it changes nothing. **A reaction that was refused is recorded once and never counts later**, for example after its author became an approver; that person uses the button.
 
@@ -214,6 +218,8 @@ For actions an executor runs, [write-controls.md](../write-controls.md) stays as
 | 1 | Types, the migration, restart as the first type; approvers per route, reactions, options, Cancel; actions run by the bot or by nobody; `settled` | nothing: the base is built |
 | 2 | The shared executor loop, results per step, keys by DM; `api-executor` with 024 | 1 |
 | 3 | The console as a second surface; `ticket-create` moves | 1, linked identities |
+
+**Phase 1 as built.** Types (`src/actions/types.ts`), the migration, restart as the first type, approvers per route, reactions, options, Cancel, and actions run by the bot or by nobody. A feature registers a type with `createActions({ types })` and proposes with `proposeAction`; no route's model has a tool for a type other than the restart yet, so the identity checks of §4 for an agent route's requester come with the first such tool. Not built: `settled`, `change` (the same parameters are the same proposal), replacing and limits per requester, `ttlMinutes`, `startWithinMinutes` and reminders per type or route, `selfApproval`, `deletes` with its confirmation (such a type must not set `reactions`), warnings beyond production, `secret`, features that propose without a route, and `via` and `choice` as audit columns (both are in an entry's detail).
 
 **Tests for phase 1.** What the tests say about a restart today still holds, also with an executor and a Pod of the version before. Besides those:
 

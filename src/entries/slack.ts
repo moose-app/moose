@@ -490,6 +490,19 @@ export function createSlack(
     );
   });
 
+  // A thumbs-up or check-mark on an approval card (docs/actions.md). Code finds the card; other messages are ignored.
+  app.event("reaction_added", async ({ event }) => {
+    const { user, reaction, item } = event;
+    if (item.type !== "message" || !/^(\+1|thumbsup|white_check_mark)(::skin-tone-[2-6])?$/.test(reaction)) return;
+    if (!authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, item.channel, user).ok) return;
+    await inflight.track(
+      router.handleAction("action:reaction", item.ts, { id: user }, item.channel).then(
+        () => {},
+        (err) => log.error({ err, channel: item.channel, user }, "reaction not handled"),
+      ),
+    );
+  });
+
   /** The allowlists may have changed since the request. */
   const stillAllowed = (channel: string, user: string, dm: boolean | undefined) =>
     authorize({ allowedChannels: dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user).ok;

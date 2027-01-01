@@ -60,7 +60,7 @@ export function renderLog(entries: readonly AuditEntry[]): string {
     .map((e) => {
       const self = e.event === "approved" && e.selfApproved ? " (self-approved)" : "";
       const evidence = (e.evidence as { id: string }[]).map((x) => x.id).join(",");
-      return `• ${e.at.toISOString()} \`${e.actionId}\` *${e.event}*${self} by ${who(e.actor)} · requester ${who(e.requester)}${e.approver ? ` · approver ${who(e.approver)}` : ""} · ${e.type} ${esc(e.cluster)}/${esc(e.namespace)}/${esc(e.name)} (${esc(e.service)}) · params \`${e.paramsHash.slice(0, 12)}\`${evidence ? ` · evidence ${esc(evidence)}` : ""}${e.detail ? ` · ${quoted(e.detail, 300)}` : ""}`;
+      return `• ${e.at.toISOString()} \`${e.actionId}\` *${e.event}*${self} by ${who(e.actor)} · requester ${who(e.requester)}${e.approver ? ` · approver ${who(e.approver)}` : ""} · ${e.type}${[e.cluster, e.namespace, e.name].some(Boolean) ? ` ${[e.cluster, e.namespace, e.name].filter(Boolean).map(esc).join("/")}` : ""}${e.service ? ` (${esc(e.service)})` : ""} · params \`${e.paramsHash.slice(0, 12)}\`${evidence ? ` · evidence ${esc(evidence)}` : ""}${e.detail ? ` · ${quoted(e.detail, 300)}` : ""}`;
     })
     .join("\n");
 }
@@ -100,6 +100,7 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
         const root = first?.metadata?.event_payload;
         const alert = first && parseAlertEvent({ type: "message_metadata_posted", channel_id: task.reply.channel, message_ts: first.ts, metadata: first.metadata });
         const made = await s.propose({
+          route: "action",
           namespace: cmd.namespace,
           name: cmd.deployment,
           cluster: cmd.cluster,
@@ -128,12 +129,18 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
     async onAction({ id, value, actor, channel }: SkillAction) {
       const s = service();
       const [actionId = "", hash = ""] = value.split("|");
-      if (id !== "approve" && id !== "reject") return undefined;
+      const option = /^choose-([0-4])$/.exec(id)?.[1];
+      // A reaction on any message comes here, with the message's ts: silent unless it is a card's.
+      if (id === "reaction") {
+        await s?.react(channel, value, actor.id);
+        return undefined;
+      }
+      if (id !== "approve" && id !== "reject" && id !== "cancel" && option === undefined) return undefined;
       if (!s) {
         await notifier.ephemeral?.({ kind: "slack", channel }, actor.id, UNAVAILABLE);
         return undefined;
       }
-      const answer = await s[id](actionId, hash, actor.id, channel);
+      const answer = option === undefined ? await s[id as "approve" | "reject" | "cancel"](actionId, hash, actor.id, channel) : await s.choose(actionId, hash, Number(option), actor.id, channel);
       // The card is rewritten from the record; a refusal is for the clicker alone.
       if (!answer.ok) await s.tell(actionId, actor.id, answer.message);
       return undefined;

@@ -834,7 +834,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
               return lookup.matched ? lookup.service.name : undefined;
             },
           }),
-          ...(actions && { proposals: actions }),
+          ...(actions && Object.keys(cfg.actions.clusters).length > 0 && { proposals: actions }),
           ...(ruleTickets && { observer: ruleTickets }),
           sessionLog,
           log,
