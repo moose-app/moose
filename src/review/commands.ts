@@ -1,5 +1,7 @@
 import { pgTx } from "../db/index.js";
+import { wellFormed } from "../db/json.js";
 import { PermanentError, type Handler } from "../inbox/worker.js";
+import type { DiffThread } from "../integrations/diff-lines.js";
 import { ForgeError } from "../integrations/forge-error.js";
 import type { GitlabNote } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
@@ -11,8 +13,7 @@ import type { Tx } from "../store/index.js";
 import { MAX_JOB_ATTEMPTS, type Job } from "../store/jobs.js";
 import { safeAnswer, safeName } from "./answer.js";
 import type { ReviewOptions } from "./index.js";
-import type { DiffThread } from "./lines.js";
-import { commandOutputSchema, wellFormed, type CommandOutput } from "./output.js";
+import { commandOutputSchema, type CommandOutput } from "./output.js";
 
 // Commands on a merge or pull request that are not a review (docs/design/030): `ask`. A `command` job runs the engine,
 // and Moose posts its answer in the thread of the question.

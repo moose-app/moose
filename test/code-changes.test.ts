@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { applyHunks, checkPatch, DENIED_PATHS, parsePatch, pathMatches, secretsIn } from "../src/code-changes/patch.js";
+import { applyHunks, checkPatch, DENIED_PATHS, parsePatch, pathMatches, secretsIn } from "../src/guardrails/patch.js";
 import { createPublisher, type PublishApi } from "../src/code-changes/publisher.js";
 import type { CodeChange } from "../src/code-changes/store.js";
 import { GitlabApi } from "../src/integrations/gitlab.js";

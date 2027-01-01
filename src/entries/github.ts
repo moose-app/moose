@@ -13,7 +13,7 @@ import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { AskRequest } from "../review/commands.js";
-import { githubThread } from "../review/lines.js";
+import { githubThread } from "../integrations/diff-lines.js";
 import { bareAsk, parseMention } from "./gitlab-mention.js";
 import { carryOut, commandHint, commentHandler, setWatermark, watermark } from "./gitlab.js";
 import { header, HttpError, keyMatches, parseBody, readRaw, sendJson, type Route } from "./http.js";

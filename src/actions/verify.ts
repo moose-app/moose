@@ -1,9 +1,9 @@
 import type { Logger } from "pino";
-import { code, createLiveQueries, pastExpr } from "../admission/live.js";
 import { querySchema, type ClusterQuery } from "../cluster-reader/schema.js";
 import type { ClusterReader } from "../cluster-reader/tool.js";
 import { duration } from "../guardrails/tools.js";
 import type { McpHub } from "../mcp/index.js";
+import { code, createLiveQueries, pastExpr } from "../mcp/promql.js";
 import { ToolSpans } from "../telemetry/spans.js";
 
 // What the cluster and the alert's own rule say after a restart (docs/actions.md). Code judges both; no model is asked.

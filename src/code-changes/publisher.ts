@@ -4,7 +4,7 @@ import type { CodeChangesConfig } from "../config/code-changes.js";
 import { GitlabError, type GitlabApi, type GitlabCommitAction, type GitlabMergeRequest } from "../integrations/gitlab.js";
 import { redact } from "../integrations/redact.js";
 import { inert } from "../replies/gitlab.js";
-import { applyHunks, checkPatch, ciPath, DENIED_PATHS, isProject, parsePatch, Refused, type FileChange } from "./patch.js";
+import { applyHunks, checkPatch, ciPath, DENIED_PATHS, isProject, parsePatch, Refused, type FileChange } from "../guardrails/patch.js";
 import type { CodeChange } from "./store.js";
 
 // The Git publisher (docs/design/019 §4): checks a job's patch, commits it to the change's own branch and opens a

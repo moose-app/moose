@@ -1,4 +1,4 @@
-import { markdownToMrkdwn } from "../skills/kb-ask/index.js";
+import { markdownToMrkdwn } from "../integrations/mrkdwn.js";
 
 /** Slack limits: a section's mrkdwn text, a table's rows and columns, cell characters across a message, total text, and blocks. */
 const MAX_SECTION_CHARS = 3_000;

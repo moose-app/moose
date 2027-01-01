@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { answerBlocks } from "../src/router/slack-blocks.js";
-import { markdownToMrkdwn, toMrkdwn } from "../src/skills/kb-ask/index.js";
+import { markdownToMrkdwn, toMrkdwn } from "../src/integrations/mrkdwn.js";
 
 type Block = { type: string; text?: { type: string; text: string }; rows?: { type: string; text: string }[][]; column_settings?: { is_wrapped: boolean }[] };
 

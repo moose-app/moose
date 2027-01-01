@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { ReviewConfig } from "../config/review.js";
 import { pgTx } from "../db/index.js";
+import { wellFormed } from "../db/json.js";
 import { poll, type Poller } from "../db/poll.js";
 import { PermanentError, type Handler } from "../inbox/worker.js";
 import { projectList } from "../gitlab-projects.js";
@@ -17,7 +18,7 @@ import { sessionKey, type Sessions } from "../store/sessions.js";
 import { createCommands } from "./commands.js";
 import { gather, planPending, type ContextApi, type ContextSources } from "./context.js";
 import { anchor, gone, movedTo, parseDiffs, position, significant, suggestion, type Anchor, type FileDiff } from "./diff.js";
-import { engineOutputSchema, findingsDropped, wellFormed, type EngineFinding, type EngineOutput } from "./output.js";
+import { engineOutputSchema, findingsDropped, type EngineFinding, type EngineOutput } from "./output.js";
 import { addFinding, findings, getReview, putReview, reviewOfJob, setFinding, setVerdict, type Review, type StoredFinding } from "./store.js";
 
 // Merge and pull request review (docs/code-review.md): a `review` job runs the engine, and code decides what of its result is

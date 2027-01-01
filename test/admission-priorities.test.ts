@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
 import type { Case } from "../src/admission/cases.js";
-import type { LiveQueries } from "../src/admission/live.js";
+import type { LiveQueries } from "../src/mcp/promql.js";
 import { fingerprint } from "../src/admission/fingerprint.js";
 import { labelsSig } from "../src/admission/history.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";

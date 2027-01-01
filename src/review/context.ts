@@ -1,11 +1,11 @@
 import type { Logger } from "pino";
-import { pathMatches } from "../code-changes/patch.js";
+import { pathMatches } from "../guardrails/patch.js";
 import type { ReviewConfig } from "../config/review.js";
 import type { GitlabApi } from "../integrations/gitlab.js";
 import type { JiraClient } from "../integrations/jira.js";
 import { redact } from "../integrations/redact.js";
 import type { Transactor } from "../store/index.js";
-import { wellFormed } from "./output.js";
+import { wellFormed } from "../db/json.js";
 import { incidentsNaming, type Refs } from "./store.js";
 
 // What the engine is told besides the diff: the CI plan, the services the change touches and what is known of them.

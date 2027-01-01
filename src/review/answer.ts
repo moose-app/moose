@@ -2,7 +2,7 @@ import markdownit from "markdown-it";
 import { randomUUID } from "node:crypto";
 import { redact } from "../integrations/redact.js";
 import { bareFences } from "../replies/gitlab.js";
-import { wellFormed } from "./output.js";
+import { wellFormed } from "../db/json.js";
 
 // The model's answer to `ask`, made safe to post (docs/design/030 §3). Every step is linear: the text is a model's, over
 // a diff anyone may have written. Quick actions and `@name` are the reply sender's to break, and it drops info strings

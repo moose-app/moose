@@ -1,5 +1,5 @@
 import { pino } from "pino";
-import { markdownToMrkdwn } from "../src/skills/kb-ask/index.js";
+import { markdownToMrkdwn } from "../src/integrations/mrkdwn.js";
 import { slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
 import { answerBlocks } from "../src/router/slack-blocks.js";
 import { describe, expect, it } from "vitest";

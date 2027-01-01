@@ -4,7 +4,8 @@ import { McpGuard } from "../src/guardrails/tools.js";
 import { outputValidator } from "../src/runs/output.js";
 import { mayKeep } from "../src/rule-tickets/index.js";
 import { readRule, replayRule, stepsOf, type Replay } from "../src/rule-tickets/replay.js";
-import { ruleKey, rulePart } from "../src/rule-tickets/rules.js";
+import { ruleKey } from "../src/rule-tickets/rules.js";
+import { rulePart } from "../src/tickets/patterns.js";
 import { FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT } from "../src/triage/output.js";
 
 // Tickets for faulty alert rules (docs/design/032), without a database: configuration, keys, schema and the replay.

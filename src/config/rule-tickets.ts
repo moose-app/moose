@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RULE_PART } from "../rule-tickets/rules.js";
+import { RULE_PART } from "../tickets/patterns.js";
 
 /**
  * Tickets for faulty alert rules (docs/design/032-ticket-driven-fixes.md). Only `shadow` is built: it replays the rule of
