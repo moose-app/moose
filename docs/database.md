@@ -74,12 +74,13 @@ An extension has migrations of its own, in its own directory and migrations tabl
 
 Asynchronous events are stored in `inbox_events` before they are answered, and worked one session at a time under a
 lease with a rising number (`session_leases`). The GitLab entry (`gitlab`) stores to it, and so does Slack when switched on
-(below). The worker claims only kinds it has a handler
-for: others stay queued and hold back their session (watch `moose_inbox_oldest_queued_seconds`).
+(below). The workers claim only kinds
+that have a handler. An event of another kind stays queued, for a version or a configuration that handles it, and the
+later events of its session pass it (watch `moose_inbox_oldest_queued_seconds`).
 
 The [job queue](design/019-state-store-and-coding-runners.md#the-runner-protocol) stores a `job_done` event (source
-`job`, payload `{jobId}`) with each finished job. [Code changes](code-changes.md) handles it; without `codeChanges`, the event stays queued, is never
-retried, dead-lettered or deleted, and holds back every later event of its session, timers too.
+`job`, payload `{jobId}`) with each finished job. [Code changes](code-changes.md) handles it; without `codeChanges` and
+`review`, the event stays queued and is never retried, dead-lettered or deleted; it holds nothing back.
 `moose_inbox_oldest_queued_seconds` grows from the first one. The result is kept on the job (`workspace_jobs`). The
 change that adds a handler gets the queued events.
 

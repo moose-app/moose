@@ -138,7 +138,7 @@ export interface SessionLogOptions {
   jobPlace?: (job: Pick<Job, "spec">) => string | undefined;
   /**
    * The kinds of job whose end something handles, and what wakes it. A job of another kind, whose feature is off, is
-   * cancelled: an event that nothing handles would hold back its session.
+   * cancelled: nothing would handle its end, and its event would stay queued for good.
    */
   jobEnded?: { kinds: readonly JobKind[]; wake: (tx: Tx, job: { id: string; sessionId: string; flowId: string | null }) => Promise<unknown> };
   /** In the transaction of a deletion, with the session's keys: ends what else would start work for it. */

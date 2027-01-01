@@ -109,6 +109,27 @@ export function inboxContract(make: Make<Inbox>) {
       expect((await of(["message", "new"]))!.events.map((e) => [e.kind, e.attempts])).toEqual([["new", 1]]);
     });
 
+    it("passes over events of a kind that is not known, wherever they are, and keeps them", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      for (const [dedupeKey, kind] of [["1", "gone"], ["2", "message"], ["3", "gone"], ["4", "message"], ["5", "job"], ["6", "message"]] as const) {
+        await run((s, tx) => s.add(tx, { ...event(session), dedupeKey: `${session}:${dedupeKey}`, kind }));
+      }
+      const claimed = async (kinds: string[], known?: string[]) => {
+        const c = await run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, kinds, ...(known && { known }) }));
+        if (c) await run((s, tx) => s.complete(tx, c.lease, c.events.map((e) => e.id)).then(() => s.release(tx, c.lease)));
+        return c?.events.map((e) => e.dedupeKey.split(":").at(-1));
+      };
+      expect(await claimed(["message"], ["message", "job"])).toEqual(["2", "4"]);
+      // Another worker of the process handles this one: it keeps its turn.
+      expect(await claimed(["message"], ["message", "job"])).toBeUndefined();
+      expect(await claimed(["job"], ["message", "job"])).toEqual(["5"]);
+      expect(await claimed(["message"], ["message", "job"])).toEqual(["6"]);
+      expect(await claimed(["message"], ["message", "job"])).toBeUndefined();
+      // A version that has the handler.
+      expect(await claimed(["gone"])).toEqual(["1", "3"]);
+    });
+
     it("reports how long a claimed event waited, in ms", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.add(tx, event(randomUUID())));

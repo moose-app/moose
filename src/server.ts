@@ -223,7 +223,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
   const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog });
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
-  const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
+  /** The kinds of inbox event that this process handles, for all of its workers. */
+  const known = new Set<string>();
+  const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, known, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
   const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords), startRetention(database, log, runRecords), startRetention(database, log, triageRecords), startRetention(database, log, subjectRecords)];
   opened.push(() => retention?.forEach((r) => r.stop()));
@@ -307,6 +309,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       sessions: new PgSessions(),
       wake: () => replies!.wake(),
       holder: pod,
+      known,
       switches: cfg.inbox,
       triage: () => triage,
       sessionLog,
@@ -780,7 +783,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       mcp = await startMcp(cfg, log);
       const executor = createSkillExecutor(cfg, index, log);
       runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }), ...(peerConsult && { peers: peerConsult }) });
-      if (agentNames.length) agentWorker = deliveries!.worker(index, durable!.handler, pod);
+      if (agentNames.length) agentWorker = deliveries!.worker(index, durable!.handler, pod, { known });
       const routes: Record<string, Route> = { ...apiRoutes };
       let jobSlots: Slots | undefined;
       let admissionMetrics: AdmissionMetrics | undefined;
