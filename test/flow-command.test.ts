@@ -68,7 +68,7 @@ describe("what `flow` asks for", () => {
       ["https://github.example.com/o/r/pull/7", { request: { provider: "github", host: "github.example.com", project: "o/r", iid: 7 } }],
       ["https://acme.slack.com/archives/C1/p1796549775000001", thread],
       [`https://acme.slack.com/archives/C1/p1796549799000009?thread_ts=${TS}&cid=C1`, thread],
-      ...["", "flow", "ops", "OPS-1 x", "https://example.com/a/b/-/merge_requests/7", "https://slack.example.com/archives/C1/p1796549775000001"].map((t) => [t, undefined] as const),
+      ...["", "flow", "ops", "OPS-1 x", `${GITLAB}/a\0/b/-/merge_requests/7`, "https://example.com/a/b/-/merge_requests/7", "https://slack.example.com/archives/C1/p1796549775000001"].map((t) => [t, undefined] as const),
     ] as const) expect([text, searched(text, hosts)]).toEqual([text, asked]);
     for (const long of ["a-".repeat(100_000), `${GITLAB}/${"a/-/merge_requests/1".repeat(10_000)}x`, `https://acme.slack.com/archives/C${"1".repeat(100_000)}`]) {
       const t = performance.now();

@@ -107,6 +107,8 @@ export function askedFor(task: Pick<Task, "text" | "thread" | "reply">, cfg: Pic
 /** What the task API is asked for, in plain text: an id, a ticket key, or the link of a merge request or a Slack thread. */
 export function searched(text: string, cfg: Pick<FlowsConfig, "gitlab" | "github">): Asked | undefined {
   const about = text.trim();
+  // PostgreSQL refuses it.
+  if (about.includes("\0")) return undefined;
   const thread = threadOf(about);
   if (thread) return { thread };
   return linked(about, cfg) ?? (NAMED.test(about) ? named(about, cfg) : undefined);
