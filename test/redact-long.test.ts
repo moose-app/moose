@@ -73,6 +73,15 @@ describe("redact on long input", () => {
     ["Cookie: a=12345678", ',\n"', "", null],
     ["", "a", "", null],
     ["https://example.com/", "a", "", null],
+    ["ghp_", "a", "", null],
+    ["github_pat_", "a", "", null],
+    ["glpat-", "a", "", null],
+    ["authorization: basic ", "a", "", null],
+    ['--password "', "a", '"', null],
+    ["--password '", "a", "'", null],
+    ['curl -u "a:', "a", '"', null],
+    ["Cookie: a=", "b", "", null],
+    ["http://example.com/?token=", "a", "", null],
   ])("takes megabytes after %j of %j", (head, unit, tail, want) => {
     const text = head + unit.repeat(Math.ceil((8 * 1024 * 1024) / unit.length)) + tail;
     const got = redact(text, { keepUrls: head.startsWith("https") }).text;

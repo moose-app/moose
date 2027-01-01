@@ -19,7 +19,7 @@ import { EXEC_TOOL, LocalSandbox, MAX_RUN_FILES_BYTES, RunFiles, SkillExecutor }
 import { SkillPackIndex, type SkillPack } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
-// `redact` overflows the stack on some long inputs, at a depth that differs by process: stood in for here.
+// A `redact` that overflows the stack, which no known input does: stood in for here.
 vi.mock("../src/integrations/redact.js", async (original) => {
   const real = await original<typeof import("../src/integrations/redact.js")>();
   const redact: typeof real.redact = (text, o) => {
