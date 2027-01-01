@@ -4,6 +4,8 @@ import { parse } from 'yaml';
 
 interface Job {
   needs?: string[];
+  if?: string;
+  with?: { ref?: string };
   uses?: string;
   permissions?: { packages?: string };
   steps?: { uses?: string; with?: { ref?: string } }[];
@@ -24,6 +26,9 @@ describe('publish gate', () => {
         publishing++;
         expect(job.needs, `${file} ${name}`).toContain('ci');
         expect(all.ci?.uses, file).toBe('./.github/workflows/ci.yml');
+        // No condition that would build although ci failed.
+        expect(job.if ?? '', `${file} ${name}`).not.toMatch(/always\(|failure\(|cancelled\(/);
+        expect(all.ci?.with?.ref, file).toBe(checkoutRefs(job)[0]);
         // The first checkout is this repository's; review-runner's second one is the engine.
         expect(checkoutRefs(job)[0], `${file} ${name}`).toMatch(/^\$\{\{ needs\.\w+\.outputs\.sha \}\}$/);
       }
@@ -34,6 +39,7 @@ describe('publish gate', () => {
   it('checks the commit its caller names in every ci.yml job', () => {
     for (const [name, job] of Object.entries(jobs('ci.yml'))) {
       for (const ref of checkoutRefs(job)) expect(ref, name).toBe('${{ inputs.ref }}');
+      if (job.uses) expect(job.with?.ref, name).toBe('${{ inputs.ref }}');
     }
   });
 });

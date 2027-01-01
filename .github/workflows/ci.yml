@@ -17,7 +17,7 @@ permissions:
 concurrency:
   # A called run has its caller's name and ref: the prefix avoids the caller's own group (a deadlock), and the run id
   # keeps two callers' runs apart. The caller's group cancels superseded runs.
-  group: ci-${{ github.workflow }}-${{ inputs.ref && github.run_id || github.ref }}
+  group: ci-${{ github.workflow }}-${{ inputs.ref && format('{0}-{1}', github.run_id, inputs.ref) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,7 +46,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: npm
+          # Never from another commit than the run's own: a dispatched branch must not write main's caches.
+          cache: ${{ (!inputs.ref || inputs.ref == github.sha) && 'npm' || '' }}
+          package-manager-cache: false
 
       # test/chart.test.ts renders the chart.
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -98,8 +100,11 @@ jobs:
           context: .
           load: true
           tags: moose:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # A scope of its own to write: the publish builds run next and keep theirs.
+          cache-from: |
+            type=gha
+            type=gha,scope=ci
+          cache-to: ${{ (!inputs.ref || inputs.ref == github.sha) && 'type=gha,mode=max,scope=ci' || '' }}
           # Rebuilds the apt upgrade layer once Debian publishes, instead of scanning a stale cached one.
           build-args: DEBIAN_ARCHIVE=${{ steps.debian.outputs.state }}
 
@@ -180,7 +185,8 @@ jobs:
           sudo tar -xzf "$RUNNER_TEMP/$file" -C /usr/local/bin gitleaks
 
       - name: scan for secrets
-        run: gitleaks git --config .gitleaks.toml --verbose .
+        # The history of this commit alone: another branch must not block a publish.
+        run: gitleaks git --config .gitleaks.toml --verbose --log-opts=HEAD .
 
   migrations:
     name: released migrations unchanged
@@ -191,10 +197,8 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
-      # Against a pull request's base, or what the branch was before the push. A manual run has neither.
-      - name: compare with the base
+      # A pull request's HEAD is the merge commit, so HEAD^1 is the base. Else the script takes what HEAD has of main.
+      - name: compare with what was released
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          case "$BASE" in '' | 0000000000000000000000000000000000000000) exit 0 ;; esac
-          .github/check-migrations.sh "$BASE"
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: .github/check-migrations.sh ${BASE:+"$BASE"}

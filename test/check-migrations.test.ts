@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,15 +41,28 @@ describe('check-migrations.sh', () => {
   });
 
   it.each([
-    ['an edit', () => write('1_a.sql', 'CREATE TABLE a (id text);\n'), 'M\tmigrations/1_a.sql'],
-    ['a deletion', () => rmSync(join(dir, 'migrations/1_a.sql')), 'D\tmigrations/1_a.sql'],
-    ['a rename', () => git('mv', 'migrations/1_a.sql', 'migrations/3_a.sql'), 'D\tmigrations/1_a.sql'],
+    ['an edit', () => write('1_a.sql', 'CREATE TABLE a (id text);\n'), 'migrations/1_a.sql'],
+    ['a deletion', () => rmSync(join(dir, 'migrations/1_a.sql')), 'migrations/1_a.sql'],
+    ['a rename', () => git('mv', 'migrations/1_a.sql', 'migrations/3_a.sql'), 'migrations/1_a.sql'],
   ])('fails %s of a file the base has', (_, change, line) => {
     change();
     commit();
     const { status, stderr } = check();
     expect(status).toBe(1);
     expect(stderr).toContain(line);
+  });
+
+  it('keeps failing after it got into the base, and passes once the file is restored', () => {
+    const first = readFileSync(join(dir, 'migrations/1_a.sql'), 'utf8');
+    git('checkout', '-q', 'base');
+    write('1_a.sql', 'SELECT 1;\n');
+    commit();
+    write('2_b.sql', 'SELECT 1;\n');
+    commit();
+    expect(check().status).toBe(1);
+    write('1_a.sql', first);
+    commit();
+    expect(check().status).toBe(0);
   });
 
   it('ignores what the base gained after the branch left it', () => {

@@ -1,9 +1,18 @@
 #!/bin/sh
 # Fails if a migration the base has was changed, deleted or renamed (migrations/README.md): a database that applied it
 # never reads it again. Compares commits, not the working tree.
-# Usage: .github/check-migrations.sh [base]   (default origin/main)
+# Usage: .github/check-migrations.sh [base]   (default: where HEAD left origin/main)
 set -eu
-changed=$(git diff --no-renames --name-status --diff-filter=a "${1:-origin/main}...HEAD" -- 'migrations/*.sql')
+cd "$(git rev-parse --show-toplevel)"
+# What HEAD has of the base: what the base gained since is not missing here.
+base=$(git merge-base HEAD "${1-origin/main}")
+# Each migration with the commit that brought it in, and so its first content: nothing of an earlier run is needed, so a
+# change that got through once keeps failing, and restoring the file passes.
+log=$(git log --first-parent --reverse --no-renames --diff-filter=A --name-only --format='@%H' "$base" -- 'migrations/*.sql')
+changed=$(printf '%s\n' "$log" | awk '/^@/ { at = substr($0, 2); next } NF && !seen[$0]++ { print at, $0 }' |
+  while read -r at file; do
+    [ "$(git rev-parse "$at:$file")" = "$(git rev-parse -q --verify "HEAD:$file")" ] || echo "  $file"
+  done)
 [ -z "$changed" ] && exit 0
 echo "Released migrations must not change. Restore these and add a new file instead:" >&2
 echo "$changed" >&2

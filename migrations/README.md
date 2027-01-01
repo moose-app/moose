@@ -6,7 +6,7 @@ name order, each in its own transaction, and records them in `schema_migrations`
 [docs/database.md](../docs/database.md).
 
 - A change adds its own files and never edits another's. Nothing checks an applied file again, so an edit to it
-  never reaches the database. CI fails a change that edits, deletes or renames a file the base branch has; run
+  never reaches the database. CI fails while a file of `main` is not as it was first added: edited, deleted or renamed. Run
   `.github/check-migrations.sh` (committed changes against `origin/main`) before you push.
 - A branch merged later may carry an earlier timestamp and is still applied: do not rely on another change's files
   unless they were already merged when yours was written.
