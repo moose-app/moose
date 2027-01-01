@@ -180,7 +180,8 @@ export function createWorkspace(o: WorkspaceOptions) {
       const commit = await commitOf(repo, id, signal);
       if (commit) return commit;
     }
-    const named = commitsIn(tag).slice(0, MAX_IDS);
+    const named = commitsIn(tag);
+    if (named.length > MAX_IDS) named.length = 0;
     const found = await Promise.all(named.map((hex) => commitsFrom(repo, hex, signal)));
     const commits = new Set(found.flat());
     // One that is not here may be the one that it was built from, not mirrored yet.
