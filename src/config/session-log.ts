@@ -8,6 +8,19 @@ export const sessionLogSchema = z
     // Of each agent run, every model message and tool result. `record`: written, and compared at its end with what was
     // sent. `resume`: a run whose Pod is lost also goes on from them in another.
     runs: z.enum(["off", "record", "resume"]).default("off"),
+    // Env var with the key that encrypts the messages as they were sent, which may hold secrets. Needed unless `runs` is
+    // off. With a new key, runs under way start again.
+    keyFromEnv: z.string().min(1).default("SESSION_LOG_KEY"),
   })
   .refine((c) => c.enabled || c.runs === "off", { path: ["runs"], message: "needs sessionLog.enabled" })
   .prefault({});
+
+const KEY_MIN_CHARS = 32;
+
+export function sessionLogKey(env: NodeJS.ProcessEnv, c: z.output<typeof sessionLogSchema>): string | undefined {
+  if (c.runs === "off") return undefined;
+  const key = env[c.keyFromEnv];
+  if (!key) throw new Error(`sessionLog.runs: missing required env var ${c.keyFromEnv}`);
+  if (key.length < KEY_MIN_CHARS) throw new Error(`sessionLog.runs: the key in ${c.keyFromEnv} must be at least ${KEY_MIN_CHARS} characters`);
+  return key;
+}

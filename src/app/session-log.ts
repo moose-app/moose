@@ -19,6 +19,8 @@ export function createSessionLog(o: PlacesOptions & {
   cfg: Pick<Config, "sessionLog" | "gitlab" | "github" | "codeChanges" | "review">;
   /** Config validation has made sure of it. */
   db: Transactor | undefined;
+  /** `secrets.sessionLogKey`. */
+  key?: string | undefined;
   log: Pick<Logger, "info" | "warn">;
 }): SessionLog | undefined {
   const { cfg, db, log } = o;
@@ -49,5 +51,6 @@ export function createSessionLog(o: PlacesOptions & {
     },
     onErase: (tx, keys) => late.drop(tx, keys),
     runs: cfg.sessionLog.runs,
+    key: o.key,
   });
 }

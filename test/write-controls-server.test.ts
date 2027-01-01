@@ -95,7 +95,7 @@ tasksApi: { callers: { console: { keyFromEnv: KEY_T } } }
 ${more}`,
     );
     const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], {
-      env: { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, KEY_T: tasksKey, DATABASE_URL: url },
+      env: { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", JIRA_API_TOKEN: "j", O2_AGENT_API_KEY: "o", KEY_B: key, KEY_T: tasksKey, DATABASE_URL: url, SESSION_LOG_KEY: "a key for the session log alone, long enough" },
     });
     bots.push(bot);
     let out = "";

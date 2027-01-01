@@ -261,7 +261,7 @@ describe("ask_agent", () => {
   it("keeps what a call asked and refuses the same question again, redacted", async () => {
     const a = await agent(() => ({ result: said("ok") }));
     const { ask, tool: t } = await tool(a.url);
-    expect(mayRepeat(t!)).toBe(true);
+    expect(mayRepeat(t!, {})).toBe(true);
     expect(await ask("  why does password=hunter2hunter2 fail?  ")).toMatchObject({ isError: false, kept: { agent: "storage", question: "why does password=[REDACTED] fail?" } });
     // A different secret, the same redacted question.
     expect((await ask("why does password=anothersecret fail?")).text).toContain("already asked");

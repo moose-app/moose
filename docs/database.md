@@ -232,7 +232,7 @@ to the session log before anything follows from it ([design 033](design/033-sess
 
 ```yaml
 config:
-  sessionLog: { enabled: true, runs: "off" }   # off | record | resume
+  sessionLog: { enabled: true, runs: "off" }   # off | record | resume; the last two need the env var SESSION_LOG_KEY
 ```
 
 | `runs` | Does |
@@ -248,9 +248,11 @@ config:
   O2 panel, not routines, not a run whose answer only the asker sees or that read data as the asker; nor one with a
   message over 256 KB. These start again as before. An alert's triage after a `split`, or after its incident or burst
   ended without an answer, is not tried again after a lost Pod, as before: `triage again` in its thread does.
-- **Calls that were under way.** Reads are made again; so is a question to another team's agent. A `propose_restart`
-  returns the action it made the first time. `run_skill_command`, and an extension's tool that is not marked
-  `repeatable`, are not made again: the model is told that nobody knows whether they ran, and to check.
+- **Calls that were under way.** Those of `k8s_read` and of skill files are made again; so is a question to another
+  team's agent. Of MCP tools, only those listed in `mcp.servers[].repeatable`: list the ones that only read. A
+  `propose_restart` returns the action it made the first time. Any other MCP tool, `run_skill_command`, and an
+  extension's tool that is not marked `repeatable`, are not made again: the model is told that nobody knows whether they
+  ran, and to check.
 - **Limits hold over all Pods together:** steps, time, questions to agents, proposals. The time between a run's last
   stored message and the loss of its Pod is not known, and not counted.
 - **How often** has no setting of its own: the inbox handles an event at most four times, so a run goes on three times
@@ -259,9 +261,12 @@ config:
   asker is told.
 - **`session delete`** has a run that was asked for after the command, and may have read what is deleted, start again.
 - **What is stored.** `data` is redacted and stays 180 days like the rest of the log; nobody but the run reads it, and
-  neither the task API nor the console shows it. `replay` is the message as it was sent, **not redacted**, where that
-  differs: it is cleared when the run ends, at the latest after a day. `run_prompts` has the system prompts and tool
+  neither the task API nor the console shows it. `replay` is the message as it was sent, where that
+  differs: not redacted, so **encrypted** with `SESSION_LOG_KEY` (or `sessionLog.keyFromEnv`), and cleared when the run
+  ends, at the latest after a day. `run_prompts` has the system prompts and tool
   definitions.
+- **The key:** at least 32 random characters, for example from `openssl rand -hex 32`, the same on every Pod. It is never
+  in the database. To change it, set the new one and roll out: runs under way then start again if they change Pods.
 - **Cost.** A write is six short statements. With a round trip of 3 ms to the database, a stored message took 25 to
   32 ms (p95 under 50), so a run with ten queries answers 0.6 to 0.85 s later; next to the database, 0.1 s.
 - **When the database is away,** a run under `resume` waits for it, until its lease on the event has run out; then the

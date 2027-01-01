@@ -19,7 +19,7 @@ import { MAX_JOB_ATTEMPTS } from "../src/store/jobs.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { cause, inFlow, SessionErased } from "../src/sessions/cause.js";
-import type { SessionLog } from "../src/sessions/log.js";
+import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 import { sessionKey } from "../src/store/sessions.js";
@@ -35,13 +35,22 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const SHA = "a".repeat(40);
 
 describe("the session log's switch", () => {
-  const load = (yaml: string) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x" }, () => yaml);
+  const load = (yaml: string, env = {}) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x", ...env }, () => yaml);
   it("is off by default and needs the database when on", () => {
     expect(load("bot: { name: moose }").sessionLog.enabled).toBe(false);
     expect(() => load("sessionLog: { enabled: true }")).toThrow(/needs database/);
-    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog).toEqual({ enabled: true, runs: "off" });
+    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog).toMatchObject({ enabled: true, runs: "off" });
     expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true, runs: off }").sessionLog.runs).toBe("off");
     expect(() => load("sessionLog: { runs: record }")).toThrow(/needs sessionLog.enabled/);
+  });
+
+  it("stores no run's messages without a key of its own", () => {
+    const on = (more = "") => `database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true, runs: record${more} }`;
+    expect(() => load(on())).toThrow("missing required env var SESSION_LOG_KEY");
+    expect(() => load(on(), { SESSION_LOG_KEY: "short" })).toThrow("at least 32 characters");
+    expect(() => load(`${on()}\no2Gateway: { enabled: true }`, { SESSION_LOG_KEY: "o".repeat(32), O2_AGENT_API_KEY: "o".repeat(32) })).toThrow("is also another credential");
+    expect(load(on(", keyFromEnv: K"), { K: "k".repeat(32) }).secrets.sessionLogKey).toBe("k".repeat(32));
+    expect(() => new SessionLog({ db: {} as never, places: {} as never, log: quiet, runs: "record" })).toThrow("without a key");
   });
 });
 
