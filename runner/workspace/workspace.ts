@@ -103,13 +103,13 @@ function commitsIn(tag: string): string[] {
   const text = tag.toLowerCase();
   if (/^[0-9a-f]{7,40}$/.test(text)) return [text];
   // Built from what no commit has.
-  if (/(?:^|[-_.+])dirty(?:$|[-_.+])/.test(text)) return [];
+  if (/(?:^|[-_.+])dirty$|[0-9a-f]{7}[-_.+]dirty[-_.+]/.test(text)) return [];
   // GitLab names a branch after the commit that it reverts or picks: the image was built from another one.
   const own = text.replace(/(^|[-_.+])(?:revert|cherry[-_]?pick|backport)[-_]g?[0-9a-f]{7,40}(?![0-9a-z])/g, "$1");
-  const ids = [...new Set(own.split(/[-_.+]/).flatMap((part) => /^g?([0-9a-f]{7,40})$/.exec(part)?.slice(1) ?? []))];
+  const parts = own.split(/[-_.+]/).filter((part) => /^g?[0-9a-f]{7,40}$/.test(part));
   // Digits alone are a date or a pipeline's number beside an id with a letter; by themselves they may be one.
-  const sure = ids.filter((id) => /[a-f]/.test(id));
-  return sure.length ? sure : ids;
+  const sure = parts.filter((part) => /[a-g]/.test(part));
+  return [...new Set((sure.length ? sure : parts).map((part) => part.replace("g", "")))];
 }
 
 /** A commit's time, in seconds; whoever makes the commit chooses it. */
