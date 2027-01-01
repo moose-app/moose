@@ -154,11 +154,12 @@ Values are compared exactly, type included, and a field that the event lacks doe
 
 **`run.completed`** carries agent, run, session, state, the structured output, the event that started the run, and `complete`: false when a source that the run needed could not be read. For an alert it also says whether the alert is the primary of its incident. **Its key names the conclusion, not the firing:** the record and the conclusion's number in it, since an incident's update writes to the same record as the first triage. It is stored in the transaction that stores the result (033 §4, step 6). It is sent once the agent has its final answer, so triage's first look sends none. **Private runs send none** (033 §2).
 
-**Several conclusions about one thing.** An event may name its **subject**, for a triage the firing, and two times: when `triage again` was asked for (none for the first triage) and when it concluded. Per agent and subject two conclusions are kept, also when no delivery waits: the one **asked for last** (of several with the same time, the one that concluded last) and the one that **concluded last**.
+**Several conclusions about one thing.** An event may name its **subject**, for a triage the firing, and two times: when `triage again` was asked for (none for the first triage) and when it concluded. Per agent and subject two conclusions are kept, also when no delivery waits: the one **asked for last** (of several with the same time, the one that concluded last) and the one that **concluded last**. Of two that no time tells apart, one that does not match counts as the later.
 
 **The agent acts only while both match `where`.** So an update of the first triage that contradicts a later `triage again` stops a ticket, and one that agrees again lets it go on. For one agent and one subject:
 
-- When both come to match, a delivery starts to wait. While it waits, a newer conclusion that matches takes the place of its event and does not restart the wait. When one of the two no longer matches, the delivery ends.
+- When both come to match, a delivery starts to wait. Its event is that of the conclusion asked for last: while it waits, a newer one of these that matches takes the place of its event and does not restart the wait, and an update of the first triage that agrees with a later `triage again` changes nothing. So the event does not depend on the order of arrival. When one of the two no longer matches, the delivery ends.
+- After a delivery was dropped for another reason (a rating, a merge, a refused proposal), one starts again only when there is another event to act on, as after a new `triage again`.
 - **One from a channel that `channels` does not list** is kept only if it does not match, as "does not match" and its times, without what it says. So it can end a delivery, but never start one or replace its event.
 - Once a run of the agent has ended with a result for the subject, later conclusions start nothing.
 
@@ -267,6 +268,7 @@ interface JobSpec {
 |---|---|---|
 | `rule-tickets` (757) | the linear patterns | everything else (§9) |
 | `tickets`, `replies` | all | |
+| `agents` (new) | all: definitions, subscriptions and deliveries (§3, §4) | |
 | `incident-record` (880), `handover` (700) | the record and who is responsible, as task data | the drafts' prompts and form |
 | `skills` (1,749) | the clients they call, saving to the knowledge base as an action | prompts and steps |
 | `review` (1,862) | which lines may be commented on, posting once, resolving | when to review, what is worth saying |
