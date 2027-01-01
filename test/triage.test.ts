@@ -18,7 +18,8 @@ import { Ledger, logsLink } from "../src/triage/ledger.js";
 import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
 import { outputValidator } from "../src/runs/output.js";
-import { citedIds, groupsLine, renderFollowUp, renderPending, renderTriage, withIncident, type Rendered } from "../src/triage/render.js";
+import { citedIds, groupsLine, renderFailed, renderFollowUp, renderFollowUpFailed, renderIncidentMember, renderPending, renderTriage, renderUrgentJoin, withIncident, type Rendered } from "../src/triage/render.js";
+import { slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
 import { messageText, triageSlack, type SlackMessageLike, type TriageWebApi } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
@@ -1454,6 +1455,16 @@ describe("triage command", () => {
     expect(runs.inputs[0]!.context).toMatchObject({ alert: { identity: "request", o2_base_url: LIVE } });
   });
 
+  it("names the org it doesn't triage without a secret in it", async () => {
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const { slack, calls } = fakeSlack({ "C1/2.2": { ...posted(payload({ org: token })), ts: "2.2" } });
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onCommand(asked({ threadTs: "2.2" }));
+    await settle(t);
+    const [notice] = calls.filter((c) => c.op === "notice");
+    expect(notice!.text).toContain("org [REDACTED]");
+  });
+
   it("says and logs why a request starts no triage", async () => {
     const runs = fakeRuns([{ output: out() }, { output: out() }]);
     const other = posted(payload({ base_url: "https://o2-other.example.com/" }));
@@ -1732,108 +1743,101 @@ describe("triage config", () => {
   });
 });
 
-describe("triageSlack redaction", () => {
+describe("triage redaction", () => {
   // Built up, so that no scanner takes it for a real one.
   const token = `ghp_${"a1B2".repeat(9)}`;
   const link = logsLink(BASE, "default", { stream_name: "k8s_events", stream_type: "logs", request_body: { query: { sql: "SELECT * FROM k8s_events WHERE reason = 'OOMKilling'", start_time: 1, end_time: 2 } } });
-  const recorder = () => {
-    const sent: unknown[] = [];
-    const keep = async (a: unknown) => (sent.push(a), { ts: "2" });
-    const api = { chat: { postMessage: keep, update: keep, postEphemeral: keep }, files: { uploadV2: keep } } as unknown as TriageWebApi;
-    return { sent, slack: triageSlack(api, 0) };
+  const refs = new Map([["E1", { url: link, fallbackLabel: "SQL" }]]);
+  const footer = { queries: 0, seconds: 0 };
+  const followUp = (answer: string) => renderFollowUp({ answer, refs, labels: new Map(), lang: "en", footer });
+  const sectionText = (r: Rendered) => (r.blocks[0] as { text: { text: string } }).text.text;
+  /** What the reply sender posts of a queued triage reply. */
+  const queued = async (r: Rendered) => {
+    const posted: { text: string; blocks: unknown[] }[] = [];
+    const api = { chat: { postMessage: async (m: (typeof posted)[number]) => (posted.push(m), { ts: "2" }), getPermalink: async () => ({}) } } as unknown as ReplySlackApi;
+    const body = { text: r.text, blocks: r.blocks, keepLinks: true, rendered: true };
+    await slackReplySender(api, { warn: vi.fn() }).send({ target: { team: "T1", channel: "C1" }, body, idempotencyKey: "k" } as never);
+    return { text: posted[0]!.text, blocks: posted[0]!.blocks };
   };
 
-  it("keeps secrets out of every write, and links, button values and metadata as code wrote them", async () => {
-    const answer = renderTriage({
-      out: out({ state: `token ${token}`, summary: `the pod logs ${token} [E1]`, actions: [{ action: `rotate ${token}`, who: token }], evidence: [{ id: "E1", label: `auth ${token}` }] }),
-      refs: new Map([["E1", { url: link, fallbackLabel: "SQL" }]]),
-      lang: "en",
-      phase: FULL_AT,
-      ratingKey: "triage/2026-12-06/C1-0123456789abcdef",
-    });
-    expect(JSON.stringify(answer)).toContain(token);
-    const metadata = { event_type: "moose_triage", event_payload: { v: 1, firing: "default/3N41mN98noPaX3Ie15ZkXSLujKB/cluster=c1/1796549774980630", record: "triage/2026-12-06/C1-0123456789abcdef" } };
-    const { sent, slack } = recorder();
-    await slack.reply("C1", "1", answer, metadata);
-    await slack.update("C1", "2", answer, metadata);
-    await slack.notice("C1", "1", "U1", `Split out ${token}`);
-    await slack.upload!("C1", "1", { bytes: new Uint8Array(), name: `${token}.png`, title: `peer: ${token}.png` });
-
-    expect(sent).toHaveLength(4);
-    expect(JSON.stringify(sent)).not.toContain(token);
-    const [posted, updated] = sent as { text: string; blocks: { type: string; elements?: { value?: string }[] }[]; metadata: unknown }[];
-    for (const m of [posted!, updated!]) {
-      expect(m.text).toContain("[REDACTED]");
-      expect(m.metadata).toEqual(metadata);
-      expect(JSON.stringify(m.blocks)).toContain(`<${link}|[1]>`);
-      expect(m.blocks.at(-1)).toEqual(answer.blocks.at(-1));
-    }
+  it("removes a secret from every text a reply shows, and leaves links and rating buttons as code wrote them", () => {
+    const render = (secret: string) => {
+      const answer = out({
+        state: `state ${secret}`,
+        summary: `summary ${secret} [E1]`,
+        problem: `problem ${secret}`,
+        cause: `cause ${secret}`,
+        impact: `impact ${secret}`,
+        rule: `rule ${secret}`,
+        duplicate_of: `duplicate ${secret}`,
+        actions: [{ action: `rotate ${secret}`, who: secret }],
+        evidence: [{ id: "E1", label: `label ${secret}` }],
+      });
+      const alert = { memberId: "m1", name: `alert ${secret}`, priority: 1, link };
+      const peer = { url: link, via: `via ${secret}`, fallbackLabel: `ran ${secret}` };
+      const triage = renderTriage({
+        out: answer,
+        refs: new Map([["E1", peer]]),
+        lang: "en",
+        phase: FULL_AT,
+        ratingKey: "triage/2026-12-06/C1-0123456789abcdef",
+        groups: [{ pod: secret }, { pod: "p2", [secret]: "x" }],
+        unreadClusters: [secret],
+        footer: { ...footer, onsetUs: 0, identity: "o2", unfinished: `why ${secret}` },
+      });
+      return [
+        triage,
+        withIncident(triage, [alert], "en"),
+        renderFollowUp({ answer: `answer ${secret} [E1] [E2]`, refs: new Map([["E1", peer], ["E2", peer]]), labels: new Map([["E1", `label ${secret}`]]), lang: "en", unreadClusters: [secret], footer }),
+        renderFailed(`why ${secret}`, "en"),
+        renderFollowUpFailed(`why ${secret}`, "en"),
+        renderIncidentMember(alert, alert, 2, "en"),
+        renderUrgentJoin(alert, "en"),
+      ];
+    };
+    const shown = JSON.stringify(render(token));
+    expect(shown).not.toContain(token);
+    expect(shown).toContain(`<${link}|[1]>`);
+    expect(render(token)[0]!.blocks.at(-1)).toEqual(render("none")[0]!.blocks.at(-1));
   });
 
-  it("reads Slack's entities as the characters of a secret", async () => {
-    const answer = "`password=P&ssw0rdLongSecret` then password=abcdef&tail99 and token=a<b>cdefgh, cookie: session=abcdef&tail99";
-    const { sent, slack } = recorder();
-    await slack.update("C1", "2", renderFollowUp({ answer, refs: new Map(), labels: new Map(), lang: "en", footer: { queries: 0, seconds: 0 } }));
-    const shown = JSON.stringify(sent);
-    for (const part of ["ssw0rd", "abcdef", "tail99", "cdefgh"]) expect(shown).not.toContain(part);
+  it("reads a secret as written, before it is escaped", () => {
+    const answer = [
+      "`password=P&ssw0rdLongSecret`",
+      "password=abcdef&tail99",
+      "token=a<b>cdefgh",
+      "<password>Zq8kfakepw</password>",
+      '<add key="DbPassword" value="Yw7jfakepw"/>',
+    ].join("\n");
+    const shown = JSON.stringify(followUp(answer));
+    for (const part of ["ssw0rd", "abcdef", "tail99", "cdefgh", "Zq8k", "Yw7j"]) expect(shown).not.toContain(part);
   });
 
-  it("keeps a citation link that follows a key word", async () => {
-    const answer = "missing secret: [E1], password=abc123[E1]";
-    const { sent, slack } = recorder();
-    await slack.update("C1", "2", renderFollowUp({ answer, refs: new Map([["E1", { url: link, fallbackLabel: "SQL" }]]), labels: new Map(), lang: "en", footer: { queries: 1, seconds: 1 } }));
-    const [m] = sent as { blocks: { text?: { text: string } }[] }[];
-    expect(m!.blocks[0]!.text!.text).toBe(`missing secret: <${link}|[1]>, password=[REDACTED]<${link}|[1]>`);
+  it("keeps citations apart from the secrets beside them", () => {
+    expect(sectionText(followUp("missing secret: [E1][E1], password=abc123[E1]"))).toBe(`missing secret: <${link}|[1]><${link}|[1]>, password=[REDACTED]<${link}|[1]>`);
+    expect(sectionText(followUp("Cookie: session=abcdef123456[E1]"))).toBe(`Cookie: session=[REDACTED]<${link}|[1]>`);
   });
 
-  it("keeps a long alert name readable", async () => {
+  it("removes a token that a cut would halve", () => {
+    const summary = `${"y ".repeat(SHOWN_CHARS.summary / 2 - 5)}${token}`;
+    const shown = JSON.stringify(renderTriage({ out: out({ summary }), refs, lang: "en", phase: FULL_AT }));
+    expect(shown).not.toContain("ghp_");
+  });
+
+  it("keeps a link whole when its label ends in a key word, also past the reply sender", async () => {
+    const answer = renderTriage({ out: out({ evidence: [{ id: "E1", label: "Mount failures for secret: app-tls" }] }), refs, lang: "en", phase: FULL_AT });
+    const r = withIncident(answer, [{ memberId: "m1", name: "Login failed token=expired", priority: 1, link }], "en");
+    const shown = JSON.stringify(r.blocks);
+    expect(shown).toContain(`<${link}|[1] Mount failures for secret: [REDACTED]>`);
+    expect(shown).toContain(`<${link}|Login failed token=[REDACTED]>`);
+    expect(await queued(r)).toEqual({ text: r.text, blocks: r.blocks });
+  });
+
+  it("keeps a long alert name readable, also past the reply sender", async () => {
     const name = "NodePoolCRUDLatencyBudgetFastBurn";
-    const { sent, slack } = recorder();
-    await slack.update("C1", "2", withIncident({ text: name, blocks: [] }, [{ memberId: "m1", name, priority: 1 }], "en"));
-    await slack.notice("C1", "1", "U1", `Split out ${name}`);
-    expect(JSON.stringify(sent)).not.toContain("[REDACTED]");
-    expect(JSON.stringify(sent).split(name).length - 1).toBe(4);
-  });
-
-  it("holds a context element to 2000 characters, and keeps the label of one that is a link", async () => {
-    const short = "password=abc123 ";
-    const { sent, slack } = recorder();
-    const plain = (short.repeat(20) + "y".repeat(2000)).slice(0, 2000);
-    const head = `<${BASE}/web/logs|`;
-    const reference = `${head}${(short.repeat(20) + "y".repeat(2000)).slice(0, 1999 - head.length)}>`;
-    await slack.update("C1", "2", { text: "t", blocks: [{ type: "context", elements: [{ type: "mrkdwn", text: plain }, { type: "mrkdwn", text: reference }] }] });
-    const [a] = sent as { blocks: { elements: { text: string }[] }[] }[];
-    for (const e of a!.blocks[0]!.elements) {
-      expect(e.text.length).toBeLessThanOrEqual(2000);
-      expect(e.text).toMatch(/^password=\[REDACTED\] /);
-      expect(e.text.endsWith("y…")).toBe(true);
-    }
-  });
-
-  it("cuts no mark or entity in two, and no button at a `<`", async () => {
-    const { sent, slack } = recorder();
-    const section = (tail: string) => ({ type: "section", text: { type: "mrkdwn", text: "y".repeat(2999 - tail.indexOf("|")) + tail.replace("|", "") } });
-    const button = { type: "button", action_id: "triage.split", text: { type: "plain_text", text: `p99<200ms ${"x".repeat(80)}` }, value: "m1" };
-    // The cut falls at the `|` of each tail.
-    await slack.update("C1", "2", { text: "t", blocks: [section(" password=[REDAC|TED] z"), section(" &am|p; z"), { type: "actions", elements: [button] }] });
-    const [a] = sent as { blocks: { text?: { text: string }; elements?: { text: { text: string } }[] }[] }[];
-    for (const b of a!.blocks.slice(0, 2)) expect(b.text!.text).not.toMatch(/\[R[A-Z]*…$|&[a-z]*…$/);
-    expect(a!.blocks[2]!.elements![0]!.text.text).toBe(`p99<200ms ${"x".repeat(64)}…`);
-  });
-
-  it("keeps a text the mark made longer within Slack's limits", async () => {
-    const short = "password=abc123 ";
-    const { sent, slack } = recorder();
-    const button = { type: "button", action_id: "triage.split", text: { type: "plain_text", text: short.repeat(4) + "x".repeat(11) }, value: "m1" };
-    const link = `<${BASE}/web/logs|[1]>`;
-    const section = (short.repeat(100) + "y".repeat(3000)).slice(0, 3000 - link.length) + link;
-    await slack.update("C1", "2", { text: "t", blocks: [{ type: "section", text: { type: "mrkdwn", text: section } }, { type: "actions", elements: [button] }] });
-    const [a] = sent as { blocks: { text?: { text: string }; elements?: { text: { text: string }; value: string }[] }[] }[];
-    const shown = a!.blocks[0]!.text!.text;
-    expect(shown.length).toBeLessThanOrEqual(3000);
-    expect(shown.endsWith("y…")).toBe(true);
-    expect(a!.blocks[1]!.elements![0]!.text.text.length).toBeLessThanOrEqual(75);
-    expect(a!.blocks[1]!.elements![0]!.value).toBe("m1");
+    const r = withIncident({ text: name, blocks: [] }, [{ memberId: "m1", name, priority: 1 }], "en");
+    expect(JSON.stringify(r).split(name).length - 1).toBe(3);
+    expect(await queued(r)).toEqual(r);
   });
 });
 

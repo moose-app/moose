@@ -367,6 +367,17 @@ llm:
     expect(await s.t.drain(5000)).toBe(true);
   });
 
+  it("reports a merge without the secret in the alert's name", async () => {
+    const s = service();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const [a, b] = [event("A8", { host: "h8" }, 0, { alertName: `NodePoolCRUDLatencyBudgetFastBurn ${token}` }), event("B8", { host: "h7" }, 30)];
+    await s.fire(a);
+    await s.fire(b);
+    await s.command(b, { op: "merge", channel: "C1", threadTs: a.ts });
+    expect(s.notices.at(-1)).toContain("Merged into the incident of NodePoolCRUDLatencyBudgetFastBurn [REDACTED]");
+    expect(await s.t.drain(5000)).toBe(true);
+  });
+
   it("merges two incidents and splits them by command", async () => {
     const s = service();
     const [a, b] = [event("A3", { host: "h3" }), event("B3", { host: "h4" }, 30)];

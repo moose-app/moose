@@ -685,7 +685,7 @@ export class TriageService {
       }
     }
     const server = this.serverOf(e);
-    if (typeof server !== "string") return decline(server.why, `I don't triage alerts from ${e.baseUrl}, org ${e.org}.`);
+    if (typeof server !== "string") return decline(server.why, redact(`I don't triage alerts from ${e.baseUrl}, org ${e.org}.`).text);
     const firing = c.again ? `${firingKey(e)}#again:${c.ts}` : firingKey(e);
     this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, identity: e.identity, firing }, "triage requested");
     const mine = (await this.o.state.threads(firing)).find((x) => x.channel === c.channel && x.ts === c.threadTs);
@@ -1814,7 +1814,7 @@ export class TriageService {
       await incidents.release(theirs.incident.id, owner);
     }
     this.background(withoutEvent(() => this.refresh(theirs.incident.id)), { firing: primary.firing });
-    await say(`Merged into the incident of ${primary.alert.alertName}.`);
+    await say(`Merged into the incident of ${redact(primary.alert.alertName, { names: true }).text}.`);
   }
 
   /** The triage's model chain; undefined leaves it on the agent chain. */
