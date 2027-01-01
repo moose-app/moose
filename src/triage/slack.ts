@@ -68,27 +68,33 @@ const MAX_PAGES = 50;
 /** Slack takes about one message per second per channel (chat.postMessage; short bursts aside). */
 export const CHANNEL_GAP_MS = 1000;
 
-/** A code-built link must still open, so the random-token scan leaves URLs alone. */
-const safe = (s: string) => redact(s, { keepUrls: true }).text;
+/** A code-built link must still open, and an alert's long name must still say which alert it is. */
+const KEEP = { keepUrls: true, names: true };
+const safe = (s: string) => redact(s, { ...KEEP, mrkdwn: true }).text;
 
-type Block = { type?: string; text?: string | { text: string }; elements?: Block[] };
+type Text = { type?: string; text: string };
+type Block = { type?: string; text?: string | Text; elements?: Block[] };
 
-/** Cut to `max`, never inside a `<url|label>` link. */
-function clip(s: string, max: number): string {
-  const t = s.slice(0, max - 1);
+/** Cut to `max`, never inside the mark; in mrkdwn, nor inside a link or an entity. */
+function clip({ type, text }: Text, max: number): string {
+  if (type !== "mrkdwn") return `${unmarked(text.slice(0, max - 1))}…`;
+  // A text that is one link would leave nothing: its label stays.
+  const t = (/^<[^<>|]*\|([^<>]*)>$/.exec(text)?.[1] ?? text).slice(0, max - 1);
   const open = t.lastIndexOf("<");
-  return `${open > t.lastIndexOf(">") ? t.slice(0, open) : t}…`;
+  return `${unmarked(open > t.lastIndexOf(">") ? t.slice(0, open) : t).replace(/&[a-z]*$/, "")}…`;
 }
+
+const unmarked = (s: string) => s.replace(/\[(?:R(?:E(?:D(?:A(?:C(?:T(?:E(?:D)?)?)?)?)?)?)?)?$/, "");
 
 /** A rendered message as it may go to Slack, redacted as a reply is. */
 export function redactRendered(m: Rendered): Rendered {
-  const blocks = redactStrings(m.blocks as Json, true) as Block[];
+  const blocks = redactStrings(m.blocks as Json, KEEP) as Block[];
   // The mark may be longer than its secret and take a text past Slack's limit, which refuses the message.
   for (const b of blocks) {
-    const max = b.type === "actions" ? 75 : 3000;
+    const max = b.type === "actions" ? 75 : b.type === "context" ? 2000 : 3000;
     for (const e of [b, ...(b.elements ?? [])]) {
-      const o = typeof e.text === "string" ? (e as { text: string }) : e.text;
-      if (o && o.text.length > max) o.text = clip(o.text, max);
+      const o = typeof e.text === "string" ? (e as Text) : e.text;
+      if (o && o.text.length > max) o.text = clip(o, max);
     }
   }
   return { text: safe(m.text), blocks };

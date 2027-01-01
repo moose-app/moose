@@ -104,6 +104,17 @@ const dies = (outbox: MemoryReplyOutbox): MemoryReplyOutbox =>
   });
 
 describe("reply delivery", () => {
+  it("redacts a secret written with Slack's entities, and keeps a rule's name when asked", async () => {
+    const posted: unknown[] = [];
+    const api = { chat: { postMessage: async (m: unknown) => (posted.push(m), { ts: "1.2" }), getPermalink: async () => ({}) } } as unknown as ReplySlackApi;
+    const name = "NodePoolCRUDLatencyBudgetFastBurn";
+    const text = `${name} password=P&amp;ssw0rdLongSecret see <https://example.com/a?token=abcdef123456&amp;x=1|log>`;
+    const body = { text, keepLinks: true, keepNames: true, blocks: [{ type: "section", text: { type: "mrkdwn", text } }] };
+    await slackReplySender(api, { warn: vi.fn() }).send({ target: { team: "T1", channel: "C1" }, body, idempotencyKey: "k" } as never);
+    const clean = `${name} password=[REDACTED] see <https://example.com/a?token=[REDACTED]&amp;x=1|log>`;
+    expect(posted[0]).toMatchObject({ text: clean, blocks: [{ text: { text: clean } }] });
+  });
+
   it("posts with the marker, keeps the receipt and binds the thread to the session", async () => {
     const s = await setup();
     await s.add();

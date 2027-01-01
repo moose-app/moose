@@ -242,7 +242,7 @@ export function createDurableEntries(o: DurableOptions) {
         const p = metadata.event_payload as { firing?: string; followup?: boolean };
         const key = p.followup ? `followup:${run.owner}:${channel}/${threadTs}` : `triage:${p.firing}:${channel}/${threadTs}:${claim}`;
         const clean = redactRendered(m);
-        const body: SlackBody = { text: clean.text, blocks: clean.blocks as Json[], keepLinks: true, metadata: metadata as NonNullable<SlackBody["metadata"]> };
+        const body: SlackBody = { text: clean.text, blocks: clean.blocks as Json[], keepLinks: true, keepNames: true, metadata: metadata as NonNullable<SlackBody["metadata"]> };
         const added = await written(run, () => run.write((tx) => addReply(tx, key, run.team, channel, threadTs, body)));
         const ts = await posted(run, added.sessionId, key);
         // Added before: bring it to what is shown now. A follow-up's pending text would undo its answer.

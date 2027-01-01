@@ -18,7 +18,7 @@ import { Ledger, logsLink } from "../src/triage/ledger.js";
 import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
 import { outputValidator } from "../src/runs/output.js";
-import { citedIds, groupsLine, renderFollowUp, renderPending, renderTriage, type Rendered } from "../src/triage/render.js";
+import { citedIds, groupsLine, renderFollowUp, renderPending, renderTriage, withIncident, type Rendered } from "../src/triage/render.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
 import { messageText, triageSlack, type SlackMessageLike, type TriageWebApi } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
@@ -1768,6 +1768,57 @@ describe("triageSlack redaction", () => {
       expect(JSON.stringify(m.blocks)).toContain(`<${link}|[1]>`);
       expect(m.blocks.at(-1)).toEqual(answer.blocks.at(-1));
     }
+  });
+
+  it("reads Slack's entities as the characters of a secret", async () => {
+    const answer = "`password=P&ssw0rdLongSecret` then password=abcdef&tail99 and token=a<b>cdefgh, cookie: session=abcdef&tail99";
+    const { sent, slack } = recorder();
+    await slack.update("C1", "2", renderFollowUp({ answer, refs: new Map(), labels: new Map(), lang: "en", footer: { queries: 0, seconds: 0 } }));
+    const shown = JSON.stringify(sent);
+    for (const part of ["ssw0rd", "abcdef", "tail99", "cdefgh"]) expect(shown).not.toContain(part);
+  });
+
+  it("keeps a citation link that follows a key word", async () => {
+    const answer = "missing secret: [E1], password=abc123[E1]";
+    const { sent, slack } = recorder();
+    await slack.update("C1", "2", renderFollowUp({ answer, refs: new Map([["E1", { url: link, fallbackLabel: "SQL" }]]), labels: new Map(), lang: "en", footer: { queries: 1, seconds: 1 } }));
+    const [m] = sent as { blocks: { text?: { text: string } }[] }[];
+    expect(m!.blocks[0]!.text!.text).toBe(`missing secret: <${link}|[1]>, password=[REDACTED]<${link}|[1]>`);
+  });
+
+  it("keeps a long alert name readable", async () => {
+    const name = "NodePoolCRUDLatencyBudgetFastBurn";
+    const { sent, slack } = recorder();
+    await slack.update("C1", "2", withIncident({ text: name, blocks: [] }, [{ memberId: "m1", name, priority: 1 }], "en"));
+    await slack.notice("C1", "1", "U1", `Split out ${name}`);
+    expect(JSON.stringify(sent)).not.toContain("[REDACTED]");
+    expect(JSON.stringify(sent).split(name).length - 1).toBe(4);
+  });
+
+  it("holds a context element to 2000 characters, and keeps the label of one that is a link", async () => {
+    const short = "password=abc123 ";
+    const { sent, slack } = recorder();
+    const plain = (short.repeat(20) + "y".repeat(2000)).slice(0, 2000);
+    const head = `<${BASE}/web/logs|`;
+    const reference = `${head}${(short.repeat(20) + "y".repeat(2000)).slice(0, 1999 - head.length)}>`;
+    await slack.update("C1", "2", { text: "t", blocks: [{ type: "context", elements: [{ type: "mrkdwn", text: plain }, { type: "mrkdwn", text: reference }] }] });
+    const [a] = sent as { blocks: { elements: { text: string }[] }[] }[];
+    for (const e of a!.blocks[0]!.elements) {
+      expect(e.text.length).toBeLessThanOrEqual(2000);
+      expect(e.text).toMatch(/^password=\[REDACTED\] /);
+      expect(e.text.endsWith("y…")).toBe(true);
+    }
+  });
+
+  it("cuts no mark or entity in two, and no button at a `<`", async () => {
+    const { sent, slack } = recorder();
+    const section = (tail: string) => ({ type: "section", text: { type: "mrkdwn", text: "y".repeat(2999 - tail.indexOf("|")) + tail.replace("|", "") } });
+    const button = { type: "button", action_id: "triage.split", text: { type: "plain_text", text: `p99<200ms ${"x".repeat(80)}` }, value: "m1" };
+    // The cut falls at the `|` of each tail.
+    await slack.update("C1", "2", { text: "t", blocks: [section(" password=[REDAC|TED] z"), section(" &am|p; z"), { type: "actions", elements: [button] }] });
+    const [a] = sent as { blocks: { text?: { text: string }; elements?: { text: { text: string } }[] }[] }[];
+    for (const b of a!.blocks.slice(0, 2)) expect(b.text!.text).not.toMatch(/\[R[A-Z]*…$|&[a-z]*…$/);
+    expect(a!.blocks[2]!.elements![0]!.text.text).toBe(`p99<200ms ${"x".repeat(64)}…`);
   });
 
   it("keeps a text the mark made longer within Slack's limits", async () => {

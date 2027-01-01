@@ -144,6 +144,16 @@ const LINK_END = String.raw`\|(?<=${LINK}[^\s<>|]*\|)|>(?<=${LINK}[^<>\r\n]*>)|<
 // The second part is `assignedValue` that also ends at LINK_END, each scan stopping at the first end to stay linear.
 const QUERY_VALUE = String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${QUERY_CHAR}{1,5}?(?=${NEXT_ANCHOR})|${until(QUERY_CHAR, 6, `${LINK_END}|${NEXT_ANCHOR}`)})`;
 
+// In Slack mrkdwn, as replies are written, a raw `<` only opens a link or a mention, which no value takes in.
+const SLACK_OPEN = String.raw`<(?=https?:|mailto:|[/#@!])`;
+const MRKDWN_VALUE = String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${ASSIGNED}{1,5}?(?=${NEXT_ANCHOR})|${until(ASSIGNED, 6, `${SLACK_OPEN}|${NEXT_ANCHOR}`)})`;
+// A cookie header to the end of its line, and on through an array printed over several.
+// A first item with no `=` may precede the pairs.
+const COOKIES = new RegExp(
+  String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ \t]*)?)?(?:\\?["'\x60])?)(?=(?:${COOKIE_NAME}[ \t]*;[ \t]*){0,10}${COOKIE_NAME}=)([\s\S]*?(?=(?!(?:(?<=,)\r?|(?<=,\r))\n[ \t]*["'])[\r\n]|(?![\s\S])))`,
+  "gi",
+);
+
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
 // (`needs`), a failed attempt consumes its run instead of rescanning it from every start inside it.
@@ -152,6 +162,8 @@ interface Pattern {
   re: RegExp;
   /** Used instead of `re` with `knownOnly`, on text with its Slack entities read; its links are read again. */
   knownRe?: RegExp;
+  /** Used instead of `re` with `mrkdwn`, the same way. */
+  mrkdwnRe?: RegExp;
   replace?: string;
   needs?: number;
   /** Redacts only parts of the match's second group, through `mark`. */
@@ -191,6 +203,7 @@ const PATTERNS: Pattern[] = [
     re: assignment(assignedValue(ASSIGNED)),
     // A query parameter's value ends at `&`, so that the link keeps its other parameters.
     knownRe: assignment(String.raw`(?:(?<=${QUERY})${QUERY_VALUE}|(?<!${QUERY})${assignedValue(ASSIGNED)})`),
+    mrkdwnRe: assignment(String.raw`(?:(?<=${QUERY})${QUERY_VALUE}|(?<!${QUERY})${MRKDWN_VALUE})`),
     replace: `$1$2${MARK}`,
     needs: 2,
   },
@@ -204,16 +217,7 @@ const PATTERNS: Pattern[] = [
     replace: `$1${MARK}`,
   },
   ...CURL_USERS.map((re) => ({ name: "curl-user", re, replace: `$1${MARK}` })),
-  {
-    name: "cookie",
-    // To the end of the line, and on through an array printed over several.
-    // A first item with no `=` may precede the pairs.
-    re: new RegExp(
-      String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ \t]*)?)?(?:\\?["'\x60])?)(?=(?:${COOKIE_NAME}[ \t]*;[ \t]*){0,10}${COOKIE_NAME}=)([\s\S]*?(?=(?!(?:(?<=,)\r?|(?<=,\r))\n[ \t]*["'])[\r\n]|(?![\s\S])))`,
-      "gi",
-    ),
-    inside: redactCookies,
-  },
+  { name: "cookie", re: COOKIES, mrkdwnRe: COOKIES, inside: redactCookies },
   {
     name: "chinese-label",
     re: new RegExp(String.raw`(${ZH_LABEL}(?:\\?["'])?[ \t]*(?:[是为][ \t]*)?[:：=＝][ \t]*(?:\\?["'\x60])?)${ZH_SKIP}${until(ZH_CHAR, 6, ZH_STOP)}`, "g"),
@@ -372,8 +376,9 @@ export function redactJson(v: Json, name?: string): Json {
  * document ids). The patterns of known secrets apply to them all the same. `names` is for a rule's name or expression:
  * a long token without digits that reads as words, such as `NodePoolCRUDLatencyBudgetFastBurn`, stays. `knownOnly`
  * removes secrets of a known shape alone, for text that code parses; a model gets it redacted again, without.
+ * `mrkdwn` is for text on its way to Slack: its entities count as the characters they stand for, its links stay.
  */
-export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; knownOnly?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
+export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; knownOnly?: boolean; mrkdwn?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
   const found = (name: string) => {
@@ -381,7 +386,7 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
     o.onMatch?.(name);
   };
   for (const p of PATTERNS) {
-    const known = o.knownOnly ? p.knownRe : undefined;
+    const known = o.knownOnly ? p.knownRe : o.mrkdwn ? p.mrkdwnRe : undefined;
     if (known) text = readEntities(text);
     text = text.replace(known ?? p.re, (...args) => {
       if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[2]))) return String(args[0]);

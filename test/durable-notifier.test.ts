@@ -204,7 +204,7 @@ describe("durable notifier upload", () => {
         [queued] = await db.transaction((tx) => outbox.claim(tx, { holder: "h", ttlMs: 60_000, limit: 1 }));
       }
       await db.transaction((tx) => outbox.sent(tx, queued.lease, { ts: "1796549800.000001" }));
-      expect(queued.reply.body).toMatchObject({ keepLinks: true, text: "found [REDACTED]" });
+      expect(queued.reply.body).toMatchObject({ keepLinks: true, keepNames: true, text: "found [REDACTED]" });
       expect(JSON.stringify(queued.reply.body)).not.toContain(token);
       await reply;
     });

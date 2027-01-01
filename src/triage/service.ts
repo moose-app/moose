@@ -1757,7 +1757,7 @@ export class TriageService {
     this.apart(member, () => (asked ? cause.run(asked(member.alert), alone) : alone()));
     this.background(withoutEvent(() => this.refresh(from)), { firing: member.firing });
     const stale = lost ? " The first alert's reply can't be updated: its state was lost in a restart." : "";
-    return `Split out ${redact(member.alert.alertName).text}: it gets a triage of its own, in its thread.${stale}`;
+    return `Split out ${redact(member.alert.alertName, { names: true }).text}: it gets a triage of its own, in its thread.${stale}`;
   }
 
   /** `@bot split` and `@bot merge <link>`. */
