@@ -11,8 +11,9 @@ import type { AuditEntry } from "./store.js";
 // The `action` route: `restart` and `action …` typed to the bot, and the card's buttons. Code reads them; the router's
 // model is never offered this route.
 
-export const USAGE =
-  "Usage: `restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`, `action exempt <id> reason=<text>`, `action resolve <id> succeeded|failed reason=<text>`, `action log [<id>] [user=<mention>] [cluster=<name>] [service=<name>]`.";
+// Without clusters: no restart to propose, and a freeze holds no registered type.
+const ANY_USAGE = "`action resolve <id> succeeded|failed reason=<text>`, `action log [<id>] [user=<mention>] [cluster=<name>] [service=<name>]`.";
+export const USAGE = `Usage: \`restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]\`, \`action exempt <id> reason=<text>\`, ${ANY_USAGE}`;
 
 export const TRIGGERS = [/^\s*restart\s+(?:[^\s=]+=\S+\s+)*(?:cluster|namespace|deployment)=[\s\S]*$/i, /^\s*action\s+(?:exempt|resolve|log)(?![\w-])[\s\S]*$/i];
 
@@ -78,6 +79,7 @@ const UNAVAILABLE = "Production actions are unavailable: Moose could not start t
  * route answers where registered types made a service.
  */
 export function actionRoute(service: () => ActionService | undefined, notifier: Notifier, configured: boolean): Route {
+  const usage = configured ? USAGE : `Usage: ${ANY_USAGE}`;
   const tell = async (task: Task, text: string) => {
     if (task.dm) return notifier.reply(task.reply, text);
     // Slack drops an ephemeral posted to a thread that has no replies.
@@ -87,7 +89,7 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
   return {
     name: "action",
     kind: "code",
-    description: `Propose restarting a Deployment, for an owner or on-call to approve: ${USAGE}`,
+    description: `${configured ? "Propose restarting a Deployment, for an owner or on-call to approve" : "Resolve or look up approval actions"}: ${usage}`,
     triggers: TRIGGERS,
     available: () => configured || !!service(),
     offered: () => false,
@@ -95,7 +97,7 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
       const s = service();
       if (!s) return tell(task, UNAVAILABLE);
       const cmd = parseActionCommand(task.text);
-      if (!cmd) return tell(task, USAGE);
+      if (!cmd) return tell(task, usage);
       if (cmd.do === "restart") {
         // A DM has no one else to approve there, and its card would be seen by the requester alone.
         if (task.dm) return tell(task, "Ask in a channel, where the service's owners can see the card.");

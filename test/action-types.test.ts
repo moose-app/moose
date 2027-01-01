@@ -455,11 +455,48 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     createActions({ cfg: { actions: actionsSchema.parse({}), routes: {}, writeControls: wc } as never, types, db: undefined, writeControls: { service, controls: {} as never }, catalog: undefined, slack: () => undefined as never, log: quiet as never, verify: { reader: () => undefined, hub: () => undefined } });
     expect(service.warning({ level: "writes", scope: { actionType: "api_change" } })).toBeUndefined();
     expect(service.warning({ level: "writes", scope: { actionType: "api_chnge" } })).toContain("unknown action");
-    expect(service.warning({ level: "actions", scope: { actionType: "api_change" } })).toContain("only the production actions of `api_change`");
-    expect(service.warning({ level: "actions", scope: {} })).toContain("only the production actions of `api_change`");
-    expect(service.warning({ level: "actions", scope: { actionType: "pick_cluster" } })).toBeUndefined();
-    expect(service.warning({ level: "actions", scope: { actionType: "restart_deployment" } })).toBeUndefined();
-    expect(control.warning({ level: "actions", scope: {} })).toBeUndefined();
+    for (const scope of [{}, { actionType: "api_change" }]) {
+      expect(service.note({ level: "actions", scope })).toContain("only the production actions of `api_change`");
+      // The stop did what was typed: a warning would say it may not have.
+      expect(service.warning({ level: "actions", scope })).toBeUndefined();
+    }
+    expect(service.note({ level: "writes", scope: {} })).toBeUndefined();
+    expect(service.note({ level: "actions", scope: { actionType: "pick_cluster" } })).toBeUndefined();
+    expect(service.note({ level: "actions", scope: { actionType: "restart_deployment" } })).toBeUndefined();
+    expect(control.note({ level: "actions", scope: {} })).toBeUndefined();
+  });
+
+  it("claims nothing once stopped, even with a claim under way", async () => {
+    let stopped: Promise<void> | undefined;
+    const { service } = make({ groupMembersNow: async () => ((stopped = service.stop()), ["U0BILL"]) });
+    const a = await propose(service, { route: "billing-help" });
+    await service.approve(a.id, a.paramsHash, "U0BILL", "C1");
+    expect(await service.runOne()).toBe(false);
+    expect(stopped).toBeDefined();
+    expect(ran).not.toHaveBeenCalled();
+    expect((await row(a.id)).state).toBe("approved");
+    expect(await make().service.runOne()).toBe(true);
+  });
+
+  it("stops without waiting for a sweep under way", async () => {
+    let hang = false;
+    let release: (() => void) | undefined;
+    const { service } = make({ cards: { post: async () => "1", update: async () => (hang ? new Promise<void>((r) => (release = r)) : undefined), notice: async () => {} } });
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, ALICE, "C1");
+    // Never heard of again: the sweep ends it and rewrites its card.
+    await sql(url, `UPDATE actions SET state = 'executing', executor = 'bot', claimed_at = now() - interval '11 minutes' WHERE id = '${a.id}'`);
+    hang = true;
+    service.start(500);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await service.stop();
+    let swept = false;
+    void service.swept.then(() => (swept = true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(swept).toBe(false);
+    hang = false;
+    release!();
+    await service.swept;
   });
 
   it("serves the typed commands with registered types and no cluster", async () => {
@@ -473,13 +510,17 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     })!;
     const route = buildRoutes({ cfg: { ...config, routes: {} } as never, skills: [], notifier: { ephemeral: async (_t: unknown, _u: unknown, text: string) => void said.push(text) } as never, log: quiet as never, actions: () => actions.service, context: () => undefined } as never).find((r) => r.name === "action")!;
     expect(route.available({} as never)).toBe(true);
+    expect(route.description).toContain("action resolve");
+    expect(route.description).not.toMatch(/restart|exempt/i);
+    expect(actionRoute(() => undefined, {} as never, true).description).toMatch(/restarting a Deployment.*`restart /);
     const a = await propose(actions.service);
     await sql(url, `UPDATE actions SET state = 'unknown' WHERE id = '${a.id}'`);
     const type = (text: string, user: string) => route.run({ text, actor: { id: user }, reply: { kind: "slack", channel: "C1" } } as never, {} as never);
     await type(`action resolve ${a.id} failed reason=nothing changed`, ALICE);
     await type("action log", SRE);
     await type("restart namespace=pay deployment=payment-api", ALICE);
-    expect(said).toEqual([expect.stringContaining("Recorded as failed"), expect.stringContaining("*resolved*"), expect.stringContaining("not configured")]);
+    await type("action nonsense", ALICE);
+    expect(said).toEqual([expect.stringContaining("Recorded as failed"), expect.stringContaining("*resolved*"), expect.stringContaining("not configured"), expect.stringMatching(/^Usage: `action resolve/)]);
   });
 
   it("calls an action of the bot's unknown when it does not end in time, or is never heard of again", async () => {

@@ -541,7 +541,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // No further tick. A process that exits does not wait for the one under way: the next Pod's covers what it leaves,
     // and a check cut short is taken up again once its claim runs out. `createApp`'s caller lives on, so there they are
     // waited for below, before what they use is closed.
-    const passes: (Promise<unknown> | undefined)[] = [followUps?.stop()];
+    const passes: (Promise<unknown> | undefined)[] = [followUps?.stop(), actions?.swept];
     jobQueue?.stop();
     connectors?.stop();
     passes.push(...(retention ?? []).map((r) => r.stop()));

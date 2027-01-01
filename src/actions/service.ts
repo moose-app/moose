@@ -125,6 +125,7 @@ export class ActionService {
   private store: PgActions;
   private timer: NodeJS.Timeout | undefined;
   private sweeping: Promise<void> = Promise.resolve();
+  private stopping = false;
   /** A claim's group reads under way: one per group, however often claims ask. */
   private reading = new Map<string, Promise<string[]>>();
 
@@ -152,10 +153,16 @@ export class ActionService {
     return [...this.types.values()].some((t) => t.reactions);
   }
 
-  /** Resolves once the sweep and the bot's action under way have ended. */
+  /** No further sweep or claim. Resolves once the bot's action under way has ended. */
   async stop(): Promise<void> {
+    this.stopping = true;
     clearInterval(this.timer);
-    await Promise.all([this.sweeping, this.bot?.stop()]);
+    await this.bot?.stop();
+  }
+
+  /** The sweep under way. Not part of `stop`: one cut short leaves no action unknown. */
+  get swept(): Promise<void> {
+    return this.sweeping;
   }
 
   /**
@@ -581,6 +588,8 @@ export class ActionService {
             changed.push(a.id);
           }
           if (may !== true) continue;
+          // Stopped while this claim was under way: the approval stays for another Pod.
+          if (this.stopping) return undefined;
           await this.store.set(tx, a.id, "executing", { executor });
           const note = !restart ? undefined : !checksVersion ? "the Deployment's version is not checked: the executor is older" : a.version ? undefined : "no version was recorded: the executor is to change nothing";
           await step(a, "claimed", executor, note);

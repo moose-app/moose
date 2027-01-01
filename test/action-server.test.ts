@@ -9,7 +9,7 @@ import { startServer, type Shutdown } from "../src/server.js";
 
 // What the server does with the action service: no release registers a type yet, so the service is a double.
 
-const service = vi.hoisted(() => ({ takesReactions: false, start: () => {}, stop: async () => {} }));
+const service = vi.hoisted(() => ({ takesReactions: false, start: () => {}, stop: async () => {}, swept: Promise.resolve() }));
 vi.mock("../src/actions/index.js", async (original) => ({ ...(await original<object>()), createActions: () => ({ service }) }));
 
 const freePort = () =>
@@ -60,5 +60,13 @@ describe("the server and its action service", () => {
     await stopped;
     expect(exited).toHaveBeenCalledOnce();
     service.stop = async () => {};
+  }, 30_000);
+
+  it("does not wait for a sweep under way, nor call it a failure", async () => {
+    service.swept = new Promise(() => {});
+    const exited = vi.fn();
+    await (await start(exited))("SIGTERM");
+    expect(exited).toHaveBeenCalledExactlyOnceWith(0);
+    service.swept = Promise.resolve();
   }, 30_000);
 });
