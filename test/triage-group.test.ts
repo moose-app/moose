@@ -13,7 +13,7 @@ import type { RunHandle, SubmitOptions, SubmitResult } from "../src/runs/manager
 import { submitOutputTool } from "../src/runs/output.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
-import { cause, type Cause } from "../src/sessions/cause.js";
+import { cause, inFlow, type Cause } from "../src/sessions/cause.js";
 import { SessionLog, type RunsMode } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
@@ -603,6 +603,38 @@ llm:
       const { rows } = await sql(url(), `SELECT DISTINCT asked_at, keys FROM runs WHERE '${key(b)}' = ANY(keys)`);
       expect(rows).toEqual([{ asked_at: expect.any(Date), keys: [`slack:T1:C1:${b.ts}`, key(b)] }]);
       expect(rows[0].asked_at.getTime()).toBeGreaterThan(Number(b.ts) * 1000 + 60_000);
+    });
+
+    it("triages an alert on its own that joined before its incident's flow was stopped", async () => {
+      const s = logged(fakeRuns(), "off", config("{ enabled: true }", "{ quietSec: 0.4 }"));
+      const [a, b] = [event("A42", { host: "h42" }), event("B42", { host: "h42" }, 30)];
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => s.arrive(a));
+      await s.drain();
+      const before = s.runs.inputs.length;
+      await inFlow({ flowId: randomUUID() }, () => s.arrive(b));
+      await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+      // While the update waits for more alerts.
+      await sql(url(), `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ('${flowId}', 'e', gen_random_uuid(), 'slack:U1')`);
+      await s.drain();
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["B42", "first_look"], ["B42", "full"]]);
+      expect(s.thread(b)[0]).toContain("triage.rate.up");
+    });
+
+    it("lets no alert join an incident whose flow a person stopped: it is triaged on its own", async () => {
+      const s = logged();
+      const [a, b] = [event("A41", { host: "h41" }), event("B41", { host: "h41" }, 30)];
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => s.arrive(a));
+      await s.drain();
+      await sql(url(), `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ('${flowId}', 'e', gen_random_uuid(), 'slack:U1')`);
+      const before = s.runs.inputs.length;
+      await inFlow({ flowId: randomUUID() }, () => s.arrive(b));
+      await s.drain();
+      expect(s.thread(b)[0]).toContain("triage.rate.up");
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["B41", "first_look"], ["B41", "full"]]);
+      await s.command(b, { op: "merge", channel: "C1", threadTs: a.ts });
+      expect(s.notices.at(-1)).toContain("triage was cancelled");
     });
 
     /** Runs that store a first message, as real ones do. `ends` may hold a run, or end it as its Pod stops. */

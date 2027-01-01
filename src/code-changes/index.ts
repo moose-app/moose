@@ -273,6 +273,18 @@ export function createCodeChanges(o: CodeChangesOptions) {
     }
   }
 
+  /** The session keys a change was asked under: its merge request, once there is one, and the thread. */
+  const keysOf = ({ origin, project, mrIid }: CodeChange): string[] => [
+    ...(mrIid ? [sessionKey.gitlabMr(host, project, mrIid)] : []),
+    ...(origin.kind === "slack" ? [sessionKey.slack(`${origin.team}`, `${origin.channel}`, `${origin.threadTs}`)] : []),
+  ];
+
+  /** Why what was asked is not to be gone on with: deleted with its session, or stopped. */
+  const withdrawn = async (tx: Tx, asked: Cause): Promise<string | undefined> => {
+    const why = await o.sessionLog?.withdrawn(tx, asked);
+    return why && (why === "erased" ? "the session's stored content was deleted" : "it was cancelled");
+  };
+
   /** What a finished job leads to: a merge request, or a word on why there is none. */
   async function finish(job: Job, change: CodeChange): Promise<(tx: Tx) => Promise<void>> {
     const key = `code:${job.id}`;
@@ -287,7 +299,8 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const gate = () =>
       db.transaction(async (tx) => {
         if (!(await o.mayWrite(tx))) return "writes are stopped or frozen";
-        return (await cancelled(tx, change.sessionId, job.createdAt)) ? "the task was cancelled" : undefined;
+        if (await cancelled(tx, change.sessionId, job.createdAt)) return "the task was cancelled";
+        return withdrawn(tx, { keys: keysOf(change), at: job.createdAt.toISOString() });
       });
     let published;
     try {
@@ -398,13 +411,11 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const unsent = (skip: string) =>
       db.transaction((tx) => o.outbox.add(tx, { idempotencyKey: `skip:${key}`, sessionId: change.sessionId, target: at, body: {}, skip }));
     // A task cancelled, or its session's content deleted, since the last run that was asked for gets no automatic one.
-    const { origin } = change;
-    const keys = [sessionKey.gitlabMr(host, change.project, change.mrIid!), ...(origin.kind === "slack" ? [sessionKey.slack(`${origin.team}`, `${origin.channel}`, `${origin.threadTs}`)] : [])];
     const last = await db.transaction(async (tx) => (await jobs.get(tx, change.jobId!))?.createdAt);
-    const asked: Cause = { keys, at: (last ?? new Date()).toISOString() };
+    const asked: Cause = { keys: keysOf(change), at: (last ?? new Date()).toISOString() };
     const stopped = await db.transaction(async (tx) => {
       if (await cancelled(tx, change.sessionId, last)) return "the task was cancelled";
-      return o.sessionLog && !(await o.sessionLog.asked(tx, asked)) ? "the session's stored content was deleted" : undefined;
+      return withdrawn(tx, asked);
     });
     if (stopped) {
       await unsent(`${stopped}: no automatic fix of the failed pipeline`);

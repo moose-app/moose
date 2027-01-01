@@ -513,7 +513,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     await db.transaction((tx) => new PgSessions().resolve(tx, key));
     await send(p, about("s"));
     const posted: PostedEvent = { name: "alert.posted", key: "alert.posted:C1:1.1", at: new Date().toISOString(), channel: "C1", threadTs: "1.1", depth: 1, data: {} };
-    await db.transaction((tx) => p.d.store(tx, posted, { team: "T1", keys: [key] }));
+    await db.transaction((tx) => p.d.store(tx, posted, { team: "T1", keys: [key], by: null }));
     await erase(p, key);
     await due();
     await p.fire();

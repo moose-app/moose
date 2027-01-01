@@ -427,7 +427,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | Command sandbox | the command fails, so `requires` is not met and nothing is written |
 | A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing. Built: every 10 minutes, in the table `agents`, also by Pods without any agent |
 
-`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted`, `expired`, `overturned` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
+`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted`, `cancelled`, `expired`, `overturned` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
 
 ## 13. Alternatives and open questions
 

@@ -15,6 +15,8 @@ export interface Given {
   event: PostedEvent;
   team: string;
   keys: [string, ...string[]];
+  /** Who asked for what led to it (`Cause.by`). */
+  by?: string | null | undefined;
   /** When it was stored: a deletion after that is one of it too. */
   at?: string;
 }

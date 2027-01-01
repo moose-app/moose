@@ -1,7 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import { poll } from "../db/poll.js";
-import { flow, inFlow } from "../sessions/cause.js";
+import { inboxRun } from "../inbox/context.js";
+import { cause, flow, inFlow } from "../sessions/cause.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { ChannelRoom, ClaimedReply, Receipt, ReplyOutbox } from "../store/replies.js";
 import { KeyTaken, type Sessions } from "../store/sessions.js";
@@ -268,8 +269,8 @@ export function startDelivery(o: DeliveryOptions): { wake(): void; stop(timeoutM
   };
   const poller = poll("reply delivery", POLL_MS, tick, o.log);
   const wake = () => {
-    // It goes on for others: not in the flow of whoever wakes it.
-    if (!stopping) flow.exit(() => void claim());
+    // It goes on for others: not in the flow of whoever wakes it, nor for what that one handles.
+    if (!stopping) inboxRun.exit(() => cause.exit(() => flow.exit(() => void claim())));
   };
   /** One claim of `wake` at a time, and one more for what was written meanwhile. */
   let waking = false;

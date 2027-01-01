@@ -15,7 +15,7 @@ import type { RunManager } from "../runs/manager.js";
 import type { DurableEntries } from "../entries/durable.js";
 import type { RunInput } from "../runs/types.js";
 import { attach } from "../sessions/attach.js";
-import { cause, flow, inFlow, SessionErased } from "../sessions/cause.js";
+import { cause, flow, inFlow, Withdrawn } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { SkillPackIndex } from "../skillpacks/index.js";
 import { slackPlace } from "../sessions/places.js";
@@ -68,9 +68,13 @@ const clock = async (tx: Tx) => (await pgTx(tx).query<{ at: Date }>("SELECT cloc
 
 type Agents = NonNullable<Config["agents"]>;
 type Keys = Given["keys"];
-/** `at`, when it was asked, only if the inbox event comes later than that. */
-type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; at?: string } };
-type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string };
+/** `at`, when it was asked, only if the inbox event comes later than that. `by`: as `Cause.by`. */
+type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; by?: string | null; at?: string } };
+/**
+ * `for`: for `cancel` to find it. Not `asked`: whether that was deleted is asked of the subject's newest event, and so is
+ * who asked (`Given.by`), since a later conclusion may take the delivery over.
+ */
+type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string; for: { keys: Keys } };
 /** What becomes an inbox event when a delay is over. */
 type Waiting = { kind: string; payload: Payload | SubjectPayload };
 /** Why an agent must not answer after all; null: its delivery ended already, and was counted unless the Pod or the commit's answer was lost. */
@@ -79,7 +83,7 @@ class Stopped extends Error {
     super(`stopped: ${outcome}`);
   }
 }
-type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "removed" | "expired" | "overturned";
+type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "cancelled" | "removed" | "expired" | "overturned";
 
 const question = (reply: "none" | "thread") =>
   [
@@ -157,12 +161,14 @@ export class AgentDeliveries {
   /**
    * Stores a delivery for each agent that gets the event, in the transaction that stores the event. `keys`: the sessions
    * it belongs to, its thread's too. `stored`: the event's own id in the inbox; without one the first delivery stands for
-   * it. Returns that id, if any; a random one while the delivery waits for its time.
+   * it. `by`: as `Cause.by`; what a person's run leads to is theirs to stop. Returns that id, if any; a random one while
+   * the delivery waits for its time.
    */
-  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: Keys; stored?: string | undefined }): Promise<string | undefined> {
+  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: Keys; by: string | null | undefined; stored?: string | undefined }): Promise<string | undefined> {
     let id = o.stored;
+    const { by } = o;
     for (const name of this.matching(event)) {
-      const add = () => this.deliver(tx, name, event, `${event.key}:${name}`, { kind: deliveryKind(name), payload: { event, team: o.team, asked: { keys: o.keys } } });
+      const add = () => this.deliver(tx, name, event, `${event.key}:${name}`, { kind: deliveryKind(name), payload: { event, team: o.team, asked: { keys: o.keys, ...(by !== undefined && { by }) } } });
       const added = await (id === undefined || flow.getStore() !== undefined ? add() : inFlow({ flowId: id }, add));
       id ??= added;
     }
@@ -252,10 +258,10 @@ export class AgentDeliveries {
     const about = event.about && { about: { ...event.about, threads: [] } };
     // A deletion in a thread that is not named here is found by the alert's key, which its session has too.
     const kept = (key: string) => !key.startsWith("slack:") || threads.some((t) => key.startsWith(sessionKey.slack(team, t.channel, "")));
-    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
+    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, by: cause.getStore()?.by, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
     if (!event.about) {
       const g = threads[0] && at(threads[0]);
-      if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, g);
+      if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, { ...g, by: g.by });
       return { data, overturned };
     }
     const givens = threads.map(at);
@@ -297,7 +303,8 @@ export class AgentDeliveries {
     else if (next.askedLast!.event === event.key && s.given?.event.key !== event.key) now.given = { ...given!, at: await clock(tx) };
     if (delivery === "start") {
       const key = `${inboxSession(name, event)}:${++now.deliveries}`;
-      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team: now.given!.team, subject } });
+      const { team, keys } = now.given!;
+      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team, subject, for: { keys } } });
       now.delivery = key;
     } else if (delivery === "end") {
       for (const t of await this.timers.pending(tx, inboxSession(name, event))) if (t.key === s.delivery) await this.timers.cancel(tx, t.id);
@@ -339,7 +346,10 @@ export class AgentDeliveries {
     const { cfg, db, inbox, log } = this.o;
     const n = cfg.agent.concurrency.subscribed;
     const worker = new InboxWorker({ db, inbox, holder, log, settleMs: 0, concurrency: n, total: n, maxEvents: 1, pollMs: 1000, ...o });
-    const handles = handler((e) => this.run(e), async (_tx, e) => this.dead(e), { erased: async (_tx, e) => this.erased(e) });
+    const handles = handler((e) => this.run(e), async (_tx, e) => this.dead(e), {
+      erased: async (_tx, e) => this.withdrawn(e, "deleted"),
+      cancelled: (e) => this.withdrawn(e, "cancelled"),
+    });
     for (const [name, a] of Object.entries(this.agents)) {
       // A step pack is for the routine engine alone.
       const missing = a.packs.filter((p) => packs.get(p)?.body === undefined || packs.get(p)?.pipeline);
@@ -382,7 +392,7 @@ export class AgentDeliveries {
         if (err instanceof Stopped) return false;
         throw err;
       });
-      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, at: given.at! }, () => this.act(e, name, given, { stands, ending }));
+      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, by: given.by, at: given.at! }, () => this.act(e, name, given, { stands, ending }));
     } catch (err) {
       if (!(err instanceof Stopped)) throw err;
       outcome = err.outcome;
@@ -431,12 +441,13 @@ export class AgentDeliveries {
       ...(a.budget && { budget: { ...(a.budget.maxSteps && { maxSteps: a.budget.maxSteps }), ...(a.budget.wallClockSec && { wallClockSec: a.budget.wallClockSec }) } }),
     };
     const run = await this.runName(e, event);
+    const by = cause.getStore()?.by;
     const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, recordOnly: a.reply === "none", stands });
     try {
       const started = await startRun({
         runs,
         log: this.o.sessionLog,
-        spec: { name: run, work: "chat", route: name, key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
+        spec: { name: run, work: "chat", route: name, ...(by !== null && { askedBy: by ?? "" }), key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
         input,
         end,
       });
@@ -451,7 +462,8 @@ export class AgentDeliveries {
         const write: typeof handled.write = (fn) =>
           handled.write(async (tx) => {
             const stored = await fn(tx);
-            await ending?.(tx);
+            // Nothing when a person stopped it: the subject has no answer then.
+            if (stored !== undefined) await ending?.(tx);
             return stored;
           });
         await inboxRun.run({ ...handled, write }, () => this.reply({ kind: "slack", channel, threadTs }, r.answer));
@@ -459,8 +471,8 @@ export class AgentDeliveries {
       await end.send(r);
       return "done";
     } catch (err) {
-      if (!(err instanceof SessionErased)) throw err;
-      return "deleted";
+      if (!(err instanceof Withdrawn)) throw err;
+      return err.why === "erased" ? "deleted" : "cancelled";
     }
   }
 
@@ -484,10 +496,10 @@ export class AgentDeliveries {
     return root;
   }
 
-  /** The thread's stored content was deleted while the delivery waited. */
-  erased(e: InboxEvent): void {
+  /** The thread's stored content was deleted while the delivery waited, or a person stopped it. */
+  private withdrawn(e: InboxEvent, outcome: "deleted" | "cancelled"): void {
     const { event } = e.payload as unknown as Payload;
-    this.end(agentOf(e.kind), event.name, "deleted", { event: event.key });
+    this.end(agentOf(e.kind), event.name, outcome, { event: event.key });
   }
 
   /** Given up on; the inbox worker has logged why. */

@@ -407,8 +407,11 @@ export function renderUnavailable(lang: Lang): Rendered {
   return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
 }
 
-/** The alert's stored content was deleted while it was triaged, or before. */
-export function renderStopped(lang: Lang): Rendered {
+/** A person stopped the triage, or the alert's stored content was deleted while it was triaged, or before. */
+export function renderStopped(lang: Lang, why: "erased" | "cancelled"): Rendered {
+  if (why === "cancelled") {
+    return renderNotice(lang === "zh" ? "分诊已按要求停止。@ 我发送 `triage again` 可以重新分诊。" : "The triage was stopped, as asked. Mention me with `triage again` to triage it anew.");
+  }
   return renderNotice(
     lang === "zh"
       ? "保存的内容已被删除，分诊已停止。@ 我发送 `triage again` 可以重新分诊。"

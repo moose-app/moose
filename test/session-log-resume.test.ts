@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { obj, opt, str } from "@earendil-works/pi-schema";
@@ -7,7 +7,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { KEPT, repeatable } from "../src/agent/parts.js";
 import { DatabaseUnavailable } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
+import { inboxRun } from "../src/inbox/context.js";
 import { PgInbox } from "../src/inbox/index.js";
+import { inFlow, Withdrawn } from "../src/sessions/cause.js";
 import { runRecords } from "../src/sessions/log.js";
 import { renderSessionLogMetrics } from "../src/sessions/metrics.js";
 import { PgSessions, type NewEntry } from "../src/sessions/pg.js";
@@ -88,7 +90,7 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
   });
   beforeEach(async () => {
     [asked, ran, during] = [[], [], new Map()];
-    await sql(url, "TRUNCATE fake_slack, inbox_events, session_leases, reply_outbox, sessions, session_keys, session_entries, session_merges, session_erasures, runs, run_prompts CASCADE");
+    await sql(url, "TRUNCATE fake_slack, inbox_events, session_leases, reply_outbox, sessions, session_keys, session_entries, session_merges, session_erasures, run_stops, workspace_jobs, runs, run_prompts CASCADE");
   });
   afterEach(async () => {
     await Promise.all(pods.splice(0).map((p) => p.stop()));
@@ -287,6 +289,257 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     // Asked from the start: what the first try read is gone.
     expect(asked.map((c) => c.messages.filter((m) => m.role !== "system").length)).toEqual([1, 1, 1, 3]);
     expect(await stored()).toEqual(["user", "assistant", "toolResult#0", "assistant"]);
+  });
+
+  describe("cancelled by a person", () => {
+    let sent = 0;
+    const say = (p: ReturnType<typeof pod>, user: string, text: string, thread = ASK_TS) =>
+      p.send(`EvC${++sent}`, { type: "app_mention", user, channel: "C1", ts: `1796549950.${String(sent).padStart(6, "0")}`, thread_ts: thread, text: `<@UBOT1> ${text}` });
+    const states = async () => (await runs()).map((r) => r.state);
+    const CANCELLED = "Cancelled. What was carried out already stays.";
+
+    it.each(["off", "record", "resume"] as const)("ends an answer under way at once, and posts nothing more, with `runs: %s`", async (mode) => {
+      const p = start(() => "hang", { runs: mode });
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      await say(p, "U7", "cancel");
+      await idle();
+      expect(await texts()).toEqual([CANCELLED]);
+      expect(await states()).toEqual(["cancelled"]);
+      expect(await sql(url, "SELECT 1 FROM session_entries WHERE replay IS NOT NULL")).toEqual([]);
+      expect(await sql(url, "SELECT body->>'by' AS by FROM session_entries WHERE kind = 'note'")).toEqual([{ by: "slack:U7" }]);
+    });
+
+    it("makes no further call once the one under way ends", async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      during.set("a", () => held);
+      const p = start(course);
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => ran).toContain("a");
+      await say(p, "U7", "取消");
+      release();
+      await idle();
+      expect(await texts()).toEqual(["已取消。已经执行的操作不会撤回。"]);
+      expect(ran).not.toContain("c");
+      expect(asked).toHaveLength(1);
+    });
+
+    it("is for whoever asked and for admins", async () => {
+      const p = start(() => "hang");
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      await say(p, "U8", "cancel");
+      expect(await states()).toEqual(["running"]);
+      await say(p, "UADMIN", "cancel");
+      await idle();
+      expect(await texts()).toEqual([expect.stringContaining("asked for by somebody else"), CANCELLED]);
+      expect(await states()).toEqual(["cancelled"]);
+    });
+
+    it("gives an app that posts as an admin no admin's right", async () => {
+      const p = start(() => "hang");
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      const event = { type: "app_mention", user: "UADMIN", bot_id: "B7", channel: "C1", ts: "1796549990.000001", thread_ts: ASK_TS, text: "<@UBOT1> cancel" };
+      await p.send("EvApp", event);
+      expect(await states()).toEqual(["running"]);
+      await say(p, "UADMIN", "cancel");
+      await idle();
+      expect(await states()).toEqual(["cancelled"]);
+    });
+
+    it("stops a triage that an alert started for anyone, with the run that would follow", async () => {
+      const p = start(() => "hang");
+      await p.alert("Ev1", ALERT_TS);
+      await expect.poll(async () => (await runs()).map((r) => r.phase)).toEqual(["first_look"]);
+      await expect.poll(() => asked.length).toBe(1);
+      await say(p, "U8", "cancel", ALERT_TS);
+      await idle();
+      expect((await runs()).map((r) => [r.phase, r.state])).toEqual([["first_look", "cancelled"]]);
+      expect(await texts()).toEqual(expect.arrayContaining([expect.stringContaining("The triage was stopped, as asked."), CANCELLED]));
+      expect(await texts()).toHaveLength(2);
+    });
+
+    it("stops the agents that the same alert started, for anyone too", async () => {
+      const p = start(() => "hang", { agents: { helper: { description: "Looks at alerts.", packs: ["p"], on: [{ event: "alert.posted", channels: ["C1"] }] } } });
+      await p.alert("Ev1", ALERT_TS);
+      await expect.poll(async () => (await runs()).map((r) => r.route).sort()).toEqual(["helper", "triage"]);
+      await expect.poll(() => asked.length).toBe(2);
+      await say(p, "U8", "cancel", ALERT_TS);
+      await idle();
+      expect(await states()).toEqual(["cancelled", "cancelled"]);
+      expect(p.deliveries.render().filter((l) => l.includes('agent="helper"'))).toEqual([expect.stringMatching(/outcome="cancelled".* 1$/)]);
+      expect(await texts()).toHaveLength(2);
+    });
+
+    it("is not undone by the loss of the Pod that had the run", async () => {
+      const a = start(course, { diesAfter: nth(2) });
+      await a.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(stored).toHaveLength(2);
+      const b = start(course);
+      await say(b, "U7", "cancel");
+      const before = asked.length;
+      await idle();
+      expect(asked).toHaveLength(before);
+      expect(await texts()).toEqual([CANCELLED]);
+      expect(await states()).toEqual(["cancelled"]);
+    });
+
+    it("leaves what somebody else asked behind it", async () => {
+      const p = start((_n, text) => (text.includes("ask two") ? says("answer two") : "hang"));
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      await say(p, "U8", "ask two");
+      await say(p, "U7", "cancel");
+      await idle();
+      expect(await texts()).toEqual([`${CANCELLED} Something that somebody else asked for goes on here: only they or an admin can cancel it.`, "answer two"]);
+      expect(await states()).toEqual(["cancelled", "done"]);
+    });
+
+    it("cancels the jobs of what it stops, no others, and lets its flow be asked again", async () => {
+      const p = start(() => "hang");
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      await sql(url, `INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id, asked_by)
+        SELECT k, s.session_id, CASE k WHEN 'its' THEN 'code' ELSE 'review' END, '{}', CASE k WHEN 'its' THEN r.flow_id ELSE gen_random_uuid() END, CASE k WHEN 'its' THEN 'U7' ELSE 'U8' END FROM runs r, session_keys s, unnest(ARRAY['its', 'other']) k WHERE s.key = $1`, [`slack:T1:C1:${ASK_TS}`]);
+      await say(p, "U7", "cancel");
+      await idle();
+      expect(await sql(url, "SELECT idempotency_key AS key, state FROM workspace_jobs ORDER BY 1")).toEqual([{ key: "its", state: "cancelled" }, { key: "other", state: "queued" }]);
+      const [stop] = await sql(url, "SELECT flow_id, asked_at FROM run_stops");
+      const why = (ms: number) => inFlow({ flowId: stop!.flow_id }, () => p.db.transaction((tx) => p.sessionLog.withdrawn(tx, { keys: [`slack:T1:C1:${ASK_TS}`], at: new Date(stop!.asked_at.getTime() + ms).toISOString() })));
+      expect([await why(-1000), await why(1000)]).toEqual(["cancelled", undefined]);
+    });
+
+    it("says so when nothing goes on, and takes no sentence for it", async () => {
+      const p = start(() => says("the answer"));
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await idle();
+      await say(p, "U7", "Cancel.");
+      await say(p, "U7", "cancel the deployment");
+      await idle();
+      expect(await texts()).toEqual(["the answer", "There is nothing here that you can cancel.", "re: cancel the deployment"]);
+    });
+
+    it("reaches another thread of a merged session only for an admin, and says nothing of it to others", async () => {
+      const p = start(() => "hang");
+      await p.alert("Ev1", ALERT_TS);
+      await p.mention("Ev2", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(2);
+      await p.db.transaction(async (tx) => {
+        const s = new PgSessions();
+        const [from, into] = [await s.find(tx, `slack:T1:C1:${ALERT_TS}`), await s.find(tx, `slack:T1:C1:${ASK_TS}`)];
+        await s.merge(tx, { from: from!, into: into!, confirmedBy: "U7" });
+      });
+      await say(p, "U8", "cancel", ALERT_TS.replace("775", "776"));
+      await say(p, "U7", "cancel");
+      await expect.poll(async () => (await sql(url, "SELECT route, state FROM runs ORDER BY route")).map((r) => `${r.route} ${r.state}`)).toEqual(["kb cancelled", "triage running"]);
+      await say(p, "U7", "cancel");
+      await say(p, "UADMIN", "cancel");
+      await idle();
+      expect(await states()).toEqual(["cancelled", "cancelled"]);
+      expect((await texts()).filter((t) => !t.includes("triage"))).toEqual(["There is nothing here that you can cancel.", CANCELLED, "There is nothing here that you can cancel.", CANCELLED]);
+    });
+
+    it("works whatever other open events hold, which the database may not be able to read", async () => {
+      const p = start(() => "hang");
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      for (const [i, text] of ["a \u0000 b", "half of \ud83d"].entries()) {
+        await sql(url, "INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, flow_id) VALUES ('other', $1, $1, 'of.another.version', $2, gen_random_uuid())", [`o${i}`, JSON.stringify({ text, asked: { keys: ["slack:T1:C9:1.1"], by: "U9" } })]);
+      }
+      await say(p, "U7", "cancel");
+      await expect.poll(states).toEqual(["cancelled"]);
+      expect(await texts()).toEqual([CANCELLED]);
+      await sql(url, "DELETE FROM inbox_events WHERE source = 'other'");
+      await idle();
+    });
+
+    it("ends an event whose work a stop cut short, whatever it was doing", async () => {
+      const p = start(() => says("unused"));
+      const handled = p.durable.handler(async () => {
+        throw new Withdrawn("cancelled");
+      }, async () => {});
+      const event = { id: "0b8f5c1e-0000-4000-8000-000000000001", source: "slack", dedupeKey: "x", sessionId: "s", kind: "k", payload: { team: "T1" }, attempts: 1, createdAt: new Date() };
+      const batch = { sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} };
+      await expect(handled.run(batch as never)).resolves.toBeTypeOf("function");
+    });
+
+    it("still tells what was written to another system just before the stop", async () => {
+      const p = start(() => says("unused"));
+      const key = `slack:T1:C1:${ASK_TS}`;
+      const flowId = randomUUID();
+      await p.db.transaction((tx) => new PgSessions().resolve(tx, key));
+      const told = async (wrote: boolean) => {
+        const handled = p.durable.handler(async () => {
+          if (wrote) inboxRun.getStore()!.wrote = true;
+          await p.durable.notifier({} as never).reply({ kind: "slack", channel: "C1", threadTs: ASK_TS }, `wrote: ${wrote}`);
+        }, async () => {});
+        const event = { id: randomUUID(), source: "slack", dedupeKey: `w${wrote}`, sessionId: "s", kind: "k", payload: { team: "T1", asked: { keys: [key], by: "U7" } }, attempts: 1, createdAt: new Date(Date.now() - 60_000) };
+        await inFlow({ flowId }, () => handled.run({ sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} } as never));
+      };
+      await sql(url, "INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ($1, 'c', gen_random_uuid(), 'slack:U7')", [flowId]);
+      await told(false);
+      await told(true);
+      expect((await sql(url, "SELECT body->>'text' AS text FROM reply_outbox")).map((r) => r.text)).toEqual(["wrote: true"]);
+    });
+
+    it.each(["lost", "stopped in good order"])("changes the pending reply of a follow-up whose Pod was %s", async (how) => {
+      const state = new MemoryTriageState();
+      const a = start((n, text) => (text.includes("why?") ? "hang" : triaged(n, text)), { state, tools: [search] });
+      await a.alert("Ev1", ALERT_TS);
+      await idle();
+      const before = (await texts()).length;
+      await a.mention("Ev2", ASK_TS, "why?", ALERT_TS);
+      await expect.poll(async () => (await runs()).at(-1)).toMatchObject({ route: "triage-followup", state: "running" });
+      await expect.poll(async () => (await texts()).length).toBe(before + 1);
+      if (how === "lost") a.lose();
+      else await pods.pop()!.stop();
+      // Not yet claimed again when the command comes.
+      if (how !== "lost") await sql(url, "UPDATE inbox_events SET not_before = now() + interval '1 hour' WHERE state = 'queued'");
+      const b = start(() => "hang", { state, tools: [search] });
+      await say(b, "U7", "cancel", ALERT_TS);
+      await sql(url, "UPDATE inbox_events SET not_before = NULL WHERE not_before IS NOT NULL");
+      await idle();
+      expect((await texts()).slice(before)).toEqual(["Stopped, as asked.", CANCELLED]);
+    });
+
+    it.each([0, 1])("stops what still waits for its turn, after %i tries", async (tries) => {
+      const a = start(() => "hang");
+      await a.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      await a.stop();
+      pods.pop();
+      await sql(url, "UPDATE inbox_events SET state = 'queued', attempts = $1, not_before = now() + interval '1 hour'", [tries]);
+      await sql(url, "UPDATE runs SET state = 'failed', ended_at = now()");
+      const b = start(() => says("the answer"));
+      await say(b, "U7", "cancel");
+      await sql(url, "UPDATE inbox_events SET not_before = NULL");
+      await idle();
+      expect(await texts()).toEqual([CANCELLED]);
+      expect(asked).toHaveLength(1);
+    });
+
+    it("gives no answer that was ready but not yet posted", async () => {
+      const p = start(() => says("the answer"));
+      const finish = p.sessionLog.finish.bind(p.sessionLog);
+      let ended!: () => void;
+      let goOn!: () => void;
+      const [end, more] = [new Promise<void>((r) => (ended = r)), new Promise<void>((r) => (goOn = r))];
+      p.sessionLog.finish = async (...a) => {
+        const r = await finish(...a);
+        ended();
+        await more;
+        return r;
+      };
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await end;
+      await say(p, "U7", "cancel");
+      goOn();
+      await idle();
+      expect(await texts()).toEqual([CANCELLED]);
+      expect(await states()).toEqual(["done"]);
+    });
   });
 
   it("follows its thread into another session, and back", async () => {

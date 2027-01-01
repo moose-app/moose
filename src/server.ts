@@ -38,6 +38,7 @@ import { createDurableEntries } from "./entries/durable.js";
 import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
+import { CANCEL_USAGE, createCancel } from "./sessions/cancel.js";
 import { SessionCommands } from "./sessions/commands.js";
 import { createFlows } from "./sessions/flow-command.js";
 import { Places } from "./sessions/places.js";
@@ -221,7 +222,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
   opened.push(() => catalog?.stop());
   // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
-  const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog });
+  const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog, withdrawn: async () => sessionLog?.noLongerAsked() });
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   /** The kinds of inbox event that this process handles, for all of its workers. */
   const known = new Set<string>();
@@ -512,7 +513,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         notifier,
         llm: routerLlm,
         slack,
-        commands: routerCommands(writeControls),
+        commands: [...routerCommands(writeControls), ...(sessionLog ? [CANCEL_USAGE] : [])],
         triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
         log,
         routes,
@@ -522,6 +523,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     () => triage,
     writeControls?.command,
     durable,
+    sessionLog && createCancel({ db: database!, sessionLog, cfg, log }),
   );
   if (actions?.takesReactions) slackEntry.takeReactions();
   // Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal

@@ -15,6 +15,7 @@ import type { Notifier, Task } from "../src/task.js";
 import { assertSafeZip, cleanPages, detectKind, extract, htmlToText, UnsupportedFileError } from "../src/integrations/extract.js";
 import { HttpOnyxClient, OnyxError, type OnyxClient, type OnyxDocument, type OnyxSearchResult } from "../src/integrations/onyx.js";
 import { createSlackReader, SlackFileError, type SlackFile, type SlackMessage, type SlackReader, type SlackWebApi } from "../src/integrations/slack.js";
+import { Withdrawn } from "../src/sessions/cause.js";
 import { WriteRefused } from "../src/write-controls/gate.js";
 
 const log = pino({ level: "silent" });
@@ -739,6 +740,32 @@ describe("a refused write partway", () => {
     expect(f.sent[0]!.text).toContain("The thread summary is not saved");
     expect(f.sent[0]!.blocks![0].text.text).toContain("a.txt");
     expect(f.sent[0]!.blocks!.at(-1).elements[0]).toMatchObject({ action_id: "kb-collect:undo", value: fileDocId("F1") });
+  });
+
+  it("tells what is in already, with its Undo, when a person cancels partway; nothing when nothing is", async () => {
+    const cancelledFrom = (n: number) => {
+      const f = make(99);
+      let calls = 0;
+      vi.mocked(f.onyx!.upsert).mockImplementation(async () => {
+        if (++calls >= n) throw new Withdrawn("cancelled");
+        return { alreadyExisted: false };
+      });
+      return f;
+    };
+    const files = cancelledFrom(2);
+    await createKbFiles().run(task({ text: "save the files" }), files.ctx);
+    expect(JSON.stringify(files.sent[0]!.blocks)).toContain("a.txt");
+    expect(JSON.stringify(files.sent[0]!.blocks)).toContain("cancelled");
+    expect(undo(files as never)).toBe(fileDocId("F1"));
+    const collect = cancelledFrom(2);
+    await createKbCollect().run(task({ text: "record" }), collect.ctx);
+    expect(collect.sent[0]!.text).toContain("Cancelled. The thread summary is not saved");
+    expect(undo(collect as never)).toBe(fileDocId("F1"));
+    for (const skill of [createKbFiles(), createKbCollect()]) {
+      const none = cancelledFrom(1);
+      await expect(skill.run(task({ text: "record" }), none.ctx)).rejects.toThrow(Withdrawn);
+      expect(none.sent).toEqual([]);
+    }
   });
 
   it("kb-collect lists in Undo the files saved before a passing refusal", async () => {
