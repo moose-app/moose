@@ -151,6 +151,17 @@ describe("the run of an agent that an event started", () => {
     expect(await tools(false)).not.toContain(EXEC_TOOL);
   });
 
+  it("audits a command that the guard refuses", async () => {
+    const t = await setup({ backend: "local" });
+    const { seen } = await t.run([callTool(EXEC_TOOL, { pack: "checker", argv: ["other"] })], { ...event, commands: true });
+    expect(seen).toContain("Not allowed:");
+    expect(t.audit).toEqual([expect.objectContaining({ id: expect.stringMatching(/^moose\//), outcome: "denied", rule: "tool_not_declared" })]);
+    // Without commands there is no such tool, so nothing to refuse.
+    await t.run([command()], { ...event, commands: false });
+    expect(t.audit).toHaveLength(1);
+    expect(t.files).toEqual([]);
+  });
+
   it("takes no slot of agent.concurrency.total, and waits for none", async () => {
     const t = await setup({ backend: "local" });
     const never = () => new Promise(() => {});
