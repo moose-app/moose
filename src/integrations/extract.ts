@@ -128,14 +128,51 @@ const decodeEntities = (s: string) =>
     return ENTITIES[e.toLowerCase()] ?? m;
   });
 
+// A file can be tens of MB: every pattern over it makes one pass.
+
+/** `</name>`, also with space or junk before the `>`, as browsers accept. */
+const endTag = (name: string) => new RegExp(`</${name}(?=[\\s/>])[^<>]*>`, "gi");
+
+/**
+ * Each block from an `open` match to the end tag of the name in its group 1. An unclosed opening is left as text, and
+ * its name is not searched for again. A lazy regex would read the rest of the file again from every such opening.
+ */
+function* blocks(html: string, open: RegExp) {
+  const unclosed = new Set<string>();
+  const from = new RegExp(open);
+  for (let m = from.exec(html); m; m = from.exec(html)) {
+    const name = m[1]!.toLowerCase();
+    if (unclosed.has(name)) continue;
+    const close = endTag(name);
+    close.lastIndex = from.lastIndex;
+    const end = close.exec(html);
+    if (!end) {
+      unclosed.add(name);
+      continue;
+    }
+    yield { start: m.index, open: m, inner: html.slice(from.lastIndex, end.index), end: close.lastIndex };
+    from.lastIndex = close.lastIndex;
+  }
+}
+
+function replaceBlocks(html: string, open: RegExp, by: string): string {
+  let out = "";
+  let done = 0;
+  for (const b of blocks(html, open)) {
+    out += html.slice(done, b.start) + by;
+    done = b.end;
+  }
+  return out + html.slice(done);
+}
+
 export function htmlToText(html: string): string {
   return decodeEntities(
-    html
-      .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, " ")
-      .replace(/<!--[\s\S]*?-->/g, " ")
+    replaceBlocks(html, /<(script|style|noscript)/gi, " ")
+      // `|$` and the check for the end: one pass over an unterminated comment or tag, which stays.
+      .replace(/<!--[\s\S]*?(-->|$)/g, (m, end: string) => (end ? " " : m))
       .replace(/<\/(p|div|h[1-6]|li|tr|table|section|article)>|<br\s*\/?>/gi, "\n")
       .replace(/<\/t[dh]>/gi, "\t")
-      .replace(/<[^>]+>/g, " "),
+      .replace(/<[^>]+(>|$)/g, (m, end: string) => (end ? " " : m)),
   )
     .replace(/[ \t]+/g, " ")
     .replace(/ ?\n ?/g, "\n")
@@ -152,15 +189,19 @@ const MAX_LITERAL_DEPTH = 40;
 class LiteralError extends Error {}
 
 /** Strict-ish JSON5 subset: objects, arrays, strings, numbers, true/false/null, comments, trailing commas. */
-function parseLiteral(src: string, start: number): { value: unknown; end: number } {
+function parseLiteral(src: string, start: number, read: { to: number; unclosedComment?: boolean }): unknown {
   let i = start;
   const ws = () => {
     for (;;) {
       while (i < src.length && /\s/.test(src[i]!)) i++;
       if (src.startsWith("//", i)) while (i < src.length && src[i] !== "\n") i++;
       else if (src.startsWith("/*", i)) {
-        const e = src.indexOf("*/", i + 2);
-        if (e < 0) throw new LiteralError("unterminated comment");
+        // No `*/` after one `/*` means none after a later one: search once.
+        const e = read.unclosedComment ? -1 : src.indexOf("*/", i + 2);
+        if (e < 0) {
+          read.unclosedComment = true;
+          throw new LiteralError("unterminated comment");
+        }
         i = e + 2;
       } else return;
     }
@@ -239,8 +280,11 @@ function parseLiteral(src: string, start: number): { value: unknown; end: number
     i += m[0].length;
     return m[0] === "true" ? true : m[0] === "false" ? false : m[0] === "null" || m[0] === "undefined" ? null : Number(m[0]);
   };
-  const v = value(0);
-  return { value: v, end: i };
+  try {
+    return value(0);
+  } finally {
+    read.to = i;
+  }
 }
 
 const isScalar = (v: unknown): v is string | number | boolean => ["string", "number", "boolean"].includes(typeof v);
@@ -300,13 +344,14 @@ function renderData(v: unknown, alias: Record<string, string>, headers: string[]
 export function scriptDataSections(html: string): ExtractedSection[] {
   const out: ExtractedSection[] = [];
   // Column names for positional rows: the <th> cells of every table header in the static markup.
-  const markup = html.replace(/<script[\s\S]*?<\/script>/gi, "");
-  const headers = [...markup.matchAll(/<thead[\s\S]*?<\/thead>/gi)].map((t) =>
-    [...t[0].matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)].map((c) => htmlToText(c[1]!).replace(/\s+/g, " ").trim()),
+  const markup = replaceBlocks(html, /<(script)/gi, "");
+  // `[^>]*$` takes the rest when no `>` follows, once.
+  const headers = [...blocks(markup, /<(thead)/gi)].map((t) =>
+    [...blocks(t.inner, /<(th)\b(?:[^>]*>|[^>]*$)/gi)].map((c) => htmlToText(c.inner).replace(/\s+/g, " ").trim()),
   );
-  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-    const attrs = m[1] ?? "";
-    const body = m[2] ?? "";
+  for (const m of blocks(html, /<(script)\b(?:([^>]*)>|[^>]*$)/gi)) {
+    const attrs = m.open[2] ?? "";
+    const body = m.inner;
     if (/\bsrc\s*=/i.test(attrs) || body.length < 200) continue;
     const alias = keyAliases(body);
     const found: { name: string; value: unknown }[] = [];
@@ -317,10 +362,14 @@ export function scriptDataSections(html: string): ExtractedSection[] {
         // not JSON; ignore
       }
     } else {
-      for (const a of body.matchAll(/(?:^|[\n;])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?=[[{])/g)) {
+      const read: Parameters<typeof parseLiteral>[2] = { to: 0 };
+      // After `^`, `\n` or `;` only space on the same line: `\s*` would rescan a run of blank lines from each one.
+      for (const a of body.matchAll(/(?:^|[\n;])[^\S\n]*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?=[[{])/g)) {
+        const at = a.index! + a[0].length;
+        // Inside what an earlier literal already read: a string or a comment, and reading it again is quadratic.
+        if (at < read.to) continue;
         try {
-          const { value } = parseLiteral(body, a.index! + a[0].length);
-          found.push({ name: a[1]!, value });
+          found.push({ name: a[1]!, value: parseLiteral(body, at, read) });
         } catch {
           // code, not data (function calls, expressions, ...): skip
         }
@@ -336,7 +385,7 @@ export function scriptDataSections(html: string): ExtractedSection[] {
   return out;
 }
 
-const TOC_LINE = /\.{5,}\s*\d+\s*$/; // "Compute Tray ........ 8": a hit on these would outrank the real section
+const TOC_LINE = /\.{5}\s*\d+\s*$/; // "Compute Tray ........ 8": a hit on these would outrank the real section
 const normLine = (l: string) => l.trim().replace(/\d+/g, "#").replace(/\s+/g, " ");
 
 /**
@@ -472,7 +521,7 @@ async function xlsxSections(buf: Buffer, maxChars: number): Promise<ExtractedSec
 }
 
 const xmlText = (xml: string, tag: string) =>
-  [...xml.matchAll(new RegExp(`<a:${tag}(?:\\s[^>]*)?>([^<]*)</a:${tag}>`, "g"))].map((m) => decodeEntities(m[1]!));
+  [...xml.matchAll(new RegExp(`<a:${tag}(?:\\s[^<>]*)?>([^<]*)</a:${tag}>`, "g"))].map((m) => decodeEntities(m[1]!));
 
 async function pptxSections(buf: Buffer): Promise<ExtractedSection[]> {
   const zip = await JSZip.loadAsync(buf);

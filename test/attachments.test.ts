@@ -148,6 +148,8 @@ describe("extract", () => {
     expect((await extract(Buffer.from("k\tv\nx\ty"), "t.tsv", undefined, limits)).sections[0]!.text).toBe("Columns: k | v\nk: x | v: y");
     expect(htmlToText("<style>x{}</style><h1>Title</h1><p>a &amp; b</p><script>evil()</script>")).toContain("a & b");
     expect(htmlToText("<script>evil()</script>ok")).not.toContain("evil");
+    // Browsers accept space and junk before an end tag's `>`.
+    expect(htmlToText("<script>evil()</script >a<style>x{}</STYLE\n x>b").trim()).toBe("a b");
   });
 
   it("reads content that a page keeps in a script data literal, without running the script", async () => {
@@ -208,6 +210,34 @@ render();
 });
 
 // ---- Slack download --------------------------------------------------------------------------------------
+
+describe("extract on large, malformed input", () => {
+  const many = (unit: string, size = 100_000) => unit.repeat(Math.ceil(size / unit.length));
+  const quick = async (work: () => unknown) => {
+    const from = performance.now();
+    await work();
+    expect(performance.now() - from).toBeLessThan(2000);
+  };
+
+  it.each([
+    ...["<", "<!--", "<script", "<style", "<br", "<thead", "<script ", "<thead></thead><th "].map((u) => [u, many(u)]),
+    ["unclosed <th", `<thead>${many("<th")}</thead>`],
+    ["unfinished end tags", `<script>${many("</script ")}`],
+    ["blank lines in a script", `<script>${many("\n")}</script>`],
+    ["unterminated /*", `<script>${many(";const a=[/*", 1_000_000)}</script>`],
+    ["endless //", `<script>${many(";const a=[//")}</script>`],
+  ])("reads HTML in one pass: %s", async (_, html) => {
+    await quick(() => extract(Buffer.from(html!), "x.html", "text/html", limits));
+  });
+
+  it("reads slide XML and PDF lines in one pass", async () => {
+    const zip = new JSZip();
+    zip.file("ppt/slides/slide1.xml", many("<a:t "));
+    const deck = await zip.generateAsync({ type: "nodebuffer" });
+    await quick(() => extract(deck, "d.pptx", undefined, limits));
+    await quick(() => cleanPages([`${many(".")}x`]));
+  });
+});
 
 describe("slack file download", () => {
   const api = { conversations: { replies: vi.fn(), info: vi.fn() }, users: { info: vi.fn() }, chat: { getPermalink: vi.fn() } } as unknown as SlackWebApi;
