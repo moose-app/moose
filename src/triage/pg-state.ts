@@ -24,8 +24,9 @@ import {
 
 // Triage state in PostgreSQL (docs/design/033-session-log.md, step 4; sessionLog.triage). Every write goes to `inner`
 // too (Redis, or this Pod's memory), which the version before and the switch turned back read. Reads take both, so a
-// write that one of them did not take is not lost. A firing that `inner` has claimed and PostgreSQL has no row of
-// began without the switch: it gets none. Rows know a firing by `storedKey`, `inner` by its key.
+// write that one of them did not take is not lost. Where `inner` has a value, it counts: the rows' are redacted and
+// hashed. A firing that `inner` has claimed and PostgreSQL has no row of began without the switch: it gets none. Rows
+// know a firing by `storedKey`, `inner` by its key.
 
 /** Between tries of a write that the database did not take, as the session log's. */
 const RETRY_MS = [500, 2_000];
@@ -270,7 +271,7 @@ export class PgTriageState implements TriageState {
       this.read("snapshot", async (db) => (await db.query<{ snapshot: Snapshot | null }>(`SELECT snapshot FROM triage_firings WHERE firing = $1 AND ${LIVE}`, [storedKey(firing), this.ttl])).rows[0]?.snapshot),
       this.inner.snapshot(firing),
     ]);
-    return stored && !(also && also.seq > stored.seq) ? stored : also;
+    return stored && !(also && also.seq >= stored.seq) ? stored : also;
   }
 
   // Follow-ups still read these from Redis, then run.json.
@@ -378,16 +379,20 @@ export class PgTriageState implements TriageState {
     if (!stored) return also;
     const { own, members, elsewhere } = stored;
     if (own?.burst_leader && own.burst_leader !== id) return { members: [], gathered: false };
-    const known = new Set([...members.map((r) => r.firing), ...elsewhere]);
-    const link = own?.burst_link ?? also.link;
-    // The row's copy, under the keys `inner` has of it.
-    const kept = (firing: string, m: BurstMember): BurstMember => {
-      const x = theirs.get(firing);
-      return x ? { ...m, firing: x.firing, groupKey: x.groupKey, ...(m.alert && { alert: { ...m.alert, groupKey: x.groupKey } }) } : m;
+    const gone = new Set([...elsewhere, ...members.flatMap((r) => (r.alert ? [] : [r.firing]))]); // no alert: deleted
+    const lost = members.flatMap((r) => (r.alert && !theirs.has(r.firing) ? [{ firing: r.firing, m: r.alert }] : []));
+    // A member only a row has: its labels stay redacted, but its keys are the real ones where `leader` or `inner` has
+    // them, or its group would count twice.
+    const group = FIRING.exec(leader)?.[3];
+    const real = new Map(lost.length ? [...(group === undefined ? [] : [group]), ...also.members.map((x) => x.groupKey)].map((g) => [safeGroup(g), g]) : []);
+    const fromRow = ({ firing, m }: (typeof lost)[number]): BurstMember => {
+      const groupKey = real.get(m.groupKey) ?? m.groupKey;
+      return { ...m, firing: firing === id ? leader : firing, groupKey, ...(m.alert && { alert: { ...m.alert, groupKey } }) };
     };
+    const link = also.gathered ? also.link : own?.burst_link;
     return {
-      // A row without its alert had it deleted.
-      members: [...members.flatMap((r) => (r.alert ? [kept(r.firing, r.alert)] : [])), ...also.members.filter((x) => !known.has(storedKey(x.firing)))],
+      // Lost ones joined first.
+      members: [...lost.map(fromRow), ...also.members.filter((x) => !gone.has(storedKey(x.firing)))],
       gathered: !!own?.burst_gathered || also.gathered,
       ...(link && { link }),
     };

@@ -398,6 +398,57 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
     expect(await left()).toEqual([]);
   });
 
+  it("returns what Redis has, not the rows' redacted copy", async () => {
+    const pods = ["payments-api-gateway-7d9f8b6c5-x2k4p", "payments-api-gateway-7d9f8b6c5-m8q1z"];
+    const alerts = pods.map((p) => ({ ...alert, alertName: `High errors on ${p}`, groupKey: `pod=${p}`, groupLabels: { pod: p } }));
+    const firings = alerts.map(firingKey);
+    const redis = new MemoryTriageState();
+    const a = pod(redis);
+    for (const [i, f] of firings.entries()) {
+      await a.join(f, t1);
+      await a.claim(f, `Ev${i}`);
+      await a.joinBurst("default/A", member(f, { groupKey: alerts[i]!.groupKey, labels: alerts[i]!.groupLabels, alert: alerts[i]! }), 60_000);
+      await a.claimReply(f, t1);
+      await a.setReply(f, t1, "1.5");
+      await a.publish(f, snap(1));
+    }
+    await a.gathered(firings[0]!, "https://example.com/p1");
+    // The rows have neither the labels nor the group keys.
+    expect(JSON.stringify(await sql("SELECT firing, alert FROM triage_firings"))).not.toContain(pods[0]);
+    for (const f of firings) {
+      expect(await a.burst(f)).toEqual(await redis.burst(f));
+      expect(await a.threads(f)).toEqual(await redis.threads(f));
+      expect(await a.snapshot(f)).toEqual(await redis.snapshot(f));
+      expect(await a.claimedBy(f)).toBe(await redis.claimedBy(f));
+    }
+    // A later gathering without a link, and a snapshot of the same seq that the database missed.
+    await a.gathered(firings[0]!, undefined);
+    await redis.publish(firings[0]!, { seq: 1, rendered: { text: "newer", blocks: [] } });
+    expect(await a.burst(firings[0]!)).toEqual(await redis.burst(firings[0]!));
+    expect(await a.snapshot(firings[0]!)).toEqual(await redis.snapshot(firings[0]!));
+  });
+
+  it("counts each group once when Redis has lost a burst with a hashed group key", async () => {
+    const groupKey = "pod=payments-api-gateway-7d9f8b6c5-x2k4p";
+    const again = { ...alert, groupKey };
+    const [leader, refire] = [firingKey(again), firingKey({ ...again, firingStartedAt: 2 })];
+    const a = pod();
+    for (const f of [leader, refire]) {
+      await a.join(f, t1);
+      await a.claim(f);
+      await a.joinBurst("default/A", member(f, { groupKey, alert: again }), 60_000);
+    }
+    const lost = (await pod().burst(leader)).members;
+    expect(lost.map((m) => [m.groupKey, m.alert!.groupKey])).toEqual([[groupKey, groupKey], [groupKey, groupKey]]);
+    expect(lost[0]!.firing).toBe(leader);
+    // Redis lost the leader and has taken a firing since.
+    const third = firingKey({ ...again, firingStartedAt: 3 });
+    const theirs: TriageState = Object.assign(new MemoryTriageState(), { burst: async () => ({ members: [member(third, { groupKey })], gathered: false }) });
+    const members = (await pod(theirs).burst(leader)).members;
+    expect(new Set(members.map((m) => m.groupKey))).toEqual(new Set([groupKey]));
+    expect(members.map((m) => m.firing)).toEqual([leader, expect.stringContaining("/~"), third]);
+  });
+
   it("matches the alert's key for `triage again` too", async () => {
     const a = pod();
     await a.join(`${F}#again:3.3`, t2);

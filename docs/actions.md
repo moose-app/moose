@@ -223,7 +223,7 @@ a non-logs SQL, no data, or a rule that looks back further than the time since t
 back by its ranges, offsets and the engine's lookback delta (5 min, Prometheus's default): only steps that read nothing
 from before the restart are judged, so keep `settleMinutes` above 5 for PromQL. So are:
 
-- a rule the tool guard redacted;
+- a rule the tool guard redacted, or an alert with a redacted group label;
 - a PromQL rule that needs more than one series to fire (its trigger threshold), since Moose does not count them;
 - one group of a SQL rule with some rows of its own, but not enough to pass the threshold, or none under the rule's own
   `LIMIT`;
