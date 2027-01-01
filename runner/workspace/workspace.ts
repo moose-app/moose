@@ -26,6 +26,8 @@ const MAX_REQUESTS = 32;
 const MAX_BODY_BYTES = 256 * 1024;
 /** All that one triage has checked out. */
 const MAX_CHECKOUT_BYTES = 1024 ** 3;
+/** Commits looked up for one version. */
+const MAX_IDS = 4;
 /** One commit's checkout. */
 const MAX_CHECKOUT_FILES = 200_000;
 /** Read from Git and written at once. */
@@ -101,12 +103,13 @@ function commitsIn(tag: string): string[] {
   const text = tag.toLowerCase();
   if (/^[0-9a-f]{7,40}$/.test(text)) return [text];
   // Built from what no commit has.
-  if (/(?:^|[-_.+])dirty$/.test(text)) return [];
+  if (/(?:^|[-_.+])dirty(?:$|[-_.+])/.test(text)) return [];
   // GitLab names a branch after the commit that it reverts or picks: the image was built from another one.
-  const own = text.replace(/(^|[-_.+])(?:revert|cherry-pick)-[0-9a-f]{7,40}(?![0-9a-z])/g, "$1");
-  // Digits alone are a date or a pipeline's number, unless Git's `g` stands before them.
-  const ids = own.split(/[-_.+]/).flatMap((part) => /^(?:g([0-9a-f]{7,40})|(?=\d*[a-f])([0-9a-f]{7,40}))$/.exec(part)?.slice(1).filter(Boolean) ?? []);
-  return [...new Set(ids)];
+  const own = text.replace(/(^|[-_.+])(?:revert|cherry[-_]?pick|backport)[-_]g?[0-9a-f]{7,40}(?![0-9a-z])/g, "$1");
+  const ids = [...new Set(own.split(/[-_.+]/).flatMap((part) => /^g?([0-9a-f]{7,40})$/.exec(part)?.slice(1) ?? []))];
+  // Digits alone are a date or a pipeline's number beside an id with a letter; by themselves they may be one.
+  const sure = ids.filter((id) => /[a-f]/.test(id));
+  return sure.length ? sure : ids;
 }
 
 /** A commit's time, in seconds; whoever makes the commit chooses it. */
@@ -177,7 +180,7 @@ export function createWorkspace(o: WorkspaceOptions) {
       const commit = await commitOf(repo, id, signal);
       if (commit) return commit;
     }
-    const named = commitsIn(tag);
+    const named = commitsIn(tag).slice(0, MAX_IDS);
     const found = await Promise.all(named.map((hex) => commitsFrom(repo, hex, signal)));
     const commits = new Set(found.flat());
     // One that is not here may be the one that it was built from, not mirrored yet.
