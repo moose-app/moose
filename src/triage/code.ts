@@ -13,6 +13,9 @@ export type Readable = (repos: readonly string[]) => boolean;
 
 const hidden = (e: Evidence | undefined, readable: Readable): boolean => e?.trust === "code" && !(e.code && readable(e.code.repos));
 
+/** A line of an answer without its citations and the backticks around it. */
+const unquoted = (line: string) => bareLine(bareLine(line.replace(CITATION, "")).replace(/^`+|`+\s*[.,;:]?$/g, ""));
+
 /** Takes copied code out of a text: code blocks, and lines that the run has seen word for word. */
 export function withoutCode(ledger: Pick<Ledger, "codeLines">): (text: string) => string {
   const read = ledger.codeLines();
@@ -20,8 +23,7 @@ export function withoutCode(ledger: Pick<Ledger, "codeLines">): (text: string) =
     text
       .replace(/```[\s\S]*?(?:```|$)/g, "")
       .split("\n")
-      // Also as a line in backticks, or with what it is cited by.
-      .filter((l) => !read.has(bareLine(l.replace(CITATION, "")).replace(/^`+|`+$/g, "").trim()))
+      .filter((l) => !read.has(bareLine(l)) && !read.has(unquoted(l)))
       .join("\n")
       .trim() || (text && "(source code, left out)");
 }

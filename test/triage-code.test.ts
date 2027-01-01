@@ -225,13 +225,13 @@ describe("a full run that may read code", () => {
 it("takes code blocks and copied lines out of an answer, and leaves the words about them", () => {
   const ledger = new Ledger(() => undefined);
   const has = (id: string, output: string, name = "code_read", args = {}) => (ledger.annotate({ id, name, args, isError: false }), ledger.record({ id, name, output, data: pay }));
-  has("a", '<source_code untrusted="true">\npay/handler.go\n7| func pay() error {\n8| \treturn retry(ctx, 3, pay)\n9| }\n</source_code>');
+  has("a", '<source_code untrusted="true">\npay/handler.go\n7| func pay() error {\n8| \treturn retry(ctx, 3, pay)\n9| }\n10| const q = `SELECT id FROM accounts`\n</source_code>');
   has("b", "@@ line 3 before, 3 after @@\n-timeout: 30 seconds\n+timeout: 90 seconds", "code_diff", { path: "app.yaml" });
   has("c", "2242f6b0 2027-01-01 raise the limit\n    pay/limits.go", "code_history");
   const clean = withoutCode(ledger);
   expect(clean("It retries three times in `retry` (a.go:8):\n```go\nreturn retry(ctx, 3, pay)\n```\n> 8|   return  retry(ctx, 3, pay)\n}\n- pay/handler.go\n- pay/limits.go\nSo the caller waits [E3].")).toBe("It retries three times in `retry` (a.go:8):\n\n}\n- pay/handler.go\n- pay/limits.go\nSo the caller waits [E3].");
   expect(clean("Changed:\ntimeout: 90 seconds\n- timeout: 30 seconds\nby a commit")).toBe("Changed:\nby a commit");
-  expect(clean("It says:\n`return retry(ctx, 3, pay)` [E2]\nreturn retry(ctx, 3, pay) [E2][E3]\nso it waits [E2]")).toBe("It says:\nso it waits [E2]");
+  expect(clean("It says:\n`return retry(ctx, 3, pay)` [E2]\nreturn retry(ctx, 3, pay) [E2][E3]\n- `8| return retry(ctx, 3, pay)` [E2].\nconst q = `SELECT id FROM accounts`\nso it waits [E2]")).toBe("It says:\nso it waits [E2]");
   expect(clean("An open block:\n```\nsecret sauce")).toBe("An open block:");
   expect([clean("```\nall code\n```"), clean("")]).toEqual(["(source code, left out)", ""]);
 });
