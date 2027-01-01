@@ -356,7 +356,17 @@ export class SessionLog {
 
   /** In the transaction that completes an inbox event: what it left open, as when its route may no longer be asked here, nobody goes on with. */
   async done(tx: Tx, event: string): Promise<void> {
-    await close(tx, "cancelled", "event_id = $1", [event]);
+    const end = () => close(tx, "cancelled", "event_id = $1", [event]);
+    if (this.runs === "resume") return end();
+    const db = pgTx(tx);
+    await db.query("SAVEPOINT runs_done");
+    try {
+      await end();
+    } catch (err) {
+      await db.query("ROLLBACK TO SAVEPOINT runs_done");
+      this.o.log.warn({ err, what: "done" }, "session log: the database did not take this; the event is done without it");
+    }
+    await db.query("RELEASE SAVEPOINT runs_done");
   }
 
   /** Who may read what a job's end says. Ask before its transaction; `places.known` is what a caller that cannot has. */
