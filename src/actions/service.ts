@@ -32,6 +32,8 @@ const BOT_MARGIN_MS = 60_000;
 const NO_LONGER = "its type or route may no longer propose it";
 /** Between two tries of a queue's action that could not run. */
 const AGAIN_MS = 60_000;
+/** At most this long, once its card says it waits. */
+const HELD_MS = 15 * 60_000;
 
 /** Ends the queueing transaction with nothing written. `held`: the action stays approved. */
 class Dropped extends Error {
@@ -54,6 +56,7 @@ const never = (err: unknown): boolean => GONE.has(platformError(err) ?? "");
 const holdsSecret = (v: unknown, name = ""): boolean => {
   const changed = (s: string) => redact(s).text !== s;
   if (typeof v === "string") return changed(v) || changed(`${name}: ${v}`);
+  if (typeof v === "number") return changed(`${name}: ${v}`);
   // An argv splits a flag from its value.
   if (Array.isArray(v)) return v.some((x) => holdsSecret(x, name)) || (v.every((x) => typeof x === "string") && changed(v.join(" ")));
   return !!v && typeof v === "object" && Object.entries(v).some(([k, x]) => changed(k) || holdsSecret(x, k));
@@ -160,6 +163,8 @@ export class ActionService {
 
   private types: Map<string, ActionType>;
   private bot: Poller | undefined;
+  /** Waiting actions whose card this Pod has written, or Slack will never take. */
+  private carded = new Set<string>();
 
   constructor(private o: ActionServiceOptions) {
     this.store = o.store ?? new PgActions();
@@ -572,8 +577,13 @@ export class ActionService {
     if (!a) return false;
     await inFlow(a, async () => {
       try {
-        if (a.state === "approved") await this.queue(a);
-        else {
+        if (a.state === "approved") {
+          await this.queue(a);
+          // Still waiting, and its card says so: tried less often the longer it has. A no-op if anything set it since.
+          const ms = Math.min(Math.max(Date.now() - a.decidedAt!.getTime(), AGAIN_MS), HELD_MS);
+          if (this.carded.has(a.id)) await this.o.db.transaction((tx) => this.store.later(tx, a.id, a.lease, ms));
+        } else {
+          this.carded.delete(a.id);
           // Due again until its card is written, or never can be.
           const posted = await this.post(a.id);
           if (posted === "never" || (posted === "posted" && (await this.show(a.id)))) await this.o.db.transaction((tx) => this.store.settled(tx, a.id, a.lease));
@@ -630,19 +640,30 @@ export class ActionService {
       if (err instanceof Dropped) return this.hold(a, err.message);
       this.o.log.warn({ err, actionId: a.id }, "queued action could not run; tried again");
       // So the thread learns that it waits.
-      await this.post(a.id);
-      await this.show(a.id);
+      await this.waits(a.id);
     }
   }
 
   /** Records why a queue's action waits, once, and says so on its card. */
   private async hold(a: Action, why: string): Promise<void> {
-    await this.o.db.transaction(async (tx) => {
+    const held = await this.o.db.transaction(async (tx) => {
       const step = await this.steps(tx, [a.id]);
-      if ((await this.store.lastStep(tx, a.id))?.event !== "held") await step(a, "held", "bot", why);
+      const now = (await this.store.get(tx, a.id, true))!;
+      if (now.state !== "approved") return false;
+      if ((await this.store.lastStep(tx, a.id))?.event !== "held") {
+        await step(now, "held", "bot", why);
+        this.carded.delete(a.id);
+      }
+      return true;
     });
-    await this.post(a.id);
-    await this.show(a.id);
+    if (held) await this.waits(a.id);
+  }
+
+  /** Writes a waiting action's card, once. */
+  private async waits(id: string): Promise<void> {
+    if (this.carded.has(id)) return;
+    const posted = await this.post(id);
+    if (posted === "never" || (posted === "posted" && (await this.show(id)))) this.carded.add(id);
   }
 
   /**
@@ -1037,7 +1058,10 @@ export class ActionService {
     let card: Card;
     let ts: string;
     try {
-      card = (await this.render(id)).card!;
+      const rendered = (await this.render(id)).card;
+      // A type or parameters of another version: nothing to show.
+      if (!rendered) return "never";
+      card = rendered;
       ts = await this.o.cards.post(claim.a.channel, claim.a.threadTs ?? undefined, card);
     } catch (err) {
       this.o.log.error({ err, actionId: id }, "action card not posted");

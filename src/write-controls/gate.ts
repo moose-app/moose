@@ -25,7 +25,7 @@ export const isDeliberate = (err: unknown): err is WriteRefused => err instanceo
 /** The action types of these writes; a job's is `code`. */
 export const WRITE_TYPES = ["kb", "ticket", "page"] as const;
 /** Checked as writes alone, which a `stop actions` does not cover. */
-export const WRITE_ONLY = [...WRITE_TYPES, "code"] as const;
+export const WRITE_ONLY = [...WRITE_TYPES, "code", "create_ticket"] as const;
 
 /** Throws WriteRefused unless a write of this kind may happen now. */
 export type WriteGate = (actionType: (typeof WRITE_TYPES)[number]) => Promise<void>;

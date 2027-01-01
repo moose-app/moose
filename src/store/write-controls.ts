@@ -77,7 +77,10 @@ const written = (v: string): string => (v === "create_ticket" ? "ticket" : v);
 
 /** Whether `scope` covers `target`, failing closed on what the target does not name. */
 export const covers = (scope: Scope, target: Scope): boolean =>
-  FIELDS.every((f) => scope[f] === undefined || target[f] === undefined || written(scope[f]) === written(target[f]));
+  FIELDS.every((f) => {
+    const [a, b] = [scope[f], target[f]];
+    return a === undefined || b === undefined || (f === "actionType" ? written(a) === written(b) : a === b);
+  });
 
 export const describeScope = (scope: Scope): string =>
   FIELDS.flatMap((f) => (scope[f] === undefined ? [] : [`${f === "actionType" ? "action" : f}=${scope[f]}`])).join(" ") || "everything";

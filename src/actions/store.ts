@@ -243,6 +243,10 @@ export class PgActions {
     await pgTx(tx).query("UPDATE actions SET due_at = clock_timestamp() WHERE id = $1", [id]);
   }
 
+  async later(tx: Tx, id: string, lease: string, ms: number): Promise<void> {
+    await pgTx(tx).query("UPDATE actions SET due_at = clock_timestamp() + make_interval(secs => $3) WHERE id = $1 AND due_at = $2::timestamptz", [id, lease, ms / 1000]);
+  }
+
   async settled(tx: Tx, id: string, lease: string): Promise<void> {
     await pgTx(tx).query("UPDATE actions SET due_at = NULL WHERE id = $1 AND due_at = $2::timestamptz", [id, lease]);
   }

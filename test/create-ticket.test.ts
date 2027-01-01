@@ -492,6 +492,79 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     expect(jira.issues).toHaveLength(1);
   });
 
+  const age = async (column: "decided_at" | "expires_at", to: string) => {
+    await sql("ALTER TABLE actions DISABLE TRIGGER USER");
+    await sql(`UPDATE actions SET ${column} = ${to}`).finally(() => sql("ALTER TABLE actions ENABLE TRIGGER USER"));
+  };
+
+  it("writes a held action's card once, and tries it less often the longer it waits", async () => {
+    await stopWrites();
+    await proposeTicket(pod().service, proposal());
+    const p = pod();
+    refusals.update = "ratelimited";
+    refusals.post = "ratelimited";
+    await work(p);
+    expect(cards).toEqual([]);
+    delete refusals.update;
+    delete refusals.post;
+    await dueAll();
+    await work(p);
+    expect(cards.at(-1)).toContain("Held");
+    const written = cards.length;
+    await age("decided_at", "clock_timestamp() - interval '1 day'");
+    await dueAll();
+    await work(p);
+    expect(cards).toHaveLength(written);
+    const [{ wait }] = await sql("SELECT extract(epoch FROM due_at - clock_timestamp())::int AS wait FROM actions");
+    expect(wait).toBeGreaterThan(14 * 60);
+    expect(wait).toBeLessThanOrEqual(15 * 60);
+  });
+
+  it("tries a card Slack will never take once while the action is held", async () => {
+    await stopWrites();
+    await proposeTicket(pod().service, proposal());
+    const p = pod();
+    refusals.post = "not_in_channel";
+    await work(p);
+    delete refusals.post;
+    await dueAll();
+    await work(p);
+    expect(cards).toEqual([]);
+  });
+
+  it("records no `held` for an action that ended while its approvers were read", async () => {
+    agents.a = settings({ mode: "ask", approvers: ["S0GROUP"] });
+    members = async () => ["U0ALICE"];
+    const asked = await proposeTicket(pod().service, proposal());
+    if (!asked.ok) throw new Error(asked.message);
+    expect(await pod().service.approve(asked.action.id, asked.action.paramsHash, "U0ALICE", "C1")).toMatchObject({ ok: true });
+    members = async () => {
+      await age("expires_at", "clock_timestamp() - interval '1 minute'");
+      await pod().service.sweep();
+      throw new Error("ratelimited");
+    };
+    await pod().service.runQueued();
+    expect(await states()).toEqual(["expired"]);
+    expect(await sql("SELECT 1 FROM action_audit WHERE event = 'held'")).toEqual([]);
+  });
+
+  it("voids an action whose parameters it cannot read and has no card, and is done with it", async () => {
+    await proposeTicket(pod().service, proposal());
+    await sql("ALTER TABLE actions DISABLE TRIGGER USER");
+    await sql(`UPDATE actions SET params = '{"old": true}'`).finally(() => sql("ALTER TABLE actions ENABLE TRIGGER USER"));
+    await work();
+    expect(await states()).toEqual(["void"]);
+    expect(await waiting()).toBe(0);
+  });
+
+  it("takes an issue Jira answers 403 for as not visible", async () => {
+    await file();
+    jira.searchStatus = 403;
+    await file();
+    expect(await states()).toEqual(["succeeded", "succeeded"]);
+    expect(await details()).toContain("not filed: OPS-1 was closed or is gone");
+  });
+
   it("takes a redacted secret at the end of a line and in an alert name, and refuses a raw one", async () => {
     expect(await proposeTicket(pod().service, proposal({ description: "password=hunter2hunter2\nThe rule fires on nothing.\ntoken=abc\nxyz123" }))).toMatchObject({ ok: true });
     expect(await proposeTicket(pod().service, proposal({ event: { id: "E2", alert: { ...alert, alertName: "Fails password=hunter2hunter2" } } }))).toMatchObject({ ok: true });
