@@ -198,9 +198,9 @@ So a read tool's call may name a file: `save_as: "before.json"`. The Runtime sto
 **Built** (`sandbox.dataFiles`, off by default; `src/sandbox/files.ts`):
 
 - Only MCP tools take `save_as`: they only read. `k8s_read`, peers and Moose's own tools do not. A run gets it when one of its packs can run something.
-- A file is JSON `{tool, args, time, result}`; `result` is the redacted text. Its name is letters, digits, `.`, `_` and `-`, without directories, and is not written twice. A failed call saves nothing.
+- A file is JSON `{tool, args, time, result}`; `result` is the redacted text. Code that reads a call's output (evidence, result cards) still gets what it would without `save_as`; only the model gets the preview. Its name is letters, digits, `.`, `_` and `-`, without directories, and is not written twice. A failed call saves nothing.
 - All files of one run are at most 16 MiB together. A result that cannot be redacted is not kept.
-- `event.json` is what the entry's code puts in `RunInput.event`, its strings redacted, and goes with every command of the run. **No entry sets it yet**, so until one does a run has no such file, and a check must refuse without it.
+- `event.json` is what the entry's code puts in `RunInput.event`, redacted, also by the name a value stands under (one that cannot be scanned is not written), and goes with every command of the run. **No entry sets it yet**, so until one does a run has no such file, and a check must refuse without it.
 
 **Not built:** keeping a command's output as a file, and keeping files for a run that goes on after a lost Pod: they are in the Pod's memory, and such a run is told to save again.
 

@@ -62,20 +62,31 @@ export class SkillExecutor {
     return execDecision(checkExec(this.o.index, { pack: typeof a.pack === "string" ? a.pack : "", argv: a.argv, stdin: a.stdin }, packs));
   }
 
+  private audit(id = `moose-${randomUUID()}`) {
+    return { audit: "sandbox_exec", id: id.replace(ID_CHARS, "_").slice(0, 128), backend: this.o.sandbox.backend };
+  }
+
+  /**
+   * The audit line of a refusal, also one made before `exec`. The rule, not the reason: a reason can quote the caller's
+   * file paths, env names or arguments. Likewise the pack is logged only when it is a loaded pack's name, and the tool
+   * not at all: it was not checked.
+   */
+  denied(entry: { id?: string; pack: string }, rule: string): void {
+    const pack = this.o.index.get(entry.pack) ? entry.pack : undefined;
+    this.o.log.warn({ ...this.audit(entry.id), ...(pack && { pack }), outcome: "denied", rule }, "sandbox exec denied");
+  }
+
   /**
    * `packs`: limit the execution to these skill packs (a run passes its own). `pipelineStep`: a pipeline engine
    * step, which only a step pack may run (and a step pack only as one).
    */
   async exec(entry: ExecEntry, opts: { signal?: AbortSignal; packs?: readonly string[]; pipelineStep?: boolean } = {}): Promise<ExecResult> {
     const { signal, packs } = opts;
-    const id = (entry.id ?? `moose-${randomUUID()}`).replace(ID_CHARS, "_").slice(0, 128);
-    const audit = { audit: "sandbox_exec", id, backend: this.o.sandbox.backend };
+    const audit = this.audit(entry.id);
+    const { id } = audit;
     const d = checkExec(this.o.index, entry, packs, { pipelineStep: opts.pipelineStep === true });
     if (!d.ok) {
-      // The rule, not the reason: a reason can quote the caller's file paths, env names or arguments. Likewise the
-      // pack is logged only when it is a loaded pack's name, and the tool not at all: it was not checked.
-      const pack = this.o.index.get(entry.pack) ? entry.pack : undefined;
-      this.o.log.warn({ ...audit, ...(pack && { pack }), outcome: "denied", rule: d.rule }, "sandbox exec denied");
+      this.denied({ id, pack: entry.pack }, d.rule);
       throw new SandboxError("denied", "not_allowed", d.reason);
     }
     Object.assign(audit, { pack: entry.pack, tool: entry.argv[0] });
@@ -147,7 +158,10 @@ export function skillExecTool(executor: SkillExecutor, packs: readonly string[],
     executionMode: "sequential",
     execute: async (toolCallId, { pack, argv, stdin, ...rest }, signal) => {
       const picked = runFiles?.pick((rest as { files?: string[] }).files ?? []);
-      if (picked && !picked.ok) return { content: [{ type: "text", text: picked.reason }], details: undefined, isError: true };
+      if (picked && !picked.ok) {
+        executor.denied({ id: `moose/${toolCallId}`, pack }, "files");
+        return { content: [{ type: "text", text: picked.reason }], details: undefined, isError: true };
+      }
       const files = picked?.files;
       let r: ExecResult;
       try {

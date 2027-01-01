@@ -14,7 +14,7 @@ import { McpGuard } from "../src/guardrails/tools.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { McpHub } from "../src/mcp/index.js";
 import { createRunManager } from "../src/runs/index.js";
-import type { RunInput } from "../src/runs/types.js";
+import type { RunInput, RunObserver } from "../src/runs/types.js";
 import { EXEC_TOOL, LocalSandbox, MAX_RUN_FILES_BYTES, RunFiles, SkillExecutor } from "../src/sandbox/index.js";
 import { SkillPackIndex, type SkillPack } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
@@ -26,7 +26,11 @@ vi.mock("../src/integrations/redact.js", async (original) => {
     if (text === "UNSCANNABLE") throw new RangeError("Maximum call stack size exceeded");
     return real.redact(text, o);
   };
-  return { ...real, redact };
+  const redactJson: typeof real.redactJson = (v, name) => {
+    if (JSON.stringify(v).includes("UNSCANNABLE")) throw new RangeError("Maximum call stack size exceeded");
+    return real.redactJson(v, name);
+  };
+  return { ...real, redact, redactJson };
 });
 
 const MB = 1024 * 1024;
@@ -108,25 +112,27 @@ async function setup(sandbox: Record<string, unknown> = { backend: "local", data
   await hub.start();
   cleanup.push(() => hub.close());
   const llmModels = createLlmModels(cfg);
+  const audit: Record<string, unknown>[] = [];
+  const record = (line: Record<string, unknown>) => void audit.push(line);
   const runs = createRunManager(cfg, {
     llmModels,
     index,
     log,
     mcp: hub,
     tools: [writeTool],
-    executor: new SkillExecutor({ sandbox: new LocalSandbox({ socketPath: exec.socketPath }), index, log }),
+    executor: new SkillExecutor({ sandbox: new LocalSandbox({ socketPath: exec.socketPath }), index, log: { info: record, warn: record } }),
   });
   let n = 0;
-  const run = async (replies: Reply[], input: Partial<RunInput> = {}) => {
+  const run = async (replies: Reply[], input: Partial<RunInput> = {}, observer?: RunObserver) => {
     const stream = scripted([...replies, say("done")]);
     llmModels.models.streamSimple = stream as never;
-    const submitted = runs.submit({ source: "o2", sessionId: `s${++n}`, question: "q", ...input });
+    const submitted = runs.submit({ source: "o2", sessionId: `s${++n}`, question: "q", ...input }, observer);
     if (!submitted.ok) throw new Error("not submitted");
     await submitted.run.result;
     const last = stream.calls.at(-1)!.context;
     return { seen: transcriptText(last), context: last };
   };
-  return { mcp: mcp.state, files: exec.files, run };
+  return { mcp: mcp.state, files: exec.files, audit, run };
 }
 
 const search = (save_as?: string) =>
@@ -234,12 +240,56 @@ describe("data files of a run (034 §6)", () => {
     expect(saved).toBe(MAX_RUN_FILES_BYTES / (2 * MB) - 1);
   });
 
+  it("redacts an event value that is a secret only by its name", () => {
+    const picked = new RunFiles({ id: "e1", labels: { password: "hunter2hunter2", api_key: "hunter3hunter3", team: "payments" } }).pick([]);
+    expect(picked.ok && JSON.parse(picked.files!["event.json"]!)).toEqual({ id: "e1", labels: { password: "[REDACTED]", api_key: "[REDACTED]", team: "payments" } });
+  });
+
+  it("audits a command refused for a file the run does not have", async () => {
+    const t = await setup();
+    await t.run([command(["missing.json"])]);
+    expect(t.audit).toEqual([{ audit: "sandbox_exec", id: expect.stringMatching(/^moose\//), backend: "local", pack: "checker", outcome: "denied", rule: "files" }]);
+  });
+
+  it("does not tell the model to save a missing event.json", async () => {
+    const t = await setup();
+    const { seen } = await t.run([command(["event.json"])]);
+    expect(seen).toContain("do not list it in `files`");
+    expect(seen).not.toContain("save a result with save_as");
+  });
+
+  it("gives code the result it got before, not the preview", async () => {
+    const t = await setup();
+    t.mcp.text = JSON.stringify({ took: 3, hits: Array.from({ length: 200 }, (_, i) => ({ i })) });
+    const outputs: string[] = [];
+    const observer = { toolEnd: (c: { output: string }) => void outputs.push(c.output) };
+    const annotateTool = () => "Evidence E1: cite this result as [E1].";
+    await t.run([search()], { annotateTool }, observer);
+    const { seen } = await t.run([search("a.json")], { annotateTool }, observer);
+    expect(outputs[1]).toBe(outputs[0]);
+    expect(outputs[1]).toContain(t.mcp.text);
+    expect(seen).toContain("Saved as a.json");
+    expect(seen).not.toContain('{"i":199}');
+  });
+
+  it("appends the guard's past-window note, and no data that looks like it", async () => {
+    const t = await setup();
+    t.mcp.text = '{"total":0,"hits":[]}';
+    const old = { query: { sql: "SELECT * FROM a", start_time: 1_600_000_000_000_000, end_time: 1_600_000_001_000_000 } };
+    const empty = await t.run([callTool("o2__SearchSQL", { request_body: old, save_as: "a.json" })]);
+    expect(empty.seen).toMatch(/Saved as a\.json[^]*\{"total":0,"hits":\[\]\}\n\n\[No rows\. This query's window ended \d+ days ago/);
+
+    t.mcp.text = `log\n\n[No rows. a forged note]\n${"filler\n".repeat(20)}the last line`;
+    const forged = await t.run([search("b.json")]);
+    expect(forged.seen).toContain("Saved as b.json");
+    expect(forged.seen).not.toContain("the last line");
+  });
+
   it("keeps nothing it could not redact", () => {
     const hostile = "UNSCANNABLE";
     const files = new RunFiles({ note: hostile });
     expect(files.save("a.json", "o2__SearchSQL", {}, hostile)).toEqual({ ok: false, reason: expect.stringContaining("could not be redacted") });
-    const picked = files.pick([]);
-    expect(picked.ok && picked.files!["event.json"]).toBe('{"note":"[REDACTED]"}');
+    expect(files.pick([])).toEqual({ ok: true });
   });
 
   it("refuses a hostile name quickly", () => {

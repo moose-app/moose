@@ -1,8 +1,9 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { EXECUTED_ARGS, FULL_RESULT, markFullResult } from "../agent/executed.js";
+import { CODE_CONTENT, EXECUTED_ARGS, FULL_RESULT, markFullResult } from "../agent/executed.js";
 import { MAX_FILES_BYTES } from "../guardrails/sandbox.js";
-import { isObj, PAST_WINDOW_NOTE } from "../guardrails/tools.js";
-import { redact } from "../integrations/redact.js";
+import { isObj, PAST_WINDOW_TAIL } from "../guardrails/tools.js";
+import type { Json } from "../store/index.js";
+import { redact, redactJson } from "../integrations/redact.js";
 
 // A run's data files (docs/design/034-platform-boundaries.md §6): a read tool's whole result, kept by code so that a
 // pack's script gets it unchanged by the model. In memory: they go with the run, and no other run can name them.
@@ -31,10 +32,14 @@ export class RunFiles {
   private files = new Map<string, string>();
   private total = 0;
 
-  /** `event`: what event.json holds, its strings redacted; undefined writes none. */
+  /** `event`: what event.json holds, redacted; undefined, or one that cannot be scanned, writes none. */
   constructor(event?: unknown) {
-    const json = JSON.stringify(event, (_key, v: unknown) => (typeof v === "string" ? (scan(v) ?? "[REDACTED]") : v));
-    if (json !== undefined) this.files.set(EVENT_FILE, json);
+    try {
+      const json = JSON.stringify(event);
+      if (json !== undefined) this.files.set(EVENT_FILE, JSON.stringify(redactJson(JSON.parse(json) as Json)));
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+    }
   }
 
   /** Why the model may not save under `name`. */
@@ -70,7 +75,13 @@ export class RunFiles {
     const out: [string, string][] = [];
     for (const name of new Set([...(this.files.has(EVENT_FILE) ? [EVENT_FILE] : []), ...names])) {
       const content = this.files.get(name);
-      if (content === undefined) return { ok: false, reason: `this run has no file ${JSON.stringify(name)}; save a result with save_as first. The command did not run.` };
+      if (content === undefined) {
+        const how =
+          name.toLowerCase() === EVENT_FILE
+            ? `code writes ${EVENT_FILE}, and it goes with every command by itself: do not list it in \`files\``
+            : "save a result with save_as first";
+        return { ok: false, reason: `this run has no file ${JSON.stringify(name)}; ${how}. The command did not run.` };
+      }
       out.push([name, content]);
     }
     return { ok: true, ...(out.length && { files: Object.fromEntries(out) }) };
@@ -108,11 +119,10 @@ export function withSaveAs(tool: AgentTool<any>, files: RunFiles, previewChars =
       const saved = files.save(name as string, tool.name, details[EXECUTED_ARGS] ?? args, full);
       // The model does not get the cut result instead: it could take it for the file.
       if (!saved.ok) return { content: [{ type: "text", text: `Not saved as ${name as string}: ${saved.reason}.` }], details, isError: true };
-      const note = shown.lastIndexOf(PAST_WINDOW_NOTE);
       const text =
         `Saved as ${name as string} (${count(saved.bytes)} bytes). First lines of the result:\n${preview(saved.redacted, previewChars)}` +
-        (note < 0 ? "" : shown.slice(note));
-      return { ...r, details, content: [{ type: "text", text }] };
+        (PAST_WINDOW_TAIL.exec(shown)?.[0] ?? "");
+      return { ...r, details: { ...details, [CODE_CONTENT]: r.content }, content: [{ type: "text", text }] };
     },
   };
 }
