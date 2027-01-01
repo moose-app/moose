@@ -1,0 +1,3034 @@
+{
+  "console/test/server.test.ts": {
+    "no-unused-expressions": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 6
+    }
+  },
+  "console/web/api.ts": {
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    }
+  },
+  "console/web/flows.tsx": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  },
+  "console/web/main.tsx": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 2
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "runner/coding-host.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 2
+    },
+    "unicorn/prefer-string-starts-ends-with": {
+      "count": 1
+    }
+  },
+  "runner/index.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "runner/isolation.ts": {
+    "no-unused-expressions": {
+      "count": 1
+    },
+    "typescript/no-floating-promises": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 7
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "runner/main.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/unbound-method": {
+      "count": 2
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "runner/patch.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 11
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 3
+    }
+  },
+  "runner/pi.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 3
+    },
+    "typescript/no-unsafe-return": {
+      "count": 1
+    }
+  },
+  "runner/process.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "runner/proxies.ts": {
+    "prefer-const": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 9
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 7
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    },
+    "unicorn/no-useless-spread": {
+      "count": 3
+    }
+  },
+  "runner/queue-client.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 8
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 5
+    }
+  },
+  "runner/review.ts": {
+    "typescript/no-deprecated": {
+      "count": 4
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "runner/run.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 10
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/a2a/ask.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 1
+    }
+  },
+  "src/a2a/index.ts": {
+    "typescript/require-await": {
+      "count": 1
+    }
+  },
+  "src/action-executor/executor.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    }
+  },
+  "src/action-executor/kube.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "src/actions/card.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/actions/create-ticket.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 5
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/actions/follow-up.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/actions/index.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/actions/route.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/actions/service.ts": {
+    "no-unused-expressions": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 37
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 5
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/actions/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/actions/targets.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/actions/tool.ts": {
+    "typescript/no-explicit-any": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/actions/types.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/actions/verify.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 4
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    }
+  },
+  "src/admission/cache.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 5
+    }
+  },
+  "src/admission/checks/duplicate.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/admission/checks/recovered.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/admission/commands.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/admission/decide.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/require-await": {
+      "count": 1
+    }
+  },
+  "src/admission/handler.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/admission/history.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unsafe-return": {
+      "count": 1
+    }
+  },
+  "src/admission/live.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    },
+    "typescript/no-unnecessary-template-expression": {
+      "count": 1
+    }
+  },
+  "src/admission/metrics.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/admission/resolve.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 8
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 4
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/admission/route.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/admission/state.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 1
+    }
+  },
+  "src/agent/executed.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/agent/index.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/agent/message.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/agent/parts.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "src/agents/deliveries.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 20
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/agents/events.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/agents/match.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/agents/outputs.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/app/audit-feed.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/app/extensions.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/artifacts/memory.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 5
+    }
+  },
+  "src/artifacts/s3.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/catalog/catalog.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 11
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/catalog/match.ts": {
+    "typescript/no-misused-spread": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 18
+    }
+  },
+  "src/catalog/metrics.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/catalog/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/cluster-reader/kube.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/cluster-reader/queries.ts": {
+    "typescript/no-base-to-string": {
+      "count": 2
+    },
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 6
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 18
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 70
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 5
+    }
+  },
+  "src/cluster-reader/schema.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/cluster-reader/tool.ts": {
+    "typescript/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "src/code-changes/index.ts": {
+    "typescript/no-base-to-string": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 9
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 8
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    }
+  },
+  "src/code-changes/publisher.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unsafe-return": {
+      "count": 1
+    },
+    "typescript/only-throw-error": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/config/aws-secrets.ts": {
+    "preserve-caught-error": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/config/github.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/config/harness.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  },
+  "src/config/index.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 5
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 1
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 4
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/config/routines.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/config/session-log.ts": {
+    "typescript/no-deprecated": {
+      "count": 2
+    }
+  },
+  "src/config/write-controls.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 6
+    }
+  },
+  "src/connector/connector.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    }
+  },
+  "src/connector/routes.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 7
+    }
+  },
+  "src/db/index.ts": {
+    "typescript/no-unsafe-class-instance-assignment": {
+      "count": 1
+    }
+  },
+  "src/db/migrate.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/db/poll.ts": {
+    "typescript/no-misused-promises": {
+      "count": 1
+    }
+  },
+  "src/dial-out.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 4
+    }
+  },
+  "src/entries/action-queue.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/entries/connector-queue.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/entries/durable.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 2
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 5
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/only-throw-error": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 4
+    },
+    "typescript/unbound-method": {
+      "count": 2
+    },
+    "unicorn/no-useless-spread": {
+      "count": 1
+    }
+  },
+  "src/entries/gitlab-mention.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    }
+  },
+  "src/entries/gitlab.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/unbound-method": {
+      "count": 2
+    }
+  },
+  "src/entries/http.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/entries/inflight.ts": {
+    "unicorn/no-useless-spread": {
+      "count": 1
+    }
+  },
+  "src/entries/internal.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 4
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 5
+    }
+  },
+  "src/entries/o2-events.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/entries/o2-stream.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 6
+    },
+    "typescript/no-explicit-any": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 5
+    },
+    "typescript/require-await": {
+      "count": 3
+    }
+  },
+  "src/entries/o2.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 1
+    }
+  },
+  "src/entries/query-queue.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/entries/slack.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/entries/socket.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "src/evalset/cases.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    }
+  },
+  "src/evalset/cli.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/evalset/replay.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/require-await": {
+      "count": 5
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "src/guardrails/patch.ts": {
+    "no-control-regex": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 12
+    }
+  },
+  "src/guardrails/paths.ts": {
+    "no-control-regex": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/sandbox.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/tools.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/handover/commands.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 10
+    }
+  },
+  "src/handover/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/identity/commands.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/identity/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/inbox/pg.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    }
+  },
+  "src/inbox/worker.ts": {
+    "no-unused-private-class-members": {
+      "count": 2
+    },
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-invalid-void-type": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 9
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    }
+  },
+  "src/incident-record/commands.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 10
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 2
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    },
+    "unicorn/no-useless-spread": {
+      "count": 1
+    }
+  },
+  "src/incident-record/draft.ts": {
+    "no-control-regex": {
+      "count": 1
+    }
+  },
+  "src/integrations/extract.ts": {
+    "no-unused-expressions": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 15
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    }
+  },
+  "src/integrations/github.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    },
+    "unicorn/no-useless-spread": {
+      "count": 1
+    }
+  },
+  "src/integrations/gitlab.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/integrations/jira.ts": {
+    "no-control-regex": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 10
+    },
+    "unicorn/no-useless-spread": {
+      "count": 3
+    },
+    "unicorn/prefer-string-starts-ends-with": {
+      "count": 3
+    }
+  },
+  "src/integrations/onyx.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/integrations/redact.ts": {
+    "no-control-regex": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 10
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    }
+  },
+  "src/integrations/slack.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/job-queue/pg-store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/job-queue/queue.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    }
+  },
+  "src/llm/client.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/llm/json.ts": {
+    "typescript/no-unsafe-assignment": {
+      "count": 1
+    }
+  },
+  "src/llm/models.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 8
+    },
+    "typescript/require-await": {
+      "count": 1
+    }
+  },
+  "src/mcp/hub.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "preserve-caught-error": {
+      "count": 5
+    },
+    "typescript/no-explicit-any": {
+      "count": 4
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 8
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/no-unsafe-enum-comparison": {
+      "count": 1
+    },
+    "typescript/prefer-promise-reject-errors": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 3
+    }
+  },
+  "src/mcp/promql.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 2
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "src/outbox/bundle.ts": {
+    "typescript/require-await": {
+      "count": 2
+    }
+  },
+  "src/outbox/confluence.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 5
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 5
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/outbox/slack.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/peers/combine.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/peers/contract.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "src/peers/ids.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/peers/images.ts": {
+    "typescript/unbound-method": {
+      "count": 1
+    }
+  },
+  "src/query-store.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 7
+    }
+  },
+  "src/replies/delivery.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/replies/gitlab.ts": {
+    "typescript/no-misused-spread": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/replies/slack.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "src/replies/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/review/commands.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    }
+  },
+  "src/review/context.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/review/diff.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/review/index.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 19
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    }
+  },
+  "src/router/agent.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    }
+  },
+  "src/router/index.ts": {
+    "no-useless-escape": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/router/metrics.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/router/registry.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/router/routes.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "src/router/slack-blocks.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 11
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "src/routines/engine.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 17
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/routines/fire.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/routines/period.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/routines/records.ts": {
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    }
+  },
+  "src/routines/schedule.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 16
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 7
+    }
+  },
+  "src/routines/triage-context.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 1
+    },
+    "unicorn/no-new-array": {
+      "count": 1
+    }
+  },
+  "src/routines/types.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "src/rule-tickets/index.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    }
+  },
+  "src/rule-tickets/replay.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 5
+    }
+  },
+  "src/rule-tickets/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/runs/degrade.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/runs/images.ts": {
+    "no-control-regex": {
+      "count": 1
+    }
+  },
+  "src/runs/index.ts": {
+    "typescript/no-explicit-any": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/runs/job.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/runs/limits.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/runs/manager.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 2
+    },
+    "unicorn/no-useless-spread": {
+      "count": 2
+    }
+  },
+  "src/runs/output.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 1
+    }
+  },
+  "src/runs/pi-runner.ts": {
+    "typescript/no-explicit-any": {
+      "count": 4
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 9
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 10
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 2
+    }
+  },
+  "src/runs/resume.ts": {
+    "typescript/no-explicit-any": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 1
+    }
+  },
+  "src/runs/stream.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 1
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 3
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 12
+    },
+    "typescript/no-unsafe-return": {
+      "count": 2
+    }
+  },
+  "src/runs/types.ts": {
+    "typescript/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "src/sandbox/exec.ts": {
+    "typescript/no-explicit-any": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 6
+    }
+  },
+  "src/sandbox/files.ts": {
+    "typescript/no-explicit-any": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/sandbox/index.ts": {
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/sandbox/local.ts": {
+    "no-empty": {
+      "count": 1
+    },
+    "prefer-const": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/sandbox/slots.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/prefer-promise-reject-errors": {
+      "count": 2
+    }
+  },
+  "src/server.ts": {
+    "prefer-const": {
+      "count": 7
+    },
+    "typescript/await-thenable": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 71
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 5
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    }
+  },
+  "src/sessions/commands.ts": {
+    "typescript/no-base-to-string": {
+      "count": 3
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "src/sessions/flow-command.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/sessions/flows.ts": {
+    "typescript/no-base-to-string": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 8
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 9
+    }
+  },
+  "src/sessions/journal.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/sessions/log.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 5
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/only-throw-error": {
+      "count": 2
+    }
+  },
+  "src/sessions/metrics.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 4
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/sessions/pg.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 6
+    }
+  },
+  "src/sessions/places.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "src/sessions/recall.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 6
+    }
+  },
+  "src/sessions/run.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/skillpacks/index.ts": {
+    "typescript/no-explicit-any": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/require-await": {
+      "count": 2
+    }
+  },
+  "src/skills/kb-collect/index.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/skills/kb-collect/summary.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "unicorn/no-new-array": {
+      "count": 1
+    }
+  },
+  "src/skills/kb-files/collect.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/skills/kb-files/describe.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/skills/kb-files/index.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/skills/service-owner/index.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/skills/ticket-create/drafts.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 3
+    },
+    "typescript/return-await": {
+      "count": 2
+    }
+  },
+  "src/skills/ticket-create/index.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/sleep.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/state/redis.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/tasks/api.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 7
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/tasks/commands.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/tasks/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 17
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/telemetry/index.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  },
+  "src/telemetry/spans.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unsafe-enum-comparison": {
+      "count": 3
+    }
+  },
+  "src/tickets/index.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "src/tickets/patterns.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/tickets/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/timers/index.ts": {
+    "typescript/no-invalid-void-type": {
+      "count": 4
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    }
+  },
+  "src/timers/store.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/triage/agent-events.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "src/triage/incidents.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/require-await": {
+      "count": 1
+    }
+  },
+  "src/triage/ledger.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 2
+    }
+  },
+  "src/triage/links.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/triage/observer.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 2
+    }
+  },
+  "src/triage/pg-state.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    }
+  },
+  "src/triage/render.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "src/triage/service.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 7
+    },
+    "typescript/no-floating-promises": {
+      "count": 18
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 42
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 15
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/return-await": {
+      "count": 1
+    },
+    "typescript/unbound-method": {
+      "count": 1
+    },
+    "unicorn/no-useless-spread": {
+      "count": 1
+    }
+  },
+  "src/triage/state.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 20
+    }
+  },
+  "src/version.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/write-controls/api.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/write-controls/commands.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 10
+    }
+  },
+  "src/write-controls/postgres.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "test/a2a-late.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/a2a.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/action-executor-chart.test.ts": {
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    }
+  },
+  "test/action-executor.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 10
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/action-follow-up.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    }
+  },
+  "test/action-types.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    }
+  },
+  "test/actions.test.ts": {
+    "no-regex-spaces": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 8
+    }
+  },
+  "test/admission-checks.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/admission-live.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "test/admission-model.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    }
+  },
+  "test/admission-priorities.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "test/admission-recovered.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-template-expression": {
+      "count": 1
+    }
+  },
+  "test/admission-resolve.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/admission-route.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    }
+  },
+  "test/agent-deliveries.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 2
+    }
+  },
+  "test/agent-runner.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    }
+  },
+  "test/agent-subjects-postgres.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/prefer-reduce-type-parameter": {
+      "count": 1
+    }
+  },
+  "test/agent-thinking.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/app.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/ask.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/attachments.test.ts": {
+    "prefer-const": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 18
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "unicorn/no-useless-spread": {
+      "count": 1
+    }
+  },
+  "test/audit-feed.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/catalog.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    }
+  },
+  "test/chart.test.ts": {
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/cluster-reader-chart.test.ts": {
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    },
+    "unicorn/prefer-string-starts-ends-with": {
+      "count": 1
+    }
+  },
+  "test/cluster-reader-fakes.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/cluster-reader.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 2
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/code-changes-db.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    }
+  },
+  "test/code-changes.test.ts": {
+    "typescript/no-base-to-string": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-template-expression": {
+      "count": 42
+    }
+  },
+  "test/coding-host.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 3
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 4
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/connector-chart.test.ts": {
+    "typescript/require-array-sort-compare": {
+      "count": 2
+    }
+  },
+  "test/connector-e2e.test.ts": {
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/connector.test.ts": {
+    "no-unsafe-optional-chaining": {
+      "count": 2
+    },
+    "no-unused-expressions": {
+      "count": 1
+    },
+    "no-unused-vars": {
+      "count": 1
+    },
+    "prefer-const": {
+      "count": 2
+    },
+    "typescript/no-base-to-string": {
+      "count": 12
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 4
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-arguments": {
+      "count": 1
+    }
+  },
+  "test/contracts/store.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 3
+    }
+  },
+  "test/create-ticket.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "prefer-const": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    }
+  },
+  "test/database.test.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/durable-notifier.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/entries.test.ts": {
+    "typescript/no-base-to-string": {
+      "count": 2
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 6
+    }
+  },
+  "test/extensions.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/fire.test.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    }
+  },
+  "test/fixtures/fake-github.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    }
+  },
+  "test/fixtures/fake-harness.mjs": {
+    "no-empty": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 4
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 12
+    }
+  },
+  "test/fixtures/fake-jira.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 14
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/fixtures/inbox-pod.ts": {
+    "prefer-const": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 9
+    }
+  },
+  "test/fixtures/inbox-worker.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "test/fixtures/slack-stub.mjs": {
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/flow-command.test.ts": {
+    "typescript/no-floating-promises": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 5
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 6
+    }
+  },
+  "test/flow-id.test.ts": {
+    "prefer-const": {
+      "count": 2
+    },
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 4
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 10
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/gitlab-groups.test.ts": {
+    "typescript/no-base-to-string": {
+      "count": 4
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    }
+  },
+  "test/gitlab.test.ts": {
+    "no-unsafe-optional-chaining": {
+      "count": 1
+    },
+    "typescript/no-base-to-string": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "test/go-on.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/handover.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/harness-pi-real.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/harness-review.test.ts": {
+    "typescript/no-dynamic-delete": {
+      "count": 1
+    }
+  },
+  "test/harness.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    }
+  },
+  "test/identity-routes.test.ts": {
+    "typescript/no-floating-promises": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/identity-sessions.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-dynamic-delete": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "test/inbox-entries.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 3
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    }
+  },
+  "test/inbox-pg.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/inbox-worker.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/incident-record.test.ts": {
+    "typescript/no-base-to-string": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    }
+  },
+  "test/inflight.test.ts": {
+    "typescript/no-floating-promises": {
+      "count": 3
+    }
+  },
+  "test/internal-api.test.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/jira-parts.test.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/job-queue.test.ts": {
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 2
+    }
+  },
+  "test/job-runs.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    }
+  },
+  "test/llm-cache-usage.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/llm-cost-metrics.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    }
+  },
+  "test/llm.test.ts": {
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/mcp.test.ts": {
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/models.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 3
+    }
+  },
+  "test/o2-entry.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/o2-user-auth.test.ts": {
+    "no-useless-escape": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 5
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/outbox.test.ts": {
+    "typescript/no-base-to-string": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    }
+  },
+  "test/redact-long.test.ts": {
+    "typescript/no-unnecessary-template-expression": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 4
+    }
+  },
+  "test/redact-mention.test.ts": {
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    }
+  },
+  "test/reply-delivery.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "test/reply-timer-postgres.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 3
+    }
+  },
+  "test/requester-jwt.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/review-db.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 5
+    }
+  },
+  "test/routes.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/routine-periods.test.ts": {
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 1
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    }
+  },
+  "test/rule-tickets-db.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "prefer-const": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 2
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/rule-tickets.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    }
+  },
+  "test/run-completed.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    },
+    "unicorn/prefer-string-starts-ends-with": {
+      "count": 1
+    }
+  },
+  "test/run-files.test.ts": {
+    "typescript/no-misused-promises": {
+      "count": 1
+    }
+  },
+  "test/run-resume-wire.test.ts": {
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/run-resume.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    }
+  },
+  "test/run-tools.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    }
+  },
+  "test/run-traces.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 5
+    }
+  },
+  "test/runs.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "test/sandbox.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/session-commands.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "test/session-log-entries.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "test/session-log-resume.test.ts": {
+    "typescript/await-thenable": {
+      "count": 1
+    },
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 4
+    }
+  },
+  "test/session-log.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "test/socket.test.ts": {
+    "typescript/no-confusing-void-expression": {
+      "count": 1
+    },
+    "typescript/only-throw-error": {
+      "count": 1
+    }
+  },
+  "test/tasks.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-floating-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    },
+    "typescript/no-unsafe-class-instance-assignment": {
+      "count": 4
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    }
+  },
+  "test/telemetry.test.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 5
+    },
+    "typescript/prefer-promise-reject-errors": {
+      "count": 1
+    }
+  },
+  "test/thinking-roundtrip.test.ts": {
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    }
+  },
+  "test/ticket-create.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "test/tickets-db.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/prefer-promise-reject-errors": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 4
+    }
+  },
+  "test/timer-worker.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 4
+    },
+    "typescript/no-unsafe-class-instance-assignment": {
+      "count": 3
+    },
+    "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "test/tools.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 3
+    }
+  },
+  "test/triage-clusters.test.ts": {
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    }
+  },
+  "test/triage-group.test.ts": {
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 1
+    },
+    "unicorn/no-useless-spread": {
+      "count": 1
+    }
+  },
+  "test/triage-peers.test.ts": {
+    "typescript/no-unsafe-class-instance-assignment": {
+      "count": 1
+    }
+  },
+  "test/triage-pg-state.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    }
+  },
+  "test/triage.test.ts": {
+    "prefer-const": {
+      "count": 3
+    },
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    }
+  },
+  "test/write-controls-postgres.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "test/write-controls-server.test.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 2
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 3
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    }
+  },
+  "test/write-controls.test.ts": {
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 4
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 3
+    }
+  }
+}

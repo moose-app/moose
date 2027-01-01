@@ -54,6 +54,10 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - run: npm ci
+      # Type-aware lint (.oxlintrc.json). console/ needs its own packages, for its types.
+      - run: npm ci
+        working-directory: console
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

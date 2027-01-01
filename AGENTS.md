@@ -27,6 +27,7 @@ If a principle and a task conflict, say so and ask; do not add an exception quie
 ```sh
 npm ci
 npm run typecheck      # tsc --noEmit
+npm run lint           # oxlint with type-aware rules, src/ runner/ test/ console/; first `npm ci` in console/ too
 npm test               # vitest
 npm run build          # tsc -> dist/ (bot), dist-runner/ (runner/)
 npm run dev            # tsx watch; needs SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (see docs/getting-started.md)
@@ -35,7 +36,9 @@ make hooks             # once per clone: enable gitleaks pre-commit
 make secrets           # gitleaks scan of history
 ```
 
-Before finishing a change: typecheck, test, build (and `helm lint` if `deploy/` changed) must pass. If `executor/` changed, also run `cd executor && python3 -m unittest discover -s tests -t .`; the sandbox tests need the test image (executor/README.md, "Build and test").
+Before finishing a change: typecheck, lint, test, build (and `helm lint` if `deploy/` changed) must pass. If `executor/` changed, also run `cd executor && python3 -m unittest discover -s tests -t .`; the sandbox tests need the test image (executor/README.md, "Build and test").
+
+Lint rules are in `.oxlintrc.json`: typescript-eslint's strict-type-checked set, run by oxlint because typescript-eslint does not support TypeScript 7. `oxlint-suppressions.json` counts, per file and rule, the violations that were there when the linter came in. One more than the count fails, and then every violation of that rule in that file is listed: fix yours, don't raise the count. After you fix an old one, run `npx oxlint --prune-suppressions` and commit the file; lint fails until you do.
 
 ## Layout
 
