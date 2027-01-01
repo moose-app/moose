@@ -10,7 +10,6 @@ import { MemoryQueryStore } from "../src/query-store.js";
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const KEY_A = "k".repeat(40);
 const KEY_B = "j".repeat(40);
-const SECRET = ["hunter2", "hunter2"].join("-");
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 /** Taken whole, it reads as a random token. */
 const LONG_PATH = "vendor/github.com/example/sdk-go-v2/service/s3/internal/customizations/presigned_expires.go";
