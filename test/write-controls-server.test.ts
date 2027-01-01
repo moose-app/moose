@@ -6,18 +6,22 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { migrate } from "../src/db/migrate.js";
 
 // The wiring of src/server.ts: the bot as a process, against a real PostgreSQL, with fakes for what it calls.
 const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
+const freePort = (): Promise<number> =>
+  new Promise((resolve) => {
     const s = createServer().listen(0, "127.0.0.1", () => {
       const { port } = s.address() as AddressInfo;
-      s.close(() => resolve(port));
+      s.close(() => {
+        // macOS gives some ports that the bot, which listens on every address, cannot have: ask for it by number.
+        const named = createServer().once("error", () => resolve(freePort()));
+        named.listen(port, () => named.close(() => resolve(port)));
+      });
     });
   });
 
@@ -297,6 +301,8 @@ agents: { waits: { description: d, packs: [guide], on: [{ event: run.completed, 
     for (const b of bots.splice(0)) b.kill("SIGKILL");
     const c = new pg.Client({ connectionString: url });
     await c.connect();
+    // Also after a failure: a client left open errs when afterAll drops the database.
+    onTestFinished(() => c.end());
     await c.query("TRUNCATE triage_firings, triage_threads, inbox_events, session_leases, sessions, session_keys, session_erasures CASCADE");
     // Past retention: the first pass drops it.
     await c.query("INSERT INTO triage_firings (firing, created_at) VALUES ('old', now() - interval '200 days')");
@@ -310,6 +316,8 @@ agents: { waits: { description: d, packs: [guide], on: [{ event: run.completed, 
     await bot.alert();
     await expect.poll(() => rows("snapshot IS NOT NULL"), { timeout: 20_000, message: bot.out().slice(-3000) }).toBe(1);
     await expect.poll(() => rows("firing = 'old'")).toBe(0);
+    // A triage that the deletion stops leaves a notice as the snapshot.
+    await expect.poll(bot.out, { timeout: 20_000 }).toContain('"msg":"triage done"');
     // Switched off again, with the log: the deletion still clears the rows.
     let ask = bot;
     if (log === "off") {
@@ -318,7 +326,6 @@ agents: { waits: { description: d, packs: [guide], on: [{ event: run.completed, 
     }
     await ask.mention("session delete confirm", "2.0");
     await expect.poll(() => rows("snapshot IS NOT NULL"), { timeout: 20_000, message: ask.out().slice(-3000) }).toBe(0);
-    await c.end();
   }, 60_000);
 
   it("serves the API without a model", async () => {
