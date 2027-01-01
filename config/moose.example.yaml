@@ -49,7 +49,7 @@ jira:                    # ticket-create: draft a Jira ticket from a thread, cre
 #   reloadSec: 30                 # checked for changes this often; a bad change keeps the last good version
 attachments:             # Slack files (PDF, DOCX, XLSX, PPTX, text, HTML) read into the KB
   enabled: true          # false: files are never downloaded (kb-files is disabled; kb-collect ignores them)
-  maxFileMb: 25
+  maxFileMb: 25          # HTML files: at most 10, or this if lower
   maxFiles: 10           # per request; the rest are reported as skipped
   maxTextChars: 600000   # extracted text kept per file
   summarize: true       # one LLM call per file: description, contents and key facts stored with its text
