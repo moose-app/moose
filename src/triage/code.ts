@@ -13,8 +13,13 @@ export type Readable = (repos: readonly string[]) => boolean;
 
 const hidden = (e: Evidence | undefined, readable: Readable): boolean => e?.trust === "code" && !(e.code && readable(e.code.repos));
 
-/** A line of an answer without its citations and the backticks around it. */
-const unquoted = (line: string) => bareLine(bareLine(line.replace(CITATION, "")).replace(/^`+|`+\s*[.,;:]?$/g, ""));
+/** What a line of an answer may be a copy of: itself, or what is left without its citations, backticks and last mark. */
+function copies(line: string): string[] {
+  const uncited = bareLine(line.replace(CITATION, ""));
+  const unmarked = uncited.replace(/\s*[.,;:]$/, "");
+  const unquoted = unmarked.replace(/^`+|`+$/g, "").trim();
+  return [bareLine(line), uncited, unmarked, unquoted, bareLine(unquoted)];
+}
 
 /** Takes copied code out of a text: code blocks, and lines that the run has seen word for word. */
 export function withoutCode(ledger: Pick<Ledger, "codeLines">): (text: string) => string {
@@ -23,7 +28,7 @@ export function withoutCode(ledger: Pick<Ledger, "codeLines">): (text: string) =
     text
       .replace(/```[\s\S]*?(?:```|$)/g, "")
       .split("\n")
-      .filter((l) => !read.has(bareLine(l)) && !read.has(unquoted(l)))
+      .filter((l) => !copies(l).some((c) => read.has(c)))
       .join("\n")
       .trim() || (text && "(source code, left out)");
 }
