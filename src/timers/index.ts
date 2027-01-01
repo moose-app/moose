@@ -49,6 +49,15 @@ export interface FireOptions {
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
+/** What is for after the commit: the timer is done whatever comes of it. */
+function afterwards(t: Timer, after: void | (() => void), log: FireOptions["log"]): void {
+  try {
+    if (after) inFlow(t, after);
+  } catch (err) {
+    log.error({ err, timer: t.id, purpose: t.purpose, session: t.sessionId }, "timer handled, but what follows its commit failed");
+  }
+}
+
 /** Fires everything due, each in a transaction of its own: one whose handler fails holds back no other. */
 export async function fireDueTimers(o: FireOptions, stopped: () => boolean = () => false): Promise<void> {
   const purposes = Object.keys(o.handlers);
@@ -56,8 +65,9 @@ export async function fireDueTimers(o: FireOptions, stopped: () => boolean = () 
   while (!stopped()) {
     let taken: Timer | undefined;
     let threw = false;
+    let after: void | (() => void);
     try {
-      const after = await o.db.transaction(async (tx) => {
+      after = await o.db.transaction(async (tx) => {
         [taken] = await o.timers.fire(tx, 1, { purposes, except: failed });
         const t = taken;
         return t && inFlow(t, () => handlerOf(o.handlers, t.purpose)!(tx, t)).catch((err: unknown) => {
@@ -65,7 +75,6 @@ export async function fireDueTimers(o: FireOptions, stopped: () => boolean = () 
           throw err;
         });
       });
-      if (taken && after) inFlow(taken, after);
     } catch (err) {
       // No timer: the database did not answer.
       if (!taken) throw err;
@@ -81,6 +90,7 @@ export async function fireDueTimers(o: FireOptions, stopped: () => boolean = () 
       continue;
     }
     if (!taken) return;
+    afterwards(taken, after, o.log);
     if (taken.state === "expired") o.log.warn({ timer: taken.id, session: taken.sessionId, dueAt: taken.dueAt }, "timer expired: found too late to fire");
   }
 }
@@ -90,31 +100,33 @@ export const createTimerWorker = (o: FireOptions): Poller => poll("timers", POLL
 /** The kind of the inbox event that a Pod of an older version makes of any timer that is due. */
 export const TIMER_EVENT = "timer";
 
-/** Handles those events as if the timer fired here. Those without a handler are given up, or they would hold back their session. */
-export const firedElsewhere = (handlers: TimerHandlers): Handler => ({
+/**
+ * Handles those events as if the timer fired here. Those without a handler are given up, or they would hold back their
+ * session, once no other of the batch fails that another try may mend.
+ */
+export const firedElsewhere = (handlers: TimerHandlers, log: FireOptions["log"]): Handler => ({
   async run({ events, complete, signal }) {
-    let unknown: string | undefined;
-    const failed: unknown[] = [];
+    const failed: { says: string; err: unknown }[] = [];
     for (const e of events) {
       const { timerId, key, purpose, data, dueAt } = e.payload as { timerId: string; key: string; purpose: string; data: Json; dueAt: string };
-      const handle = handlerOf(handlers, purpose);
-      if (!handle) {
-        unknown ??= purpose;
-        continue;
-      }
       const t: Timer = { id: timerId, key, sessionId: e.sessionId, dueAt: new Date(dueAt), purpose, data, state: "fired", ...(e.flowId && { flowId: e.flowId }) };
-      let after: void | (() => void);
+      let after: void | (() => void) = undefined;
       try {
+        const handle = handlerOf(handlers, purpose);
+        if (!handle) throw new PermanentError(`no handler for timers of the purpose "${purpose}"`);
         await complete([e], async (tx) => void (after = await handle(tx, t)));
-        inFlow(e, () => after && after());
       } catch (err) {
         // These would fail the next one too.
         if (err instanceof LeaseLost || signal.aborted || passing(err)) throw err;
-        failed.push(err);
+        log.warn({ err, event: e.id, timer: timerId, purpose, session: e.sessionId }, "timer of an older version's event not handled");
+        failed.push({ says: `event ${e.id} (${purpose}): ${(err as Error | undefined)?.message ?? err}`, err });
+        continue;
       }
+      afterwards(t, after, log);
     }
-    // First, as a PermanentError would give up the failed ones too.
-    if (failed.length) throw failed[0];
-    if (unknown !== undefined) throw new PermanentError(`no handler for timers of the purpose "${unknown}"`);
+    if (failed.length === 1) throw failed[0]!.err;
+    // A PermanentError gives up all of them.
+    const All = failed.every(({ err }) => err instanceof PermanentError) ? PermanentError : Error;
+    if (failed.length) throw new All(failed.map((f) => f.says).join("; "), { cause: new AggregateError(failed.map((f) => f.err)) });
   },
 });

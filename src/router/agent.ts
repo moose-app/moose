@@ -1,4 +1,6 @@
 import type { Logger } from "pino";
+import { runEnd } from "../agents/completed.js";
+import type { AgentDeliveries } from "../agents/deliveries.js";
 import type { ArtifactStore } from "../artifacts/types.js";
 import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../integrations/mrkdwn.js";
@@ -162,6 +164,8 @@ export function agentRoute(
     files?: ArtifactStore;
     /** With sessionLog.enabled: runs of requests that came through the inbox are recorded there. */
     sessionLog?: SessionLog | undefined;
+    /** With agents: those that follow the route get its `run.completed`. */
+    deliveries?: AgentDeliveries | undefined;
   },
 ): Route {
   /**
@@ -245,7 +249,12 @@ export function agentRoute(
         ...(spec.chain && { chain: spec.chain }),
         mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
       };
-      const submitted = await startRun({ runs, log, spec: at && { name: "answer", work: "chat", route: name, askedBy: task.actor.id, ...at, private: privateReply || askerData }, input });
+      const run = { name: "answer", private: privateReply || askerData };
+      // What is said in a DM goes to nobody else, whatever the configuration.
+      const end = deps.deliveries && !run.private && !task.dm && threadTs
+        ? runEnd(deps.deliveries, { agent: name, name: run.name, channel: task.reply.channel, threadTs, event: { name: "slack.mention" }, depth: 1 })
+        : undefined;
+      const submitted = await startRun({ runs, log, spec: at && { ...run, work: "chat", route: name, askedBy: task.actor.id, ...at }, input, end });
       if (!submitted.ok) {
         deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");
         return await sorry(
@@ -277,6 +286,7 @@ export function agentRoute(
         const target = { ...task.reply, threadTs: task.reply.threadTs ?? task.triggerTs };
         await postPeerImages({ images: peerImages, files: deps.files, notifier: deps.notifier, target, log: deps.log });
       }
+      await end?.send(r);
       return true;
     } catch (err) {
       if (err instanceof SessionErased) {

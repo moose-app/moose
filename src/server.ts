@@ -5,7 +5,7 @@ import { createActions, type ActionSlack } from "./actions/index.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import { AGENT_TIMER, AgentDeliveries } from "./agents/deliveries.js";
 import { subjectRecords } from "./agents/subjects.js";
-import { outputIssues } from "./agents/outputs.js";
+import { followIssues, outputIssues } from "./agents/outputs.js";
 import type { Extension } from "./app/extension.js";
 import { createA2a } from "./a2a/index.js";
 import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.js";
@@ -85,6 +85,8 @@ import type { SlackReader } from "./integrations/slack.js";
 import { mayKeep, RuleTickets } from "./rule-tickets/index.js";
 import { replayRule } from "./rule-tickets/replay.js";
 import { ruleTicketRecords } from "./rule-tickets/store.js";
+import { agentEvents, withPrimary } from "./triage/agent-events.js";
+import { observers } from "./triage/observer.js";
 import { FULL_SCHEMA } from "./triage/output.js";
 import { recordKey, TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
@@ -286,7 +288,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
   const deliveries =
-    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, log });
+    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, log });
   if (deliveries) timerHandlers[AGENT_TIMER] = deliveries.delayed;
   let agentWorker: InboxWorker | undefined;
   let agentSweep: Poller | undefined;
@@ -455,6 +457,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         slack,
         log,
         sessionLog,
+        ...(agentNames.length && { deliveries }),
         ...(artifactFiles && { files: artifactFiles }),
         context: () =>
           llm && {
@@ -741,7 +744,12 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       const index = await loadConfiguredSkillPacks(cfg, log);
       const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
       if (packIssues.length) throw new Error(`invalid routines: ${packIssues.join("; ")}`);
-      const whereIssues = outputIssues(cfg.agents ?? {}, (agent) => (agent === "triage" ? FULL_SCHEMA : undefined));
+      const agents = cfg.agents ?? {};
+      const inChannels = extensions.peerRoutes.filter((r) => r.allowedChannels.length || !r.allowedDmUsers.length).map((r) => r.name);
+      const whereIssues = [
+        ...followIssues(agents, ["triage", ...Object.keys(cfg.routes), ...agentNames, ...Object.keys(cfg.a2a.agents)], inChannels),
+        ...outputIssues(agents, (agent) => (agent === "triage" ? FULL_SCHEMA : undefined)),
+      ];
       if (whereIssues.length) throw new Error(`invalid agents: ${whereIssues.join("; ")}`);
       const versions = entryVersions(cfg, index);
       setAgentVersions(versions);
@@ -842,6 +850,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           });
           log.info({ mode: cfg.ruleTickets.mode, project: cfg.ruleTickets.project, channels: cfg.ruleTickets.channels }, "rule tickets enabled: nothing is filed, results are recorded only");
         }
+        const told = [...(ruleTickets ? [ruleTickets] : []), ...(agentNames.length ? [agentEvents(deliveries!)] : [])];
         triage = new TriageService({
           cfg,
           runs,
@@ -862,7 +871,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             },
           }),
           ...(actions && Object.keys(cfg.actions.clusters).length > 0 && { proposals: actions }),
-          ...(ruleTickets && { observer: ruleTickets }),
+          ...(told.length && { observer: observers(told) }),
           sessionLog,
           log,
         });
@@ -912,7 +921,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     githubReconciler = github.startReconciling();
     log.info({ port: cfg.github!.port, repos: cfg.github!.repos }, "github entry listening");
   }
-  inbox?.worker.handle(TIMER_EVENT, firedElsewhere(timerHandlers));
+  inbox?.worker.handle(TIMER_EVENT, firedElsewhere(timerHandlers, log));
   // After the handlers are registered.
   inbox?.worker.start();
   pipelineWatch = codeChanges?.startWatching();

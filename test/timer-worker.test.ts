@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { firedElsewhere, fireDueTimers, MAX_TIMER_MS, MIN_TIMER_MS, scheduleTimer, TimerOutOfRange } from "../src/timers/index.js";
 import { TIMER_EXPIRY_MS } from "../src/store/timers.js";
-import { InboxWorker } from "../src/inbox/worker.js";
+import { InboxWorker, PermanentError } from "../src/inbox/worker.js";
 import { DatabaseUnavailable } from "../src/db/tx.js";
 import { flow, inFlow } from "../src/sessions/cause.js";
 import { LeaseLost, type Tx } from "../src/store/index.js";
@@ -82,7 +82,7 @@ describe("timers", () => {
     await s.db.transaction((tx) => s.inbox.add(tx, { source: "x", dedupeKey: "after", sessionId: "b", kind: "message", payload: {} }));
     const got: (Timer | string | null | undefined)[] = [];
     const worker = new InboxWorker({ db: s.db, inbox: s.inbox, holder: "w", log, settleMs: 0, concurrency: 2, pollMs: 5 });
-    worker.handle("timer", firedElsewhere({ recheck: async (_tx, t) => void got.push(t, flow.getStore()) }));
+    worker.handle("timer", firedElsewhere({ recheck: async (_tx, t) => void got.push(t, flow.getStore()) }, log));
     worker.handle("message", { run: async () => void got.push("message") });
     worker.start();
     await expect.poll(() => got.length).toBe(3);
@@ -99,7 +99,7 @@ describe("timers", () => {
     const dead: unknown[] = [];
     const error = (about: { events?: string[]; err: string }, msg: string) => void (msg === "inbox: events are dead" && dead.push([about.events!.length, about.err, flow.getStore()]));
     const worker = new InboxWorker({ db: s.db, inbox: s.inbox, holder: "w", log: { ...log, error } as never, settleMs: 0, concurrency: 1, pollMs: 5 });
-    worker.handle("timer", firedElsewhere({ recheck: async (_tx, t) => { got.push([t.id, flow.getStore()]); return () => void got.push([`after ${t.id}`, flow.getStore()]); } }));
+    worker.handle("timer", firedElsewhere({ recheck: async (_tx, t) => { got.push([t.id, flow.getStore()]); return () => void got.push([`after ${t.id}`, flow.getStore()]); } }, log));
     worker.start();
     await expect.poll(() => dead.length).toBe(1);
     await worker.drain(100);
@@ -118,7 +118,7 @@ describe("timers", () => {
     worker.handle("timer", firedElsewhere({
       broken: async () => { got.push("broken"); if (got.length === 1) throw new Error("no"); },
       recheck: async () => void got.push("recheck"),
-    }));
+    }, log));
     worker.start();
     await expect.poll(() => dead.length).toBe(1);
     await worker.drain(100);
@@ -129,8 +129,44 @@ describe("timers", () => {
   it.each([["the lease is lost", new LeaseLost("a")], ["the database is away", new DatabaseUnavailable("away")]])("stops such a batch at once when %s", async (_, err) => {
     const event = (id: string) => ({ id, sessionId: "a", payload: { timerId: id, key: id, purpose: "recheck", data: {}, dueAt: new Date(0).toISOString() } });
     const complete = vi.fn(async () => { throw err; });
-    await expect(firedElsewhere({ recheck: async () => {} }).run({ events: [event("1"), event("2")], complete, signal: new AbortController().signal } as never)).rejects.toBe(err);
+    await expect(firedElsewhere({ recheck: async () => {} }, log).run({ events: [event("1"), event("2")], complete, signal: new AbortController().signal } as never)).rejects.toBe(err);
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("names each failed event of a batch with its own error, and gives the batch up only if no try can mend it", async () => {
+    const event = (purpose: string) => ({ id: `e-${purpose}`, sessionId: "a", payload: { timerId: purpose, key: purpose, purpose, data: {}, dueAt: new Date(0).toISOString() } });
+    const warn = vi.fn();
+    const handlers = { one: async () => { throw new Error("first"); }, two: async () => { throw new Error("second"); }, never: async () => { throw new PermanentError("bad"); } };
+    const run = (...of: string[]) =>
+      Promise.resolve(firedElsewhere(handlers, { ...log, warn }).run({ events: of.map(event), complete: (_: unknown, fn: (tx: Tx) => Promise<void>) => fn({} as Tx), signal: new AbortController().signal } as never)).then(() => undefined, (e: Error) => e);
+    const mixed = await run("one", "gone", "two");
+    expect(mixed?.message).toBe('event e-one (one): first; event e-gone (gone): no handler for timers of the purpose "gone"; event e-two (two): second');
+    expect(mixed).not.toBeInstanceOf(PermanentError);
+    expect(warn.mock.calls.map(([about]) => [about.event, about.purpose, about.err.message])).toEqual([["e-one", "one", "first"], ["e-gone", "gone", 'no handler for timers of the purpose "gone"'], ["e-two", "two", "second"]]);
+    expect(await run("never", "gone")).toBeInstanceOf(PermanentError);
+  });
+
+  it("are done once committed, whatever what follows throws", async () => {
+    const s = setup();
+    await s.due(1000);
+    const error = vi.fn();
+    const fails: TimerHandler = async () => () => { throw new Error("no"); };
+    await fireDueTimers({ ...s.o, log: { ...log, error }, handlers: { recheck: fails } });
+    expect(await s.db.transaction((tx) => s.timers.pending(tx))).toEqual([]);
+    const event = { id: "e", sessionId: "a", payload: { timerId: "t", key: "k", purpose: "recheck", data: {}, dueAt: new Date(0).toISOString() } };
+    await firedElsewhere({ recheck: fails }, { ...log, error }).run({ events: [event], complete: (_: unknown, fn: (tx: Tx) => Promise<void>) => fn({} as Tx), signal: new AbortController().signal } as never);
+    expect(error.mock.calls.map(([, msg]) => msg)).toEqual(Array(2).fill("timer handled, but what follows its commit failed"));
+  });
+
+  it("are not given up when expired if only the commit failed", async () => {
+    const s = setup();
+    await s.due(TIMER_EXPIRY_MS + 60_000);
+    let fails = true;
+    const db = { transaction: <T>(fn: (tx: Tx) => Promise<T>) => s.db.transaction(async (tx) => { const r = await fn(tx); if (fails) { fails = false; throw new Error("not committed"); } return r; }) };
+    await fireDueTimers({ ...s.o, db });
+    expect(await s.db.transaction((tx) => s.timers.pending(tx))).toHaveLength(1);
+    await fireDueTimers(s.o);
+    expect(await s.events()).toMatchObject([{ kind: "woken.expired" }]);
   });
 
   it("do what is for after the commit only then, once", async () => {
