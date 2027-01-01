@@ -125,8 +125,8 @@ const ASSIGNED = String.raw`[^\s"'\x60,;]`;
 const assignedValue = (c: string) => String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${c}+?(?=${NEXT_ANCHOR})|${atLeast(c, 6)})`;
 const assignment = (v: string) =>
   new RegExp(
-    // A backtick opens inline code; before `${` it opens a template literal, which is code.
-    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*(?:["']|\x60(?!\$\{))?)${v})?`,
+    // A backtick opens inline code; with a `${…}` before it closes, it opens a template literal, which is code.
+    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*(?:["']|\x60(?![^\x60\r\n]*\$\{[^{}\x60\r\n]*\}))?)${v})?`,
     "gi",
   );
 // Slack writes a typed `&`, `<` or `>` as an entity. `knownOnly` reads each as one character, so that its `;` ends no
