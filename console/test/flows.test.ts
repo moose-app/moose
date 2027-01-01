@@ -14,8 +14,16 @@ const text = (flows: Flow[], more = false) => html(flows, more).replace(/<[^>]*>
 
 it("gives an id an address of its own, and any other search one that can be shared", () => {
   expect(pathOf(ID.toUpperCase())).toBe(`/flows/${ID}`);
-  expect(pathOf("https://example.com/a/-/merge_requests/1?x=1&y=2")).toBe("/flows?about=https%3A%2F%2Fexample.com%2Fa%2F-%2Fmerge_requests%2F1%3Fx%3D1%26y%3D2");
+  expect(pathOf("OPS-1")).toBe("/flows?about=OPS-1");
   expect(pathOf("")).toBe("/flows");
+});
+
+it("cuts a merge or pull request's link after its number, and no other", () => {
+  const about = (link: string) => new URLSearchParams(pathOf(link).split("?")[1]).get("about");
+  for (const link of ["https://example.com/a/pull/1/-/merge_requests/12", "https://example.com/a/b/pull/12"]) {
+    for (const end of ["", "/", "/diffs", "?x=1&y=2", "#note_1", `/diffs?file=${"f".repeat(1900)}#L1`]) expect(about(link + end)).toBe(link);
+  }
+  for (const link of ["https://example.slack.com/archives/C1/p1796549775000001?thread_ts=1796549775.000001&cid=C1", "https://example.com/a?b=/pull/1/c"]) expect(about(link)).toBe(link);
 });
 
 it("marks the stuck step, and says why and with what error", () => {
@@ -49,6 +57,7 @@ it("tells private steps by their status, and links the flows that share a ticket
 
 it("says the same of a flow that is unknown and one that may not be shown", () => {
   expect(text([])).toContain("Moose knows of no flow for that. Either nothing of it is stored, or none of it is in a place");
+  expect(text([])).toContain("look again in a minute");
 });
 
 it("shows hostile text as text", () => {

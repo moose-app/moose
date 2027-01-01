@@ -6285,7 +6285,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>Implemented</h3>
         </div>
         <ul>
-          <li>Web console (console/, deployed apart): company SSO (or, set to port-forward, no sign-in and loopback only), then tasks, records, schedules and runners read from the task API (:3001 /api/v1) with a key the browser never sees; read-only but for notes, off by default</li>
+          <li>Web console (console/, deployed apart): company SSO (or, set to port-forward, no sign-in and loopback only), then tasks, records, flows, schedules and runners read from the task API (:3001 /api/v1) with a key the browser never sees; read-only but for notes, off by default</li>
           <li>Slack entry, dedupe, graceful drain, allowlists</li>
           <li>Route registry: fixed triggers, then an LLM router (optional faster model) that sees the thread; agent routes from config, with only their MCP servers (requester-authenticated servers sign the Slack asker&#39;s identity per request; ephemeral replies in channels)</li>
           <li>kb-collect: thread reader, redaction, summarizer, Onyx upsert + Undo</li>

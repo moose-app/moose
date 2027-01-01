@@ -624,10 +624,38 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       expect((await api(about)).body).toEqual({ flows: [], more: false });
       expect(await say(`flow ${about === link ? `<${link}>` : about}`)).toContain(NONE);
     }
-    await job(notes.internal, { kind: "command", session_id, spec: { project: "grp/open", iid: 3 }, state: "failed", result: { reason: "PRIVATE-ERROR" } });
-    expect((await api(link)).body).toEqual({ flows: [], more: false });
-    expect(await say(`flow <${link}>`)).toContain(NONE);
-    await sql("DELETE FROM workspace_jobs");
+    const spec = { project: "grp/open", iid: 3 };
+    const on = "gitlab.example.com:grp/open!3";
+    // By the key that each command gives its job.
+    const fix = await session(sessionKey.slack("T1", "C1", TS));
+    for (const [idempotency_key, row] of [
+      [`ask:${on}:note:1`, { kind: "command", session_id, spec }],
+      [`improve:${on}:note:1:en:d`, { kind: "review", session_id, spec }],
+      [`review:${on}:sha:note:1`, { kind: "review", session_id, spec }],
+      [`retry:${randomUUID()}`, { kind: "review", session_id, spec }],
+      ["gitlab:gitlab.example.com:note:1", { kind: "code", session_id: fix }],
+    ] as const) {
+      const j = await job(notes.internal, { idempotency_key, ...row, state: "failed", result: { reason: "PRIVATE-ERROR" } });
+      if (row.kind === "code") await sql("UPDATE code_changes SET job_id = $1, mr_iid = 3", [j.id]);
+      await event({ source: "job", kind: "job_done", payload: { jobId: j.id }, flow_id: notes.internal }, "20 minutes");
+      for (const about of [link, notes.internal]) {
+        expect([idempotency_key, (await api(about)).body]).toEqual([idempotency_key, { flows: [], more: false }]);
+        expect(await say(`flow ${about === link ? `<${link}>` : about}`)).toContain(NONE);
+      }
+      for (const table of ["workspace_jobs", "code_changes", "inbox_events WHERE kind = 'job_done'"]) await sql(`DELETE FROM ${table}`);
+    }
+    // What a push, a failed pipeline or a Slack thread asked for.
+    for (const [idempotency_key, row, what] of [
+      [`review:${on}:sha:auto:`, { kind: "review", session_id, spec }, "review job grp/open!3"],
+      [`ci:${randomUUID()}:7`, { kind: "code", session_id: fix }, "code job in app, grp/open!3"],
+      [`slack:T1:C1:${TS}`, { kind: "code", session_id: fix }, "code job in app, grp/open!3"],
+    ] as const) {
+      const f = randomUUID();
+      const j = await job(f, { idempotency_key, ...row });
+      if (row.kind === "code") await sql("UPDATE code_changes SET job_id = $1, mr_iid = 3", [j.id]);
+      for (const about of [link, f]) expect((await api(about)).body.flows).toMatchObject([{ id: f, steps: [{ what }] }]);
+      for (const table of ["workspace_jobs", "code_changes"]) await sql(`DELETE FROM ${table}`);
+    }
     // Beside a comment that is the review's, they are a private step.
     await reply(notes.internal, { session_id, target: onMr("grp/open") });
     expect(await say(`flow <${link}>`)).toMatch(/1\. reply on gitlab grp\/open!3: sent .*\n• a private step, or several: ended$/);

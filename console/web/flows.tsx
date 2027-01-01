@@ -5,8 +5,10 @@ import { Link, navigate, Time, Unavailable, words } from "./parts.js";
 // Where a flow stands, in the words of `flow` in Slack (src/sessions/flow-command.ts). What may be shown is decided by the bot.
 
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** A merge or pull request's link up to its number: sign-in drops a long address. */
+const REQUEST = /^([^?#]+?\/-\/merge_requests\/\d+|[^?#]+?\/pull\/\d+)(?:[/?#].*)?$/;
 /** The page of what someone searches for; an id has an address of its own. */
-export const pathOf = (about: string) => (ID.test(about) ? `/flows/${about.toLowerCase()}` : about ? `/flows?${new URLSearchParams({ about })}` : "/flows");
+export const pathOf = (about: string) => (ID.test(about) ? `/flows/${about.toLowerCase()}` : about ? `/flows?${new URLSearchParams({ about: about.replace(REQUEST, "$1") })}` : "/flows");
 
 const SAYS: Record<string, string> = {
   unclaimed: "due for 10 minutes, and nobody has taken it",
@@ -76,7 +78,7 @@ function FlowView({ flow: f }: { flow: Flow }) {
 }
 
 export function FlowList({ flows, more }: Flows) {
-  if (!flows.length) return <p>Moose knows of no flow for that. Either nothing of it is stored, or none of it is in a place whose content may be shown here.</p>;
+  if (!flows.length) return <p>Moose knows of no flow for that. Either nothing of it is stored, or none of it is in a place whose content may be shown here. The answer is the same while Slack or the code host cannot be asked who may read it, so look again in a minute.</p>;
   return (
     <>
       {flows.map((f) => <FlowView key={f.id} flow={f} />)}

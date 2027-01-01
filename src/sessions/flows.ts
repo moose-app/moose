@@ -92,6 +92,9 @@ const JOB_KEYS = `ARRAY(WITH RECURSIVE up AS (SELECT id, merged_into FROM sessio
 /** Where a code job's change was asked for, which an undone merge does not move. A session has one change of a repository at a time, and only its latest names a job. */
 const ORIGIN = `(SELECT c.origin FROM code_changes c WHERE t.kind = 'code' AND c.session_id = t.session_id AND c.repo = t.spec->>'repo' AND c.created_at <= t.created_at ORDER BY c.created_at DESC LIMIT 1)`;
 
+/** A comment asked for the job, or its key does not tell: a task's retry has one of its own. */
+const NOTED = "t.idempotency_key ~ '^retry:|:note:[0-9]'";
+
 interface Source {
   from: string;
   /** When it was stored. */
@@ -158,7 +161,7 @@ const SOURCES = {
         AND NOT EXISTS (SELECT 1 FROM workspace_jobs o WHERE o.session_id = t.session_id AND o.kind = t.kind AND o.seq > t.seq) THEN 'failed' END`,
     until: "NULL::timestamptz",
     error: "CASE WHEN t.state = 'failed' THEN coalesce(t.result->>'reason', t.result->>'status', 'it ended without a result') END",
-    more: `t.kind, t.spec - 'context' - 'prompt' AS spec, ${JOB_KEYS} AS keys, ${ORIGIN} AS origin`,
+    more: `t.kind, t.spec - 'context' - 'prompt' AS spec, ${JOB_KEYS} AS keys, ${ORIGIN} AS origin, ${NOTED} AS noted`,
     candidates: ["t.state IN ('queued', 'running')", `t.state = 'failed' AND t.changed_at > ${RECENT}`],
   },
   timers: {
@@ -247,6 +250,7 @@ interface Row {
   issue_key?: string | null;
   spec?: Json;
   origin?: Json;
+  noted?: boolean;
   purpose?: string;
   data?: Json;
   project?: string;
@@ -490,8 +494,8 @@ export class FlowQuery {
         const asked = slack(channel, of);
         // A change is asked for in Slack; a review's session may have no thread.
         return code === undefined || !r.keys!.length || (r.kind === "code" && !(threads && asked)) ? undefined
-          // What asked for a command may have been an internal note: its row does not tell.
-          : [r.kind === "command" && code.startsWith("gitlab:") ? membersOf(code) : code, ...(threads ?? []), ...(asked ?? [])];
+          // The comment may have been an internal note: the job's row does not tell.
+          : [r.noted && code.startsWith("gitlab:") ? membersOf(code) : code, ...(threads ?? []), ...(asked ?? [])];
       }
       case "reply_outbox": {
         const t = fields(r.target);

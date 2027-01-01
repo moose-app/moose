@@ -86,6 +86,7 @@ paths:
         Whoever the caller acts for, it is read as by anyone in the company: of a step in a private channel, a DM or a
         private project, or of a request that was ephemeral or used its asker's own data, only the status is told. A
         flow of which nothing may be shown is answered like one that is unknown: with an empty list, never a 404.
+        The answer is the same while Slack or the code host cannot be asked who may read a place: ask again in a minute.
       parameters:
         - { name: about, in: query, required: true, description: "A flow id, a ticket key, or the link of a merge request, a pull request or a Slack thread", schema: { type: string, maxLength: 2000 } }
       responses:
