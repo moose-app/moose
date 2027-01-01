@@ -277,6 +277,25 @@ config:
 Before going back to a version without this: `runs: "off"` on every Pod, then
 `UPDATE session_entries SET replay = NULL WHERE replay IS NOT NULL`.
 
+### Triage state
+
+**Do not switch this on yet:** follow-ups do not read the session log so far
+([design 033](design/033-session-log.md), step 4, changes 2 and 3).
+
+```yaml
+config:
+  inbox: { triage: true }
+  sessionLog: { enabled: true, runs: record, triage: true }   # runs: record or resume
+```
+
+Any other combination stops the start. With it, the claims, threads, replies and bursts of alert triage are kept in
+PostgreSQL (`triage_firings`, `triage_threads`) as well as in Redis, and survive a lost Redis. A firing claimed before
+the switch stays as it was. When the database does not take a write, Redis alone carries on, counted in
+`moose_session_log_triage_fallback_total`. `session delete` clears the rows' alert and snapshot, and the hourly pass
+does so after a day, whether the switch is on or off.
+
+Turning back is the switch. Before switching on again: `DELETE FROM triage_firings; DELETE FROM triage_threads;`.
+
 ## Reply outbox and timers
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per

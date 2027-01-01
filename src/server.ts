@@ -85,6 +85,7 @@ import { ruleTicketRecords } from "./rule-tickets/store.js";
 import { recordKey, TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
+import { eraseTriageRows, PgTriageState, triageRecords } from "./triage/pg-state.js";
 import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
 import { PgInbox } from "./inbox/pg.js";
@@ -214,7 +215,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords), startRetention(database, log, runRecords)];
+  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords), startRetention(database, log, runRecords), startRetention(database, log, triageRecords)];
   opened.push(() => retention?.forEach((r) => r.stop()));
   // Private network connectors (docs/design/027): a GitLab behind one is called through it, with its token.
   const connectors =
@@ -266,7 +267,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const ticketCreation = database && jira && new Tickets({ db: database, jira, log, settled: {} }).start();
   opened.push(() => ticketCreation?.stop());
   // What happens in a session (docs/design/033-session-log.md): written by whatever it is given to below.
-  const sessionLog = createSessionLog({ cfg, db: database, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log });
+  const sessionLog = createSessionLog({ cfg, db: database, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log, onErase: eraseTriageRows });
   let gitlab: GitlabEntry | undefined;
   let gitlabPort: PortServer | undefined;
   let gitlabReconciler: Poller | undefined;
@@ -735,7 +736,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: (chain: string) => llmModels.policy.sees(chain) } }),
       }).route;
       // Triage's and admission's view of the firings: the duplicate check reads what triage has reported.
-      const triageState = cfg.triage.enabled ? (redis ? new RedisTriageState(redis, log) : new MemoryTriageState()) : undefined;
+      const shared = cfg.triage.enabled ? (redis ? new RedisTriageState(redis, log) : new MemoryTriageState()) : undefined;
+      // Config validation has made sure of the database.
+      const triageState = shared && cfg.sessionLog.triage ? new PgTriageState(database!, shared, log) : shared;
       if (cfg.jobsApi.enabled) {
         const g = llmModels;
         const r = runs;

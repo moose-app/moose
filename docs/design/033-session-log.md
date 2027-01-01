@@ -1,6 +1,6 @@
 # Moose — Design 033: The session log, and runs that go on after a lost Pod
 
-Status: **steps 1 and 2 built** (§10), the rest proposed · Date: 2026-12-31 · Builds on: 019 (PostgreSQL, inbox, sessions), 014 §4 and §5 · Amends: 014 (§4, §5, §12, §13 Q1), 019 (§1, §2, §3, §5), 023 (§3, "After it ends")
+Status: **steps 1 and 2 built**, of step 4 the tables and the state (§10), the rest proposed · Date: 2026-12-31 · Builds on: 019 (PostgreSQL, inbox, sessions), 014 §4 and §5 · Amends: 014 (§4, §5, §12, §13 Q1), 019 (§1, §2, §3, §5), 023 (§3, "After it ends")
 
 Before this design a session was an id with keys: its table for content, `session_entries`, existed, but nothing wrote to it. An agent run lives in the memory of one Pod: when the Pod is lost, the event is handled again from the start, which pays for the same model calls twice and may reach another conclusion.
 
@@ -302,7 +302,7 @@ config:
 
 ### Step 4: triage
 
-Not built. Today a triage has two records: what its thread is told of it lives in Redis for 24 hours, and `run.json` in the artifact store holds the same again. A follow-up reads the first and falls back on the second.
+Change 1 of the list below is built; no deployment may switch it on before change 3. Today a triage has two records: what its thread is told of it lives in Redis for 24 hours, and `run.json` in the artifact store holds the same again. A follow-up reads the first and falls back on the second.
 
 ```yaml
 config:
@@ -322,8 +322,8 @@ Two things differ from this design's first sketch: bursts are stored too, or a l
 | a conclusion: the alert, the answer shown, groups, unread clusters, alert folders, and each evidence entry without its output but with the id of its run | a `triage` entry, before the final reply and with each incident update | follow-ups, `write this up`, `handover`, a late thread's observer |
 | what a follow-up added: its evidence entries, as above, and what it read or missed | a `triage` entry, before its answer is posted | the same |
 | who triages a firing | `triage_firings`, and the claim in Redis as now | `triage_firings` |
-| its threads, replies, posted images; bursts; the snapshot the replies show | `triage_threads` and `triage_firings`, then Redis as now | PostgreSQL |
-| the mark of an alert post with metadata, and when a text alert's posts started | Redis, as now | Redis; PostgreSQL when it has nothing: a thread row of that message, the latest firing with that title inside `textAlerts.windowMin` |
+| its threads, replies, posted images; bursts; the snapshot the replies show | `triage_threads` and `triage_firings`, then Redis as now | PostgreSQL and Redis, so that a write one of them did not take is not lost: a posted reply's ts, the later snapshot, all threads and burst members |
+| the mark of an alert post with metadata, and when a text alert's posts started | Redis, as now; `seen_key` of the text alert's firing, at its first post | Redis, else a thread row of that message whose firing has an alert id (a text alert's own would make its event, handled again, skip it); the latest firing with that title inside `textAlerts.windowMin`, else Redis |
 | incidents | PostgreSQL already | |
 | ratings, notes, outcomes, `run.json` | the artifact store, as now | the evaluation set and the routines' digest, until they read the log |
 
@@ -341,12 +341,13 @@ CREATE TABLE triage_firings (
   tenant_id text NOT NULL DEFAULT …,
   firing text PRIMARY KEY,           -- `triage again` has its own
   record text,                       -- run.json's key, and what a reply's metadata names
-  alert jsonb,                       -- redacted
+  alert json,                        -- the firing as its burst knows it, the alert included; labels and names redacted
   claimed_by text,                   -- as the Redis claim: the inbox event, or an id of the claim
   claimed_at timestamptz,            -- the claim, and what follows, hold 24 hours from here
   seen_key text,                     -- a text alert: platform, org, title
-  snapshot jsonb,
-  burst_key text, burst_until timestamptz, burst_leader text, burst_link text, burst_gathered boolean NOT NULL DEFAULT false,
+  snapshot json,
+  burst_key text, burst_until timestamptz, burst_leader text, burst_joined timestamptz, burst_link text,
+  burst_gathered boolean NOT NULL DEFAULT false,
   entries bigint[] NOT NULL DEFAULT '{}',   -- seqs of the latest conclusion and the follow-ups after it
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -360,20 +361,21 @@ CREATE TABLE triage_threads (
 CREATE INDEX triage_threads_message ON triage_threads (channel, ts);
 ```
 
+- `json`, not `jsonb`, as for messages (§3): a label or an answer may hold `\u0000`.
 - A conclusion sets `entries` to its own seq, a follow-up appends to it, each in the transaction of its entry. The pointer is a seq, so a merge, an undo or a split moves nothing here.
 - The lock order of §3 takes the row after the run and before the entry's insert.
-- `claimed_at` runs out after 24 hours, as the Redis key does: the same firing posted later is triaged again, and `split` and `merge` refuse as they do now; a new claim starts the row's snapshot and burst afresh. A re-fire starts nothing, as now. What outlives the day is the row's `entries`, for follow-ups, as long as the session keeps them (§8). The hourly pass drops snapshots after a day, and rows after 180 days once their entries are gone.
+- `claimed_at` runs out after 24 hours, as the Redis key does: the same firing posted later is triaged again, and `split` and `merge` refuse as they do now; a new claim starts the row's snapshot and burst afresh. A re-fire starts nothing, as now. What outlives the day is the row's `entries`, for follow-ups, as long as the session keeps them (§8). The hourly pass drops `snapshot` and `alert` after a day, and rows, with their threads, after 180 days once their entries are gone. Change 2 writes `record` and `entries`.
 
 **Redis lost.** Nothing is claimed twice: the row answers, and fills the claim again. A follow-up reads the log and cites the same ids. A burst keeps its members. Two windows remain, both of seconds: a text post whose metadata event is not yet handled, and a second post of a text alert before the first was claimed; each costs at most one more triage.
 
-**The path of an alert** is its row. A firing claimed in Redis without a row began on the old path and stays on it: follow-ups read Redis, then `run.json`. So does a record whose row never got an entry. Switch on once every Pod has the version.
+**The path of an alert** is its row. A firing claimed in Redis without a row began on the old path and stays on it, and gets none: follow-ups read Redis, then `run.json`. So does a record whose row never got an entry. Switch on once every Pod has the version.
 
 **Turning back** is the switch. The old path finds Redis and `run.json` as if it had done the work. Before switching on again: `DELETE FROM triage_firings; DELETE FROM triage_threads;`, since rows from before do not know what the old path changed since; their alerts then read as old-path ones.
 
 | What fails | Then |
 |---|---|
 | Redis | PostgreSQL answers; the marks and first-seen times as above |
-| a write of a claim, thread or snapshot that the database does not take | tried as the log's writes are, then the Redis state alone carries on, counted. An alert is never left untriaged for it |
+| a write of a claim, thread or snapshot that the database does not take | tried as the log's writes are, then the Redis state alone carries on, counted (`moose_session_log_triage_fallback_total`, reads too). An alert is never left untriaged for it |
 | a conclusion or follow-up entry, in an inbox event | the event is handled again; the entry's key (`triage:<record>:<run id>`) keeps it single |
 | the same, with no event (the sweep, the split button) | logged and counted; the reply is posted, and its follow-ups read Redis, then `run.json` |
 | the Pod | §5. A conclusion written and not posted is posted by the event's next handling, as now |
@@ -383,7 +385,7 @@ CREATE INDEX triage_threads_message ON triage_threads (channel, ts);
 
 | # | Change | `src/triage/service.ts` |
 |---|---|---|
-| 1 | the switch, the two tables, `src/triage/pg-state.ts`: a `TriageState` over PostgreSQL that also writes Redis; retention and deletion of the rows. With the switch on, claims, threads, replies and bursts survive Redis | no |
+| 1, built | the switch, the two tables, `src/triage/pg-state.ts`: a `TriageState` over PostgreSQL that also writes Redis; retention and deletion of the rows. With the switch on, claims, threads, replies and bursts survive Redis | no |
 | 2 | `Evidence` gets its run's id; conclusions and follow-ups are written as `triage` entries | yes |
 | 3 | follow-ups and `threadMemory` read the log, with the path rule. Only with this may a deployment switch on: 1 and 2 are released with it | yes |
 | 4 | once it has run for four weeks without a fallback: the switch and the old path go (the Redis state but for the marks, reading `run.json` back, the memory methods). `run.json` is still written | yes |

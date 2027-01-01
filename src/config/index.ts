@@ -982,6 +982,7 @@ const fileSchema = z.object({
     if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
   }
   if (cfg.sessionLog.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["sessionLog", "enabled"], message: "needs database: the log is in PostgreSQL" });
+  if (cfg.sessionLog.triage && !cfg.inbox.triage) ctx.addIssue({ code: "custom", path: ["sessionLog", "triage"], message: "needs inbox.triage" });
   if (cfg.triage.grouping.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["triage", "grouping"], message: "needs database: incidents are stored in PostgreSQL" });
   if (runners && !cfg.database) ctx.addIssue({ code: "custom", path: ["jobQueue", "runners"], message: "needs database: jobs are queued in PostgreSQL" });
   if (cfg.handover.enabled && !cfg.database) ctx.addIssue({ code: "custom", path: ["handover", "enabled"], message: "needs database: tasks are in PostgreSQL" });
