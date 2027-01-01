@@ -161,12 +161,12 @@ Values are compared exactly, type included, and a field that the event lacks doe
 
 | | Triage | A route or an agent |
 |---|---|---|
-| Says | `agent`, `run`, `state`, `output`, `complete` (false when a source such as a cluster went unread), `alert` with `primary` | `agent`, `run`, `state`, `event` (the name of what started it, and its id, the inbox's key; a mention that did not go through the inbox has none), and the `alert` of that event, without `primary` |
+| Says | `agent`, `run`, `state`, `output`, `complete` (false when a source such as a cluster went unread), `alert` with `primary` | `agent`, `run`, `state`, `event` (the name of what started it, `agent.answer` for another team's agent's late answer, and its id, the inbox's key; a mention that did not go through the inbox has none), and the `alert` of that event, without `primary` |
 | Key | the run: each conclusion, an incident's update too, has one of its own | the event that it handled and the run's name in it, so handling it again sends no second one |
 | Stored | after the run ended, with retries | in the transaction that stores the result (033 §4, step 6). Without the session log or the inbox, for a run that the log does not take, or when Slack does not say in a second what the channel is: after the answer, with retries; the thread, or the agent's slot, waits 3 seconds for it, and the rest goes on in the background |
 | Subject | the firing | none: each event counts for itself |
 
-- **Triage's way is accepted as it is:** a Pod lost in between may lose the event, or send a second one with a new key, which the rule for conclusions below makes harmless. Its observers are told side by side, and none waits for another. A shutdown waits for what is being sent, a route's or an agent's too, within `agent.drainSec`; then the tries end, and what is lost is in the log.
+- **Triage's way is accepted as it is:** a Pod lost in between may lose the event, or send a second one with a new key, which the rule for conclusions below makes harmless. Its observers are told side by side, and none waits for another. A shutdown waits for what is being sent, a route's or an agent's too, within `agent.drainSec`; then the tries end, and what may be lost is in the log.
 - **No conclusion, no event:** triage's first look sends none, also when the full run fails and the first look stays, and neither does a follow-up's answer, which so ends no wait. A run that ends `done` with nothing to post sends none either. With `reply: none` an agent's answer is for the record alone, and may be empty.
 - **The event may come before the answer is in the thread:** it is stored with the result, and the reply goes out after. An agent that reads the thread needs `delayMinutes`.
 - **A route's or agent's event has no text.** It would have only structured output, and neither has a schema for that yet.

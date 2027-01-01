@@ -120,7 +120,7 @@ export class AgentDeliveries {
   };
 
   /** What `retried` is at. */
-  private open = new Map<Promise<void>, { about: object; failed: string }>();
+  private open = new Map<Promise<void>, { about: object; what: string }>();
   private stopped = new AbortController();
 
   constructor(private o: AgentDeliveriesOptions) {
@@ -190,7 +190,7 @@ export class AgentDeliveries {
    */
   async send(event: PostedEvent, { keys, team: of }: { team?: string; keys: string[] }): Promise<void> {
     if (!this.concerned(event).length) return;
-    await this.retried({ event: event.key }, "event not stored", "no agent gets it", async () => {
+    await this.retried({ event: event.key }, "event", "no agent gets it", async () => {
       const team = of ?? inboxRun.getStore()?.team ?? (this.o.team && (await this.inTime(this.o.team())));
       if (team === undefined) throw new Error("Slack does not say which workspace this is");
       const all = event.about?.threads ?? [{ channel: event.channel, ts: event.threadTs }];
@@ -211,10 +211,10 @@ export class AgentDeliveries {
   }
 
   /** Tries for two minutes what nobody asks for again. Never throws. */
-  private async retried(about: object, failed: string, so: string, work: () => Promise<void>): Promise<void> {
-    if (this.stopped.signal.aborted) return this.o.log.warn(about, `${failed} before this Pod stopped`);
-    const trying = this.tries(about, failed, so, work);
-    this.open.set(trying, { about, failed });
+  private async retried(about: object, what: string, so: string, work: () => Promise<void>): Promise<void> {
+    if (this.stopped.signal.aborted) return this.o.log.warn(about, `${what} not stored before this Pod stopped`);
+    const trying = this.tries(about, `${what} not stored`, so, work);
+    this.open.set(trying, { about, what });
     await trying.finally(() => this.open.delete(trying));
   }
 
@@ -223,10 +223,10 @@ export class AgentDeliveries {
     await Promise.all(this.open.keys());
   }
 
-  /** Ends the tries before the database closes, and logs what they leave. */
+  /** Ends the tries before the database closes, and logs what they leave. A transaction under way may still commit. */
   unfinished(): void {
     this.stopped.abort();
-    for (const { about, failed } of this.open.values()) this.o.log.warn(about, `${failed} before this Pod stopped`);
+    for (const { about, what } of this.open.values()) this.o.log.warn(about, `${what} may not be stored: this Pod stopped`);
   }
 
   private async tries(about: object, failed: string, so: string, work: () => Promise<void>): Promise<void> {
@@ -328,7 +328,7 @@ export class AgentDeliveries {
 
   /** A person rated the answer as wrong: nothing acts on it any more. Tried as `send` is. */
   async ratedWrong(answer: string): Promise<void> {
-    await this.retried({ answer }, "rating not stored", "agents may still act on the answer", () => this.o.db.transaction((tx) => this.subjects.rateWrong(tx, answer)));
+    await this.retried({ answer }, "rating", "agents may still act on the answer", () => this.o.db.transaction((tx) => this.subjects.rateWrong(tx, answer)));
   }
 
   /**

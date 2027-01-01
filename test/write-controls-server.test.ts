@@ -285,7 +285,7 @@ agents: { waits: { description: d, packs: [guide], on: [{ event: run.completed, 
     const { rows } = await c.query("SELECT 1 FROM inbox_events WHERE kind = 'agent:waits' AND payload->'event'->>'channel' = $1", [channel]);
     await c.end();
     expect(rows, bot.out().slice(-3000)).toHaveLength(channel === "CLATE" ? 1 : 0);
-    expect(bot.out().includes("event not stored before this Pod stopped")).toBe(channel === "CHUNG");
+    expect(bot.out().includes("event may not be stored: this Pod stopped")).toBe(channel === "CHUNG");
   }, 60_000);
 
   it.each(["record", "off"])("keeps triage state in PostgreSQL with sessionLog.triage, and clears it (session log: %s)", async (log) => {

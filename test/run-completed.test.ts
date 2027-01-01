@@ -399,7 +399,7 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       await expect.poll(answered).toBe(1);
       await handled;
       p.deliveries.unfinished();
-      expect(lines.map((l) => l.msg)).toContain("event not stored before this Pod stopped");
+      expect(lines.map((l) => l.msg)).toContain("event may not be stored: this Pod stopped");
       know("public");
       await p.deliveries.settled();
       expect(await stored()).toBe("[[],[],[]]");
@@ -407,6 +407,22 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       // A run that ends only now.
       await p.mention("Ev2", TS2, "ask about it");
       expect(lines.slice(said).map((l) => l.msg)).toEqual(["event not stored before this Pod stopped"]);
+    });
+
+    it("claims no loss of what is being stored when the Pod stops", async () => {
+      const p = start({ agents: { after: agent({ where: { agent: "kb" }, delayMinutes: 5 }) }, direct: true });
+      const c = new pg.Client({ connectionString: url });
+      await c.connect();
+      await c.query("BEGIN; LOCK TABLE timers, wrong_answers IN SHARE MODE");
+      const handled = Promise.all([p.mention("Ev1", TS, "ask about it"), p.deliveries.ratedWrong("a1")]);
+      await expect.poll(async () => (await sql("SELECT 1 FROM pg_locks WHERE NOT granted AND relation IN ('timers'::regclass, 'wrong_answers'::regclass)")).length, { interval: 20 }).toBe(2);
+      p.deliveries.unfinished();
+      await c.query("COMMIT");
+      await c.end();
+      await handled;
+      await p.deliveries.settled();
+      expect(await timers()).toEqual(["pending"]);
+      expect(lines.map((l) => l.msg).sort()).toEqual(["event may not be stored: this Pod stopped", "rating may not be stored: this Pod stopped"]);
     });
 
     it("stops trying when the Pod stops", async () => {
