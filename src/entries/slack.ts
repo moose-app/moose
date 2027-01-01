@@ -12,7 +12,8 @@ import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
-import { SessionErased } from "../sessions/cause.js";
+import { Withdrawn } from "../sessions/cause.js";
+import { isCancel, type CancelHandler } from "../sessions/cancel.js";
 import { erasedNotice } from "../sessions/log.js";
 import { FOLLOW_UP_MISSING } from "../router/routes.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
@@ -57,6 +58,8 @@ export function createSlack(
   /** `stop` / `resume` (src/write-controls/): its answer, or undefined for any other message. */
   command?: CommandHandler,
   durable?: DurableEntries,
+  /** `cancel` (src/sessions/cancel.ts), likewise; with the session log. */
+  cancel?: CancelHandler,
 ) {
   const health = (_req: unknown, res: { writeHead(c: number): unknown; end(b: string): unknown }) => {
     res.writeHead(200);
@@ -201,13 +204,15 @@ export function createSlack(
       if (run && (run.failed !== undefined || run.signal.aborted)) throw err;
       // A stop or freeze is deliberate: keep it out of error alerts.
       if (isDeliberate(err)) log.info({ taskId: task.id, reason: err.reason }, "task refused");
-      else if (err instanceof SessionErased) log.info({ taskId: task.id }, "task left out: its session's content was deleted");
+      else if (err instanceof Withdrawn) log.info({ taskId: task.id, why: err.why }, "task left out: stopped, or its session's content was deleted");
       else log.error({ err, taskId: task.id }, "task failed");
       // Let a retry of this event run again instead of dropping it as a duplicate.
       if (!run) await dedupe.forget(task.id);
+      // Whoever stopped it was told.
+      if (err instanceof Withdrawn && err.why === "cancelled") return;
       await safely(
         "reply",
-        () => notifier.reply(task.reply, err instanceof WriteRefused ? err.message : err instanceof SessionErased ? erasedNotice(task.text) : "Something went wrong handling that. It has been logged."),
+        () => notifier.reply(task.reply, err instanceof WriteRefused ? err.message : err instanceof Withdrawn ? erasedNotice(task.text) : "Something went wrong handling that. It has been logged."),
         { eventId: task.id },
       );
     }
@@ -246,6 +251,13 @@ export function createSlack(
           return;
         }
 
+        // Before the inbox, where it would wait behind what it is to stop.
+        const cancelled = await cancel?.({ event: eventId, text: input.text, user, team: input.team, channel, threadTs: input.threadTs ?? ts });
+        if (cancelled !== undefined) {
+          await safely("reply", () => notifier.reply(reply, cancelled), { eventId });
+          return;
+        }
+
         const task: Task = {
           id: eventId,
           source: "slack",
@@ -266,8 +278,8 @@ export function createSlack(
     );
   };
 
-  /** The inbox dedupes what it stores; `stop` / `resume` are answered before it. */
-  const dedupedHere = (text: string) => !durable?.on.slack || parseCommand(text) !== undefined;
+  /** The inbox dedupes what it stores; `stop`, `resume` and `cancel` are answered before it. */
+  const dedupedHere = (text: string) => !durable?.on.slack || parseCommand(text) !== undefined || (!!cancel && isCancel(text));
 
   app.event("app_mention", async ({ event, body, context }) => {
     // Bolt acks the request (HTTP response or socket envelope) itself; the work below runs after the 3s window is safe.

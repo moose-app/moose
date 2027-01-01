@@ -1,6 +1,6 @@
 import { pgTx } from "../db/index.js";
 import { jsonb } from "../db/json.js";
-import { flow, SessionErased } from "../sessions/cause.js";
+import { flow, Withdrawn } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
@@ -55,7 +55,8 @@ export class PgWorkspaceJobs implements JobStore {
 
   async enqueue(tx: Tx, job: NewJob) {
     const db = pgTx(tx);
-    if (this.log && !(await this.log.asked(tx))) throw new SessionErased();
+    const why = await this.log?.withdrawn(tx);
+    if (why) throw new Withdrawn(why);
     // Twice: the job that was in the way may have finished between the two statements.
     for (let attempt = 0; attempt < 2; attempt++) {
       // ON CONFLICT covers the key and the active job alike, also against a transaction not yet committed.

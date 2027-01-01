@@ -18,7 +18,7 @@ import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { MAX_JOB_ATTEMPTS } from "../src/store/jobs.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
-import { cause, inFlow, SessionErased } from "../src/sessions/cause.js";
+import { cause, inFlow, Withdrawn } from "../src/sessions/cause.js";
 import type { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
@@ -163,7 +163,7 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       const sessionId = await resolve(key);
       const asked = { keys: [key], at: (await clock()).toISOString() };
       await erase(key);
-      await expect(cause.run(asked, () => enqueue(sessionId))).rejects.toThrow(SessionErased);
+      await expect(cause.run(asked, () => enqueue(sessionId))).rejects.toThrow(Withdrawn);
       expect(await sql("SELECT 1 FROM workspace_jobs")).toEqual([]);
       const since = { keys: [key], at: (await clock()).toISOString() };
       expect(await cause.run(since, () => enqueue(sessionId))).toMatchObject({ duplicate: false });

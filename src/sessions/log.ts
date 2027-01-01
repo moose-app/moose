@@ -11,7 +11,7 @@ import { notedIn, READS_PI, takesOutput } from "../runs/resume.js";
 import type { RunResult } from "../runs/types.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Job, JobKind } from "../store/jobs.js";
-import { cause, flow, SessionErased, type Cause } from "./cause.js";
+import { cause, flow, Withdrawn, type Cause } from "./cause.js";
 import { forgetReplay, MAX_ENTRY_BYTES, SessionJournal, transcriptOf } from "./journal.js";
 import { countResumed } from "./metrics.js";
 import { PgSessions, PURGE_BATCH, RETENTION_DAYS, TREE, type NewEntry } from "./pg.js";
@@ -41,6 +41,8 @@ async function close(tx: Tx, state: "failed" | "cancelled", where: string, value
   // A statement of its own: the first may have waited for a run that was storing a message, and does not see that.
   if (rows.length) await forgetReplay(tx, rows.map((r) => r.id));
 }
+/** How often a run under way looks whether it was cancelled. */
+const WATCH_MS = 10_000;
 /** Between tries of a write that the database did not take: a run has cost far more than the wait. */
 const RETRY_MS = [500, 2_000];
 /** After those, of a run that waits for the database as long as it may. */
@@ -54,6 +56,10 @@ export const erasedNotice = (request: string): string =>
   answerLang(request) === "zh"
     ? "这个话题保存的内容在你提问之后被删除了，所以没有处理这条消息。如果仍然需要，请重新发送。"
     : "This thread's stored content was deleted after you asked, so I left this out. Ask again if you still need it.";
+
+/** In place of what was asked; in its language. */
+export const withdrawnNotice = (why: Withdrawn["why"], request: string): string =>
+  why === "erased" ? erasedNotice(request) : answerLang(request) === "zh" ? "已按要求停止。" : "Stopped, as asked.";
 
 export interface RunSpec {
   /** Its name within its event: the same when the event is handled again. */
@@ -126,6 +132,19 @@ export interface EraseRequest {
   askedAt?: Date;
 }
 
+export interface CancelRequest {
+  /** The session key of the thread it was typed in. */
+  key: string;
+  /** `slack:<user id>`. */
+  actor: string;
+  /** The command's event. */
+  event: string;
+  /** Who may read the thread. */
+  visibility: Audience;
+  /** Whether the actor may stop what this person asked for; undefined: an alert started it. */
+  mayStop: (askedBy: string | undefined) => boolean;
+}
+
 export interface SessionLogOptions {
   db: Transactor;
   places: Places;
@@ -144,6 +163,8 @@ export interface SessionLogOptions {
   onErase?: (tx: Tx, keys: string[]) => Promise<void>;
   /** Default: off. */
   runs?: RunsMode;
+  /** Default: WATCH_MS. */
+  watchMs?: number;
   retryMs?: readonly number[];
 }
 
@@ -163,9 +184,21 @@ export class SessionLog {
    * asked. Holds its sessions, so that a deletion waits for this transaction and then finds what it started.
    */
   async asked(tx: Tx, c: Cause | undefined = cause.getStore()): Promise<boolean> {
-    if (!c?.keys.length) return true;
+    return !(await this.withdrawn(tx, c));
+  }
+
+  /** `asked`, with the reason when it may not: a person may also have stopped the flow being handled. */
+  async withdrawn(tx: Tx, c: Cause | undefined = cause.getStore()): Promise<Withdrawn["why"] | undefined> {
+    if (!c?.keys.length) return undefined;
     await this.sessions.holdAll(tx, c.keys);
-    return !(await this.sessions.erased(tx, c.keys, new Date(c.at)));
+    return this.why(tx, c.keys, new Date(c.at));
+  }
+
+  /** While holding the sessions of `keys`. */
+  private async why(tx: Tx, keys: readonly string[], askedAt: Date): Promise<Withdrawn["why"] | undefined> {
+    if (await this.sessions.erased(tx, keys, askedAt)) return "erased";
+    const id = flow.getStore();
+    return id && (await this.sessions.stopped(tx, id, askedAt)) ? "cancelled" : undefined;
   }
 
   /**
@@ -182,9 +215,65 @@ export class SessionLog {
     return (at ?? new Date()).toISOString();
   }
 
+  /** `withdrawn` in a transaction of its own; undefined when the database cannot say. */
+  async noLongerAsked(c: Cause | undefined = cause.getStore()): Promise<Withdrawn["why"] | undefined> {
+    return c?.keys.length ? this.attempt("check", (tx) => this.withdrawn(tx, c)) : undefined;
+  }
+
   /** `asked` in a transaction of its own; true when the database cannot say. */
   async stillAsked(c: Cause | undefined = cause.getStore()): Promise<boolean> {
-    return !c?.keys.length || (await this.attempt("check", (tx) => this.asked(tx, c))) !== false;
+    return !(await this.noLongerAsked(c));
+  }
+
+  /** Whether the run was cancelled meanwhile, and why; undefined when the database cannot say. */
+  async cancelled(run: Pick<LoggedRun, "id">): Promise<Withdrawn["why"] | undefined> {
+    return this.o.db.transaction((tx) => this.sessions.cancelled(tx, run.id)).catch(() => undefined);
+  }
+
+  get watchMs(): number {
+    return this.o.watchMs ?? WATCH_MS;
+  }
+
+  /**
+   * Stops what goes on for the thread and is the actor's to stop: its runs, what is between two runs of it, and the
+   * jobs they started. Nothing more starts for what their flows were asked until now. What was executed stays. `others`:
+   * something else goes on there that this person may not stop.
+   */
+  async cancel(tx: Tx, c: CancelRequest): Promise<{ stopped: number; others: boolean }> {
+    const at = await this.sessions.holdAlone(tx, c.key);
+    if (!at) return { stopped: 0, others: false };
+    const db = pgTx(tx);
+    // An event names who asked, null for an alert; one that an older version stored does not, and is an admin's to stop.
+    const { rows } = await db.query<{ run: string | null; flow: string | null; by: string | null; known: boolean }>(
+      `SELECT id AS run, flow_id AS flow, asked_by AS by, true AS known FROM runs
+       WHERE ${OPEN} AND keys && $1 AND created_at > now() - make_interval(hours => $2)
+       UNION ALL
+       SELECT NULL, flow_id, payload->'asked'->>'by', (payload->'asked')::jsonb ? 'by' FROM inbox_events e
+       WHERE state = 'claimed' AND (payload->'asked'->'keys')::jsonb ?| $1
+         AND NOT EXISTS (SELECT 1 FROM run_stops s WHERE s.flow_id = e.flow_id AND s.asked_at > e.created_at)`,
+      [at.keys, RUN_HOURS],
+    );
+    const going = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const of = r.flow ?? r.run;
+      if (of) going.set(of, [...(going.get(of) ?? []), r]);
+    }
+    const mine = [...going.values()].filter((g) => g.every((r) => c.mayStop(r.known ? (r.by ?? undefined) : "")));
+    const others = mine.length < going.size;
+    if (!mine.length) return { stopped: 0, others };
+    const flows = [...new Set(mine.flat().flatMap((r) => r.flow ?? []))];
+    const runs = mine.flat().flatMap((r) => r.run ?? []);
+    const jobs = await db.query<{ id: string }>(
+      `${TREE} UPDATE workspace_jobs SET state = 'cancelled' WHERE session_id IN (SELECT id FROM tree) AND flow_id = ANY($2::uuid[]) AND state IN ('queued', 'running') RETURNING id`,
+      [at.id, flows],
+    );
+    // The epoch rises: what they still find is not written.
+    await close(tx, "cancelled", "id = ANY($1::uuid[])", [runs], "epoch = epoch + 1, ");
+    await this.sessions.stop(tx, { sessionId: at.id, flows, actor: c.actor, event: c.event });
+    await this.write(tx, {
+      key: c.key, kind: "note", body: { note: "stopped", by: c.actor, runs, jobs: jobs.rows.map((j) => j.id) }, visibility: c.visibility, dedupeKey: `stop:${c.event}`, askedAt: new Date(),
+    }, new Map([[c.key, at.id]]));
+    return { stopped: mine.length, others };
   }
 
   /**
@@ -199,7 +288,7 @@ export class SessionLog {
   /**
    * Records that a run of what is being handled starts. With `runs: resume` an event that is handled again finds its run:
    * one that has not ended goes on, one that has is not run. Undefined, and the run goes on unrecorded, when its thread
-   * has no session (it did not come through the inbox) or the database does not take it. SessionErased when it is not to
+   * has no session (it did not come through the inbox) or the database does not take it. Withdrawn when it is not to
    * run.
    */
   async start(spec: RunSpec): Promise<LoggedRun | undefined> {
@@ -210,9 +299,10 @@ export class SessionLog {
     const origin = c?.event ? `${c.event.key}:${spec.name}` : randomUUID();
     // Nor outside its handling.
     const resumable = this.runs === "resume" && !!c?.event && !!inboxRun.getStore() && !spec.private;
-    const started = await this.attempt("start", async (tx): Promise<Started | "erased" | undefined> => {
+    const started = await this.attempt("start", async (tx): Promise<Started | Withdrawn["why"] | undefined> => {
       const held = await this.sessions.holdAll(tx, keys);
-      if (c && (await this.sessions.erased(tx, keys, new Date(c.at)))) return "erased";
+      const why = c && (await this.why(tx, keys, new Date(c.at)));
+      if (why) return why;
       if (!held.has(spec.key)) return undefined;
       const had = resumable ? await this.found(tx, origin) : undefined;
       const going = had?.resumable && had.route === spec.route ? await this.goOn(tx, had, spec, visibility) : undefined;
@@ -230,7 +320,7 @@ export class SessionLog {
       if (run.epoch > 1) await forgetReplay(tx, [run.id]);
       return { ...run, again: !!had, ...(spec.given !== undefined && { given: spec.given }) };
     }, resumable);
-    if (started === "erased") throw new SessionErased();
+    if (typeof started === "string") throw new Withdrawn(started);
     if (!started) return undefined;
     const { before, again, ...run } = started;
     if (run.ended) countResumed("ended");
@@ -306,7 +396,7 @@ export class SessionLog {
   }
 
   /**
-   * Records how it ended. SessionErased when it was cancelled meanwhile, Interrupted when it is another Pod's or has to
+   * Records how it ended. Withdrawn when it was cancelled meanwhile, Interrupted when it is another Pod's or has to
    * start again: its answer is not to be posted.
    */
   async finish(run: LoggedRun | undefined, r: RunResult): Promise<void> {
@@ -317,9 +407,8 @@ export class SessionLog {
       const held = await this.sessions.holdAll(tx, [spec.key]);
       const { rowCount } = await pgTx(tx).query("UPDATE runs SET state = $3, ended_at = clock_timestamp() WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch, r.state]);
       if (!rowCount) {
-        // Another Pod's by now, or cancelled with its session's content.
-        const { rows } = await pgTx(tx).query<{ state: string }>("SELECT state FROM runs WHERE id = $1 AND epoch > $2", [run.id, run.epoch]);
-        return rows[0]?.state === "cancelled" ? "cancelled" : "lost";
+        // Another Pod's by now, or cancelled: by a person, or with its session's content.
+        return (await this.sessions.cancelled(tx, run.id)) ?? "lost";
       }
       if (run.journal) await forgetReplay(tx, [run.id]);
       await this.write(tx, {
@@ -328,7 +417,7 @@ export class SessionLog {
       }, held);
       return "ended";
     }, run.resumable);
-    if (ended === "cancelled") throw new SessionErased();
+    if (ended === "cancelled" || ended === "erased") throw new Withdrawn(ended);
     if (ended === "lost" && run.resumable) throw new Interrupted("the run was taken over, or has to start again");
   }
 
@@ -514,7 +603,7 @@ export class SessionLog {
           if (run) run.failed ??= err;
           throw err;
         }
-        if (err instanceof SessionErased || err instanceof Interrupted) throw err;
+        if (err instanceof Withdrawn || err instanceof Interrupted) throw err;
         if (patient && passes(err) && run) {
           if (run.signal.aborted) throw (run.failed ??= new LeaseLost(what));
           await delay(waits.shift() ?? PATIENT_MS);

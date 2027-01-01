@@ -286,6 +286,26 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect((await replies()).at(-1)).toContain("the task was cancelled");
   });
 
+  it.each([
+    ["it was cancelled", (flowId: string) => `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT '${flowId}', 'e', session_id, 'slack:U1' FROM session_keys LIMIT 1`],
+    ["the session's stored content was deleted", () => `INSERT INTO session_erasures (session_id, erased_by, entries, key, event, asked_at) SELECT session_id, 'slack:U1', 0, key, 'd', clock_timestamp() FROM session_keys`],
+  ])("publishes nothing of a job that had finished when %s", async (why, happens) => {
+    const m = setup();
+    const flowId = randomUUID();
+    await inFlow({ flowId }, () => m.changes.request(task(), [], slack("public")));
+    const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "code", runnerId: "r", ttlMs: 60_000 })))!;
+    const diff = "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+x\n";
+    await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: { status: "finished", patch: { base, diff: Buffer.from(diff).toString("base64") } } }));
+    await rows(happens(flowId));
+    await inFlow({ flowId }, () => m.changes.handler.run({
+      events: [{ flowId, payload: { jobId: job.id } }],
+      signal: new AbortController().signal,
+      complete: async (_e: unknown, write?: (t: Tx) => Promise<void>) => tx(async (t) => write?.(t)),
+    } as never));
+    expect(m.gitlab.writes).toBe(0);
+    expect((await replies()).at(-1)).toContain(why);
+  });
+
   const skips = async () => (await rows<{ skip: string }>("SELECT skip FROM reply_outbox WHERE state = 'skipped'")).map((r) => r.skip);
 
   it("records once why a cancelled task's failed pipeline gets no fix", async () => {

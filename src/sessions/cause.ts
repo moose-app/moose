@@ -40,10 +40,10 @@ export function flowAttribute(): { "moose.flow_id"?: string } {
   return id ? { "moose.flow_id": id } : {};
 }
 
-/** What was asked has been deleted with its session: it is not to be worked on. */
-export class SessionErased extends Error {
-  constructor() {
-    super("the session's content was deleted after this was asked");
-    this.name = "SessionErased";
+/** What was asked is not to be worked on any more: its session's content was deleted since, or a person stopped it. */
+export class Withdrawn extends Error {
+  constructor(readonly why: "erased" | "cancelled") {
+    super(why === "erased" ? "the session's content was deleted after this was asked" : "a person stopped this");
+    this.name = "Withdrawn";
   }
 }

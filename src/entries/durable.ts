@@ -65,8 +65,11 @@ type AlertPayload = { alert: AlertEvent; via: EventVia; team: string };
 type TextPayload = { message: AlertMessage; via: EventVia; team: string };
 type ArrivedPayload = { arrival: Arrival; team: string };
 type DetachedPayload = { work: Detached; reply: Task["reply"]; team: string };
-/** In a payload: the session keys it was asked under and, when another event led to it, when that one arrived. */
-type Asked = { asked?: { keys: string[]; at?: string } };
+/**
+ * In a payload: the session keys it was asked under, by whom (null: an alert) and, when another event led to it, when
+ * that one arrived.
+ */
+type Asked = { asked?: { keys: string[]; by?: string | null; at?: string } };
 /** What a stored event writes to the session log. */
 type Said = { key: string; dedupeKey: string; channel: string; body: { [key: string]: Json } };
 
@@ -272,9 +275,11 @@ export function createDurableEntries(o: DurableOptions) {
         const c = causeOf(e);
         await cause.run(c, () => inboxRun.run(ctx, async () => {
           const log = o.sessionLog;
-          if (log && erased && !(await ctx.write((tx) => log.asked(tx, c)))) {
-            o.log.info({ kind: e.kind, dedupeKey: e.dedupeKey }, "inbox: event left out; its session's content was deleted after it arrived");
-            await ctx.write((tx) => erased(tx, e));
+          const why = log && erased && (await ctx.write((tx) => log.withdrawn(tx, c)));
+          if (why) {
+            o.log.info({ kind: e.kind, dedupeKey: e.dedupeKey, why }, "inbox: event left out; stopped, or its session's content was deleted after it arrived");
+            // Whoever stopped it was told.
+            if (why === "erased") await ctx.write((tx) => erased!(tx, e));
             return o.wake();
           }
           await run(e);
@@ -302,7 +307,7 @@ export function createDurableEntries(o: DurableOptions) {
     const key = `${"command" in work ? "command" : "followup"}:${e.dedupeKey}`;
     const { task, team } = e.payload as unknown as TaskPayload;
     const { keys, at } = causeOf(e);
-    await o.inbox.add(tx, { source: "slack", dedupeKey: key, sessionId: key, kind: DETACHED, payload: json({ work, reply: task.reply, team, ...(o.sessionLog && { asked: { keys, at } }) }) });
+    await o.inbox.add(tx, { source: "slack", dedupeKey: key, sessionId: key, kind: DETACHED, payload: json({ work, reply: task.reply, team, ...(o.sessionLog && { asked: { keys, by: task.actor.id, at } }) }) });
   }
 
   /** The notice for a person whose request a deletion came after, as the event's first reply. */
@@ -331,7 +336,7 @@ export function createDurableEntries(o: DurableOptions) {
     await o.db.transaction(async (tx) => {
       await log?.hold(tx, keys);
       const { sessionId } = await attach(tx, o.sessions, keys);
-      const added = await o.inbox.add(tx, { source: "slack", dedupeKey: eventId, sessionId: lease || sessionId, kind, payload: json({ ...payload, ...(log && { asked: { keys } }) }) });
+      const added = await o.inbox.add(tx, { source: "slack", dedupeKey: eventId, sessionId: lease || sessionId, kind, payload: json({ ...payload, ...(log && { asked: { keys, by: "task" in payload ? payload.task.actor.id : null } }) }) });
       if (log && !added.duplicate) await log.message(tx, { event: added.id, key: said.key, dedupeKey: said.dedupeKey, body: said.body, visibility: visibility! });
     });
   }
@@ -460,7 +465,7 @@ export function createDurableEntries(o: DurableOptions) {
       const key = threadKey(a.team, thread.channel, thread.threadTs);
       const { sessionId } = await attach(tx, o.sessions, [key]);
       const dedupeKey = `arrived:${a.key}`;
-      const asked = a.at && { keys: [key], at: a.at };
+      const asked = a.at && { keys: [key], by: thread.asked.user, at: a.at };
       const added = await o.inbox.add(tx, { source: "slack", dedupeKey, sessionId, kind: ARRIVED, payload: json({ arrival: a.arrival, team: a.team, ...(asked && { asked }) }) });
       if (o.sessionLog && a.at && a.visibility && !added.duplicate) {
         await o.sessionLog.message(tx, { event: added.id, key, dedupeKey: `slack:${dedupeKey}`, body: { agent: from, text }, visibility: a.visibility, askedAt: new Date(a.at) });

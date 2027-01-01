@@ -180,8 +180,8 @@ Code reads the commands and answers the sender alone; no reply quotes content or
 - A deletion covers the session's stored entries only: not Slack messages, stored events (inbox), replies, triage
   records, tasks, handover notes or incident records. Only the session log (below) writes entries: with it off there
   are none.
-- `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what, both as
-  `slack:<user id>`.
+- `session_merges` records who confirmed and who undid each merge; `session_erasures` who deleted what; `run_stops` who
+  cancelled what; each as `slack:<user id>`.
 - `session` is a built-in route name: an agent route or A2A agent of that name stops startup.
 
 ### The session log
@@ -209,6 +209,12 @@ answers of other teams' agents. The O2 panel and routines are not.
   is `running`. A run never ended, as after a lost Pod that nobody goes on for, counts for a day, then becomes `failed`.
 - **When the database is away,** a run goes on and answers; its record is tried again, then left out with a warning
   (`session log: the database did not take this`).
+- **`cancel`** (or `取消`), as the whole message in a thread, ends what the bot is doing there: its runs, those that
+  would follow in the same triage, and the coding and review jobs they started. It is answered at once, without a model.
+  A model or tool call under way is cut within 10 seconds, and nothing more is posted for it. What was carried out
+  already stays. Whoever asked may cancel, and `identity.admins` and `writeControls.sre`; a triage that an alert
+  started, anyone who may use the bot in that channel. What others asked in the thread goes on. Not to be confused with
+  `stop`, the switch for all writes ([write controls](write-controls.md)).
 - **`session delete` then also stops what is open.** The session's runs end without an answer, waiting questions are
   left out, and their threads are told so; alerts that a stopped triage answered for are triaged alone; late answers are
   dropped. Nothing that was asked before the command is started or written after it; what is asked later is. A pipeline

@@ -35,6 +35,7 @@ import { createDurableEntries } from "./entries/durable.js";
 import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
+import { CANCEL_USAGE, createCancel } from "./sessions/cancel.js";
 import { SessionCommands } from "./sessions/commands.js";
 import { PgSessions } from "./sessions/pg.js";
 import { createSessionLog } from "./app/session-log.js";
@@ -471,7 +472,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         notifier,
         llm: routerLlm,
         slack,
-        commands: routerCommands(writeControls),
+        commands: [...routerCommands(writeControls), ...(sessionLog ? [CANCEL_USAGE] : [])],
         triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
         log,
         routes,
@@ -481,6 +482,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     () => triage,
     writeControls?.command,
     durable,
+    sessionLog && createCancel({ db: database!, sessionLog, cfg, log }),
   );
   // Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal
   // API share the in-cluster port (o2Gateway.port), routed by path.
