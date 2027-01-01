@@ -228,6 +228,17 @@ describe("extract on large, malformed input", { timeout: 60_000 }, () => {
     return { ...r, text: r.sections.map((s) => s.text).join("\n") };
   };
 
+  it("stops inside a wide row or object, and keeps a long string with escapes whole", async () => {
+    const wide = await read(script(`/*${pad}*/\nconst D=[[${many("1,")}1]];`), 2_000);
+    expect(wide.truncated).toBe(true);
+    expect(wide.text).toContain("Column 1: 1 | Column 2: 1");
+    const object = await read(script(`/*${pad}*/\nconst D={${Array.from({ length: 5_000 }, (_, i) => `k${i}:1`).join(",")}};`), 2_000);
+    expect(object.truncated).toBe(true);
+    expect(object.text).toContain("k0: 1 | k1: 1");
+    const long = await read(script(`/*${pad}*/\nconst A=["${"a".repeat(1_000)}\\u0041\\n${"b".repeat(1_000)}\\"end"];`));
+    expect(long.text).toContain(`${"a".repeat(1_000)}A ${"b".repeat(1_000)}"end`);
+  });
+
   // [name, HTML, what the page text starts with]. Unterminated markup stays text; so does an unclosed element's content.
   it.each([
     ["<", many("<"), "<<<<"],

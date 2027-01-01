@@ -210,15 +210,15 @@ function parseLiteral(src: string, start: number, read: { to: number; noClose?: 
   };
   const str = (): string => {
     const q = src[i++]!;
+    // Appended a run at a time: a character at a time costs many times the string in memory.
     let out = "";
+    let from = i;
     while (i < src.length && src[i] !== q) {
       const c = src[i++]!;
       if (c === "\n" && q !== "`") throw new LiteralError("newline in string");
       if (q === "`" && c === "$" && src[i] === "{") throw new LiteralError("template expression");
-      if (c !== "\\") {
-        out += c;
-        continue;
-      }
+      if (c !== "\\") continue;
+      out += src.slice(from, i - 1);
       const e = src[i++]!;
       if (e === "u" || e === "x") {
         const n = e === "u" ? 4 : 2;
@@ -227,8 +227,10 @@ function parseLiteral(src: string, start: number, read: { to: number; noClose?: 
         out += String.fromCharCode(parseInt(hex, 16));
         i += n;
       } else out += ({ n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v", "0": "\0" } as Record<string, string>)[e] ?? (e === "\n" ? "" : e);
+      from = i;
     }
     if (i >= src.length) throw new LiteralError("unterminated string");
+    out += src.slice(from, i);
     i++;
     return out;
   };
@@ -312,6 +314,26 @@ interface Room {
   cut: boolean;
 }
 
+/** `name: value` for each scalar that says something, only as far as there is room: one row or object may be huge. */
+function pairs(entries: Iterable<[string | number, unknown]>, name: (key: string | number) => string, room: Room): string {
+  const out: string[] = [];
+  let size = 0;
+  for (const [key, value] of entries) {
+    if (!isScalar(value)) continue;
+    // An empty value is dropped before its name, which may be long, is copied.
+    const t = cleanScalar(value);
+    if (!t) continue;
+    if (size > room.left) {
+      room.cut = true;
+      break;
+    }
+    const pair = `${name(key)}: ${t}`;
+    out.push(pair);
+    size += pair.length + 3;
+  }
+  return out.join(" | ");
+}
+
 /**
  * Render nested data as flat, self-describing lines. A leaf record carries the headings of the groups it
  * sits in, so any chunk of the output still says what it belongs to.
@@ -337,12 +359,8 @@ function renderData(v: unknown, alias: Record<string, string>, headers: Map<numb
           room.cut = true;
           return;
         }
-        // An empty cell is dropped before its column name, which may be long, is copied.
-        const cells = r.flatMap((c, i) => {
-          const t = cleanScalar(c);
-          return t ? [`${cols?.[i] ?? `Column ${i + 1}`}: ${t}`] : [];
-        });
-        if (cells.length) emit(prefix + cells.join(" | "));
+        const line = pairs(r.entries(), (i) => cols?.[i as number] ?? `Column ${(i as number) + 1}`, room);
+        if (line) emit(prefix + line);
       }
       return;
     }
@@ -356,9 +374,8 @@ function renderData(v: unknown, alias: Record<string, string>, headers: Map<numb
   }
   if (!v || typeof v !== "object") return;
   const entries = Object.entries(v as Record<string, unknown>);
-  const scalars = entries.filter(([, x]) => isScalar(x) && cleanScalar(x as string) !== "");
   const nested = entries.filter(([, x]) => x && typeof x === "object");
-  const line = scalars.map(([k, x]) => `${alias[k] ?? k}: ${cleanScalar(x as string)}`).join(" | ");
+  const line = pairs(entries, (k) => alias[k] ?? String(k), room);
   const labelKey = LABEL_KEYS.find((k) => typeof (v as Record<string, unknown>)[k] === "string" && (v as Record<string, string>)[k]);
   const label = labelKey ? cleanScalar((v as Record<string, string>)[labelKey]!) : undefined;
   if (line) emit(path ? `[${path}] ${line}` : line);
