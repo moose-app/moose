@@ -134,6 +134,15 @@ describe("extract", () => {
     expect(text).toContain("Note: OS subnet is vlan 208");
   });
 
+  it("reads cells that are objects as text: a linked rich text, and a formula saved without its value", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("s");
+    ws.addRow(["link", "sum"]);
+    ws.addRow([{ text: { richText: [{ text: "the " }, { text: "docs" }] }, hyperlink: "https://example.com" }, { formula: "1+1" }]);
+    const r = await extract(Buffer.from(await wb.xlsx.writeBuffer()), "l.xlsx", undefined, limits);
+    expect(r.sections[0]!.text).toBe("Columns: link | sum\nthe docs");
+  });
+
   it("reads PPTX slides in order, with notes and decoded entities", async () => {
     const r = await extract(await pptx(), "d.pptx", undefined, limits);
     expect(r.sections.map((s) => s.title)).toEqual(["Slide 1", "Slide 2"]);

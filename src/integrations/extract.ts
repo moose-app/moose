@@ -387,8 +387,9 @@ function cellText(v: ExcelJS.CellValue): string {
   if (typeof v === "object") {
     if ("result" in v) return cellText(v.result as ExcelJS.CellValue); // formula: the computed value
     if ("richText" in v) return v.richText.map((r) => r.text).join("");
-    if ("text" in v) return String(v.text); // hyperlink
+    if ("text" in v) return cellText(v.text); // hyperlink: its text may be rich
     if ("error" in v) return String(v.error);
+    return ""; // a formula saved without its value
   }
   return String(v);
 }
