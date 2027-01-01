@@ -99,6 +99,15 @@ agents:
 - **An agent with `actions` names its `channels`** for each event that can come from a channel, or the start is refused: a ticket has other readers than the channel. Without `actions`, a missing `channels` means every channel Moose may read (`slack.allowPrivateChannels`).
 - **Subscribed runs have slots of their own,** `agent.concurrency.subscribed` (default 2 per Pod), apart from `total`, as routines have. An alert storm then takes no slot from triage or a question. `maxRunsPerDay` (default 100) limits each agent; a delivery over it ends as dropped and is counted, and the first one of a day is logged as a warning.
 
+**Built:** the section `agents` with its checks (`src/config/agents.ts`). It is **not usable yet**: with any agent in it Moose does not start, until events are handed out. What this section left open:
+
+- `actions` is refused until phase 2, and `agent.concurrency.subscribed` comes with the deliveries.
+- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have a route's name, since both are agents in `run.completed`.
+- A missing `channels` means every channel; an empty list is refused.
+- A server with `auth: requester` is refused: an event has nobody to sign for.
+- A `where` on `output` must name its `agent`. The configuration is read before the packs, so the field and value are checked at startup after they are loaded (`src/agents/outputs.ts`), once agents can run.
+- `code` and `review` count as provided when a runner in `jobQueue.runners` has that kind, `command` when `sandbox.backend` is set.
+
 ## 4. Events and subscriptions
 
 An entry checks the signature, turns what arrived into an event and stores it. It knows no scenario.
@@ -111,6 +120,15 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 | `jira.labeled` | a poll of the changelog | not built |
 | `job.completed` | the queue | built as `job_done`, to one handler per kind |
 | `run.completed`, `run.rated` | an agent's run, a person's rating | not built; triage tells one observer |
+
+**What `where` may name** is in `src/agents/events.ts` (built). The core defines it, and whoever sends an event maps what it knows onto it:
+
+| Event | Fields |
+|---|---|
+| `alert.posted`, `alert.resolved` | `alert.identity` (`o2`, `text`), `alert.org`, `alert.name`, `alert.priority` |
+| `run.completed` | these, with `request` as a third identity; `agent`, `state` (`done`, `budget_exhausted`), `complete`, `alert.primary`, `output.<field>` |
+
+Values are compared exactly, type included, and a field that the event lacks does not match.
 
 **Handing out.** The transaction that stores an event also stores one delivery per matching agent, in the inbox, with the key `<event>:<agent>`. So each agent gets an event once, also when it is delivered again, and one that fails holds back no other: each delivery has an inbox session of its own, as an alert has today, and is linked to the thread's session. A rolling update may match with old and new definitions; the key still allows one run per agent. **A Pod claims only deliveries of agents that it has loaded,** as the inbox does with kinds of events, so an old Pod leaves those of a new agent alone.
 
