@@ -17,23 +17,23 @@ without a click. Nothing writes either yet ([design 032](design/032-ticket-drive
 A stop covers everything, or a `cluster`, a `service` and an `action` type. **It also covers whatever does not name a
 field it sets:** a knowledge base write names no cluster, so `stop writes cluster=c1` refuses it.
 
-Values are compared as written. A stop with an unknown value is recorded anyway, and the reply, the announcement and
-the API's `warning` name it and up to 20 known ones. They also say when a `stop actions` names `kb`, `ticket`, `page` or
-`code`, which only `stop writes` covers, and when it may cover a type the bot runs: of those it holds only the production
+Values are compared as written, except that the action `create_ticket` is the same as `ticket`. A stop with an unknown value is recorded anyway, and the reply, the announcement and
+the API's `warning` name it and up to 20 known ones. They also say when a `stop actions` names `kb`, `ticket`,
+`create_ticket`, `page` or `code`, which only `stop writes` covers, and when it may cover a type the bot runs: of those it holds only the production
 actions.
 
 | Field | Known values | Not checked when |
 |---|---|---|
 | `cluster` | `actions.clusters`, where actions run | `actions.clusters` is empty |
 | `service` | the service catalog's names | no catalog is loaded |
-| `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code`, and the name of a registered action type | |
+| `action` | `restart_deployment`, `kb`, `ticket`, `create_ticket`, `page`, `code`, and the name of a registered action type | |
 
 The writes behind the `writes` level today, by action type:
 
 | Action type | Write |
 |---|---|
 | `kb` | Onyx upsert (recording a thread or files) and delete (Undo) |
-| `ticket` | creating a Jira issue, commenting on one |
+| `ticket`, or `create_ticket` (the same here) | creating a Jira issue, commenting on one |
 | `page` | routines' Confluence folders, pages and attachments |
 
 ### Coding, review and command jobs

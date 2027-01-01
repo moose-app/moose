@@ -430,6 +430,13 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     expect(await row(a.id)).toMatchObject({ state: "succeeded", choice: "one" });
   });
 
+  it("refuses a number that stands under a secret's name", async () => {
+    const pin: ActionType = { ...change, name: "set_pin", params: z.strictObject({ password: z.number() }), targets: () => [] };
+    const { service } = make({ types: [pin], routes: { "library-help": { actions: { set_pin: { approvers: [ALICE] } } } } });
+    const r = await service.proposeAction({ type: "set_pin", params: { password: 12345678 }, route: "library-help", requester: ASKER, reason: "r", channel: "C1" });
+    expect(r).toMatchObject({ ok: false, message: expect.stringContaining("secret") });
+  });
+
   it("holds a production action of the bot's under a default stop, and warns for the others", async () => {
     const { service, control } = make();
     const a = await propose(service);

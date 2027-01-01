@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { DEPLOYMENT, NAMESPACE, RESTART } from "../action-executor/protocol.js";
-import type { Json } from "../store/index.js";
+import type { Json, Tx } from "../store/index.js";
 
 // What can be proposed and approved (docs/design/023-human-approvals.md §3). A feature registers a type; the module
 // records, asks, locks and audits it. A type never decides who may answer beyond `approvers`.
@@ -18,6 +18,19 @@ export interface Result {
   outcome: "succeeded" | "failed" | "unknown";
   detail?: string;
 }
+
+/** What a `queue` run left: `waiting` for the ticket worker to end it, else already over. */
+export interface Queued {
+  state: "waiting" | "succeeded" | "failed";
+  ticketId?: string;
+  detail?: string;
+}
+
+/** What was read before the transaction has changed: run again. */
+export class Retry extends Error {}
+
+/** How a route or agent has a type handled. `shadow`: recorded, nothing done. `auto`: done without a person. */
+export type Mode = "shadow" | "ask" | "auto";
 
 /** What the card shows. The module escapes every value; `title` and labels are code's own words. */
 export interface ActionCard {
@@ -50,10 +63,22 @@ export interface ActionType<P = any> {
     | { by: "executor" }
     /** Moose itself, once. `do` checks the facts again before it writes, and ends before `deadline`. */
     | { by: "bot"; do(p: P, o: { actionId: string; deadline: Date }): Promise<Result> }
+    /**
+     * Moose itself, handing the write to a worker. `prepare` only reads; what it returns runs in the transaction that
+     * records the step, so a lost Pod leaves both or neither. It takes no lock on an action's row.
+     */
+    | { by: "queue"; prepare(p: P, actionId: string): Promise<(tx: Tx) => Promise<Queued>> }
     /** Only the answer matters. Up to five options. */
     | { by: "nobody"; options(p: P): Option[] };
   /** A thumbs-up or check-mark on the card counts as Approve. */
   reactions?: boolean;
+  /** May be `shadow` or `auto`, and is `shadow` without a mode. Only for a `queue` run. Never for production. */
+  unattended?: boolean;
+  /**
+   * Why the write may not happen any more, as when its conclusion was contradicted. Asked in the transaction that records
+   * the proposal, in the one that approves it and in the one that queues it.
+   */
+  accept?(tx: Tx, p: P): Promise<string | undefined>;
 }
 
 export interface RestartParams {
