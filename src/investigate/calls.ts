@@ -4,7 +4,7 @@ import type { Config } from "../config/index.js";
 import { createCallQueue } from "../entries/call-queue.js";
 import type { Route } from "../entries/http.js";
 import { askStore, MemoryQueryStore, type QueryStore, RedisQueryStore } from "../query-store.js";
-import { CALL_TIMEOUT_MS, type CodeQuery, type CodeResult, type ErrorCode, issuesText, querySchema, TOOLS } from "./protocol.js";
+import { CALL_TIMEOUT_MS, type CodeQuery, type CodeResult, type ErrorCode, issuesText, querySchema, reposOf, TOOLS } from "./protocol.js";
 
 // Moose's side of the investigation workspace (docs/design/036 §4): the route that its executor dials out to, and the
 // single call that a run makes through it. Nothing offers the calls to a run yet.
@@ -75,6 +75,9 @@ export function createCodeCalls(o: {
     if (!asked.ok) return { ok: false, code: "unavailable", message: asked.message };
     const { result } = asked;
     if (result.ok && result.tool !== query.tool) return { ok: false, code: "unavailable", message: `the executor answered ${result.tool} instead` };
+    // The executor keeps to them too; who may read a repository is Moose's to decide.
+    const allowed = new Set(query.allowed.map((r) => r.name));
+    if (reposOf(result).some((name) => !allowed.has(name))) return { ok: false, code: "unavailable", message: "the executor answered for a repository that this run may not read" };
     return result;
   }
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { repoName, repoPath } from "../investigate/protocol.js";
+import { MAX_DIRS, repoName, repoPath } from "../investigate/protocol.js";
 
 // The investigation workspace (docs/design/036): repositories that alert triages may read, and how each is
 // pinned to a version. Strict keys: a typo must fail at startup. The executor has its own file mapping each name
@@ -31,7 +31,7 @@ const investigateRepo = z.strictObject({
   // No image: the default branch as it was when the alert fired.
   at: z.literal("alert").optional(),
   // Directories of this repository that belong to the alert's cluster label, for "what changed just before".
-  paths: z.record(z.string().min(1), z.array(repoPath).min(1).max(100)).optional(),
+  paths: z.record(z.string().min(1), z.array(repoPath).min(1).max(MAX_DIRS)).optional(),
 });
 
 export const investigateSchema = z.strictObject({

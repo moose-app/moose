@@ -183,6 +183,25 @@ describe("Moose and an investigation workspace executor", () => {
     expect(wrongTool).toMatchObject({ ok: false, code: "unavailable" });
   });
 
+  it("does not take an answer for a repository that the run may not read", async () => {
+    const { url, calls } = await relay();
+    const other = { ...source, repo: "cluster-config" };
+    const place = { repo: "cluster-config", path: "a.yaml", from: 1, line: 1, lines: ["retry"] };
+    for (const data of [{ sources: [other], places: [], more: false, skipped: [] }, { sources: [source], places: [place], more: false, skipped: [] }]) {
+      const r = await roundTrip(url, calls, { ok: true, tool: "code_search", data });
+      expect(r).toMatchObject({ ok: false, code: "unavailable" });
+      expect(JSON.stringify(r)).not.toContain("cluster-config");
+    }
+  });
+
+  it("has no version that Git could read as an expression, and takes the paths that a repository can have", () => {
+    const ok = (args: unknown) => querySchema.safeParse({ tool: "code_read", workspace: "w", allowed: ALLOWED, args }).success;
+    for (const version of ["1.2.3", "v1.2.3-rc.1+b.2", `1.2.3@sha256:${"a".repeat(64)}`, "default"]) expect(ok({ repo: "payment-api", path: "a", version }), version).toBe(true);
+    for (const version of ["v1..v2", "v1^{/x}", "HEAD~1", "--all", "a:b", "release/2", "main@{1}", ""]) expect(ok({ repo: "payment-api", path: "a", version }), version).toBe(false);
+    for (const path of ["a/b.go", "units/dev\\x2dsda.mount", "-rf", ":(icase)x", "文档/说明.md"]) expect(ok({ repo: "payment-api", path }), path).toBe(true);
+    for (const path of ["../x", "a/../../x", "/etc/passwd", "a//b", "./a", "a/.git/config", "a/.GIT/config", "a\nb", ""]) expect(ok({ repo: "payment-api", path }), path).toBe(false);
+  });
+
   it("refuses a query that does not parse before queueing it", async () => {
     const { url, calls } = await relay();
     const bad = await calls.call({ tool: "code_search", workspace: "workspace", allowed: ALLOWED, args: { pattern: "" } } as unknown as CodeQuery);

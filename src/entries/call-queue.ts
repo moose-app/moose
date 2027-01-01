@@ -35,6 +35,7 @@ export function createCallQueue(o: CallQueueOptions): { route: Route } {
     who: "executor",
     maxSlots: MAX_SLOTS,
     maxResultBytes: MAX_RESULT_BYTES,
+    maxUploads: MAX_SLOTS,
     checkPoll: incompatible,
     parseResult(body) {
       const parsed = resultSchema.safeParse(body);

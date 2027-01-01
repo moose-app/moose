@@ -2,6 +2,7 @@ import { z } from "zod";
 
 // What Moose and the executor beside an investigation workspace say to each other (docs/design/036 §4, §6). Both
 // import it, and both check a query and a result with it: there is no field for a command, an option or a Git revision.
+// A path, pattern or glob may begin with `-` or `:(`, as a file may: what starts a program passes it as a value.
 
 /** On the relay port; `/runners/v1/` itself is the job queue's. */
 export const CALLS_PATH = "/runners/v1/calls";
@@ -18,10 +19,12 @@ export const MAX_READ_LINES = 200;
 export const MAX_COMMITS = 50;
 export const MAX_NAMES = 500;
 export const MAX_LINE_CHARS = 2_000;
+/** Directories of one repository in the list of recent changes. */
+export const MAX_DIRS = 20;
 
 const REPO = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
-/** An image's tag, with a digest or not. No `^`, `~`, `:` or `/` outside the digest, so none is a Git expression. */
-const VERSION = /^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}(@sha256:[0-9a-f]{64})?$/;
+/** An image's tag, with a digest or not. No `^`, `~`, `:`, `/` or `..` outside the digest, so none is a Git expression. */
+const VERSION = /^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}(@sha256:[0-9a-f]{64})?$/;
 
 export const repoName = z.string().regex(REPO, "not a repository name");
 export const versionName = z.string().regex(VERSION, "not a version");
@@ -30,7 +33,7 @@ export const repoPath = z
   .string()
   .min(1)
   .max(1024)
-  .refine((p) => !/[\0-\x1f\\]/.test(p) && p.split("/").every((s) => s !== "" && s !== "." && s !== ".." && s.toLowerCase() !== ".git"), "not a path in the repository");
+  .refine((p) => !/[\0-\x1f]/.test(p) && p.split("/").every((s) => s !== "" && s !== "." && s !== ".." && s.toLowerCase() !== ".git"), "not a path in the repository");
 const time = z.iso.datetime();
 
 /** The newest commit of the default branch, where a version is asked for. */
@@ -69,7 +72,7 @@ const changes = z.strictObject({
   since: time,
   until: time,
   /** Directories of each repository; a repository that is not named is not looked at. */
-  dirs: z.record(repoName, z.array(repoPath).min(1).max(20)),
+  dirs: z.record(repoName, z.array(repoPath).min(1).max(MAX_DIRS)),
 });
 
 /** What a model is offered. An executor says which it has. */
@@ -136,7 +139,7 @@ const commitId = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
 const source = z.strictObject({
   repo: repoName,
   commit: commitId,
-  /** The version or branch that led to the commit; absent for a repository read as of a time. */
+  /** The version that led to the commit, or `default`; absent for a repository read as of a time. */
   version: versionName.optional(),
   /** The commit the default branch stood at then. */
   asOf: time.optional(),
@@ -170,7 +173,7 @@ const data = {
   }),
   /** No title, name or author: nothing that somebody wrote. `known`: when each repository was last synced. */
   changes: z.strictObject({
-    commits: z.array(z.strictObject({ repo: repoName, id: commitId, after: time.optional(), by: time, dirs: z.array(repoPath).max(20) })).max(20),
+    commits: z.array(z.strictObject({ repo: repoName, id: commitId, after: time.optional(), by: time, dirs: z.array(repoPath).max(MAX_DIRS) })).max(20),
     known: z.record(repoName, time),
     more: z.boolean(),
     skipped,
@@ -195,6 +198,21 @@ export const resultSchema = z.union([
   ]),
 ]);
 export type CodeResult = z.infer<typeof resultSchema>;
+
+/** Every repository that a result has anything of. */
+export function reposOf(r: CodeResult): string[] {
+  if (!r.ok) return [];
+  switch (r.tool) {
+    case "code_search":
+      return [...r.data.sources, ...r.data.places, ...r.data.skipped].map((x) => x.repo);
+    case "code_diff":
+      return [r.data.from.repo, r.data.to.repo];
+    case "changes":
+      return [...r.data.commits, ...r.data.skipped].map((x) => x.repo).concat(Object.keys(r.data.known));
+    default:
+      return [r.data.source.repo];
+  }
+}
 
 /** A zod error as one line for the model or a log: field and problem, never the value. */
 export const issuesText = (e: z.ZodError): string => e.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; ").slice(0, 500);
