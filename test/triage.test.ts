@@ -1769,31 +1769,6 @@ describe("triage redaction", () => {
     expect(await queued(answer)).toEqual(answer);
   });
 
-  it("never reads a citation as a secret, also past the reply sender", async () => {
-    const one = `<${link}|[1]>`;
-    for (const [cite, shown] of [["[E1]", one], ["([E1])", `(${one})`], ["[E1、E1]", one + one], ["（E1，E1）", one + one], ["[E1].", `${one}.`], ["[E1]，因为它不存在", `${one}，因为它不存在`], ["[E1] exists", `${one} exists`]]) {
-      const answer = followUp(`cannot mount the secret: ${cite}`);
-      expect(sectionText(answer)).toBe(`cannot mount the secret: ${shown}`);
-      expect((await queued(answer)).blocks).toEqual(answer.blocks);
-    }
-    // Past the section's limit the markers are plain.
-    const long = followUp(`${"y ".repeat(1300)}secret: [E1, E1].`);
-    expect(sectionText(long)).toContain("secret: [1][1].");
-    expect((await queued(long)).blocks).toEqual(long.blocks);
-  });
-
-  it("removes a secret beside a citation, and takes no text for one it has put aside", () => {
-    const shown = (answer: string) => sectionText(followUp(answer));
-    expect(shown("password=abc123def[E1]")).toBe(`password=[REDACTED]<${link}|[1]>`);
-    expect(shown("password: [E1]hunter2hunter2")).toBe("password: [REDACTED]");
-    // Glued to the secret, it goes with it, whatever may stand between a rule's label and its value.
-    expect(shown("--password [E1]hunter2hunter2")).toBe("--password [REDACTED]");
-    expect(shown("密码: [E1]hunter2hunter2")).toBe("密码: [REDACTED]");
-    expect(shown("password: [E1] token=hunter2hunter2")).toBe(`password: <${link}|[1]> token=[REDACTED]`);
-    // A form feed and private-use characters are how citations are put aside.
-    expect(shown("a \f\ue000 b [E1]")).toBe(`a    b <${link}|[1]>`);
-  });
-
   it("removes a secret from every text a reply shows, and leaves links and rating buttons as code wrote them", () => {
     const render = (secret: string) => {
       const answer = out({

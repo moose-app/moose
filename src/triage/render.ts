@@ -193,20 +193,9 @@ export const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*
 
 /**
  * Text the model or the alert wrote, without its secrets. Call it on the raw text, before escaping, cutting or linking.
- * `names` keeps a long alert or rule name. Citations are set aside, so that no rule reads one as a value: each becomes
- * a form feed, which ends a value before it, and a private-use character. One glued to a letter or digit stays, as the
- * start of a secret may.
+ * `names` keeps a long alert or rule name. A form feed ends a value before a citation, which is no part of it.
  */
-function clean(s: string): string {
-  const cites: string[] = [];
-  const aside = s.replace(/[\f\ue000-\uf8ff]/g, " ").replace(CITATION, (m: string, _ids: string, at: number, all: string) => {
-    const next = all.charAt(at + m.length);
-    if (/[A-Za-z0-9]/.test(next)) return m;
-    // Chinese text right after it would make a value of the two.
-    return `\f${String.fromCharCode(0xe000 + cites.push(m) - 1)}${next > "\x7f" ? "\f" : ""}`;
-  });
-  return redact(aside, { names: true, keepUrls: true }).text.replace(/\f([\ue000-\uf8ff]?)/g, (_m, c: string) => (c ? cites[c.charCodeAt(0) - 0xe000]! : ""));
-}
+const clean = (s: string) => redact(s.replace(/\f/g, " ").replace(CITATION, "\f$&"), { names: true, keepUrls: true }).text.replace(/\f/g, "");
 /** {@link clean}ed, cut to `n` characters and escaped. */
 const show = (s: string, n: number) => esc(cut(clean(s), n));
 
