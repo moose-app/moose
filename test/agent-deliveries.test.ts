@@ -353,6 +353,23 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect((await deliveries())[0].last_error).toBeNull();
   });
 
+  it.each(["thread_not_found", "message_not_found"])("runs for a text whose message was deleted meanwhile (%s)", async (error) => {
+    const p = start({ noTriage: true, agents: { one: agent() }, thread: async () => { throw slackError(error); } });
+    await p.text("Ev1", TS);
+    await until({ "agent:one": "done" });
+    expect(ran(p)).toEqual(["one"]);
+    expect((await deliveries())[0].last_error).toBeNull();
+  });
+
+  it.each([["alert.posted", {}], ["alert.resolved", { status: "resolved", refire_count: 1 }]])("does not run an agent whose reply to a deleted message could not be placed (%s)", async (event, over) => {
+    const p = start({ agents: { one: agent({ on: [{ event, channels: ["C2"] }], reply: "thread" }), two: agent({ on: [{ event }] }) }, thread: async () => { throw slackError("thread_not_found"); } });
+    await alert(p, "Ev1", TS, "C2", over);
+    await until({ "agent:one": "done", "agent:two": "done" });
+    expect(ran(p)).toEqual(["two"]);
+    expect(metric(p)).toContain(`moose_agent_deliveries_total{agent="one",event="${event}",outcome="deleted"} 1`);
+    expect(await posts()).toEqual([]);
+  });
+
   it("looks the thread up again after another error of Slack, and counts the delivery once", async () => {
     let asked = 0;
     const p = start({ agents: { one: agent({ on: RESOLVED, maxRunsPerDay: 1 }) }, thread: async () => { if (!asked++) throw slackError("internal_error"); return [{ ts: REPLY, threadTs: TS }]; } });

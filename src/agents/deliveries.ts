@@ -6,7 +6,7 @@ import { inboxRun } from "../inbox/context.js";
 import type { PgInbox } from "../inbox/pg.js";
 import { InboxWorker, type WorkerOptions } from "../inbox/worker.js";
 import { toMrkdwn } from "../integrations/mrkdwn.js";
-import type { SlackReader } from "../integrations/slack.js";
+import type { SlackMessage, SlackReader } from "../integrations/slack.js";
 import { answerBlocks } from "../router/slack-blocks.js";
 import type { RunManager } from "../runs/manager.js";
 import type { DurableEntries } from "../entries/durable.js";
@@ -138,9 +138,14 @@ export class AgentDeliveries {
     const { channel } = event;
     const end = (outcome: Outcome) => this.end(name, event.name, outcome, { event: event.key });
     if (!(await this.readable(channel))) return end("private_channel");
-    if (event.unless !== undefined && (await this.o.slack()!.thread(channel, event.threadTs))[0]?.metadata?.event_type === event.unless) return end("superseded");
+    // Undefined: the message was deleted. Asked of Slack at most once.
+    let asking: ReturnType<typeof this.threadOf> | undefined;
+    const thread = () => (asking ??= this.threadOf(channel, event.threadTs));
+    if (event.unless !== undefined && (await thread())?.[0]?.metadata?.event_type === event.unless) return end("superseded");
     if (!(await inboxRun.getStore()!.write((tx) => this.admit(tx, name, a.maxRunsPerDay, e.id)))) return end("over_limit");
-    const threadTs = event.maybeReply ? await this.rootOf(event, team, asked.keys) : event.threadTs;
+    // Its answer could not be placed.
+    if (a.reply === "thread" && !(await thread())) return end("deleted");
+    const threadTs = event.maybeReply ? await this.rootOf(event, (await thread()) ?? [], team, asked.keys) : event.threadTs;
 
     const runs = this.o.runs();
     if (!runs) throw new Error("agent runs are not started");
@@ -177,12 +182,15 @@ export class AgentDeliveries {
     }
   }
 
-  /** The thread that the event's message is in. Its session becomes the delivery's, unless it has one. */
-  private async rootOf({ channel, threadTs: ts }: PostedEvent, team: string, asked: Payload["asked"]["keys"]): Promise<string> {
-    const thread = await this.o.slack()!.thread(channel, ts).catch((err: { data?: { error?: unknown } }) => {
-      if (DELETED.has(err.data?.error)) return [];
+  private threadOf(channel: string, ts: string): Promise<SlackMessage[] | undefined> {
+    return this.o.slack()!.thread(channel, ts).catch((err: { data?: { error?: unknown } }) => {
+      if (DELETED.has(err.data?.error)) return undefined;
       throw err;
     });
+  }
+
+  /** The thread that the event's message is in. Its session becomes the delivery's, unless it has one. */
+  private async rootOf({ channel, threadTs: ts }: PostedEvent, thread: SlackMessage[], team: string, asked: Payload["asked"]["keys"]): Promise<string> {
     // Slack answers a reply's ts with the reply alone or with the whole thread, whose first message names no thread.
     const root = thread[0]?.threadTs ?? thread[0]?.ts ?? ts;
     if (root === ts) return ts;
