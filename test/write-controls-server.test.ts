@@ -113,8 +113,8 @@ ${more}`,
       out: () => out,
       tasks: async () => (await fetch(`http://127.0.0.1:${apiPort}/api/v1/tasks`, { headers: { authorization: `Bearer ${tasksKey}` } })).status,
       metrics: async () => (await fetch(`http://127.0.0.1:${apiPort}/metrics`)).text(),
-      mention: (text: string) =>
-        slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel: "C1", ts: `1.${n}`, thread_ts: "1.0" } }), "application/json"),
+      mention: (text: string, thread = "1.0") =>
+        slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel: "C1", ts: `1.${n}`, thread_ts: thread } }), "application/json"),
       alert: () =>
         slack(
           JSON.stringify({
@@ -233,6 +233,34 @@ ${more}`,
     const exited = new Promise((r) => child.once("exit", r));
     child.kill("SIGTERM");
     expect(await exited, bot.out().slice(-2000)).toBe(0);
+  }, 60_000);
+
+  it.each(["record", "off"])("keeps triage state in PostgreSQL with sessionLog.triage, and clears it (session log: %s)", async (log) => {
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    await c.query("TRUNCATE triage_firings, triage_threads, inbox_events, session_leases, sessions, session_keys, session_erasures CASCADE");
+    // Past retention: the first pass drops it.
+    await c.query("INSERT INTO triage_firings (firing, created_at) VALUES ('old', now() - interval '200 days')");
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const on = log === "off" ? "" : "sessionLog: { enabled: true, runs: record, triage: true }";
+    const triage = `inbox: { triage: true }\nmcp: { servers: [{ name: o2, url: "http://127.0.0.1:1/mcp", allowTools: [SearchSQL] }] }\nskillPacks: { dir: "${dir}", packs: [guide] }\nagent: { entries: { triage: [guide] } }\ntriage: { enabled: true, channels: [C1], burst: { enabled: false }, platforms: [{ baseUrl: "https://o2.example.com", orgs: { default: o2 } }] }\n`;
+    const bot = await start(true, `${triage}${on || "sessionLog: { enabled: true, runs: record, triage: true }"}\n`);
+    const rows = async (where: string) => (await c.query(`SELECT 1 FROM triage_firings WHERE ${where}`)).rowCount;
+    await bot.alert();
+    await expect.poll(() => rows("snapshot IS NOT NULL"), { timeout: 20_000, message: bot.out().slice(-3000) }).toBe(1);
+    await expect.poll(() => rows("firing = 'old'")).toBe(0);
+    // Switched off again, with the log: the deletion still clears the rows.
+    let ask = bot;
+    if (log === "off") {
+      bots.pop()!.kill("SIGKILL");
+      ask = await start(true, triage);
+    }
+    await ask.mention("session delete confirm", "2.0");
+    await expect.poll(() => rows("snapshot IS NOT NULL"), { timeout: 20_000, message: ask.out().slice(-3000) }).toBe(0);
+    await c.end();
   }, 60_000);
 
   it("serves the API without a model", async () => {

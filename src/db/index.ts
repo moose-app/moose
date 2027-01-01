@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 import type { Logger } from "pino";
 import { pendingMigrations } from "./migrate.js";
@@ -70,6 +71,7 @@ export class Database implements Transactor {
   private retry: NodeJS.Timeout | undefined;
   private closed = false;
   private errors = { unavailable: 0, query: 0 };
+  private open = new AsyncLocalStorage<PgTx>();
 
   constructor(private o: DatabaseOptions) {
     this.pool = new pg.Pool({
@@ -102,8 +104,14 @@ export class Database implements Transactor {
   async transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     return inTransaction(this, async () => {
       if (!this.ready) await this.checkSchema();
-      return this.run(fn);
+      return this.run((tx) => this.open.run(tx as PgTx, () => fn(tx)));
     });
+  }
+
+  /** The transaction the caller is inside, for one who must not take a second connection. */
+  joined(): Tx | undefined {
+    const tx = this.open.getStore();
+    return tx && !tx.done ? tx : undefined;
   }
 
   async close(): Promise<void> {

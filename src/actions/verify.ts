@@ -161,6 +161,8 @@ function groupsFor(groups: Record<string, string>[], t: Target): { judged: Recor
 export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restartedAt: number, target: Target): Promise<AlertCheck> {
   const unknown = (detail: string): AlertCheck => ({ status: "unknown", detail });
   if (!SAFE_ID.test(alert.alertId)) return unknown("its rule cannot be named");
+  // A query for it finds nothing, and leaving the label out widens the group: neither says it is clear.
+  if (alert.groups.some((g) => Object.values(g).some((v) => v.includes(REDACTED)))) return unknown("a group label is redacted, so Moose cannot query it");
   const { judged: groups, own } = groupsFor(alert.groups.length ? alert.groups : [{}], target);
   const rule = await call(o, "tools_call", { tool: "GetAlert", args: { alert_id: alert.alertId }, detail: "full" });
   const q = rule?.query_condition as Obj | undefined;

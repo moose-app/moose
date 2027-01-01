@@ -7,7 +7,7 @@ import { reviewJobSpecSchema } from "../job-queue/protocol.js";
 import { jobEnded } from "../job-queue/queue.js";
 import { SessionLog } from "../sessions/log.js";
 import { Places, type PlacesOptions } from "../sessions/places.js";
-import type { Transactor } from "../store/index.js";
+import type { Transactor, Tx } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 
 /** What a review and a command job have in common, of any version. */
@@ -20,6 +20,8 @@ export function createSessionLog(o: PlacesOptions & {
   /** Config validation has made sure of it. */
   db: Transactor | undefined;
   log: Pick<Logger, "info" | "warn">;
+  /** What else a deletion clears (SessionLog's `onErase`). */
+  onErase?: (tx: Tx, keys: string[]) => Promise<void>;
 }): SessionLog | undefined {
   const { cfg, db, log } = o;
   if (!cfg.sessionLog.enabled || !db) return undefined;
@@ -47,7 +49,10 @@ export function createSessionLog(o: PlacesOptions & {
       kinds: [...(cfg.codeChanges ? (["code"] as const) : []), ...(cfg.review && cfg.review.mode !== "off" ? (["review", "command"] as const) : [])],
       wake: (tx, job) => jobEnded(inbox, tx, job),
     },
-    onErase: (tx, keys) => late.drop(tx, keys),
+    onErase: async (tx, keys) => {
+      await late.drop(tx, keys);
+      await o.onErase?.(tx, keys);
+    },
     runs: cfg.sessionLog.runs,
   });
 }
