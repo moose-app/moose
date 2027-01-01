@@ -174,7 +174,7 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
       for (const v of [`main-${short}`, `${short}-12345`, `test-${short}-12345`, `v1.2.0-4-g${short}`, `V9.9.9_${short.toUpperCase()}`, `v9.9.9-${ids.second}@sha256:${"a".repeat(64)}`]) expect(await version(v), v).toEqual({ commit: ids.second, version: v });
       await expect(version(`${ids.first!.slice(0, 8)}-${short}`)).rejects.toThrow(/may mean 2 commits/);
       // A branch that reverts or picks a commit, one that is not mirrored yet, changes that no commit has, dates.
-      for (const v of [`revert-${short}`, `cherry-pick-${short}`, `revert-${short}-abcdef01-12345`, `abcdef01-${short}`, `v1.2.0-4-g${short}-dirty`, "main-20270101", "main-12345"]) expect(await code(version(v)), v).toBe("no_version");
+      for (const v of [`revert-${short}`, `cherry-pick-${short}`, `revert-${short}-abcdef01-12345`, `abcdef01-${short}`, `v1.2.0-4-g${short}-dirty`, `${short}-dirty-12345`, `backport-${short}-12345`, `cherrypick_${short}`, "main-20270101", "main-12345"]) expect(await code(version(v)), v).toBe("no_version");
       expect(await version(`revert-${ids.first!.slice(0, 8)}-${short}-12345`)).toMatchObject({ commit: ids.second });
       expect(await version("1.0.0")).toMatchObject({ commit: ids.first });
     });
