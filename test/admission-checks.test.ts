@@ -13,7 +13,7 @@ import { AdmissionRequest } from "../src/admission/schema.js";
 import { RedisAdmissionState, Tripwire } from "../src/admission/state.js";
 import { loadConfig } from "../src/config/index.js";
 import { McpGuard } from "../src/guardrails/tools.js";
-import { firingKey } from "../src/triage/event.js";
+import { firingKey, parseAlertEvent } from "../src/triage/event.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/admission/${name}`, import.meta.url), "utf8");
@@ -214,6 +214,22 @@ describe("duplicate check", () => {
     await ask(req, decide); // the send a repeat is measured from
     const out = await ask(req, decide);
     expect(out.results.filter((r) => r.verdict === "suppress").map((r) => [r.group_key, r.reason])).toEqual([[g.group_key, "duplicate"]]);
+  });
+});
+
+describe("duplicate check of a key that cannot be stored", () => {
+  it.each([["a NUL", "\u0000"], ["half an emoji", "\ud83d"]])("hits a firing triage reported, its group key holding %s", async (_, bad) => {
+    const base = multi();
+    const g = { ...base.groups[3]!, group_key: `pod=p${bad}` };
+    const req = { ...base, alert: { ...base.alert, id: `id${bad}` }, groups: [g] };
+    const triage = new MemoryTriageState();
+    // As triage claims it, from the alert's metadata.
+    const seen = parseAlertEvent({ type: "message_metadata_posted", channel_id: "C1", message_ts: "1.1", metadata: { event_type: "o2_alert", event_payload: { v: 1, org: req.org, alert_id: req.alert.id, alert_name: "n", group_key: g.group_key, firing_started_at: g.firing_started_at, status: "firing", base_url: "https://o2.example.com" } } })!;
+    await triage.join(firingKey(seen), { channel: "C1", ts: "1.1" });
+    const { hub } = fakeHub(() => '{"hits":[]}');
+    const decide = decider(history(hub), cfgFor(), { triage });
+    await ask(req, decide); // the send a repeat is measured from
+    expect((await ask(req, decide)).results.map((r) => [r.verdict, r.reason])).toEqual([["suppress", "duplicate"]]);
   });
 });
 
