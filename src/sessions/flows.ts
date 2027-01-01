@@ -333,7 +333,8 @@ export class FlowQuery {
         if ("thread" in asked) for (const r of rows) unseen.add(statusOf(r));
         continue;
       }
-      const steps = seen.map((r) => this.step(untold(r) ? { ...r, error: null } : r, read));
+      // What is kept of a subject has its newest place: the error may be from another.
+      const steps = seen.map((r) => this.step(untold(r) || read.subjects.has(r.id) ? { ...r, error: null } : r, read));
       const hidden = new Set(rows.filter((r) => !seen.includes(r)).map(statusOf));
       const all = new Set([...steps.map((s) => s.status), ...hidden]);
       const tickets = new Set(seen.flatMap((r) => (r.table === "tickets" ? r.id : (r.ticket_id ?? []))));

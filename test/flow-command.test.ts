@@ -380,6 +380,15 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await say(`flow ${hidden}`)).toContain(NONE);
   });
 
+  it("shows no error of a delivery about a subject, which may be from another place", async () => {
+    const f = await event({ payload: { alert: { channel: "CPRIVATE", ts: PTS }, team: "T1" } });
+    await delivery(f, "noter", "30 minutes", { kind: "agent.subject:noter", state: "dead", last_error: "PRIVATE-ERROR", payload: { event: { name: "run.completed" }, team: "T1", subject: "s1" } });
+    await insert("agent_subjects", { agent: "noter", subject: "s1", given: { event: { channel: "C1", threadTs: TS }, team: "T1", keys: [] } });
+    const text = await say(`flow ${f}`);
+    expect(text).toContain("agent noter: *stuck*, dead");
+    expect(text).not.toContain("PRIVATE-ERROR");
+  });
+
   it("lists a flow for its delivery about a subject of the thread", async () => {
     const f = randomUUID();
     await delivery(f, "noter", "30 minutes", { kind: "agent.subject:noter", payload: { event: { name: "run.completed" }, team: "T1", subject: "s1" } });
