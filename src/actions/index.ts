@@ -91,7 +91,7 @@ export function createActions(o: {
   if (types.some((t) => t.run.by === "executor")) throw new Error("only restarts have an executor");
   const routes = { ...o.cfg.routes, ...o.agents };
   checkRoutes(routes, all);
-  if (types.length) o.writeControls?.service.register(types.map((t) => ({ name: t.name, bot: t.run.by === "bot" })));
+  if (types.length) o.writeControls?.service.register(types.map((t) => ({ name: t.name, bot: t.run.by === "bot" || t.run.by === "queue" })));
   const restarts = Object.keys(o.cfg.actions.clusters).length > 0;
   if (!restarts && !types.length) return undefined;
   const needsCatalog = restarts || types.some((t) => t.approvers.from === "catalog");

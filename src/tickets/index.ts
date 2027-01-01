@@ -72,10 +72,10 @@ export class Tickets {
     await this.store.lock(tx, source);
   }
 
-  /** The issue asked for under this key, its row locked; see \`request\` for the order of locks. */
-  async find(tx: Tx, source: string, key: string): Promise<{ id: string; state: TicketState; issue?: Issue } | undefined> {
+  /** The issue asked for under this key, its row locked; see `request` for the order of locks. `settled`: its outcome is recorded. */
+  async find(tx: Tx, source: string, key: string): Promise<{ id: string; state: TicketState; settled: boolean; issue?: Issue } | undefined> {
     const row = await this.store.find(tx, source, key, DAY_MS);
-    return row && { id: row.id, state: row.state, ...(row.issueKey && { issue: { id: row.issueId!, key: row.issueKey } }) };
+    return row && { id: row.id, state: row.state, settled: row.settled, ...(row.issueKey && { issue: { id: row.issueId!, key: row.issueKey } }) };
   }
 
   /**

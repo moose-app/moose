@@ -67,7 +67,7 @@ const UNSURE = new Set(["internal_error", "fatal_error", "request_timeout", "ser
 const BAD_BLOCKS = new Set(["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "msg_too_long"]);
 const RATE_LIMITED = new Set(["ratelimited", "rate_limited", "message_limit_exceeded"]);
 /** Errors that trying again cannot mend. Any other (a token being rotated, a workspace moving) is retried. */
-const PERMANENT = new Set([
+export const PERMANENT = new Set([
   ...BAD_BLOCKS,
   "channel_not_found",
   "is_archived",
@@ -85,7 +85,7 @@ const PERMANENT = new Set([
   "restricted_action_non_threadable_channel",
 ]);
 
-const platformError = (err: unknown): string | undefined => {
+export const platformError = (err: unknown): string | undefined => {
   const e = err as { code?: unknown; data?: { error?: unknown } };
   return e.code === "slack_webapi_platform_error" && typeof e.data?.error === "string" ? e.data.error : undefined;
 };

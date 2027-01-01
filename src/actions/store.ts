@@ -96,12 +96,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Later, a rollout since the proposal would pass for the proposed version.
 const VERSION_DUE = "created_at > clock_timestamp() - interval '2 minutes'";
 
-const LAPSED = "state IN ('pending', 'approved') AND expires_at <= clock_timestamp()";
+// What nobody approved (`auto`) does not expire: it waits until nothing holds it.
+const TIMELY = "(expires_at > clock_timestamp() OR (state = 'approved' AND approver IS NULL))";
+const LAPSED = `state IN ('pending', 'approved') AND NOT ${TIMELY}`;
 const LOST = "state = 'executing' AND claimed_at <= clock_timestamp() - make_interval(secs => $1)";
 
 // Generic actions have no namespace or name: NULL in the table, so the restart's lock index leaves them alone.
 const COLUMNS = `id, type, cluster, coalesce(namespace, '') AS namespace, coalesce(name, '') AS name, route, params, targets, production, choice, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
-  thread_ts AS "threadTs", run_call AS "runCall", flow_id AS "flowId", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
+  thread_ts AS "threadTs", run_call AS "runCall", flow_id AS "flowId", created_at AS "createdAt", expires_at AS "expiresAt", NOT ${TIMELY} AS expired, state,
   card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor, target_version AS version, ${VERSION_DUE} AS "versionDue"`;
 
 export type NewAction = Pick<Action, "type" | "cluster" | "namespace" | "name" | "route" | "params" | "targets" | "production" | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs" | "runCall">;
@@ -165,7 +167,7 @@ export class PgActions {
   async sameTarget(tx: Tx, a: Action): Promise<Action[]> {
     const { rows } = await pgTx(tx).query<Action>(
       `SELECT ${COLUMNS} FROM actions WHERE targets && $1 AND id <> $2
-         AND (state IN ('executing', 'unknown') OR (state IN ('pending', 'approved') AND expires_at > clock_timestamp())) ORDER BY created_at`,
+         AND (state IN ('executing', 'unknown') OR (state IN ('pending', 'approved') AND ${TIMELY})) ORDER BY created_at`,
       [a.targets, a.id],
     );
     return rows;
@@ -179,7 +181,7 @@ export class PgActions {
   /** An action of the same parameters in the same thread that has yet to end: pending, approved or running. */
   async open(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel" | "threadTs">): Promise<Action | undefined> {
     const { rows } = await pgTx(tx).query<Action>(
-      `SELECT ${COLUMNS} FROM actions WHERE (state IN ('executing', 'waiting') OR (state IN ('pending', 'approved') AND expires_at > clock_timestamp()))
+      `SELECT ${COLUMNS} FROM actions WHERE (state IN ('executing', 'waiting') OR (state IN ('pending', 'approved') AND ${TIMELY}))
          AND params_hash = $1 AND channel = $2 AND thread_ts IS NOT DISTINCT FROM $3 ORDER BY created_at DESC LIMIT 1`,
       [a.paramsHash, a.channel, a.threadTs],
     );

@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import { CHANGED, LEASE_MS, NO_VERSION, UNRECORDED } from "../action-executor/protocol.js";
 import type { ActionsConfig } from "../config/actions.js";
 import { redact } from "../integrations/redact.js";
+import { PERMANENT, platformError } from "../replies/slack.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { WriteControls, WriteDecision, WriteTarget } from "../store/write-controls.js";
 import { Refused, type WriteControlService } from "../write-controls/service.js";
@@ -9,7 +10,7 @@ import { cause, inFlow } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { sessionKey } from "../store/sessions.js";
-import { factsText, mention, optionKey, quoted, renderCard, who, type Card, type CardView } from "./card.js";
+import { factsText, MAX_FACTS, mention, optionKey, quoted, renderCard, who, type Card, type CardView } from "./card.js";
 import { restartType, Retry, typedHash, type ActionType, type Mode, type Queued, type Result } from "./types.js";
 import { poll, type Poller } from "../db/poll.js";
 import { stepsOf, type WriteStep } from "./steps.js";
@@ -41,6 +42,22 @@ class Dropped extends Error {
     super(reason);
   }
 }
+
+/** Slack's refusals to post or rewrite a card that no later try can mend. */
+const GONE = new Set([...PERMANENT, "message_not_found", "cant_update_message", "edit_window_closed"]);
+const never = (err: unknown): boolean => GONE.has(platformError(err) ?? "");
+
+/**
+ * Whether redaction would change a string of the parameters, alone or by the name it stands under. Not of their JSON:
+ * there an escaped newline or quote runs on into a value.
+ */
+const holdsSecret = (v: unknown, name = ""): boolean => {
+  const changed = (s: string) => redact(s).text !== s;
+  if (typeof v === "string") return changed(v) || changed(`${name}: ${v}`);
+  // An argv splits a flag from its value.
+  if (Array.isArray(v)) return v.some((x) => holdsSecret(x, name)) || (v.every((x) => typeof x === "string") && changed(v.join(" ")));
+  return !!v && typeof v === "object" && Object.entries(v).some(([k, x]) => changed(k) || holdsSecret(x, k));
+};
 
 export interface Cards {
   /** Returns the message's ts. */
@@ -155,8 +172,12 @@ export class ActionService {
     this.timer.unref();
     if (this.botTypes().length || this.queueTypes().length) {
       this.bot = poll("bot actions", BOT_MS, async (stopped) => {
-        while (!stopped() && (await this.runOne()));
-        while (!stopped() && (await this.runQueued()));
+        // In turns: a queue that fails slowly is due again before it is drained.
+        while (!stopped()) {
+          const bot = await this.runOne();
+          const queued = !stopped() && (await this.runQueued());
+          if (!bot && !queued) break;
+        }
       }, this.o.log);
     }
   }
@@ -246,11 +267,11 @@ export class ActionService {
     const parsed = type.params.safeParse(p.params);
     if (!parsed.success) return refuse(`those are not the parameters of ${p.type}`);
     const json = JSON.stringify(parsed.data);
-    if (redact(json).text !== json) return refuse("its parameters hold what looks like a secret");
+    if (holdsSecret(parsed.data)) return refuse("its parameters hold what looks like a secret");
     const params = JSON.parse(json) as Json;
     const scope = type.scope(parsed.data);
     const card = type.card(parsed.data);
-    if (factsText(card).length > 3000) return refuse("its facts do not fit on a card");
+    if (factsText(card).length > MAX_FACTS) return refuse("its facts do not fit on a card");
     const mode = this.modeOf(p.route, type);
     if (mode !== "ask" && !type.unattended) return refuse(`${type.name} needs a person's approval`);
     if (mode === "auto" && scope.production) return refuse("a production action is never done without a person");
@@ -299,6 +320,9 @@ export class ActionService {
       // First: it holds the sessions of what is handled and of the thread, for all that follows.
       if (!asked) await log?.hold(tx, keys);
       else if (log && !(await log.asked(tx, { ...asked, keys }))) return { refused: "this thread's stored content was deleted after that was asked" };
+      // A call made again after a lost Pod returns what it made the first time: nothing below may refuse it.
+      const made = runCall ? await this.store.byRunCall(tx, runCall) : undefined;
+      if (made) return { action: made, existing: true };
       const gone = await accept?.(tx);
       if (gone) return { refused: gone };
       // A stop holds what nobody approves; \`shadow\` writes nothing.
@@ -309,7 +333,7 @@ export class ActionService {
         if (!decision.allowed && decision.by !== "freeze") return { refused: decision.reason };
       }
       await this.store.lockProposal(tx, fields);
-      // A call made again after a lost Pod returns what it made the first time, whatever its state.
+      // Again under the lock: the same call may be under way elsewhere.
       const prior = runCall ? await this.store.byRunCall(tx, runCall) : undefined;
       if (prior) return { action: prior, existing: true };
       const open = await this.store.open(tx, fields);
@@ -334,7 +358,7 @@ export class ActionService {
     // \`shadow\` says nothing; the queue's worker posts the card of an \`auto\` action.
     if (mode !== "ask") return { ok: true, action: made.action, existing: made.existing };
     const posted = await this.post(made.action.id);
-    if (posted === "failed") return { ok: false, message: `I could not post the card of action \`${made.action.id}\`, so it is void. Ask again.` };
+    if (posted === "failed" || posted === "never") return { ok: false, message: `I could not post the card of action \`${made.action.id}\`, so it is void. Ask again.` };
     return { ok: true, action: made.action, existing: made.existing, ...(posted === "posting" && { posting: true }) };
   }
 
@@ -477,7 +501,11 @@ export class ActionService {
     if (!known) return no("There is no such action.");
     const may = await this.mayAnswer(user, known);
     // Where the approvers cannot answer, an SRE frees the lock.
-    if (!may && !(this.o.auditors.includes(user) && (await this.orphaned(known)))) return no(`Only ${this.approversText(known)} can resolve this.`);
+    if (!may && !(this.o.auditors.includes(user) && (await this.orphaned(known)))) {
+      // Where nobody is named, an SRE can.
+      const sres = this.lists(known)?.length === 0 && this.o.auditors.length ? `the SREs ${this.o.auditors.map(mention).join(" ")}` : undefined;
+      return no(`Only ${sres ?? this.approversText(known)} can resolve this.`);
+    }
     if (!reason.trim()) return no("Say what you checked: `reason=<text>`.");
     const answer = await this.o.db.transaction(async (tx): Promise<Answer> => {
       const step = await this.steps(tx, [id]);
@@ -545,9 +573,10 @@ export class ActionService {
     await inFlow(a, async () => {
       try {
         if (a.state === "approved") await this.queue(a);
-        else if ((await this.post(a.id)) === "posted") {
-          await this.show(a.id);
-          await this.o.db.transaction((tx) => this.store.settled(tx, a.id, a.lease));
+        else {
+          // Due again until its card is written, or never can be.
+          const posted = await this.post(a.id);
+          if (posted === "never" || (posted === "posted" && (await this.show(a.id)))) await this.o.db.transaction((tx) => this.store.settled(tx, a.id, a.lease));
         }
       } catch (err) {
         this.o.log.error({ err, actionId: a.id }, "queued action not run; tried again");
@@ -577,7 +606,7 @@ export class ActionService {
     if (a.approver) {
       const may = await this.mayAnswer(a.approver, a);
       if (may === false) return drop("its approver may no longer approve it");
-      if (may === undefined) return;
+      if (may === undefined) return this.hold(a, "the user groups of its approvers could not be read, so its approver was not confirmed");
     }
     try {
       const commit = await run.prepare(parsed.data, a.id);
@@ -598,16 +627,22 @@ export class ActionService {
     } catch (err) {
       if (err instanceof Retry) return this.o.db.transaction((tx) => this.store.due(tx, a.id));
       if (err instanceof Dropped && !err.held) return drop(err.message);
-      if (err instanceof Dropped) {
-        await this.o.db.transaction(async (tx) => {
-          const step = await this.steps(tx, [a.id]);
-          if ((await this.store.lastStep(tx, a.id))?.event !== "held") await step(a, "held", "bot", err.message);
-        });
-      } else this.o.log.warn({ err, actionId: a.id }, "queued action could not run; tried again");
+      if (err instanceof Dropped) return this.hold(a, err.message);
+      this.o.log.warn({ err, actionId: a.id }, "queued action could not run; tried again");
       // So the thread learns that it waits.
       await this.post(a.id);
       await this.show(a.id);
     }
+  }
+
+  /** Records why a queue's action waits, once, and says so on its card. */
+  private async hold(a: Action, why: string): Promise<void> {
+    await this.o.db.transaction(async (tx) => {
+      const step = await this.steps(tx, [a.id]);
+      if ((await this.store.lastStep(tx, a.id))?.event !== "held") await step(a, "held", "bot", why);
+    });
+    await this.post(a.id);
+    await this.show(a.id);
   }
 
   /**
@@ -858,7 +893,8 @@ export class ActionService {
   private approversText(a: Action, bold = (s: string) => s): string {
     const type = this.types.get(a.type);
     const lists = this.lists(a);
-    if (!type || !lists?.length) return `nobody (${NO_LONGER})`;
+    if (!type || !lists) return `nobody (${NO_LONGER})`;
+    if (!lists.length) return "nobody (its route names no approvers)";
     const catalog = `an owner or on-call of ${bold(a.service)}`;
     if (type.approvers.from === "fixed") return lists[0]!.map(mention).join(" ");
     const named = this.named(a);
@@ -969,9 +1005,9 @@ export class ActionService {
 
   /**
    * Rewrites a posted card, and again while the record moves under it, so an older render landing late does not stay.
-   * Best effort: the record is what counts.
+   * Best effort: the record is what counts. False when a later try may still write it.
    */
-  private async show(id: string): Promise<void> {
+  private async show(id: string): Promise<boolean> {
     let known: Action | undefined;
     try {
       let { a, card } = await this.render(id);
@@ -980,20 +1016,22 @@ export class ActionService {
       for (let i = 0; a.cardTs && card && i < 3; i++) {
         await this.o.cards.update(a.channel, a.cardTs, card);
         const next = await this.render(id);
-        if (JSON.stringify(next.card) === JSON.stringify(card)) return;
+        if (JSON.stringify(next.card) === JSON.stringify(card)) return true;
         ({ a, card } = next);
       }
+      return !(a.cardTs && card);
     } catch (err) {
       const say = () => this.o.log.error({ err, actionId: id }, "action card not shown");
       known ? inFlow(known, say) : say();
+      return never(err);
     }
   }
 
   /**
    * Posts the card unless it is posted or another request is posting it. One that cannot be posted or recorded voids the
-   * action, so asking again starts over instead of leaving a proposal nobody can see.
+   * action, so asking again starts over instead of leaving a proposal nobody can see. `never`: Slack will not take it.
    */
-  private async post(id: string): Promise<"posted" | "posting" | "failed"> {
+  private async post(id: string): Promise<"posted" | "posting" | "failed" | "never"> {
     const claim = await this.o.db.transaction(async (tx) => ({ mine: await this.store.claimCard(tx, id), a: (await this.store.get(tx, id))! }));
     if (!claim.mine) return claim.a.cardTs ? "posted" : "posting";
     let card: Card;
@@ -1004,7 +1042,7 @@ export class ActionService {
     } catch (err) {
       this.o.log.error({ err, actionId: id }, "action card not posted");
       await this.voidPending(id);
-      return "failed";
+      return never(err) ? "never" : "failed";
     }
     try {
       await this.o.db.transaction((tx) => this.store.setCard(tx, id, ts));

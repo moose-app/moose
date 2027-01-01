@@ -51,7 +51,7 @@ export class WriteControlService {
 
   constructor(private o: ServiceOptions) {}
 
-  /** The action types features registered: a stop may name them. `bot`: the bot runs it, as a write. */
+  /** The action types features registered: a stop may name them. `bot`: the bot runs or queues it, as a write. */
   register(types: readonly { name: string; bot: boolean }[]): void {
     this.registered = [...types];
   }

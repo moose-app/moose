@@ -48,8 +48,8 @@ export class PgTickets {
   }
 
   async find(tx: Tx, source: string, key: string, askAgainMs: number) {
-    const { rows } = await pgTx(tx).query<{ id: string; state: TicketState; issueId: string | null; issueKey: string | null; again: boolean }>(
-      `SELECT id, state, issue_id AS "issueId", issue_key AS "issueKey",
+    const { rows } = await pgTx(tx).query<{ id: string; state: TicketState; issueId: string | null; issueKey: string | null; settled: boolean; again: boolean }>(
+      `SELECT id, state, issue_id AS "issueId", issue_key AS "issueKey", settled_at IS NOT NULL AS settled,
          state = 'failed' OR (state = 'unknown' AND settled_at IS NOT NULL AND settled_at < clock_timestamp() - make_interval(secs => $3)) AS again
        FROM tickets WHERE source = $1 AND key_hash = $2 FOR UPDATE`,
       [source, hash(key), secs(askAgainMs)],

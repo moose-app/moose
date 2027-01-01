@@ -86,8 +86,11 @@ A model gives the summary (at most 200 characters) and the description (2,000). 
 
 - `requires` names a pack, its digest and the start of a command's arguments. The latest such command of the run must have exited with 0 and printed `{"check":"passed","event":"<event id>"}` as its last line.
 - One key gets one issue. While it is open, a further proposal adds a comment, at most one a day. Closed with a resolution of `again.fixedResolutions` over a day ago: a new issue that names the old one. Closed otherwise, gone or not visible: nothing for `again.declinedDays` (90).
-- `maxPerDay` (default 1) counts the agent's issues of the last 24 hours and those that wait.
-- A `writes` stop holds an `auto` ticket until the resume; it voids an approval given before it. What is already waiting for Jira is held either way.
+- `maxPerDay` (default 1) counts the issues the agent asked for in the last 24 hours and those that wait; one it only joined counts for the agent that asked.
+- A `writes` stop holds an `auto` ticket until the resume, and an unreadable Jira until it answers: it does not expire. To drop held ones, set the mode to `shadow`.
+- A `writes` stop voids an approval given before it. What is already waiting for Jira, issues and comments, is held.
+- A stop scoped to `action=create_ticket` or `action=ticket` is the same stop: it holds all of the above and every other Jira write.
+- A change freeze holds no ticket, and nor does `stop actions` (the default level): its reply says so. Use `stop writes`.
 - The issue is created by [`src/tickets/`](design/032-ticket-driven-fixes.md), which finds it again after a lost answer. A comment goes through the reply outbox; one that fails is logged there and not reported to the thread.
 
 ## Propose

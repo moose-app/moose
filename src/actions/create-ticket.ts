@@ -9,8 +9,9 @@ import type { Json, Transactor, Tx } from "../store/index.js";
 import type { ReplyOutbox } from "../store/replies.js";
 import type { OnSettled, Tickets } from "../tickets/index.js";
 import { rulePart } from "../tickets/patterns.js";
+import { factsText, MAX_FACTS } from "./card.js";
 import type { ActionService, Proposed } from "./service.js";
-import { Retry, type ActionType, type Queued } from "./types.js";
+import { Retry, type ActionCard, type ActionType, type Queued } from "./types.js";
 
 // The action type `create_ticket` (docs/design/034-platform-boundaries.md §5). A model gives the text; code gives the
 // project, the labels, the key and the limits. One issue per key, then at most one comment a day.
@@ -55,6 +56,18 @@ interface KeyRow {
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const KEY = `SELECT generation, commented_at AS "commentedAt", declined_at AS "declinedAt" FROM ticket_keys WHERE key_hash = $1`;
 
+const card = (p: TicketParams): ActionCard => ({
+  title: "Create a Jira ticket",
+  subject: p.project,
+  facts: [
+    ["Summary", p.summary],
+    ["Description", p.description],
+    ["Labels", p.labels.join(", ") || "none"],
+    ["About", p.about],
+  ],
+  summary: `Create a ticket in ${p.project}: ${p.summary}`,
+});
+
 export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> {
   // src/tickets/ gets the sum; each agent's own limit is counted from its actions.
   const total = Object.values(d.agents).reduce((n, s) => n + s.maxPerDay, 0);
@@ -81,7 +94,7 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
 
       let generation = key.generation;
       // It ends with that ticket, so this thread learns what became of it.
-      if (ticket?.state === "pending" || ticket?.state === "creating") return { state: "waiting", ticketId: ticket.id, detail: "a ticket for this is being filed already" };
+      if (ticket?.state === "pending" || ticket?.state === "creating" || (ticket?.state === "unknown" && !ticket.settled)) return { state: "waiting", ticketId: ticket.id, detail: "a ticket for this is being filed already" };
       if (ticket?.state === "created") {
         const known = ticket.issue!;
         const old = known.key;
@@ -110,7 +123,9 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
       const { rows } = await db.query<{ n: number }>(
         `SELECT count(DISTINCT t.id)::int AS n FROM actions a JOIN tickets t ON t.id = a.ticket_id
          WHERE a.type = 'create_ticket' AND a.route = $1 AND a.state IN ('waiting', 'succeeded', 'unknown')
-           AND (t.state IN ('pending', 'creating') OR (t.state IN ('unknown', 'created') AND t.called_at > clock_timestamp() - interval '1 day'))`,
+           AND (t.state IN ('pending', 'creating') OR (t.state IN ('unknown', 'created') AND t.called_at > clock_timestamp() - interval '1 day'))
+           -- Not the actions that only joined a ticket: their step says so.
+           AND EXISTS (SELECT 1 FROM action_audit u WHERE u.action_id = a.id AND u.event = 'claimed' AND u.detail IS NULL)`,
         [p.agent],
       );
       const over: Queued = { state: "failed", detail: `nothing was filed: the agent is at its maxPerDay (${s.maxPerDay})` };
@@ -137,17 +152,7 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
     approvers: { from: "route" },
     unattended: true,
     ...(d.accept && { accept: d.accept }),
-    card: (p) => ({
-      title: "Create a Jira ticket",
-      subject: p.project,
-      facts: [
-        ["Summary", p.summary],
-        ["Description", p.description],
-        ["Labels", p.labels.join(", ") || "none"],
-        ["About", p.about],
-      ],
-      summary: `Create a ticket in ${p.project}: ${p.summary}`,
-    }),
+    card,
     run: { by: "queue", prepare },
   };
 }
@@ -207,7 +212,8 @@ export function unmet(requires: CreateTicketSettings["requires"], commands: read
 /** One key per rule, else per alert. Only code's fields: no model names any of them. */
 export function ticketKey(about: string, rules: CreateTicketSettings["key"]["rules"], event: TicketEvent): string | undefined {
   const a = event.alert;
-  if (!a) return event.subject ? JSON.stringify([about, "subject", event.subject]) : undefined;
+  // A subject is an object here, so that it equals no key of a rule or an alert.
+  if (!a) return event.subject ? JSON.stringify([about, { subject: event.subject }]) : undefined;
   for (const r of rules) {
     if ((r.platform && r.platform !== a.baseUrl) || !r.orgs.includes(a.org)) continue;
     for (const pattern of r.names) {
@@ -249,5 +255,7 @@ export async function proposeTicket(service: ActionService, o: TicketProposal): 
   const shown = redact(key).text;
   const about = shown === key ? key : `${shown}#${hash(key).slice(0, 8)}`;
   const p: TicketParams = { agent: o.agent, event: o.event.id, about, project: o.settings.project, labels: o.settings.labels, summary, description };
+  const over = factsText(card(p)).length - MAX_FACTS;
+  if (over > 0) return refuse(`its text does not fit on a card: shorten the description by ${over} characters or more (\`<\`, \`>\` and \`&\` each count as several)`);
   return service.proposeAction({ type: CREATE_TICKET, params: p, route: o.agent, requester: o.agent, reason: summary, channel: o.channel, threadTs: o.threadTs, runCall: o.runCall });
 }

@@ -28,11 +28,14 @@ const oneLine = (s: string) => visible(s.replace(/\s+/g, " ").trim()).replace(/`
 /** Untrusted text as one code span, so it cannot draw lines or links of its own. */
 export const quoted = (s: string, n: number): string => `\`${esc(cut(oneLine(s), n))}\``;
 const at = (d: Date) => `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", text: cut(text, 3000) } });
+const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", text: cut(text, MAX_FACTS) } });
 const context = (text: string) => ({ type: "context", elements: [{ type: "mrkdwn", text: cut(text, 2000) }] });
 
 /** What a button carries of its option: a Pod that lists the options in another order still records the one clicked. */
 export const optionKey = (value: string): string => createHash("sha256").update(value).digest("hex").slice(0, 16);
+
+/** As much as a card's section holds. */
+export const MAX_FACTS = 3000;
 
 /** The facts, uncut: a proposal whose facts do not fit is refused, since what is not shown cannot be approved. */
 export const factsText = (c: ActionCard): string =>
@@ -52,8 +55,8 @@ function status(a: Action, v: CardView): string {
         : `:raised_hand: Awaiting ${v.by === "nobody" ? "an answer from" : "approval by"} ${v.approvers}. Expires ${at(a.expiresAt)}.`;
     case "approved":
       return a.expired
-        ? `:hourglass: Approved by ${by}, expired before it ran. Propose it again if it is still needed.`
-        : `:white_check_mark:${approved} Not run yet${v.by === "executor" ? ": waiting for the cluster's executor" : ""}. Expires ${at(a.expiresAt)}.`;
+        ? `:hourglass:${by ? ` Approved by ${by}, expired` : " Expired"} before it ran. Propose it again if it is still needed.`
+        : `:white_check_mark:${approved} Not run yet${v.by === "executor" ? ": waiting for the cluster's executor" : ""}.${a.approver ? ` Expires ${at(a.expiresAt)}.` : ""}`;
     case "rejected":
       return `:x: Rejected by ${by}.`;
     case "expired":
