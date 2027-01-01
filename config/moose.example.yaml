@@ -140,6 +140,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   disk-notes:
 #     description: Notes what filled the disk
 #     on: [{ event: alert.posted, where: { alert.name: DiskFull }, channels: [C0123456789] }]   # or alert.resolved
+#                                 # delayMinutes: 10 waits first (5 minutes to 14 days)
 #     packs: [disk-notes]
 #     maxRunsPerDay: 100          # over all Pods; what is over it is dropped
 #     mcp: []                     # names in mcp.servers

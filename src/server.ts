@@ -3,7 +3,8 @@ import { webApi } from "@slack/bolt";
 import type { Logger } from "pino";
 import { createActions, type ActionSlack } from "./actions/index.js";
 import { createActionQueue } from "./entries/action-queue.js";
-import { AgentDeliveries } from "./agents/deliveries.js";
+import { AGENT_TIMER, AgentDeliveries } from "./agents/deliveries.js";
+import { subjectRecords } from "./agents/subjects.js";
 import { outputIssues } from "./agents/outputs.js";
 import type { Extension } from "./app/extension.js";
 import { createA2a } from "./a2a/index.js";
@@ -43,7 +44,7 @@ import { createSessionLog } from "./app/session-log.js";
 import { runRecords } from "./sessions/log.js";
 import { renderSessionLogMetrics } from "./sessions/metrics.js";
 import { startRetention } from "./sessions/retention.js";
-import { createTimerWorker } from "./timers/index.js";
+import { createTimerWorker, firedElsewhere, TIMER_EVENT, type TimerHandler } from "./timers/index.js";
 import { PgTimers } from "./timers/store.js";
 import { createGithubEntry, GITHUB_EVENT, type GithubEntry } from "./entries/github.js";
 import { createGitlabEntry, GITLAB_EVENT, type GitlabEntry } from "./entries/gitlab.js";
@@ -219,7 +220,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords), startRetention(database, log, runRecords)];
+  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords), startRetention(database, log, runRecords), startRetention(database, log, subjectRecords)];
   opened.push(() => retention?.forEach((r) => r.stop()));
   // Private network connectors (docs/design/027): a GitLab behind one is called through it, with its token.
   const connectors =
@@ -280,10 +281,13 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   let githubReconciler: Poller | undefined;
   // Started once the handlers are registered; declared here for a shutdown that arrives first.
   let timers: Poller | undefined;
+  /** What due timers do, by purpose. */
+  const timerHandlers: Record<string, TimerHandler> = {};
 
   // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
   const deliveries =
     database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, log });
+  if (deliveries) timerHandlers[AGENT_TIMER] = deliveries.delayed;
   let agentWorker: InboxWorker | undefined;
   let agentSweep: Poller | undefined;
 
@@ -908,6 +912,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     githubReconciler = github.startReconciling();
     log.info({ port: cfg.github!.port, repos: cfg.github!.repos }, "github entry listening");
   }
+  inbox?.worker.handle(TIMER_EVENT, firedElsewhere(timerHandlers));
   // After the handlers are registered.
   inbox?.worker.start();
   pipelineWatch = codeChanges?.startWatching();
@@ -918,7 +923,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   agentWorker?.start();
   actions?.start();
   followUps = restarts?.followUps?.start();
-  timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
+  timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), handlers: timerHandlers, log });
   reminders = handover?.startReminders();
   await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
   log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "moose started");

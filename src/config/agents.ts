@@ -92,7 +92,6 @@ export function agentsIssues(
     else if (a.workspace !== "none" && a.workspace !== "command") add(["workspace"], `not built yet: this version has no "${a.workspace}" workspace for agents`);
     a.on.forEach((o, i) => {
       if (o.event === "run.completed") add(["on", i, "event"], "not built yet: this version sends no run.completed");
-      if (o.delayMinutes !== undefined) add(["on", i, "delayMinutes"], "not built yet: this version hands events out at once");
       for (const [field, value] of Object.entries(o.where)) {
         const why = fieldIssue(o.event, field, value) ?? (field === "agent" ? unheard(name, String(value)) : undefined);
         if (why) add(["on", i, "where", field], why);

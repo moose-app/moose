@@ -105,6 +105,7 @@ export interface PodOptions {
   /** Triage is off in the configuration. */
   noTriage?: boolean;
   log?: Logger;
+  triageLog?: Logger;
   /** Before each transaction: throws as the database would. */
   database?: () => void;
 }
@@ -265,7 +266,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);
   (slackEntry.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: BOT, botId: "B1", botToken: "xoxb-1", teamId: "T1" });
-  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.grouping && { incidents: new PgIncidents(db, new PgSessions()) }), ...(o.store && { store: o.store }), sessionLog, log: silent });
+  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.grouping && { incidents: new PgIncidents(db, new PgSessions()) }), ...(o.store && { store: o.store }), sessionLog, log: o.triageLog ?? silent });
   durable.worker.start();
   const loaded = o.loaded ?? ["p", "q"];
   const agentWorker = o.agents && deliveries.worker({ get: (n) => (loaded.includes(n) ? ({ body: "b" } as never) : undefined) }, durable.handler, o.name, { pollMs: 50, leaseMs: 1000, backoffMs: [50, 50] });

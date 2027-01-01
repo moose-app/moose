@@ -1,4 +1,5 @@
 import { pgTx } from "../db/index.js";
+import { jsonb } from "../db/json.js";
 import { flow } from "../sessions/cause.js";
 import type { Json, Tx } from "../store/index.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timer, type Timers } from "../store/timers.js";
@@ -30,7 +31,7 @@ export class PgTimers implements Timers {
     if (pending.rows[0]!.n >= MAX_PENDING_TIMERS) throw new TimerLimit(t.sessionId);
     const added = await db.query<{ id: string }>(
       "INSERT INTO timers (key, session_id, due_at, purpose, data, flow_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (key) DO NOTHING RETURNING id",
-      [t.key, t.sessionId, t.dueAt, t.purpose, JSON.stringify(t.data), flow.getStore() ?? null],
+      [t.key, t.sessionId, t.dueAt, t.purpose, jsonb(t.data), flow.getStore() ?? null],
     );
     // The key went to another session's concurrent call.
     return added.rows[0] ? { id: added.rows[0].id, duplicate: false } : { id: (await existing())!.id, duplicate: true };
@@ -41,15 +42,16 @@ export class PgTimers implements Timers {
     return r.rowCount === 1;
   }
 
-  async fire(tx: Tx, limit: number) {
+  async fire(tx: Tx, limit: number, only?: { purposes: string[]; except: string[] }) {
     const now = Date.now();
     const { rows } = await pgTx(tx).query<Row>(
       `WITH due AS (
-         SELECT id FROM timers WHERE state = 'pending' AND due_at <= $1 ORDER BY due_at LIMIT $3 FOR UPDATE SKIP LOCKED
+         SELECT id FROM timers WHERE state = 'pending' AND due_at <= $1 AND ($4::text[] IS NULL OR purpose = ANY($4)) AND id <> ALL($5::text[])
+         ORDER BY due_at LIMIT $3 FOR UPDATE SKIP LOCKED
        )
        UPDATE timers t SET state = CASE WHEN t.due_at < $2 THEN 'expired' ELSE 'fired' END
        FROM due WHERE t.id = due.id RETURNING t.*`,
-      [new Date(now), new Date(now - TIMER_EXPIRY_MS), limit],
+      [new Date(now), new Date(now - TIMER_EXPIRY_MS), limit, only?.purposes ?? null, only?.except ?? []],
     );
     return rows.map(timerOf).sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime());
   }
