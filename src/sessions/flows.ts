@@ -81,7 +81,7 @@ const LIVE = "coalesce(l.held AND l.expires_at > now(), false)";
 /** A session's events go in order: one that waits for its retry holds back the rest. */
 const RETRY = "(SELECT max(o.not_before) FROM inbox_events o WHERE o.session_id = t.session_id AND o.state = 'queued')";
 
-/** Why an approved action is held, if it is: recorded at the approval, or when its turn came. */
+/** Why an approved action was held, if it was: recorded at the approval, or when its turn came. Nothing records the end. */
 const HOLD = `(SELECT CASE WHEN s.event = 'held' OR (s.event = 'approved' AND s.detail ~ '^(by reaction; )?held: ') THEN s.detail END
   FROM action_audit s WHERE s.action_id = t.id AND s.event IN ('approved', 'held', 'exempted') ORDER BY s.seq DESC LIMIT 1)`;
 /** By that, or by another on its target. */
@@ -89,6 +89,8 @@ const HELD = `(${HOLD} IS NOT NULL OR EXISTS (SELECT 1 FROM actions o WHERE o.ta
 /** Those of the session that stands for the job's now: a merge moves the keys, and the job keeps its session's id. */
 const JOB_KEYS = `ARRAY(WITH RECURSIVE up AS (SELECT id, merged_into FROM sessions WHERE id = t.session_id UNION SELECT s.id, s.merged_into FROM sessions s JOIN up ON s.id = up.merged_into)
   SELECT k.key FROM up JOIN session_keys k ON k.session_id = up.id WHERE up.merged_into IS NULL)`;
+/** Where a code job's change was asked for, which an undone merge does not move. A session has one change of a repository at a time, and only its latest names a job. */
+const ORIGIN = `(SELECT c.origin FROM code_changes c WHERE t.kind = 'code' AND c.session_id = t.session_id AND c.repo = t.spec->>'repo' AND c.created_at <= t.created_at ORDER BY c.created_at DESC LIMIT 1)`;
 
 interface Source {
   from: string;
@@ -143,7 +145,7 @@ const SOURCES = {
       WHEN CASE t.state WHEN 'pending' THEN t.expires_at WHEN 'approved' THEN coalesce(t.due_at, CASE WHEN ${HELD} THEN t.expires_at ELSE t.decided_at END) END <= ${LATE} THEN 'unclaimed'
       WHEN t.state = 'executing' AND t.claimed_at <= now() - interval '${LEASE_MS} milliseconds' THEN 'lease_lost' END`,
     until: "CASE WHEN t.state = 'pending' OR (t.state = 'approved' AND t.approver IS NOT NULL) THEN t.expires_at END",
-    error: `CASE WHEN t.state IN ('failed', 'unknown') THEN (SELECT detail FROM action_audit WHERE action_id = t.id AND event NOT IN ('refused', 'verified', 'rechecked') ORDER BY seq DESC LIMIT 1) WHEN t.state = 'approved' THEN ${HOLD} END`,
+    error: `CASE WHEN t.state IN ('failed', 'unknown') THEN (SELECT detail FROM action_audit WHERE action_id = t.id AND event NOT IN ('refused', 'verified', 'rechecked') ORDER BY seq DESC LIMIT 1) WHEN t.state = 'approved' THEN 'held earlier: ' || regexp_replace(${HOLD}, '^(by reaction; )?held: ', '') END`,
     more: `t.type, t.channel, t.ticket_id, k.issue_key, t.state = 'approved' AND ${HELD} AS held`,
     candidates: ["t.state IN ('pending', 'approved', 'executing', 'unknown')"],
   },
@@ -156,7 +158,7 @@ const SOURCES = {
         AND NOT EXISTS (SELECT 1 FROM workspace_jobs o WHERE o.session_id = t.session_id AND o.kind = t.kind AND o.seq > t.seq) THEN 'failed' END`,
     until: "NULL::timestamptz",
     error: "CASE WHEN t.state = 'failed' THEN coalesce(t.result->>'reason', t.result->>'status', 'it ended without a result') END",
-    more: `t.kind, t.spec - 'context' - 'prompt' AS spec, ${JOB_KEYS} AS keys`,
+    more: `t.kind, t.spec - 'context' - 'prompt' AS spec, ${JOB_KEYS} AS keys, ${ORIGIN} AS origin`,
     candidates: ["t.state IN ('queued', 'running')", `t.state = 'failed' AND t.changed_at > ${RECENT}`],
   },
   timers: {
@@ -244,6 +246,7 @@ interface Row {
   ticket_id?: string | null;
   issue_key?: string | null;
   spec?: Json;
+  origin?: Json;
   purpose?: string;
   data?: Json;
   project?: string;
@@ -481,8 +484,10 @@ export class FlowQuery {
       case "workspace_jobs": {
         const code = this.o.jobPlace({ spec: r.spec! });
         const threads = keyPlaces(r.keys!);
+        const { channel, team: of } = fields(r.origin);
+        const asked = slack(channel, of);
         // A change is asked for in Slack; a review's session may have no thread.
-        return code === undefined || !r.keys!.length || (r.kind === "code" && !threads) ? undefined : [code, ...(threads ?? [])];
+        return code === undefined || !r.keys!.length || (r.kind === "code" && !(threads && asked)) ? undefined : [code, ...(threads ?? []), ...(asked ?? [])];
       }
       case "reply_outbox": {
         const t = fields(r.target);

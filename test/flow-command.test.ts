@@ -128,8 +128,14 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
   const action = (flow: string | null, row: Record<string, unknown> = {}, times: Record<string, string> = {}, when = "40 minutes") =>
     insert("actions", { flow_id: flow, type: "restart_deployment", cluster: "c", namespace: "n", name: randomUUID(), params_hash: randomUUID(), service: "s", environment: "production", requester: "U1", reason: "SECRET-REASON", evidence: "{}", channel: "C1", thread_ts: TS, state: "pending", ...row }, { created_at: ago(when), expires_at: "now() + interval '20 minutes'", ...times });
   const session = async (key: string) => (await db.transaction((t) => new PgSessions().resolve(t, key))).sessionId;
-  const job = async (flow: string | null, row: Record<string, unknown> = {}, when = "30 minutes", times: Record<string, string> = {}) =>
-    insert("workspace_jobs", { flow_id: flow, idempotency_key: randomUUID(), session_id: await session(sessionKey.slack("T1", "C1", TS)), kind: "code", spec: { repo: "app", baseCommit: "c", prompt: "SECRET-PROMPT" }, state: "succeeded", ...row }, { ...at(when), ...times });
+  const change = (session_id: unknown, channel: string, when: string) =>
+    insert("code_changes", { session_id, repo: "app", project: "grp/open", branch: randomUUID(), target_branch: "main", requester: "U1", instruction: "SECRET-I", state: "closed", reply_to: "{}", origin: { kind: "slack", team: "T1", channel, threadTs: TS } }, { created_at: ago(when) });
+  /** With the change it is for, asked for in `origin`; null: a later job of the one before. */
+  const job = async (flow: string | null, row: Record<string, unknown> = {}, when = "30 minutes", times: Record<string, string> = {}, origin: string | null = "C1") => {
+    const session_id = row.session_id ?? (await session(sessionKey.slack("T1", "C1", TS)));
+    if (origin && (row.kind ?? "code") === "code") await change(session_id, origin, when);
+    return insert("workspace_jobs", { flow_id: flow, idempotency_key: randomUUID(), session_id, kind: "code", spec: { repo: "app", baseCommit: "c", prompt: "SECRET-PROMPT" }, state: "succeeded", ...row }, { ...at(when), ...times });
+  };
   const ticket = (flow: string | null, row: Record<string, unknown> = {}, times: Record<string, string> = {}) =>
     insert("tickets", { flow_id: flow, source: "s", key: "k", key_hash: randomUUID(), state: "created", project: "OPS", issue_type: "Task", labels: [], summary: "SECRET-SUMMARY", description: "[]", ...row }, { created_at: ago("35 minutes"), since: ago("35 minutes"), ...times });
   const asksFor = (flow: string, t: Record<string, any>, row: Record<string, unknown> = {}) => action(flow, { type: "create_ticket", cluster: "", namespace: null, name: null, state: "succeeded", ticket_id: t.id, ...row }, {}, "36 minutes");
@@ -144,7 +150,7 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
   /** The flows that the runbook's queries find. */
   const runbook = async () => {
     const queries = /To find the flows[^]*?```sql\n([^]*?)```/.exec(readFileSync("docs/database.md", "utf8"))![1]!.split(/;\n/).filter((q) => q.trim());
-    return new Set((await Promise.all(queries.map((q) => sql(q)))).flat().map((r) => r.flow_id as string));
+    return (await Promise.all(queries.map((q) => sql(q)))).flat();
   };
   const counted = async () => Object.fromEntries((await sql(STUCK_SQL)).map((r) => [r.reason, r.n]));
 
@@ -229,9 +235,16 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     await make(await event());
     const text = await say();
     expect(text).toContain("*is stuck* at ");
-    const found = [...(await runbook())];
+    const rows = await runbook();
+    const found = [...new Set(rows.map((r) => r.flow_id as string))];
     expect(found).toHaveLength(1);
     expect(await say(`flow ${found[0]}`)).toContain("*is stuck* at ");
+    // Without a flow id, its thread is where to ask.
+    for (const r of rows) {
+      expect(r.id).toBeTruthy();
+      const keys = "session_id" in r ? await sql("SELECT key FROM session_keys WHERE session_id::text = $1", [r.session_id]) : [];
+      if (!("asked_in" in r) || r.asked_in) expect(JSON.stringify([r, keys])).toMatch(new RegExp(`C1.*${TS}`));
+    }
     if (error) expect(text).toContain(`; \`${error}\``);
     expect(await counted()).toEqual({ [reason]: 1 });
   });
@@ -276,9 +289,14 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await say()).toMatch(/ticket in OPS: unknown since .*, waits until .* UTC; `jira timed out`/);
     const a = await action(f, { state: "approved" }, { decided_at: ago("2 hours"), due_at: "now() + interval '5 minutes'" });
     await step(a, "held", STOPPED);
-    expect(await say()).toMatch(new RegExp(`action restart_deployment: approved since .*, waits until what holds it ends; \`${STOPPED}\``));
+    expect(await say()).toMatch(new RegExp(`action restart_deployment: approved since .*, waits for its next try or the end of what holds it; \`held earlier: ${STOPPED}\``));
     await sql("UPDATE actions SET approver = 'U2' WHERE id = $1", [a.id]);
-    expect(await say()).toMatch(/waits until what holds it ends, or .* UTC; /);
+    expect(await say()).toMatch(/waits for its next try or the end of what holds it, at most until .* UTC; /);
+    // The stop may be over: stuck, its reason is still only what held it.
+    await sql("UPDATE actions SET due_at = now() - interval '11 minutes' WHERE id = $1", [a.id]);
+    expect(await say()).toMatch(new RegExp(`action restart_deployment: \\*stuck\\*, approved .*; \`held earlier: ${STOPPED}\``));
+    await step(a, "approved", "by reaction; held: freeze");
+    expect(await say()).toContain("; `held earlier: freeze`");
   });
 
   it("keeps a merged session's job, and its end, as private as its thread", async () => {
@@ -296,10 +314,30 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     }
     // Without its thread, or without any key, nothing tells where it is.
     await session(sessionKey.gitlabMr("gitlab.example.com", "grp/open", 8));
-    await sql("UPDATE workspace_jobs SET session_id = (SELECT session_id FROM session_keys WHERE key LIKE 'gitlab%')");
+    for (const table of ["workspace_jobs", "code_changes"]) await sql(`UPDATE ${table} SET session_id = (SELECT session_id FROM session_keys WHERE key LIKE 'gitlab%')`);
     expect(await say(`flow ${f}`)).toBe(none);
     await sql("UPDATE workspace_jobs SET session_id = $1, kind = 'review'", [randomUUID()]);
     expect(await say(`flow ${f}`)).toBe(none);
+  });
+
+  it("keeps a job queued during a merge as private as where it was asked for, after the undo", async () => {
+    const [from, into] = [await session(sessionKey.slack("T1", "CPRIVATE", PTS)), await session(sessionKey.slack("T1", "C1", TS))];
+    const [before, first, later, after, lost] = Array.from({ length: 5 }, () => randomUUID()) as [string, string, string, string, string];
+    await job(before, {}, "50 minutes");
+    const { mergeId } = await db.transaction((tx) => new PgSessions().merge(tx, { from, into, confirmedBy: "U1" }));
+    const jobs = [await job(first, { session_id: into }, "40 minutes", {}, "CPRIVATE"), await job(later, { session_id: into }, "30 minutes", {}, null)];
+    await event({ source: "job", kind: "job_done", payload: { jobId: jobs[0]!.id }, flow_id: first });
+    await db.transaction((tx) => new PgSessions().unmerge(tx, { mergeId, actor: "U1" }));
+    await job(after, {}, "20 minutes");
+    // Of no known change.
+    await job(lost, { spec: { repo: "app", project: "grp/open" } }, "60 minutes", {}, null);
+    const none = await say(`flow ${randomUUID()}`);
+    for (const f of [first, later, lost]) expect(await say(`flow ${f}`)).toBe(none);
+    for (const f of [before, after]) expect(await say(`flow ${f}`)).toContain("code job in app");
+    const text = await say();
+    for (const f of [first, later, lost]) expect(text).not.toContain(f);
+    expect(text).toContain("*Private steps*: ended");
+    for (const f of [first, later]) expect(await say(`flow ${f}`, inPrivate)).toContain("code job in app");
   });
 
   it("keeps a delivery about a subject that is gone private", async () => {

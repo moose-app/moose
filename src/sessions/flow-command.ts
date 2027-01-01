@@ -173,7 +173,7 @@ function awaited(w: Wait): string {
     case "resume":
       return "for a stop to be lifted";
     case "hold":
-      return `until what holds it ends${w.until ? `, or ${utc(w.until)}` : ""}`;
+      return `for its next try or the end of what holds it${w.until ? `, at most${until}` : ""}`;
     case "outcome":
       return "for an outcome";
   }
