@@ -9,7 +9,7 @@ import type { PeerImage } from "../src/peers/contract.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
 import { memoryContext, memoryOf, parseRunRecord } from "../src/triage/followup.js";
-import { Ledger, onlyAgentEvidence } from "../src/triage/ledger.js";
+import { Ledger, nothingObserved } from "../src/triage/ledger.js";
 import type { TriageOutput } from "../src/triage/output.js";
 import type { Rendered } from "../src/triage/render.js";
 import { firingKey } from "../src/triage/event.js";
@@ -381,7 +381,7 @@ describe("triage peers", () => {
     const saved = JSON.parse((await store.get(`${key}/run.json`))!.body);
     expect(saved.phases.firstLook.output.confidence).toBe("high");
     expect(saved.phases.full.output.confidence).toBe("low");
-    expect(lines.filter(([m]) => m === "triage: answer cites only agent evidence; confidence lowered")).toHaveLength(1);
+    expect(lines.filter(([m]) => m === "triage: answer cites nothing it observed; confidence lowered")).toHaveLength(1);
     const roots = (await flushed()).filter((s) => s.name === "triage");
     expect(roots).toHaveLength(1);
     expect(roots[0]!.attributes["moose.triage.confidence"]).toBe("low");
@@ -401,7 +401,7 @@ describe("triage peers", () => {
     expect(blockText(calls.at(-1)!.m!)).toContain("confidence low");
     const saved = JSON.parse((await store.get(`${recordKey(alert)}/run.json`))!.body);
     expect(saved.phases.full.output.confidence).toBe("low");
-    expect(lines.filter(([m]) => m === "triage: answer cites only agent evidence; confidence lowered")).toHaveLength(1);
+    expect(lines.filter(([m]) => m === "triage: answer cites nothing it observed; confidence lowered")).toHaveLength(1);
   });
 
   it("leaves a verdict that cites nothing at its own confidence when no peer was consulted", async () => {
@@ -417,7 +417,7 @@ describe("triage peers", () => {
     expect(blockText(calls.at(-1)!.m!)).toContain("confidence high");
     const saved = JSON.parse((await store.get(`${recordKey(alert)}/run.json`))!.body);
     expect(saved.phases.full.output.confidence).toBe("high");
-    expect(lines.some(([m]) => m === "triage: answer cites only agent evidence; confidence lowered")).toBe(false);
+    expect(lines.some(([m]) => m === "triage: answer cites nothing it observed; confidence lowered")).toBe(false);
   });
 
   describe("peer images", () => {
@@ -536,19 +536,19 @@ triage:
     expect(l.get("E1")).toEqual(old);
     expect(l.annotate({ id: "q1", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: false })).toBe("Evidence E2: cite this result as [E2].");
     expect(l.addPeer({ peer: "payments", displayName: "Payments", skill: "qa", taskId: "t1", question: "why", output: "answer", durationMs: 5 })).toBe("E3");
-    expect(onlyAgentEvidence(l, ["E1"])).toBe(false);
-    expect(onlyAgentEvidence(l, ["E3"])).toBe(true);
-    expect(onlyAgentEvidence(l, ["E1", "E3"])).toBe(false);
+    expect(nothingObserved(l, ["E1"])).toBe(false);
+    expect(nothingObserved(l, ["E3"])).toBe(true);
+    expect(nothingObserved(l, ["E1", "E3"])).toBe(false);
     // After a peer was consulted, citing only an id that doesn't resolve is no observed basis either.
-    expect(onlyAgentEvidence(l, ["E99"])).toBe(true);
-    expect(onlyAgentEvidence(l, ["E99", "E3"])).toBe(true);
-    expect(onlyAgentEvidence(l, [])).toBe(true);
+    expect(nothingObserved(l, ["E99"])).toBe(true);
+    expect(nothingObserved(l, ["E99", "E3"])).toBe(true);
+    expect(nothingObserved(l, [])).toBe(true);
     // With no peer consulted, the old behaviour is unchanged whatever the verdict cites.
     const noPeer = new Ledger(() => "default");
     expect(noPeer.annotate({ id: "q2", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: false })).toBe("Evidence E1: cite this result as [E1].");
-    expect(onlyAgentEvidence(noPeer, ["E1"])).toBe(false);
-    expect(onlyAgentEvidence(noPeer, ["E99"])).toBe(false);
-    expect(onlyAgentEvidence(noPeer, [])).toBe(false);
+    expect(nothingObserved(noPeer, ["E1"])).toBe(false);
+    expect(nothingObserved(noPeer, ["E99"])).toBe(false);
+    expect(nothingObserved(noPeer, [])).toBe(false);
 
     const record = JSON.stringify({ v: 1, alert, phases: { full: { evidence: [old], output: out() } } });
     const parsed = parseRunRecord(record)!;

@@ -141,6 +141,11 @@ export interface RunInput {
    * before the run goes on, or when it has ended already.
    */
   keep?: { save(callId: string): Json | undefined; restore(saved: readonly Json[]): void };
+  /**
+   * What the run is given holds results of a confidential tool (agent/parts.ts) already: it is refused the tools that
+   * can carry text out from its start. Set by the entry's code.
+   */
+  confidential?: boolean;
   /** MCP servers this run may use and with which credential; default: every server, as the service account. */
   mcp?: RunMcpAccess;
   /**
