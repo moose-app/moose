@@ -45,7 +45,7 @@ agents:
   commands that it may use on anyone's word, none that writes.
 - **`actions`** lets an agent propose a write that code checks and does: only `create_ticket`
   ([actions.md](actions.md#creating-a-ticket)). Each of its events needs `channels`, and an alert from a platform or org that
-  `triage.platforms` does not list does not start it. A second agent in a chain has no alert to check again, and runs in a DM
+  `triage.platforms` does not list does not start it. A second agent in a chain has no conclusion to check again, and runs in a DM
   send no `run.completed`.
 - **Not built yet:** the other workspaces. They stop the start.
 
