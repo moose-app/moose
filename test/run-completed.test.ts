@@ -171,19 +171,28 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(await sql("SELECT asked_by FROM runs WHERE route = 'later'")).toEqual([{ asked_by: by }]);
     });
 
-    it("is another person's to stop once their conclusion has taken the delivery over", async () => {
+    it.each([false, true])("is another person's to stop once their conclusion has taken the delivery over, cancelled before: %s", async (before) => {
       const now = { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) };
       const p = start({ agents: now, grouping: true, remembers: true, loaded: [], ...verdicts("false_positive") });
       const by = async () => (await sql("SELECT given->>'by' AS by FROM agent_subjects"))[0]?.by;
       await alert(p);
       await expect.poll(by, { timeout: 10_000 }).toBeNull();
       await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'queued' AND kind LIKE 'agent.subject:%'")).length, { timeout: 10_000 }).toBe(1);
+      const cancel = (user: string, event = `c-${user}`) => p.db.transaction((tx) => p.sessionLog.cancel(tx, { key: `slack:T1:C1:${TS}`, user, admin: false, event, visibility: { kind: "org" } }));
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
+      if (before) {
+        expect(await cancel("U8", "first")).toEqual({ stopped: 1, others: false });
+        expect(await cancel("U8", "again")).toEqual({ stopped: 0, others: false });
+      }
       await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
       await expect.poll(by, { timeout: 10_000 }).toBe("U7");
       await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
-      const cancel = (user: string) => p.db.transaction((tx) => p.sessionLog.cancel(tx, { key: `slack:T1:C1:${TS}`, user, admin: false, event: `c-${user}`, visibility: { kind: "org" } }));
       expect(await cancel("U8")).toEqual({ stopped: 0, others: true });
       expect(await cancel("U7")).toEqual({ stopped: 1, others: false });
+      // Once it is no longer the subject's, it is nobody's concern.
+      await sql("DELETE FROM run_stops");
+      await sql("UPDATE agent_subjects SET delivery = NULL");
+      expect(await cancel("U8")).toEqual({ stopped: 0, others: false });
     });
 
     it("leaves its subject open when a person stops the answer before it is posted", async () => {

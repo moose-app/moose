@@ -274,19 +274,25 @@ export class SessionLog {
       [at.id, at.keys, c.key, RUN_HOURS],
     );
     // By its text, and read here: in the database, `->` fails on a \u0000 or half an emoji anywhere in a payload.
-    const events = await db.query<{ flow: string; key: string; payload: { asked?: Whose; for?: Whose; subject?: string } }>(
-      `SELECT flow_id AS flow, dedupe_key AS key, payload FROM inbox_events e WHERE state IN ('queued', 'claimed') AND flow_id IS NOT NULL
-         AND EXISTS (SELECT 1 FROM unnest($1::text[]) k WHERE strpos(e.payload::text, k) > 0) AND ${NOT_STOPPED("e")}`,
+    const events = await db.query<{ flow: string; key: string; kind: string; open: boolean; payload: { asked?: Whose; for?: Whose; subject?: string } }>(
+      `SELECT flow_id AS flow, dedupe_key AS key, kind, ${NOT_STOPPED("e")} AS open, payload FROM inbox_events e WHERE state IN ('queued', 'claimed') AND flow_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM unnest($1::text[]) k WHERE strpos(e.payload::text, k) > 0)`,
       [at.keys.map((k) => JSON.stringify(k))],
     );
-    for (const { flow, key, payload } of events.rows) {
+    for (const { flow, key, kind, open, payload } of events.rows) {
       const whose = payload.asked ?? payload.for;
       if (!whose?.keys.some((k) => at.keys.includes(k))) continue;
       if (payload.for) {
-        // An agent's delivery about a subject is whose the subject's newest conclusion is.
-        const { rows: given } = await db.query<{ by: string | null; known: boolean }>("SELECT given->>'by' AS by, given ? 'by' AS known FROM agent_subjects WHERE subject = $1 AND delivery = $2", [payload.subject, key]);
-        if (given[0]?.known) whose.by = given[0].by;
-      }
+        // An agent's delivery about a subject is of the subject's newest conclusion: whose that is, and since when.
+        const { rows: [given] } = await db.query<{ by: string | null; known: boolean; open: boolean }>(
+          `SELECT given->>'by' AS by, given ? 'by' AS known, NOT EXISTS (SELECT 1 FROM run_stops s WHERE s.flow_id = $4 AND s.asked_at > (given->>'at')::timestamptz) AS open
+           FROM agent_subjects WHERE agent = $1 AND subject = $2 AND delivery = $3`,
+          [kind.slice(kind.indexOf(":") + 1), payload.subject, key, flow],
+        );
+        // No longer the subject's: it ends by itself.
+        if (!given?.open) continue;
+        if (given.known) whose.by = given.by;
+      } else if (!open) continue;
       rows.push({ run: null, job: null, flow, by: whose.by ?? null, known: whose.by !== undefined, here: whose.keys.includes(c.key), held: false });
     }
     const going = new Map<string, Going[]>();

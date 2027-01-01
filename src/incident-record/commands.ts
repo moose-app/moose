@@ -442,7 +442,7 @@ export class IncidentRecordCommands {
       if (partial) await this.unpublish(r);
     } catch (err) {
       this.o.log.warn({ err: errorText(err), recordId: r.id }, "incident record: page of a failed publication not removed");
-      return err instanceof WriteRefused ? `${err.message} The draft stays.` : "I couldn't remove what the failed publication wrote; the draft stays. Try `writeup discard` again.";
+      return err instanceof WriteRefused ? `${err.message} The draft stays.` : err instanceof Withdrawn ? "Cancelled. The draft stays." : "I couldn't remove what the failed publication wrote; the draft stays. Try `writeup discard` again.";
     } finally {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
     }
