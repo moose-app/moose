@@ -52,9 +52,12 @@ export interface AlertEvent {
   edited: boolean;
 }
 
-/** The firing the event belongs to: O2's own identity of a firing, one triage per firing. */
+/**
+ * The firing the event belongs to: O2's own identity of a firing, one triage per firing. Storable, so that raw values, as
+ * admission has them, name the same firing as a parsed event's.
+ */
 export const firingKey = (e: Pick<AlertEvent, "org" | "alertId" | "groupKey" | "firingStartedAt">) =>
-  `${e.org}/${e.alertId}/${e.groupKey}/${e.firingStartedAt}`;
+  storable(`${e.org}/${e.alertId}/${e.groupKey}/${e.firingStartedAt}`) as string;
 
 /**
  * The alert event in a Slack `message_metadata_posted` / `message_metadata_updated` event, or undefined when it is

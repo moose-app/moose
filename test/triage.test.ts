@@ -1334,6 +1334,19 @@ describe("triage command", () => {
     expect(JSON.stringify([runs.inputs, record, await store.get(record)])).not.toContain(secret);
   });
 
+  it.each([
+    ["a NUL", "Disk\u0000Full", "Disk\ufffdFull"],
+    ["half an emoji", `${"x".repeat(119)}🔥`, `${"x".repeat(119)}\ufffd`],
+  ])("names a requested triage of a person's message that holds %s", async (_, text, name) => {
+    const { slack } = fakeSlack({ [`C1/${alert.ts}`]: { ts: alert.ts, user: "U2", text } });
+    const store = new MemoryArtifactStore();
+    const t = new TriageService({ cfg, runs: twoRuns(), slack, state: new MemoryTriageState(), store, log, now: () => at });
+    await t.onCommand(asked());
+    await settle(t);
+    const record = (await store.list("triage/")).keys.find((k) => k.endsWith("/run.json"))!;
+    expect(JSON.parse((await store.get(record))!.body).alert.alertName).toBe(name);
+  });
+
   it("triages an alert that resolved and repeated, from its metadata, and tells the run it was asked for", async () => {
     const runs = twoRuns();
     const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload({ status: "resolved", refire_count: 3 })) });

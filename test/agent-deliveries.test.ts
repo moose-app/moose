@@ -61,6 +61,12 @@ describe("alert posts as events", () => {
     expect(text).not.toContain("ghp_");
   });
 
+  it("leaves no half of an emoji at the cut", () => {
+    const m = { channel: "C1", ts: TS, botId: "B9", title: "T", text: `${"x".repeat(15_999)}🔥`, links: [`${BASE}/web`], resolved: false, hasO2Metadata: false } as never;
+    const { text } = textPosted(cfg({}), m)!.data.alert as { text: string };
+    expect(text).toBe(`${"x".repeat(15_999)}\ufffd… (cut)`);
+  });
+
   it("reads a text only as triage would", () => {
     const m = { channel: "C1", ts: TS, botId: "B9", title: "T", text: "x".repeat(20_000), links: [`${BASE}/web`], resolved: false, hasO2Metadata: false } as never;
     const e = textPosted(cfg({}), m)!;
