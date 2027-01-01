@@ -1,3 +1,4 @@
+import type { AgentDeliveries } from "../agents/deliveries.js";
 import type { Logger } from "pino";
 import type { CodeChanges } from "../code-changes/index.js";
 import { actionRoute } from "../actions/route.js";
@@ -49,6 +50,8 @@ export interface RegistryDeps {
   files?: ArtifactStore;
   /** With sessionLog.enabled: agent routes record their runs. */
   sessionLog?: SessionLog | undefined;
+  /** With agents: the events of the agent routes' runs go to them. */
+  deliveries?: AgentDeliveries | undefined;
   log: Logger;
 }
 
@@ -102,6 +105,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           ...(d.slack && { slack: d.slack }),
           ...(d.files && { files: d.files }),
           sessionLog: d.sessionLog,
+          deliveries: d.deliveries,
         },
       ),
     );
@@ -141,6 +145,7 @@ export function buildPeerRoutes(d: Omit<RegistryDeps, "skills">, peers: readonly
         ...(d.slack && { slack: d.slack }),
         ...(d.files && { files: d.files }),
         sessionLog: d.sessionLog,
+        deliveries: d.deliveries,
       },
     );
     return {

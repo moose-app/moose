@@ -1,17 +1,16 @@
+import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { ZodError } from "zod";
 import { type EventName, type Where } from "../src/agents/events.js";
 import { canBothMatch, matches, whereMatches } from "../src/agents/match.js";
-import { outputIssues } from "../src/agents/outputs.js";
+import { followIssues, outputIssues } from "../src/agents/outputs.js";
 import { loadConfig } from "../src/config/index.js";
 
 // docs/design/034 §3 and §4.
 
-const ENV = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MCP_REQUESTER_SIGNING_KEY: "k", DATABASE_URL: "postgres://db.example.com/moose", JOB_KEY: "k".repeat(32), MOOSE_CONFIG: "f" };
-/** Following a run, which is checked but not built. */
-const NOT_BUILT = "agents.a.on.0.event: not built yet: this version sends no run.completed";
+const ENV = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MCP_REQUESTER_SIGNING_KEY: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }) as string, DATABASE_URL: "postgres://db.example.com/moose", JOB_KEY: "k".repeat(32), MOOSE_CONFIG: "f" };
 const DB = { database: { urlFromEnv: "DATABASE_URL" }, inbox: { triage: true } };
 
 type Obj = Record<string, unknown>;
@@ -58,7 +57,14 @@ describe("agents in the configuration", () => {
     expect(problems(stringify(config(agents, { skillPacks: { packs: ["pack-a", "disk-notes"] } })))).toEqual([]);
   });
 
-  it("says what is not built yet of definitions that are right", () => {
+  it("accepts the example of following triage in docs/agents.md", () => {
+    const yaml = readFileSync("docs/agents.md", "utf8").split("## After another agent's run")[1]!.split("```")[1]!.replace(/^yaml/, "");
+    const { agents } = parse(yaml) as { agents: Obj };
+    expect(Object.keys(agents)).toEqual(["noisy-rule-notes"]);
+    expect(problems(stringify(config(agents, { ...TRIAGE, skillPacks: { packs: ["pack-a", "noisy-rule-notes"] } })))).toEqual([]);
+  });
+
+  it("accepts definitions that are right", () => {
     const full = agent({
       on: [
         {
@@ -77,10 +83,7 @@ describe("agents in the configuration", () => {
       reply: "thread",
     });
     const after = (name: string) => agent({ on: [{ event: "run.completed", where: { agent: name }, delayMinutes: 5 }] });
-    expect(problems(stringify(config({ a: full, b: after("a"), c: after("ops-check") }, { ...TRIAGE, sandbox: { backend: "local" } })))).toEqual([
-      NOT_BUILT,
-      ...["b", "c"].map((n) => `agents.${n}.on.0.event: not built yet: this version sends no run.completed`),
-    ]);
+    expect(problems(stringify(config({ a: full, b: after("a"), c: after("ops-check") }, { ...TRIAGE, sandbox: { backend: "local" } })))).toEqual([]);
   });
 
   it.each<[string, Obj, RegExp]>([
@@ -117,7 +120,7 @@ describe("agents in the configuration", () => {
     ["a list of values", { where: { "alert.org": ["a", "b"] } }, /where\.alert\.org: a field is compared with one/],
     ["null", { where: { "alert.org": null } }, /where\.alert\.org: a field is compared with one/],
     ["an agent that does not exist", { where: { agent: "triag" } }, /where\.agent: no agent "triag"/],
-    ["a code skill as the agent", { where: { agent: "kb-ask" } }, /where\.agent: no agent "kb-ask"/],
+    ["a code skill as the agent", { where: { agent: "kb-ask" } }, /where\.agent: "kb-ask" is a built-in route/],
     ["an output of no agent", { where: { "output.verdict": "real" } }, /where\.output\.verdict: needs `agent` beside it/],
   ])("refuses %s", (_, on, message) => {
     expect(refusedOn(on)).toContainEqual(expect.stringMatching(message));
@@ -172,8 +175,10 @@ describe("agents in the configuration", () => {
       const a2a = { agents: { dba: { displayName: "DBA", description: "d", url: "https://dba.example.com", ...over } } };
       return refused({ on: [{ event: "run.completed", where: { agent: "dba" } }] }, { a2a });
     };
-    expect(follow({ mode: ["delegate"], entries: ["slack"] })).toEqual([NOT_BUILT]);
-    expect(follow({ mode: ["consult"], entries: ["slack"] })).toEqual([NOT_BUILT, expect.stringMatching(/"dba" is another team's agent that runs only ask/)]);
+    expect(follow({ mode: ["delegate"], entries: ["slack"] })).toEqual([]);
+    expect(follow({ mode: ["delegate"], allowedDmUsers: ["U1"] })).toEqual([expect.stringMatching(/"dba" is another team's agent that is open only in DMs/)]);
+    expect(follow({ mode: ["delegate"], allowedDmUsers: ["U1"], allowedChannels: ["C0000000A"] })).toEqual([]);
+    expect(follow({ mode: ["consult"], entries: ["slack"] })).toEqual([expect.stringMatching(/"dba" is another team's agent that runs only ask/)]);
   });
 
   it("refuses more steps than agent.maxSteps", () => {
@@ -189,19 +194,41 @@ describe("agents in the configuration", () => {
       routes: {
         "ops-check": { description: "d", packs: ["pack-a"], mcp: ["metrics"] },
         whisper: { description: "d", packs: ["pack-a"], ephemeral: true, allowedChannels: ["C0000000A"] },
-        "in-dms": { description: "d", packs: ["pack-a"], ephemeral: true },
+        "in-dms": { description: "d", packs: ["pack-a"], allowedDmUsers: ["U1"] },
         "my-costs": { description: "d", packs: ["pack-a"], mcp: ["mine"], allowedDmUsers: ["U1"] },
       },
     };
     const follow = (name: string, over: Obj = {}) => refused({ on: [{ event: "run.completed", where: { agent: name } }] }, { ...cfg, ...over });
     const at = "agents.a.on.0.where.agent: ";
-    expect(follow("a")).toEqual([NOT_BUILT, `${at}is the agent itself: an agent gets no event that its own run caused`]);
-    expect(follow("whisper")).toEqual([NOT_BUILT, `${at}route "whisper" answers for its asker alone (ephemeral, and not open in DMs): private runs send no run.completed`]);
-    expect(follow("in-dms")).toEqual([NOT_BUILT]);
-    expect(follow("my-costs")).toEqual([NOT_BUILT, `${at}route "my-costs" answers for its asker alone (a server with auth "requester"): private runs send no run.completed`]);
-    expect(follow("triage")).toEqual([NOT_BUILT, `${at}triage is off (triage.enabled), so it has no runs`]);
-    expect(follow("triage", TRIAGE)).toEqual([NOT_BUILT]);
-    expect(follow("ops-check")).toEqual([NOT_BUILT]);
+    expect(follow("a")).toEqual([`${at}is the agent itself: an agent gets no event that its own run caused`]);
+    expect(follow("whisper")).toEqual([`${at}route "whisper" answers for its asker alone (ephemeral): private runs and those in DMs send no run.completed`]);
+    expect(follow("in-dms")).toEqual([`${at}route "in-dms" answers for its asker alone (open only in DMs): private runs and those in DMs send no run.completed`]);
+    expect(follow("my-costs")).toEqual([`${at}route "my-costs" answers for its asker alone (a server with auth "requester"): private runs and those in DMs send no run.completed`]);
+    expect(follow("triage")).toEqual([`${at}triage is off (triage.enabled), so it has no runs`]);
+    expect(follow("triage", TRIAGE)).toEqual([]);
+    expect(follow("ops-check")).toEqual([]);
+  });
+
+  it("refuses to follow a built-in route, with extensions too", () => {
+    const over = { routes: { "kb-ask": { triggers: ["how do.*"] } } };
+    for (const extensions of [{}, { some: {} }])
+      expect(refused({ on: [{ event: "run.completed", where: { agent: "kb-ask" } }] }, { ...over, extensions })).toEqual(['agents.a.on.0.where.agent: "kb-ask" is a built-in route, which sends no run.completed']);
+  });
+
+  it.each([["complete", true], ["alert.primary", true]])("refuses %s of any but triage", (field, value) => {
+    const on = (where: Obj) => refusedOn({ where: { ...where, [field]: value } });
+    expect(on({ agent: "b" })).toContain(`agents.a.on.0.where.${field}: only triage's run.completed has it`);
+    expect(on({})).toEqual([]);
+    expect(refused({ on: [{ event: "run.completed", where: { agent: "triage", [field]: value } }] }, TRIAGE)).toEqual([]);
+  });
+
+  it("leaves a name that may be an extension's agent to the start, which knows them", () => {
+    const on = [{ event: "run.completed", where: { agent: "helper" } }];
+    expect(refused({ on })).toEqual([expect.stringMatching(/^agents\.a\.on\.0\.where\.agent: no agent "helper"/)]);
+    expect(refused({ on }, { extensions: { some: {} } })).toEqual([]);
+    const follows = { a: { on: [...on, { event: "alert.posted" as const, where: {} }] } } as never;
+    expect(followIssues(follows, ["triage"], ["helper"])).toEqual([]);
+    expect(followIssues(follows, ["triage"], ["other"])).toEqual(['agents.a.on.0.where.agent: no agent "helper" that answers in channels']);
   });
 
   it("refuses two delays of one agent for one event", () => {

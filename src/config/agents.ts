@@ -37,7 +37,10 @@ const agentSchema = z.strictObject({
 
 export const agentsSchema = noProto.pipe(z.record(z.string().regex(/^[a-z][a-z0-9-]*$/, "an agent name is lowercase letters, digits and dashes"), agentSchema)).optional();
 
-/** `routeNames`: all routes; `agentRoutes`: those whose runs an agent may follow, by the name in `run.completed`. */
+/** Open in DMs, and in no channel. */
+const dmsOnly = (r: { allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }) => r.allowedDmUsers.length > 0 && !r.allowedChannels.length;
+
+/** `routeNames`: all routes, built-in ones too; `agentRoutes`: those whose runs an agent may follow, by the name in `run.completed`. */
 export function agentsIssues(
   cfg: {
     agents?: z.infer<typeof agentsSchema>;
@@ -45,11 +48,12 @@ export function agentsIssues(
     mcp: { servers: readonly { name: string; auth: string }[] };
     agent: { maxSteps: number; wallClockSec: { event: number } };
     routes: Record<string, { ephemeral: boolean; mcp: readonly string[]; allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }>;
-    a2a: { agents: Record<string, { mode: readonly string[]; entries: readonly string[] }> };
+    a2a: { agents: Record<string, { mode: readonly string[]; entries: readonly string[]; allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }> };
     triage: { enabled: boolean; channels: string[]; platforms: readonly { orgs: Record<string, string> }[]; textAlerts: { enabled: boolean } };
     sandbox: { backend: string };
     database?: unknown;
     inbox: { triage: boolean };
+    extensions: Record<string, unknown>;
   },
   routeNames: ReadonlySet<string>,
   agentRoutes: readonly string[],
@@ -57,21 +61,22 @@ export function agentsIssues(
   const agents = Object.entries(cfg.agents ?? {});
   if (!agents.length) return [];
   const issues: { path: (string | number)[]; message: string }[] = [];
-  // Alert posts are all the events there are so far.
   if (!cfg.database || !cfg.inbox.triage) issues.push({ path: ["agents"], message: "needs database and inbox.triage: true: agents get their events from the inbox" });
   const known = new Set([...agentRoutes, ...agents.map(([name]) => name)]);
   /** Why no `run.completed` of `agent` can reach the agent `name` (§4), or undefined. */
   const unheard = (name: string, agent: string): string | undefined => {
     const peer = Object.hasOwn(cfg.a2a.agents, agent) ? cfg.a2a.agents[agent] : undefined;
+    if (peer && dmsOnly(peer)) return `"${agent}" is another team's agent that is open only in DMs (a2a.agents): runs in DMs send no run.completed`;
     if (peer) return peer.mode.includes("delegate") && peer.entries.includes("slack") ? undefined : `"${agent}" is another team's agent that runs only ask (a2a.agents): only one in mode delegate, with the entry slack, has runs of its own`;
-    if (!known.has(agent)) return `no agent "${agent}"`;
+    if (!known.has(agent) && routeNames.has(agent)) return `"${agent}" is a built-in route, which sends no run.completed`;
+    // It may be an extension's, which are known once those are set up (src/agents/outputs.ts).
+    if (!known.has(agent)) return Object.keys(cfg.extensions).length ? undefined : `no agent "${agent}"`;
     if (agent === name) return "is the agent itself: an agent gets no event that its own run caused";
     if (agent === "triage") return cfg.triage.enabled ? undefined : "triage is off (triage.enabled), so it has no runs";
     const route = Object.hasOwn(cfg.routes, agent) ? cfg.routes[agent] : undefined;
     const asAsker = route?.mcp.some((m) => cfg.mcp.servers.some((s) => s.name === m && s.auth === "requester"));
-    // In a DM an ephemeral route answers like any other, if it is open there.
-    const ephemeral = route?.ephemeral && route.allowedChannels.length > 0 && !route.allowedDmUsers.length;
-    if (ephemeral || asAsker) return `route "${agent}" answers for its asker alone (${asAsker ? 'a server with auth "requester"' : "ephemeral, and not open in DMs"}): private runs send no run.completed`;
+    const dmOnly = route && dmsOnly(route);
+    if (route?.ephemeral || asAsker || dmOnly) return `route "${agent}" answers for its asker alone (${asAsker ? 'a server with auth "requester"' : dmOnly ? "open only in DMs" : "ephemeral"}): private runs and those in DMs send no run.completed`;
     return undefined;
   };
   for (const [name, a] of agents) {
@@ -91,10 +96,10 @@ export function agentsIssues(
     if (a.workspace === "command" && cfg.sandbox.backend === "none") add(["workspace"], 'nothing provides "command": it needs sandbox.backend');
     else if (a.workspace !== "none" && a.workspace !== "command") add(["workspace"], `not built yet: this version has no "${a.workspace}" workspace for agents`);
     a.on.forEach((o, i) => {
-      if (o.event === "run.completed") add(["on", i, "event"], "not built yet: this version sends no run.completed");
       for (const [field, value] of Object.entries(o.where)) {
         const why = fieldIssue(o.event, field, value) ?? (field === "agent" ? unheard(name, String(value)) : undefined);
         if (why) add(["on", i, "where", field], why);
+        else if ((field === "complete" || field === "alert.primary") && Object.hasOwn(o.where, "agent") && o.where.agent !== "triage") add(["on", i, "where", field], "only triage's run.completed has it");
         else if (isOutputField(o.event, field) && !Object.hasOwn(o.where, "agent")) add(["on", i, "where", field], "needs `agent` beside it: each agent has an output of its own");
       }
       const first = a.on.slice(0, i).findIndex((x) => x.delayMinutes !== o.delayMinutes && canBothMatch(x, o));

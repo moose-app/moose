@@ -462,7 +462,7 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     const e = alertPosted(ALERT) as PostedEvent;
     expect(p.deliveries.matching({ ...e, depth: 3 })).toEqual(["one", "two"]);
     expect(p.deliveries.matching({ ...e, depth: 4 })).toEqual([]);
-    expect(p.deliveries.matching({ ...e, by: "one" })).toEqual(["two"]);
+    expect(p.deliveries.matching({ ...e, by: ["one"] })).toEqual(["two"]);
   });
 
   it("reads a private channel only with slack.allowPrivateChannels", async () => {

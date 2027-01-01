@@ -120,6 +120,11 @@ ${yaml}`);
     }
   }, 30_000);
 
+  it("does not start with an agent that follows one that neither the configuration nor an extension has", async () => {
+    const follows = `${database}\ninbox: { triage: true }\nskillPacks: { packs: [p] }\nagents: { a: { description: d, packs: [p], on: [{ event: run.completed, where: { agent: nobody } }] } }\n${greeting}`;
+    await expect(createApp({ config: config(follows, false, llm), extensions: [greeter([])] })).rejects.toThrow('invalid agents: agents.a.on.0.where.agent: no agent "nobody" that answers in channels');
+  }, 30_000);
+
   it("opens no API port without extensions", async () => {
     const app = await createApp({ config: config() });
     expect([await listening(slackPort), await listening(apiPort)]).toEqual([true, false]);

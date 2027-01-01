@@ -4,11 +4,12 @@ import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
 import { pgTx } from "../db/index.js";
 import { poll, type Poller } from "../db/poll.js";
+import { isObj } from "../guardrails/tools.js";
 import { inboxRun } from "../inbox/context.js";
 import type { PgInbox } from "../inbox/pg.js";
 import { InboxWorker, type WorkerOptions } from "../inbox/worker.js";
 import { toMrkdwn } from "../integrations/mrkdwn.js";
-import type { SlackMessage, SlackReader } from "../integrations/slack.js";
+import type { ChannelKind, SlackMessage, SlackReader } from "../integrations/slack.js";
 import { answerBlocks } from "../router/slack-blocks.js";
 import type { RunManager } from "../runs/manager.js";
 import type { DurableEntries } from "../entries/durable.js";
@@ -26,6 +27,7 @@ import type { Notifier } from "../task.js";
 import { scheduleTimer, type TimerHandler } from "../timers/index.js";
 import { PgTimers } from "../timers/store.js";
 import { conclude, eventToActOn } from "./conclusions.js";
+import { runEnd } from "./completed.js";
 import { matches, whereMatches, type About, type PostedEvent } from "./match.js";
 import { PgSubjects, type Given, type Stored } from "./subjects.js";
 
@@ -52,8 +54,8 @@ const SWEEP_MS = 600_000;
 /** Longer than any rollout. */
 const GONE_HOURS = 24;
 const KEEP_CHANNEL_MS = 60_000;
-/** Slack wants its event acked within 3 s. */
-const CHANNEL_WAIT_MS = 1_000;
+/** Slack wants its event acked within 3 s, and a try to store one is to end. */
+const SLACK_WAIT_MS = 1_000;
 /** Slack's errors for a message that was deleted. */
 const DELETED = new Set<unknown>(["message_not_found", "thread_not_found"]);
 
@@ -96,6 +98,8 @@ export interface AgentDeliveriesOptions {
   slack: () => Pick<SlackReader, "channel" | "thread"> | undefined;
   sessions: Sessions;
   sessionLog?: SessionLog | undefined;
+  /** The workspace, for what is sent outside an inbox event. */
+  team?: () => Promise<string | undefined>;
   /** The event's data with what can change after its conclusion, as it is now. */
   current?: (tx: Tx, event: PostedEvent) => Promise<PostedEvent["data"]>;
   sendRetryMs?: readonly number[];
@@ -104,7 +108,7 @@ export interface AgentDeliveriesOptions {
 
 export class AgentDeliveries {
   private agents: Agents;
-  private channels = new Map<string, { readable: Promise<boolean>; until: number }>();
+  private channels = new Map<string, { kind: Promise<ChannelKind>; until: number }>();
   private totals = new Map<string, number>();
   private subjects = new PgSubjects();
   private timers = new PgTimers();
@@ -115,6 +119,10 @@ export class AgentDeliveries {
     await this.o.inbox.add(tx, { source: "agent", dedupeKey: t.key, sessionId: t.sessionId, kind, payload: payload as unknown as Json });
   };
 
+  /** What `retried` is at. */
+  private open = new Map<Promise<void>, { about: object; what: string }>();
+  private stopped = new AbortController();
+
   constructor(private o: AgentDeliveriesOptions) {
     this.agents = o.cfg.agents ?? {};
   }
@@ -123,17 +131,27 @@ export class AgentDeliveries {
   matching(event: PostedEvent): string[] {
     if (event.depth > MAX_DEPTH) return [];
     return Object.entries(this.agents)
-      .filter(([name, a]) => name !== event.by && a.on.some((on) => matches(on, event)))
+      .filter(([name, a]) => !event.by?.includes(name) && a.on.some((on) => matches(on, event)))
       .map(([name]) => name);
   }
 
   /** False when its channel is private and not for agents: then none of it is stored. If Slack does not say in time, `run` asks. */
   async mayStore(event: PostedEvent): Promise<boolean> {
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<true>((r) => (timer = setTimeout(r, CHANNEL_WAIT_MS, true)));
-    const may = await Promise.race([this.readable(event.channel).catch(() => true), late]).finally(() => clearTimeout(timer));
+    const may = (await this.isReadable(event)) ?? true;
     if (!may) for (const name of this.matching(event)) this.end(name, event.name, "private_channel", { event: event.key });
     return may;
+  }
+
+  /** Whether the channel's content may go to an agent; undefined if Slack does not say in time. */
+  async isReadable(event: Pick<PostedEvent, "name" | "channel">): Promise<boolean | undefined> {
+    return this.inTime(this.readable(event)).catch(() => undefined);
+  }
+
+  /** Slack's client may wait out a rate limit for minutes. A later try gets what this one did not wait for. */
+  private async inTime<T>(asked: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("Slack does not answer in time")), SLACK_WAIT_MS)));
+    return Promise.race([asked, late]).finally(() => clearTimeout(timer));
   }
 
   /**
@@ -166,31 +184,62 @@ export class AgentDeliveries {
 
   /**
    * Hands out an event that nobody sends again. It tries for two minutes, and is safe to send twice. Never throws: what it
-   * is about has happened. Nothing is stored of a channel that is private and not for agents.
+   * is about has happened. It may outlast the inbox event being handled, so it uses nothing of its lease. Nothing is stored
+   * of a channel that is private and not for agents. `keys`: the sessions it
+   * belongs to besides its threads', such as the alert's.
    */
-  async send(event: PostedEvent, o: { team: string; keys: string[] }): Promise<void> {
+  async send(event: PostedEvent, { keys, team: of }: { team?: string; keys: string[] }): Promise<void> {
     if (!this.concerned(event).length) return;
+    await this.retried({ event: event.key }, "event", "no agent gets it", async () => {
+      const team = of ?? inboxRun.getStore()?.team ?? (this.o.team && (await this.inTime(this.o.team())));
+      if (team === undefined) throw new Error("Slack does not say which workspace this is");
+      const all = event.about?.threads ?? [{ channel: event.channel, ts: event.threadTs }];
+      const readable = await Promise.all(all.map((t) => this.inTime(this.readable({ name: event.name, channel: t.channel }))));
+      const threads = all.filter((_, i) => readable[i]);
+      this.stopped.signal.throwIfAborted();
+      const send = async () => {
+        const r = await this.o.db.transaction((tx) => this.sent(tx, event, threads, { team, keys }));
+        for (const name of r.overturned) this.end(name, event.name, "overturned", { event: event.key });
+        return r.data;
+      };
+      const data = await (flow.getStore() === undefined ? inFlow({ flowId: randomUUID() }, send) : send());
+      if (threads.length < all.length) {
+        const gets = (name: string, of: typeof all) => of.some((t) => this.agents[name]!.on.some((on) => matches(on, { ...event, data, channel: t.channel })));
+        for (const name of this.concerned(event)) if (gets(name, all) && !gets(name, threads)) this.end(name, event.name, "private_channel", { event: event.key });
+      }
+    });
+  }
+
+  /** Tries for two minutes what nobody asks for again. Never throws. */
+  private async retried(about: object, what: string, so: string, work: () => Promise<void>): Promise<void> {
+    if (this.stopped.signal.aborted) return this.o.log.warn(about, `${what} not stored before this Pod stopped`);
+    const trying = this.tries(about, `${what} not stored`, so, work);
+    this.open.set(trying, { about, what });
+    await trying.finally(() => this.open.delete(trying));
+  }
+
+  /** Once all that is being stored is, or is given up. */
+  async settled(): Promise<void> {
+    await Promise.all(this.open.keys());
+  }
+
+  /** Ends the tries before the database closes, and logs what they leave. A transaction under way may still commit. */
+  unfinished(): void {
+    this.stopped.abort();
+    for (const { about, what } of this.open.values()) this.o.log.warn(about, `${what} may not be stored: this Pod stopped`);
+  }
+
+  private async tries(about: object, failed: string, so: string, work: () => Promise<void>): Promise<void> {
     const waits = this.o.sendRetryMs ?? SEND_RETRY_MS;
     for (let n = 0; ; n++) {
       try {
-        const all = event.about?.threads ?? [{ channel: event.channel, ts: event.threadTs }];
-        const readable = await Promise.all(all.map((t) => this.readable(t.channel)));
-        const threads = all.filter((_, i) => readable[i]);
-        const send = async () => {
-          const r = await this.o.db.transaction((tx) => this.sent(tx, event, threads, o));
-          for (const name of r.overturned) this.end(name, event.name, "overturned", { event: event.key });
-          return r.data;
-        };
-        const data = await (flow.getStore() === undefined ? inFlow({ flowId: randomUUID() }, send) : send());
-        if (threads.length < all.length) {
-          const gets = (name: string, of: typeof all) => of.some((t) => this.agents[name]!.on.some((on) => matches(on, { ...event, data, channel: t.channel })));
-          for (const name of this.concerned(event)) if (gets(name, all) && !gets(name, threads)) this.end(name, event.name, "private_channel", { event: event.key });
-        }
-        return;
+        return await work();
       } catch (err) {
-        if (n >= waits.length) return this.o.log.error({ err, event: event.key }, "event not stored: no agent gets it");
-        this.o.log.warn({ err: (err as Error).message, event: event.key }, "event not stored; trying again");
-        await delay(waits[n]);
+        if (this.stopped.signal.aborted) return;
+        if (n >= waits.length) return this.o.log.error({ err, ...about }, `${failed}: ${so}`);
+        this.o.log.warn({ err: (err as Error).message, ...about }, `${failed}; trying again`);
+        await delay(waits[n], undefined, { signal: this.stopped.signal }).catch(() => {});
+        if (this.stopped.signal.aborted) return;
       }
     }
   }
@@ -201,7 +250,9 @@ export class AgentDeliveries {
     const data = (await this.o.current?.(tx, event)) ?? event.data;
     // Without the other threads: some may be in private channels.
     const about = event.about && { about: { ...event.about, threads: [] } };
-    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys])] as Keys });
+    // A deletion in a thread that is not named here is found by the alert's key, which its session has too.
+    const kept = (key: string) => !key.startsWith("slack:") || threads.some((t) => key.startsWith(sessionKey.slack(team, t.channel, "")));
+    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
     if (!event.about) {
       const g = threads[0] && at(threads[0]);
       if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, g);
@@ -224,7 +275,7 @@ export class AgentDeliveries {
     if (event.depth > MAX_DEPTH) return [];
     const from = event.data.agent;
     return Object.entries(this.agents)
-      .filter(([name, a]) => name !== event.by && a.on.some(({ event: e, where }) => e === event.name && (where.agent === undefined || where.agent === from)))
+      .filter(([name, a]) => !event.by?.includes(name) && a.on.some(({ event: e, where }) => e === event.name && (where.agent === undefined || where.agent === from)))
       .map(([name]) => name);
   }
 
@@ -242,7 +293,8 @@ export class AgentDeliveries {
     if (next === s) return false;
     const now: Stored = { ...s, ...next };
     if (next.askedLast!.event === undefined) delete now.given;
-    else if (next.askedLast!.event === event.key) now.given = { ...given!, at: await clock(tx) };
+    // The same one again, shown in another thread: the first stays.
+    else if (next.askedLast!.event === event.key && s.given?.event.key !== event.key) now.given = { ...given!, at: await clock(tx) };
     if (delivery === "start") {
       const key = `${inboxSession(name, event)}:${++now.deliveries}`;
       await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team: now.given!.team, subject } });
@@ -274,9 +326,9 @@ export class AgentDeliveries {
     return (await this.subjects.ratedWrong(tx, event.about!.answer)) ? undefined : { ...given, event };
   }
 
-  /** A person rated the answer as wrong: nothing acts on it any more. */
+  /** A person rated the answer as wrong: nothing acts on it any more. Tried as `send` is. */
   async ratedWrong(answer: string): Promise<void> {
-    await this.o.db.transaction((tx) => this.subjects.rateWrong(tx, answer));
+    await this.retried({ answer }, "rating", "agents may still act on the answer", () => this.o.db.transaction((tx) => this.subjects.rateWrong(tx, answer)));
   }
 
   /**
@@ -326,7 +378,11 @@ export class AgentDeliveries {
     try {
       const { given } = await write(check);
       // Deleted or not, by when the event itself was stored: it may be newer than the delivery.
-      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, at: given.at! }, () => this.act(e, name, given, ending));
+      const stands = (tx: Tx) => check(tx).then(() => true, (err: unknown) => {
+        if (err instanceof Stopped) return false;
+        throw err;
+      });
+      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, at: given.at! }, () => this.act(e, name, given, { stands, ending }));
     } catch (err) {
       if (!(err instanceof Stopped)) throw err;
       outcome = err.outcome;
@@ -341,11 +397,14 @@ export class AgentDeliveries {
     this.end(name, event.name, outcome, { delivery: e.dedupeKey });
   }
 
-  /** How it ended. `ending` is written with the answer, and throws if that is not to be given after all. */
-  private async act(e: InboxEvent, name: string, { event, team, keys }: Given, ending?: (tx: Tx) => Promise<void>): Promise<Outcome> {
+  /**
+   * How it ended. `ending` is written with the answer, and throws if that is not to be given after all; `stands` is false
+   * then.
+   */
+  private async act(e: InboxEvent, name: string, { event, team, keys }: Given, { stands, ending }: { stands?: (tx: Tx) => Promise<boolean>; ending?: (tx: Tx) => Promise<void> } = {}): Promise<Outcome> {
     const a = this.agents[name]!;
     const { channel } = event;
-    if (!(await this.readable(channel))) return "private_channel";
+    if (!(await this.readable(event))) return "private_channel";
     // Undefined: the message was deleted. Asked of Slack at most once.
     let asking: ReturnType<typeof this.threadOf> | undefined;
     const thread = () => (asking ??= this.threadOf(channel, event.threadTs));
@@ -371,29 +430,33 @@ export class AgentDeliveries {
       ...(a.chain && { chain: a.chain }),
       ...(a.budget && { budget: { ...(a.budget.maxSteps && { maxSteps: a.budget.maxSteps }), ...(a.budget.wallClockSec && { wallClockSec: a.budget.wallClockSec }) } }),
     };
+    const run = await this.runName(e, event);
+    const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, recordOnly: a.reply === "none", stands });
     try {
       const started = await startRun({
         runs,
         log: this.o.sessionLog,
-        spec: { name: await this.runName(e, event), work: "chat", route: name, key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
+        spec: { name: run, work: "chat", route: name, key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
         input,
+        end,
       });
       if (!started.ok) throw new Error(started.message);
       const r = await started.result;
       // Its answer is then a notice that code wrote.
       if (r.state !== "done" && r.state !== "budget_exhausted") throw new Error(`the run ${r.state}: ${r.reason ?? r.errorType ?? "no reason given"}`);
-      const run = inboxRun.getStore()!;
-      if (a.reply === "none") await (ending && run.write(ending));
+      const handled = inboxRun.getStore()!;
+      if (a.reply === "none") await (ending && handled.write(ending));
       else {
         // The notifier stores the reply with the run's `write`. `ending` comes last: sessions are locked before subjects.
-        const write: typeof run.write = (fn) =>
-          run.write(async (tx) => {
+        const write: typeof handled.write = (fn) =>
+          handled.write(async (tx) => {
             const stored = await fn(tx);
             await ending?.(tx);
             return stored;
           });
-        await inboxRun.run({ ...run, write }, () => this.reply({ kind: "slack", channel, threadTs }, r.answer));
+        await inboxRun.run({ ...handled, write }, () => this.reply({ kind: "slack", channel, threadTs }, r.answer));
       }
+      await end.send(r);
       return "done";
     } catch (err) {
       if (!(err instanceof SessionErased)) throw err;
@@ -483,15 +546,24 @@ export class AgentDeliveries {
     if (about && outcome !== "done") this.o.log.info({ agent, outcome, ...about }, "agent delivery dropped");
   }
 
-  /** Whether the channel's content may go to an agent. A kind that Slack does not tell counts as private. */
-  private async readable(channel: string): Promise<boolean> {
-    if (this.o.cfg.slack.allowPrivateChannels) return true;
+  /**
+   * Whether the channel's content may go to an agent. Of a run in a DM, a group's too, nothing does, whatever the
+   * configuration. A kind that Slack does not tell may be any.
+   */
+  private async readable({ name, channel }: Pick<PostedEvent, "name" | "channel">): Promise<boolean> {
+    const { allowPrivateChannels } = this.o.cfg.slack;
+    if (allowPrivateChannels && name !== "run.completed") return true;
+    const kind = await this.kindOf(channel);
+    return kind === "public" || (allowPrivateChannels && kind === "private");
+  }
+
+  private kindOf(channel: string): Promise<ChannelKind> {
     const kept = this.channels.get(channel);
-    if (kept && kept.until > Date.now()) return kept.readable;
-    const readable = this.o.slack()!.channel(channel).then((c) => c.kind === "public");
-    this.channels.set(channel, { readable, until: Date.now() + KEEP_CHANNEL_MS });
-    readable.catch(() => this.channels.delete(channel));
-    return readable;
+    if (kept && kept.until > Date.now()) return kept.kind;
+    const kind = this.o.slack()!.channel(channel).then((c) => c.kind);
+    this.channels.set(channel, { kind, until: Date.now() + KEEP_CHANNEL_MS });
+    kind.catch(() => this.channels.delete(channel));
+    return kind;
   }
 
   /** Whether the delivery may run today (UTC), by what all Pods have started. */
