@@ -885,6 +885,30 @@ describe("TriageService", () => {
       ]);
     });
 
+    it("keeps long titles with digits, and titles that redaction changes, apart", async () => {
+      const titles = ["Http5xxErrorRateOver2PercentFor10Minutes", "Http4xxErrorRateOver2PercentFor10Minutes", "TokenExpiry: service-alpha", "TokenExpiry: service-bravo"];
+      const runs = fakeRuns(titles.flatMap(() => [{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]));
+      const t = new TriageService({ cfg: textCfg, runs, slack: fakeSlack().slack, state: new MemoryTriageState(), log, now: () => at });
+      for (const [i, title] of titles.entries()) await t.onMessage(parseAlertMessage(o2Post({ ts: `179665290${i}.000001` }, title))!);
+      await settle(t);
+      expect(runs.inputs).toHaveLength(8);
+      expect([...new Set(runs.inputs.map((i) => (i.context as { alert: { name: string } }).alert.name))].sort()).toEqual([titles[1], titles[0], "TokenExpiry: [REDACTED]"]);
+    });
+
+    it("reads a post alike for `triage`, which points to the triage it has", async () => {
+      const post = o2Post({ ts: alert.ts }, `DiskFull token=${"a1B2".repeat(6)}`);
+      const runs = twoRuns();
+      const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: post as unknown as SlackMessageLike });
+      const t = new TriageService({ cfg: textCfg, runs, slack, state: new MemoryTriageState(), log, now: () => at });
+      await t.onMessage(parseAlertMessage(post)!);
+      await settle(t);
+      await t.onCommand({ channel: "C1", threadTs: alert.ts, ts: "1796755300.000001", user: "U7", again: false });
+      await settle(t);
+      expect(runs.inputs).toHaveLength(2);
+      expect(calls.at(-1)).toMatchObject({ op: "notice", text: expect.stringContaining("triaged already") });
+      expect(JSON.stringify(runs.inputs)).not.toContain("a1B2a1B2");
+    });
+
     it("queries the platform and org a post links to", async () => {
       const runs = twoRuns();
       const t = new TriageService({ cfg: textCfg, runs, slack: fakeSlack().slack, state: new MemoryTriageState(), log, now: () => at });

@@ -118,6 +118,16 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     expect(p.routed.map((t) => t.text).sort()).toEqual(["hello [REDACTED]", "hi [REDACTED]"]);
   });
 
+  it("passes a long key=value instruction on as typed", async () => {
+    const text = "add KAFKA_CONSUMER_GROUP=billing-export-v2-prod to the chart";
+    const commands: string[] = [];
+    const p = start({ logged: true, command: async (t) => void commands.push(t) });
+    await p.mention("Ev1", "1796549775.000001", text);
+    await expect.poll(async () => (await posts()).length).toBe(1);
+    expect(commands).toEqual([text]);
+    expect(p.routed.map((t) => t.text)).toEqual([text]);
+  });
+
   it("records a refusal once per thread and user, and only where a session is", async () => {
     const p = start({ allowedUsers: ["U1"] });
     const rows = () => sql(url, "SELECT state, skip, target->>'threadTs' AS thread FROM reply_outbox");

@@ -117,7 +117,14 @@ const ANCHOR = String.raw`(?:(?:(?:set|http)[-_]){0,2}cookie:(?:(?![^\s"'\x60,;]
 const NEXT_ANCHOR = String.raw`(?:\\{1,4}[nrt]){1,2}${ANCHOR}`;
 const ASSIGNED = String.raw`[^\s"'\x60,;]`;
 /** 6 or more characters, or any that such a line break cuts off. An anchor itself is no value. */
-const ASSIGNED_VALUE = String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${ASSIGNED}+?(?=${NEXT_ANCHOR})|${atLeast(ASSIGNED, 6)})`;
+const assignedValue = (c: string) => String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${c}+?(?=${NEXT_ANCHOR})|${atLeast(c, 6)})`;
+const assignment = (v: string) =>
+  new RegExp(
+    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)${v})?`,
+    "gi",
+  );
+/** Just after `?name=` or `&name=` of a link. */
+const QUERY = String.raw`(?:[?&]|&amp;)[\w.%-]{0,80}=`;
 
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
@@ -125,6 +132,8 @@ const ASSIGNED_VALUE = String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${ASSIGNED}+?(?
 interface Pattern {
   name: string;
   re: RegExp;
+  /** Used instead of `re` with `knownOnly`, whose links are read again. */
+  knownRe?: RegExp;
   replace?: string;
   needs?: number;
   /** Redacts only parts of the match's second group, through `mark`. */
@@ -161,10 +170,9 @@ const PATTERNS: Pattern[] = [
   {
     // password=..., "api_key": "...", token: ... (keeps the key name so the summary stays useful)
     name: "assignment",
-    re: new RegExp(
-      String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)${ASSIGNED_VALUE})?`,
-      "gi",
-    ),
+    re: assignment(assignedValue(ASSIGNED)),
+    // A query parameter's value ends at `&`, so that the link keeps its other parameters.
+    knownRe: assignment(String.raw`(?:(?<=${QUERY})${assignedValue(String.raw`[^\s"'\x60,;&|<>#]`)}|(?<!${QUERY})${assignedValue(ASSIGNED)})`),
     replace: `$1$2${MARK}`,
     needs: 2,
   },
@@ -344,9 +352,10 @@ export function redactJson(v: Json, name?: string): Json {
 /**
  * `keepUrls` leaves http(s) URLs out of the random-token scan, for text whose links must still open (encoded queries,
  * document ids). The patterns of known secrets apply to them all the same. `names` is for a rule's name or expression:
- * a long token without digits that reads as words, such as `NodePoolCRUDLatencyBudgetFastBurn`, stays.
+ * a long token without digits that reads as words, such as `NodePoolCRUDLatencyBudgetFastBurn`, stays. `knownOnly`
+ * removes secrets of a known shape alone, for text that code parses; a model gets it redacted again, without.
  */
-export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
+export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; knownOnly?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
   const found = (name: string) => {
@@ -354,7 +363,7 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
     o.onMatch?.(name);
   };
   for (const p of PATTERNS) {
-    text = text.replace(p.re, (...args) => {
+    text = text.replace((o.knownOnly && p.knownRe) || p.re, (...args) => {
       if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[2]))) return String(args[0]);
       if (p.inside) return String(args[1]) + p.inside(String(args[1]), String(args[2]), (_, prefix) => (found(p.name), prefix + MARK));
       found(p.name);
@@ -363,6 +372,7 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
       return p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? ""));
     });
   }
+  if (o.knownOnly) return { text, count };
   const random = (tok: string) => {
     if (tok === MARK || isAlertKey(tok) || !looksRandom(tok) || (o.names && !/\d/.test(tok) && readsAsWords(tok, 0.85))) return tok;
     count++;

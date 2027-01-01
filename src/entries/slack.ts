@@ -25,12 +25,6 @@ import { boltLogger, superviseSocket } from "./socket.js";
 import { parseCommand, type CommandHandler } from "../write-controls/commands.js";
 import { isDeliberate, WriteRefused } from "../write-controls/gate.js";
 
-/** A bot's post redacted before it is stored or read; its links still open. */
-function redactedPost(m: AlertMessage): AlertMessage {
-  const open = (s: string) => redact(s, { keepUrls: true }).text;
-  return { ...m, title: redact(m.title, { names: true }).text, text: open(m.text), links: m.links.map(open) };
-}
-
 /** Bolt's event types omit `files`, but a mention or DM posted with an upload carries them. */
 const fileCount = (e: object) => (e as { files?: unknown[] }).files?.length ?? 0;
 
@@ -227,8 +221,8 @@ export function createSlack(
    */
   const runTask = async (input: Incoming) => {
     const { eventId, user, channel, ts } = input;
-    // Before a command or the inbox gets it. Links stay openable; what is sent to a model is redacted there again.
-    const text = redact(input.text, { keepUrls: true }).text;
+    // Before a command or the inbox gets it. Code parses it, so only known shapes; a model gets it redacted in full.
+    const text = redact(input.text, { knownOnly: true }).text;
     await inflight.track(
       (async () => {
         const reply: ReplyTarget = {
@@ -367,9 +361,8 @@ export function createSlack(
     const e = event as unknown as MaybeDm;
     if (!isDmMessage(e)) {
       const hooks = triage();
-      const post = hooks || durable?.hasAgents ? parseAlertMessage(event) : undefined;
-      if (!post) return;
-      const alert = redactedPost(post);
+      const alert = hooks || durable?.hasAgents ? parseAlertMessage(event) : undefined;
+      if (!alert) return;
       const eventId = (body as { event_id?: string }).event_id ?? `message:${alert.channel}:${alert.ts}`;
       const via: EventVia = { type: "message", eventId, ...(context.retryNum !== undefined && { retry: context.retryNum }) };
       // Layer 1 of a triage's trail: Slack delivered the post. Only in triage channels: other bots' posts elsewhere
