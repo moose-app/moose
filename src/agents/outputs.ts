@@ -28,7 +28,10 @@ function outputFieldIssue(schema: Record<string, unknown>, field: string, value:
   let at: unknown = schema;
   for (const part of field.split(".").slice(1)) {
     const properties = isObj(at) ? at.properties : undefined;
-    if (!isObj(properties) || !Object.hasOwn(properties, part)) return "the output schema has no such field";
+    if (!isObj(properties) || !Object.hasOwn(properties, part)) {
+      const through = isObj(at) && ["$ref", "allOf", "anyOf", "oneOf"].find((k) => Object.hasOwn(at as object, k));
+      return through ? `the field cannot be checked through ${through}: only \`properties\` is read` : "the output schema has no such field";
+    }
     at = properties[part];
   }
   if (!isObj(at)) return "the output schema does not describe this field";

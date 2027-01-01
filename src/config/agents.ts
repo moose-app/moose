@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { EVENT_NAMES, fieldIssue, isOutputField } from "../agents/events.js";
-import { canBothMatch } from "../agents/match.js";
+import { canBothMatch, type Subscription } from "../agents/match.js";
 import { MAX_TIMER_MS, MIN_TIMER_MS } from "../timers/index.js";
 
 // Agent definitions (docs/design/034-platform-boundaries.md §3). Checked only: nothing hands out events yet, so a
@@ -44,6 +44,10 @@ export function agentsIssues(
     agents?: z.infer<typeof agentsSchema>;
     skillPacks: { packs: readonly string[] };
     mcp: { servers: readonly { name: string; auth: string }[] };
+    agent: { maxSteps: number };
+    routes: Record<string, { ephemeral: boolean; mcp: readonly string[] }>;
+    a2a: { agents: Record<string, unknown> };
+    triage: { enabled: boolean; channels: string[] };
     sandbox: { backend: string };
     jobQueue: { runners: Record<string, { kinds: readonly string[] }> };
   },
@@ -60,9 +64,21 @@ export function agentsIssues(
     // A job of kind `command` is a question about a merge request, not this workspace.
     ...Object.values(cfg.jobQueue.runners).flatMap((r) => r.kinds.filter((k) => k !== "command")),
   ]);
+  /** Why no `run.completed` of `agent` can reach the agent `name` (§4), or undefined. */
+  const unheard = (name: string, agent: string): string | undefined => {
+    if (!known.has(agent)) return `no agent "${agent}"`;
+    if (agent === name) return "is the agent itself: an agent gets no event that its own run caused";
+    if (agent === "triage") return cfg.triage.enabled ? undefined : "triage is off (triage.enabled), so it has no runs";
+    const route = Object.hasOwn(cfg.routes, agent) ? cfg.routes[agent] : undefined;
+    const asAsker = route?.mcp.some((m) => cfg.mcp.servers.some((s) => s.name === m && s.auth === "requester"));
+    if (route?.ephemeral || asAsker) return `route "${agent}" answers for its asker alone (${asAsker ? 'a server with auth "requester"' : "ephemeral"}): private runs send no run.completed`;
+    return undefined;
+  };
   for (const [name, a] of agents) {
     const add = (path: (string | number)[], message: string) => issues.push({ path: ["agents", name, ...path], message });
     if (routeNames.has(name)) add([], "is also a route: agents and routes share their names");
+    if (Object.hasOwn(cfg.a2a.agents, name)) add([], "is also in a2a.agents: agents share their names");
+    if ((a.budget?.maxSteps ?? 0) > cfg.agent.maxSteps) add(["budget", "maxSteps"], `may not exceed agent.maxSteps (${cfg.agent.maxSteps})`);
     a.packs.forEach((p, i) => {
       if (!cfg.skillPacks.packs.includes(p)) add(["packs", i], `skill pack "${p}" is not in skillPacks.packs`);
     });
@@ -74,14 +90,17 @@ export function agentsIssues(
     if (!provided.has(a.workspace)) add(["workspace"], `nothing provides "${a.workspace}": command needs sandbox.backend, code and review a runner of that kind in jobQueue.runners; investigate is not built`);
     a.on.forEach((o, i) => {
       for (const [field, value] of Object.entries(o.where)) {
-        const why = fieldIssue(o.event, field, value);
+        const why = fieldIssue(o.event, field, value) ?? (field === "agent" ? unheard(name, String(value)) : undefined);
         if (why) add(["on", i, "where", field], why);
-        else if (field === "agent" && !known.has(String(value))) add(["on", i, "where", field], `no agent "${value}"`);
         else if (isOutputField(o.event, field) && !Object.hasOwn(o.where, "agent")) add(["on", i, "where", field], "needs `agent` beside it: each agent has an output of its own");
       }
+      const first = a.on.slice(0, i).findIndex((x) => x.delayMinutes !== o.delayMinutes && canBothMatch(x, o));
+      if (first >= 0) add(["on", i, "delayMinutes"], `differs from on.${first}, and one event can match both: an agent gets an event once`);
     });
   }
-  const replying = agents.filter(([, a]) => a.reply === "thread");
+  const replying: [string, { on: Subscription[] }][] = agents.filter(([, a]) => a.reply === "thread");
+  // Triage replies to alert posts; to a resolved one it says nothing.
+  if (cfg.triage.enabled) replying.unshift(["triage", { on: [{ event: "alert.posted", where: {}, channels: cfg.triage.channels }] }]);
   replying.forEach(([name, a], n) => {
     for (const [other, b] of replying.slice(n + 1)) {
       const on = a.on.find((x) => b.on.some((y) => canBothMatch(x, y)));

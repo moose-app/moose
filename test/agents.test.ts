@@ -31,6 +31,11 @@ function problems(yaml: string): string[] {
     return err.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
   }
 }
+const TRIAGE = {
+  triage: { enabled: true, channels: ["C0000000T"], platforms: [{ baseUrl: "https://o2.example.com", orgs: { prod: "metrics" } }] },
+  agent: { entries: { triage: ["pack-a"] } },
+  jobsApi: { enabled: true, callers: { job: { keyFromEnv: "JOB_KEY" } } },
+};
 const refused = (over: Obj, cfg: Obj = {}) => problems(stringify(config({ a: agent(over) }, cfg)));
 const refusedOn = (on: Obj) => refused({ on: [{ event: "run.completed", ...on }] });
 
@@ -59,7 +64,7 @@ describe("agents in the configuration", () => {
       reply: "thread",
     });
     const after = (name: string) => agent({ on: [{ event: "run.completed", where: { agent: name }, delayMinutes: 5 }] });
-    expect(problems(stringify(config({ a: full, b: after("a"), c: after("ops-check") }, { sandbox: { backend: "local" } })))).toEqual([NOT_USABLE]);
+    expect(problems(stringify(config({ a: full, b: after("a"), c: after("ops-check") }, { ...TRIAGE, sandbox: { backend: "local" } })))).toEqual([NOT_USABLE]);
   });
 
   it.each<[string, Obj, RegExp]>([
@@ -124,6 +129,49 @@ describe("agents in the configuration", () => {
     for (const name of ["ops-check", "triage"]) expect(problems(stringify(config({ [name]: agent() })))).toContainEqual(`agents.${name}: is also a route: agents and routes share their names`);
   });
 
+  it("refuses the name of another team's agent, whatever its mode", () => {
+    for (const mode of ["consult", "delegate"]) {
+      const a2a = { agents: { dba: { displayName: "DBA", description: "d", url: "https://dba.example.com", mode: [mode] } } };
+      expect(problems(stringify(config({ dba: agent() }, { a2a })))).toEqual(["agents.dba: is also in a2a.agents: agents share their names", NOT_USABLE]);
+      expect(problems(stringify(config({ dbb: agent() }, { a2a })))).toEqual([NOT_USABLE]);
+    }
+  });
+
+  it("refuses more steps than agent.maxSteps", () => {
+    const steps = (maxSteps: number) => refused({ budget: { maxSteps } }, { agent: { maxSteps: 10 } });
+    expect(steps(11)).toEqual(["agents.a.budget.maxSteps: may not exceed agent.maxSteps (10)", NOT_USABLE]);
+    expect(steps(10)).toEqual([NOT_USABLE]);
+  });
+
+  it("refuses to follow an agent whose run.completed never comes", () => {
+    const server = { url: "https://mcp.example.com", allowTools: ["q"] };
+    const cfg = {
+      mcp: { servers: [{ name: "metrics", ...server }, { name: "mine", ...server, auth: "requester" }], requester: { emailDomains: ["example.com"] } },
+      routes: {
+        "ops-check": { description: "d", packs: ["pack-a"], mcp: ["metrics"] },
+        whisper: { description: "d", packs: ["pack-a"], ephemeral: true },
+        "my-costs": { description: "d", packs: ["pack-a"], mcp: ["mine"], allowedDmUsers: ["U1"] },
+      },
+    };
+    const follow = (name: string, over: Obj = {}) => refused({ on: [{ event: "run.completed", where: { agent: name } }] }, { ...cfg, ...over });
+    const at = "agents.a.on.0.where.agent: ";
+    expect(follow("a")).toEqual([`${at}is the agent itself: an agent gets no event that its own run caused`, NOT_USABLE]);
+    expect(follow("whisper")).toEqual([`${at}route "whisper" answers for its asker alone (ephemeral): private runs send no run.completed`, NOT_USABLE]);
+    expect(follow("my-costs")).toEqual([`${at}route "my-costs" answers for its asker alone (a server with auth "requester"): private runs send no run.completed`, NOT_USABLE]);
+    expect(follow("triage")).toEqual([`${at}triage is off (triage.enabled), so it has no runs`, NOT_USABLE]);
+    expect(follow("triage", TRIAGE)).toEqual([NOT_USABLE]);
+    expect(follow("ops-check")).toEqual([NOT_USABLE]);
+  });
+
+  it("refuses two delays of one agent for one event", () => {
+    const two = (a: Obj, b: Obj) => refused({ on: [{ event: "alert.posted", ...a }, { event: "alert.posted", ...b }] });
+    const conflict = "agents.a.on.1.delayMinutes: differs from on.0, and one event can match both: an agent gets an event once";
+    expect(two({}, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([conflict, NOT_USABLE]);
+    expect(two({ delayMinutes: 5 }, { delayMinutes: 60 })).toEqual([conflict, NOT_USABLE]);
+    expect(two({ delayMinutes: 60 }, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([NOT_USABLE]);
+    expect(two({ where: { "alert.priority": 2 } }, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([NOT_USABLE]);
+  });
+
   it("refuses a workspace that nothing provides", () => {
     const why = (workspace: string, cfg: Obj = {}) => refused({ workspace }, cfg).filter((p) => p.startsWith("agents.a.workspace"));
     const runner = (kind: string) => ({ database: { urlFromEnv: "DATABASE_URL" }, jobQueue: { runners: { r: { keyFromEnv: "RUNNER_KEY", kinds: [kind] } } } });
@@ -146,6 +194,16 @@ describe("agents in the configuration", () => {
     expect(two({ where: { "alert.org": "x" } }, { where: { "alert.org": "y" } })).toEqual([NOT_USABLE]);
     expect(two({ channels: ["C1"] }, { channels: ["C2"] })).toEqual([NOT_USABLE]);
     expect(two({}, {}, "none")).toEqual([NOT_USABLE]);
+  });
+
+  it("refuses a reply where triage replies", () => {
+    const replies = (on: Obj, cfg: Obj = TRIAGE) => refused({ on: [{ event: "alert.posted", ...on }], reply: "thread" }, cfg);
+    const conflict = 'agents.a.reply: agent "triage" also replies to alert.posted, and one event can match both: only one may have reply: thread';
+    expect(replies({})).toEqual([conflict, NOT_USABLE]);
+    expect(replies({ channels: ["C0000000T"] })).toEqual([conflict, NOT_USABLE]);
+    expect(replies({ channels: ["C0000000A"] })).toEqual([NOT_USABLE]);
+    expect(replies({ event: "alert.resolved" })).toEqual([NOT_USABLE]);
+    expect(replies({}, { ...TRIAGE, triage: { ...TRIAGE.triage, enabled: false } })).toEqual([NOT_USABLE]);
   });
 });
 
@@ -212,7 +270,7 @@ describe("the matcher", () => {
 describe("a `where` on another agent's output", () => {
   const schema = {
     type: "object",
-    properties: { verdict: { enum: ["real", "false_positive"] }, n: { type: "object", properties: { deep: { type: "integer" } } }, list: { type: "array" }, any: true, ref: { $ref: "#/$defs/x" } },
+    properties: { verdict: { enum: ["real", "false_positive"] }, n: { type: "object", properties: { deep: { type: "integer" } } }, list: { type: "array" }, any: true, ref: { $ref: "#/$defs/x" }, either: { anyOf: [{ properties: { x: {} } }] } },
     $defs: { x: { type: "string" } },
   };
   const issues = (where: Where, of: Record<string, unknown> | undefined = schema) => outputIssues({ b: { on: [{ event: "run.completed", where: { agent: "a", ...where } }] } }, (name) => (name === "a" ? of : undefined));
@@ -230,6 +288,8 @@ describe("a `where` on another agent's output", () => {
     ["another type", { "output.n.deep": "3" }, /cannot have this value: .*integer/],
     ["a list", { "output.list": "x" }, /cannot have this value/],
     ["a field without a description", { "output.any": "x" }, /does not describe/],
+    ["a field below a reference", { "output.ref.x": "x" }, /: the field cannot be checked through \$ref/],
+    ["a field below a combinator", { "output.either.x": "x" }, /: the field cannot be checked through anyOf/],
     ["a reference", { "output.ref": "x" }, /cannot be checked on its own/],
   ])("refuses %s", (_, where, message) => {
     expect(issues(where)).toEqual([expect.stringMatching(message)]);

@@ -102,7 +102,10 @@ agents:
 **Built:** the section `agents` with its checks (`src/config/agents.ts`). It is **not usable yet**: with any agent in it Moose does not start, until events are handed out. What this section left open:
 
 - `actions` is refused until phase 2, and `agent.concurrency.subscribed` comes with the deliveries.
-- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have a route's name, since both are agents in `run.completed`.
+- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route or of one in `a2a.agents`, since all are agents in `run.completed`.
+- `budget.maxSteps` may not exceed `agent.maxSteps`. The check of `budget.wallClockSec` comes with the deliveries, when the source of these runs, and so its limit, is known.
+- `where.agent` may not name what never sends the agent a `run.completed`: the agent itself, triage while it is off, or a route that answers for its asker alone (`ephemeral`, or a server with `auth: requester`).
+- Two entries of one agent that can match the same event have the same `delayMinutes`, since the agent gets that event once.
 - A missing `channels` means every channel; an empty list is refused.
 - A server with `auth: requester` is refused: an event has nobody to sign for.
 - A `where` on `output` must name its `agent`. The configuration is read before the packs, so the field and value are checked at startup after they are loaded (`src/agents/outputs.ts`), once agents can run.
@@ -134,7 +137,7 @@ Values are compared exactly, type included, and a field that the event lacks doe
 
 **Several agents on one event** do not know of each other. One may file a ticket and another prepare a fix. When only one of them should act, that is one decision, so it is one agent with both skills. Two things need care:
 
-- **Replies.** At most one agent per event and place has `reply: thread`; startup refuses two whose filters can both match. The others speak through what they do.
+- **Replies.** At most one agent per event and place has `reply: thread`; startup refuses two whose filters can both match. While `triage.enabled`, triage counts as one that replies to `alert.posted` in `triage.channels`. The others speak through what they do.
 - **The same change.** Agents that may want the same ticket share its key by giving it the same `about` (§5). Without that, each has keys of its own.
 
 **`run.completed`** carries agent, run, session, state, the structured output, the event that started the run, and `complete`: false when a source that the run needed could not be read. For an alert it also says whether the alert is the primary of its incident. **Its key names the conclusion, not the firing:** the record and the conclusion's number in it, since an incident's update writes to the same record as the first triage. It is stored in the transaction that stores the result (033 §4, step 6). It is sent once the agent has its final answer, so triage's first look sends none. **Private runs send none** (033 §2).
