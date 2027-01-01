@@ -5,12 +5,16 @@ on:
   push:
     branches: [main]
     paths: ['.github/workflows/**']
+  schedule:
+    # Advisories appear without a code change. Only trivy-deps runs on it.
+    - cron: '41 3 * * 1'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Per event, so a push to main and the weekly run don't cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -54,6 +58,7 @@ jobs:
   # Static analysis of the workflows themselves (injection, excessive permissions, unpinned actions).
   zizmor:
     name: zizmor
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -69,6 +74,7 @@ jobs:
   # Image vulnerabilities are scanned where the images are built: ci.yml, build-image.yml, executor-check.yml.
   trivy-config:
     name: trivy config
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
