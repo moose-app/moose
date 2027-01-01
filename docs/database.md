@@ -89,8 +89,11 @@ change that adds a handler gets the queued events.
 A review that new commits start has an id of its own, which no event has, unless Moose opened the merge request.
 
 [Agents that events start](agents.md) have a kind each, `agent:<name>`, and a worker of their own. A Pod claims only
-those of agents whose packs it has loaded. The table `agents` has when a Pod last had each in its configuration and its
+those of agents whose packs it has loaded. One with `delayMinutes` is first a timer with the purpose `agent`. The table `agents` has when a Pod last had each in its configuration and its
 runs of the day; `agent_runs` the deliveries counted there, until they have ended.
+
+`agent_subjects` and `wrong_answers` are for several conclusions about one thing, with deliveries of the kind
+`agent.subject:<name>`; nothing writes them before `run.completed` is built. Both are deleted after 180 days.
 
 ```yaml
 config:
@@ -318,8 +321,10 @@ A Jira issue that Moose creates without a click is a row of `tickets` in the sam
 SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
 ```
 
-A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
-marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
+A timer fires within 10 s of its time: the handler of its `purpose` runs in the transaction that marks it `fired`, or
+`expired` when it was found more than 6 hours late. `agent` is the only purpose yet. One without a handler stays `pending`
+for a Pod that has it. One whose handler fails is logged (`timer not handled; trying again`) and holds back no other. During
+a rollout an older Pod may turn a timer into an inbox event of the kind `timer`; the new ones handle it alike.
 
 ## Tasks
 

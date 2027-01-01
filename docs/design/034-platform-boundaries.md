@@ -101,7 +101,7 @@ agents:
 
 **Built:** the section `agents` with its checks (`src/config/agents.ts`), and its runs (§4). For operators: [agents.md](../agents.md). What this section left open:
 
-- Refused as "not built yet": `actions` (phase 2), a subscription to `run.completed`, `delayMinutes`, and the workspaces `investigate`, `code` and `review`. `command` needs `sandbox.backend`.
+- Refused as "not built yet": `actions` (phase 2), a subscription to `run.completed`, and the workspaces `investigate`, `code` and `review`. `command` needs `sandbox.backend`.
 - `agents` needs the database and `inbox.triage`, since the inbox is where agents get their events from, and an LLM.
 - `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route, also one that an extension adds, or of one in `a2a.agents`, since all are agents in `run.completed`.
 - `budget.maxSteps` may not exceed `agent.maxSteps`, nor `budget.wallClockSec` `agent.wallClockSec.event` (default 600).
@@ -149,6 +149,8 @@ Values are compared exactly, type included, and a field that the event lacks doe
 - **The run.** Its source is `event`. The event is in `<job_input>`, marked as untrusted, and in `event.json` with `sandbox.dataFiles`. `packs`, `mcp`, `workspace`, `chain` and `budget` bound it. It has no other team's agents and no cluster reader, which a definition cannot name. Its record in the session log belongs to the thread.
 - **Slots.** Deliveries have an inbox worker of their own with `agent.concurrency.subscribed` slots, which claims one only for a free slot. So waiting is no try. The agents take turns, so that one in a storm does not hold back another.
 - **A failed run** is tried again after 1, 5 and 30 minutes, then the delivery is dead: in the log and the metric, not in the thread. A lost Pod's run goes on elsewhere as §8 of 033 says. `maxRunsPerDay` counts the delivery, not the tries, per UTC day.
+- **`delayMinutes`.** The timer's purpose is `agent`. `src/timers/index.ts` calls the handler registered for a purpose in the transaction that marks the timer fired or expired; here it adds the delivery. Timers make no inbox events any more, so one without a handler holds back nothing.
+- **A message that was deleted** is no failure. With `reply: thread` the delivery ends as `deleted` before it runs, since its answer could not be placed; otherwise the agent runs.
 - **When the event cannot be stored,** Slack sends it again. Triage has then said in the thread that it is off, so only the agents get it. Without Redis only the Pod that said so knows, and another triages it too.
 - **The same reply rule, coarser than triage:** the event names the org but not the platform, so an org of the same name on another platform counts as triage's. With `triage.textAlerts` off, a pasted text does not.
 
@@ -164,7 +166,15 @@ Values are compared exactly, type included, and a field that the event lacks doe
 - Once a run of the agent has ended with a result for the subject, later conclusions start nothing, and a delivery that is claimed after that is dropped. Since the deliveries share an inbox session, one that starts after a contradiction was lifted waits for a run still under way, and does not act a second time.
 
 - **No loops.** An event carries its depth. An agent gets no event that its own run caused, and nothing is handed out beyond depth 3. **What Moose did outside comes back through an entry as a new event,** so each entry compares the author with Moose's own account there. A message, comment or label of its own starts nothing, as with comments today. A merge request it opened takes its depth and cause from the record of the run that opened it; without a record it is not handed out.
-- **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. The timers exist, but nothing handles their events, and an event without a handler holds back its session. That comes first (033 §6 needs it too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code matches `where` again on the newest conclusion and on what can change without one, such as `alert.primary` after a merge. It drops the delivery if that fails, or if a person rated the answer as wrong. **It checks the same again** before a failed delivery is retried and in the transaction that accepts a proposal, also after an `ask` card is approved, so a contradiction during the run still prevents the write.
+- **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. A due timer goes to the handler of its kind (033 §6 needs that too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code matches `where` again on the newest conclusion and on what can change without one, such as `alert.primary` after a merge. It drops the delivery if that fails, or if a person rated the answer as wrong. **It checks the same again** before a failed delivery is retried and in the transaction that accepts a proposal, also after an `ask` card is approved, so a contradiction during the run still prevents the write.
+
+**Built** for several conclusions, as far as it needs no `run.completed` (`src/agents/subjects.ts`, `deliveries.ts`; nothing sends one yet):
+
+- **A delivery names the subject, not an event.** Its event is read when it runs, so a newer one only changes the row. Its kind is `agent.subject:<name>`, which older Pods leave alone. Whether one waits is read from its timer or inbox event, so none that failed for good, expired or was removed is taken for waiting.
+- **`toActOn` is the check,** under the subject's lock: when a delivery is claimed, which is right after its timer and before each retry, and again before the answer is posted. The transaction that accepts a proposal is to call it too. A run that it stops ends as `overturned`, with no answer, and does not count as the agent's one result.
+- **A rating as wrong is for good,** for the triage's record with its later updates: changing the rating changes nothing.
+- **An agent with several entries** takes a conclusion in a channel of one that only another entry's `where` matches as a contradiction.
+- **What the newest event says** stays in `agent_subjects` until its last change is 180 days old. A deletion of its session stops the delivery, but does not delete it, as with payloads in the inbox.
 
 **One id for the whole flow.** An alert may be triaged by one agent, become a ticket through a second and a fix through a third, over days. The first event's id is the `flow_id` of all of it.
 
@@ -365,7 +375,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | Command sandbox | the command fails, so `requires` is not met and nothing is written |
 | A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing. Built: every 10 minutes, in the table `agents`, also by Pods without any agent |
 
-`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
+`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted`, `expired`, `overturned` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
 
 ## 13. Alternatives and open questions
 
