@@ -63,6 +63,12 @@ export async function mergeRequestFlow(tx: Tx, project: string, iid: number): Pr
   return rows[0]?.flow ?? undefined;
 }
 
+/** The merge requests that Moose opened, each with its latest job: of these jobs, or the one named. */
+export async function openedRequests(tx: Tx, of: { jobs: string[] } | { project: string; iid: number }): Promise<{ jobId: string; project: string; iid: number }[]> {
+  const [where, values] = "jobs" in of ? ["job_id = ANY($1)", [of.jobs]] : ["project = $1 AND mr_iid = $2 AND job_id IS NOT NULL", [of.project, of.iid]];
+  return (await pgTx(tx).query<{ jobId: string; project: string; iid: number }>(`SELECT job_id AS "jobId", project, mr_iid AS iid FROM code_changes WHERE mr_iid IS NOT NULL AND ${where}`, values)).rows;
+}
+
 /** Where the session's running or open changes were asked for. */
 export async function liveOrigins(tx: Tx, sessionId: string): Promise<CodeChange["origin"][]> {
   const { rows } = await pgTx(tx).query<{ origin: CodeChange["origin"] }>("SELECT origin FROM code_changes WHERE session_id = $1 AND state IN ('working', 'open')", [sessionId]);

@@ -913,6 +913,11 @@ export class ActionService {
     return lists;
   }
 
+  /** Who may answer a pending action, as its card says it. */
+  awaits(a: Action): string {
+    return this.approversText(a);
+  }
+
   /** Who may answer, for a person: plain for the catalog's words, mentions for configured people. */
   private approversText(a: Action, bold = (s: string) => s): string {
     const type = this.types.get(a.type);

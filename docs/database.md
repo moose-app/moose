@@ -454,6 +454,67 @@ by code and answered to the sender alone:
   `discard` is refused: publish again.
 - One record per session, kept 180 days after its last change.
 - `incident-record` is a built-in route name.
+
+### Where a flow stands
+
+`flow` in a thread lists what its events have set off: each step with its state, since when, what it waits for, and
+where it is stuck. `flow <id>`, `flow <ticket key>` and `flow <merge request link>` ask about one from anywhere. Company
+members only, answered to the sender alone. What may be shown depends on the channel where you ask: the rest is "a private
+step" with its state ([design 034 §4](design/034-platform-boundaries.md)). Agent runs are listed with
+`sessionLog.enabled` only: without it none is stored, and a request in Slack is "a private step" outside its channel.
+The console's page Flows, `/flows/<id>`, and `GET /api/v1/flows?about=` of the [task API](api/tasks.openapi.yaml) show
+the same to everyone who may use them, for an id, a ticket key, or the link of a merge request or a thread. They show
+what anyone in the company may read, whoever asks; a request in Slack without a stored run is always private there.
+`flow` is a built-in route name: a route or an agent of yours with that name stops the start, so rename it.
+
+`moose_flows_stuck{reason}` is the number of flows with a stuck step, read once a minute. A stuck row without a flow id
+counts as one. Every Pod exports the same total, so do not add them up:
+
+```promql
+max by (reason) (moose_flows_stuck) > 0   # for: 5m
+```
+
+It is absent while the database does not answer. `dead`, `unknown` and `failed` count for 24 hours, then the alert ends
+by itself; `flow` still shows them.
+
+| `reason` | Means | Look at |
+|---|---|---|
+| `unclaimed` | due for 10 minutes, and nobody took it | Is a worker, job runner or executor for it running, and its feature on? After `stop writes`, jobs count too; a held action or reply does not while it is tried again |
+| `lease_lost` | taken, and its lease ended 10 minutes ago | the same: no other Pod took it over |
+| `dead` | a delivery failed on every try | `last_error`; "A finished job whose feature is off" above revives one |
+| `unknown` | an action, ticket or reply that may or may not have happened, and that Moose no longer looks for | check the target by hand before you repeat it |
+| `failed` | a run, job or reply failed and was not tried again | the error in `flow`, then ask again |
+
+To find the flows, as `moose_app`; then `flow <id>` where its thread is. Each flow that counts is here, and some that do
+not, such as a failed run that was tried again or an action that a freeze holds. Where `flow_id` is empty, ask `flow` in
+the thread that the row names, or `flow <merge request link>` for a review. Where it names only a session,
+`SELECT key FROM session_keys WHERE session_id = '<session_id>'` gives the thread, `slack:<team>:<channel>:<thread>`.
+Without a row the session was merged: look again with its `merged_into` from `sessions`. For a `code` job,
+`SELECT origin FROM code_changes WHERE session_id = '<session_id>'` names the thread that asked, also after an undone merge.
+
+```sql
+SELECT e.flow_id, e.id, e.session_id, substring(e.payload::text from '"channel":"([^"]*)"') AS channel,
+  coalesce(substring(e.payload::text from '"threadTs":"([^"]*)"'), substring(e.payload::text from '"ts":"([^"]*)"')) AS thread_ts,
+  e.kind, e.state, e.not_before, e.last_error FROM inbox_events e LEFT JOIN session_leases l USING (session_id)
+  WHERE (e.state IN ('queued', 'claimed') AND e.changed_at <= now() - interval '10 minutes' AND (l.held AND l.expires_at > now()) IS NOT TRUE)
+    OR (e.state = 'dead' AND e.changed_at > now() - interval '1 day');
+SELECT flow_id, id, keys, route FROM runs WHERE state = 'failed' AND ended_at > now() - interval '1 day';
+SELECT flow_id, id, session_id, spec->>'project' AS project, spec->>'iid' AS iid, kind, state, result->>'reason' AS reason FROM workspace_jobs
+  WHERE (state = 'queued' AND changed_at <= now() - interval '10 minutes')
+  OR (state = 'running' AND lease_expires_at <= now() - interval '10 minutes') OR (state = 'failed' AND changed_at > now() - interval '1 day');
+SELECT flow_id, id, channel, thread_ts, type, state, due_at, expires_at FROM actions WHERE (state = 'pending' AND expires_at <= now() - interval '10 minutes')
+  OR (state = 'approved' AND coalesce(due_at, decided_at) <= now() - interval '10 minutes')
+  OR (state = 'executing' AND claimed_at <= now() - interval '10 minutes') OR state = 'unknown';
+SELECT flow_id, id, session_id, data->'payload'->'event'->>'channel' AS channel, data->'payload'->'event'->>'threadTs' AS thread_ts, purpose, due_at FROM timers
+  WHERE state = 'pending' AND due_at <= now() - interval '10 minutes';
+SELECT flow_id, id, (SELECT concat_ws(' ', channel, thread_ts) FROM actions WHERE ticket_id = tickets.id LIMIT 1) AS asked_in, issue_key, state, due_at, error FROM tickets
+  WHERE state IN ('pending', 'creating', 'unknown')
+  AND (due_at <= now() - interval '10 minutes' OR (due_at IS NULL AND settled_at > now() - interval '1 day'));
+SELECT flow_id, id, target, state, error FROM reply_outbox WHERE (state = 'pending' AND greatest(changed_at, retry_at, held_at) <= now() - interval '10 minutes')
+  OR (state = 'sending' AND expires_at <= now() - interval '10 minutes') OR (state IN ('unknown', 'failed') AND changed_at > now() - interval '1 day');
+SELECT flow_id, id, thread, agent, deadline_at FROM a2a_tasks WHERE ended_at IS NULL AND deadline_at <= now() - interval '10 minutes';
+```
+
 ## When the database fails
 
 | | |

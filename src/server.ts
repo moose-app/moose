@@ -12,7 +12,7 @@ import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.
 import { createWaker, wakeHandler, wakeKind } from "./app/wake.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createCodeChanges, JOB_DONE } from "./code-changes/index.js";
-import { mergeRequestFlow } from "./code-changes/store.js";
+import { mergeRequestFlow, openedRequests } from "./code-changes/store.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
 import { inputBudgetTokens, llmConfigured, type Config } from "./config/index.js";
@@ -40,8 +40,10 @@ import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
 import { CANCEL_USAGE, createCancel } from "./sessions/cancel.js";
 import { SessionCommands } from "./sessions/commands.js";
+import { createFlows } from "./sessions/flow-command.js";
+import { Places } from "./sessions/places.js";
 import { PgSessions } from "./sessions/pg.js";
-import { createSessionLog } from "./app/session-log.js";
+import { createSessionLog, jobPlaceOf } from "./app/session-log.js";
 import { runRecords } from "./sessions/log.js";
 import { renderSessionLogMetrics } from "./sessions/metrics.js";
 import { startRetention } from "./sessions/retention.js";
@@ -330,6 +332,20 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       log,
     });
 
+  // Where a flow stands (docs/design/034 §4): `flow` in Slack, and the count of those that are stuck.
+  const flows =
+    database &&
+    createFlows({
+      db: database,
+      places: sessionLog?.places ?? new Places({ slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log }),
+      jobPlace: jobPlaceOf(cfg),
+      opened: openedRequests,
+      approvers: (a) => actions?.awaits(a) ?? "nobody: actions are off",
+      cfg,
+      log,
+    });
+  opened.push(() => flows?.stop());
+
   // One spelling per project for those only a `group/*` covers: records and session keys are by path.
   const gitlabSpelled = [...(cfg.gitlab?.projects ?? []), ...Object.values(cfg.codeChanges?.repos ?? {}).map((r) => r.project), ...(cfg.review?.projects ?? [])];
 
@@ -454,6 +470,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         codeChanges: () => codeChanges,
         ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
         ...(sessionCommands && { session: () => ({ run: (t) => sessionCommands.run(t, slack) }) }),
+        ...(flows && { flow: () => ({ run: (t) => flows.run(t, slack) }) }),
         ...(incidentRecords && { incidentRecord: () => ({ run: (t) => incidentRecords.run(t, slack) }) }),
         actions: () => actions,
         runs: () => runs,
@@ -519,7 +536,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Config validation has made sure callers come with the database.
   const tasksApi =
-    Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, log }) : undefined;
+    Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, flows: flows!, log }) : undefined;
   // The in-cluster port's APIs that need no agent run.
   const apiRoutes: Record<string, Route> = {
     ...(writeControls?.api && { [API_PREFIX]: writeControls.api }),
@@ -574,7 +591,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     relayPort?.drain();
     gitlabPort?.drain();
     githubPort?.drain();
-    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop(), agentSweep?.stop());
+    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop(), agentSweep?.stop(), flows?.stop());
     try {
       await slackEntry.stop(); // stop accepting new events
     } catch (err) {
@@ -896,6 +913,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         ...(database && { database }),
         // Two workers, one set of series: counters summed.
         ...(inbox && { inbox: inboxMetrics }),
+        ...(flows && { flows }),
         ...((gitlab || github) && { forge: forgeMetrics() }),
         ...(cfg.sessionLog.runs !== "off" && { sessionLog: { render: renderSessionLogMetrics } }),
         ...(ruleTickets && { ruleTickets }),
@@ -910,7 +928,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
   if (!port && Object.keys(apiRoutes).length > 0) {
-    const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...((gitlab || github) && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
+    const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...((gitlab || github) && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
     port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");

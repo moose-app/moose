@@ -38,6 +38,30 @@ export interface Runners {
   queues: { kind: string; queued: number; oldestQueuedAt: string | null }[];
 }
 
+export interface Step {
+  what: string;
+  state: string;
+  status: string;
+  since: string;
+  reason?: string;
+  waits?: { for: string; until?: string; people?: string };
+  error?: string;
+}
+
+export interface Flow {
+  id: string | null;
+  status: string;
+  steps: Step[];
+  private: string[];
+  noEvent: boolean;
+  meets: string[];
+}
+
+export interface Flows {
+  flows: Flow[];
+  more: boolean;
+}
+
 /**
  * How often a page reads again: with the request's time, a change shows within 5 s. Each read makes the bot derive
  * every task's state, so no more often than that needs.

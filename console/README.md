@@ -1,7 +1,7 @@
 # Web console
 
 A read-only view of the task API ([docs/api/tasks.openapi.yaml](../docs/api/tasks.openapi.yaml)): tasks and their
-records, routines and pending checks, runners and queues. React pages and one small Node server, deployed apart from the
+records, where flows stand, routines and pending checks, runners and queues. React pages and one small Node server, deployed apart from the
 bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the task API.
 
 - **Sign-in** (unless [turned off](#without-sign-in-port-forward-only)) is the company's SSO over OpenID Connect (authorization code with PKCE; redirect URI
@@ -13,6 +13,11 @@ bot (chart [deploy/helm/console](../deploy/helm/console)). It talks only to the 
 - **Writes:** none, except a note with `CONSOLE_NOTES=true`, recorded as `<caller>:<signed-in email>` (characters the API refuses become `:` and their hex code).
 - **My tasks** lists tasks whose owner is your email. `tasks add` records it when Slack gives one; tasks made before,
   or by an account without one, are owned as `slack:<user id>` and do not show there.
+- **Flows** says what one event has set off and where that is stuck, for a flow id, a ticket key, or the link of a merge
+  request or a Slack thread, in the words of `@moose flow`. `/flows/<id>` can be shared. The bot decides what is shown,
+  the same for everyone who is signed in: what anyone in the company may read. Of the rest it tells "a private step" with its
+  status, and a flow that is private throughout is answered like one that is unknown
+  ([design 034 §4](../docs/design/034-platform-boundaries.md)). A bot from before this read makes the page say so.
 - Pages read again every 4 seconds. Times show in the viewer's time zone.
 
 ## Without sign-in (port-forward only)
