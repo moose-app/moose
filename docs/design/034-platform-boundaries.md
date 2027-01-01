@@ -1,6 +1,6 @@
 # Moose — Design 034: What belongs in Moose, and where work runs
 
-Status: **proposed**, nothing here is built unless it says so · Date: 2026-12-31 · Builds on: 019 (inbox, jobs), 023 (action types), 026 (extensions), 033 (session log) · Amends: 006, 019 §2, 023 §3 and §4, 032 (§9 below)
+Status: **proposed**, nothing here is built unless it says so · Date: 2026-12-31 · Builds on: 019 (inbox, jobs), 023 (action types), 026 (extensions), 033 (session log) · Amends: 006, 019 §2, 023 §3 and §4, 032 (§9 below) · Amended by: [036](036-investigation-workspace.md) (draft: §4, what `run.completed` leaves out)
 
 Moose is a platform for agents that do a team's work. Its core takes events in, decides who handles them, schedules and limits the work, and sends results out. How a team triages an alert or when it wants a ticket is not the platform's business.
 
