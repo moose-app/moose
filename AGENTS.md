@@ -142,7 +142,26 @@ Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`,
 - The bot name is configuration only. Detect mentions by bot user ID, never by name.
 - Add tests alongside changes (`test/*.test.ts`).
 - zod is v4: use `.prefault({})` for object defaults, not `.default({})`.
-- Pull requests are squash-merged. The title and description become the commit message on `main`: keep them true to the final diff.
+
+## Git flow
+
+`main` is the only long-lived branch for development. Every change goes through a short-lived branch and a pull request.
+
+1. **Branch** from an up-to-date `origin/main`: `<type>/<KEY>-<number>_<slug>` (`feat/SRE-123_inbox-order`), or `<type>/<slug>` without a ticket (`docs/git-flow`). `type` is `feat`, `fix`, `docs`, `refactor`, `test` or `chore`; `slug` is short, lowercase, words joined by `-`.
+2. **Commit** as [Conventional Commits](https://www.conventionalcommits.org): `<type>(<scope>): <subject> [<KEY>-<number>]`, e.g. `fix(inbox): release the session of an unhandled event [SRE-123]`. The scope (usually the `src/` directory) and the ticket are optional. The subject says what changes, in the imperative or as a fact, lowercase, with no final period.
+3. **Open a pull request** to `main`. Its title follows the commit format.
+4. **Squash merge** only. The title and description become the commit message on `main`: keep them true to the final diff.
+5. **Clean up** after the merge, both the local and the remote branch. GitHub deletes the remote branch by itself; delete it by hand only if it is still there. Remove the branch's worktree first, if it has one. A squash merge leaves the local branch unmerged in git's eyes, so it takes `-D`: check first that the pull request is merged and the branch holds nothing newer.
+
+```sh
+gh pr view <branch> --json state,headRefOid   # MERGED, and headRefOid is the local tip
+git rev-parse <branch>
+git worktree remove <path>                    # only if it has one
+git switch main && git pull --ff-only
+git branch -D <branch>
+git push origin --delete <branch>             # only if the remote branch is still there
+git fetch --prune
+```
 
 ## Security: this is a public repo
 
