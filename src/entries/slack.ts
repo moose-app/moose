@@ -434,6 +434,13 @@ export function createSlack(
     });
   }
 
+  /** A rating or its note: slack.allowedUsers only, since triage channels are listed apart from slack.allowedChannels. */
+  const mayRate = (user: string) => {
+    const decision = authorize({ allowedChannels: [], allowedUsers: cfg.slack.allowedUsers }, "", user);
+    if (!decision.ok) log.info({ user, reason: decision.reason }, "triage rating denied");
+    return decision;
+  };
+
   // Triage rating buttons. Not `<skill>:<action>`: no skill behind them. Only in triage channels.
   app.action(/^triage\.rate\.(up|down|real|normal|wrong)$/, async ({ ack, action, body, respond }) => {
     await ack();
@@ -442,6 +449,11 @@ export function createSlack(
     if (!hooks || !channel || !cfg.triage.channels.includes(channel)) return;
     const messageTs = (body as { message?: { ts?: string } }).message?.ts;
     const value = (action as { value?: string }).value ?? "";
+    const decision = mayRate(body.user.id);
+    if (!decision.ok) {
+      await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: `Sorry, ${decision.reason}.` }).then(() => {}), { action: "triage.rate" });
+      return;
+    }
     try {
       // Slack's trigger_id lasts 3 s. Not awaited before onRate: the client's retries would delay the label.
       const view = hooks.noteView(value, channel);
@@ -456,6 +468,9 @@ export function createSlack(
   });
 
   app.view(NOTE_VIEW, async ({ ack, view, body }) => {
+    const decision = mayRate(body.user.id);
+    // The modal stays open and shows why.
+    if (!decision.ok) return void (await ack({ response_action: "errors", errors: { note: `Sorry, ${decision.reason}.` } }));
     await ack();
     const note = view.state.values.note?.text?.value ?? "";
     try {
