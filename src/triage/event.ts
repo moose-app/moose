@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { O2_ORG_ID } from "../config/index.js";
+import { storable } from "../db/json.js";
+import type { Json } from "../store/index.js";
 
 /** The message metadata event type O2 attaches to every alert post and edit of a `slack_app` destination. */
 export const ALERT_EVENT_TYPE = "o2_alert";
@@ -71,7 +73,8 @@ export function parseAlertEvent(event: unknown): AlertEvent | undefined {
   const p = payloadSchema.safeParse(meta.event_payload);
   if (!p.success) return undefined;
   const d = p.data;
-  return {
+  // The sender's strings go into `text` and `jsonb` columns, the firing key among them.
+  return storable({
     identity: "o2",
     channel,
     ts,
@@ -86,7 +89,7 @@ export function parseAlertEvent(event: unknown): AlertEvent | undefined {
     refireCount: d.refire_count,
     baseUrl: d.base_url.replace(/\/+$/, ""),
     edited: kind === "message_metadata_updated",
-  };
+  }) as unknown as AlertEvent;
 }
 
 /**

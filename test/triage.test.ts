@@ -2006,3 +2006,27 @@ ${cfgYaml}${triage}`);
     }
   });
 });
+
+describe("NUL and lone surrogates in an alert", () => {
+  const o2 = (over: Record<string, unknown>) =>
+    parseAlertEvent({ type: "message_metadata_posted", channel_id: "C1", message_ts: "1796549775.000001", metadata: { event_type: "o2_alert", event_payload: payload(over) } })!;
+  const post = (text: string) => parseAlertMessage({ type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: "1796549775.000001", text })!;
+
+  it("leaves an ordinary alert's firing key as it was", () => {
+    const e = o2({ group_key: "cluster=c1,note=磁盘 🔥\n\t\u0001" });
+    expect(firingKey(e)).toBe(`default/3N41mN98noPaX3Ie15ZkXSLujKB/cluster=c1,note=磁盘 🔥\n\t\u0001/${e.firingStartedAt}`);
+    expect(post("*[obs]_磁盘 🔥 Full* is firing").title).toBe("[obs]_磁盘 🔥 Full is firing");
+  });
+
+  it("are replaced where the alert is read", () => {
+    const e = o2({ alert_id: "a\u0000", alert_name: "n\ud83d", group_key: "g\udd25", group_labels: { "k\u0000": "v\ud83d" } });
+    expect(e).toMatchObject({ alertId: "a\ufffd", alertName: "n\ufffd", groupKey: "g\ufffd", groupLabels: { "k\ufffd": "v\ufffd" } });
+    expect(post("Disk\u0000Full")).toMatchObject({ title: "Disk\ufffdFull", text: "Disk\ufffdFull" });
+    // The title's cut leaves half of the emoji.
+    const long = `${"x".repeat(199)}🔥`;
+    const { title } = post(long);
+    expect(title).toBe(`${"x".repeat(199)}\ufffd`);
+    // Redis, PostgreSQL's text and a hash encode the half as U+FFFD already: a stored key still matches.
+    expect(Buffer.from(title)).toEqual(Buffer.from(long.slice(0, 200)));
+  });
+});
