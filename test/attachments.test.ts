@@ -12,7 +12,7 @@ import { fileDocId } from "../src/skills/kb-files/collect.js";
 import { createKbFiles } from "../src/skills/kb-files/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
-import { assertSafeZip, cleanPages, detectKind, extract, htmlToText, UnsupportedFileError } from "../src/integrations/extract.js";
+import { assertSafeZip, cleanPages, detectKind, extract, htmlToText, UnsupportedFileError, scriptDataSections } from "../src/integrations/extract.js";
 import { HttpOnyxClient, OnyxError, type OnyxClient, type OnyxDocument, type OnyxSearchResult } from "../src/integrations/onyx.js";
 import { createSlackReader, SlackFileError, type SlackFile, type SlackMessage, type SlackReader, type SlackWebApi } from "../src/integrations/slack.js";
 import { WriteRefused } from "../src/write-controls/gate.js";
@@ -237,6 +237,12 @@ describe("extract on large, malformed input", { timeout: 60_000 }, () => {
     expect(object.text).toContain("k0: 1 | k1: 1");
     const long = await read(script(`/*${pad}*/\nconst A=["${"a".repeat(1_000)}\\u0041\\n${"b".repeat(1_000)}\\"end"];`));
     expect(long.text).toContain(`${"a".repeat(1_000)}A ${"b".repeat(1_000)}"end`);
+  });
+
+  it("renders no more of a wide row than it was asked for", () => {
+    const { sections, cut } = scriptDataSections(script(`/*${pad}*/\nconst D=[[${many("1,")}1]];`), 2_000);
+    expect(cut).toBe(true);
+    expect(sections.map((s) => s.text).join("\n").length).toBeLessThan(3_000);
   });
 
   // [name, HTML, what the page text starts with]. Unterminated markup stays text; so does an unclosed element's content.
