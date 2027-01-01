@@ -33,7 +33,8 @@ agents:
 - **Limits:** `agent.concurrency.subscribed` (default 2) runs at once per Pod, apart from `agent.concurrency.total`, and
   `agent.wallClockSec.event` (default 600) for each. Over `maxRunsPerDay` events are dropped; the first of a day is a warning
   in the log.
-- **The text of an alert is untrusted.** Give an agent only the servers and commands that it may use on anyone's word.
+- **An alert is untrusted, its sender too:** any app that can post in the channel can send one. Give an agent only the servers and
+  commands that it may use on anyone's word, none that writes.
 - **Not built yet:** `run.completed`, `delayMinutes`, `actions`, the other workspaces. They stop the start.
 
 ## When something is wrong
