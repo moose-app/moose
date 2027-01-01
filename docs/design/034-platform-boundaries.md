@@ -216,7 +216,7 @@ So a read tool's call may name a file: `save_as: "before.json"`. The Runtime sto
 - **`event.json` is always there,** written by code from the event that started the run; the model cannot name a file so. A check takes its subject from it, never from an argument the model chose.
 - Files belong to the run and are deleted with it. They have the run's audience.
 - Output of a command can be kept as a file in the same way.
-- A run that goes on after a lost Pod (033) needs them again, so they go to the object storage that run records use today. 033 has no place for them yet.
+- A run that goes on after a lost Pod (033) needs them again: see below.
 
 **Built** (`sandbox.dataFiles`, off by default; `src/sandbox/files.ts`):
 
@@ -226,6 +226,20 @@ So a read tool's call may name a file: `save_as: "before.json"`. The Runtime sto
 - `event.json` is what the entry's code puts in `RunInput.event`, redacted, also by the name a value stands under (one that cannot be scanned is not written), and goes with every command of the run. **No entry sets it yet**, so until one does a run has no such file, and a check must refuse without it.
 
 **Not built:** keeping a command's output as a file, and keeping files for a run that goes on after a lost Pod: they are in the Pod's memory, and such a run is told to save again.
+
+**Files of a run that goes on** (proposed; build it with 033 step 3, where a run that waited for an approval always goes on without them):
+
+| | PostgreSQL | Artifact store | Ask the model to save again |
+|---|---|---|---|
+| Retention | deleted in the transaction that ends the run or starts it again; at most a day (033 §8) | a deletion after the commit, which can fail; a lifecycle rule as backstop | nothing is kept |
+| `session delete` | in its transaction, with the runs it cancels | needs 033's pending deletions (step 5), not built | nothing to do |
+| Audience | read by the run alone, by run id and epoch | the same, and by whoever can read the bucket | the new read is checked as any call |
+| Size | up to 16 MiB a run, for open runs only; WAL and backups carry it | no concern | none; tokens for the repeated calls |
+| Also | works wherever `sessionLog` does | optional today: a deployment without one keeps nothing | the data may have changed or aged out, and the run may not ask again |
+
+**Recommended: PostgreSQL.** A table `run_files (run_id, name, content text, tenant_id)`, written in the transaction that stores the tool result that made the file, so the log never says "saved" for a file that is not there, and read back into `RunFiles` with the transcript, names and total included. A file that the database does not take is the case of today: the run is told to save again. The files live a day at most and are bounded, which is what object storage would be for (033 §2). This replaces the earlier intent to use the object storage of run records.
+
+**`event.json` is not stored again.** The entry's code sets `RunInput.event` from the stored inbox event, which is kept for longer than a run lives (a run woken by 033 §6 names the first one), so building the run again writes the same file. An entry that sets it must take it from the stored payload alone, never from a new read of the platform.
 
 ## 7. One kind of job
 
