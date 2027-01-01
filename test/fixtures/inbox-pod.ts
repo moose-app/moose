@@ -97,6 +97,8 @@ export interface PodOptions {
   during?: (input: RunInput) => Promise<void>;
   /** `sessionLog.runs`. */
   runs?: RunsMode;
+  /** Encrypts their messages; every Pod has the same unless it says otherwise. */
+  key?: string;
   /** Real agent runs, on this model and these tools. */
   agent?: { model: NonNullable<PiRunnerOptions["streamFn"]>; tools: AgentTool<any>[]; concurrency?: number; maxSteps?: number };
   /** The Pod is lost once this entry is committed: nothing it does after reaches the database, nor is anything given back. */
@@ -211,7 +213,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     botWorkspace: async () => ({ teamId: "T1" }),
     thread: async (channel: string, ts: string) => (o.thread ? await o.thread(ts) : await q<{ ts: string; threadTs: string | null; metadata: { event_type: string } | null }>("SELECT ts, thread_ts AS \"threadTs\", metadata FROM fake_slack WHERE channel = $1 AND ts = $2", [channel, ts])) as never,
   };
-  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], sessions: new Sessions(), ...(o.runs && { runs: o.runs }) }) : undefined;
+  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], sessions: new Sessions(), ...(o.runs && { runs: o.runs }), key: o.key ?? "k".repeat(32) }) : undefined;
 
   let runCount = 0;
   const inputs: RunInput[] = [];

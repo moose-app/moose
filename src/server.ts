@@ -279,7 +279,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const ticketCreation = database && jira && new Tickets({ db: database, jira, log, settled: {} }).start();
   opened.push(() => ticketCreation?.stop());
   // What happens in a session (docs/design/033-session-log.md): written by whatever it is given to below.
-  const sessionLog = createSessionLog({ cfg, db: database, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log, onErase: eraseTriageRows });
+  const sessionLog = createSessionLog({ cfg, db: database, key: cfg.secrets.sessionLogKey, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log, onErase: eraseTriageRows });
   let gitlab: GitlabEntry | undefined;
   let gitlabPort: PortServer | undefined;
   let gitlabReconciler: Poller | undefined;

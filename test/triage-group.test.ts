@@ -568,7 +568,7 @@ llm:
     const key = (e: AlertEvent) => `alert:default:default/${e.alertId}/${e.groupKey}/${e.firingStartedAt}`;
     const logged = (runs = fakeRuns(), mode: RunsMode = "off", cfg = config()) => {
       const slack = { channel: async (id: string) => ({ id, name: id, kind: "public" as const }), botWorkspace: async () => ({ teamId: "T1" }) };
-      const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, runs: mode });
+      const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, runs: mode, key: "k".repeat(32) });
       const s = service(runs, cfg, { sessionLog });
       /** An alert whose inbox event made its session. */
       const arrive = async (e: AlertEvent) => {

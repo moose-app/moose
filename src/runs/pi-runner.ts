@@ -447,7 +447,7 @@ export class PiAgentRunner implements AgentRunner {
         const refused = (text: string) => ({ result: { content: [{ type: "text" as const, text }], details: undefined }, isError: true });
         const tool = toolOf(c);
         await emit({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: c.arguments });
-        const done = answer.stopReason === "length" ? refused(cutOff(c.name)) : tool && !mayRepeat(tool) ? refused(UNKNOWN_OUTCOME) : await runCall(c, answer);
+        const done = answer.stopReason === "length" ? refused(cutOff(c.name)) : tool && !mayRepeat(tool, c.arguments) ? refused(UNKNOWN_OUTCOME) : await runCall(c, answer);
         await emit({ type: "tool_execution_end", toolCallId: c.id, toolName: c.name, ...done });
         results.set(i, resultMessage(c, done, undefined));
       };

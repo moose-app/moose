@@ -18,6 +18,7 @@ import type { StoreEnd } from "./run.js";
 import { PgSessions, PURGE_BATCH, RETENTION_DAYS, TREE, type NewEntry } from "./pg.js";
 import type { Places } from "./places.js";
 import { RECALL_ENTRIES, recalled, type Recalled } from "./recall.js";
+import { Sealer } from "./seal.js";
 import type { Expiring } from "./retention.js";
 import type { Audience } from "./visibility.js";
 
@@ -145,6 +146,8 @@ export interface SessionLogOptions {
   onErase?: (tx: Tx, keys: string[]) => Promise<void>;
   /** Default: off. */
   runs?: RunsMode;
+  /** Encrypts runs' exact messages; `runs` needs it. */
+  key?: string | undefined;
   retryMs?: readonly number[];
 }
 
@@ -153,8 +156,14 @@ type Write = Omit<NewEntry, "sessionId" | "askedAt" | "key"> & { askedAt: Date }
 export class SessionLog {
   readonly places: Places;
   private sessions: PgSessions;
+  /** Set unless `runs` is off. */
+  private sealer: Sealer | undefined;
 
   constructor(private o: SessionLogOptions) {
+    if (this.runs !== "off") {
+      if (!o.key) throw new Error("the session log stores no run's messages without a key");
+      this.sealer = new Sealer(o.key);
+    }
     this.places = o.places;
     this.sessions = o.sessions ?? new PgSessions();
   }
@@ -238,7 +247,9 @@ export class SessionLog {
     else if (before) countResumed("continued");
     else if (again) countResumed("restarted");
     if (run.ended || before || again) this.o.log.info({ run: run.id, epoch: run.epoch, route: spec.route, phase: spec.phase, steps: before?.steps.length, activeMs: before?.activeMs, how: run.ended ? "ended" : before ? "continued" : "restarted" }, "session log: a run's event is handled again");
-    const journal = this.runs !== "off" && !spec.private && !run.ended && new SessionJournal({
+    const { sealer } = this;
+    const journal = sealer && !spec.private && !run.ended && new SessionJournal({
+      sealer,
       run, key: spec.key, visibility, askedAt: run.askedAt, resumable, check: this.runs === "record", before, sessions: this.sessions, log: this.o.log,
       attempt: (what, fn) => this.attempt(what, fn, resumable, false),
     });
@@ -263,7 +274,8 @@ export class SessionLog {
     const db = pgTx(tx);
     const { id, askedAt } = run;
     if (run.state === "cancelled" || !run.begun || !READS_PI.includes(run.pi ?? "")) return undefined;
-    const before = await transcriptOf(tx, id);
+    const before = await transcriptOf(tx, id, this.sealer!);
+    if (!before) this.o.log.warn({ run: id }, "session log: a run's messages cannot be read, so it starts again: was the key changed, or does a Pod have another?");
     if (!before || !takesOutput(before, spec.outputSchema)) return undefined;
     const given = run.given !== null && { given: run.given };
     if (ENDED.includes(run.state)) {

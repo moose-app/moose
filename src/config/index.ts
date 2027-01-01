@@ -16,9 +16,9 @@ import { incidentRecordSchema } from "./incident-record.js";
 import { identitySchema } from "./identity.js";
 import { catalogSchema } from "./catalog.js";
 import { inboxSchema } from "./inbox.js";
-import { sessionLogSchema } from "./session-log.js";
+import { sessionLogKey, sessionLogSchema } from "./session-log.js";
 import { clusterKeys, clusterReadersSchema } from "./cluster-readers.js";
-import { inboundCredentials } from "./credentials.js";
+import { credentialId, inboundCredentials } from "./credentials.js";
 import { codingSchema } from "./harness.js";
 import { jobQueueSchema, runnerAccess } from "./job-queue.js";
 import { tasksApiKeys, tasksApiSchema } from "./tasks.js";
@@ -414,6 +414,9 @@ const fileSchema = z.object({
             allowTools: z.array(z.string().min(1)).min(1),
             // O2 tools_call: the inner tool must be listed here; without it every tools_call is refused.
             innerAllow: z.array(z.string().min(1)).optional(),
+            // Of those, and of innerAllow's, the ones that only read, or that may run twice: called again when a run goes on
+            // after a lost Pod and nobody knows whether the call ran (sessionLog.runs: resume).
+            repeatable: z.array(z.string().min(1)).default([]),
             // Per tool, the values a parameter may take, e.g. { alerting_manage_rules: { operation: [list, get] } }.
             // Also applies to the inner tool of a tools_call.
             argAllow: z.record(z.string().min(1), z.record(z.string().min(1), z.array(z.string()).min(1))).default({}),
@@ -439,6 +442,10 @@ const fileSchema = z.object({
             seen.add(s.name);
             if (s.auth === "requester" && Object.keys(s.headersFromEnv).length > 0) {
               ctx.addIssue({ code: "custom", path: [i, "headersFromEnv"], message: `MCP server "${s.name}": auth "requester" cannot also set headersFromEnv` });
+            }
+            for (const tool of s.repeatable) {
+              if (tool === "tools_call") ctx.addIssue({ code: "custom", path: [i, "repeatable"], message: `MCP server "${s.name}": list the tools that tools_call may run again, not tools_call itself` });
+              else if (!s.allowTools.includes(tool) && !s.innerAllow?.includes(tool)) ctx.addIssue({ code: "custom", path: [i, "repeatable"], message: `MCP server "${s.name}": ${tool} is in neither allowTools nor innerAllow` });
             }
             for (const [tool, params] of Object.entries(s.argPatternAllow)) {
               for (const [param, patterns] of Object.entries(params)) {
@@ -1072,6 +1079,8 @@ export interface Secrets {
   redisUrl?: string;
   /** From database.urlFromEnv; set when the database is configured. */
   databaseUrl?: string;
+  /** Encrypts runs' messages in the session log (from sessionLog.keyFromEnv); set unless sessionLog.runs is off. */
+  sessionLogKey?: string | undefined;
   /** GITLAB_TOKEN and GITLAB_WEBHOOK_SECRET; set when gitlab is configured. With `gitlab.via`: no token. */
   gitlab?: { token?: string; webhookSecret?: string };
   /** GITHUB_APP_PRIVATE_KEY and GITHUB_WEBHOOK_SECRET; set when github is configured. */
@@ -1296,6 +1305,7 @@ export function loadConfig(
     ...(confluence && { confluence }),
     ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
     ...(file.database && { databaseUrl: required(env, file.database.urlFromEnv) }),
+    sessionLogKey: sessionLogKey(env, file.sessionLog),
     ...(file.gitlab && { gitlab: file.gitlab.via === undefined ? gitlabSecrets(env) : viaSecrets(env) }),
     ...(file.github && { github: githubSecrets(env) }),
     ...(file.codeChanges && file.gitlab?.via === undefined && { gitlabPublishToken: publishToken(env) }),
@@ -1304,6 +1314,11 @@ export function loadConfig(
   for (const [name, token] of Object.entries(secrets.a2aTokens ?? {})) {
     // It goes to another team, who could then come in as that caller.
     if (inbound.has(token)) throw new Error(`a2a.agents.${name}: the token in ${file.a2a.agents[name]!.tokenFromEnv} is also a key of a caller of this bot; give it its own`);
+  }
+  const { sessionLogKey: logKey } = secrets;
+  // Whoever presents that other key could read what a backup of the database holds.
+  if (logKey && (inbound.has(credentialId(logKey)) || Object.values(secrets.a2aTokens ?? {}).includes(logKey))) {
+    throw new Error(`sessionLog.runs: the key in ${file.sessionLog.keyFromEnv} is also another credential; give it its own`);
   }
   return { ...file, secrets };
 }
