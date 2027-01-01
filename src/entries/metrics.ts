@@ -79,6 +79,8 @@ export interface MetricsOptions {
   /** Present when a database is configured. */
   database?: Pick<Database, "render">;
   inbox?: Pick<InboxWorker, "render">;
+  /** Present when a database is configured. */
+  flows?: { render(): string[] };
   /** The GitLab and GitHub entries, and review. */
   forge?: { render(): string[] };
   /** Present unless `sessionLog.runs` is off. */
@@ -118,6 +120,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.catalog?.render() ?? []),
       ...(o.database?.render() ?? []),
       ...(o.inbox?.render() ?? []),
+      ...(o.flows?.render() ?? []),
       ...(o.forge?.render() ?? []),
       ...(o.sessionLog?.render() ?? []),
       ...(o.ruleTickets?.render() ?? []),

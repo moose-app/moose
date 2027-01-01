@@ -1,9 +1,9 @@
 import type { Logger } from "pino";
 import { poll, type Poller } from "../db/poll.js";
+import { passing, PermanentError, type Handler } from "../inbox/worker.js";
 import { inFlow } from "../sessions/cause.js";
-import type { Transactor, Tx } from "../store/index.js";
-import type { Inbox } from "../store/inbox.js";
-import type { NewTimer, Timers } from "../store/timers.js";
+import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
+import type { NewTimer, Timer, Timers } from "../store/timers.js";
 
 // Waking sessions later (docs/design/019 §1).
 
@@ -13,7 +13,6 @@ export const MAX_TIMER_MS = 14 * 24 * 3_600_000;
 const TOLERANCE_MS = 1000;
 /** A timer fires at most this long after it is due, well within 30 s. */
 const POLL_MS = 10_000;
-const BATCH = 100;
 
 export class TimerOutOfRange extends Error {
   constructor() {
@@ -32,34 +31,102 @@ export async function scheduleTimer(timers: Timers, tx: Tx, timer: NewTimer): Pr
   throw new TimerOutOfRange();
 }
 
+/**
+ * What a due timer does, in the transaction that marks it `fired`, or `expired` when it was found too late: both happen or
+ * neither does. In the timer's flow. A function it returns is called once that has committed. One that throws leaves it
+ * pending, and is tried again until the timer expires; if it throws then too, the timer is cancelled.
+ */
+export type TimerHandler = (tx: Tx, timer: Timer) => Promise<void | (() => void)>;
+/** By `purpose`. A timer of another purpose stays pending, for a version that has its handler. */
+export type TimerHandlers = Readonly<Record<string, TimerHandler>>;
+
+const handlerOf = (handlers: TimerHandlers, purpose: string) => (Object.hasOwn(handlers, purpose) ? handlers[purpose] : undefined);
+
 export interface FireOptions {
   db: Transactor;
   timers: Timers;
-  inbox: Pick<Inbox, "add">;
+  handlers: TimerHandlers;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
-/** Fires everything due: each batch's marks and inbox events commit together, so a timer wakes its session once. */
+/** What is for after the commit: the timer is done whatever comes of it. */
+function afterwards(t: Timer, after: void | (() => void), log: FireOptions["log"]): void {
+  try {
+    if (after) inFlow(t, after);
+  } catch (err) {
+    log.error({ err, timer: t.id, purpose: t.purpose, session: t.sessionId }, "timer handled, but what follows its commit failed");
+  }
+}
+
+/** Fires everything due, each in a transaction of its own: one whose handler fails holds back no other. */
 export async function fireDueTimers(o: FireOptions, stopped: () => boolean = () => false): Promise<void> {
-  let taken: number;
-  do {
-    const due = await o.db.transaction(async (tx) => {
-      const due = await o.timers.fire(tx, BATCH);
-      for (const t of due) {
-        if (t.state !== "fired") continue;
-        await inFlow(t, () => o.inbox.add(tx, {
-          source: "timer",
-          dedupeKey: t.id,
-          sessionId: t.sessionId,
-          kind: "timer",
-          payload: { timerId: t.id, key: t.key, purpose: t.purpose, data: t.data, dueAt: t.dueAt.toISOString() },
-        }));
+  const purposes = Object.keys(o.handlers);
+  const failed: string[] = [];
+  while (!stopped()) {
+    let taken: Timer | undefined;
+    let threw = false;
+    let after: void | (() => void);
+    try {
+      after = await o.db.transaction(async (tx) => {
+        [taken] = await o.timers.fire(tx, 1, { purposes, except: failed });
+        const t = taken;
+        return t && inFlow(t, () => handlerOf(o.handlers, t.purpose)!(tx, t)).catch((err: unknown) => {
+          threw = true;
+          throw err;
+        });
+      });
+    } catch (err) {
+      // No timer: the database did not answer.
+      if (!taken) throw err;
+      const { id, state } = taken;
+      failed.push(id);
+      // A commit that failed, or the database's own trouble, says nothing about the handler.
+      if (state === "expired" && threw && !passing(err)) {
+        await o.db.transaction((tx) => o.timers.cancel(tx, id));
+        o.log.error({ err, timer: id, purpose: taken.purpose, session: taken.sessionId }, "timer not handled; given up, as it had expired");
+        continue;
       }
-      return due;
-    });
-    for (const t of due) if (t.state === "expired") o.log.warn({ timer: t.id, session: t.sessionId, dueAt: t.dueAt }, "timer expired: found too late to fire");
-    taken = due.length;
-  } while (taken === BATCH && !stopped());
+      o.log.error({ err, timer: taken.id, purpose: taken.purpose, session: taken.sessionId }, "timer not handled; trying again");
+      continue;
+    }
+    if (!taken) return;
+    afterwards(taken, after, o.log);
+    if (taken.state === "expired") o.log.warn({ timer: taken.id, session: taken.sessionId, dueAt: taken.dueAt }, "timer expired: found too late to fire");
+  }
 }
 
 export const createTimerWorker = (o: FireOptions): Poller => poll("timers", POLL_MS, (stopped) => fireDueTimers(o, stopped), o.log);
+
+/** The kind of the inbox event that a Pod of an older version makes of any timer that is due. */
+export const TIMER_EVENT = "timer";
+
+/**
+ * Handles those events as if the timer fired here. Those without a handler are given up, or they would hold back their
+ * session, once no other of the batch fails that another try may mend.
+ */
+export const firedElsewhere = (handlers: TimerHandlers, log: FireOptions["log"]): Handler => ({
+  async run({ events, complete, signal }) {
+    const failed: { says: string; err: unknown }[] = [];
+    for (const e of events) {
+      const { timerId, key, purpose, data, dueAt } = e.payload as { timerId: string; key: string; purpose: string; data: Json; dueAt: string };
+      const t: Timer = { id: timerId, key, sessionId: e.sessionId, dueAt: new Date(dueAt), purpose, data, state: "fired", ...(e.flowId && { flowId: e.flowId }) };
+      let after: void | (() => void) = undefined;
+      try {
+        const handle = handlerOf(handlers, purpose);
+        if (!handle) throw new PermanentError(`no handler for timers of the purpose "${purpose}"`);
+        await complete([e], async (tx) => void (after = await handle(tx, t)));
+      } catch (err) {
+        // These would fail the next one too.
+        if (err instanceof LeaseLost || signal.aborted || passing(err)) throw err;
+        log.warn({ err, event: e.id, timer: timerId, purpose, session: e.sessionId }, "timer of an older version's event not handled");
+        failed.push({ says: `event ${e.id} (${purpose}): ${(err as Error | undefined)?.message ?? err}`, err });
+        continue;
+      }
+      afterwards(t, after, log);
+    }
+    if (failed.length === 1) throw failed[0]!.err;
+    // A PermanentError gives up all of them.
+    const All = failed.every(({ err }) => err instanceof PermanentError) ? PermanentError : Error;
+    if (failed.length) throw new All(failed.map((f) => f.says).join("; "), { cause: new AggregateError(failed.map((f) => f.err)) });
+  },
+});

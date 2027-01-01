@@ -47,7 +47,14 @@ const code = (s: string): string => {
 };
 
 export class WriteControlService {
+  private registered: { name: string; bot: boolean }[] = [];
+
   constructor(private o: ServiceOptions) {}
+
+  /** The action types features registered: a stop may name them. `bot`: the bot runs or queues it, as a write. */
+  register(types: readonly { name: string; bot: boolean }[]): void {
+    this.registered = [...types];
+  }
 
   /** Whether anyone can stop or resume. */
   get configured(): boolean {
@@ -66,7 +73,8 @@ export class WriteControlService {
     this.o.log.info({ stopId: id, actor, level: s.level, scope: s.scope, ms: Date.now() - started }, "writes stopped");
     const warning = this.warning(s);
     const did = warning ? "recorded a stop of" : "stopped";
-    this.announce(`:octagonal_sign: <@${actor}> ${did} *${s.level}* for ${plain(describeScope(s.scope))}. Reason: ${plain(s.reason)}\nStop \`${id}\`${warning ? `\n:warning: ${warning}` : ""}`);
+    const note = this.note(s);
+    this.announce(`:octagonal_sign: <@${actor}> ${did} *${s.level}* for ${plain(describeScope(s.scope))}. Reason: ${plain(s.reason)}\nStop \`${id}\`${warning ? `\n:warning: ${warning}` : ""}${note ? `\n:information_source: ${note}` : ""}`);
     return id;
   }
 
@@ -75,7 +83,7 @@ export class WriteControlService {
     const known = this.o.known?.() ?? {};
     const unknown = (["cluster", "service", "actionType"] as const).flatMap((field) => {
       const value = scope[field];
-      const list = known[field];
+      const list = field === "actionType" && known[field] ? [...new Set([...known[field], ...this.registered.map((t) => t.name)])] : known[field];
       // A typed value may hold a pasted secret; a configured name stays readable.
       if (value === undefined || !list?.length || list.includes(value)) return [];
       // A match but for the case is listed first, so a long list does not cut it.
@@ -92,6 +100,13 @@ export class WriteControlService {
     if (level === "actions" && type !== undefined && (WRITE_ONLY as readonly string[]).includes(type)) problems.push(`\`stop actions\` does not cover ${code(type)}: use \`stop writes action=${type}\``);
     if (!problems.length) return undefined;
     return `This stop may not stop what you meant: ${problems.join("; ")}. It is in force until you resume it.`;
+  }
+
+  /** What a stop that took effect as meant still leaves running: whether a bot's action is production depends on its parameters. */
+  note({ level, scope: { actionType } }: { level: StopLevel; scope: Scope }): string | undefined {
+    const bots = this.registered.filter((t) => t.bot && (actionType === undefined || t.name === actionType));
+    if (level !== "actions" || !bots.length) return undefined;
+    return `\`stop actions\` holds only the production actions of ${bots.map((t) => code(t.name)).join(", ")}: for their others use \`stop writes\`.`;
   }
 
   /** Ends a stop, or records the first of the two SREs a production resume takes. */

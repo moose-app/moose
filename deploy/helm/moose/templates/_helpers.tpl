@@ -143,7 +143,7 @@ Agent routes: config.routes keys other than the built-in routes (src/config/inde
 runs and hold their Slack task until the run answers, so shutdown drains for agent.drainSec.
 */}}
 {{- define "moose.agentRoutes" -}}
-{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "triage-group" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "incident-record" "code-change" "action" "session" -}}
+{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" "triage-group" "admission" "ticket-create" "service-owner" "identity" "tasks" "handover" "incident-record" "code-change" "action" "session" "flow" -}}
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- /* An agent of another team in delegate mode is a route too, if Slack may ask it; without `entries` it may. */}}
 {{- range $name, $a := ((default dict .Values.config.a2a).agents | default dict) -}}
@@ -153,9 +153,9 @@ runs and hold their Slack task until the run answers, so shutdown drains for age
 {{- if (default dict .Values.peerRelay).extensionPaths -}}true{{- end -}}
 {{- end }}
 
-{{/* Agent runs start: the O2 entry, the internal API or an agent route. */}}
+{{/* Agent runs start: the O2 entry, the internal API, an agent route or an agent that events start. */}}
 {{- define "moose.agentRuns" -}}
-{{- if or (include "moose.o2Enabled" .) (include "moose.jobsApiEnabled" .) (include "moose.agentRoutes" .) -}}true{{- end -}}
+{{- if or (include "moose.o2Enabled" .) (include "moose.jobsApiEnabled" .) (include "moose.agentRoutes" .) .Values.config.agents -}}true{{- end -}}
 {{- end }}
 
 {{/*
@@ -193,7 +193,7 @@ moose-job. The NetworkPolicy lets Pods with it in; nothing else in the namespace
 {{- end }}
 
 {{/*
-terminationGracePeriodSeconds: the value, else with agent runs (O2 entry, internal API or an agent route) the drain
+terminationGracePeriodSeconds: the value, else with agent runs (O2 entry, internal API, an agent route or config.agents) the drain
 plus 20 s (the process still closes the agent port and MCP and flushes traces after it; 660 with the defaults), else 30.
 */}}
 {{- define "moose.grace" -}}

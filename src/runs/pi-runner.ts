@@ -27,7 +27,7 @@ export interface PiRunnerOptions {
   /** Skill packs in the system prompt per entry (agent.entries). */
   entries: Partial<Record<RunSource, string[]>>;
   /**
-   * Packs only routines use (`jobOnlyPacks`): hidden from every other entry's runs. Required, so that a runner built
+   * Packs only routines and agents that events start use (`jobOnlyPacks`): hidden from every other entry's runs. Required, so that a runner built
    * without it cannot hand routine-only instructions to a question's run.
    */
   jobOnly: readonly string[];
@@ -193,11 +193,11 @@ export class PiAgentRunner implements AgentRunner {
     };
 
     const packs = input.packs ?? o.entries[input.source] ?? [];
-    // A routine's packs bound what its run may read, not only what it may execute: its read_skill tools and system
+    // The packs of a routine, or of an agent that an event started, bound what the run may read, not only what it may execute: its read_skill tools and system
     // prompt see those packs, plus reference-only packs (skillPacks.refs: reference files other packs cite, never
     // instructions or execution). Other entries see every loaded pack but step packs (the pipeline engine's, never a
-    // model's) and the packs only routines use (a classify run's instructions would mislead a question's run).
-    const index = input.source === "job" ? packView(o.index, (p) => packs.includes(p.name) || p.body === undefined) : this.interactive;
+    // model's) and the packs only those use (a classify run's instructions would mislead a question's run).
+    const index = input.source === "job" || input.source === "event" ? packView(o.index, (p) => packs.includes(p.name) || p.body === undefined) : this.interactive;
     // Registered here, run in the finally below. A tools function may connect (a run client listing its tools): if it
     // throws, what it registered is closed and the model lease released here.
     const onEnd: (() => unknown)[] = [];

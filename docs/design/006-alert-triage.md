@@ -300,8 +300,9 @@ What step 1 implements, and where it differs from §2 to §7:
   alerts (a Grafana post links to Grafana) are left alone, even from the same incoming webhook. A post's message
   event and its metadata event arrive together, so the post waits `graceSec` (default 5 s) and is dropped if its
   metadata event marked it. The title (the first attachment's title, else the first line, without markup, emoji
-  codes and `[FIRING]`-style tags) names the alert. Posts of the same title in `windowMin` (default 60) are one
-  firing: the first post's time is its onset, and later posts, in any channel, join its threads. Recoveries
+  codes and `[FIRING]`-style tags) names the alert, less its secrets of a known shape, which the post's text and
+  links lose too. Posts of the same title as posted (a short hash stands for what was removed) in `windowMin`
+  (default 60) are one firing: the first post's time is its onset, and later posts, in any channel, join its threads. Recoveries
   (`RESOLVED`, `[ok]`, `已恢复`, a resolved status line) are skipped. The run gets the message and a note that the
   rule id and onset are unknown; the reply's footer says "identified from the message text". The run record is
   `triage/<day>/text-<hash>/`.
@@ -436,7 +437,8 @@ What step 1 implements, and where it differs from §2 to §7:
   started in. Code writes its labels in it and the model its text (metric, host, query and id names as they are).
   A firing in channels of different languages gets one reply, in the first channel's.
 - **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`, then
-  the triage's traceparent), the same in every thread of the firing. Each click is stored as
+  the triage's traceparent), the same in every thread of the firing. Only `slack.allowedUsers` may rate or add a
+  note (empty: everyone); `slack.allowedChannels` does not apply, as triage channels are listed apart. Each click is stored as
   `feedback/<epoch ms>-<user>.json` next to the run record, with the channel and message it came from, logged, and
   traced as a `triage.rate` span in the triage's trace. With `triage.feedback.enabled`, reason labels and a note
   modal replace the thumbs (§12). Reactions are later.

@@ -11,8 +11,11 @@ export const sessionLogSchema = z
     // Env var with the key that encrypts the messages as they were sent, which may hold secrets. Needed unless `runs` is
     // off. With a new key, runs under way start again.
     keyFromEnv: z.string().min(1).default("SESSION_LOG_KEY"),
+    // Alert triage's state in PostgreSQL (§10 step 4). Needs `runs` and `inbox.triage`. Not to be switched on yet.
+    triage: z.boolean().default(false),
   })
   .refine((c) => c.enabled || c.runs === "off", { path: ["runs"], message: "needs sessionLog.enabled" })
+  .refine((c) => !c.triage || (c.enabled && c.runs !== "off"), { path: ["triage"], message: "needs sessionLog.enabled and sessionLog.runs record or resume" })
   .prefault({});
 
 const KEY_MIN_CHARS = 32;

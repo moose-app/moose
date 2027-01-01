@@ -10,9 +10,9 @@ import { LOCAL_HOSTS, type Config } from "./config.js";
 const API_MS = 4000;
 const MAX_BODY = 32 * 1024;
 const ID = "[0-9a-fA-F-]{36}";
-const READS = new RegExp(`^/api/v1/(tasks|tasks/${ID}|tasks/${ID}/timeline|schedules|runners)$`);
+const READS = new RegExp(`^/api/v1/(tasks|tasks/${ID}|tasks/${ID}/timeline|flows|schedules|runners)$`);
 const NOTES = new RegExp(`^/api/v1/tasks/${ID}/notes$`);
-const PAGES = new RegExp(`^/(tasks/${ID}|schedules|runners)?$`);
+const PAGES = new RegExp(`^/(tasks/${ID}|flows(/${ID})?|schedules|runners)?$`);
 const ASSETS = { "/app.js": "text/javascript; charset=utf-8", "/app.css": "text/css; charset=utf-8" } as const;
 
 const HEADERS = {
@@ -79,6 +79,10 @@ export function createApp(cfg: Config, webDir: string, log: Log) {
       if (answer.status === 401) throw new Error("the API refused the console's key");
       if (answer.status >= 500) throw new Error(`the API answered ${answer.status}`);
       JSON.parse(body);
+      // An unknown flow is an empty list, so this Moose does not have the read.
+      if (answer.status === 404 && path.startsWith("/api/v1/flows")) {
+        return void fail(res, 502, "not_supported", "it does not serve flows: its version is older than this console's, or its task API is off");
+      }
       send(res, answer.status, "application/json", body);
     } catch (err) {
       log.warn({ path, err: (err as Error).message }, "the task API is unavailable");

@@ -494,6 +494,18 @@ export function timersContract(make: Make<Timers>) {
       expect((await run((s, tx) => s.fire(tx, 10))).map((t) => t.flowId).sort()).toEqual([flowId, undefined]);
     });
 
+    it("fires only the purposes and ids asked for", async () => {
+      const { run } = await open(make);
+      const add = (purpose: string) => run((s, tx) => s.schedule(tx, { ...timer(randomUUID(), ago(1000)), purpose }));
+      const [a, b] = [await add("x"), await add("x")];
+      const other = await add("y");
+      const fire = (purposes: string[], except: string[] = []) => run(async (s, tx) => (await s.fire(tx, 10, { purposes, except })).map((t) => t.id));
+      expect(await fire([])).toEqual([]);
+      expect(await fire(["x"], [a.id])).toEqual([b.id]);
+      expect(await fire(["x"])).toEqual([a.id]);
+      expect((await run((s, tx) => s.pending(tx))).map((t) => t.id)).toEqual([other.id]);
+    });
+
     it("leaves a timer pending when the transaction that fired it throws", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.schedule(tx, timer(randomUUID(), ago(1000))));

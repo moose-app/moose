@@ -99,6 +99,35 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     expect(await sql(url, "SELECT key FROM session_keys")).toContainEqual({ key: "slack:T1:C1:1796549775.000001" });
   });
 
+  it("stores no secret of a mention, DM or bot post, and shows none to a command", async () => {
+    const token = `glpat-${"a1B2".repeat(6)}`;
+    const commands: string[] = [];
+    const p = start({ logged: true, command: async (text) => void commands.push(text) });
+    await p.mention("Ev1", "1796549775.000001", `hello ${token}`);
+    await p.send("Ev2", { type: "message", channel_type: "im", user: "U7", channel: "D1", ts: "1796549775.000002", text: `hi ${token}` });
+    await p.send("Ev3", { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: "1796549775.000003", text: `*[obs]_DiskFull* ${token} is firing <https://o2.example.com/web/alerts?token=${token}|view>` });
+    await expect.poll(async () => (await events()).length).toBe(3);
+    await idle();
+    await expect.poll(async () => (await posts()).length).toBeGreaterThanOrEqual(2);
+    const tables = await sql(url, "SELECT table_name AS t FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'");
+    const rows: string[] = [];
+    for (const { t } of tables) rows.push(...(await sql(url, `SELECT t::text AS row FROM "${t}" t`)).map((r) => `${t}: ${r.row}`));
+    expect(rows.filter((r) => r.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(3);
+    expect(rows.filter((r) => r.includes(token))).toEqual([]);
+    expect(commands.sort()).toEqual(["hello [REDACTED]", "hi [REDACTED]"]);
+    expect(p.routed.map((t) => t.text).sort()).toEqual(["hello [REDACTED]", "hi [REDACTED]"]);
+  });
+
+  it("passes a long key=value instruction on as typed", async () => {
+    const text = "add KAFKA_CONSUMER_GROUP=billing-export-v2-prod to the chart";
+    const commands: string[] = [];
+    const p = start({ logged: true, command: async (t) => void commands.push(t) });
+    await p.mention("Ev1", "1796549775.000001", text);
+    await expect.poll(async () => (await posts()).length).toBe(1);
+    expect(commands).toEqual([text]);
+    expect(p.routed.map((t) => t.text)).toEqual([text]);
+  });
+
   it("records a refusal once per thread and user, and only where a session is", async () => {
     const p = start({ allowedUsers: ["U1"] });
     const rows = () => sql(url, "SELECT state, skip, target->>'threadTs' AS thread FROM reply_outbox");

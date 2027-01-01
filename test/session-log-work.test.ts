@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ActionService } from "../src/actions/service.js";
@@ -39,7 +39,7 @@ describe("the session log's switch", () => {
   it("is off by default and needs the database when on", () => {
     expect(load("bot: { name: moose }").sessionLog.enabled).toBe(false);
     expect(() => load("sessionLog: { enabled: true }")).toThrow(/needs database/);
-    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog).toMatchObject({ enabled: true, runs: "off" });
+    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog).toMatchObject({ enabled: true, runs: "off", triage: false });
     expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true, runs: off }").sessionLog.runs).toBe("off");
     expect(() => load("sessionLog: { runs: record }")).toThrow(/needs sessionLog.enabled/);
   });
@@ -49,6 +49,10 @@ describe("the session log's switch", () => {
     expect(() => load(on())).toThrow("missing required env var SESSION_LOG_KEY");
     expect(() => load(on(), { SESSION_LOG_KEY: "short" })).toThrow("at least 32 characters");
     expect(() => load(`${on()}\no2Gateway: { enabled: true }`, { SESSION_LOG_KEY: "o".repeat(32), O2_AGENT_API_KEY: "o".repeat(32) })).toThrow("is also another credential");
+    // A PEM key it would share with another purpose, in another wrapping too.
+    const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const github = `${on()}\ngithub: { appId: 1, installationId: 1, repos: [o/r] }`;
+    for (const given of [pem, pem.replace(/\n/g, "\r\n")]) expect(() => load(github, { SESSION_LOG_KEY: given, GITHUB_APP_PRIVATE_KEY: pem, GITHUB_WEBHOOK_SECRET: "w".repeat(32) })).toThrow("is also another credential");
     expect(load(on(", keyFromEnv: K"), { K: "k".repeat(32) }).secrets.sessionLogKey).toBe("k".repeat(32));
     expect(() => new SessionLog({ db: {} as never, places: {} as never, log: quiet, runs: "record" })).toThrow("without a key");
   });

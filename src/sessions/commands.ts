@@ -44,6 +44,8 @@ export interface SessionCommandOptions {
   cfg: { identity: Pick<Config["identity"], "admins" | "emailDomains">; writeControls: Pick<Config["writeControls"], "sre"> };
   /** With sessionLog.enabled: a deletion then also ends what is open for the session. */
   sessionLog?: SessionLog | undefined;
+  /** What else a deletion clears without `sessionLog`, which otherwise has its own `onErase`. */
+  onErase?: (tx: Tx, keys: readonly string[]) => Promise<void>;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
 
@@ -230,7 +232,7 @@ export class SessionCommands {
             // Nobody's: an alert started it, for everyone in its channel.
             mayStop: (by) => by === undefined || by === here.user || this.admins.has(here.user),
           })
-        : await this.sessions.erase(tx, sessionId, actor, may);
+        : await this.sessions.erase(tx, sessionId, actor, may, { first: async (_root, keys) => void (await this.o.onErase?.(tx, keys)) });
       if ("refused" in out) {
         if (out.refused === "job") return "A coding or review job of this session is still going, or its result is on its way. Send this again when it is done; one that no runner has touched for an hour does not count.";
         if (out.refused === "run") return "I'm still working on someone else's request in this session. Send this again when I have answered it, or ask an admin.";

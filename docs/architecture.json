@@ -948,7 +948,7 @@
       "dot": "emerald",
       "title": "Implemented",
       "items": [
-        "Web console (console/, deployed apart): company SSO (or, set to port-forward, no sign-in and loopback only), then tasks, records, schedules and runners read from the task API (:3001 /api/v1) with a key the browser never sees; read-only but for notes, off by default",
+        "Web console (console/, deployed apart): company SSO (or, set to port-forward, no sign-in and loopback only), then tasks, records, flows, schedules and runners read from the task API (:3001 /api/v1) with a key the browser never sees; read-only but for notes, off by default",
         "Slack entry, dedupe, graceful drain, allowlists",
         "Route registry: fixed triggers, then an LLM router (optional faster model) that sees the thread; agent routes from config, with only their MCP servers (requester-authenticated servers sign the Slack asker's identity per request; ephemeral replies in channels)",
         "kb-collect: thread reader, redaction, summarizer, Onyx upsert + Undo",

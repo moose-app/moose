@@ -23,6 +23,7 @@ oauth_config:
       - files:write        # routines: upload a report's attachments to its message's thread
       - chat:write
       - reactions:write
+      - reactions:read      # optional: only for action types that take reactions; none ships with one (docs/actions.md)
       - users:read         # resolve display names in the transcript
       - usergroups:read     # action approvals: owners and on-call that are user groups (docs/actions.md)
       - users:read.email   # requester-authenticated MCP servers: the asker's profile email
@@ -32,6 +33,7 @@ settings:
     request_url: https://moose.example.com/slack/events
     bot_events:
       - app_mention
+      - reaction_added       # optional: only for action types that take reactions; none ships with one (docs/actions.md)
       - message.im           # direct messages to the bot
       - message.channels     # alert triage, triage.textAlerts: other tools' alert posts (public channels)
       - message.groups       # and in private channels (groups:history)

@@ -19,7 +19,7 @@ import { EXEC_TOOL, LocalSandbox, MAX_RUN_FILES_BYTES, RunFiles, SkillExecutor }
 import { SkillPackIndex, type SkillPack } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
-// `redact` overflows the stack on some long inputs, at a depth that differs by process: stood in for here.
+// A `redact` that overflows the stack, which no known input does: stood in for here.
 vi.mock("../src/integrations/redact.js", async (original) => {
   const real = await original<typeof import("../src/integrations/redact.js")>();
   const redact: typeof real.redact = (text, o) => {
@@ -132,7 +132,7 @@ async function setup(sandbox: Record<string, unknown> = { backend: "local", data
     const last = stream.calls.at(-1)!.context;
     return { seen: transcriptText(last), context: last };
   };
-  return { mcp: mcp.state, files: exec.files, audit, run };
+  return { mcp: mcp.state, files: exec.files, audit, run, runs, llmModels };
 }
 
 const search = (save_as?: string) =>
@@ -140,6 +140,45 @@ const search = (save_as?: string) =>
 const command = (files?: string[]) => callTool(EXEC_TOOL, { pack: "checker", argv: ["check"], ...(files && { files }) });
 const properties = (context: TranscriptContext, tool: string) =>
   Object.keys((getCurrentTools(context.messages).find((t) => t.name === tool)!.parameters as { properties: object }).properties);
+
+describe("the run of an agent that an event started", () => {
+  const event = { source: "event" as const, packs: ["checker"] };
+
+  it("has commands only where its definition asks for them", async () => {
+    const t = await setup({ backend: "local" });
+    const tools = async (commands: boolean) => getCurrentTools((await t.run([], { ...event, commands })).context.messages).map((x) => x.name);
+    expect(await tools(true)).toContain(EXEC_TOOL);
+    expect(await tools(false)).not.toContain(EXEC_TOOL);
+  });
+
+  it("audits a command that the guard refuses", async () => {
+    const t = await setup({ backend: "local" });
+    const { seen } = await t.run([callTool(EXEC_TOOL, { pack: "checker", argv: ["other"] })], { ...event, commands: true });
+    expect(seen).toContain("Not allowed:");
+    expect(t.audit).toEqual([expect.objectContaining({ id: expect.stringMatching(/^moose\//), outcome: "denied", rule: "tool_not_declared" })]);
+    // Without commands there is no such tool, so nothing to refuse.
+    await t.run([command()], { ...event, commands: false });
+    expect(t.audit).toHaveLength(1);
+    expect(t.files).toEqual([]);
+  });
+
+  it("takes no slot of agent.concurrency.total, and waits for none", async () => {
+    const t = await setup({ backend: "local" });
+    const never = () => new Promise(() => {});
+    t.llmModels.models.streamSimple = (() => ({ [Symbol.asyncIterator]: () => ({ next: never }), result: never })) as never;
+    const submit = (sessionId: string, input: Partial<RunInput> = {}) => {
+      const s = t.runs.submit({ source: "o2", sessionId, question: "q", ...input });
+      if (!s.ok) throw new Error("not submitted");
+      return s.run;
+    };
+    const events = [1, 2, 3, 4, 5].map((i) => submit(`e${i}`, event));
+    const asked = [1, 2, 3, 4, 5].map((i) => submit(`q${i}`));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events.map((r) => r.state)).toEqual(Array(5).fill("running"));
+    expect(asked.map((r) => r.state)).toEqual([...Array(4).fill("running"), "queued"]);
+    void t.runs.drain(0);
+  });
+});
 
 describe("data files of a run (034 §6)", () => {
   it("is off by default: no save_as, no files, and a command gets none, whatever the event", async () => {
@@ -249,6 +288,14 @@ describe("data files of a run (034 §6)", () => {
     const t = await setup();
     await t.run([command(["missing.json"])]);
     expect(t.audit).toEqual([{ audit: "sandbox_exec", id: expect.stringMatching(/^moose\//), backend: "local", pack: "checker", outcome: "denied", rule: "files" }]);
+  });
+
+  it("audits a command the guard refuses before it runs, once", async () => {
+    const t = await setup();
+    const { seen } = await t.run([callTool(EXEC_TOOL, { pack: "checker", argv: ["tok-argv-secret"] })]);
+    expect(seen).toContain("Not allowed:");
+    expect(t.audit).toEqual([{ audit: "sandbox_exec", id: expect.stringMatching(/^moose\//), backend: "local", pack: "checker", outcome: "denied", rule: "tool_not_declared" }]);
+    expect(t.files).toHaveLength(0);
   });
 
   it("does not tell the model to save a missing event.json", async () => {

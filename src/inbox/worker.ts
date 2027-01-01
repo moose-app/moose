@@ -16,6 +16,8 @@ const MAX_ATTEMPTS = 1 + MAX_RETRIES;
 const NOTICE_EXTRA = 2;
 /** SQLSTATEs another try mends, besides an outage: serialization failure and deadlock. */
 const PASSING_SQLSTATES = new Set(["40001", "40P01"]);
+/** Whether another try may mend it by itself. */
+export const passing = (err: unknown) => err instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((err as { code?: string } | null)?.code ?? "");
 const BACKOFF_MS = [2_000, 10_000, 60_000];
 /** The most an error's `retryAfterMs` can ask for. */
 const MAX_RETRY_AFTER_MS = 3_600_000;
@@ -68,6 +70,8 @@ export interface WorkerOptions {
   settleMs: number;
   /** Sessions worked at once on this Pod. */
   concurrency: number;
+  /** Sessions worked at once by all pools together, which then take turns. */
+  total?: number;
   /** Events of a session in one run; all that wait without it. */
   maxEvents?: number;
   pollMs?: number;
@@ -88,7 +92,7 @@ interface Running {
 const maxAttempts = (handler: Handler | undefined) => (handler?.backoffMs ? 1 + handler.backoffMs.length : MAX_ATTEMPTS);
 
 export class InboxWorker {
-  private o: Required<Omit<WorkerOptions, "maxEvents">> & Pick<WorkerOptions, "maxEvents">;
+  private o: Required<Omit<WorkerOptions, "maxEvents" | "total">> & Pick<WorkerOptions, "maxEvents" | "total">;
   private handlers = new Map<string, Handler>();
   private pools = new Map<string, string[]>();
   private running = new Set<Running>();
@@ -204,9 +208,10 @@ export class InboxWorker {
   }
 
   private async claimAll(): Promise<void> {
+    const { total } = this.o;
     try {
       for (const [pool, kinds] of this.pools) {
-        while (!this.stopped && [...this.running].filter((r) => r.pool === pool).length < this.o.concurrency) {
+        while (!this.stopped && this.running.size < (total ?? Infinity) && [...this.running].filter((r) => r.pool === pool).length < this.o.concurrency) {
           const since = Date.now();
           const claim = await this.o.db.transaction((tx) =>
             this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs, kinds, ...(this.o.maxEvents && { limit: this.o.maxEvents }) }),
@@ -215,6 +220,11 @@ export class InboxWorker {
           if (!claim) break;
           if (this.stopped) return await this.release(claim.lease);
           this.startRun(pool, claim.lease, claim.events, since);
+          if (total === undefined) continue;
+          // To the end, where this loop comes to it again.
+          this.pools.delete(pool);
+          this.pools.set(pool, kinds);
+          break;
         }
       }
     } catch (err) {
@@ -342,8 +352,7 @@ export class InboxWorker {
     try {
       await record(true).catch(async (e: unknown) => {
         // An outage or a deadlock passes: the notice is tried again with the events, not dropped.
-        const passing = e instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((e as { code?: string }).code ?? "");
-        if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing && dead.every((d) => d.attempts <= max + NOTICE_EXTRA))) throw e;
+        if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing(e) && dead.every((d) => d.attempts <= max + NOTICE_EXTRA))) throw e;
         // A broken notice must not keep the events alive for good.
         each(dead, (about) => log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events"));
         await record(false);

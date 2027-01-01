@@ -89,6 +89,7 @@ it("reads nothing once the last stream left, and misses no change for one that j
     cfg: { routines: {}, jobQueue: { runners: {} } } as never,
     db: { transaction: async (fn) => fn({} as Tx) },
     tasks: { changed: async () => (reads++, changed) } as never,
+    flows: {} as never,
     log: quiet,
     streamMs: 100,
   });
@@ -129,6 +130,7 @@ it("reads again for the next stream when the only client left during the first r
     cfg: { routines: {}, jobQueue: { runners: {} } } as never,
     db: { transaction: async (fn) => fn({} as Tx) },
     tasks: { changed: async () => (++reads === 1 && (await held), []) } as never,
+    flows: {} as never,
     log: quiet,
   });
   const open = () => {
@@ -200,6 +202,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       cfg: { routines: {}, jobQueue: { runners: { "coder-1": { keyFromEnv: "X", kinds: ["code"], hosts: ["gitlab"] } } } },
       db,
       tasks,
+      flows: {} as never,
       log: quiet,
     });
     port = createPortServer({ routes: { "/api/v1/": api.route }, log: quiet, name: "test" });
@@ -680,6 +683,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       cfg: { routines: {}, jobQueue: { runners: {} } },
       db: { transaction: <T>(fn: (t: Tx) => Promise<T>) => transaction(++n, () => tracked(fn)) },
       tasks,
+      flows: {} as never,
       log: quiet,
       streamMs: 20,
     });
