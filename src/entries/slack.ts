@@ -9,6 +9,7 @@ import type { FollowUp } from "../triage/followup.js";
 import { NOTE_VIEW } from "../triage/render.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
+import { redact } from "../integrations/redact.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
@@ -220,6 +221,8 @@ export function createSlack(
    */
   const runTask = async (input: Incoming) => {
     const { eventId, user, channel, ts } = input;
+    // Before a command or the inbox gets it. Code parses it, so only known shapes; a model gets it redacted in full.
+    const text = redact(input.text, { knownOnly: true }).text;
     await inflight.track(
       (async () => {
         const reply: ReplyTarget = {
@@ -233,7 +236,7 @@ export function createSlack(
           user,
         );
         // Before the router, and whatever the allowlists say of an SRE: no model is asked.
-        const answer = await command?.(input.text, user, !!input.viaApp, decision.ok);
+        const answer = await command?.(text, user, !!input.viaApp, decision.ok);
         if (answer !== undefined) {
           await safely("reply", () => notifier.reply(reply, answer), { eventId });
           return;
@@ -250,7 +253,7 @@ export function createSlack(
           id: eventId,
           source: "slack",
           actor: { id: user },
-          text: input.text,
+          text,
           reply,
           triggerTs: ts,
           ...(input.threadTs && { thread: { ts: input.threadTs } }),
@@ -434,6 +437,13 @@ export function createSlack(
     });
   }
 
+  /** A rating or its note: slack.allowedUsers only, since triage channels are listed apart from slack.allowedChannels. */
+  const mayRate = (user: string) => {
+    const decision = authorize({ allowedChannels: [], allowedUsers: cfg.slack.allowedUsers }, "", user);
+    if (!decision.ok) log.info({ user, reason: decision.reason }, "triage rating denied");
+    return decision;
+  };
+
   // Triage rating buttons. Not `<skill>:<action>`: no skill behind them. Only in triage channels.
   app.action(/^triage\.rate\.(up|down|real|normal|wrong)$/, async ({ ack, action, body, respond }) => {
     await ack();
@@ -442,6 +452,11 @@ export function createSlack(
     if (!hooks || !channel || !cfg.triage.channels.includes(channel)) return;
     const messageTs = (body as { message?: { ts?: string } }).message?.ts;
     const value = (action as { value?: string }).value ?? "";
+    const decision = mayRate(body.user.id);
+    if (!decision.ok) {
+      await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: `Sorry, ${decision.reason}.` }).then(() => {}), { action: "triage.rate" });
+      return;
+    }
     try {
       // Slack's trigger_id lasts 3 s. Not awaited before onRate: the client's retries would delay the label.
       const view = hooks.noteView(value, channel);
@@ -456,6 +471,9 @@ export function createSlack(
   });
 
   app.view(NOTE_VIEW, async ({ ack, view, body }) => {
+    const decision = mayRate(body.user.id);
+    // The modal stays open and shows why.
+    if (!decision.ok) return void (await ack({ response_action: "errors", errors: { note: `Sorry, ${decision.reason}.` } }));
     await ack();
     const note = view.state.values.note?.text?.value ?? "";
     try {

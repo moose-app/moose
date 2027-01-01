@@ -624,7 +624,7 @@ export class TriageService {
 
   /** A text alert's event: its title is the group, its window's first post the onset. */
   private async textEvent(m: AlertMessage, { baseUrl, org }: { baseUrl: string; org: string }): Promise<AlertEvent> {
-    const fp = m.title.toLowerCase();
+    const fp = (m.fingerprint ?? m.title).toLowerCase();
     const atUs = Math.round(Number(m.ts) * 1e6);
     const first = await this.o.state.firstSeen(`${baseUrl}|${org}|${fp}`, atUs, this.o.cfg.triage.textAlerts.windowMin * 60_000);
     return {
@@ -670,7 +670,8 @@ export class TriageService {
       return undefined;
     });
     if (!raw) return decline("first message not read", "I couldn't read this thread's first message.");
-    const text = messageText(raw);
+    // As the automatic path reads a post (parseAlertMessage).
+    const text = redact(messageText(raw), { knownOnly: true }).text;
     const run: RunOptions = { message: text, requested: true, requestedBy: c.user };
     let e = parseAlertEvent({ type: "message_metadata_posted", channel_id: c.channel, message_ts: c.threadTs, metadata: raw.metadata });
     if (!e) {

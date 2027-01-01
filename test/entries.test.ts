@@ -283,8 +283,37 @@ describe("createSlack's triage split button", () => {
 describe("createSlack's reason labels", () => {
   const cfg = loadConfig(
     { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
-    () => "slack:\n  port: 0\ntriage:\n  channels: [C1]\n",
+    // The triage channel is not among slack.allowedChannels.
+    () => "slack:\n  port: 0\n  allowedUsers: [U7]\n  allowedChannels: [C2]\ntriage:\n  channels: [C1]\n",
   );
+
+  it("refuses a rating and a note from a user outside the allowlist", async () => {
+    const hooks = { noteView: vi.fn(), onRate: vi.fn(), onNote: vi.fn() };
+    const said: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => (said.push((JSON.parse(String(init?.body)) as { text: string }).text), new Response("ok"));
+    const acked: unknown[] = [];
+    try {
+      const g = createSlack(cfg, pino({ level: "silent" }), () => ({}) as never, new Dedupe(), () => hooks as never);
+      (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
+      const base = { user: { id: "U8" }, team: { id: "T1" } };
+      await g.app.processEvent({
+        body: { ...base, type: "block_actions", channel: { id: "C1" }, trigger_id: "tr1", response_url: "https://hooks.example.com/r", actions: [{ type: "button", action_id: "triage.rate.down", block_id: "b", value: "k|down", action_ts: "1.0" }] },
+        ack: async () => {},
+      } as never);
+      await g.app.processEvent({
+        body: { ...base, type: "view_submission", view: { id: "V1", type: "modal", callback_id: "triage.note", private_metadata: "meta", state: { values: { note: { text: { type: "plain_text_input", value: "made up" } } } } } },
+        ack: async (r: unknown) => void acked.push(r),
+      } as never);
+      await g.drain(1000);
+    } finally {
+      globalThis.fetch = real;
+    }
+    const refusal = "Sorry, you are not allowed to use me.";
+    expect(said).toEqual([refusal]);
+    expect(acked).toEqual([{ response_action: "errors", errors: { note: refusal } }]);
+    for (const hook of Object.values(hooks)) expect(hook).not.toHaveBeenCalled();
+  });
 
   it("records a click without waiting for the note modal, and hands the modal's sentence on", async () => {
     const got: unknown[][] = [];
