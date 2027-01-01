@@ -115,6 +115,21 @@ ${more}`,
       metrics: async () => (await fetch(`http://127.0.0.1:${apiPort}/metrics`)).text(),
       mention: (text: string) =>
         slack(JSON.stringify({ type: "event_callback", event_id: `E${apiPort}-${++n}`, team_id: "T", event: { type: "app_mention", user: "UAAA", text: `<@UBOT> ${text}`, channel: "C1", ts: `1.${n}`, thread_ts: "1.0" } }), "application/json"),
+      alert: () =>
+        slack(
+          JSON.stringify({
+            type: "event_callback",
+            event_id: `E${apiPort}-${++n}`,
+            team_id: "T",
+            event: {
+              type: "message_metadata_posted",
+              channel_id: "C1",
+              message_ts: "2.0",
+              metadata: { event_type: "o2_alert", event_payload: { v: 1, org: "default", alert_id: "a1", alert_name: "X", group_key: "g", group_labels: {}, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: "https://o2.example.com" } },
+            },
+          }),
+          "application/json",
+        ),
       click: (action: string, value: string) =>
         slack(
           new URLSearchParams({ payload: JSON.stringify({ type: "block_actions", user: { id: "UAAA" }, team: { id: "T" }, channel: { id: "C1" }, response_url: `${at}/respond`, actions: [{ type: "button", action_id: action, value, action_ts: "1.1" }] }) }).toString(),
@@ -193,6 +208,30 @@ ${more}`,
     expect(rows[0]!.body).toMatchObject({ from: "UAAA", text: "ask why it is slow" });
     expect(await bot.metrics()).toMatch(/^moose_session_log_write_seconds_count [1-9]/m);
     expect(rows[3]!.body).toMatchObject({ route: "kb", answer: expect.stringContaining("Onboard the cluster") });
+  }, 60_000);
+
+  it("starts an agent on an alert post, and keeps one off whose pack did not load", async () => {
+    for (const b of bots.splice(0)) b.kill("SIGKILL");
+    const dir = mkdtempSync(join(tmpdir(), "packs-"));
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
+    const on = "description: d, on: [{ event: alert.posted }]";
+    const bot = await start(true, `inbox: { triage: true }\nskillPacks: { dir: "${dir}", packs: [guide, absent] }\nagents: { helper: { ${on}, packs: [guide], reply: thread }, broken: { ${on}, packs: [absent] } }\n`);
+    expect(bot.out()).toMatch(/"agent":"broken".*agent is off/);
+    await bot.alert();
+    await until(() => /chat\.postMessage.*Onboard the cluster/.test(bot.out()), bot.out);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(await bot.metrics()).toContain('moose_agent_deliveries_total{agent="helper",event="alert.posted",outcome="done"} 1');
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    expect((await c.query("SELECT kind, state FROM inbox_events WHERE kind LIKE 'agent:%' ORDER BY kind")).rows).toEqual([{ kind: "agent:broken", state: "queued" }, { kind: "agent:helper", state: "done" }]);
+    // The Pod records both.
+    expect((await c.query("SELECT name FROM agents ORDER BY name")).rows).toEqual([{ name: "broken" }, { name: "helper" }]);
+    await c.end();
+    const child = bots.pop()!;
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGTERM");
+    expect(await exited, bot.out().slice(-2000)).toBe(0);
   }, 60_000);
 
   it("serves the API without a model", async () => {

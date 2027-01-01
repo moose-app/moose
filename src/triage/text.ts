@@ -1,3 +1,4 @@
+import type { Config } from "../config/index.js";
 import { ALERT_EVENT_TYPE } from "./event.js";
 import { messageText } from "./slack.js";
 
@@ -83,3 +84,24 @@ export function parseAlertMessage(event: unknown): AlertMessage | undefined {
 
 /** A message's http(s) links (text, blocks, attachments), in order, without duplicates. */
 export const linksOf = (m: Pick<RawMessage, "text" | "blocks" | "attachments">): string[] => [...new Set(JSON.stringify([m.text, m.blocks, m.attachments]).match(LINK) ?? [])];
+
+/**
+ * The platform and org a text alert is queried in: its first link to a listed platform whose org is known (the
+ * link's `org_identifier`, else the platform's only org); undefined when there is none.
+ */
+export function platformOf(platforms: Config["triage"]["platforms"], links: string[]): { baseUrl: string; org: string } | undefined {
+  for (const link of links) {
+    const p = platforms.find((q) => link === q.baseUrl || link.startsWith(`${q.baseUrl}/`) || link.startsWith(`${q.baseUrl}?`));
+    if (!p) continue;
+    let param: string | null = null;
+    try {
+      param = new URL(link).searchParams.get("org_identifier");
+    } catch {
+      // not a URL after all: the platform still matched
+    }
+    const orgs = Object.keys(p.orgs);
+    const org = param && Object.hasOwn(p.orgs, param) ? param : orgs.length === 1 ? orgs[0] : undefined;
+    if (org) return { baseUrl: p.baseUrl, org };
+  }
+  return undefined;
+}

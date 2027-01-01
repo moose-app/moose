@@ -8,13 +8,16 @@ import { loadConfig } from "../src/config/index.js";
 
 // docs/design/034 §3 and §4.
 
-const ENV = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MCP_REQUESTER_SIGNING_KEY: "k", RUNNER_KEY: "r".repeat(32), MOOSE_CONFIG: "f" };
-const NOT_USABLE = "agents: not usable yet: this version checks agent definitions but hands them no events. Remove the section to start";
+const ENV = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MCP_REQUESTER_SIGNING_KEY: "k", DATABASE_URL: "postgres://db.example.com/moose", JOB_KEY: "k".repeat(32), MOOSE_CONFIG: "f" };
+/** Following a run, which is checked but not built. */
+const NOT_BUILT = "agents.a.on.0.event: not built yet: this version sends no run.completed";
+const DB = { database: { urlFromEnv: "DATABASE_URL" }, inbox: { triage: true } };
 
 type Obj = Record<string, unknown>;
 const agent = (over: Obj = {}): Obj => ({ description: "Looks into it", on: [{ event: "alert.posted" }], packs: ["pack-a"], ...over });
 const config = (agents: unknown, over: Obj = {}) => ({
   agents,
+  ...DB,
   skillPacks: { packs: ["pack-a"] },
   mcp: { servers: [{ name: "metrics", url: "https://mcp.example.com", allowTools: ["q"] }] },
   llm: { models: { m: { id: "m" } }, chains: Object.fromEntries(["agent", "job", "gate", "summary", "premium"].map((c) => [c, [{ model: "m" }]])) },
@@ -45,7 +48,7 @@ describe("agents in the configuration", () => {
     expect(problems("agents: {}")).toEqual([]);
   });
 
-  it("stops the start with one message when every definition is right", () => {
+  it("says what is not built yet of definitions that are right", () => {
     const full = agent({
       on: [
         {
@@ -64,7 +67,12 @@ describe("agents in the configuration", () => {
       reply: "thread",
     });
     const after = (name: string) => agent({ on: [{ event: "run.completed", where: { agent: name }, delayMinutes: 5 }] });
-    expect(problems(stringify(config({ a: full, b: after("a"), c: after("ops-check") }, { ...TRIAGE, sandbox: { backend: "local" } })))).toEqual([NOT_USABLE]);
+    expect(problems(stringify(config({ a: full, b: after("a"), c: after("ops-check") }, { ...TRIAGE, sandbox: { backend: "local" } })))).toEqual([
+      NOT_BUILT,
+      "agents.a.on.0.delayMinutes: not built yet: this version hands events out at once",
+      "agents.a.on.1.delayMinutes: not built yet: this version hands events out at once",
+      ...["b", "c"].flatMap((n) => [`agents.${n}.on.0.event: not built yet: this version sends no run.completed`, `agents.${n}.on.0.delayMinutes: not built yet: this version hands events out at once`]),
+    ]);
   });
 
   it.each<[string, Obj, RegExp]>([
@@ -132,15 +140,38 @@ describe("agents in the configuration", () => {
   it("refuses the name of another team's agent, whatever its mode", () => {
     for (const mode of ["consult", "delegate"]) {
       const a2a = { agents: { dba: { displayName: "DBA", description: "d", url: "https://dba.example.com", mode: [mode] } } };
-      expect(problems(stringify(config({ dba: agent() }, { a2a })))).toEqual(["agents.dba: is also in a2a.agents: agents share their names", NOT_USABLE]);
-      expect(problems(stringify(config({ dbb: agent() }, { a2a })))).toEqual([NOT_USABLE]);
+      expect(problems(stringify(config({ dba: agent() }, { a2a })))).toEqual(["agents.dba: is also in a2a.agents: agents share their names"]);
+      expect(problems(stringify(config({ dbb: agent() }, { a2a })))).toEqual([]);
     }
+  });
+
+  it("starts with alert events alone, and only with the inbox", () => {
+    const on = [{ event: "alert.posted", where: { "alert.org": "prod" }, channels: ["C0000000A"] }, { event: "alert.resolved" }];
+    expect(refused({ on, reply: "thread", mcp: ["metrics"], chain: "premium", budget: { maxSteps: 5, wallClockSec: 60 } })).toEqual([]);
+    const why = "agents: needs database and inbox.triage: true: agents get their events from the inbox";
+    expect(refused({ on }, { inbox: {} })).toEqual([why]);
+    expect(refused({ on }, { database: undefined, inbox: undefined })).toEqual([why]);
+  });
+
+  it("refuses more time than agent.wallClockSec.event", () => {
+    const secs = (wallClockSec: number) => refused({ budget: { wallClockSec } }, { agent: { wallClockSec: { event: 100 } } });
+    expect(secs(101)).toEqual(["agents.a.budget.wallClockSec: may not exceed agent.wallClockSec.event (100)"]);
+    expect(secs(100)).toEqual([]);
+  });
+
+  it("follows another team's agent only where it has runs", () => {
+    const follow = (over: Obj) => {
+      const a2a = { agents: { dba: { displayName: "DBA", description: "d", url: "https://dba.example.com", ...over } } };
+      return refused({ on: [{ event: "run.completed", where: { agent: "dba" } }] }, { a2a });
+    };
+    expect(follow({ mode: ["delegate"], entries: ["slack"] })).toEqual([NOT_BUILT]);
+    expect(follow({ mode: ["consult"], entries: ["slack"] })).toEqual([NOT_BUILT, expect.stringMatching(/"dba" is another team's agent that runs only ask/)]);
   });
 
   it("refuses more steps than agent.maxSteps", () => {
     const steps = (maxSteps: number) => refused({ budget: { maxSteps } }, { agent: { maxSteps: 10 } });
-    expect(steps(11)).toEqual(["agents.a.budget.maxSteps: may not exceed agent.maxSteps (10)", NOT_USABLE]);
-    expect(steps(10)).toEqual([NOT_USABLE]);
+    expect(steps(11)).toEqual(["agents.a.budget.maxSteps: may not exceed agent.maxSteps (10)"]);
+    expect(steps(10)).toEqual([]);
   });
 
   it("refuses to follow an agent whose run.completed never comes", () => {
@@ -149,61 +180,63 @@ describe("agents in the configuration", () => {
       mcp: { servers: [{ name: "metrics", ...server }, { name: "mine", ...server, auth: "requester" }], requester: { emailDomains: ["example.com"] } },
       routes: {
         "ops-check": { description: "d", packs: ["pack-a"], mcp: ["metrics"] },
-        whisper: { description: "d", packs: ["pack-a"], ephemeral: true },
+        whisper: { description: "d", packs: ["pack-a"], ephemeral: true, allowedChannels: ["C0000000A"] },
+        "in-dms": { description: "d", packs: ["pack-a"], ephemeral: true },
         "my-costs": { description: "d", packs: ["pack-a"], mcp: ["mine"], allowedDmUsers: ["U1"] },
       },
     };
     const follow = (name: string, over: Obj = {}) => refused({ on: [{ event: "run.completed", where: { agent: name } }] }, { ...cfg, ...over });
     const at = "agents.a.on.0.where.agent: ";
-    expect(follow("a")).toEqual([`${at}is the agent itself: an agent gets no event that its own run caused`, NOT_USABLE]);
-    expect(follow("whisper")).toEqual([`${at}route "whisper" answers for its asker alone (ephemeral): private runs send no run.completed`, NOT_USABLE]);
-    expect(follow("my-costs")).toEqual([`${at}route "my-costs" answers for its asker alone (a server with auth "requester"): private runs send no run.completed`, NOT_USABLE]);
-    expect(follow("triage")).toEqual([`${at}triage is off (triage.enabled), so it has no runs`, NOT_USABLE]);
-    expect(follow("triage", TRIAGE)).toEqual([NOT_USABLE]);
-    expect(follow("ops-check")).toEqual([NOT_USABLE]);
+    expect(follow("a")).toEqual([NOT_BUILT, `${at}is the agent itself: an agent gets no event that its own run caused`]);
+    expect(follow("whisper")).toEqual([NOT_BUILT, `${at}route "whisper" answers for its asker alone (ephemeral, and not open in DMs): private runs send no run.completed`]);
+    expect(follow("in-dms")).toEqual([NOT_BUILT]);
+    expect(follow("my-costs")).toEqual([NOT_BUILT, `${at}route "my-costs" answers for its asker alone (a server with auth "requester"): private runs send no run.completed`]);
+    expect(follow("triage")).toEqual([NOT_BUILT, `${at}triage is off (triage.enabled), so it has no runs`]);
+    expect(follow("triage", TRIAGE)).toEqual([NOT_BUILT]);
+    expect(follow("ops-check")).toEqual([NOT_BUILT]);
   });
 
   it("refuses two delays of one agent for one event", () => {
-    const two = (a: Obj, b: Obj) => refused({ on: [{ event: "alert.posted", ...a }, { event: "alert.posted", ...b }] });
+    const two = (a: Obj, b: Obj) => refused({ on: [{ event: "alert.posted", ...a }, { event: "alert.posted", ...b }] }).filter((p) => !p.includes("not built yet"));
     const conflict = "agents.a.on.1.delayMinutes: differs from on.0, and one event can match both: an agent gets an event once";
-    expect(two({}, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([conflict, NOT_USABLE]);
-    expect(two({ delayMinutes: 5 }, { delayMinutes: 60 })).toEqual([conflict, NOT_USABLE]);
-    expect(two({ delayMinutes: 60 }, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([NOT_USABLE]);
-    expect(two({ where: { "alert.priority": 2 } }, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([NOT_USABLE]);
+    expect(two({}, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([conflict]);
+    expect(two({ delayMinutes: 5 }, { delayMinutes: 60 })).toEqual([conflict]);
+    expect(two({ delayMinutes: 60 }, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([]);
+    expect(two({ where: { "alert.priority": 2 } }, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([]);
   });
 
   it("refuses a workspace that nothing provides", () => {
     const why = (workspace: string, cfg: Obj = {}) => refused({ workspace }, cfg).filter((p) => p.startsWith("agents.a.workspace"));
-    const runner = (kind: string) => ({ database: { urlFromEnv: "DATABASE_URL" }, jobQueue: { runners: { r: { keyFromEnv: "RUNNER_KEY", kinds: [kind] } } } });
-    for (const w of ["command", "investigate", "code", "review"]) expect(why(w), w).toHaveLength(1);
+    for (const w of ["investigate", "code", "review"]) expect(why(w, { sandbox: { backend: "local" } }), w).toEqual([expect.stringMatching(/not built yet/)]);
+    expect(why("command")).toHaveLength(1);
     expect(why("none")).toEqual([]);
     expect(why("command", { sandbox: { backend: "local" } })).toEqual([]);
-    expect(why("code", runner("code"))).toEqual([]);
-    expect(why("review", runner("code"))).toHaveLength(1);
-    // The queue's kind of that name is another thing.
-    expect(why("command", runner("command"))).toHaveLength(1);
   });
 
   it("refuses two agents that may both reply to one event", () => {
     const two = (a: Obj, b: Obj, reply = "thread") =>
       problems(stringify(config({ a: agent({ on: [{ event: "alert.posted", ...a }], reply: "thread" }), b: agent({ on: [{ event: "alert.resolved" }, { event: "alert.posted", ...b }], reply }) })));
     const conflict = 'agents.b.reply: agent "a" also replies to alert.posted, and one event can match both: only one may have reply: thread';
-    expect(two({}, {})).toEqual([conflict, NOT_USABLE]);
-    expect(two({ where: { "alert.org": "x" } }, { where: { "alert.name": "y" } })).toEqual([conflict, NOT_USABLE]);
-    expect(two({ channels: ["C1", "C2"] }, { channels: ["C2"] })).toEqual([conflict, NOT_USABLE]);
-    expect(two({ where: { "alert.org": "x" } }, { where: { "alert.org": "y" } })).toEqual([NOT_USABLE]);
-    expect(two({ channels: ["C1"] }, { channels: ["C2"] })).toEqual([NOT_USABLE]);
-    expect(two({}, {}, "none")).toEqual([NOT_USABLE]);
+    expect(two({}, {})).toEqual([conflict]);
+    expect(two({ where: { "alert.org": "x" } }, { where: { "alert.name": "y" } })).toEqual([conflict]);
+    expect(two({ channels: ["C1", "C2"] }, { channels: ["C2"] })).toEqual([conflict]);
+    expect(two({ where: { "alert.org": "x" } }, { where: { "alert.org": "y" } })).toEqual([]);
+    expect(two({ channels: ["C1"] }, { channels: ["C2"] })).toEqual([]);
+    expect(two({}, {}, "none")).toEqual([]);
   });
 
   it("refuses a reply where triage replies", () => {
     const replies = (on: Obj, cfg: Obj = TRIAGE) => refused({ on: [{ event: "alert.posted", ...on }], reply: "thread" }, cfg);
     const conflict = 'agents.a.reply: agent "triage" also replies to alert.posted, and one event can match both: only one may have reply: thread';
-    expect(replies({})).toEqual([conflict, NOT_USABLE]);
-    expect(replies({ channels: ["C0000000T"] })).toEqual([conflict, NOT_USABLE]);
-    expect(replies({ channels: ["C0000000A"] })).toEqual([NOT_USABLE]);
-    expect(replies({ event: "alert.resolved" })).toEqual([NOT_USABLE]);
-    expect(replies({}, { ...TRIAGE, triage: { ...TRIAGE.triage, enabled: false } })).toEqual([NOT_USABLE]);
+    expect(replies({})).toEqual([conflict]);
+    expect(replies({ channels: ["C0000000T"] })).toEqual([conflict]);
+    expect(replies({ channels: ["C0000000A"] })).toEqual([]);
+    expect(replies({ event: "alert.resolved" })).toEqual([]);
+    expect(replies({ where: { "alert.org": "other" } })).toEqual([]);
+    const off = { ...TRIAGE, triage: { ...TRIAGE.triage, textAlerts: { enabled: false } } };
+    expect(replies({ where: { "alert.identity": "text" } }, off)).toEqual([]);
+    expect(replies({ where: { "alert.identity": "text" } }, { ...TRIAGE, triage: { ...TRIAGE.triage, textAlerts: { enabled: true, bots: ["*"] } } })).toEqual([conflict]);
+    expect(replies({}, { ...TRIAGE, triage: { ...TRIAGE.triage, enabled: false } })).toEqual([]);
   });
 });
 

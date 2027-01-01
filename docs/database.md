@@ -88,6 +88,10 @@ change that adds a handler gets the queued events.
 `moose.flow_id`. It is null on rows from before it and on those of an older Pod, and is not filled in later.
 A review that new commits start has an id of its own, which no event has, unless Moose opened the merge request.
 
+[Agents that events start](agents.md) have a kind each, `agent:<name>`, and a worker of their own. A Pod claims only
+those of agents whose packs it has loaded. The table `agents` has when a Pod last had each in its configuration and its
+runs of the day; `agent_runs` the deliveries counted there.
+
 ```yaml
 config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
@@ -134,7 +138,7 @@ not triaged again. Without Redis, a Pod that restarts has no claim to share, so 
 - A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
 - A channel's replies go out up to ten at once, then about one a second (below).
 - When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
-  is told that triage is unavailable.
+  is told that triage is unavailable. One that an agent subscribes to is not acked either: sent again, only the agents get it.
 - Inbox payloads hold the message text and are kept with the event.
 
 ## Identities and sessions

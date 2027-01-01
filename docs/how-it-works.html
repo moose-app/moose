@@ -764,7 +764,7 @@ const NODES = {
 
   // front doors
   sgw:    { col: "door", kind: "core", name: "Slack entry", sub: "verify · skip duplicates", src: "src/entries/slack.ts",
-            what: "Receives Slack events, either as HTTPS POSTs to <code>/slack/events</code> checked against the signing secret, or over an outbound Socket Mode connection. Drops events it has already seen (by Slack's <code>event_id</code>). Alert posts go to triage; mentions and DMs go to the guardrails and the router." },
+            what: "Receives Slack events, either as HTTPS POSTs to <code>/slack/events</code> checked against the signing secret, or over an outbound Socket Mode connection. Drops events it has already seen (by Slack's <code>event_id</code>). Alert posts go to triage and to the agents that subscribe to them (<code>agents</code>); mentions and DMs go to the guardrails and the router." },
   o2gw:   { col: "door", kind: "core", name: "O2 panel entry", sub: "agent key · streams answer", src: "src/entries/o2.ts",
             what: "Takes questions from the OpenObserve assistant panel and streams the answer back while it is being written (server-sent events)." },
   iapi:   { col: "door", kind: "core", name: "Internal API", sub: "routines · alert admission", src: "src/entries/internal.ts, src/routines/",
