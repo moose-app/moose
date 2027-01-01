@@ -460,7 +460,7 @@ async function xlsxSections(buf: Buffer, maxChars: number): Promise<ExtractedSec
       if (budget <= 0) return;
       const cells: string[] = [];
       row.eachCell({ includeEmpty: true }, (c, col) => {
-        cells[col - 1] = cellText(c.value).replace(/\s+/g, " ").trim();
+        cells[col - 1] = cellText(c.type === ExcelJS.ValueType.Formula ? c.result : c.value).replace(/\s+/g, " ").trim();
       });
       const line = rr.line(cells);
       if (line === undefined) return;

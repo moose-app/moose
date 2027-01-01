@@ -38,7 +38,7 @@ make secrets           # gitleaks scan of history
 
 Before finishing a change: typecheck, lint, test, build (and `helm lint` if `deploy/` changed) must pass. If `executor/` changed, also run `cd executor && python3 -m unittest discover -s tests -t .`; the sandbox tests need the test image (executor/README.md, "Build and test").
 
-Lint rules are in `.oxlintrc.json`: typescript-eslint's strict-type-checked set, run by oxlint because typescript-eslint does not support TypeScript 7. `oxlint-suppressions.json` counts, per file and rule, the violations that were there when the linter came in. One more than the count fails, and then every violation of that rule in that file is listed: fix yours, don't raise the count. After you fix an old one, run `npx oxlint --prune-suppressions` and commit the file; lint fails until you do.
+Lint rules are in `.oxlintrc.json`: typescript-eslint's strict-type-checked set, loosened where that file says (numbers in templates, arrow shorthand, some rules in tests), run by oxlint because typescript-eslint does not support TypeScript 7. `oxlint-suppressions.json` counts, per file and rule, the violations that were there when the linter came in. One more than the count fails, and then every violation of that rule in that file is listed: fix yours, don't raise the count. After you fix an old one, run `npx oxlint --prune-suppressions` and commit the file; lint fails until you do. For a moved or split file, move its entries to the new paths, no count higher in total. In a merge conflict take main's file and prune again; never regenerate it to get past a new violation.
 
 ## Layout
 

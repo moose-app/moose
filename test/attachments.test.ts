@@ -134,6 +134,15 @@ describe("extract", () => {
     expect(text).toContain("Note: OS subnet is vlan 208");
   });
 
+  it("keeps a formula's computed value of 0 or false", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("s");
+    ws.addRow(["Service", "Errors", "Paged"]);
+    ws.addRow(["api", { formula: "1-1", result: 0 }, { formula: "1=0", result: false }]);
+    const r = await extract(Buffer.from(await wb.xlsx.writeBuffer()), "z.xlsx", undefined, limits);
+    expect(r.sections[0]!.text).toContain("Service: api | Errors: 0 | Paged: false");
+  });
+
   it("reads cells that are objects as text: a linked rich text, and a formula saved without its value", async () => {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet("s");
