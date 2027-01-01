@@ -104,6 +104,7 @@ extension's caller (peerRelay.extensionPaths) may connect. */}}
 {{- if include "moose.clusterReadersEnabled" . -}}true{{- end -}}
 {{- if include "moose.jobRunnersEnabled" . -}}true{{- end -}}
 {{- if include "moose.connectorsEnabled" . -}}true{{- end -}}
+{{- if include "moose.investigateEnabled" . -}}true{{- end -}}
 {{- include "moose.checkExtensionRelayPaths" . -}}
 {{- if (default dict .Values.peerRelay).extensionPaths -}}true{{- end -}}
 {{- end }}
@@ -124,6 +125,10 @@ extension's caller (peerRelay.extensionPaths) may connect. */}}
 
 {{- define "moose.connectorsEnabled" -}}
 {{- if .Values.config.connectors -}}true{{- end -}}
+{{- end }}
+
+{{- define "moose.investigateEnabled" -}}
+{{- if .Values.config.investigate -}}true{{- end -}}
 {{- end }}
 
 {{- define "moose.gitlabPort" -}}

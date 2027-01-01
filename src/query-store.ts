@@ -10,6 +10,8 @@ import { sharedStateErrors, type SharedStateOp } from "./entries/metrics.js";
 
 /** A component is up while it has polled within this time. */
 export const UP_MS = 60_000;
+/** How long a caller waits between two looks for its result. */
+const POLL_MS = 250;
 /** Queries waiting per component. */
 export const MAX_QUEUED = 20;
 
@@ -42,6 +44,36 @@ export interface QueryStore<Q, R> {
   result(cluster: string, id: string): Promise<R | undefined>;
   /** The caller stopped waiting; true when the query was still queued, so nobody ever had it. */
   forget(cluster: string, id: string): Promise<boolean>;
+}
+
+/** A component's result, or why none came. */
+export type Asked<R> = { ok: true; result: R } | { ok: false; message: string };
+
+/** Submits one query to `name` and waits for its result, at most `timeoutMs`. `who`: the component, in messages. */
+export async function askStore<Q, R>(store: QueryStore<Q, R>, name: string, query: Q, o: { timeoutMs: number; who: string; signal?: AbortSignal }): Promise<Asked<R>> {
+  const none = (message: string): Asked<R> => ({ ok: false, message });
+  const until = Date.now() + o.timeoutMs;
+  let id: string | undefined;
+  try {
+    if (!(await store.up(name))) return none(`${o.who} is offline (no contact in the last ${UP_MS / 1000} s)`);
+    id = await store.submit(name, query, o.timeoutMs);
+    if (!id) return none(`too many queries are waiting for ${o.who}`);
+  } catch (err) {
+    if (err instanceof QueryStoreUnavailable) return none(err.message);
+    throw err;
+  }
+  try {
+    while (Date.now() < until && !o.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, Math.min(POLL_MS, Math.max(1, until - Date.now()))));
+      // A failed look is not an answer: the next one may be, until the time is up.
+      const result = await store.result(name, id).catch(() => undefined);
+      if (result !== undefined) return { ok: true, result };
+    }
+    return none(o.signal?.aborted ? "the run was stopped" : `${o.who} did not answer within ${o.timeoutMs / 1000} s`);
+  } finally {
+    // Best effort: it expires by itself.
+    void store.forget(name, id).catch(() => {});
+  }
 }
 
 /** Without Redis: one replica, as the chart enforces. */

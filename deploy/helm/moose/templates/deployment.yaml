@@ -166,7 +166,7 @@ spec:
               containerPort: {{ include "moose.githubPort" . }}
             {{- end }}
             {{- if $relay }}
-            # The relay port: runners, cluster readers, executors, connectors and extensions' callers dial in here.
+            # The relay port: runners, cluster readers, executors, connectors, the investigation workspace and extensions' callers dial in here.
             - name: relay
               containerPort: {{ include "moose.peerRelayPort" . }}
             {{- end }}

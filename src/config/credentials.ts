@@ -15,7 +15,7 @@ export function credentialId(key: string): string {
 
 /** Every key a caller of the bot presents or signs with, and every key the bot itself signs with. */
 export function inboundCredentials(s: Secrets): Set<string> {
-  const lists = [s.clusterKeys, s.executorKeys, s.connectorKeys, s.tasksApiKeys].flatMap((m) => Object.values(m ?? {}).flat());
+  const lists = [s.clusterKeys, s.executorKeys, s.connectorKeys, s.investigateKeys, s.tasksApiKeys].flatMap((m) => Object.values(m ?? {}).flat());
   const all = [
     s.o2AgentKey,
     s.admissionKey,

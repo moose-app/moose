@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 // docs/design/034 §8: the core imports no scenario.
 const CORE = [
   "a2a", "action-executor", "actions", "agent", "agents", "app", "artifacts", "catalog", "cluster-reader", "config", "connector", "db", "entries",
-  "guardrails", "identity", "inbox", "integrations", "job-queue", "llm", "mcp", "outbox", "peers", "replies", "router", "routines", "runs",
+  "guardrails", "identity", "inbox", "integrations", "investigate", "job-queue", "llm", "mcp", "outbox", "peers", "replies", "router", "routines", "runs",
   "sandbox", "sessions", "skillpacks", "state", "store", "tasks", "telemetry", "tickets", "timers", "write-controls",
 ];
 const SCENARIOS = ["admission", "code-changes", "handover", "incident-record", "review", "rule-tickets", "skills", "triage"];
