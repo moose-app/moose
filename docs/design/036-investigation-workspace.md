@@ -84,7 +84,7 @@ The job queue of 019 hands out whole jobs, with leases of minutes, from PostgreS
 
 - **Under the runners' path,** so where job runners are used already, the edge in front of the relay needs no new route, only the executor's address where it filters by sender. The chart renders this path today only for those, and has to do so for `investigate` too, with the relay's port. The longest prefix takes a request (`src/entries/http.ts`), so this route wins over `/runners/v1/`.
 - **A key of its own,** different from every other key that Moose accepts.
-- **Both ends have to match.** With each poll the executor says its protocol's version and the tools it has. If they are not Moose's, it gets no calls, counts as offline, and the answer says what is missing.
+- **Both ends have to match.** With each poll the executor says its protocol's version and the tools it has. If it speaks another version or lacks a tool that Moose offers, it gets no calls, counts as offline, and the answer says what is missing. More tools than Moose's are no fault, so the executor is upgraded first.
 - **A call has 20 s,** the checkout included. If that is not enough for the first call on a large repository, the result is "being prepared, ask again".
 - **No PostgreSQL.** Like the cluster readers, it needs Redis with more than one replica, and nothing else.
 
@@ -228,7 +228,7 @@ A result is an entry of the ledger with the server `code` and a new trust, `code
 
 **A run has read code** when it has called one of these tools, even if the call failed, or was given what such a tool returned, or a `detail` or an answer of a run that has read code. That is a mark kept with the run's result, and the rules here and below go by it. So it also holds for a follow-up, and for an incident's new conclusion, which starts from the last one. The list of recent changes (§5) alone is no mark: it has commit ids, times, and directories that the configuration names, and nothing that somebody wrote in a repository. Otherwise nearly every triage would lose the tools above, and its handover the `detail`.
 
-A run that goes on after a lost Pod (033 §5) still has the mark. One that it began with is in `runs.given`; one from a call is kept with that call, like the evidence (`RunInput.keep`), and so is the commit that a version stood for. The versions are asked for again, for the same time. Today the caller gets `runs.given` back only after the run has started; the guard needs it before. With step 4 of 033, everything that reads a triage later (follow-ups, handovers, incident records, and a thread that joins late, for which `run.completed` is sent again) reads its `triage` entries in the session log, so these have to hold the mark, and the repositories of each `code` entry. Until then the state in Redis and `run.json` have to.
+A run that goes on after a lost Pod (033 §5) still has the mark. One that it began with is in `runs.given`; one from a call is kept with that call, like the evidence (`RunInput.keep`), and so is the commit that a version stood for. The versions are asked for again, for the same time. Today the caller gets `runs.given` back only after the run has started; the guard needs it before. With step 4 of 033, everything that reads a triage later (follow-ups, handovers, incident records, and a thread that joins late, for which `run.completed` is sent again) reads its `triage` entries in the session log, so these have to hold the mark, and the repositories of each `code` entry. The state in Redis and `run.json` have to hold them too, for as long as they are read.
 
 The mark is for triage's own runs. A posted reply is public to its thread: another agent that is asked there reads it as a person would, and is not marked.
 
@@ -260,7 +260,7 @@ The mark is for triage's own runs. A posted reply is public to its thread: anoth
 | Phase | Adds | Done when |
 |---|---|---|
 | 0 | nothing: read the analyses of two sets of 50 different alerts; replay eight alerts with and without code | done, see below |
-| 1a | sync, workspace and executor inside; the calls route; the version step; the tools of §6 without the graph; one repository of configuration and one team's services | the tests below pass but those of changes, links and graph; a real alert on a test instance is answered with a line at the running version, and one with the executor off is answered without code and says so |
+| 1a | sync, workspace and executor inside; the calls route; the version step; the tools of §6 without the graph; one repository of configuration and one team's services | the tests below pass but those of links and graph, those of the list of recent changes, and those of a follow-up that calls a tool; a real alert on a test instance is answered with a line at the running version, and one with the executor off is answered without code and says so |
 | 1b | what was merged just before (§5); the graph with its links by name; follow-ups | the remaining tests pass |
 | 2 | the comparison; then production, in that team's alert channel | see below; two weeks without an answer that takes another version for the running one or blames a change that was not rolled out |
 | 3 | more repositories and channels | each new repository has its owner's agreement |

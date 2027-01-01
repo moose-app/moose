@@ -1,6 +1,6 @@
 # Moose — Design 033: The session log, and runs that go on after a lost Pod
 
-Status: **steps 1 and 2 built**, of step 4 the tables and the state (§10), the rest proposed · Date: 2026-12-31 · Builds on: 019 (PostgreSQL, inbox, sessions), 014 §4 and §5 · Amends: 014 (§4, §5, §12, §13 Q1), 019 (§1, §2, §3, §5), 023 (§3, "After it ends") · Amended by: [036](036-investigation-workspace.md) (draft: §2 and step 4, a run that has read code)
+Status: **steps 1 and 2 built**, of step 4 the tables and the state (§10), the rest proposed · Date: 2026-12-31 · Builds on: 019 (PostgreSQL, inbox, sessions), 014 §4 and §5 · Amends: 014 (§4, §5, §12, §13 Q1), 019 (§1, §2, §3, §5), 023 (§3, "After it ends") · Amended by: [036](036-investigation-workspace.md) (proposed: §2 and step 4, a run that has read code)
 
 Before this design a session was an id with keys: its table for content, `session_entries`, existed, but nothing wrote to it. An agent run lives in the memory of one Pod: when the Pod is lost, the event is handled again from the start, which pays for the same model calls twice and may reach another conclusion.
 
