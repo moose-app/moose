@@ -9,6 +9,7 @@ import type { FollowUp } from "../triage/followup.js";
 import { NOTE_VIEW } from "../triage/render.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
+import { redact } from "../integrations/redact.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
@@ -23,6 +24,12 @@ import { stripMention } from "./mention.js";
 import { boltLogger, superviseSocket } from "./socket.js";
 import { parseCommand, type CommandHandler } from "../write-controls/commands.js";
 import { isDeliberate, WriteRefused } from "../write-controls/gate.js";
+
+/** A bot's post redacted before it is stored or read; its links still open. */
+function redactedPost(m: AlertMessage): AlertMessage {
+  const open = (s: string) => redact(s, { keepUrls: true }).text;
+  return { ...m, title: redact(m.title, { names: true }).text, text: open(m.text), links: m.links.map(open) };
+}
 
 /** Bolt's event types omit `files`, but a mention or DM posted with an upload carries them. */
 const fileCount = (e: object) => (e as { files?: unknown[] }).files?.length ?? 0;
@@ -220,6 +227,8 @@ export function createSlack(
    */
   const runTask = async (input: Incoming) => {
     const { eventId, user, channel, ts } = input;
+    // Before a command or the inbox gets it. Links stay openable; what is sent to a model is redacted there again.
+    const text = redact(input.text, { keepUrls: true }).text;
     await inflight.track(
       (async () => {
         const reply: ReplyTarget = {
@@ -233,7 +242,7 @@ export function createSlack(
           user,
         );
         // Before the router, and whatever the allowlists say of an SRE: no model is asked.
-        const answer = await command?.(input.text, user, !!input.viaApp, decision.ok);
+        const answer = await command?.(text, user, !!input.viaApp, decision.ok);
         if (answer !== undefined) {
           await safely("reply", () => notifier.reply(reply, answer), { eventId });
           return;
@@ -250,7 +259,7 @@ export function createSlack(
           id: eventId,
           source: "slack",
           actor: { id: user },
-          text: input.text,
+          text,
           reply,
           triggerTs: ts,
           ...(input.threadTs && { thread: { ts: input.threadTs } }),
@@ -358,8 +367,9 @@ export function createSlack(
     const e = event as unknown as MaybeDm;
     if (!isDmMessage(e)) {
       const hooks = triage();
-      const alert = hooks || durable?.hasAgents ? parseAlertMessage(event) : undefined;
-      if (!alert) return;
+      const post = hooks || durable?.hasAgents ? parseAlertMessage(event) : undefined;
+      if (!post) return;
+      const alert = redactedPost(post);
       const eventId = (body as { event_id?: string }).event_id ?? `message:${alert.channel}:${alert.ts}`;
       const via: EventVia = { type: "message", eventId, ...(context.retryNum !== undefined && { retry: context.retryNum }) };
       // Layer 1 of a triage's trail: Slack delivered the post. Only in triage channels: other bots' posts elsewhere

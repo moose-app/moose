@@ -183,7 +183,7 @@ export class Router {
     const thread = this.excerpt(task, c);
     const messages = [
       { role: "system" as const, content: SYSTEM(routes, commands, fallback, this.where(task, c), answerLang(task.text) === "zh" ? "Chinese" : "English") },
-      { role: "user" as const, content: `${thread ? `<thread>\n${thread}\n</thread>\n\n` : ""}<message>\n${task.text}\n</message>` },
+      { role: "user" as const, content: `${thread ? `<thread>\n${thread}\n</thread>\n\n` : ""}<message>\n${redact(task.text).text}\n</message>` },
     ];
     let lastError = "";
     for (let attempt = 0; attempt < 2; attempt++) {

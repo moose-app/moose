@@ -140,7 +140,10 @@ not triaged again. Without Redis, a Pod that restarts has no claim to share, so 
 - When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
   is told that triage is unavailable. One that an agent subscribes to is not acked either: sent again, only the agents get it. With
   more than one Pod and no Redis, another Pod may get it and triage the alert under that notice.
-- Inbox payloads hold the message text and are kept with the event.
+- Inbox payloads hold the message text and are kept with the event. It is redacted before it is stored or read by a
+  command (`stop` / `resume` reasons included), which sees `[REDACTED]` where a secret was. Links stay openable, so only
+  secrets of a known shape are removed inside one; a model gets the text redacted again, links included. `o2_alert`
+  metadata is stored as sent, since it names the firing.
 
 ## Identities and sessions
 
