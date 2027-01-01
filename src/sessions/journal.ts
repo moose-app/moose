@@ -10,10 +10,12 @@ import { PACKAGE_VERSION } from "../version.js";
 import { SessionErased } from "./cause.js";
 import { countMismatch, countUnwritten, observeWrite } from "./metrics.js";
 import type { PgSessions } from "./pg.js";
+import type { Sealer } from "./seal.js";
 import type { Audience } from "./visibility.js";
 
 // A run's messages in the session log (docs/design/033-session-log.md §2, §5): one entry each, written before anything
-// follows from it. `data` is what may stay, redacted; `replay` the exact copy, where it differs, until the run ends.
+// follows from it. `data` is what may stay, redacted; `replay` the exact copy, where it differs, encrypted and only until
+// the run ends.
 
 /** A larger entry is left out: its row says so. */
 export const MAX_ENTRY_BYTES = 256 * 1024;
@@ -31,7 +33,7 @@ function cleaned(message: Fields): Fields {
   return Object.fromEntries(Object.entries(message).map(([k, v]) => [k, NAMES.has(k) ? v : k === "content" && Array.isArray(v) ? v.map(part) : redactJson(v, k)]));
 }
 
-/** The columns of a step's entry; without `data` when it is left out, which `body` then says. */
+/** The columns of a step's entry, `replay` not yet sealed; without `data` when it is left out, which `body` then says. */
 export function columnsOf(step: Step): { body: Fields; data?: Json; replay?: Json } {
   const m = step.message;
   const body: Fields = {
@@ -54,12 +56,13 @@ export function columnsOf(step: Step): { body: Fields; data?: Json; replay?: Jso
 
 interface StepRow {
   seq: string;
+  key: string;
   body: { turn: number; call?: number; last?: Step["last"] };
   data: Json;
-  replay: { message?: Json; thinking?: Json } | null;
+  replay: unknown;
 }
 
-const stepOf = ({ seq, body, data, replay }: StepRow): StoredStep => ({
+const stepOf = ({ seq, body, data }: StepRow, replay: { message?: Json; thinking?: Json } | undefined): StoredStep => ({
   id: seq,
   message: (replay?.message ?? data) as unknown as Step["message"],
   turn: body.turn,
@@ -68,22 +71,32 @@ const stepOf = ({ seq, body, data, replay }: StepRow): StoredStep => ({
   ...(replay?.thinking !== undefined && { thinking: replay.thinking as unknown as NonNullable<Step["thinking"]> }),
 });
 
-/** A run's steps since it began, or began again. Parallel calls end in any order, and are sent in the order they were made. */
-async function stepsOf(tx: Tx, runId: string): Promise<StoredStep[]> {
+/**
+ * A run's steps since it began, or began again. Parallel calls end in any order, and are sent in the order they were
+ * made. Undefined when an exact copy cannot be opened: the key is another than when it was stored.
+ */
+async function stepsOf(tx: Tx, runId: string, sealer: Sealer): Promise<StoredStep[] | undefined> {
   const { rows } = await pgTx(tx).query<StepRow>(
-    `SELECT e.seq, e.body, e.data, e.replay FROM session_entries e JOIN runs r ON r.id = e.run_id WHERE r.id = $1 AND e.kind = 'model' AND e.seq > r.from_seq AND e.data IS NOT NULL`,
+    `SELECT e.seq, e.dedupe_key AS key, e.body, e.data, e.replay FROM session_entries e JOIN runs r ON r.id = e.run_id WHERE r.id = $1 AND e.kind = 'model' AND e.seq > r.from_seq AND e.data IS NOT NULL`,
     [runId],
   );
-  return rows.map(stepOf).sort((a, b) => a.turn - b.turn || (a.call ?? -1) - (b.call ?? -1));
+  const steps: StoredStep[] = [];
+  for (const row of rows) {
+    const replay = row.replay === null ? undefined : sealer.open(row.replay, row.key);
+    if (row.replay !== null && replay === undefined) return undefined;
+    steps.push(stepOf(row, replay as { message?: Json; thinking?: Json } | undefined));
+  }
+  return steps.sort((a, b) => a.turn - b.turn || (a.call ?? -1) - (b.call ?? -1));
 }
 
-/** Undefined when nothing is stored of it yet. */
-export async function transcriptOf(tx: Tx, runId: string): Promise<Transcript | undefined> {
+/** Undefined when nothing is stored of it yet, or not readable with this key. */
+export async function transcriptOf(tx: Tx, runId: string, sealer: Sealer): Promise<Transcript | undefined> {
   const { rows } = await pgTx(tx).query<{ system: Transcript["system"]; activeMs: string }>(
     `SELECT p.body AS system, r.active_ms AS "activeMs" FROM runs r JOIN run_prompts p ON p.hash = r.prompt WHERE r.id = $1`,
     [runId],
   );
-  return rows[0] && { system: rows[0].system, steps: await stepsOf(tx, runId), activeMs: Number(rows[0].activeMs) };
+  const steps = rows[0] && (await stepsOf(tx, runId, sealer));
+  return steps && { system: rows[0]!.system, steps, activeMs: Number(rows[0]!.activeMs) };
 }
 
 /** In the transaction that ends the runs or has them start again. */
@@ -101,6 +114,8 @@ export interface JournalOptions {
   check: boolean;
   before?: Transcript | undefined;
   sessions: PgSessions;
+  /** For the exact copies. */
+  sealer: Sealer;
   /** `SessionLog.attempt`, without the inbox's lease: the epoch does as much, for one statement less. Undefined when the database did not take it. */
   attempt: <T>(what: string, fn: (tx: Tx) => Promise<T>) => Promise<T | undefined>;
   log: Pick<Logger, "warn" | "info">;
@@ -172,8 +187,9 @@ export class SessionJournal implements RunJournal {
 
   private async store(step: Step, { activeMs, begin }: { activeMs: number; begin?: Beginning }): Promise<string | undefined> {
     const { run, key, sessions } = this.o;
-    const { body, data, replay } = columnsOf(step);
+    const { body, data, replay: exact } = columnsOf(step);
     const dedupeKey = `run:${run.id}:${run.epoch}:${++this.count}`;
+    const replay = exact && this.o.sealer.seal(exact, dedupeKey);
     const system = begin && JSON.stringify(begin.system);
     const hash = system && createHash("sha256").update(system).digest("hex");
     /** False when the key has another session than `known`: nothing is written. */
@@ -210,7 +226,7 @@ export class SessionJournal implements RunJournal {
   }
 
   private async compare({ messages, thinking }: Parameters<NonNullable<RunJournal["check"]>>[0]): Promise<void> {
-    const done = await this.write("check", (tx) => transcriptOf(tx, this.o.run.id));
+    const done = await this.write("check", (tx) => transcriptOf(tx, this.o.run.id, this.o.sealer));
     if (!done) return;
     const t = done.got;
     const logged = t ? sent([t.system, ...t.steps.map((s) => s.message)], thinkingOf(t.steps)) : [];

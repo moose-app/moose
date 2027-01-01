@@ -6,6 +6,7 @@ import type { Decision } from "./policy.js";
 
 export type McpServerPolicy = Pick<Config["mcp"]["servers"][number], "name" | "allowTools" | "innerAllow" | "argAllow"> & {
   argPatternAllow?: Config["mcp"]["servers"][number]["argPatternAllow"];
+  repeatable?: readonly string[];
 };
 export type QueryLimits = Config["agent"]["queryLimits"];
 
@@ -156,6 +157,13 @@ export class McpGuard {
     if (tool === PROM_RANGE) return this.checkProm(args);
     return OK;
   };
+
+  /** Whether the call may be made again when nobody knows whether it ran (`repeatable` of its server). */
+  mayRepeat(name: string, args: unknown): boolean {
+    const id = splitToolName(name);
+    const tool = id?.tool === TOOLS_CALL ? isObj(args) && args.tool : id?.tool;
+    return typeof tool === "string" && !!this.servers.get(id!.server)?.repeatable?.includes(tool);
+  }
 
   /** Redacted, then cut to `outputChars` with a note that tells the model how to get the rest. */
   output(text: string): string {

@@ -24,7 +24,7 @@ export interface NewEntry {
   runId?: string;
   /** For the run's own code: no read here returns it. */
   data?: Json;
-  /** `data` as it was before redaction, until its run ends: only the run reads it. */
+  /** `data` as it was before redaction, encrypted (seal.ts), until its run ends: only the run reads it. */
   replay?: Json;
   /** When what it belongs to was asked. */
   askedAt?: Date;

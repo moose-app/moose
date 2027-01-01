@@ -85,7 +85,9 @@ export function createCodeCalls(o: {
     route: queue.route,
     async call(query, signal) {
       const result = await ask(query, signal);
-      counts.get(query.tool)![result.ok ? "ok" : FAILED[result.code]]++;
+      // A query that does not parse may name no tool.
+      const count = counts.get(query.tool);
+      if (count) count[result.ok ? "ok" : FAILED[result.code]]++;
       return result;
     },
     up: isUp,

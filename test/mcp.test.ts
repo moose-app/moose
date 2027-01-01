@@ -129,7 +129,7 @@ function hubFor(
   servers: ({ name: string; url: string } & Partial<McpServerConfig>)[],
   o: { env?: NodeJS.ProcessEnv; outputChars?: number; reconnectMinMs?: number; connectTimeoutMs?: number; signer?: McpRequesterSigner } = {},
 ) {
-  const cfgs = servers.map((s) => ({ ...o2Policy, headersFromEnv: {}, argPatternAllow: {}, auth: "service" as const, ...s }));
+  const cfgs = servers.map((s) => ({ ...o2Policy, headersFromEnv: {}, argPatternAllow: {}, repeatable: [], auth: "service" as const, ...s }));
   const hub = new McpHub({
     servers: cfgs,
     guard: guardFor(cfgs, o.outputChars),
@@ -513,6 +513,13 @@ describe("McpGuard", () => {
     expect(outer.check({ name: "o2__tools_call", args: { tool: "StreamList", args: {}, detail: "full" } })).toMatchObject({ ok: false, reason: expect.stringContaining("tools_call detail") });
     const inner = guardFor([{ ...o2Policy, innerAllow: ["manage_rules"] }]);
     expect(inner.check({ name: "o2__tools_call", args: { tool: "manage_rules", args: { operation: "create" } } })).toMatchObject({ ok: false });
+  });
+
+  it("has a call made again only for the tools listed as repeatable", () => {
+    const guard = guardFor([{ ...o2Policy, repeatable: ["SearchSQL", "GetAlert"] }, { ...o2Policy, name: "other" }]);
+    const may = (name: string, args: unknown = {}) => guard.mayRepeat(name, args);
+    expect([may("o2__SearchSQL"), may("o2__tools_call", { tool: "GetAlert" }), may("o2__tools_call", { tool: "SearchSQL" })]).toEqual([true, true, true]);
+    expect([may("o2__StreamList"), may("o2__tools_call", { tool: "CreateAlert" }), may("o2__tools_call"), may("o2__tools_call", "x"), may("other__SearchSQL"), may("none__SearchSQL"), may("read_skill")]).toEqual(Array(7).fill(false));
   });
 
   it("allows only argPatternAllow path patterns, for the outer tool and the inner tool of tools_call", () => {
@@ -970,6 +977,13 @@ describe("mcp config", () => {
     expect(() => withKey(requesterBase(), { MCP_REQUESTER_NEXT_SIGNING_KEY: "bad" })).toThrow(/MCP_REQUESTER_NEXT_SIGNING_KEY is not a valid PKCS#8 PEM private key/);
     const next = requesterKeypair();
     expect(withKey(requesterBase(), { MCP_REQUESTER_NEXT_SIGNING_KEY: next }).secrets.requesterSigning).toEqual({ key: REQUESTER_KEY, nextKey: next });
+  });
+
+  it("takes as repeatable only tools it allows, and the inner ones of tools_call by their own names", () => {
+    const server = (...repeatable: string[]) => ({ mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["SearchSQL", "tools_call"], innerAllow: ["GetAlert"], repeatable }] } });
+    expect(withKey(server("SearchSQL", "GetAlert")).mcp.servers[0]!.repeatable).toEqual(["SearchSQL", "GetAlert"]);
+    expect(() => withKey(server("DeleteAlert"))).toThrow("DeleteAlert is in neither allowTools nor innerAllow");
+    expect(() => withKey(server("tools_call"))).toThrow("list the tools that tools_call may run again");
   });
 
   it("validates argPatternAllow path patterns", () => {

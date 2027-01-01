@@ -212,6 +212,14 @@ describe("a run that goes on", () => {
     expect(a!.message).toMatchObject({ toolName: "fast", isError: false });
   });
 
+  it("makes a call again only with the arguments that it may be made again with", async () => {
+    const tools = (ran: string[]): AgentTool<any>[] => [repeatable({ ...read(ran, "fast", 1) }, (args) => (args as { q: string }).q === "list")];
+    const replies = [calls(["fast", { q: "list" }, "c1"], ["fast", { q: "create" }, "c2"]), says("the answer")];
+    const whole = await run({ replies: [...replies], agent: plain, tools });
+    const rest = await run({ replies: replies.slice(1), agent: plain, tools, journal: new Kept(whole.journal.cut(2)) });
+    expect(rest.ran).toEqual(["list"]);
+  });
+
   it("answers the calls of a message that hit the output limit as they were answered then", async () => {
     const cut = { ...calls(["fast", { q: "a" }, "c1"]), stopReason: "length" as const };
     const whole = await run({ replies: [cut, says("the answer")], agent: plain });

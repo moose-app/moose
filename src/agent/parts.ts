@@ -28,7 +28,10 @@ export interface RunPart {
 
 const REPEATABLE = Symbol("repeatable");
 
-/** Marks a tool whose call may be made again when nobody knows whether it ran: it only reads, or sees to it itself. */
-export const repeatable = <T extends AgentTool<any>>(tool: T): T => Object.assign(tool, { [REPEATABLE]: true });
+/**
+ * Marks a tool whose call may be made again when nobody knows whether it ran: it only reads, or sees to it itself. With
+ * `when`, only the calls for whose arguments that holds.
+ */
+export const repeatable = <T extends AgentTool<any>>(tool: T, when: (args: unknown) => boolean = () => true): T => Object.assign(tool, { [REPEATABLE]: when });
 
-export const mayRepeat = (tool: object): boolean => REPEATABLE in tool;
+export const mayRepeat = (tool: object, args: unknown): boolean => (tool as { [REPEATABLE]?: (args: unknown) => boolean })[REPEATABLE]?.(args) ?? false;
