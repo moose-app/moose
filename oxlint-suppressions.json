@@ -912,7 +912,7 @@
   },
   "src/guardrails/tools.ts": {
     "typescript/no-non-null-assertion": {
-      "count": 6
+      "count": 7
     },
     "typescript/restrict-template-expressions": {
       "count": 1
@@ -1113,7 +1113,7 @@
       "count": 5
     },
     "typescript/no-explicit-any": {
-      "count": 4
+      "count": 5
     },
     "typescript/no-non-null-assertion": {
       "count": 8
@@ -1641,12 +1641,12 @@
   },
   "src/sessions/journal.ts": {
     "typescript/no-non-null-assertion": {
-      "count": 2
+      "count": 4
     }
   },
   "src/sessions/log.ts": {
     "typescript/no-non-null-assertion": {
-      "count": 5
+      "count": 6
     },
     "typescript/no-unnecessary-type-assertion": {
       "count": 1
