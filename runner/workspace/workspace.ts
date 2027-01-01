@@ -93,6 +93,22 @@ function entries(out: Buffer): Entry[] {
   });
 }
 
+/**
+ * The ids of commits that an image's tag holds, which is often named after the one it is built from: `2242f6b0`,
+ * `main-2242f6b0`, `2242f6b0-1507` with a pipeline's number, `v1.2.0-4-g2242f6b0` as `git describe` has it.
+ */
+function commitsIn(tag: string): string[] {
+  const text = tag.toLowerCase();
+  if (/^[0-9a-f]{7,40}$/.test(text)) return [text];
+  // Built from what no commit has.
+  if (/(?:^|[-_.+])dirty$/.test(text)) return [];
+  // GitLab names a branch after the commit that it reverts or picks: the image was built from another one.
+  const own = text.replace(/(^|[-_.+])(?:revert|cherry-pick)-[0-9a-f]{7,40}(?![0-9a-z])/g, "$1");
+  // Digits alone are a date or a pipeline's number, unless Git's `g` stands before them.
+  const ids = own.split(/[-_.+]/).flatMap((part) => /^(?:g([0-9a-f]{7,40})|(?=\d*[a-f])([0-9a-f]{7,40}))$/.exec(part)?.slice(1).filter(Boolean) ?? []);
+  return [...new Set(ids)];
+}
+
 /** A commit's time, in seconds; whoever makes the commit chooses it. */
 const dateOf = (seconds: string): string => new Date(Math.min(Math.max(Number(seconds) || 0, 0), 253_402_300_799) * 1000).toISOString();
 
@@ -148,7 +164,7 @@ export function createWorkspace(o: WorkspaceOptions) {
     // `versionName` has none of the characters that a ref pattern gives a meaning to.
     const tag = version.replace(/@.*$/, "");
     const names = [tag, tag.startsWith("v") ? tag.slice(1) : `v${tag}`];
-    const found = new Map(
+    const tags = new Map(
       (await run(repo, ["for-each-ref", "--format=%(refname)%00%(objectname)", ...names.map((n) => `refs/tags/${n}`)], { signal }))
         .toString("utf8")
         .split("\n")
@@ -156,25 +172,27 @@ export function createWorkspace(o: WorkspaceOptions) {
         .map((l) => l.split("\0") as [string, string]),
     );
     for (const n of names) {
-      const id = found.get(`refs/tags/${n}`);
+      const id = tags.get(`refs/tags/${n}`);
       if (!id) continue;
       const commit = await commitOf(repo, id, signal);
       if (commit) return commit;
     }
-    // Images are often named after the commit that they are built from: `2242f6b0`, `main-2242f6b0`, `2242f6b0-1507`
-    // with a pipeline's number, `v1.2.0-4-g2242f6b0` as `git describe` has it.
-    const ids: string[] = [];
-    for (const part of tag.toLowerCase().split(/[-_.+]/)) {
-      const hex = /^g?([0-9a-f]{7,40})$/.exec(part)?.[1];
-      // Not `rev-parse <hex>`: a branch may have that name.
-      if (hex) ids.push(...(await run(repo, ["rev-parse", `--disambiguate=${hex}`], { signal })).toString("utf8").split("\n").filter(Boolean));
-    }
-    const types = ids.length ? (await run(repo, ["cat-file", "--batch-check=%(objecttype)"], { signal, input: `${ids.join("\n")}\n` })).toString("utf8").split("\n") : [];
-    const commits = [...new Set(ids.filter((_, i) => types[i] === "commit"))];
-    if (commits.length === 1) return commits[0]!;
-    if (commits.length > 1) throw new CallFailed("no_version", `${tag} may mean ${commits.length} commits of ${repo}`);
+    const named = commitsIn(tag);
+    const found = await Promise.all(named.map((hex) => commitsFrom(repo, hex, signal)));
+    const commits = new Set(found.flat());
+    // One that is not here may be the one that it was built from, not mirrored yet.
+    if (commits.size === 1 && found.every((c) => c.length)) return [...commits][0]!;
+    if (commits.size > 1) throw new CallFailed("no_version", `${tag} may mean ${commits.size} commits of ${repo}`);
     const newest = (await run(repo, ["for-each-ref", "--sort=-creatordate", "--count=5", "--format=%(refname:strip=2)", "refs/tags/"], { signal })).toString("utf8").split("\n").filter(Boolean);
     throw new CallFailed("no_version", `${repo} has no tag or commit ${tag} as of ${state.syncedAt}; ${newest.length ? `its newest tags: ${newest.join(", ")}` : "it has no tags"}`);
+  }
+
+  /** The commits whose ids begin with this. Not `rev-parse <hex>`: a branch may have that name. */
+  async function commitsFrom(repo: string, hex: string, signal: AbortSignal): Promise<string[]> {
+    const ids = (await run(repo, ["rev-parse", `--disambiguate=${hex}`], { signal })).toString("utf8").split("\n").filter(Boolean);
+    if (!ids.length) return [];
+    const types = (await run(repo, ["cat-file", "--batch-check=%(objecttype)"], { signal, input: `${ids.join("\n")}\n` })).toString("utf8").split("\n");
+    return ids.filter((_, i) => types[i] === "commit");
   }
 
   /** The commit that an object's full id leads to. */
