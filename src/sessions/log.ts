@@ -136,14 +136,13 @@ export interface EraseRequest {
 export interface CancelRequest {
   /** The session key of the thread it was typed in. */
   key: string;
-  /** `slack:<user id>`. */
-  actor: string;
+  user: string;
+  /** May stop anyone's, in every thread of the session. */
+  admin: boolean;
   /** The command's event. */
   event: string;
   /** Who may read the thread. */
   visibility: Audience;
-  /** Whether the actor may stop what this person asked for; undefined: an alert started it. */
-  mayStop: (askedBy: string | undefined) => boolean;
 }
 
 export interface SessionLogOptions {
@@ -192,13 +191,14 @@ export class SessionLog {
   async withdrawn(tx: Tx, c: Cause | undefined = cause.getStore()): Promise<Withdrawn["why"] | undefined> {
     if (!c?.keys.length) return undefined;
     await this.sessions.holdAll(tx, c.keys);
-    return this.why(tx, c.keys, new Date(c.at));
+    return this.why(tx, c.keys, c);
   }
 
   /** While holding the sessions of `keys`. */
-  private async why(tx: Tx, keys: readonly string[], askedAt: Date): Promise<Withdrawn["why"] | undefined> {
+  private async why(tx: Tx, keys: readonly string[], c: Cause): Promise<Withdrawn["why"] | undefined> {
+    const askedAt = new Date(c.at);
     if (await this.sessions.erased(tx, keys, askedAt)) return "erased";
-    const id = flow.getStore();
+    const id = c.own ? undefined : flow.getStore();
     return id && (await this.sessions.stopped(tx, id, askedAt)) ? "cancelled" : undefined;
   }
 
@@ -231,50 +231,74 @@ export class SessionLog {
     return this.o.db.transaction((tx) => this.sessions.cancelled(tx, run.id)).catch(() => undefined);
   }
 
+  /** Whether a person stopped this flow after `askedAt`. For a caller that holds the sessions it was asked under. */
+  async stopped(tx: Tx, flowId: string, askedAt: Date): Promise<boolean> {
+    return this.sessions.stopped(tx, flowId, askedAt);
+  }
+
   get watchMs(): number {
     return this.o.watchMs ?? WATCH_MS;
   }
 
   /**
-   * Stops what goes on for the thread and is the actor's to stop: its runs, what is between two runs of it, and the
-   * jobs they started. Nothing more starts for what their flows were asked until now. What was executed stays. `others`:
-   * something else goes on there that this person may not stop.
+   * Stops what goes on in the thread's session and is the user's to stop: runs, events that wait or are between two runs,
+   * and coding jobs until their result is published. Nothing more starts for what their flows were asked until now. What
+   * was executed stays. What an event started, such as an alert, is for those who may use its own thread. `others`:
+   * something else goes on in this thread, which the user may not stop. Of other threads of the session it says nothing.
    */
   async cancel(tx: Tx, c: CancelRequest): Promise<{ stopped: number; others: boolean }> {
     const at = await this.sessions.holdAlone(tx, c.key);
     if (!at) return { stopped: 0, others: false };
     const db = pgTx(tx);
-    // An event names who asked, null for an alert; one that an older version stored does not, and is an admin's to stop.
-    const { rows } = await db.query<{ run: string | null; flow: string | null; by: string | null; known: boolean }>(
-      `SELECT id AS run, flow_id AS flow, asked_by AS by, true AS known FROM runs
-       WHERE ${OPEN} AND keys && $1 AND created_at > now() - make_interval(hours => $2)
+    const NOT_STOPPED = (row: string) => `NOT EXISTS (SELECT 1 FROM run_stops s WHERE s.flow_id = ${row}.flow_id AND s.asked_at > ${row}.created_at)`;
+    // `known`: who asked is recorded, null for an event such as an alert. An older version does not say: for an admin.
+    // `here`: asked in this thread. A job has its session alone, which may have several.
+    type Going = { run: string | null; job: string | null; flow: string | null; by: string | null; known: boolean; here: boolean };
+    const { rows } = await db.query<Going>(
+      `${TREE}
+       SELECT id AS run, NULL::uuid AS job, flow_id AS flow, asked_by AS by, true AS known, $3 = ANY(keys) AS here FROM runs
+       WHERE ${OPEN} AND keys && $2::text[] AND created_at > now() - make_interval(hours => $4)
        UNION ALL
-       SELECT NULL, flow_id, payload->'asked'->>'by', (payload->'asked')::jsonb ? 'by' FROM inbox_events e
-       WHERE state = 'claimed' AND (payload->'asked'->'keys')::jsonb ?| $1
-         AND NOT EXISTS (SELECT 1 FROM run_stops s WHERE s.flow_id = e.flow_id AND s.asked_at > e.created_at)`,
-      [at.keys, RUN_HOURS],
+       SELECT NULL, NULL, flow_id, payload->'asked'->>'by', (payload->'asked')::jsonb ? 'by', (payload->'asked'->'keys')::jsonb ? $3 FROM inbox_events e
+       WHERE state IN ('queued', 'claimed') AND (payload->'asked'->'keys')::jsonb ?| $2::text[] AND ${NOT_STOPPED("e")}
+       UNION ALL
+       SELECT NULL, id, flow_id, asked_by, asked_by IS NOT NULL, (SELECT count(*) FROM tree) = 1 FROM workspace_jobs j
+       WHERE session_id IN (SELECT id FROM tree) AND ${NOT_STOPPED("j")} AND (state IN ('queued', 'running')
+         OR id IN (SELECT (payload->>'jobId')::uuid FROM inbox_events WHERE kind = 'job_done' AND state IN ('queued', 'claimed')))`,
+      [at.id, at.keys, c.key, RUN_HOURS],
     );
-    const going = new Map<string, typeof rows>();
+    const going = new Map<string, Going[]>();
     for (const r of rows) {
-      const of = r.flow ?? r.run;
-      if (of) going.set(of, [...(going.get(of) ?? []), r]);
+      const of = (r.flow ?? r.run ?? r.job)!;
+      going.set(of, [...(going.get(of) ?? []), r]);
     }
-    const mine = [...going.values()].filter((g) => g.every((r) => c.mayStop(r.known ? (r.by ?? undefined) : "")));
-    const others = mine.length < going.size;
-    if (!mine.length) return { stopped: 0, others };
-    const flows = [...new Set(mine.flat().flatMap((r) => r.flow ?? []))];
-    const runs = mine.flat().flatMap((r) => r.run ?? []);
+    const may = (r: Going) => c.admin || (r.known && (r.by === null ? r.here : r.by === c.user));
+    const mine: Going[] = [];
+    let stopped = 0;
+    let others = false;
+    for (const of of going.values()) {
+      if (of.every(may)) {
+        mine.push(...of);
+        stopped++;
+      } else if (of.some((r) => r.here)) others = true;
+    }
+    if (!stopped) return { stopped, others };
+    const flows = [...new Set(mine.flatMap((r) => r.flow ?? []))];
+    const runs = mine.flatMap((r) => r.run ?? []);
     const jobs = await db.query<{ id: string }>(
-      `${TREE} UPDATE workspace_jobs SET state = 'cancelled' WHERE session_id IN (SELECT id FROM tree) AND flow_id = ANY($2::uuid[]) AND state IN ('queued', 'running') RETURNING id`,
-      [at.id, flows],
+      `UPDATE workspace_jobs SET state = 'cancelled' WHERE id IN (
+         SELECT id FROM workspace_jobs WHERE id = ANY($1::uuid[]) AND state IN ('queued', 'running') ORDER BY id FOR UPDATE
+       ) RETURNING id`,
+      [mine.flatMap((r) => r.job ?? [])],
     );
     // The epoch rises: what they still find is not written.
     await close(tx, "cancelled", "id = ANY($1::uuid[])", [runs], "epoch = epoch + 1, ");
-    await this.sessions.stop(tx, { sessionId: at.id, flows, actor: c.actor, event: c.event });
+    const by = `slack:${c.user}`;
+    await this.sessions.stop(tx, { sessionId: at.id, flows, actor: by, event: c.event });
     await this.write(tx, {
-      key: c.key, kind: "note", body: { note: "stopped", by: c.actor, runs, jobs: jobs.rows.map((j) => j.id) }, visibility: c.visibility, dedupeKey: `stop:${c.event}`, askedAt: new Date(),
+      key: c.key, kind: "note", body: { note: "stopped", by, runs, jobs: jobs.rows.map((j) => j.id) }, visibility: c.visibility, dedupeKey: `stop:${c.event}`, askedAt: new Date(),
     }, new Map([[c.key, at.id]]));
-    return { stopped: mine.length, others };
+    return { stopped, others };
   }
 
   /**
@@ -302,7 +326,7 @@ export class SessionLog {
     const resumable = this.runs === "resume" && !!c?.event && !!inboxRun.getStore() && !spec.private;
     const started = await this.attempt("start", async (tx): Promise<Started | Withdrawn["why"] | undefined> => {
       const held = await this.sessions.holdAll(tx, keys);
-      const why = c && (await this.why(tx, keys, new Date(c.at)));
+      const why = c && (await this.why(tx, keys, c));
       if (why) return why;
       if (!held.has(spec.key)) return undefined;
       const had = resumable ? await this.found(tx, origin) : undefined;
@@ -640,6 +664,7 @@ const shortened = (body: Json): Json =>
 export const runRecords: Expiring = {
   async purge(tx) {
     await close(tx, "failed", "created_at <= now() - make_interval(hours => $1)", [RUN_HOURS]);
+    await pgTx(tx).query("DELETE FROM run_stops WHERE asked_at <= now() - make_interval(days => $1)", [RETENTION_DAYS]);
     await pgTx(tx).query("DELETE FROM run_prompts p WHERE used_at <= now() - make_interval(days => $1) AND NOT EXISTS (SELECT 1 FROM runs WHERE prompt = p.hash)", [RETENTION_DAYS]);
     const { rowCount } = await pgTx(tx).query(
       `DELETE FROM runs WHERE id IN (SELECT id FROM runs r WHERE ended_at <= now() - make_interval(days => $1)

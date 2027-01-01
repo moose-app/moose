@@ -6,6 +6,13 @@ export interface Cause {
   keys: string[];
   /** When it arrived, in ISO form. An event that Moose makes from another has the first one's. */
   at: string;
+  /** The person who asked; null: an event started it, such as an alert. Undefined when that is not known. */
+  by?: string | null | undefined;
+  /**
+   * Asked on its own, in the flow of somebody else's request: a comment on a merge request that Moose opened. A stop of
+   * that flow leaves it.
+   */
+  own?: true;
   /** The inbox event being handled. `key` is unique for good. */
   event?: { id: string; key: string };
 }

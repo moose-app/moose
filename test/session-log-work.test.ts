@@ -290,6 +290,15 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       expect(asked).toEqual(["11", "11"]);
     });
 
+    it("are handled when somebody cancelled the flow that they are in", async () => {
+      notes = [note(21, "@moose review")];
+      await onGitlab().relayed({ project: "g/p", iid: 7, noteId: 21 });
+      await sql("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT flow_id, 'e', gen_random_uuid(), 'slack:U1' FROM inbox_events");
+      await handle();
+      expect(asked).toEqual(["21"]);
+      expect(await replies()).toEqual(["Reviewing."]);
+    });
+
     it("are left out when the merge request's content was deleted after them, which the reply says", async () => {
       notes = [note(21, "@moose review"), note(22, "@moose review 一下"), note(23, "@moose review again")];
       for (const id of [21, 22]) await onGitlab().relayed({ project: "g/p", iid: 7, noteId: id });

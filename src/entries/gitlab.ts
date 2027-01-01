@@ -365,7 +365,7 @@ export function commentHandler<Ref>(o: {
         if (signal.aborted) return;
         try {
           const ref = e.payload as unknown as Ref;
-          const asked: Cause = { keys: [o.key(ref)], at: e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
+          const asked: Cause = { keys: [o.key(ref)], own: true, at: e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
           const reply = await inFlow(e, () => cause.run(asked, () => o.answer(ref, sessionId)));
           await complete([e], reply && ((tx) => o.outbox.add(tx, reply)));
         } catch (err) {

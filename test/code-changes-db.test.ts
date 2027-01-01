@@ -10,7 +10,7 @@ import { PgInbox } from "../src/inbox/pg.js";
 import { GitlabError } from "../src/integrations/gitlab.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
-import { flow, inFlow } from "../src/sessions/cause.js";
+import { cause, flow, inFlow } from "../src/sessions/cause.js";
 import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
@@ -56,7 +56,7 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
   const tx = <T>(fn: (tx: Tx) => Promise<T>) => db.transaction(fn);
   const rows = async <R extends object>(text: string) => (await tx((t) => pgTx(t).query<R>(text))).rows;
   beforeEach(async () => {
-    await rows("TRUNCATE code_changes, tasks, task_events, sessions, session_keys, session_merges, session_entries, session_erasures, inbox_events, reply_outbox, workspace_jobs");
+    await rows("TRUNCATE code_changes, tasks, task_events, sessions, session_keys, session_merges, session_entries, session_erasures, run_stops, inbox_events, reply_outbox, workspace_jobs");
   });
 
   /** Moose with a GitLab that holds one branch and merge request, and a runner whose patch adds a file. */
@@ -99,7 +99,7 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
       sessionLog,
       log: quiet,
     });
-    return { changes, gitlab, gate, api };
+    return { changes, gitlab, gate, api, sessionLog };
   }
   type Moose = ReturnType<typeof setup>;
 
@@ -284,6 +284,43 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     } as never);
     expect(m.gitlab.writes).toBe(0);
     expect((await replies()).at(-1)).toContain("the task was cancelled");
+  });
+
+  it.each(["while its job waits", "once its job is done, before the result is published"])("a request is cancelled %s, by who asked or an admin", async (when) => {
+    const m = setup();
+    const flowId = randomUUID();
+    const key = sessionKey.slack("T1", "C1", "1.0");
+    // As the inbox has it: no agent run, and its event is done long before the job.
+    await inFlow({ flowId }, () => cause.run({ keys: [key], by: "U1", at: new Date().toISOString() }, () => m.changes.request(task(), [], slack("public"))));
+    const cancel = (user: string, admin = false) => tx((t) => m.sessionLog.cancel(t, { key, user, admin, event: `cancel-${user}`, visibility: { kind: "org" } }));
+    let jobId: string | undefined;
+    if (when.startsWith("once")) {
+      const { job, lease } = (await tx((t) => jobs.claim(t, { kind: "code", runnerId: "r", ttlMs: 60_000 })))!;
+      const diff = "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+x\n";
+      await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: { status: "finished", patch: { base, diff: Buffer.from(diff).toString("base64") } } }));
+      await tx((t) => new PgInbox().add(t, { source: "job", dedupeKey: job.id, sessionId: job.sessionId, kind: "job_done", payload: { jobId: job.id } }));
+      jobId = job.id;
+    }
+    expect(await cancel("U2")).toEqual({ stopped: 0, others: true });
+    expect(await cancel("U1")).toEqual({ stopped: 1, others: false });
+    // Stopped already.
+    expect(await cancel("UADMIN", true)).toEqual({ stopped: 0, others: false });
+    if (!jobId) return expect(await rows("SELECT state, asked_by FROM workspace_jobs")).toEqual([{ state: "cancelled", asked_by: "U1" }]);
+    await inFlow({ flowId }, () => m.changes.handler.run({
+      events: [{ flowId, payload: { jobId } }],
+      signal: new AbortController().signal,
+      complete: async (_e: unknown, write?: (t: Tx) => Promise<void>) => tx(async (t) => write?.(t)),
+    } as never));
+    expect(m.gitlab.writes).toBe(0);
+    expect((await replies()).at(-1)).toContain("it was cancelled");
+  });
+
+  it("leaves a job without a known asker to an admin", async () => {
+    const m = setup();
+    await inFlow({ flowId: randomUUID() }, () => m.changes.request(task(), [], slack("public")));
+    const cancel = (admin: boolean) => tx((t) => m.sessionLog.cancel(t, { key: sessionKey.slack("T1", "C1", "1.0"), user: "U1", admin, event: "cancel", visibility: { kind: "org" } }));
+    expect(await cancel(false)).toEqual({ stopped: 0, others: true });
+    expect(await cancel(true)).toEqual({ stopped: 1, others: false });
   });
 
   it.each([

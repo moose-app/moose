@@ -15,5 +15,5 @@ CREATE TABLE run_stops (
 
 DO $$
 BEGIN
-  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'moose_app') THEN REVOKE UPDATE, DELETE ON run_stops FROM moose_app; END IF;
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'moose_app') THEN REVOKE UPDATE ON run_stops FROM moose_app; END IF;
 END $$;

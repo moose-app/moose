@@ -380,7 +380,7 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       await say(p, "U8", "ask two");
       await say(p, "U7", "cancel");
       await idle();
-      expect(await texts()).toEqual([CANCELLED, "answer two"]);
+      expect(await texts()).toEqual([`${CANCELLED} Something that somebody else asked for goes on here: only they or an admin can cancel it.`, "answer two"]);
       expect(await states()).toEqual(["cancelled", "done"]);
     });
 
@@ -388,8 +388,8 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       const p = start(() => "hang");
       await p.mention("Ev1", ASK_TS, "ask one");
       await expect.poll(() => asked.length).toBe(1);
-      await sql(url, `INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id)
-        SELECT k, s.session_id, CASE k WHEN 'its' THEN 'code' ELSE 'review' END, '{}', CASE k WHEN 'its' THEN r.flow_id ELSE gen_random_uuid() END FROM runs r, session_keys s, unnest(ARRAY['its', 'other']) k WHERE s.key = $1`, [`slack:T1:C1:${ASK_TS}`]);
+      await sql(url, `INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id, asked_by)
+        SELECT k, s.session_id, CASE k WHEN 'its' THEN 'code' ELSE 'review' END, '{}', CASE k WHEN 'its' THEN r.flow_id ELSE gen_random_uuid() END, CASE k WHEN 'its' THEN 'U7' ELSE 'U8' END FROM runs r, session_keys s, unnest(ARRAY['its', 'other']) k WHERE s.key = $1`, [`slack:T1:C1:${ASK_TS}`]);
       await say(p, "U7", "cancel");
       await idle();
       expect(await sql(url, "SELECT idempotency_key AS key, state FROM workspace_jobs ORDER BY 1")).toEqual([{ key: "its", state: "cancelled" }, { key: "other", state: "queued" }]);
@@ -405,7 +405,80 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       await say(p, "U7", "Cancel.");
       await say(p, "U7", "cancel the deployment");
       await idle();
-      expect(await texts()).toEqual(["the answer", "Nothing is going on in this thread.", "re: cancel the deployment"]);
+      expect(await texts()).toEqual(["the answer", "There is nothing here that you can cancel.", "re: cancel the deployment"]);
+    });
+
+    it("reaches another thread of a merged session only for an admin, and says nothing of it to others", async () => {
+      const p = start(() => "hang");
+      await p.alert("Ev1", ALERT_TS);
+      await p.mention("Ev2", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(2);
+      await p.db.transaction(async (tx) => {
+        const s = new PgSessions();
+        const [from, into] = [await s.find(tx, `slack:T1:C1:${ALERT_TS}`), await s.find(tx, `slack:T1:C1:${ASK_TS}`)];
+        await s.merge(tx, { from: from!, into: into!, confirmedBy: "U7" });
+      });
+      await say(p, "U8", "cancel", ALERT_TS.replace("775", "776"));
+      await say(p, "U7", "cancel");
+      await expect.poll(async () => (await sql(url, "SELECT route, state FROM runs ORDER BY route")).map((r) => `${r.route} ${r.state}`)).toEqual(["kb cancelled", "triage running"]);
+      await say(p, "U7", "cancel");
+      await say(p, "UADMIN", "cancel");
+      await idle();
+      expect(await states()).toEqual(["cancelled", "cancelled"]);
+      expect((await texts()).filter((t) => !t.includes("triage"))).toEqual(["There is nothing here that you can cancel.", CANCELLED, "There is nothing here that you can cancel.", CANCELLED]);
+    });
+
+    it("changes the pending reply of a follow-up whose Pod was lost", async () => {
+      const state = new MemoryTriageState();
+      const a = start((n, text) => (text.includes("why?") ? "hang" : triaged(n, text)), { state, tools: [search] });
+      await a.alert("Ev1", ALERT_TS);
+      await idle();
+      const before = (await texts()).length;
+      await a.mention("Ev2", ASK_TS, "why?", ALERT_TS);
+      await expect.poll(async () => (await runs()).at(-1)).toMatchObject({ route: "triage-followup", state: "running" });
+      await expect.poll(async () => (await texts()).length).toBe(before + 1);
+      a.lose();
+      const b = start(() => "hang", { state, tools: [search] });
+      await say(b, "U7", "cancel", ALERT_TS);
+      await idle();
+      expect((await texts()).slice(before)).toEqual(["Stopped, as asked.", CANCELLED]);
+    });
+
+    it.each([0, 1])("stops what still waits for its turn, after %i tries", async (tries) => {
+      const a = start(() => "hang");
+      await a.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      await a.stop();
+      pods.pop();
+      await sql(url, "UPDATE inbox_events SET state = 'queued', attempts = $1, not_before = now() + interval '1 hour'", [tries]);
+      await sql(url, "UPDATE runs SET state = 'failed', ended_at = now()");
+      const b = start(() => says("the answer"));
+      await say(b, "U7", "cancel");
+      await sql(url, "UPDATE inbox_events SET not_before = NULL");
+      await idle();
+      expect(await texts()).toEqual([CANCELLED]);
+      expect(asked).toHaveLength(1);
+    });
+
+    it("gives no answer that was ready but not yet posted", async () => {
+      const p = start(() => says("the answer"));
+      const finish = p.sessionLog.finish.bind(p.sessionLog);
+      let ended!: () => void;
+      let goOn!: () => void;
+      const [end, more] = [new Promise<void>((r) => (ended = r)), new Promise<void>((r) => (goOn = r))];
+      p.sessionLog.finish = async (...a) => {
+        const r = await finish(...a);
+        ended();
+        await more;
+        return r;
+      };
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await end;
+      await say(p, "U7", "cancel");
+      goOn();
+      await idle();
+      expect(await texts()).toEqual([CANCELLED]);
+      expect(await states()).toEqual(["done"]);
     });
   });
 
@@ -463,9 +536,11 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect((await steps())[0]!.replay).toEqual({});
     await sql(url, "UPDATE runs SET created_at = now() - interval '25 hours'");
     await sql(url, "INSERT INTO run_prompts (hash, body, used_at) VALUES ('old', '{}', now() - interval '181 days')");
+    await sql(url, "INSERT INTO run_stops (flow_id, event, session_id, stopped_by, asked_at) SELECT gen_random_uuid(), e, gen_random_uuid(), 'slack:U1', now() - e::interval FROM unnest(ARRAY['1 day', '181 days']) e");
     await p.db.transaction((tx) => runRecords.purge(tx));
     expect((await steps())[0]!.replay).toBeNull();
     expect((await runs())[0]!.state).toBe("failed");
+    expect(await sql(url, "SELECT event FROM run_stops")).toEqual([{ event: "1 day" }]);
     expect((await sql(url, "SELECT hash = 'old' AS old FROM run_prompts"))).toEqual([{ old: false }]);
   });
 

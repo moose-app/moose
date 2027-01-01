@@ -628,6 +628,8 @@ export class ActionService {
         const gone = await type.accept?.(tx, parsed.data);
         const now = (await this.store.get(tx, a.id, true))!;
         if (now.state !== "approved" || now.expired) throw new Retry();
+        // One that a person approved is theirs by now.
+        if (!a.approver && a.flowId && (await this.o.sessionLog?.stopped(tx, a.flowId, a.createdAt))) throw new Dropped("a person cancelled what asked for it");
         if (gone) throw new Dropped(gone);
         const decision = await this.o.controls.check(tx, this.writeTarget(a)!, a.approver ? a.decidedAt! : undefined);
         if (!decision.allowed) throw new Dropped(decision.reason, !a.approver || decision.by !== "stop");

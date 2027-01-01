@@ -8,7 +8,7 @@ import type { Arrival } from "../peers/contract.js";
 import { RELAYED_EVENT } from "../replies/relayed.js";
 import type { SlackBody, SlackTarget } from "../replies/slack.js";
 import { attach } from "../sessions/attach.js";
-import { cause, type Cause } from "../sessions/cause.js";
+import { cause, Withdrawn, type Cause } from "../sessions/cause.js";
 import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import type { Audience } from "../sessions/visibility.js";
@@ -84,7 +84,7 @@ const json = (v: unknown) => v as Json;
 /** Whom and when an event is for. */
 function causeOf(e: InboxEvent): Cause {
   const { asked } = e.payload as Asked;
-  return { keys: asked?.keys ?? [], at: asked?.at ?? e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
+  return { keys: asked?.keys ?? [], by: asked?.by, at: asked?.at ?? e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
 }
 
 /** A one-time code may follow. */
@@ -165,7 +165,12 @@ export function createDurableEntries(o: DurableOptions) {
         const run = inboxRun.getStore();
         if (!run) return direct.reply(t, text, blocks, mark);
         const key = `slack:${run.owner}:${run.replies++}`;
-        const added = await written(run, () => run.write((tx) => addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }), ...(mark && { metadata: { event_type: mark, event_payload: {} } }) })));
+        const added = await written(run, () => run.write(async (tx) => {
+          // Stopped since its run ended: here, a stop has either come before the reply or finds it given.
+          if ((await o.sessionLog?.withdrawn(tx)) === "cancelled") return undefined;
+          return addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }), ...(mark && { metadata: { event_type: mark, event_payload: {} } }) });
+        }));
+        if (!added) throw new Withdrawn("cancelled");
         stateOf(run).lastReply = { sessionId: added.sessionId, key };
         o.wake();
       },
@@ -260,12 +265,13 @@ export function createDurableEntries(o: DurableOptions) {
 
   /**
    * Runs each event with its own InboxRun and waits for what it started. With `erased`, one asked before its session's
-   * content was deleted is not run, and that is told instead; without, it sees to that itself.
+   * content was deleted is not run, and that is told instead; without, it sees to that itself. Nor is one that a person
+   * stopped: `cancelled` counts it. `edits`: it may have a pending reply up from an earlier try, and `run` changes that.
    */
   const handler = (
     run: (e: InboxEvent) => Promise<void>,
     dead: (tx: Tx, e: InboxEvent) => Promise<unknown>,
-    { detaches = false, erased, cancelled }: { detaches?: boolean; erased?: (tx: Tx, e: InboxEvent) => Promise<unknown>; cancelled?: (e: InboxEvent) => void } = {},
+    { detaches = false, edits = false, erased, cancelled }: { detaches?: boolean; edits?: boolean; erased?: (tx: Tx, e: InboxEvent) => Promise<unknown>; cancelled?: (e: InboxEvent) => void } = {},
   ): Handler => ({
     async run(batch: Batch) {
       for (const e of batch.events) {
@@ -282,7 +288,7 @@ export function createDurableEntries(o: DurableOptions) {
         await cause.run(c, () => inboxRun.run(ctx, async () => {
           const log = o.sessionLog;
           const why = log && erased && (await ctx.write((tx) => log.withdrawn(tx, c)));
-          if (why) {
+          if (why && !(why === "cancelled" && edits && e.attempts > 1)) {
             o.log.info({ kind: e.kind, dedupeKey: e.dedupeKey, why }, "inbox: event left out; stopped, or its session's content was deleted after it arrived");
             // Whoever stopped it was told.
             if (why === "erased") await ctx.write((tx) => erased!(tx, e));
@@ -448,6 +454,7 @@ export function createDurableEntries(o: DurableOptions) {
             return addReply(tx, `dead:${e.dedupeKey}`, team, reply.channel, reply.threadTs, { text: FAILED });
           },
           {
+            edits: true,
             erased: (tx, e) => {
               const { work, reply, team } = e.payload as unknown as DetachedPayload;
               return tellErased(tx, e, team, reply, "followUp" in work ? work.followUp.text : "");

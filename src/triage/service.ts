@@ -467,15 +467,16 @@ export class TriageService {
   /** Why an alert's triage runs, whatever brings it about: its own post, not the event or the alert handled now. */
   private causeOf(e: AlertEvent, team: string): Cause {
     const event = cause.getStore()?.event;
-    return { keys: [sessionKey.alert(e.org, firingKey(e)), sessionKey.slack(team, e.channel, e.ts)], at: new Date(Number(e.ts) * 1000).toISOString(), ...(event && { event }) };
+    return { keys: [sessionKey.alert(e.org, firingKey(e)), sessionKey.slack(team, e.channel, e.ts)], by: null, at: new Date(Number(e.ts) * 1000).toISOString(), ...(event && { event }) };
   }
 
   /** For what a person asks for now: the cause of an alert's runs, counted from the click or the command. */
   private async askedNow(): Promise<((e: AlertEvent) => Cause) | undefined> {
     const team = await this.team();
     if (!team) return undefined;
-    const at = cause.getStore()?.at ?? (await this.o.sessionLog!.now());
-    return (e) => ({ ...this.causeOf(e, team), at });
+    const c = cause.getStore();
+    const at = c?.at ?? (await this.o.sessionLog!.now());
+    return (e) => ({ ...this.causeOf(e, team), by: c?.by, at });
   }
 
   /** False when what is handled was stopped, or a deletion came after it: nothing more is run or posted for it. */
@@ -1207,8 +1208,8 @@ export class TriageService {
           // A restart without Redis, or a Pod lost before the final reply, leaves nothing to list this alert in.
           const s = await this.o.state.snapshot(primary.firing);
           if (!s || (concluded && s.seq < FINAL_SEQ)) return false;
-          // Nor is there a conclusion to join once its content was deleted.
-          if (team && !(await this.o.sessionLog!.asked(tx, this.causeOf(primary.alert, team)))) return false;
+          // Nor is there a conclusion to join once its content was deleted, and after a stop it gets no more updates.
+          if (team && !(await inFlow(primary, () => this.o.sessionLog!.asked(tx, this.causeOf(primary.alert, team))))) return false;
           if (!burst) return true;
           const alone = async () => (await this.o.state.burst(firing)).members.length <= 1;
           if (!(await alone())) return false;
@@ -1791,7 +1792,8 @@ export class TriageService {
     if (theirs.incident.closed) return say("That alert's triage gave no answer: there is no conclusion to join.");
     const primary = theirs.incident.primary;
     const team = await this.team();
-    if (team && !(await this.o.sessionLog!.stillAsked(this.causeOf(primary.alert, team)))) return say("That alert's stored content was deleted: there is no conclusion to join.");
+    const why = team && (await inFlow(primary, () => this.o.sessionLog!.noLongerAsked(this.causeOf(primary.alert, team))));
+    if (why) return say(why === "erased" ? "That alert's stored content was deleted: there is no conclusion to join." : "That alert's triage was cancelled: its conclusion gets no more updates, so nothing can join it.");
     if (primary.alert.baseUrl !== mine.member.alert.baseUrl || primary.alert.org !== mine.member.alert.org) return say("Alerts of different O2 platforms or orgs can't be one incident.");
     const moved = [mine.incident.primary, ...mine.incident.members];
     if (moved.some((m) => m.alert.channel !== primary.alert.channel)) return say("Alerts of different channels stay apart: their readers may differ.");

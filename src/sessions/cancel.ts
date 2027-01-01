@@ -49,7 +49,7 @@ export function createCancel(o: CancelOptions) {
     try {
       const visibility = await o.sessionLog.places.source(slackPlace(m.team, m.channel));
       const { stopped, others } = await o.db.transaction((tx) =>
-        o.sessionLog.cancel(tx, { key, actor: `slack:${m.user}`, event: m.event, visibility, mayStop: (by) => by === undefined || by === m.user || admins.has(m.user) }),
+        o.sessionLog.cancel(tx, { key, user: m.user, admin: admins.has(m.user), event: m.event, visibility }),
       );
       o.log.info({ by: m.user, channel: m.channel, stopped, others }, "cancel");
       if (stopped) {
@@ -57,7 +57,8 @@ export function createCancel(o: CancelOptions) {
         return zh ? `已取消。已经执行的操作不会撤回。${rest}` : `Cancelled. What was carried out already stays.${rest}`;
       }
       if (others) return zh ? "这里正在进行的任务是别人发起的，只有发起人或管理员可以取消。" : "What goes on here was asked for by somebody else: only they or an admin can cancel it.";
-      return zh ? "这个话题里没有正在进行的任务。" : "Nothing is going on in this thread.";
+      // True also where another thread of the session has something that this person may not stop.
+      return zh ? "这里没有你可以取消的任务。" : "There is nothing here that you can cancel.";
     } catch (err) {
       if (err instanceof SessionsChanged) return zh ? "这个话题刚刚被合并或拆分，请再发送一次。" : "This thread was just merged or separated: send that again.";
       o.log.error({ err, user: m.user }, "cancel failed");

@@ -68,8 +68,8 @@ const clock = async (tx: Tx) => (await pgTx(tx).query<{ at: Date }>("SELECT cloc
 
 type Agents = NonNullable<Config["agents"]>;
 type Keys = Given["keys"];
-/** `at`, when it was asked, only if the inbox event comes later than that. `by` null: an event started it, no person. */
-type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; by: null; at?: string } };
+/** `at`, when it was asked, only if the inbox event comes later than that. `by`: as `Cause.by`. */
+type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; by?: string | null; at?: string } };
 type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string };
 /** What becomes an inbox event when a delay is over. */
 type Waiting = { kind: string; payload: Payload | SubjectPayload };
@@ -161,8 +161,11 @@ export class AgentDeliveries {
    */
   async store(tx: Tx, event: PostedEvent, o: { team: string; keys: Keys; stored?: string | undefined }): Promise<string | undefined> {
     let id = o.stored;
+    // What a person's run leads to is theirs to stop.
+    const c = cause.getStore();
+    const by = c ? c.by : null;
     for (const name of this.matching(event)) {
-      const add = () => this.deliver(tx, name, event, `${event.key}:${name}`, { kind: deliveryKind(name), payload: { event, team: o.team, asked: { keys: o.keys, by: null } } });
+      const add = () => this.deliver(tx, name, event, `${event.key}:${name}`, { kind: deliveryKind(name), payload: { event, team: o.team, asked: { keys: o.keys, ...(by !== undefined && { by }) } } });
       const added = await (id === undefined || flow.getStore() !== undefined ? add() : inFlow({ flowId: id }, add));
       id ??= added;
     }
@@ -434,12 +437,13 @@ export class AgentDeliveries {
       ...(a.budget && { budget: { ...(a.budget.maxSteps && { maxSteps: a.budget.maxSteps }), ...(a.budget.wallClockSec && { wallClockSec: a.budget.wallClockSec }) } }),
     };
     const run = await this.runName(e, event);
+    const by = cause.getStore()?.by;
     const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, recordOnly: a.reply === "none", stands });
     try {
       const started = await startRun({
         runs,
         log: this.o.sessionLog,
-        spec: { name: run, work: "chat", route: name, key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
+        spec: { name: run, work: "chat", route: name, ...(by && { askedBy: by }), key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
         input,
         end,
       });

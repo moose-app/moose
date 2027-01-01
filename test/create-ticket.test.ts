@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTicketType, proposeTicket, ticketKey, ticketSettled, unmet, CREATE_TICKET, type CommandRun, type TicketParams, type TicketProposal } from "../src/actions/create-ticket.js";
@@ -12,6 +12,9 @@ import { Database } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
 import { HttpJiraClient } from "../src/integrations/jira.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
+import { inFlow } from "../src/sessions/cause.js";
+import { SessionLog } from "../src/sessions/log.js";
+import { Places } from "../src/sessions/places.js";
 import { Tickets, type OnSettled } from "../src/tickets/index.js";
 import { jiraReplySender } from "../src/replies/jira.js";
 import { createGate, gateJira } from "../src/write-controls/gate.js";
@@ -174,6 +177,7 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
       groupMembers: () => members(),
       auditors: ["U0SRE"],
       log,
+      sessionLog: new SessionLog({ db, places: new Places({ slack: () => undefined, log }), log }),
       types: [type as ActionType],
       routes: Object.fromEntries(Object.entries(agents).map(([n, s]) => [n, { actions: { create_ticket: { mode: s.mode, approvers: s.approvers } } }])),
     });
@@ -475,6 +479,20 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     await work();
     expect(await states()).toEqual(["void"]);
     expect(jira.writes).toBe(0);
+  });
+
+  it("files no held auto ticket once a person cancelled what asked for it", async () => {
+    const id = await stopWrites();
+    const flows = [randomUUID(), randomUUID()];
+    for (const [i, flowId] of flows.entries()) await inFlow({ flowId }, () => proposeTicket(pod().service, proposal(other(`[c1]_Rule${i}`))));
+    await work();
+    await sql("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ($1, 'e', gen_random_uuid(), 'slack:U1')", [flows[0]]);
+    await resume(id);
+    await dueAll();
+    await work();
+    expect(await states()).toEqual(["void", "succeeded"]);
+    expect(jira.issues).toHaveLength(1);
+    expect(await details()).toContain("a person cancelled what asked for it");
   });
 
   it("keeps a held auto ticket past its expiry, and files it after", async () => {
