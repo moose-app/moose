@@ -422,6 +422,12 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(asked).toBe(before);
     });
 
+    it("gives up in time also when Slack never answers", async () => {
+      const p = start({ agents: AFTER, direct: true, channelKind: () => new Promise(() => {}) });
+      await p.mention("Ev1", TS, "ask about it");
+      await expect.poll(() => lines.map((l) => l.msg), { timeout: 8_000 }).toContain("event not stored: no agent gets it");
+    });
+
     describe.each(["fails", "hangs"])("while Slack's channel lookup %s", (how) => {
       let back = false;
       let know: ((kind: "public") => void)[] = [];
