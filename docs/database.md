@@ -450,10 +450,11 @@ by code and answered to the sender alone:
 where it is stuck. `flow <id>`, `flow <ticket key>` and `flow <merge request link>` ask about one from anywhere. Company
 members only, answered to the sender alone. What may be shown depends on the channel where you ask: the rest is "a private
 step" with its state ([design 034 §4](design/034-platform-boundaries.md)). Agent runs are listed with
-`sessionLog.enabled` only: without it none is stored. `flow` is a built-in route name.
+`sessionLog.enabled` only: without it none is stored, and a request in Slack is "a private step" outside its channel.
+`flow` is a built-in route name: a route or an agent of yours with that name stops the start, so rename it.
 
-`moose_flows_stuck{reason}` is the number of flows with a stuck step, read once a minute. Every Pod exports the same
-total, so do not add them up:
+`moose_flows_stuck{reason}` is the number of flows with a stuck step, read once a minute. A stuck row without a flow id
+counts as one. Every Pod exports the same total, so do not add them up:
 
 ```promql
 max by (reason) (moose_flows_stuck) > 0   # for: 5m

@@ -8,9 +8,9 @@ import { migrate } from "../src/db/migrate.js";
 import type { SlackReader } from "../src/integrations/slack.js";
 import { PgInbox } from "../src/inbox/index.js";
 import { flowRoute } from "../src/router/routes.js";
-import { inFlow } from "../src/sessions/cause.js";
+import { cause, inFlow } from "../src/sessions/cause.js";
 import { askedFor, createFlows, FLOW_TRIGGERS, FLOW_USAGE } from "../src/sessions/flow-command.js";
-import { STUCK_SQL } from "../src/sessions/flows.js";
+import { FlowQuery, STUCK_SQL } from "../src/sessions/flows.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import { sessionKey } from "../src/store/sessions.js";
@@ -345,6 +345,94 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await counted()).toEqual({ dead: 1 });
   });
 
+  const request = (row: Record<string, unknown> = {}, text = "where does this stand") => event({ kind: "slack.task", payload: { task: { text, reply: { channel: "C1", threadTs: TS } }, team: "T1" }, ...row }, "30 minutes");
+
+  it("leaves out the question being asked, in words of one's own", async () => {
+    const f = await event();
+    await run(f);
+    const before = await say();
+    for (const flow_id of [undefined, null]) {
+      const q = await request({ state: "claimed", ...(flow_id === null && { flow_id }) });
+      // As of an earlier try.
+      if (flow_id !== null) await reply(q, { session_id: await session(sessionKey.slack("T1", "C1", TS)) });
+      expect(await say()).toContain("event slack.task: *stuck*, claimed");
+      expect(await cause.run({ keys: [], at: "", event: { id: q, key: "k" } }, () => say())).toBe(before);
+      await sql("DELETE FROM inbox_events WHERE id = $1", [q]);
+      await sql("TRUNCATE reply_outbox");
+    }
+    expect(before).toContain(f);
+  });
+
+  it("finds an agent's finished delivery in its event's thread, beside a private step too", async () => {
+    const [f, g] = [randomUUID(), randomUUID()];
+    await delivery(f, "noter", "30 minutes", { id: f });
+    await delivery(g, "noter", "20 minutes", { id: g, state: "dead" });
+    await run(f, { private: true, route: "secret-route" });
+    await delivery(randomUUID(), "noter", "20 minutes", { payload: { event: { channel: "C2", threadTs: TS }, team: "T1" } });
+    const text = await say();
+    expect(text).toMatch(new RegExp(`\\*Flow\\* \`${f}\`: has ended\\n1\\. agent noter: done since .*\\n• a private step, or several: ended`));
+    expect(text).toContain(`*Flow* \`${g}\`: *is stuck* at agent noter`);
+    expect(text.match(/\*Flow\*/g)).toHaveLength(2);
+    expect(text).not.toContain("secret-route");
+    // By its id nothing of a private one is told.
+    const hidden = randomUUID();
+    await delivery(hidden, "noter", "20 minutes", { payload: { event: { channel: "CPRIVATE", threadTs: PTS }, team: "T1" } });
+    expect(await say(`flow ${hidden}`)).toContain(NONE);
+  });
+
+  it("lists a flow for its delivery about a subject of the thread", async () => {
+    const f = randomUUID();
+    await delivery(f, "noter", "30 minutes", { kind: "agent.subject:noter", payload: { event: { name: "run.completed" }, team: "T1", subject: "s1" } });
+    await insert("agent_subjects", { agent: "noter", subject: "s1", given: { event: { channel: "C1", threadTs: TS }, team: "T1", keys: [] } });
+    // Its row alone does not tell the thread.
+    expect(await say()).toContain(NONE);
+    await run(f, { private: true });
+    expect(await say()).toContain("1. agent noter: done");
+  });
+
+  it("finds an event in the thread's own session, whatever its state", async () => {
+    for (const state of ["queued", "claimed", "done", "dead"]) expect([state, (await request({ state }), await say()).includes(`event slack.task: *stuck*, ${state}`)]).toEqual([state, state !== "done"]);
+    expect(await say()).toContain("Left out: 1 request that ended");
+  });
+
+  it("finds the events of a thread and of a merge request by an index", async () => {
+    const asked: { text: string; values: unknown[] }[] = [];
+    const transaction = (fn: (tx: never) => Promise<unknown>) =>
+      db.transaction((tx) => {
+        const t = pgTx(tx);
+        const query = t.query.bind(t) as (text: string, values?: unknown[]) => Promise<never>;
+        t.query = ((text: string, values: unknown[] = []) => (asked.push({ text, values }), query(text, values))) as never;
+        return fn(tx as never);
+      });
+    const find = new FlowQuery({ db: { transaction } as never, places: new Places({ slack: () => slack, log: quiet as never }), jobPlace: () => undefined });
+    await session(sessionKey.gitlabMr("gitlab.example.com", "grp/open", 3));
+    await sql("INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, state) SELECT source, source || i, source || i, 'k', '{}', 'done' FROM generate_series(1, 1000) i, unnest(ARRAY['gitlab', 'agent', 'slack']) source");
+    await sql("ANALYZE inbox_events");
+    await find.find({ thread: { channel: "C1", ts: TS } }, { team: "T1", channel: "C1" });
+    await find.find({ request: { provider: "gitlab", host: "gitlab.example.com", project: "grp/open", iid: 3 } }, { team: "T1", channel: "C1" });
+    const events = asked.filter((q) => q.text.includes("FROM inbox_events t WHERE"));
+    expect(events).toHaveLength(6);
+    await db.transaction(async (tx) => {
+      // The table may be too small for an index to pay.
+      await pgTx(tx).query("SET LOCAL enable_seqscan = off");
+      for (const q of events) expect([q.text, JSON.stringify((await pgTx(tx).query(`EXPLAIN ${q.text}`, q.values)).rows)]).toEqual([q.text, expect.stringMatching(/(using|on) inbox_events_(open|finished|dead|delivery_thread)\b/)]);
+    });
+  });
+
+  it("keeps a request in its channel, without its error, unless a run says that it was not private", async () => {
+    const q = await request({ state: "dead", last_error: "SECRET-ERROR" });
+    const elsewhere = { reply: { kind: "slack" as const, channel: "C2", threadTs: "7.7" }, thread: { ts: "7.7" } };
+    for (const text of [await say(), await say(`flow ${q}`)]) {
+      expect(text).toContain("event slack.task: *stuck*, dead");
+      expect(text).not.toContain("SECRET");
+    }
+    expect(await say(`flow ${q}`, elsewhere)).toBe(await say(`flow ${randomUUID()}`, elsewhere));
+    await reply(q);
+    expect(await say(`flow ${q}`, elsewhere)).toMatch(/\*is stuck\* at a private step\n1\. reply on slack: sent .*\n• a private step, or several: stuck$/);
+    await run(q, { event_id: q });
+    for (const at of [{}, elsewhere]) expect(await say(`flow ${q}`, at)).toContain("SECRET-ERROR");
+  });
+
   it("says what it leaves out", async () => {
     await event();
     const f = await event();
@@ -367,6 +455,8 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       await reply(randomUUID(), { state: "failed" }, when);
     }
     expect(await counted()).toEqual({ unclaimed: 1, dead: 1, unknown: 2, failed: 2 });
+    for (let i = 0; i < 2; i++) await run(null, { state: "failed" });
+    expect(await counted()).toMatchObject({ failed: 4 });
   });
 
   it("publishes every reason, and nothing while the database is away", async () => {

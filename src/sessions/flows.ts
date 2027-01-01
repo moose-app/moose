@@ -5,6 +5,7 @@ import { redact } from "../integrations/redact.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { Job } from "../store/jobs.js";
 import { sessionKey } from "../store/sessions.js";
+import { cause } from "./cause.js";
 import { PgSessions, TREE } from "./pg.js";
 import { membersOf, slackPlace, type Places } from "./places.js";
 import { mayQuote, type Audience } from "./visibility.js";
@@ -107,6 +108,7 @@ const SOURCES = {
     // A dropped one is done without the lease it was claimed under.
     error: "CASE WHEN t.state IN ('queued', 'dead') OR (t.state = 'done' AND t.epoch IS NULL) THEN t.last_error END",
     more: `t.kind, t.source, t.payload, ${LIVE} AS live, EXISTS (SELECT 1 FROM runs r WHERE r.event_id = t.id AND r.private) AS private,
+      EXISTS (SELECT 1 FROM runs r WHERE r.event_id = t.id) AS ran,
       (SELECT s.visibility FROM session_entries s WHERE s.dedupe_key = t.source || ':' || t.dedupe_key) AS visibility`,
     candidates: ["t.state IN ('queued', 'claimed')", `t.state = 'dead' AND t.changed_at > ${RECENT}`],
   },
@@ -220,6 +222,8 @@ interface Row {
   payload?: Json;
   live?: boolean;
   private?: boolean;
+  /** It has a run, which says whether it was private. */
+  ran?: boolean;
   visibility?: Audience | null;
   route?: string;
   phase?: string | null;
@@ -286,18 +290,27 @@ export class FlowQuery {
   async find(asked: Asked, at: { team: string; channel: string }): Promise<Flows> {
     const read = await this.o.db.transaction(async (tx) => {
       await pgTx(tx).query(NO_JIT);
-      const refs = "flow" in asked ? [] : await this.refs(tx, asked, at.team);
+      // The question being asked, in whatever words.
+      const now = cause.getStore()?.event?.id;
+      const refs = "flow" in asked ? [] : (await this.refs(tx, asked, at.team)).filter((r) => r.id !== now);
       const named = "flow" in asked ? [asked.flow] : [...new Set(refs.flatMap((r) => r.flow ?? []))];
       const questions = new Set((await pgTx(tx).query<{ id: string }>(`SELECT id FROM inbox_events WHERE id = ANY($1::uuid[]) AND ${QUESTION}`, [named])).rows.map((r) => r.id));
-      const ids = named.filter((id) => !questions.has(id));
+      const ids = named.filter((id) => id !== now && !questions.has(id));
       const rows = await this.rows(tx, ids.slice(0, MAX_FLOWS), refs.filter((r) => r.flow === null));
       return { refs, rows: rows.rows, more: rows.more || ids.length > MAX_FLOWS, ...(await this.about(tx, rows.rows)) };
     });
     const { team } = at;
-    const to = await this.o.places.destination(slackPlace(team, at.channel));
+    const here = slackPlace(team, at.channel);
+    const to = await this.o.places.destination(here);
     const jobs = new Map(read.rows.filter((r) => r.table === "workspace_jobs").map((r) => [r.id, r]));
     const placesOf = (r: Row): string[] | undefined => this.placesOf(r, team, { jobs, subjects: read.subjects });
-    const places = new Map(read.rows.map((r) => [r, r.private ? undefined : placesOf(r)]));
+    // Only a run tells whether a request was ephemeral.
+    const untold = (r: Row) => r.table === "inbox_events" && r.kind === "slack.task" && !r.ran;
+    const placeOf = (r: Row) => {
+      const places = r.private ? undefined : placesOf(r);
+      return untold(r) && !places?.every((p) => p === here) ? undefined : places;
+    };
+    const places = new Map(read.rows.map((r) => [r, placeOf(r)]));
     // A ticket names no place: each action of its own flow that asked for it does.
     const linkPlace = (l: Link) => slackPlace(team, l.channel);
     const audiences = new Map<string, Audience>();
@@ -306,16 +319,21 @@ export class FlowQuery {
     const mayRead = (places: string[] | undefined) => !!places?.length && places.every(open);
 
     const answers = new Set(read.refs.map((r) => `${r.table}:${r.id}`));
+    // A delivery about a subject does not name its thread: what is kept of the subject does.
+    const inThread = (r: Row) => {
+      const e = fields(read.subjects.get(r.id)?.event);
+      return "thread" in asked && e.channel === asked.thread.channel && e.threadTs === asked.thread.ts;
+    };
     const flows: Flow[] = [];
     const unseen = new Set<Status>();
     for (const id of new Set(read.rows.map((r) => r.flow))) {
       const rows = read.rows.filter((r) => r.flow === id);
       const seen = rows.filter((r) => (r.table === "tickets" ? read.links.some((l) => l.ticket === r.id && l.flow === r.flow && open(linkPlace(l))) : mayRead(places.get(r))));
-      if (!seen.some((r) => "flow" in asked || answers.has(`${r.table}:${r.id}`))) {
+      if (!seen.some((r) => "flow" in asked || answers.has(`${r.table}:${r.id}`) || inThread(r))) {
         if ("thread" in asked) for (const r of rows) unseen.add(statusOf(r));
         continue;
       }
-      const steps = seen.map((r) => this.step(r, read));
+      const steps = seen.map((r) => this.step(untold(r) ? { ...r, error: null } : r, read));
       const hidden = new Set(rows.filter((r) => !seen.includes(r)).map(statusOf));
       const all = new Set([...steps.map((s) => s.status), ...hidden]);
       const tickets = new Set(seen.flatMap((r) => (r.table === "tickets" ? r.id : (r.ticket_id ?? []))));
@@ -362,7 +380,9 @@ export class FlowQuery {
       const sessions = await this.sessionsOf(tx, [key]);
       // Its text, since a payload may have what PostgreSQL refuses to read a field beside. Quotes within a value are escaped.
       const here = `t.payload::text LIKE '%"channel":"' || $1 || '"%' AND (t.payload::text LIKE '%"threadTs":"' || $2 || '"%' OR t.payload::text LIKE '%"ts":"' || $2 || '"%')`;
-      await add("inbox_events", `t.session_id = ANY($3) AND ${here}`, [channel, ts, [...sessions, `alert:${channel}:${ts}`, `text:${channel}:${ts}`]]);
+      await add("inbox_events", `t.state IN ('done', 'dead') AND t.session_id = ANY($3) AND ${here}`, [channel, ts, [...sessions, `alert:${channel}:${ts}`, `text:${channel}:${ts}`]]);
+      // An agent's delivery has a session of its own.
+      await add("inbox_events", `t.source = 'agent' AND substring(t.payload::text from '"threadTs":"([^"]*)"') = $2 AND ${here}`, [channel, ts]);
       // One that nobody has handled may have left nothing else here.
       await add("inbox_events", `t.state IN ('queued', 'claimed') AND ${here}`, [channel, ts]);
       await add("inbox_events", `t.state = 'dead' AND ${here}`, [channel, ts]);
@@ -377,7 +397,8 @@ export class FlowQuery {
       const key = provider === "github" ? sessionKey.githubPr(host, project, iid) : sessionKey.gitlabMr(host, project, iid);
       // Reviews of it and questions about it each have a session of their own.
       const sessions = await this.sessionsOf(tx, [key, `${key}:review`, `${key}:ask`]);
-      await add("inbox_events", "t.session_id = ANY($1) AND t.source = $2", [sessions, provider]);
+      // Each has its index.
+      for (const states of ["'queued', 'claimed'", "'done', 'dead'"]) await add("inbox_events", `t.state IN (${states}) AND t.session_id = ANY($1) AND t.source = $2`, [sessions, provider]);
       await add("workspace_jobs", "t.session_id = ANY($1::uuid[]) AND t.spec->>'project' = $2 AND t.spec->>'iid' = $3", [sessions, project, String(iid)]);
       await add("reply_outbox", "t.session_id = ANY($1) AND t.target->>'kind' = $2 AND t.target->>'project' = $3 AND t.target->>'iid' = $4", [sessions, provider, project, String(iid)]);
       if (provider === "gitlab") await add("workspace_jobs", "t.id = ANY($1::uuid[])", [((await this.o.opened?.(tx, { project, iid })) ?? []).map((c) => c.jobId)]);

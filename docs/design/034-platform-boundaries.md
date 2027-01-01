@@ -217,14 +217,18 @@ Values are compared exactly, type included, and a field that the event lacks doe
 - **Due** counts from `not_before`, so a delivery between two tries waits. The 10 minutes after a lease are so that a rollout raises nothing. An `approved` or `executing` action has 10 minutes in all, which is its lease.
 - **What follows a failure** is a later run for the same event, or a later job of the same kind in the same session; while the event is tried again, or the job's end is handled, it is not stuck yet. Another step of the flow does not clear it.
 
-People ask with `@moose flow` in the thread, or `flow` with an id, a ticket key or a merge request's link anywhere; the console is to show the same. Any other text that begins with "flow" is a request as before. The question itself is no step and no flow.
+People ask with `@moose flow` in the thread, or `flow` with an id, a ticket key or a merge request's link anywhere; the console is to show the same. Any other text that begins with "flow" is a request as before. The question itself is no step and no flow: the one being asked by its event's id, earlier ones by their words. One in the words of a trigger of your own stays as a request that ended.
+
+- **In a thread** an agent's delivery is found by the thread that its event names (migration `20270113000100`). One about a subject does not name it: once it has ended, it is found only with its flow, by another step of the thread.
+- **Rows without a flow id** are listed under "Steps without a flow id": what belongs together is not known.
 
 **Who sees a step** is decided by the place where the question is asked, not by the asker's memberships, with the rule for what one place may be told of another (033 §2). The answer goes to the asker alone, since it mentions approvers.
 
-- A run that is ephemeral or used its asker's own data is private everywhere, with the event that started it. A ticket has no session: an action of its flow that asked for it decides. A job goes by its code's project and its thread. What code cannot place is private.
+- A run that is ephemeral or used its asker's own data is private everywhere, with the event that started it. Only a run tells this, and without `sessionLog` none is stored. So a Slack request without a run is shown in its own channel alone, without its error; anywhere else it is a private step. A ticket has no session: an action of its flow that asked for it decides. A job goes by its code's project and its thread. What code cannot place is private.
 - To others it is "a private step" with its state (waiting, running, stuck, ended), without a count. An id, a ticket or a merge request of which nothing may be shown is answered like one that is unknown. In a thread, flows that are private throughout are one line without an id.
+- How long an answer takes can hint that a flow in a place that may not be shown exists. That is accepted: only company members can ask.
 
-`moose_flows_stuck{reason}` counts the flows that have a stuck step, each once per reason (`unclaimed`, `lease_lost`, `dead`, `unknown`, `failed`). Every Pod exports the same total. The last three are final and count for 24 hours, so that an alert ends; the answer shows them for as long as the rows are kept.
+`moose_flows_stuck{reason}` counts the flows that have a stuck step, each once per reason (`unclaimed`, `lease_lost`, `dead`, `unknown`, `failed`). A stuck row without a flow id counts as one flow. Every Pod exports the same total. The last three are final and count for 24 hours, so that an alert ends; the answer shows them for as long as the rows are kept.
 
 **Not subscriptions:** alert admission and the O2 panel answer a waiting caller, so they stay calls.
 
