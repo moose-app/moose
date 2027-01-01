@@ -30,8 +30,8 @@ export interface PostedEvent extends AgentEvent {
   data: { [key: string]: Json };
   /** 1 from outside; one that a run caused is one deeper than the run's own. */
   depth: number;
-  /** The agent whose run caused it. */
-  by?: string;
+  /** The agents whose runs led to it, one after the other: none of them gets it. */
+  by?: string[];
   /** It was read from the message's text: void if the message carries metadata of this type after all. */
   unless?: string;
   /** It is a conclusion, and may be one of several about one thing: the agent acts once on them (conclusions.ts). */

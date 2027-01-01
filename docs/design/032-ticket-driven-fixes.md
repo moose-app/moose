@@ -230,8 +230,8 @@ flowchart LR
 | `replay.ts` | O2's rules and steps (§3) | tickets |
 | `src/tickets` | §4's "Creating once" for any caller: row, lease, reference label, search, stops, `maxPerDay` | alerts and rules |
 
-- `TriageObserver` and the conclusion it is told are declared in `src/triage`; `src/rule-tickets` implements them. `src/server.ts` gives triage the observer when `ruleTickets` is on; the observer says that it needs `rule_fault`, so there is no second setting. An observer never throws, and triage waits for it for 5 seconds at most.
-- There is one observer. A list of them, or a workflow engine, waits for a second use.
+- `TriageObserver` and the conclusion it is told are declared in `src/triage`; `src/rule-tickets` implements them. `src/server.ts` gives triage the observer when `ruleTickets` is on, beside the one that sends `run.completed` to agents (034 §4); the observer says that it needs `rule_fault`, so there is no second setting. An observer never throws, and triage waits for it for 5 seconds at most.
+- The observers do not know of each other. A workflow engine waits for a use.
 - Not a service of its own: it would need the bot's Jira, O2 and Slack credentials and a reliable way to get conclusions and ratings, for a few rows a day.
 - Not an extension (026) yet: extensions get no triage conclusions, O2 queries, Jira or Slack replies. This boundary is what an extension would need.
 

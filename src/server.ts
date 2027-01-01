@@ -5,14 +5,14 @@ import { createActions, type ActionSlack } from "./actions/index.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import { AGENT_TIMER, AgentDeliveries } from "./agents/deliveries.js";
 import { subjectRecords } from "./agents/subjects.js";
-import { outputIssues } from "./agents/outputs.js";
+import { followIssues, outputIssues } from "./agents/outputs.js";
 import type { Extension } from "./app/extension.js";
 import { createA2a } from "./a2a/index.js";
 import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.js";
 import { createWaker, wakeHandler, wakeKind } from "./app/wake.js";
 import { S3ArtifactStore } from "./artifacts/index.js";
 import { createCodeChanges, JOB_DONE } from "./code-changes/index.js";
-import { mergeRequestFlow } from "./code-changes/store.js";
+import { mergeRequestFlow, openedRequests } from "./code-changes/store.js";
 import { createLlm, type LlmClient } from "./llm/client.js";
 import { createLlmModels, type LlmModels } from "./llm/models.js";
 import { inputBudgetTokens, llmConfigured, type Config } from "./config/index.js";
@@ -39,8 +39,10 @@ import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
 import { SessionCommands } from "./sessions/commands.js";
+import { createFlows } from "./sessions/flow-command.js";
+import { Places } from "./sessions/places.js";
 import { PgSessions } from "./sessions/pg.js";
-import { createSessionLog } from "./app/session-log.js";
+import { createSessionLog, jobPlaceOf } from "./app/session-log.js";
 import { runRecords } from "./sessions/log.js";
 import { renderSessionLogMetrics } from "./sessions/metrics.js";
 import { startRetention } from "./sessions/retention.js";
@@ -85,6 +87,8 @@ import type { SlackReader } from "./integrations/slack.js";
 import { mayKeep, RuleTickets } from "./rule-tickets/index.js";
 import { replayRule } from "./rule-tickets/replay.js";
 import { ruleTicketRecords } from "./rule-tickets/store.js";
+import { agentEvents, withPrimary } from "./triage/agent-events.js";
+import { observers } from "./triage/observer.js";
 import { FULL_SCHEMA } from "./triage/output.js";
 import { recordKey, TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
@@ -287,7 +291,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
   const deliveries =
-    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, log });
+    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, log });
   if (deliveries) timerHandlers[AGENT_TIMER] = deliveries.delayed;
   let agentWorker: InboxWorker | undefined;
   let agentSweep: Poller | undefined;
@@ -326,6 +330,20 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       onErase: eraseTriageRows,
       log,
     });
+
+  // Where a flow stands (docs/design/034 §4): `flow` in Slack, and the count of those that are stuck.
+  const flows =
+    database &&
+    createFlows({
+      db: database,
+      places: sessionLog?.places ?? new Places({ slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log }),
+      jobPlace: jobPlaceOf(cfg),
+      opened: openedRequests,
+      approvers: (a) => actions?.awaits(a) ?? "nobody: actions are off",
+      cfg,
+      log,
+    });
+  opened.push(() => flows?.stop());
 
   // One spelling per project for those only a `group/*` covers: records and session keys are by path.
   const gitlabSpelled = [...(cfg.gitlab?.projects ?? []), ...Object.values(cfg.codeChanges?.repos ?? {}).map((r) => r.project), ...(cfg.review?.projects ?? [])];
@@ -451,12 +469,14 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         codeChanges: () => codeChanges,
         ...(handover && { handover: () => ({ run: (t) => handover.run(t, slack) }) }),
         ...(sessionCommands && { session: () => ({ run: (t) => sessionCommands.run(t, slack) }) }),
+        ...(flows && { flow: () => ({ run: (t) => flows.run(t, slack) }) }),
         ...(incidentRecords && { incidentRecord: () => ({ run: (t) => incidentRecords.run(t, slack) }) }),
         actions: () => actions,
         runs: () => runs,
         slack,
         log,
         sessionLog,
+        ...(agentNames.length && { deliveries }),
         ...(artifactFiles && { files: artifactFiles }),
         context: () =>
           llm && {
@@ -514,7 +534,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Config validation has made sure callers come with the database.
   const tasksApi =
-    Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, log }) : undefined;
+    Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, flows: flows!, log }) : undefined;
   // The in-cluster port's APIs that need no agent run.
   const apiRoutes: Record<string, Route> = {
     ...(writeControls?.api && { [API_PREFIX]: writeControls.api }),
@@ -569,7 +589,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     relayPort?.drain();
     gitlabPort?.drain();
     githubPort?.drain();
-    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop(), agentSweep?.stop());
+    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop(), agentSweep?.stop(), flows?.stop());
     try {
       await slackEntry.stop(); // stop accepting new events
     } catch (err) {
@@ -581,6 +601,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // get agent.drainSec too, which the pod's grace period must cover.
     // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
     // period again, to a Pod that is not going away.
+    const drainBy = Date.now() + within(cfg.agent.drainSec * 1000);
     const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, agentsDone, , ticketsDone, actionsDone, extensionsDone, passesDone] = await Promise.all([
       slackEntry.drain(within(hasAgentRoutes(cfg, extensions.peerRoutes) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
       runs?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
@@ -599,6 +620,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       extensionsStopped,
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
     ]);
+    // What those left in the background.
+    await (deliveries && bounded(deliveries.settled(), drainBy - Date.now()));
+    deliveries?.unfinished();
     if (passesDone === "timeout") log.warn("background passes still running after the drain timeout");
     if (!tasksDone) {
       log.warn("timed out waiting for in-flight tasks");
@@ -743,7 +767,12 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       const index = await loadConfiguredSkillPacks(cfg, log);
       const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
       if (packIssues.length) throw new Error(`invalid routines: ${packIssues.join("; ")}`);
-      const whereIssues = outputIssues(cfg.agents ?? {}, (agent) => (agent === "triage" ? FULL_SCHEMA : undefined));
+      const agents = cfg.agents ?? {};
+      const inChannels = extensions.peerRoutes.filter((r) => r.allowedChannels.length || !r.allowedDmUsers.length).map((r) => r.name);
+      const whereIssues = [
+        ...followIssues(agents, ["triage", ...Object.keys(cfg.routes), ...agentNames, ...Object.keys(cfg.a2a.agents)], inChannels),
+        ...outputIssues(agents, (agent) => (agent === "triage" ? FULL_SCHEMA : undefined)),
+      ];
       if (whereIssues.length) throw new Error(`invalid agents: ${whereIssues.join("; ")}`);
       const versions = entryVersions(cfg, index);
       setAgentVersions(versions);
@@ -846,6 +875,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           });
           log.info({ mode: cfg.ruleTickets.mode, project: cfg.ruleTickets.project, channels: cfg.ruleTickets.channels }, "rule tickets enabled: nothing is filed, results are recorded only");
         }
+        const told = [...(ruleTickets ? [ruleTickets] : []), ...(agentNames.length ? [agentEvents(deliveries!)] : [])];
         triage = new TriageService({
           cfg,
           runs,
@@ -866,7 +896,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             },
           }),
           ...(actions && Object.keys(cfg.actions.clusters).length > 0 && { proposals: actions }),
-          ...(ruleTickets && { observer: ruleTickets }),
+          ...(told.length && { observer: observers(told) }),
           sessionLog,
           log,
         });
@@ -881,6 +911,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         ...(database && { database }),
         // Two workers, one set of series: counters summed.
         ...(inbox && { inbox: inboxMetrics }),
+        ...(flows && { flows }),
         ...((gitlab || github) && { forge: forgeMetrics() }),
         ...(cfg.sessionLog.runs !== "off" && { sessionLog: { render: renderSessionLogMetrics } }),
         ...(ruleTickets && { ruleTickets }),
@@ -895,7 +926,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
   if (!port && Object.keys(apiRoutes).length > 0) {
-    const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...((gitlab || github) && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
+    const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...((gitlab || github) && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
     port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");
@@ -916,7 +947,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     githubReconciler = github.startReconciling();
     log.info({ port: cfg.github!.port, repos: cfg.github!.repos }, "github entry listening");
   }
-  inbox?.worker.handle(TIMER_EVENT, firedElsewhere(timerHandlers));
+  inbox?.worker.handle(TIMER_EVENT, firedElsewhere(timerHandlers, log));
   // After the handlers are registered.
   inbox?.worker.start();
   pipelineWatch = codeChanges?.startWatching();

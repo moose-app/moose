@@ -9,6 +9,7 @@ import type { RunInput, RunResult } from "../runs/types.js";
 import { endTriageSpan, recordTriageRating, spanTraceId, startTriageSpan, traceparentOf, triageEvent, type TriageSpanOutcome } from "../telemetry/spans.js";
 import { firingKey, parseAlertEvent, type AlertEvent } from "./event.js";
 import {
+  endedRun,
   FOLLOW_UP_LANGUAGE,
   FOLLOW_UP_NOTES,
   FOLLOW_UP_NOTICE,
@@ -264,6 +265,8 @@ export interface PhaseRecord {
   traceId?: string;
   state: RunResult["state"];
   reason?: string;
+  /** In ms; absent in records of before. */
+  endedAt?: number;
   durationMs: number;
   steps: number;
   toolCalls: number;
@@ -1394,7 +1397,7 @@ export class TriageService {
       const settled = !!shown || !this.stopping;
       if (leads && settled) await this.concluded(leads, fullOut ? covered : [], !!shown);
       // Before the reply that people rate.
-      if (fullOut) await this.tellObserver(e, firing, key, fullOut, unread);
+      if (fullOut) await this.tellObserver(e, firing, key, full!.record, unread);
       const shownLast = await listed(final, true);
       if (!(await this.wanted())) throw new SessionErased();
       await this.show(firing, own, FINAL_SEQ, shownLast, full?.peerImages);
@@ -1430,10 +1433,10 @@ export class TriageService {
    * Called once the answer is remembered: a thread that `threads` misses finds it there (joinedLate). Tries that take
    * longer than OBSERVER_MS go on in the background.
    */
-  private async tellObserver(e: AlertEvent, firing: string, record: string, out: TriageOutput, unread: Unread | undefined): Promise<void> {
+  private async tellObserver(e: AlertEvent, firing: string, record: string, full: PhaseRecord, unread: Unread | undefined): Promise<void> {
     if (!this.o.observer) return;
     const others = (await this.o.state.threads(firing)).filter((t) => t.channel !== e.channel);
-    const told = this.o.observer.concluded({ event: e, record, out, unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
+    const told = this.o.observer.concluded({ event: e, record, out: full.output!, ...endedRun(full), unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
     this.background(told, { firing });
     await Promise.race([told, sleep(OBSERVER_MS)]);
   }
@@ -1442,7 +1445,7 @@ export class TriageService {
   private async joinedLate(e: AlertEvent, firing: string): Promise<void> {
     const m = await this.o.state.memory(firing);
     if (m?.shown !== "full" || !m.answer) return;
-    await this.o.observer!.concluded({ event: e, record: m.record, out: m.answer, unread: unreadNames(m.unread).length > 0, late: true, ...askedAt(firing) });
+    await this.o.observer!.concluded({ event: e, record: m.record, out: m.answer, ...(m.run && { run: m.run }), unread: unreadNames(m.unread).length > 0, late: true, ...askedAt(firing) });
   }
 
   private get fullSchema() {
@@ -1695,7 +1698,7 @@ export class TriageService {
     if (!(await this.onItsOwn(e, () => this.wanted()))) return false;
     await this.o.state.remember(firing, memoryOf(key, { alert: e, phases: { full: run.record }, groups: groups.map((labels) => ({ labels })), unread }));
     await incidents.conclude(id, seen, true);
-    await this.tellObserver(e, firing, key, out, unread);
+    await this.tellObserver(e, firing, key, run.record, unread);
     const now = await incidents.get(id);
     if (!now) return false;
     const s = await this.o.state.snapshot(firing);
@@ -1908,6 +1911,7 @@ export class TriageService {
       ...(r.traceId && { traceId: r.traceId }),
       state: r.state,
       ...(r.reason && { reason: r.reason }),
+      endedAt: this.now().getTime(),
       durationMs: r.durationMs,
       steps: r.steps,
       toolCalls: r.toolCalls,
