@@ -8,16 +8,27 @@ export interface RedactResult {
 
 const MARK = "[REDACTED]";
 
+// A value may be megabytes long, and V8 overflows its stack after some 4 MB of a repeated group, or of `x{n,}` with
+// n over 2. Write `x{n}x*`, and repeat a character class only, lazily up to where the value ends.
+/** `n` or more of `c`. */
+const atLeast = (c: string, n: number) => `${c}{${n}}${c}*`;
+/** `n` or more of `c`, up to the first `stop`. */
+const until = (c: string, n: number, stop: string) => `(?!${c}{0,${n - 1}}(?:${stop}))${c}{${n}}${c}*?(?=${stop}|(?!${c}))`;
+
 // A whole variable or placeholder, nothing appended and no fallback or literal inside: not a secret.
 const REFERENCE = String.raw`(?:\$\{[\w.]+\}|\$\{\w+:?\?[^}\r\n]{0,200}\}|\$\{\{[ \t]*[\w.-]+[ \t]*\}\}|\$\$?\w+|\$\$\{[\w.]+\}|#?\{[\w.]+\}|\$\{[A-Za-z_][\w.]*\((?:[A-Za-z_][\w.]*(?:, ?[A-Za-z_][\w.]*){0,5})?\)\}|\$\$?\((?![^()\r\n]{0,200}(?:\|\||echo\b))[^()"'\r\n]{0,200}\)|\{\{[^{}"'\r\n]{0,200}\}\}|<[A-Za-z_][\w .-]{0,80}>|%(?:\(\w+\))?s)(?![^\s"'\x60,;|&<>)\]}\\])`;
+/** Up to a space or quote, less the `\` of an escaped quote. */
+const bare = (min: number) => String.raw`${atLeast(String.raw`[^\s"'\x60]`, min)}(?<!\\(?=["']))`;
 /**
  * A quoted value up to its quote, also an escaped one (`\"…\"`), else a bare word. The quote before it may close a
  * flag's string (`"--token " + x`), so a value that begins like the rest of an expression must reach its own quote
  * without a space.
  */
 function value(min: number): string {
-  const quoted = (q: string) => String.raw`(?<=(?<!\\)${q})(?:(?![\s+),])[^${q}\r\n]{${min},}|[+),][^${q}\s]{${min - 1},}(?=${q}))`;
-  return String.raw`(?:(?<=\\")(?:[^"\\\r\n]|\\[^"\r\n]){${min},}|(?<=\\')[^'\\\r\n]{${min},}|${quoted('"')}|${quoted("'")}|(?<!["'])(?!-)(?:(?!\\["'])[^\s"'\x60]){${Math.max(min, 4)},})`;
+  const quoted = (q: string) => String.raw`(?<=(?<!\\)${q})(?:(?![\s+),])${atLeast(String.raw`[^${q}\r\n]`, min)}|[+),]${atLeast(String.raw`[^${q}\s]`, min - 1)}(?=${q}))`;
+  // Inside `\"…\"`: at least `min` characters or escapes, then all but the `\` of the closing quote.
+  const escaped = String.raw`(?<=\\")(?=(?:[^"\\\r\n]|\\[^"\r\n]){${min}})[^"\r\n]*(?<=(?<!\\)(?:\\\\)*)`;
+  return String.raw`(?:${escaped}|(?<=\\')${atLeast(String.raw`[^'\\\r\n]`, min)}|${quoted('"')}|${quoted("'")}|(?<!["'])(?!-)${bare(Math.max(min, 4))})`;
 }
 /** Before a word: also a line break or tab written as an escape (`\nCookie:`). */
 const ESCAPE = String.raw`(?<=\\[nrt])`;
@@ -44,14 +55,16 @@ const CURL_USERS = [
   // user:"password", "user":password
   ...['"', "'", ""].map((q) => [String.raw`(?:\\?"${NOT_CODE}(?:[^":\\\r\n]|\\(?!")){0,100}\\?"|\\?'${NOT_CODE}(?:[^':\\\r\n]|\\(?!')){0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const),
 ].map(([user, q]) => {
-  const password = q ? String.raw`(?:(?!\\?${q})[^\r\n]){3,}` : String.raw`(?:(?!\\["'])[^\s"'\x60]){3,}`;
+  // Up to the quote, less the `\` of an escaped one.
+  const password = q ? String.raw`${atLeast(String.raw`[^\r\n${q}]`, 3)}(?<!\\(?=${q}))` : bare(3);
   return new RegExp(String.raw`((?:\b|${ESCAPE})curl\b(?:(?!curl\b)(?:[^\r\n]|\\\r?\n)){0,300}?${CURL_FLAG}${IDS}${user})(?!${REFERENCE})${password}`, "g");
 });
 
 // A Chinese label for a password, key or token. The value is ASCII; a quote or comma ends it only where the text
 // around it goes on, and `<` where a Slack link begins.
 const ZH_LABEL = String.raw`(?:密码|口令|密钥|秘钥|令牌)`;
-const ZH_CHAR = String.raw`(?:(?!["'\x60](?:[,}\])\s]|$)|,["'\s]|\\["'nrt]|<(?:https?:|mailto:|[/#@!]))[!-~])`;
+const ZH_CHAR = "[!-~]";
+const ZH_STOP = String.raw`["'\x60](?:[,}\])\s]|$)|,["'\s]|\\["'nrt]|<(?:https?:|mailto:|[/#@!])`;
 /** Where a sentence goes on: Chinese punctuation, or `.,;:` with no more ASCII after it. */
 const ZH_END = String.raw`(?=$|[^!-~]|[.,;:](?![!-~]))`;
 /** A braced reference or an ALL_CAPS variable may end a sentence; `$ecret…!` may be a password. */
@@ -70,7 +83,7 @@ const COOKIE_HEADERS = new RegExp(String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ 
 // A space may separate only where the name follows it at once: skipping quotes and spaces after each would rescan a run.
 function cookiePair(separator: string, space = ""): RegExp {
   return new RegExp(
-    String.raw`((?:(?:^|;|["'\x60],${separator})[\s\\"'\x60]*${space})(?!(?:path|domain|expires|max-age|samesite|str|string)=)${COOKIE_NAME}=(?:\\?")?)(?!${REFERENCE})[^\s"'\x60,;\\<>()[\]]{6,}(?![^\s"'\x60,;\\\]])`,
+    String.raw`((?:(?:^|;|["'\x60],${separator})[\s\\"'\x60]*${space})(?!(?:path|domain|expires|max-age|samesite|str|string)=)${COOKIE_NAME}=(?:\\?")?)(?!${REFERENCE})${atLeast(String.raw`[^\s"'\x60,;\\<>()[\]]`, 6)}(?![^\s"'\x60,;\\\]])`,
     "gi",
   );
 }
@@ -100,10 +113,11 @@ const COMMAND_PATH = String.raw`(?:[^\s"'\x60,;/=:\\]{0,100}\/){0,20}(?:curl|red
 const WORD_END = String.raw`(?=[\s"'\x60,;]|\\[\\nrt"'\r\n]|(?![\s\S]))`;
 const COMMAND = String.raw`(?:(?:\$\(|\x60)${COMMAND_PATH}(?![\w-])|${COMMAND_PATH}(?:\.exe)?${WORD_END})`;
 const ANCHOR = String.raw`(?:(?:(?:set|http)[-_]){0,2}cookie:(?:(?![^\s"'\x60,;])|(?=[\w.[\]-]{1,100}[=;]))|${COMMAND})`;
-/** A character of an assigned value, which ends before an anchor on the next line of escaped text (`\r\nCookie:`). */
-const ASSIGNED = String.raw`(?!(?:\\{1,4}[nrt]){1,2}${ANCHOR})[^\s"'\x60,;]`;
+/** The line break of escaped text before an anchor (`\r\nCookie:`). It ends an assigned value. */
+const NEXT_ANCHOR = String.raw`(?:\\{1,4}[nrt]){1,2}${ANCHOR}`;
+const ASSIGNED = String.raw`[^\s"'\x60,;]`;
 /** 6 or more characters, or any that such a line break cuts off. An anchor itself is no value. */
-const ASSIGNED_VALUE = String.raw`(?!${ANCHOR})(?:(?:${ASSIGNED})+(?=(?:\\{1,4}[nrt]){1,2}${ANCHOR})|(?:${ASSIGNED}){6,})`;
+const ASSIGNED_VALUE = String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${ASSIGNED}+?(?=${NEXT_ANCHOR})|${atLeast(ASSIGNED, 6)})`;
 
 // Ordered: specific token shapes first, then generic assignments, then entropy.
 // Every pattern must stay linear: a Pod log brings a megabyte at a time. Where the rest of a match is optional
@@ -124,13 +138,13 @@ const PATTERNS: Pattern[] = [
   // Without an END the match takes the rest of the text and leaves it: no later BEGIN has one either.
   { name: "private-key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)|[\s\S]*)/g, needs: 1 },
   { name: "aws-access-key", re: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b/g },
-  { name: "slack-token", re: /\bxox[abprso]-[A-Za-z0-9-]{10,}\b/g },
-  { name: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/g },
-  { name: "gitlab-token", re: /\bgl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20,}/g },
-  { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)?/g, needs: 1 },
-  { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replace: `$1${MARK}` },
+  { name: "slack-token", re: /\bxox[abprso]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*\b/g },
+  { name: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30}[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]{40}[A-Za-z0-9_]*)\b/g },
+  { name: "gitlab-token", re: /\bgl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20}[A-Za-z0-9_-]*/g },
+  { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*(\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\b)?/g, needs: 1 },
+  { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16}[A-Za-z0-9._~+/=-]*/gi, replace: `$1${MARK}` },
   // The next few skip a value that only names a variable or a placeholder: the publish check reads them too.
-  { name: "basic-auth", re: /\b(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/_-]{6,}={0,2}/gi, replace: `$1${MARK}` },
+  { name: "basic-auth", re: /\b(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/_-]{6}[A-Za-z0-9+/_-]*={0,2}/gi, replace: `$1${MARK}` },
   {
     // A quoted value runs to its quote; `","` is the next item of an argv array.
     name: "password-flag",
@@ -155,7 +169,7 @@ const PATTERNS: Pattern[] = [
     needs: 2,
   },
   // The scheme is checked backwards from each `://`, not scanned for from every word.
-  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?:@[^\s@/"<>|]*)*(@)/gi, replace: `$1${MARK}$2` },
+  { name: "url-credentials", re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:)[^\s@/]+(?=@)(?:@[^\s/"<>|]*(?=@))?(@)/gi, replace: `$1${MARK}$2` },
   // The forms below come last: one that ran earlier could take a key name, such as `password:`, and leave its value to
   // no other pattern.
   {
@@ -169,26 +183,26 @@ const PATTERNS: Pattern[] = [
     // To the end of the line, and on through an array printed over several.
     // A first item with no `=` may precede the pairs.
     re: new RegExp(
-      String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ \t]*)?)?(?:\\?["'\x60])?)(?=(?:${COOKIE_NAME}[ \t]*;[ \t]*){0,10}${COOKIE_NAME}=)([^\r\n]*(?:(?<=,)\r?\n[ \t]*(?=["'])[^\r\n]*)*)`,
+      String.raw`(${COOKIE_KEY}(?:\[[ \t]*(?:\r?\n[ \t]*)?)?(?:\\?["'\x60])?)(?=(?:${COOKIE_NAME}[ \t]*;[ \t]*){0,10}${COOKIE_NAME}=)([\s\S]*?(?=(?!(?:(?<=,)\r?|(?<=,\r))\n[ \t]*["'])[\r\n]|(?![\s\S])))`,
       "gi",
     ),
     inside: redactCookies,
   },
   {
     name: "chinese-label",
-    re: new RegExp(String.raw`(${ZH_LABEL}(?:\\?["'])?[ \t]*(?:[是为][ \t]*)?[:：=＝][ \t]*(?:\\?["'\x60])?)${ZH_SKIP}${ZH_CHAR}{6,}`, "g"),
+    re: new RegExp(String.raw`(${ZH_LABEL}(?:\\?["'])?[ \t]*(?:[是为][ \t]*)?[:：=＝][ \t]*(?:\\?["'\x60])?)${ZH_SKIP}${until(ZH_CHAR, 6, ZH_STOP)}`, "g"),
     replace: `$1${MARK}`,
   },
   {
     name: "chinese-label",
-    re: new RegExp(String.raw`(${ZH_LABEL}[ \t]*[是为][ \t]*(?:\\?["'\x60])?)${ZH_SKIP}(${ZH_CHAR}{10,})`, "g"),
+    re: new RegExp(String.raw`(${ZH_LABEL}[ \t]*[是为][ \t]*(?:\\?["'\x60])?)${ZH_SKIP}(${until(ZH_CHAR, 10, ZH_STOP)})`, "g"),
     replace: `$1${MARK}`,
     keep: (v) => !mixed(v),
   },
   // CDATA may hold `<`. Without its end the match takes the rest of the line and leaves it.
   {
     name: "xml-element",
-    re: new RegExp(String.raw`(${XML_TAG}<!\[CDATA\[)(?!${REFERENCE}|["'][ \t]*\+)(?:(?!\]\]>)[^\r\n])+(\]\]></\2[ \t]*>)?`, "gi"),
+    re: new RegExp(String.raw`(${XML_TAG}<!\[CDATA\[)(?!${REFERENCE}|["'][ \t]*\+)(?!\]\]>)[^\r\n]+?(?=\]\]>|(?![^\r\n]))(\]\]></\2[ \t]*>)?`, "gi"),
     replace: `$1${MARK}$3`,
     needs: 3,
   },
@@ -196,7 +210,7 @@ const PATTERNS: Pattern[] = [
   {
     name: "xml-attribute",
     re: new RegExp(
-      String.raw`(<[^<>\r\n]{0,200}?\b(?:key|name)=(\\?["'])[\w.:-]{0,60}?${SECRET_TAG}\2[^<>\r\n]{0,100}?\bvalue=(\\?["']))(?!${REFERENCE})(?:(?!\3)[^<\r\n]){6,}(?=\3)`,
+      String.raw`(<[^<>\r\n]{0,200}?\b(?:key|name)=(\\?["'])[\w.:-]{0,60}?${SECRET_TAG}\2[^<>\r\n]{0,100}?\bvalue=(\\?["']))(?!${REFERENCE})${until(String.raw`[^<\r\n]`, 6, String.raw`\3`)}(?=\3)`,
       "gi",
     ),
     replace: `$1${MARK}`,
@@ -247,7 +261,7 @@ function readsAsWords(name: string, share = 0.7): boolean {
   const total = segs.reduce((n, s) => n + s.length, 0);
   let words = 0;
   for (const seg of segs) {
-    if (/^[0-9a-f]{8,}$/i.test(seg)) words += seg.length;
+    if (/^[0-9a-f]{8}[0-9a-f]*$/i.test(seg)) words += seg.length;
     else for (const run of seg.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g) ?? []) if (run.length >= 3) words += run.length;
   }
   return total > 0 && words >= share * total;
@@ -265,7 +279,7 @@ function isAlertKey(tok: string): boolean {
  */
 function replaceUrlsAndTokens(text: string, urlRest: RegExp, replace: (match: string, isUrl: boolean) => string): string {
   const separator = /:\/\/(?=[^\s"'`<>,;])/g;
-  const token = /[A-Za-z0-9+/_=-]{32,}/g;
+  const token = /[A-Za-z0-9+/_=-]{32}[A-Za-z0-9+/_=-]*/g;
   const tokenFrom = (i: number) => ((token.lastIndex = i), token.exec(text));
   /** The first place in [from, to) where a scheme can begin: a letter at a word boundary; -1 when none. */
   const schemeStart = (from: number, to: number) => {
@@ -314,7 +328,7 @@ function replaceUrlsAndTokens(text: string, urlRest: RegExp, replace: (match: st
 /** A URL from its `://` on. */
 const URL_REST = /:\/\/[^\s"'`<>,;]+/y;
 /** In Slack's escaped text too, where `&` is written `&amp;`. */
-const ESCAPED_URL_REST = /:\/\/(?:&amp;|[^\s"'`<>,;])+/y;
+const ESCAPED_URL_REST = /:\/\/(?!;)[^\s"'`<>,]+?(?=(?<!&amp);|[\s"'`<>,]|$)/y;
 
 /** Every text in a JSON value redacted. One that is only a secret by the name it stands under goes whole. */
 export function redactJson(v: Json, name?: string): Json {
@@ -363,11 +377,11 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
     if (o.keepUrls && /^https?:/i.test(m)) {
       // Slack's `<url|label>`: the label is ordinary text.
       const bar = m.indexOf("|");
-      return bar < 0 ? m : m.slice(0, bar) + m.slice(bar).replace(/[A-Za-z0-9+/_=-]{32,}/g, random);
+      return bar < 0 ? m : m.slice(0, bar) + m.slice(bar).replace(/[A-Za-z0-9+/_=-]{32}[A-Za-z0-9+/_=-]*/g, random);
     }
     const q = m.search(/[?#]/);
     const [path, rest] = q < 0 ? [m, ""] : [m.slice(0, q), m.slice(q)];
-    return path.replace(/[A-Za-z0-9+_=-]{32,}/g, random) + rest.replace(/[A-Za-z0-9+/_=-]{32,}/g, random);
+    return path.replace(/[A-Za-z0-9+_=-]{32}[A-Za-z0-9+_=-]*/g, random) + rest.replace(/[A-Za-z0-9+/_=-]{32}[A-Za-z0-9+/_=-]*/g, random);
   });
   return { text, count };
 }

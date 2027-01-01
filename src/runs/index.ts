@@ -87,7 +87,7 @@ export function createRunManager(
       : deps.tools;
   const checks: ToolGuard[] = [
     ...(mcp ? [(call: Parameters<ToolGuard>[0]) => mcp.guard.check(call)] : []),
-    ...(runsCommands ? [(call: Parameters<ToolGuard>[0]) => (call.name === EXEC_TOOL ? runsCommands.check(call.args, call.packs ?? []) : { ok: true as const })] : []),
+    ...(runsCommands ? [(call: Parameters<ToolGuard>[0]) => (call.name === EXEC_TOOL ? runsCommands.check(call.args, call.packs ?? [], call.id) : { ok: true as const })] : []),
     ...(deps.guard ? [deps.guard] : []),
   ];
   const guard: ToolGuard | undefined = checks.length
