@@ -1,4 +1,5 @@
 import { pgTx } from "../db/index.js";
+import { jsonb } from "../db/json.js";
 import { flow } from "../sessions/cause.js";
 import type { Json, Tx } from "../store/index.js";
 import { MAX_PENDING_TIMERS, TIMER_EXPIRY_MS, TimerLimit, type NewTimer, type Timer, type Timers } from "../store/timers.js";
@@ -30,7 +31,7 @@ export class PgTimers implements Timers {
     if (pending.rows[0]!.n >= MAX_PENDING_TIMERS) throw new TimerLimit(t.sessionId);
     const added = await db.query<{ id: string }>(
       "INSERT INTO timers (key, session_id, due_at, purpose, data, flow_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (key) DO NOTHING RETURNING id",
-      [t.key, t.sessionId, t.dueAt, t.purpose, JSON.stringify(t.data), flow.getStore() ?? null],
+      [t.key, t.sessionId, t.dueAt, t.purpose, jsonb(t.data), flow.getStore() ?? null],
     );
     // The key went to another session's concurrent call.
     return added.rows[0] ? { id: added.rows[0].id, duplicate: false } : { id: (await existing())!.id, duplicate: true };

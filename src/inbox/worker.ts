@@ -16,6 +16,8 @@ const MAX_ATTEMPTS = 1 + MAX_RETRIES;
 const NOTICE_EXTRA = 2;
 /** SQLSTATEs another try mends, besides an outage: serialization failure and deadlock. */
 const PASSING_SQLSTATES = new Set(["40001", "40P01"]);
+/** Whether another try may mend it by itself. */
+export const passing = (err: unknown) => err instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((err as { code?: string } | null)?.code ?? "");
 const BACKOFF_MS = [2_000, 10_000, 60_000];
 /** The most an error's `retryAfterMs` can ask for. */
 const MAX_RETRY_AFTER_MS = 3_600_000;
@@ -350,8 +352,7 @@ export class InboxWorker {
     try {
       await record(true).catch(async (e: unknown) => {
         // An outage or a deadlock passes: the notice is tried again with the events, not dropped.
-        const passing = e instanceof DatabaseUnavailable || PASSING_SQLSTATES.has((e as { code?: string }).code ?? "");
-        if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing && dead.every((d) => d.attempts <= max + NOTICE_EXTRA))) throw e;
+        if (e instanceof LeaseLost || !dead.length || !handler?.dead || (passing(e) && dead.every((d) => d.attempts <= max + NOTICE_EXTRA))) throw e;
         // A broken notice must not keep the events alive for good.
         each(dead, (about) => log.error({ ...about, notice: (e as Error).message }, "inbox: could not tell the owner of dead events"));
         await record(false);

@@ -18,7 +18,7 @@ PostgreSQL is the source of truth for process state: the event inbox, sessions a
 - Without a configured database, what runs today runs unchanged, and the features that need it stay off.
 - Alert admission and the O2 panel are synchronous and do not go through the inbox. Admission keeps failing open.
 - The database URL comes from the environment only. Migrations and the running bot use separate accounts.
-- The inbox takes what arrives asynchronously: Slack events, GitLab and Jira webhooks, job results and timers. An entry moves onto it in its own change.
+- The inbox takes what arrives asynchronously: Slack events, GitLab and Jira webhooks and job results. An entry moves onto it in its own change. *([034](034-platform-boundaries.md) §4: a timer that is due goes to the handler of its purpose, not to the inbox.)*
 - For those events, dedupe and one-worker-per-session are PostgreSQL's (a unique key, a lease with a rising number), not 004's Redis keys, which let a run go ahead when Redis fails.
 - Every run that writes to a session takes that lease, from the inbox or not. *([033](033-session-log.md): a run gets a lease number of its own, because runs of one session may interleave.)* With the database down, the O2 panel still answers but records nothing on the session. Triage's thread bindings and claim stay authoritative in Redis until triage moves onto the work object (014 §12, P1), and in PostgreSQL after.
 - GitLab and Jira are reconciled on a schedule, to find missed webhooks. Slack has no such list: an outage longer than Slack's retries loses those events. **Open:** whether to reconcile from channel history; the change that moves Slack onto the inbox decides.

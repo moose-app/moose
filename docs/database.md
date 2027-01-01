@@ -323,7 +323,8 @@ SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('u
 
 A timer fires within 10 s of its time: the handler of its `purpose` runs in the transaction that marks it `fired`, or
 `expired` when it was found more than 6 hours late. `agent` is the only purpose yet. One without a handler stays `pending`
-for a Pod that has it. One whose handler fails is logged (`timer not handled; trying again`) and holds back no other. During
+for a Pod that has it. One whose handler fails is logged (`timer not handled; trying again`) and holds back no other; if it also fails for an expired one, that becomes
+`cancelled` (`timer not handled; given up`). During
 a rollout an older Pod may turn a timer into an inbox event of the kind `timer`; the new ones handle it alike.
 
 ## Tasks

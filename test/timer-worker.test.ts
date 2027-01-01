@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { firedElsewhere, fireDueTimers, MAX_TIMER_MS, MIN_TIMER_MS, scheduleTimer, TimerOutOfRange } from "../src/timers/index.js";
 import { TIMER_EXPIRY_MS } from "../src/store/timers.js";
 import { InboxWorker } from "../src/inbox/worker.js";
-import { flow } from "../src/sessions/cause.js";
+import { DatabaseUnavailable } from "../src/db/tx.js";
+import { flow, inFlow } from "../src/sessions/cause.js";
+import type { Tx } from "../src/store/index.js";
 import type { Timer } from "../src/store/timers.js";
 import type { TimerHandler } from "../src/timers/index.js";
 import { MemoryDatabase, MemoryInbox, MemoryTimers } from "./doubles/store.js";
@@ -86,6 +88,52 @@ describe("timers", () => {
     await expect.poll(() => got.length).toBe(3);
     await worker.drain(100);
     expect(got).toEqual(expect.arrayContaining([{ id: "t-a", key: "k", sessionId: "a", dueAt: new Date(0), purpose: "recheck", data: { n: 2 }, state: "fired", flowId: id }, id, "message"]));
+  });
+
+  it("handles each of a batch of such events in its own flow, before it gives up those without a handler", async () => {
+    const s = setup();
+    const add = (purpose: string, flowId: string) =>
+      inFlow({ flowId }, () => s.db.transaction((tx) => s.inbox.add(tx, { source: "timer", dedupeKey: flowId, sessionId: "a", kind: "timer", payload: { timerId: flowId, key: flowId, purpose, data: {}, dueAt: new Date(0).toISOString() } })));
+    for (const [purpose, f] of [["recheck", "A"], ["other", "B"], ["recheck", "C"]] as const) await add(purpose, f);
+    const got: unknown[] = [];
+    const dead: unknown[] = [];
+    const error = (about: { events?: string[]; err: string }, msg: string) => void (msg === "inbox: events are dead" && dead.push([about.events!.length, about.err, flow.getStore()]));
+    const worker = new InboxWorker({ db: s.db, inbox: s.inbox, holder: "w", log: { ...log, error } as never, settleMs: 0, concurrency: 1, pollMs: 5 });
+    worker.handle("timer", firedElsewhere({ recheck: async (_tx, t) => { got.push([t.id, flow.getStore()]); return () => void got.push([`after ${t.id}`, flow.getStore()]); } }));
+    worker.start();
+    await expect.poll(() => dead.length).toBe(1);
+    await worker.drain(100);
+    expect(got).toEqual([["A", "A"], ["after A", "A"], ["C", "C"], ["after C", "C"]]);
+    expect(dead).toEqual([[1, 'no handler for timers of the purpose "other"', "B"]]);
+  });
+
+  it("do what is for after the commit only then, once", async () => {
+    const s = setup();
+    await s.due(1000);
+    let after = 0;
+    let fails = true;
+    const db = { transaction: <T>(fn: (tx: Tx) => Promise<T>) => s.db.transaction(async (tx) => { const r = await fn(tx); if (after) throw new Error("called before the commit"); if (fails) throw new Error("not committed"); return r; }) };
+    const o = { ...s.o, db, handlers: { recheck: async () => () => void after++ } };
+    await expect(fireDueTimers(o)).rejects.toThrow("not committed");
+    expect(after).toBe(0);
+    fails = false;
+    await fireDueTimers({ ...o, db: s.db });
+    expect(after).toBe(1);
+  });
+
+  it("are tried again until they expire, and then given up, but for a database that is away", async () => {
+    const s = setup();
+    const pending = async () => (await s.db.transaction((tx) => s.timers.pending(tx))).length;
+    const fails = (err: Error) => fireDueTimers({ ...s.o, handlers: { recheck: async () => { throw err; } } });
+    await s.due(1000);
+    await fails(new Error("no"));
+    expect(await pending()).toBe(1);
+    await fireDueTimers(s.o);
+    await s.due(TIMER_EXPIRY_MS + 60_000);
+    await fails(new DatabaseUnavailable("away"));
+    expect(await pending()).toBe(1);
+    await fails(new Error("no"));
+    expect(await pending()).toBe(0);
   });
 
   it("tells the handler of one more than 6 hours late that it expired", async () => {
