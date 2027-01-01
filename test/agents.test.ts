@@ -5,7 +5,7 @@ import { parse, stringify } from "yaml";
 import { ZodError } from "zod";
 import { type EventName, type Where } from "../src/agents/events.js";
 import { canBothMatch, matches, whereMatches } from "../src/agents/match.js";
-import { outputIssues } from "../src/agents/outputs.js";
+import { followIssues, outputIssues } from "../src/agents/outputs.js";
 import { loadConfig } from "../src/config/index.js";
 
 // docs/design/034 §3 and §4.
@@ -55,6 +55,13 @@ describe("agents in the configuration", () => {
     const { agents } = parse(lines.slice(from, from + 1 + length).map((l) => l.slice(2)).join("\n")) as { agents: Obj };
     expect(Object.keys(agents)).toEqual(["disk-notes"]);
     expect(problems(stringify(config(agents, { skillPacks: { packs: ["pack-a", "disk-notes"] } })))).toEqual([]);
+  });
+
+  it("accepts the example of following triage in docs/agents.md", () => {
+    const yaml = readFileSync("docs/agents.md", "utf8").split("## After another agent's run")[1]!.split("```")[1]!.replace(/^yaml/, "");
+    const { agents } = parse(yaml) as { agents: Obj };
+    expect(Object.keys(agents)).toEqual(["noisy-rule-notes"]);
+    expect(problems(stringify(config(agents, { ...TRIAGE, skillPacks: { packs: ["pack-a", "noisy-rule-notes"] } })))).toEqual([]);
   });
 
   it("accepts definitions that are right", () => {
@@ -198,6 +205,15 @@ describe("agents in the configuration", () => {
     expect(follow("triage")).toEqual([`${at}triage is off (triage.enabled), so it has no runs`]);
     expect(follow("triage", TRIAGE)).toEqual([]);
     expect(follow("ops-check")).toEqual([]);
+  });
+
+  it("leaves a name that may be an extension's agent to the start, which knows them", () => {
+    const on = [{ event: "run.completed", where: { agent: "helper" } }];
+    expect(refused({ on })).toEqual([expect.stringMatching(/^agents\.a\.on\.0\.where\.agent: no agent "helper"/)]);
+    expect(refused({ on }, { extensions: { some: {} } })).toEqual([]);
+    const follows = { a: { on: [...on, { event: "alert.posted" as const, where: {} }] } } as never;
+    expect(followIssues(follows, ["triage"], ["helper"])).toEqual([]);
+    expect(followIssues(follows, ["triage"], ["other"])).toEqual(['agents.a.on.0.where.agent: no agent "helper" that answers in channels']);
   });
 
   it("refuses two delays of one agent for one event", () => {

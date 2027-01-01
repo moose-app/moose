@@ -31,6 +31,7 @@ import { PgIncidents } from "../../src/triage/incidents.js";
 import { agentEvents, withPrimary } from "../../src/triage/agent-events.js";
 import { observers } from "../../src/triage/observer.js";
 import type { TriageOutput } from "../../src/triage/output.js";
+import { PgTriageState } from "../../src/triage/pg-state.js";
 import { TriageService } from "../../src/triage/service.js";
 import { triageSlack, type TriageWebApi } from "../../src/triage/slack.js";
 import { MemoryTriageState, type TriageState } from "../../src/triage/state.js";
@@ -110,6 +111,8 @@ export interface PodOptions {
   triageLog?: Logger;
   /** What the answers say besides, or instead. */
   says?: (input: RunInput) => Partial<TriageOutput>;
+  /** `sessionLog.triage`. */
+  triageRows?: boolean;
   /** Default: C1. */
   triageChannels?: string[];
   /** Slack gives the metadata of the alerts sent to this Pod, which `triage again` reads. */
@@ -281,7 +284,8 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);
   (slackEntry.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: BOT, botId: "B1", botToken: "xoxb-1", teamId: "T1" });
-  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.state ?? new MemoryTriageState(), ...(o.grouping && { incidents: new PgIncidents(db, new PgSessions()) }), ...(o.agents && { observer: observers([agentEvents(deliveries)]) }), ...(o.store && { store: o.store }), sessionLog, log: o.triageLog ?? silent });
+  const state = o.state ?? new MemoryTriageState();
+  triage = new TriageService({ cfg, runs, slack: durable.triageSlack(triageSlack(api as unknown as TriageWebApi, 0)), state: o.triageRows ? new PgTriageState(real, state, silent) : state, ...(o.grouping && { incidents: new PgIncidents(db, new PgSessions()) }), ...(o.agents && { observer: observers([agentEvents(deliveries)]) }), ...(o.store && { store: o.store }), sessionLog, log: o.triageLog ?? silent });
   durable.worker.start();
   const loaded = o.loaded ?? ["p", "q"];
   const agentWorker = o.agents && deliveries.worker({ get: (n) => (loaded.includes(n) ? ({ body: "b" } as never) : undefined) }, durable.handler, o.name, { pollMs: 50, leaseMs: 1000, backoffMs: [50, 50] });

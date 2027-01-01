@@ -17,6 +17,8 @@ export interface EndingRun {
   /** What started it, and its depth. */
   event: { name: string; id?: string };
   depth: number;
+  /** The agents before it in the chain. */
+  by?: string[] | undefined;
   /** The alert that it is about. */
   alert?: PostedEvent["data"] | undefined;
   /** False if the run is not to count after all: asked in the transaction that stores its end. */
@@ -42,7 +44,7 @@ export function runEnd(d: Pick<AgentDeliveries, "matching" | "isReadable" | "sto
       threadTs: run.threadTs,
       data: { agent: run.agent, run: r.id, state: r.state, event: { ...run.event }, ...(run.alert && { alert }) },
       depth: run.depth + 1,
-      by: run.agent,
+      by: [...(run.by ?? []), run.agent],
     };
     return d.matching(event).length ? event : undefined;
   };

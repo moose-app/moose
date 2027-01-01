@@ -119,6 +119,9 @@ export class AgentDeliveries {
     await this.o.inbox.add(tx, { source: "agent", dedupeKey: t.key, sessionId: t.sessionId, kind, payload: payload as unknown as Json });
   };
 
+  /** What `retried` is at. */
+  private open = new Set<{ about: object; failed: string }>();
+
   constructor(private o: AgentDeliveriesOptions) {
     this.agents = o.cfg.agents ?? {};
   }
@@ -127,7 +130,7 @@ export class AgentDeliveries {
   matching(event: PostedEvent): string[] {
     if (event.depth > MAX_DEPTH) return [];
     return Object.entries(this.agents)
-      .filter(([name, a]) => name !== event.by && a.on.some((on) => matches(on, event)))
+      .filter(([name, a]) => !event.by?.includes(name) && a.on.some((on) => matches(on, event)))
       .map(([name]) => name);
   }
 
@@ -201,6 +204,17 @@ export class AgentDeliveries {
 
   /** Tries for two minutes what nobody asks for again. Never throws. */
   private async retried(about: object, failed: string, so: string, work: () => Promise<void>): Promise<void> {
+    const open = { about, failed };
+    this.open.add(open);
+    await this.tries(about, failed, so, work).finally(() => this.open.delete(open));
+  }
+
+  /** What is still being stored as this Pod ends, for its log. Whoever handed it in has waited for it as long as a drain may take. */
+  unfinished(): void {
+    for (const { about, failed } of this.open) this.o.log.warn(about, `${failed} before this Pod stopped`);
+  }
+
+  private async tries(about: object, failed: string, so: string, work: () => Promise<void>): Promise<void> {
     const waits = this.o.sendRetryMs ?? SEND_RETRY_MS;
     for (let n = 0; ; n++) {
       try {
@@ -244,7 +258,7 @@ export class AgentDeliveries {
     if (event.depth > MAX_DEPTH) return [];
     const from = event.data.agent;
     return Object.entries(this.agents)
-      .filter(([name, a]) => name !== event.by && a.on.some(({ event: e, where }) => e === event.name && (where.agent === undefined || where.agent === from)))
+      .filter(([name, a]) => !event.by?.includes(name) && a.on.some(({ event: e, where }) => e === event.name && (where.agent === undefined || where.agent === from)))
       .map(([name]) => name);
   }
 
@@ -400,7 +414,7 @@ export class AgentDeliveries {
       ...(a.budget && { budget: { ...(a.budget.maxSteps && { maxSteps: a.budget.maxSteps }), ...(a.budget.wallClockSec && { wallClockSec: a.budget.wallClockSec }) } }),
     };
     const run = await this.runName(e, event);
-    const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, alert: isObj(event.data.alert) ? event.data.alert : undefined, stands });
+    const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, stands });
     try {
       const started = await startRun({
         runs,

@@ -602,6 +602,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       extensionsStopped,
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
     ]);
+    deliveries?.unfinished();
     if (passesDone === "timeout") log.warn("background passes still running after the drain timeout");
     if (!tasksDone) {
       log.warn("timed out waiting for in-flight tasks");

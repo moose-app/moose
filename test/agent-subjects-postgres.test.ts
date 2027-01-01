@@ -106,7 +106,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     const key = `run.completed:${++n}`;
     const threads = over.threads ?? [{ channel: "C1", ts: "1.1" }];
     return {
-      name: "run.completed", key, at: new Date().toISOString(), channel: threads[0]!.channel, threadTs: threads[0]!.ts, depth: 2, by: "triage",
+      name: "run.completed", key, at: new Date().toISOString(), channel: threads[0]!.channel, threadTs: threads[0]!.ts, depth: 2, by: ["triage"],
       data: { agent: "triage", state: "done", output: { verdict, summary: `said in ${key}` }, alert: { identity: "o2" } },
       about: { subject, concluded: Date.now(), answer: `record-${subject}`, ...over, threads },
     };

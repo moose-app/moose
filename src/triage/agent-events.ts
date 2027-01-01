@@ -8,7 +8,7 @@ import { redact, redactJson } from "../integrations/redact.js";
 import type { Json, Tx } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 import { ALERT_EVENT_TYPE, firingKey, type AlertEvent } from "./event.js";
-import type { Conclusion, TriageObserver } from "./observer.js";
+import { AGAINST, type Conclusion, type TriageObserver } from "./observer.js";
 import { platformOf, type AlertMessage } from "./text.js";
 
 // Alert posts, in any channel, and what triages conclude, as the events that agents subscribe to (src/agents/events.ts).
@@ -80,7 +80,7 @@ function completed({ event: e, record, run, out, unread, threads, asked }: Concl
     data: { agent: "triage", run: run.id, state: run.state, complete: !unread, output: redactJson(out as unknown as Json), alert: alertOf(e) },
     // One deeper than the alert's post, or than the request for it.
     depth: 2,
-    by: "triage",
+    by: ["triage"],
     about: {
       subject: firingId(e),
       ...(asked !== undefined && { asked: Math.round(asked * 1000) }),
@@ -92,9 +92,6 @@ function completed({ event: e, record, run, out, unread, threads, asked }: Concl
     },
   };
 }
-
-/** Ratings that say that the triage was wrong. */
-const AGAINST = new Set(["down", "real", "wrong"]);
 
 /** Hands triage's conclusions to the agents. Both wait for the database and never throw. */
 export const agentEvents = (to: Pick<AgentDeliveries, "send" | "ratedWrong">): TriageObserver => ({

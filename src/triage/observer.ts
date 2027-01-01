@@ -36,6 +36,9 @@ export interface TriageObserver {
   rated(record: string, rating: string): Promise<void>;
 }
 
+/** Ratings that say the triage was wrong. */
+export const AGAINST: ReadonlySet<string> = new Set(["down", "real", "wrong"]);
+
 /** All of them told as one. */
 export const observers = (all: readonly TriageObserver[]): TriageObserver => ({
   asksRuleFault: all.some((o) => o.asksRuleFault),

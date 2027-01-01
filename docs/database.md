@@ -93,7 +93,7 @@ those of agents whose packs it has loaded. One with `delayMinutes` is first a ti
 runs of the day; `agent_runs` the deliveries counted there, until they have ended.
 
 `agent_subjects` and `wrong_answers` are for several conclusions about one thing, with deliveries of the kind
-`agent.subject:<name>`; nothing writes them before `run.completed` is built. Both are deleted after 180 days.
+`agent.subject:<name>`; only triage's `run.completed` writes them. Both are deleted after 180 days.
 
 ```yaml
 config:

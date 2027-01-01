@@ -139,7 +139,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 # agents:                         # agents that events start (docs/agents.md); needs database, inbox.triage and an LLM
 #   disk-notes:
 #     description: Notes what filled the disk
-#     on: [{ event: alert.posted, where: { alert.name: DiskFull }, channels: [C0123456789] }]   # or alert.resolved
+#     on: [{ event: alert.posted, where: { alert.name: DiskFull }, channels: [C0123456789] }]   # or alert.resolved,
+#                                 # or run.completed, with agent: triage or the name of a route or agent
 #                                 # delayMinutes: 10 waits first (5 minutes to 14 days)
 #     packs: [disk-notes]
 #     maxRunsPerDay: 100          # over all Pods; what is over it is dropped
