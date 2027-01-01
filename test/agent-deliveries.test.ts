@@ -390,6 +390,24 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect((await deliveries()).map((d) => d.flow_id)).toEqual([timers[0].flow_id]);
   });
 
+  it("stores a delayed event that says what jsonb refuses, with its triage event, and runs it", async () => {
+    const p = start({ agents: { one: agent({ on: [{ event: "alert.posted", delayMinutes: 5 }] }) }, logged: true });
+    // One of the two is cut within an emoji.
+    for (const [i, pad] of ["", "x"].entries())
+      await p.send(`Ev${i}`, { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: `1796549775.00000${i}`, text: `*DiskFull* is firing <${BASE}/web/alerts|view> a\0b\ud83dc ${pad}${"😀".repeat(9_000)}` });
+    await alert(p, "Ev2", "1796549775.000002", "C1", { alert_name: "X\0", group_labels: { pod: "\ud83d" } });
+    expect((await sql("SELECT kind FROM inbox_events WHERE kind LIKE 'triage.%' ORDER BY seq")).map((r) => r.kind)).toEqual(["triage.message", "triage.message", "triage.alert"]);
+    await sql("UPDATE timers SET due_at = now()");
+    await fireDueTimers({ db: p.db, timers: new PgTimers(), handlers: { [AGENT_TIMER]: p.deliveries.delayed }, log });
+    await expect.poll(async () => (await deliveries()).map((d) => d.state), { timeout: 15_000 }).toEqual(["done", "done", "done"]);
+    const alerts = p.inputs.filter((i) => i.source === "event").map((i) => (i.event as { alert: { text?: string } }).alert);
+    expect(alerts).toContainEqual(expect.objectContaining({ name: "X\ufffd", labels: { pod: "\ufffd" } }));
+    const texts = alerts.flatMap((a) => a.text ?? []);
+    expect(texts).toHaveLength(2);
+    for (const t of texts) expect(t).toContain("a\ufffdb\ufffdc");
+    expect(texts.filter((t) => t.endsWith("\ufffd… (cut)"))).toHaveLength(1);
+  });
+
   it("looks the thread up again after another error of Slack, and counts the delivery once", async () => {
     let asked = 0;
     const p = start({ agents: { one: agent({ on: RESOLVED, maxRunsPerDay: 1 }) }, thread: async () => { if (!asked++) throw slackError("internal_error"); return [{ ts: REPLY, threadTs: TS }]; } });

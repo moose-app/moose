@@ -71,6 +71,12 @@ type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; at?: str
 type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string };
 /** What becomes an inbox event when a delay is over. */
 type Waiting = { kind: string; payload: Payload | SubjectPayload };
+/** Why an agent must not answer after all; null: its delivery ended already, and was counted. */
+class Stopped extends Error {
+  constructor(readonly outcome: Outcome | null) {
+    super(`stopped: ${outcome}`);
+  }
+}
 type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "removed" | "expired" | "overturned";
 
 const question = (reply: "none" | "thread") =>
@@ -105,7 +111,7 @@ export class AgentDeliveries {
   /** For the timers of AGENT_TIMER. */
   readonly delayed: TimerHandler = async (tx, t) => {
     const { kind, payload } = t.data as unknown as Waiting;
-    if (t.state === "expired") return this.end(agentOf(kind), payload.event.name, "expired", { delivery: t.key });
+    if (t.state === "expired") return () => this.end(agentOf(kind), payload.event.name, "expired", { delivery: t.key });
     await this.o.inbox.add(tx, { source: "agent", dedupeKey: t.key, sessionId: t.sessionId, kind, payload: payload as unknown as Json });
   };
 
@@ -170,7 +176,11 @@ export class AgentDeliveries {
         const all = event.about?.threads ?? [{ channel: event.channel, ts: event.threadTs }];
         const readable = await Promise.all(all.map((t) => this.readable(t.channel)));
         const threads = all.filter((_, i) => readable[i]);
-        const send = () => this.o.db.transaction((tx) => this.sent(tx, event, threads, o));
+        const send = async () => {
+          const r = await this.o.db.transaction((tx) => this.sent(tx, event, threads, o));
+          for (const name of r.overturned) this.end(name, event.name, "overturned", { event: event.key });
+          return r.data;
+        };
         const data = await (flow.getStore() === undefined ? inFlow({ flowId: randomUUID() }, send) : send());
         if (threads.length < all.length) {
           const gets = (name: string, of: typeof all) => of.some((t) => this.agents[name]!.on.some((on) => matches(on, { ...event, data, channel: t.channel })));
@@ -185,20 +195,23 @@ export class AgentDeliveries {
     }
   }
 
-  /** Returns the event's data as of now. */
-  private async sent(tx: Tx, event: PostedEvent, threads: About["threads"], { team, keys }: { team: string; keys: string[] }): Promise<PostedEvent["data"]> {
+  /** Returns the event's data as of now, and the agents whose delivery it ended. */
+  private async sent(tx: Tx, event: PostedEvent, threads: About["threads"], { team, keys }: { team: string; keys: string[] }): Promise<{ data: PostedEvent["data"]; overturned: string[] }> {
+    const overturned: string[] = [];
     const data = (await this.o.current?.(tx, event)) ?? event.data;
-    const at = (t: About["threads"][number]): Given => ({ event: { ...event, data, channel: t.channel, threadTs: t.ts }, team, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys])] as Keys });
+    // Without the other threads: some may be in private channels.
+    const about = event.about && { about: { ...event.about, threads: [] } };
+    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys])] as Keys });
     if (!event.about) {
       const g = threads[0] && at(threads[0]);
       if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, g);
-      return data;
+      return { data, overturned };
     }
     const givens = threads.map(at);
-    if (!(await this.asked(tx, [...new Set([...keys, ...givens.flatMap((g) => g.keys)])]))) return data;
+    if (!(await this.asked(tx, [...new Set([...keys, ...givens.flatMap((g) => g.keys)])]))) return { data, overturned };
     // In one order, for the locks.
-    for (const name of this.concerned(event).sort()) await this.conclude(tx, name, { ...event, data }, givens);
-    return data;
+    for (const name of this.concerned(event).sort()) if (await this.conclude(tx, name, { ...event, data }, givens)) overturned.push(name);
+    return { data, overturned };
   }
 
   /** Whether none of the sessions was deleted since what is handled was asked. */
@@ -215,18 +228,18 @@ export class AgentDeliveries {
       .map(([name]) => name);
   }
 
-  /** Takes a conclusion into what the agent keeps about its subject, and changes its delivery by it. */
-  private async conclude(tx: Tx, name: string, event: PostedEvent, threads: Given[]): Promise<void> {
+  /** Takes a conclusion into what the agent keeps about its subject, and changes its delivery by it. True: it ended that. */
+  private async conclude(tx: Tx, name: string, event: PostedEvent, threads: Given[]): Promise<boolean> {
     const { subject, asked, concluded } = event.about!;
     const { on } = this.agents[name]!;
     const given = threads.find((t) => on.some((x) => matches(x, t.event)));
     // In a channel of another entry, whose `where` it then fails, it contradicts.
-    const heard = () => threads.some((t) => on.some((x) => matches({ ...x, where: {} }, t.event)));
+    const heard = () => threads.some((t) => on.some((x) => matches({ ...x, where: x.where.agent === undefined ? {} : { agent: x.where.agent } }, t.event)));
     const fits = given !== undefined || (on.some((x) => x.event === event.name && whereMatches(x.where, event.data)) && !heard());
 
     const s = await this.subjects.load(tx, name, subject);
     const { subject: next, delivery } = conclude(s, { ...(asked !== undefined && { asked }), concluded, matches: fits, listed: given !== undefined, event: event.key });
-    if (next === s) return;
+    if (next === s) return false;
     const now: Stored = { ...s, ...next };
     if (next.askedLast!.event === undefined) delete now.given;
     else if (next.askedLast!.event === event.key) now.given = { ...given!, at: await clock(tx) };
@@ -238,9 +251,9 @@ export class AgentDeliveries {
       for (const t of await this.timers.pending(tx, inboxSession(name, event))) if (t.key === s.delivery) await this.timers.cancel(tx, t.id);
       // One in the inbox finds that it is no longer the subject's.
       delete now.delivery;
-      this.end(name, event.name, "overturned", { event: event.key });
     }
     await this.subjects.save(tx, name, subject, now);
+    return delivery === "end";
   }
 
   /**
@@ -297,36 +310,39 @@ export class AgentDeliveries {
   private async runAbout(e: InboxEvent, name: string): Promise<void> {
     const { subject, event } = e.payload as unknown as SubjectPayload;
     const { write } = inboxRun.getStore()!;
-    /** Null: it ended already, and was counted. */
-    const check = () =>
-      write(async (tx): Promise<Given | Outcome | null> => {
-        const s = await this.subjects.load(tx, name, subject);
-        if (s.delivery !== e.dedupeKey) return null;
-        return s.ended ? "superseded" : ((await this.stillGiven(tx, name, s)) ?? "overturned");
-      });
-    const given = await check();
-    if (given === null) return;
+    const check = async (tx: Tx): Promise<{ s: Stored; given: Given }> => {
+      const s = await this.subjects.load(tx, name, subject);
+      if (s.delivery !== e.dedupeKey) throw new Stopped(null);
+      if (s.ended) throw new Stopped("superseded");
+      const given = await this.stillGiven(tx, name, s);
+      if (!given) throw new Stopped("overturned");
+      return { s, given };
+    };
+    const ending = async (tx: Tx) => {
+      const { delivery: _, ...s } = (await check(tx)).s;
+      await this.subjects.save(tx, name, subject, { ...s, ended: true });
+    };
     let outcome: Outcome | null;
-    if (typeof given === "string") outcome = given;
-    else {
-      const still = async () => {
-        const now = await check();
-        return now === null || typeof now === "string" ? now : undefined;
-      };
+    try {
+      const { given } = await write(check);
       // Deleted or not, by when the event itself was stored: it may be newer than the delivery.
-      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, at: given.at! }, () => this.act(e, name, given, still));
+      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, at: given.at! }, () => this.act(e, name, given, ending));
+    } catch (err) {
+      if (!(err instanceof Stopped)) throw err;
+      outcome = err.outcome;
     }
     if (outcome === null) return;
-    await write(async (tx) => {
-      const s = await this.subjects.load(tx, name, subject);
-      if (s.delivery === e.dedupeKey) delete s.delivery;
-      await this.subjects.save(tx, name, subject, { ...s, ended: s.ended || outcome === "done" });
-    });
+    if (outcome !== "done")
+      await write(async (tx) => {
+        const s = await this.subjects.load(tx, name, subject);
+        if (s.delivery === e.dedupeKey) delete s.delivery;
+        await this.subjects.save(tx, name, subject, s);
+      });
     this.end(name, event.name, outcome, { delivery: e.dedupeKey });
   }
 
-  /** How it ended. `still`, asked before the answer is given: why it is not to be given after all. */
-  private async act(e: InboxEvent, name: string, { event, team, keys }: Given, still?: () => Promise<Outcome | null | undefined>): Promise<Outcome | null> {
+  /** How it ended. `ending` is written with the answer, and throws if that is not to be given after all. */
+  private async act(e: InboxEvent, name: string, { event, team, keys }: Given, ending?: (tx: Tx) => Promise<void>): Promise<Outcome> {
     const a = this.agents[name]!;
     const { channel } = event;
     if (!(await this.readable(channel))) return "private_channel";
@@ -366,9 +382,18 @@ export class AgentDeliveries {
       const r = await started.result;
       // Its answer is then a notice that code wrote.
       if (r.state !== "done" && r.state !== "budget_exhausted") throw new Error(`the run ${r.state}: ${r.reason ?? r.errorType ?? "no reason given"}`);
-      const stop = await still?.();
-      if (stop !== undefined) return stop;
-      if (a.reply === "thread") await this.reply({ kind: "slack", channel, threadTs }, r.answer);
+      const run = inboxRun.getStore()!;
+      if (a.reply === "none") await (ending && run.write(ending));
+      else {
+        // The notifier stores the reply with the run's `write`. `ending` comes last: sessions are locked before subjects.
+        const write: typeof run.write = (fn) =>
+          run.write(async (tx) => {
+            const stored = await fn(tx);
+            await ending?.(tx);
+            return stored;
+          });
+        await inboxRun.run({ ...run, write }, () => this.reply({ kind: "slack", channel, threadTs }, r.answer));
+      }
       return "done";
     } catch (err) {
       if (!(err instanceof SessionErased)) throw err;

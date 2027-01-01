@@ -1,4 +1,5 @@
 import { pgTx } from "../db/index.js";
+import { jsonb } from "../db/json.js";
 import { flow } from "../sessions/cause.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import type { ChannelRoom, NewReply, Receipt, Reply, ReplyLease, ReplyOutbox, ReplyState } from "../store/replies.js";
@@ -51,7 +52,7 @@ export class PgReplyOutbox implements ReplyOutbox {
     const added = await db.query<{ id: string }>(
       `INSERT INTO reply_outbox (idempotency_key, session_id, target, body, skip, state, flow_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
-      [r.idempotencyKey, r.sessionId, JSON.stringify(r.target), JSON.stringify(r.body), r.skip ?? null, r.skip === undefined ? "pending" : "skipped", flow.getStore() ?? null],
+      [r.idempotencyKey, r.sessionId, JSON.stringify(r.target), jsonb(r.body), r.skip ?? null, r.skip === undefined ? "pending" : "skipped", flow.getStore() ?? null],
     );
     if (added.rows[0]) return { id: added.rows[0].id, duplicate: false };
     const found = await db.query<{ id: string }>("SELECT id FROM reply_outbox WHERE idempotency_key = $1", [r.idempotencyKey]);

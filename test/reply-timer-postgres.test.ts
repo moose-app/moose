@@ -60,6 +60,14 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
       for (let i = 0; i < n; i++) await timers.schedule(tx, { sessionId: randomUUID(), key: randomUUID(), dueAt: new Date(Date.now() - 3_600_000), purpose: "recheck", data: [1] });
     });
 
+  it("stores a reply that says what jsonb refuses", async () => {
+    await empty();
+    const outbox = new PgReplyOutbox();
+    const sessionId = randomUUID();
+    await db.transaction((tx) => outbox.add(tx, { idempotencyKey: "k", sessionId, target: { kind: "x" }, body: { text: "a\0b\ud83dc😀" } }));
+    expect(await db.transaction((tx) => outbox.list(tx, sessionId))).toMatchObject([{ body: { text: "a\ufffdb\ufffdc😀" } }]);
+  });
+
   it("keeps a thread to one live reply while another claim is still open", async () => {
     await empty();
     const outbox = new PgReplyOutbox();

@@ -31,8 +31,9 @@ agents:
 - **One reply per alert:** the start is refused when two agents with `reply: thread` can get the same event, or one where
   triage replies.
 - **`alert.resolved`** comes once per firing and channel, and a reply goes to the alert's thread. Of a text it comes once per post.
-- **`delayMinutes`** counts from when the event is stored. A restart does not lose the wait, and the event of a thread whose stored
-  content was deleted meanwhile does not run. `maxRunsPerDay` counts when the wait is over. Two entries that the same event
+- **`delayMinutes`** counts from when the event is stored. A restart does not lose the wait. With `sessionLog`, the event of a thread
+  whose stored content was deleted meanwhile does not run; without it, which is the default, `session delete` does not stop a
+  waiting event. `maxRunsPerDay` counts when the wait is over. Two entries that the same event
   can match need the same delay.
 - **A pack that only agents name** is hidden from every other run, also if they could read it before. Add it to
   `agent.entries` to share it.
@@ -53,6 +54,6 @@ agents:
 | `outcome="over_limit"` | `maxRunsPerDay` is used up |
 | `outcome="expired"` | A delayed event was found more than 6 hours late, as after a long outage |
 | `outcome="removed"` | Events, also delayed ones, of an agent that no Pod has had in its configuration for 24 hours |
-| `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private; the same alert came with metadata; the thread's stored content was deleted |
+| `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private; the same alert came with metadata; the thread's stored content was deleted (with `sessionLog`), or the message that the agent would reply to |
 
 To stop an agent, remove it: its waiting events end after 24 hours. Put back sooner, it runs them.

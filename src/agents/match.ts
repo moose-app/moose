@@ -44,7 +44,7 @@ export interface About {
   /** When it was asked for, if it is not the first about the subject, and when it concluded, in ms. */
   asked?: number;
   concluded: number;
-  /** All threads that show it: an agent gets the first one that it listens to. */
+  /** All threads that show it: an agent gets the first one that it listens to. Empty in what is kept for an agent. */
   threads: { channel: string; ts: string }[];
   /** What a person's rating of it names. */
   answer: string;

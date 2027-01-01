@@ -15,6 +15,7 @@ import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import type { Tx } from "../src/store/index.js";
+import type { Notifier } from "../src/task.js";
 import { fireDueTimers } from "../src/timers/index.js";
 import { PgTimers } from "../src/timers/store.js";
 
@@ -57,6 +58,8 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     /** The runs that fail, by number. */
     fails?: number[];
     private?: string[];
+    /** Around storing a reply. */
+    replying?: (store: () => Promise<void>) => Promise<void>;
     options?: Partial<AgentDeliveriesOptions>;
   }
   /** What is merged into another alert's incident. */
@@ -65,7 +68,6 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
 
   function pod(o: Pod = {}) {
     const inputs: RunInput[] = [];
-    const replies: string[] = [];
     const slack = { channel: async (id: string) => ({ id, name: id, kind: o.private?.includes(id) ? "private" : "public" }), thread: async (_c: string, ts: string) => [{ ts }] } as never;
     const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: quiet }), log: quiet, retryMs: [1] });
     const inbox = new PgInbox();
@@ -73,7 +75,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
       cfg: { slack: {}, agent: { concurrency: { subscribed: 4 } }, agents: o.agents ?? { one: agent() } } as never,
       db, inbox, slack: () => slack, sessions: new PgSessions(), sessionLog, log: quiet, sendRetryMs: [1, 1],
       current: async (_tx, e) => ({ ...e.data, alert: { ...(e.data.alert as object), primary: !merged.has(e.about?.subject ?? "") } }),
-      notifier: () => ({ reply: async (to: { channel: string; threadTs: string }, text: string) => void replies.push(`${to.channel}/${to.threadTs}: ${text}`) }) as never,
+      notifier: () => ({ ...notifier, reply: (...a) => (o.replying ?? ((store) => store()))(() => notifier.reply(...a)) }),
       runs: () => ({
         submit: (i: RunInput) => {
           const n = inputs.push(i);
@@ -83,11 +85,13 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
       }),
       ...o.options,
     });
-    const { handler } = createDurableEntries({ db, inbox, outbox: new PgReplyOutbox(), sessions: new PgSessions(), wake: () => {}, holder: "h", switches: { slack: true, triage: true }, triage: () => undefined, sessionLog, log: quiet });
+    const { handler, notifier: durable } = createDurableEntries({ db, inbox, outbox: new PgReplyOutbox(), sessions: new PgSessions(), wake: () => {}, holder: "h", switches: { slack: true, triage: true }, triage: () => undefined, sessionLog, log: quiet });
+    const notifier = durable({} as Notifier);
     const worker = d.worker({ get: () => ({ body: "b" }) as never }, handler, `h${workers.length}`, { pollMs: 20, leaseMs: 2000, backoffMs: [100, 100] });
     workers.push(worker);
     return {
-      d, inputs, replies, sessionLog,
+      d, inputs, sessionLog,
+      replies: async () => (await sql("SELECT target->>'channel' || '/' || (target->>'threadTs') || ': ' || (body->>'text') AS r FROM reply_outbox ORDER BY seq")).map((r) => r.r),
       start: () => worker.start(),
       /** Lost: it does nothing more. */
       stop: () => worker.drain(0),
@@ -182,7 +186,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     await Promise.all([p.fire(), p.fire()]);
     await idle();
     expect(p.ran()).toEqual([last.key]);
-    expect(p.replies).toEqual(["C1/1.2: acted"]);
+    expect(await p.replies()).toEqual(["C1/1.2: acted"]);
     expect(p.outcomes()).toEqual({ done: 1 });
     // It has ended: nothing starts again, also after a contradiction.
     for (const e of [real("s", { concluded: 4 }), about("s", { asked: 5, concluded: 5 })]) await send(p, e);
@@ -240,7 +244,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
       await idle();
       expect([may[0], may[2]]).toEqual([true, false]);
       expect(p.ran()).toHaveLength(1);
-      expect(p.replies).toEqual([]);
+      expect(await p.replies()).toEqual([]);
       expect(p.outcomes()).toEqual({ overturned: 1 });
       expect(await sql("SELECT ended, delivery FROM agent_subjects")).toEqual([{ ended: false, delivery: null }]);
     });
@@ -261,8 +265,64 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     await send(p, about("s"));
     await idle();
     expect(p.ran()).toHaveLength(2);
-    expect(p.replies).toHaveLength(1);
+    expect(await p.replies()).toHaveLength(1);
     expect(p.outcomes()).toEqual({ overturned: 1, done: 1 });
+  });
+
+  const LIFTED = (p: ReturnType<typeof pod>) => [real("s", { concluded: Date.now() + 1 }), about("s", { concluded: Date.now() + 2 })].reduce((before, e) => before.then(() => send(p, e)), Promise.resolve());
+
+  it("gives no answer after a contradiction just before it is stored", async () => {
+    const p = pod({ replying: async (store) => { await send(p, real("s", { asked: 1 })); await store(); } });
+    p.start();
+    await send(p, about("s"));
+    await idle();
+    expect(await p.replies()).toEqual([]);
+    expect(p.outcomes()).toEqual({ overturned: 1 });
+    expect(await sql("SELECT ended, delivery FROM agent_subjects")).toEqual([{ ended: false, delivery: null }]);
+  });
+
+  it("gives no second answer when the Pod is lost right after the first is stored, and a contradiction is lifted", async () => {
+    let lost = false;
+    const p = pod({ replying: async (store) => { await store(); if (lost) return; lost = true; await LIFTED(p); throw new Error("lost"); } });
+    p.start();
+    await send(p, about("s"));
+    await idle();
+    expect(p.ran()).toHaveLength(1);
+    expect(await p.replies()).toEqual(["C1/1.1: acted"]);
+    expect(await sql("SELECT ended, delivery FROM agent_subjects")).toEqual([{ ended: true, delivery: null }]);
+  });
+
+  it("acts once also without a reply", async () => {
+    const p = pod({ agents: { one: agent({ reply: "none" }) }, during: async (_i, run) => run === 1 && send(p, real("s", { concluded: Date.now() + 1 })) });
+    p.start();
+    await send(p, about("s"));
+    await idle();
+    expect(p.outcomes()).toEqual({ overturned: 1 });
+    await send(p, about("s", { concluded: Date.now() + 2 }));
+    await idle();
+    await LIFTED(p);
+    await idle();
+    expect(p.ran()).toHaveLength(2);
+    expect(p.outcomes()).toEqual({ overturned: 1, done: 1 });
+    expect(await p.replies()).toEqual([]);
+  });
+
+  it("counts what it ended once, however often the commit fails", async () => {
+    let fails = 0;
+    const flaky = { transaction: (fn: (tx: Tx) => Promise<unknown>) => db.transaction(async (tx) => { const r = await fn(tx); if (fails-- > 0) throw new Error("not committed"); return r; }) } as never;
+    const p = pod({ agents: DELAYED, options: { db: flaky } });
+    await send(p, about("s"));
+    fails = 2;
+    await send(p, real("s", { concluded: Date.now() + 1 }));
+    expect(p.outcomes()).toEqual({ overturned: 1 });
+    await send(p, about("t"));
+    await due("7 hours");
+    const fire = () => fireDueTimers({ db: flaky, timers: new PgTimers(), handlers: { [AGENT_TIMER]: p.d.delayed }, log: quiet });
+    fails = 1;
+    await fire();
+    expect(p.outcomes()).toEqual({ overturned: 1 });
+    await fire();
+    expect(p.outcomes()).toEqual({ overturned: 1, expired: 1 });
   });
 
   it("drops a delivery that is claimed after a run has ended for the subject", async () => {
@@ -372,6 +432,23 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     expect(p.outcomes()).toEqual({ overturned: 1 });
     await send(p, real("s", { concluded: Date.now() + 2, threads: [{ channel: "C2", ts: "2.2" }] }));
     expect(await sql("SELECT given->'event'->>'channel' AS c FROM agent_subjects")).toEqual([{ c: "C2" }]);
+  });
+
+  it("takes no channel of an entry for another agent's runs for one that it listens to", async () => {
+    const p = pod({ agents: { one: agent({ on: [{ ...ON, delayMinutes: 5 }, { event: "run.completed", where: { agent: "ops" }, channels: ["C2"], delayMinutes: 5 }] }) } });
+    const first = about("s");
+    await send(p, first);
+    await send(p, about("s", { asked: 1, concluded: Date.now() + 1, threads: [{ channel: "C2", ts: "2.2" }] }));
+    expect(p.outcomes()).toEqual({});
+    expect(await sql("SELECT given->'event'->>'key' AS key FROM agent_subjects")).toEqual([{ key: first.key }]);
+  });
+
+  it("keeps nothing of the other threads that show it", async () => {
+    const p = pod({ private: ["P1"] });
+    await send(p, about("s", { threads: [{ channel: "P1", ts: "7.7" }, { channel: "C1", ts: "1.1" }, { channel: "C9", ts: "9.9" }] }));
+    const rows = JSON.stringify([await sql("SELECT * FROM agent_subjects"), await sql("SELECT * FROM inbox_events")]);
+    expect(rows).toContain('"channel":"C1"');
+    expect(rows).not.toMatch(/P1|7\.7|C9|9\.9/);
   });
 
   it("goes to no agent beyond the depth, and not to the one whose run it was", async () => {
