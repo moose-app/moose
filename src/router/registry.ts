@@ -15,7 +15,7 @@ import type { PeerRoute } from "../peers/contract.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { Notifier, Task } from "../task.js";
 import { agentRoute } from "./agent.js";
-import { DEFAULT_TRIGGERS, admissionRoute, codeChangeRoute, codeRoute, handoverRoute, identityRoute, incidentRecordRoute, sessionRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
+import { DEFAULT_TRIGGERS, admissionRoute, codeChangeRoute, codeRoute, flowRoute, handoverRoute, identityRoute, incidentRecordRoute, sessionRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
   cfg: Pick<Config, "routes"> & Partial<Pick<Config, "agents">> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester"> };
@@ -40,6 +40,8 @@ export interface RegistryDeps {
   handover?: () => { run(task: Task): Promise<string> } | undefined;
   /** The `session` commands; configured only with a database. */
   session?: () => { run(task: Task): Promise<string> } | undefined;
+  /** The `flow` command; without a database it says so. */
+  flow?: () => { run(task: Task): Promise<string> } | undefined;
   /** Incident write-ups; configured by `incidentRecord.enabled`. */
   incidentRecord?: () => { run(task: Task): Promise<string[]> } | undefined;
   /** Production actions; configured only with `actions.clusters`. */
@@ -76,6 +78,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
   routes.push({ ...handoverRoute(d.handover ?? (() => undefined), d.notifier), triggers: triggersOf("handover") });
   routes.push({ ...incidentRecordRoute(d.incidentRecord ?? (() => undefined), d.notifier), triggers: triggersOf("incident-record") });
   routes.push({ ...sessionRoute(d.session ?? (() => undefined), d.notifier), triggers: triggersOf("session") });
+  routes.push({ ...flowRoute(d.flow ?? (() => undefined), d.notifier), triggers: triggersOf("flow") });
   const actions = actionRoute(d.actions ?? (() => undefined), d.notifier, Object.keys(d.cfg.actions?.clusters ?? {}).length > 0);
   routes.push({ ...actions, triggers: [...actions.triggers, ...triggersOf("action")] });
   for (const [name, r] of Object.entries(d.cfg.routes)) {

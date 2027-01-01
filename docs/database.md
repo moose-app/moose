@@ -443,6 +443,44 @@ by code and answered to the sender alone:
   `discard` is refused: publish again.
 - One record per session, kept 180 days after its last change.
 - `incident-record` is a built-in route name.
+
+### Where a flow stands
+
+`flow` in a thread lists what its events have set off: each step with its state, since when, what it waits for, and
+where it is stuck. `flow <id>`, `flow <ticket key>` and `flow <merge request link>` ask about one from anywhere. Company
+members only, answered to the sender alone. What may be shown depends on the channel where you ask: the rest is "a private
+step" with its state ([design 034 §4](design/034-platform-boundaries.md)). Agent runs are listed with
+`sessionLog.enabled` only: without it none is stored. `flow` is a built-in route name.
+
+`moose_flows_stuck{reason}` is the number of flows with a stuck step, read once a minute. Every Pod exports the same
+total, so do not add them up:
+
+```promql
+max by (reason) (moose_flows_stuck) > 0   # for: 5m
+```
+
+It is absent while the database does not answer. `dead`, `unknown` and `failed` count for 24 hours, then the alert ends
+by itself; `flow` still shows them.
+
+| `reason` | Means | Look at |
+|---|---|---|
+| `unclaimed` | due for 10 minutes, and nobody took it | Is a worker, job runner or executor for it running, and its feature on? After `stop writes`, jobs wait too |
+| `lease_lost` | taken, and its lease ended 10 minutes ago | the same: no other Pod took it over |
+| `dead` | a delivery failed on every try | `last_error`; "A finished job whose feature is off" above revives one |
+| `unknown` | an action, ticket or reply that may or may not have happened | check the target by hand before you repeat it |
+| `failed` | a run, job or reply failed and was not tried again | the error in `flow`, then ask again |
+
+To find the flows, as `moose_app`; then `flow <id>` where its thread is:
+
+```sql
+SELECT flow_id, kind, last_error FROM inbox_events WHERE state = 'dead' AND changed_at > now() - interval '1 day';
+SELECT flow_id, route FROM runs WHERE state = 'failed' AND ended_at > now() - interval '1 day';
+SELECT flow_id, kind, state, result->>'reason' FROM workspace_jobs WHERE state IN ('queued', 'running', 'failed') AND changed_at > now() - interval '1 day';
+SELECT flow_id, type, state FROM actions WHERE state IN ('approved', 'executing', 'unknown');
+SELECT flow_id, state, error FROM tickets WHERE state IN ('pending', 'creating', 'unknown');
+SELECT flow_id, state, error FROM reply_outbox WHERE state IN ('pending', 'sending', 'unknown', 'failed') AND changed_at > now() - interval '1 day';
+```
+
 ## When the database fails
 
 | | |

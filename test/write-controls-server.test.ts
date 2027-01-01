@@ -260,6 +260,11 @@ agents: { after-triage: ${follow('agent: triage, output.verdict: false_positive,
     await bot.mention("ask why it is slow", "7.0");
     for (const name of ["after-triage", "after-route"])
       await expect.poll(bot.metrics, { timeout: 20_000, message: bot.out().slice(-3000) }).toContain(`moose_agent_deliveries_total{agent="${name}",event="run.completed",outcome="done"} 1`);
+    // Where that stands, asked in its thread, or by a thread that nothing is known of.
+    await bot.mention("flow", "7.0");
+    await until(() => /chat\.postEphemeral.*event slack.task: done.*agent after-route: done/.test(bot.out()), bot.out);
+    await bot.mention("flow", "7.1");
+    await until(() => /chat\.postEphemeral.*I know of no flow/.test(bot.out()), bot.out);
     triageAnswer = undefined;
   }, 60_000);
 
@@ -322,5 +327,6 @@ agents: { waits: { description: d, packs: [guide], on: [{ event: run.completed, 
     // The task API shares the port and /api/v1/, and the port has metrics without agent runs.
     expect(await bot.tasks()).toBe(200);
     expect(await bot.metrics()).toContain("moose_db_schema_ready 1");
+    await expect.poll(bot.metrics).toContain('moose_flows_stuck{reason="dead"}');
   }, 60_000);
 });

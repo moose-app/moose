@@ -37,7 +37,7 @@ export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 /** `event`: an agent that an event started; it gets what its definition names, so no list of entries has it. */
 export type RunSource = (typeof RUN_SOURCES)[number] | "event";
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
-export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "triage-group", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "incident-record", "code-change", "action", "session"] as const;
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "triage-group", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "incident-record", "code-change", "action", "session", "flow"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */

@@ -167,7 +167,7 @@ Values are compared exactly, type included, and a field that the event lacks doe
 | Subject | the firing | none: each event counts for itself |
 
 - **Triage's way is accepted as it is:** a Pod lost in between may lose the event, or send a second one with a new key, which the rule for conclusions below makes harmless. Its observers are told side by side, and none waits for another. A shutdown waits for what is being sent, a route's or an agent's too, within `agent.drainSec`; then the tries end, and what may be lost is in the log.
-- **No conclusion, no event:** triage's first look sends none, also when the full run fails and the first look stays, and neither does a follow-up's answer, which so ends no wait. A run that ends `done` with nothing to post sends none either. With `reply: none` an agent's answer is for the record alone, and may be empty.
+- **No conclusion, no event:** triage's first look sends none, also when the full run fails and the first look stays, and neither does a follow-up's answer, which so ends no wait. A run that ends `done` with nothing to post sends none either. With `reply: none` an agent's answer is for the record alone, but there must be one: a run without text ends `failed`, which sends none.
 - **The event may come before the answer is in the thread:** it is stored with the result, and the reply goes out after. An agent that reads the thread needs `delayMinutes`.
 - **A route's or agent's event has no text.** It would have only structured output, and neither has a schema for that yet.
 - **A contradiction does not reach down a chain.** An agent's event names no subject of the alert before it. A run that was contradicted before its result was stored hands nothing on; once it has, a new conclusion of triage does not stop the agents that follow it.
@@ -202,18 +202,29 @@ Values are compared exactly, type included, and a field that the event lacks doe
 - **When two flows meet,** in one ticket or one incident, each keeps its id. The ticket has the flow that created it, and later events on it belong to that one. The other's action names the ticket, so the query shows both ways.
 - **In traces and the log** it is the attribute `moose.flow_id` on every span and line of a run, action or job. A flow is not one trace: it may take days, and a trace that long cannot be read or kept. It is no metric label and is not sent to other teams' agents.
 
-**Built:** the columns (with one on `a2a_tasks`, whose late answers outlive their event), with or without the session log, and the attribute. `inFlow` (`src/sessions/cause.ts`) sets the flow in the async context: the inbox worker for each event, and a poller for the record it works on. The stores read it there, so a caller passes nothing. A comment on a GitLab merge request that Moose opened, and a review of its new commits, take the flow of its job. A review of anyone else's new commits has a random id of its own, since no event is stored for them. In an incident or a burst, each alert's id is stored with it, and its triage, updates and notices about its incident have that id, whichever alert, button or Pod brings them about, also after a split; `triage` and `triage again` are a new triage in the flow of the message that asks. An extension that wakes a thread outside an event starts a flow of its own. Without an event, such as a button or a Slack request while `inbox.slack` is off, nothing else has an id. The query, and events about tickets, are not built.
+**Built:** the columns (with one on `a2a_tasks`, whose late answers outlive their event), with or without the session log, and the attribute. `inFlow` (`src/sessions/cause.ts`) sets the flow in the async context: the inbox worker for each event, and a poller for the record it works on. The stores read it there, so a caller passes nothing. A comment on a GitLab merge request that Moose opened, and a review of its new commits, take the flow of its job. A review of anyone else's new commits has a random id of its own, since no event is stored for them. In an incident or a burst, each alert's id is stored with it, and its triage, updates and notices about its incident have that id, whichever alert, button or Pod brings them about, also after a split; `triage` and `triage again` are a new triage in the flow of the message that asks. An extension that wakes a thread outside an event starts a flow of its own. Without an event, such as a button or a Slack request while `inbox.slack` is off, nothing else has an id. The query is `src/sessions/flows.ts`, used by `flow` in Slack and the metric. Events about tickets, and the console's page, are not built.
 
 **Where a flow stands** is asked of those tables, so nothing can disagree with them. For an id, or for the thread, ticket or merge request it touched, the answer lists each step in order: agent or type, state, since when, and what it waits for:
 
 | The step | Then the flow |
 |---|---|
-| a timer or an approval that is due later; a delivery or job queued for less than 10 minutes | waits, for a time, for named people or for a free slot |
-| a delivery or job that nobody has claimed for 10 minutes, or whose lease ended and was not taken over | **is stuck** |
-| a dead delivery; an action or ticket that is `unknown`; a failed run or job that nothing follows | **is stuck**, with the error |
+| a timer or an approval that is due later; a delivery or job due for less than 10 minutes, or behind another of its session that runs | waits, for a time, for named people or for a free slot |
+| an action that is `waiting`; a `pending` ticket; an open question to another team's agent | waits for its ticket, its next try, or the other team until the deadline |
+| a delivery, job, timer, `approved` action, ticket or reply that nobody has taken 10 minutes after it was due, or whose lease ended 10 minutes ago | **is stuck** |
+| a dead delivery; an action, ticket or reply that is `unknown`; a reply that `failed`; a failed run or job that nothing follows | **is stuck**, with the error |
 | every step ended, and none of the above | has ended |
 
-People ask with `@moose flow` in the thread, and the console shows the same. Both show a step only to those who may see its session; to others it is "a private step", with its state alone. `moose_flows_stuck{reason}` counts them for an alert. A flow can be asked about for as long as its rows are kept.
+- **Due** counts from `not_before`, so a delivery between two tries waits. The 10 minutes after a lease are so that a rollout raises nothing. An `approved` or `executing` action has 10 minutes in all, which is its lease.
+- **What follows a failure** is a later run for the same event, or a later job of the same kind in the same session; while the event is tried again, or the job's end is handled, it is not stuck yet. Another step of the flow does not clear it.
+
+People ask with `@moose flow` in the thread, or `flow` with an id, a ticket key or a merge request's link anywhere; the console is to show the same. Any other text that begins with "flow" is a request as before. The question itself is no step and no flow.
+
+**Who sees a step** is decided by the place where the question is asked, not by the asker's memberships, with the rule for what one place may be told of another (033 §2). The answer goes to the asker alone, since it mentions approvers.
+
+- A run that is ephemeral or used its asker's own data is private everywhere, with the event that started it. A ticket has no session: an action of its flow that asked for it decides. A job goes by its code's project and its thread. What code cannot place is private.
+- To others it is "a private step" with its state (waiting, running, stuck, ended), without a count. An id, a ticket or a merge request of which nothing may be shown is answered like one that is unknown. In a thread, flows that are private throughout are one line without an id.
+
+`moose_flows_stuck{reason}` counts the flows that have a stuck step, each once per reason (`unclaimed`, `lease_lost`, `dead`, `unknown`, `failed`). Every Pod exports the same total. The last three are final and count for 24 hours, so that an alert ends; the answer shows them for as long as the rows are kept.
 
 **Not subscriptions:** alert admission and the O2 panel answer a waiting caller, so they stay calls.
 
