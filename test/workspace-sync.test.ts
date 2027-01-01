@@ -511,6 +511,9 @@ describe("the sync's socket and run loop", () => {
     good.commit("one", "2026-12-20T10:00:00Z", ["a.txt", "one\n"]);
     good.push("origin", "main");
     const cfg = config(root, gitUrl, projects);
+    // From a run before this one, when the list was another.
+    mkdirSync(cfg.mirrors, { recursive: true });
+    writeFileSync(join(cfg.mirrors, ".synced"), "");
     const failures: string[] = [];
     const log = { ...quiet, error: (o: Record<string, unknown>, msg?: string) => void failures.push(`${String(o.repo)}: ${msg}: ${String(o.error)}`) };
     const stop = new AbortController();

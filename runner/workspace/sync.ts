@@ -321,6 +321,8 @@ export function createSync(o: SyncOptions): Sync {
   async function run(): Promise<void> {
     if (o.signal.aborted) return;
     await cleanMirrors(cfg.mirrors, log);
+    // What a run before this one has synced says nothing of this one's list and token.
+    await rm(join(cfg.mirrors, SYNCED_FILE), { force: true });
     if (o.signal.aborted) return;
     const server: Server = createServer(handler);
     await rm(cfg.sockets.sync, { force: true });
