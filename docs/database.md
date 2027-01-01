@@ -90,7 +90,7 @@ A review that new commits start has an id of its own, which no event has, unless
 
 [Agents that events start](agents.md) have a kind each, `agent:<name>`, and a worker of their own. A Pod claims only
 those of agents whose packs it has loaded. The table `agents` has when a Pod last had each in its configuration and its
-runs of the day; `agent_runs` the deliveries counted there.
+runs of the day; `agent_runs` the deliveries counted there, until they have ended.
 
 ```yaml
 config:
@@ -138,7 +138,8 @@ not triaged again. Without Redis, a Pod that restarts has no claim to share, so 
 - A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
 - A channel's replies go out up to ten at once, then about one a second (below).
 - When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
-  is told that triage is unavailable. One that an agent subscribes to is not acked either: sent again, only the agents get it.
+  is told that triage is unavailable. One that an agent subscribes to is not acked either: sent again, only the agents get it. With
+  more than one Pod and no Redis, another Pod may get it and triage the alert under that notice.
 - Inbox payloads hold the message text and are kept with the event.
 
 ## Identities and sessions

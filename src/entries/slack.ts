@@ -294,12 +294,6 @@ export function createSlack(
 
   const teamOf = (body: object, context: { teamId?: string }) => (body as { team_id?: string }).team_id ?? context.teamId ?? "";
 
-  /** Moose's own posts start no agent. Bolt drops its messages, but not their metadata events. */
-  const own = (event: object, context: { botId?: string; botUserId?: string }) => {
-    const e = event as { bot_id?: string; user?: string; user_id?: string };
-    return (!!e.bot_id && e.bot_id === context.botId) || (!!context.botUserId && (e.user ?? e.user_id) === context.botUserId);
-  };
-
   /** Stores the deliveries of an alert post to agents, apart from any triage of it. Stored again they change nothing. */
   const handOut = async (eventId: string, body: object, add: () => Promise<void>) => {
     try {
@@ -372,7 +366,7 @@ export function createSlack(
       // are no concern of triage.
       const inTriage = !!hooks && cfg.triage.channels.includes(alert.channel);
       if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts, botId: alert.botId }, "triage: slack event");
-      const forAgents = own(event, context) ? undefined : durable?.textForAgents(alert, teamOf(body, context));
+      const forAgents = durable?.textForAgents(alert, teamOf(body, context));
       if (durable?.on.triage && durable.expectsText(alert)) {
         // The post's metadata event may still arrive, and triage it: wait for it as onMessage does before saying not.
         await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context), !!forAgents), forAgents, cfg.triage.textAlerts.graceSec * 1000);
@@ -424,7 +418,8 @@ export function createSlack(
         log.warn({ ...via, channel: raw.channel_id, ts: raw.message_ts, issue: alertEventIssue(event) }, "triage: o2_alert event not read");
         return;
       }
-      const forAgents = own(event, context) ? undefined : durable?.alertForAgents(alert, teamOf(body, context));
+      // Also of Moose's own app, which O2 may post with: nothing that Moose itself posts has this event type.
+      const forAgents = durable?.alertForAgents(alert, teamOf(body, context));
       if (durable?.on.triage && (await durable.expects(alert))) {
         await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeAlert(alert, via, teamOf(body, context), !!forAgents), forAgents);
         return;

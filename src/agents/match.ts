@@ -25,6 +25,8 @@ export interface PostedEvent extends AgentEvent {
   channel: string;
   /** The thread it is about, where an agent replies. */
   threadTs: string;
+  /** `threadTs` may be a reply's: the thread is looked up before a run. */
+  maybeReply?: true;
   data: { [key: string]: Json };
   /** 1 from outside; one that a run caused is one deeper than the run's own. */
   depth: number;

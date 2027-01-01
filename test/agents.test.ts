@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { ZodError } from "zod";
@@ -46,6 +47,15 @@ describe("agents in the configuration", () => {
   it("changes nothing without agents", () => {
     expect(loadConfig(ENV, () => "")).not.toHaveProperty("agents");
     expect(problems("agents: {}")).toEqual([]);
+  });
+
+  it("accepts the commented example in config/moose.example.yaml", () => {
+    const lines = readFileSync("config/moose.example.yaml", "utf8").split("\n");
+    const from = lines.findIndex((l) => l.startsWith("# agents:"));
+    const length = lines.slice(from + 1).findIndex((l) => !l.startsWith("#  "));
+    const { agents } = parse(lines.slice(from, from + 1 + length).map((l) => l.slice(2)).join("\n")) as { agents: Obj };
+    expect(Object.keys(agents)).toEqual(["disk-notes"]);
+    expect(problems(stringify(config(agents, { skillPacks: { packs: ["pack-a", "disk-notes"] } })))).toEqual([]);
   });
 
   it("says what is not built yet of definitions that are right", () => {

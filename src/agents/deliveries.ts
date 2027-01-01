@@ -11,6 +11,7 @@ import { answerBlocks } from "../router/slack-blocks.js";
 import type { RunManager } from "../runs/manager.js";
 import type { DurableEntries } from "../entries/durable.js";
 import type { RunInput } from "../runs/types.js";
+import { attach } from "../sessions/attach.js";
 import { inFlow, SessionErased } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { SkillPackIndex } from "../skillpacks/index.js";
@@ -18,7 +19,7 @@ import { slackPlace } from "../sessions/places.js";
 import { startRun } from "../sessions/run.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { InboxEvent } from "../store/inbox.js";
-import { sessionKey } from "../store/sessions.js";
+import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { Notifier } from "../task.js";
 import { matches, type PostedEvent } from "./match.js";
 
@@ -44,7 +45,7 @@ const agentOf = (kind: string) => kind.slice(KIND.length);
 const inboxSession = (agent: string, event: PostedEvent, subject?: string) => `${deliveryKind(agent)}:${subject ?? event.key}`;
 
 type Agents = NonNullable<Config["agents"]>;
-type Payload = { event: PostedEvent; team: string; asked: { keys: string[] } };
+type Payload = { event: PostedEvent; team: string; asked: { keys: [string, ...string[]] } };
 type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "removed";
 
 const question = (reply: "none" | "thread") =>
@@ -62,6 +63,7 @@ export interface AgentDeliveriesOptions {
   runs: () => Pick<RunManager, "submit"> | undefined;
   notifier: () => Notifier;
   slack: () => Pick<SlackReader, "channel" | "thread"> | undefined;
+  sessions: Sessions;
   sessionLog?: SessionLog | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
 }
@@ -97,7 +99,7 @@ export class AgentDeliveries {
    * it belongs to, its thread's too. `stored`: the event's own id in the inbox; without one the first delivery stands for
    * it. Returns that id, if any.
    */
-  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: string[]; stored?: string | undefined }): Promise<string | undefined> {
+  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: [string, ...string[]]; stored?: string | undefined }): Promise<string | undefined> {
     let id = o.stored;
     const payload = { event, team: o.team, asked: { keys: o.keys } } satisfies Payload as unknown as Json;
     for (const name of this.matching(event)) {
@@ -130,11 +132,12 @@ export class AgentDeliveries {
   async run(e: InboxEvent): Promise<void> {
     const name = agentOf(e.kind);
     const a = this.agents[name]!;
-    const { event, team } = e.payload as unknown as Payload;
-    const { channel, threadTs } = event;
+    const { event, team, asked } = e.payload as unknown as Payload;
+    const { channel } = event;
     const end = (outcome: Outcome) => this.end(name, event.name, outcome, { event: event.key });
     if (!(await this.readable(channel))) return end("private_channel");
-    if (event.unless !== undefined && (await this.o.slack()!.thread(channel, threadTs))[0]?.metadata?.event_type === event.unless) return end("superseded");
+    if (event.unless !== undefined && (await this.o.slack()!.thread(channel, event.threadTs))[0]?.metadata?.event_type === event.unless) return end("superseded");
+    const threadTs = event.maybeReply ? await this.rootOf(event, team, asked.keys) : event.threadTs;
     if (!(await inboxRun.getStore()!.write((tx) => this.admit(tx, name, a.maxRunsPerDay, e.id)))) return end("over_limit");
 
     const runs = this.o.runs();
@@ -172,6 +175,18 @@ export class AgentDeliveries {
     }
   }
 
+  /** The thread that the event's message is in. Its session becomes the delivery's, unless it has one. */
+  private async rootOf({ channel, threadTs: ts }: PostedEvent, team: string, asked: Payload["asked"]["keys"]): Promise<string> {
+    const root = (await this.o.slack()!.thread(channel, ts))[0]?.threadTs ?? ts;
+    if (root === ts) return ts;
+    const keys: typeof asked = [...asked, sessionKey.slack(team, channel, root)];
+    await inboxRun.getStore()!.write(async (tx) => {
+      await this.o.sessionLog?.hold(tx, keys);
+      await attach(tx, this.o.sessions, keys);
+    });
+    return root;
+  }
+
   /** The thread's stored content was deleted while the delivery waited. */
   erased(e: InboxEvent): void {
     const { event } = e.payload as unknown as Payload;
@@ -188,7 +203,10 @@ export class AgentDeliveries {
     return poll("agents", SWEEP_MS, () => this.sweep(), this.o.log);
   }
 
-  /** Records this Pod's agents, loaded or not, then drops the deliveries of those that no Pod has had for a day. */
+  /**
+   * Records this Pod's agents, loaded or not, then drops the deliveries of those that no Pod has had for a day. Forgets
+   * which ended deliveries were counted: none is tried again.
+   */
   async sweep(): Promise<void> {
     const dropped = await this.o.db.transaction(async (tx) => {
       const db = pgTx(tx);
@@ -200,7 +218,12 @@ export class AgentDeliveries {
          GROUP BY e.kind, a.seen_at HAVING coalesce(a.seen_at, max(e.created_at)) <= clock_timestamp() - make_interval(hours => $3)`,
         [KIND, KIND.length + 1, GONE_HOURS],
       );
-      return rows.length ? this.o.inbox.drop(tx, rows.map((r) => r.kind), `dropped: no Pod has had this agent in its configuration for ${GONE_HOURS} hours`) : [];
+      const gone = rows.length ? await this.o.inbox.drop(tx, rows.map((r) => r.kind), `dropped: no Pod has had this agent in its configuration for ${GONE_HOURS} hours`) : [];
+      await db.query(
+        `DELETE FROM agent_runs WHERE delivery IN (
+           SELECT r.delivery FROM agent_runs r JOIN inbox_events e ON e.id = r.delivery WHERE e.state IN ('done', 'dead') FOR UPDATE OF r SKIP LOCKED)`,
+      );
+      return gone;
     });
     for (const e of dropped) inFlow(e, () => this.end(agentOf(e.kind), (e.payload as unknown as Payload).event.name, "removed", { delivery: e.id }));
   }

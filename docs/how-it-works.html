@@ -714,7 +714,7 @@ config:
 
     <section class="sub" id="pack-notes" aria-labelledby="pack-notes-h">
       <h3 id="pack-notes-h"><a class="anchor" href="#pack-notes">Good to know</a></h3>
-<p>Every loaded pack (except routine-only and step packs) appears in the pack list of every agent run, so runs from other routes or the O2 panel can read it with <code>read_skill</code>. Only the route's own runs get its full <code>SKILL.md</code> in the system prompt and may run its commands. To put it in the O2 panel too, add it to <code>agent.entries.o2</code>. A route's runs share the agent limits: 360 s, 30 steps, and the per-user hourly limit.</p>
+<p>Every loaded pack (except step packs and those that only routines or <code>agents</code> name) appears in the pack list of every agent run, so runs from other routes or the O2 panel can read it with <code>read_skill</code>. Only the route's own runs get its full <code>SKILL.md</code> in the system prompt and may run its commands. To put it in the O2 panel too, add it to <code>agent.entries.o2</code>. A route's runs share the agent limits: 360 s, 30 steps, and the per-user hourly limit.</p>
     </section>
   </section>
 

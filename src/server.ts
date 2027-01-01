@@ -283,7 +283,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
   const deliveries =
-    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessionLog, log });
+    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, log });
   let agentWorker: InboxWorker | undefined;
   let agentSweep: Poller | undefined;
 

@@ -29,6 +29,9 @@ agents:
   Posts in private channels count only with `slack.allowPrivateChannels`.
 - **One reply per alert:** the start is refused when two agents with `reply: thread` can get the same event, or one where
   triage replies.
+- **`alert.resolved`** comes once per firing and channel, and a reply goes to the alert's thread. Of a text it comes once per post.
+- **A pack that only agents name** is hidden from every other run, also if they could read it before. Add it to
+  `agent.entries` to share it.
 - **During a rollout** an alert that a Pod with the old configuration receives does not reach a new agent.
 - **Limits:** `agent.concurrency.subscribed` (default 2) runs at once per Pod, apart from `agent.concurrency.total`, and
   `agent.wallClockSec.event` (default 600) for each. Over `maxRunsPerDay` events are dropped; the first of a day is a warning

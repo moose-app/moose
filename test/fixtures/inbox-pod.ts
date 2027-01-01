@@ -83,6 +83,8 @@ export interface PodOptions {
   logged?: boolean;
   /** Private channels; the others are public. */
   privateChannels?: string[];
+  /** Slack's answer to what a channel is, instead. */
+  channelKind?: () => Promise<"public" | "private">;
   /** Before a run ends. */
   during?: (input: RunInput) => Promise<void>;
   /** `sessionLog.runs`. */
@@ -179,9 +181,9 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
 `);
 
   const slack = {
-    channel: async (id: string) => ({ id, name: id, kind: o.privateChannels?.includes(id) ? ("private" as const) : ("public" as const) }),
+    channel: async (id: string) => ({ id, name: id, kind: o.channelKind ? await o.channelKind() : o.privateChannels?.includes(id) ? ("private" as const) : ("public" as const) }),
     botWorkspace: async () => ({ teamId: "T1" }),
-    thread: async (channel: string, ts: string) => (await q<{ ts: string; metadata: { event_type: string } | null }>("SELECT ts, metadata FROM fake_slack WHERE channel = $1 AND ts = $2", [channel, ts])) as never,
+    thread: async (channel: string, ts: string) => (await q<{ ts: string; threadTs: string | null; metadata: { event_type: string } | null }>("SELECT ts, thread_ts AS \"threadTs\", metadata FROM fake_slack WHERE channel = $1 AND ts = $2", [channel, ts])) as never,
   };
   const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], sessions: new Sessions(), ...(o.runs && { runs: o.runs }) }) : undefined;
 
@@ -211,7 +213,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   const delivery = startDelivery({ db, outbox: new PgReplyOutbox(), senders: { slack: slackReplySender(api as unknown as ReplySlackApi, silent) }, sessions: new PgSessions(), holder: o.name, log: silent, leaseMs: 1500, laneGapMs: 0 });
   let triage: TriageService | undefined;
   const log = o.log ?? silent;
-  const deliveries = new AgentDeliveries({ cfg, db, inbox: new PgInbox(), runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slack, sessionLog, log });
+  const deliveries = new AgentDeliveries({ cfg, db, inbox: new PgInbox(), runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slack, sessions: new PgSessions(), sessionLog, log });
   const durable = createDurableEntries({ ...(o.agents && { agents: { deliveries, triage: cfg.triage } }), db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, sessionLog, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
   const routed: Task[] = [];
   let notifier: Notifier;

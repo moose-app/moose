@@ -1,9 +1,10 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { pino } from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PostedEvent } from "../src/agents/match.js";
 import { migrate } from "../src/db/migrate.js";
+import { PgSessions } from "../src/sessions/pg.js";
 import { loadConfig } from "../src/config/index.js";
 import { userPrompt } from "../src/runs/prompt.js";
 import type { RunInput } from "../src/runs/types.js";
@@ -35,12 +36,29 @@ describe("alert posts as events", () => {
     });
     expect(alertPosted({ ...ALERT, edited: true })).toBeUndefined();
     expect(alertPosted({ ...ALERT, refireCount: 1 })).toBeUndefined();
-    expect(alertPosted({ ...ALERT, status: "resolved", edited: true })).toMatchObject({ name: "alert.resolved", key: `alert.resolved:C1:${TS}` });
     expect(alertPosted({ ...ALERT, priority: null })!.data.alert).not.toHaveProperty("priority");
   });
 
+  it("is resolved once per firing and channel, whichever of its messages says so", () => {
+    const key = (over: object = {}) => alertPosted({ ...ALERT, status: "resolved", edited: true, ...over })!.key;
+    expect(alertPosted({ ...ALERT, status: "resolved", edited: true })).toMatchObject({ name: "alert.resolved", threadTs: TS, maybeReply: true });
+    expect(key({ ts: "1796549775.000009", refireCount: 2, edited: false })).toBe(key());
+    const others = [{}, { channel: "C2" }, { org: "o" }, { alertId: "a2" }, { groupKey: "h" }, { firingStartedAt: 1 }, { baseUrl: "https://two.example.com" }].map(key);
+    expect(new Set(others).size).toBe(others.length);
+    expect(key({ groupKey: "é".repeat(2048) }).length).toBeLessThan(200);
+  });
+
+  const cfg = (textAlerts: object) => ({ textAlerts: { enabled: true, bots: ["B9"], graceSec: 1, ...textAlerts }, platforms: [{ baseUrl: BASE, orgs: { default: "o2" } }] }) as never;
+
+  it("leaves no half of a secret at the cut", () => {
+    const secret = `ghp_${"a1B2".repeat(9)}`;
+    const m = { channel: "C1", ts: TS, botId: "B9", title: "T", text: `${"x ".repeat(7_990)}${secret} ${"y ".repeat(100)}`, links: [`${BASE}/web`], resolved: false, hasO2Metadata: false } as never;
+    const { text } = textPosted(cfg({}), m)!.data.alert as { text: string };
+    expect(text).toMatch(/… \(cut\)$/);
+    expect(text).not.toContain("ghp_");
+  });
+
   it("reads a text only as triage would", () => {
-    const cfg = (textAlerts: object) => ({ textAlerts: { enabled: true, bots: ["B9"], graceSec: 1, ...textAlerts }, platforms: [{ baseUrl: BASE, orgs: { default: "o2" } }] }) as never;
     const m = { channel: "C1", ts: TS, botId: "B9", title: "T", text: "x".repeat(20_000), links: [`${BASE}/web`], resolved: false, hasO2Metadata: false } as never;
     const e = textPosted(cfg({}), m)!;
     expect(e).toMatchObject({ name: "alert.posted", unless: "o2_alert", data: { alert: { identity: "text", org: "default", name: "T" } } });
@@ -271,11 +289,82 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     await expect.poll(() => ran(a, b).length).toBe(3);
   });
 
-  it("hands no event of Moose's own to an agent", async () => {
+  it("hands out an alert that O2 posts with Moose's own app, and nothing that Moose posts", async () => {
     const p = start({ agents: { one: agent() } });
-    await alert(p, "Ev1", TS, "C2", { top: { user_id: "UBOT1" } });
-    await alert(p, "Ev2", TS, "C2", { top: { user_id: undefined, bot_id: "B1" } });
+    const own = { user_id: "UBOT1", bot_id: "B1" };
+    await alert(p, "Ev1", TS, "C2", { top: { ...own, metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: "f" } } } });
+    const post = { type: "message", channel: "C2", ts: TS, bot_id: "B1", text: `*DiskFull* is firing <${BASE}/web|view>` };
+    await p.send("Ev2", { ...post, user: "UBOT1" });
+    await p.send("Ev3", { ...post, subtype: "bot_message" });
     expect(await deliveries()).toEqual([]);
+    await alert(p, "Ev4", TS, "C2", { top: own });
+    await until({ "agent:one": "done" });
+    expect(ran(p)).toEqual(["one"]);
+  });
+
+  const REPLY = "1796549775.000009";
+  /** O2 marks the alert's post and its reply on a re-fire resolved, here the reply first. */
+  const resolve = async (p: ReturnType<typeof pod>) => {
+    await sql("INSERT INTO fake_slack (ts, channel, thread_ts, text) VALUES ($1, 'C2', NULL, 'alert'), ($2, 'C2', $1, 're-fired')", [TS, REPLY]);
+    await alert(p, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1, top: { type: "message_metadata_updated" } });
+    await alert(p, "Ev2", TS, "C2", { status: "resolved", top: { type: "message_metadata_updated" } });
+  };
+  const RESOLVED = [{ event: "alert.resolved" }];
+  const keyed = (ts: string) => sql("SELECT session_id FROM session_keys WHERE key = $1", [`slack:T1:C2:${ts}`]);
+  const erase = async (p: ReturnType<typeof pod>, sessionId: string) =>
+    expect(await p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId, actor: "slack:U1", may: () => true, mayStop: () => true, event: randomUUID() }))).toHaveProperty("entries");
+
+  it("runs once for a recovery that two messages tell, in the alert's thread", async () => {
+    const p = start({ logged: true, agents: { one: agent({ on: RESOLVED, reply: "thread" }) } });
+    await resolve(p);
+    await until({ "agent:one": "done" });
+    await expect.poll(async () => (await posts()).slice(2)).toEqual([expect.objectContaining({ channel: "C2", thread_ts: TS })]);
+    await sleep(200);
+    expect(p.inputs.map((i) => (i.event as { thread: string }).thread)).toEqual([TS]);
+    expect(await deliveries()).toHaveLength(1);
+    expect((await sql("SELECT keys FROM runs"))[0].keys[0]).toBe(`slack:T1:C2:${TS}`);
+  });
+
+  it("puts a reply's run in the session of the alert's thread, also when only the reply was seen", async () => {
+    const p = start({ logged: true, agents: { one: agent({ on: RESOLVED }) } });
+    await sql("INSERT INTO fake_slack (ts, channel, thread_ts, text) VALUES ($1, 'C2', $2, 're-fired')", [REPLY, TS]);
+    await alert(p, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1 });
+    await until({ "agent:one": "done" });
+    expect(await keyed(TS)).toEqual(await keyed(REPLY));
+    expect(await sql("SELECT state FROM runs")).toEqual([{ state: "done" }]);
+  });
+
+  it("runs nothing for a thread whose content was deleted while the delivery waited", async () => {
+    const agents = { one: agent() };
+    const waits = start({ logged: true, agents, loaded: [] });
+    await alert(waits, "Ev1");
+    await erase(waits, (await keyed(TS))[0].session_id);
+    const p = start({ logged: true, agents });
+    await until({ "agent:one": "done" });
+    expect(p.inputs).toEqual([]);
+    expect(metric(p)).toEqual(['moose_agent_deliveries_total{agent="one",event="alert.posted",outcome="deleted"} 1']);
+  });
+
+  it("nor for a reply when that was the thread's, in a session of its own", async () => {
+    const agents = { one: agent({ on: RESOLVED }) };
+    const waits = start({ logged: true, agents, loaded: [] });
+    const thread = await waits.db.transaction((tx) => new PgSessions().resolve(tx, `slack:T1:C2:${TS}`));
+    await sql("INSERT INTO fake_slack (ts, channel, thread_ts, text) VALUES ($1, 'C2', $2, 're-fired')", [REPLY, TS]);
+    await alert(waits, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1 });
+    await erase(waits, thread.sessionId);
+    const p = start({ logged: true, agents });
+    await until({ "agent:one": "done" });
+    expect(p.inputs).toEqual([]);
+    expect(metric(p)).toEqual(['moose_agent_deliveries_total{agent="one",event="alert.resolved",outcome="deleted"} 1']);
+  });
+
+  it("forgets which deliveries it counted once they have ended", async () => {
+    const p = start({ agents: { one: agent() }, loaded: [] });
+    for (let i = 1; i <= 3; i++) await alert(p, `Ev${i}`, `1796549775.00001${i}`);
+    await sql("INSERT INTO agent_runs (delivery) SELECT id FROM inbox_events");
+    await sql("UPDATE inbox_events SET state = CASE dedupe_key WHEN 'alert.posted:C2:1796549775.000011:one' THEN 'done' WHEN 'alert.posted:C2:1796549775.000012:one' THEN 'dead' ELSE state END");
+    await p.deliveries.sweep();
+    expect(await sql("SELECT state FROM agent_runs JOIN inbox_events ON id = delivery")).toEqual([{ state: "queued" }]);
   });
 
   it("hands nothing out beyond depth 3, or to the agent whose run caused it", () => {
@@ -294,6 +383,19 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect(metric(p)).toEqual(['moose_agent_deliveries_total{agent="one",event="alert.posted",outcome="private_channel"} 1']);
     await alert(start({ ...o, allowPrivateChannels: true }), "Ev2");
     await until({ "agent:one": "done" });
+  });
+
+  it.each([
+    ["is slow", () => sleep(1_300)],
+    ["fails", async () => { throw new Error("slack is down"); }],
+  ] as const)("asks again before a run what the channel is when Slack %s at first", async (_, first) => {
+    let asked = 0;
+    const p = start({ agents: { one: agent() }, channelKind: async () => (asked++ || (await first()), "private") });
+    await alert(p, "Ev1");
+    expect(await deliveries()).toHaveLength(1);
+    await until({ "agent:one": "done" });
+    expect(p.inputs).toEqual([]);
+    expect(metric(p)).toEqual(['moose_agent_deliveries_total{agent="one",event="alert.posted",outcome="private_channel"} 1']);
   });
 
   it("reads a text alert, unless its metadata came after all", async () => {
