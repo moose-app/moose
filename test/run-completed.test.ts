@@ -4,7 +4,7 @@ import { pino } from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTicketType, type TicketParams } from "../src/actions/create-ticket.js";
 import { ActionService } from "../src/actions/service.js";
-import { acceptConclusion, ticketRun } from "../src/actions/ticket-tool.js";
+import { acceptTicket, ticketRun } from "../src/actions/ticket-tool.js";
 import type { ActionType } from "../src/actions/types.js";
 import { AGENT_TIMER } from "../src/agents/deliveries.js";
 import { actionsSchema } from "../src/config/actions.js";
@@ -262,7 +262,7 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
           if (tool) results.push(((await tool.execute("t1", { summary: "s", description: "d" })).content[0] as { text: string }).text);
         },
       });
-      const accept = acceptConclusion(p.deliveries);
+      const accept = acceptTicket(p.deliveries, [{ baseUrl: BASE, orgs: { default: "o2" } }]);
       const type = createTicketType({ agents: { filing: ticket }, accept: async (tx: Tx, params: TicketParams) => (gone ? "the conclusion it rests on no longer holds" : accept(tx, params)) } as never);
       service = new ActionService({ cfg: actionsSchema.parse({}), db: p.db, controls: new PgWriteControls([]), exemptions: undefined as never, catalog: undefined as never, cards: { post: async () => "1.0", update: async () => {}, notice: async () => {} }, groupMembers: async () => [], auditors: [], log, types: [type as ActionType], routes: { filing: { actions: { create_ticket: settings } } } });
       await alert(p);

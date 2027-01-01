@@ -6,7 +6,7 @@ import { isObj } from "../guardrails/tools.js";
 import type { CreateTicketSettings } from "../config/create-ticket.js";
 import type { CommandRun, RunInput } from "../runs/types.js";
 import type { Json } from "../store/index.js";
-import { proposeTicket, type TicketEvent, type TicketParams, type TicketProposal } from "./create-ticket.js";
+import { listed, proposeTicket, type TicketEvent, type TicketParams, type TicketProposal } from "./create-ticket.js";
 import type { ActionService } from "./service.js";
 import type { ActionType } from "./types.js";
 
@@ -15,11 +15,13 @@ import type { ActionType } from "./types.js";
 
 export const TICKET_TOOL = "propose_ticket";
 
-/** `accept` of `create_ticket`: the conclusion it rests on still matches, and nobody rated it as wrong. */
-export const acceptConclusion =
-  (deliveries: Pick<AgentDeliveries, "toActOn">): NonNullable<ActionType<TicketParams>["accept"]> =>
-  async (tx, p) =>
-    p.subject === undefined || (await deliveries.toActOn(tx, p.agent, p.subject)) ? undefined : "the conclusion it rests on no longer holds";
+/** `accept` of `create_ticket`: its alert's platform is still configured, and the conclusion it rests on still holds. */
+export const acceptTicket =
+  (deliveries: Pick<AgentDeliveries, "toActOn">, platforms: TicketProposal["platforms"]): NonNullable<ActionType<TicketParams>["accept"]> =>
+  async (tx, p) => {
+    if (p.alert && !listed(platforms, p.alert)) return "the alert's platform and org are not configured";
+    return p.subject === undefined || (await deliveries.toActOn(tx, p.agent, p.subject)) ? undefined : "the conclusion it rests on no longer holds";
+  };
 
 /** What code knows of the event. A triage that someone asked for on a thread without an alert (`request`) names none. */
 function ticketEvent({ key, data }: AgentRun["event"]): TicketEvent {
@@ -38,12 +40,18 @@ export interface TicketRunOptions {
 export function ticketRun(service: () => ActionService | undefined, o: TicketRunOptions, run: AgentRun): Pick<RunInput, "runTools" | "keep" | "commandRan"> {
   const settings = Object.hasOwn(o.agents, run.agent) ? o.agents[run.agent] : undefined;
   if (!settings) return {};
-  /** By call, in the order they ran. */
-  const commands = new Map<string, CommandRun>();
+  /** In the order they ran. A list: a gateway may give two calls one id. */
+  let commands: CommandRun[] = [];
+  /** By call, until `keep` has saved it. */
+  const unsaved = new Map<string, CommandRun>();
   let made = false;
   const tool = (part: RunPart): AgentTool<any> => {
-    made ||= (part.earlier ?? []).some((c) => c.name === TICKET_TOOL && c.kept !== undefined);
-    const reply = (text: string, isError = false, kept?: Json) => ({
+    for (const c of part.earlier ?? []) {
+      if (c.name !== TICKET_TOOL || !isObj(c.kept)) continue;
+      if (c.kept.overturned) run.overturned();
+      else made = true;
+    }
+    const reply = (text: string, isError = false, kept?: Json | undefined) => ({
       content: [{ type: "text" as const, text }],
       details: kept === undefined ? undefined : { [KEPT]: kept },
       ...(isError && { isError }),
@@ -78,7 +86,7 @@ export function ticketRun(service: () => ActionService | undefined, o: TicketRun
           subject: run.subject,
           summary: a.summary,
           description: a.description,
-          commands: [...commands.values()],
+          commands,
           channel: run.channel,
           threadTs: run.threadTs,
           runCall: part.runCall?.(toolCallId),
@@ -86,7 +94,8 @@ export function ticketRun(service: () => ActionService | undefined, o: TicketRun
         if (!p.ok) {
           if (p.overturned) run.overturned();
           o.log.info({ agent: run.agent, event: run.event.key, reason: p.message }, "ticket proposal refused");
-          return reply(p.message, true);
+          // Kept, so that a run that goes on still leaves its subject open.
+          return reply(p.message, true, p.overturned && { overturned: true });
         }
         made = true;
         const { state, id } = p.action;
@@ -98,10 +107,18 @@ export function ticketRun(service: () => ActionService | undefined, o: TicketRun
   };
   return {
     runTools: (part) => [tool(part)],
-    commandRan: (callId, command) => void commands.set(callId, command),
+    commandRan: (callId, command) => {
+      commands.push(command);
+      unsaved.set(callId, command);
+    },
     keep: {
-      save: (callId) => commands.get(callId) as Json | undefined,
-      restore: (saved) => saved.forEach((c, i) => commands.set(`earlier:${i}`, c as unknown as CommandRun)),
+      // Once: a later call with the same id must not save it again, as the latest.
+      save: (callId) => {
+        const command = unsaved.get(callId);
+        unsaved.delete(callId);
+        return command as Json | undefined;
+      },
+      restore: (saved) => void (commands = [...(saved as unknown as CommandRun[])]),
     },
   };
 }

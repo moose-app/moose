@@ -29,8 +29,10 @@ agents:
   applies with triage off too. The Slack app needs the `message_metadata_posted` and `message_metadata_updated` events.
   Posts in private channels count only with `slack.allowPrivateChannels`.
 - **Only alerts of `triage.platforms` start an agent,** also with triage off: list each platform by the `base_url` its alerts
-  carry, with the orgs (docs/design/006). Another's alert starts nothing, and nothing that would follow it:
-  `agent delivery dropped` with `outcome: unconfigured_platform` in the log names the agent.
+  carry, with the orgs (docs/design/006). Each org names a server of its own in `mcp.servers`, which cannot have `auth: requester`,
+  also with triage off and for an agent that uses none: two orgs cannot share one. Another's alert starts nothing, and nothing that would follow it:
+  `agent delivery dropped` with `outcome: unconfigured_platform` in the log names the agent. Both count Slack events, so one
+  that Slack sends again, or a further update of a resolved alert, counts again.
 - **One reply per alert:** the start is refused when two agents with `reply: thread` can get the same event, or one where
   triage replies.
 - **`alert.resolved`** comes once per firing and channel, and a reply goes to the alert's thread. Of a text it comes once per post.

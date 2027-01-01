@@ -32,7 +32,7 @@ export interface Subject {
   concludedLast?: Kept;
   /** There is a delivery: it waits, its run is under way, or it will be tried again. The caller clears it when it drops one. */
   waiting: boolean;
-  /** A run ended with a result, for good; the caller then also clears `waiting`. Not set by a run whose proposal was refused. */
+  /** A run ended with a result, for good; the caller then also clears `waiting`. Not set by a run whose proposal was refused for its conclusion. */
   ended: boolean;
 }
 

@@ -25,7 +25,7 @@ The product was renamed with no aliases. Before `helm upgrade` to the `deploy/he
 
 ## Upgrading: agents and `triage.platforms`
 
-An alert now starts an agent ([agents.md](agents.md)) only if `triage.platforms` lists its platform and org, also with triage off. Before, every agent without `actions` got alerts of any platform. Before the upgrade, list each platform and org that your agents are to hear, or their alerts start nothing, those already waiting included. Moose starts either way; [agents.md](agents.md#when-something-is-wrong) says what the log shows.
+An alert now starts an agent ([agents.md](agents.md)) only if `triage.platforms` lists its platform and org, also with triage off. Before, every agent without `actions` got alerts of any platform. Before the upgrade, list each platform and org that your agents are to hear, or their alerts start nothing, those already waiting included. Each org needs its own entry in `mcp.servers` (a URL and `allowTools`, not `auth: requester`), also with triage off and if no agent uses it; two orgs cannot share one, and a name that is not there stops the start. Without the list Moose starts; [agents.md](agents.md#when-something-is-wrong) says what the log shows.
 
 ## CI / deploy
 

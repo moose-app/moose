@@ -127,6 +127,15 @@ export class PgActions {
     return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE run_call = $1`, [runCall])).rows[0];
   }
 
+  /** The newest action of the route whose parameters contain `params`, but for one that failed or was voided. */
+  async proposed(tx: Tx, type: string, route: string, params: Json): Promise<Action | undefined> {
+    const { rows } = await pgTx(tx).query<Action>(
+      `SELECT ${COLUMNS} FROM actions WHERE type = $1 AND route = $2 AND params @> $3 AND state NOT IN ('void', 'failed') ORDER BY created_at DESC LIMIT 1`,
+      [type, route, JSON.stringify(params)],
+    );
+    return rows[0];
+  }
+
   /** Has the checks after it run (actions.verify). */
   async followUp(tx: Tx, id: string, alert: Json | null): Promise<void> {
     await pgTx(tx).query("INSERT INTO action_follow_ups (action_id, alert) VALUES ($1, $2) ON CONFLICT DO NOTHING", [id, alert === null ? null : JSON.stringify(alert)]);

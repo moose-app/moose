@@ -80,6 +80,7 @@ An agent with `actions.create_ticket` ([agents.md](agents.md), [design 034](desi
 database: { urlFromEnv: DATABASE_URL }
 inbox: { triage: true }
 jira: { baseUrl: https://jira.example.com, projects: [OPS] }     # and JIRA_API_TOKEN, on Cloud JIRA_EMAIL
+mcp: { servers: [{ name: alerts, url: "https://o2.example.com/mcp", allowTools: [SearchSQL] }] }   # one server for each org
 triage: { platforms: [{ baseUrl: https://o2.example.com, orgs: { default: alerts } }] }   # alerts from elsewhere start no such agent
 agents:
   noisy-rules:
@@ -107,14 +108,17 @@ A model gives the summary (at most 200 characters) and the description (2,000). 
 | `ask` | a card for the action's `approvers`, then as `auto` |
 | `auto` | queued without a person |
 
-- `requires` names a pack, its digest and the start of a command's arguments. The latest such command of the run must have exited with 0 and printed `{"check":"passed","event":"<event id>"}` as its last line; output that was cut does not count. It needs `workspace: command`, `sandbox.dataFiles` (the command reads the event from `event.json`), the pack in the agent's `packs` and `argv[0]` in its `sandbox.tools`.
+- `requires` names a pack, its digest and the start of a command's arguments. The latest such command of the run must have exited with 0 and printed `{"check":"passed","event":"<event id>"}` as its last line; output that was cut does not count, and a command that a lost Pod cut off counts as failed. It needs `workspace: command`, `sandbox.dataFiles` (the command reads the event from `event.json`), the pack in the agent's `packs` and `argv[0]` in its `sandbox.tools`.
 - The digest is in the log line `skill packs loaded`, and in the pack's directory `find -L . -type f ! -path '*/..*' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum | sha256sum` gives the same after `sha256:`, if no file name has a space. With another digest the agent is off and its events wait; review the pack, then change the configuration. A pack changed under a running Pod meets no `requires`. An executor with its own copy of the packs is not covered.
-- Code files a ticket only for an alert of a platform and org in `triage.platforms`, and only while the triage conclusion that started the run still holds and nobody rated it as wrong: checked when it is proposed, again after an approval and when it is queued. One proposal a run. A run started by a `triage again` on a thread without an alert names no alert, and files nothing.
+- Code files a ticket only for an alert of a platform and org in `triage.platforms`, and only while the triage conclusion that started the run still holds and nobody rated it as wrong: checked when it is proposed, again after an approval and when it is queued. A run started by a `triage again` on a thread without an alert names no alert, and files nothing.
+- One proposal a run, and one per agent, event and key: a retried run gets the first one back, whatever its words, with no second card, unless that one was voided or failed.
+- A proposal refused because the conclusion no longer holds leaves the wait open: a newer conclusion that matches starts the agent again. Any other refusal (a stop, `requires`, the text) ends it as an answer does, and `triage again` with the same conclusion does not start it again.
+- An event without an alert, such as `run.completed` of a route or a mention, names nothing a ticket could be about: every proposal is refused. The start does not refuse such a subscription.
 - `mode` is about the ticket alone: with `reply: thread` the agent still answers.
 - `moose_actions_total{type,mode,outcome}` counts the proposals: `proposed`, `existing`, `refused`. The log says why one was refused (`ticket proposal refused`).
 - One key gets one issue. While it is open, a further proposal adds a comment, at most one a day. Closed with a resolution of `again.fixedResolutions` over a day ago: a new issue that names the old one. Closed otherwise, gone or not visible (Jira answers 404, or 403 while it still answers who Moose is): nothing for `again.declinedDays` (90).
 - `maxPerDay` (default 1) counts the issues the agent asked for in the last 24 hours and those that wait; one it only joined counts for the agent that asked.
-- A `writes` stop holds an `auto` ticket until the resume, and an unreadable Jira until it answers: it does not expire. It is tried less often the longer it waits, so it may follow the resume by up to 15 minutes. An approved `ask` is tried each minute until it expires. To drop held ones, set the mode to `shadow`.
+- A `writes` stop holds an `auto` ticket until the resume, and an unreadable Jira until it answers: it does not expire. It is tried less often the longer it waits, so it may follow the resume by up to 15 minutes. An approved `ask` is tried each minute until it expires. To drop held ones that are still `approved`, an approved `ask` too, set the mode to `shadow`, restart, then resume. What is already `waiting` for Jira, issues and comments, is still filed: the mode is not read again.
 - A `writes` stop voids an approval given before it. What is already waiting for Jira, issues and comments, is held.
 - A stop scoped to `action=create_ticket` or `action=ticket` is the same stop: it holds all of the above and every other Jira write.
 - A change freeze holds no ticket, and nor does `stop actions` (the default level): its reply says so. Use `stop writes`.

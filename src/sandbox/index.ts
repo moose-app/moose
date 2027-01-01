@@ -5,7 +5,7 @@ import type { SkillPackIndex } from "../skillpacks/index.js";
 import { SkillExecutor } from "./exec.js";
 import { DisabledSandbox, LocalSandbox } from "./local.js";
 
-export { EXEC_TOOL, SkillExecutor, skillExecTool, type SkillExecutorOptions } from "./exec.js";
+export { commandLost, EXEC_TOOL, SkillExecutor, skillExecTool, type SkillExecutorOptions } from "./exec.js";
 export { EVENT_FILE, MAX_RUN_FILES_BYTES, RunFiles, withSaveAs } from "./files.js";
 export { DisabledSandbox, LocalSandbox, type LocalSandboxOptions } from "./local.js";
 export * from "./types.js";

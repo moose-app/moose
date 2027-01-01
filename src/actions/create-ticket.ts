@@ -30,8 +30,9 @@ const params = z.strictObject({
   about: z.string(),
   project: z.string(),
   labels: z.array(z.string()),
-  // The subject of the conclusion it rests on, for `accept`.
+  // For `accept`: the subject of the conclusion it rests on, and where its alert is from.
   subject: z.string().max(200).optional(),
+  alert: z.strictObject({ baseUrl: z.string(), org: z.string() }).optional(),
   summary: z.string().max(MAX_SUMMARY),
   description: z.string().max(MAX_DESCRIPTION),
 });
@@ -156,6 +157,8 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
     scope: () => ({ environment: "", production: false }),
     approvers: { from: "route" },
     unattended: true,
+    // A retried run words it anew: one per agent, event and key.
+    once: ({ event, about }) => ({ event, about }),
     ...(d.accept && { accept: d.accept }),
     card,
     run: { by: "queue", prepare },
@@ -190,7 +193,6 @@ export function unmet(requires: CreateTicketSettings["requires"], commands: read
     const what = `\`${r.argv.join(" ")}\` of the pack ${r.pack}`;
     const ran = commands.findLast((c) => c.pack === r.pack && r.argv.every((a, i) => c.argv[i] === a));
     if (!ran) return `${what} has not run`;
-    if (ran.digest !== r.digest) return `the pack ${r.pack} has changed since its check was reviewed`;
     const out = ran.stdout.trimEnd();
     let said: unknown;
     try {
@@ -199,6 +201,8 @@ export function unmet(requires: CreateTicketSettings["requires"], commands: read
       said = undefined;
     }
     const { check, event } = (said ?? {}) as { check?: unknown; event?: unknown };
+    // One that did not run to its end may have no digest.
+    if (ran.exitCode !== -1 && ran.digest !== r.digest) return `the pack ${r.pack} has changed since its check was reviewed`;
     if (ran.exitCode !== 0 || check !== "passed" || event !== eventId) return `${what} did not pass for this event`;
   }
   return undefined;
@@ -236,13 +240,17 @@ export interface TicketProposal {
   runCall?: string | undefined;
 }
 
+/** Whether the platforms list the alert's platform and org. */
+export const listed = (platforms: TicketProposal["platforms"], a: { baseUrl: string; org: string }): boolean =>
+  platforms.some((p) => p.baseUrl === a.baseUrl && Object.hasOwn(p.orgs, a.org));
+
 export async function proposeTicket(service: ActionService, o: TicketProposal): Promise<Proposed> {
   const refuse = (why: string): Proposed => {
     service.count(CREATE_TICKET, o.settings.mode, "refused");
     return { ok: false, message: `No proposal: ${why}.` };
   };
   const { alert } = o.event;
-  if (alert && !o.platforms.some((p) => p.baseUrl === alert.baseUrl && Object.hasOwn(p.orgs, alert.org))) return refuse("the alert's platform and org are not configured");
+  if (alert && !listed(o.platforms, alert)) return refuse("the alert's platform and org are not configured");
   const summary = redact(o.summary.replace(/\s+/g, " ").trim()).text;
   const description = redact(o.description.trim()).text;
   if (!summary || !description) return refuse("a ticket needs a summary and a description");
@@ -254,7 +262,7 @@ export async function proposeTicket(service: ActionService, o: TicketProposal): 
   // Where redaction changes it, a hash keeps two apart that differ only there.
   const shown = redact(key).text;
   const about = shown === key ? key : `${shown}#${hash(key).slice(0, 8)}`;
-  const p: TicketParams = { agent: o.agent, event: o.event.id, ...(o.subject !== undefined && { subject: o.subject }), about, project: o.settings.project, labels: o.settings.labels, summary, description };
+  const p: TicketParams = { agent: o.agent, event: o.event.id, ...(o.subject !== undefined && { subject: o.subject }), ...(alert && { alert: { baseUrl: alert.baseUrl, org: alert.org } }), about, project: o.settings.project, labels: o.settings.labels, summary, description };
   const over = factsText(card(p)).length - MAX_FACTS;
   if (over > 0) return refuse(`its text does not fit on a card: shorten the description by ${over} characters or more (\`<\`, \`>\` and \`&\` each count as several)`);
   return service.proposeAction({ type: CREATE_TICKET, params: p, route: o.agent, requester: o.agent, reason: summary, channel: o.channel, threadTs: o.threadTs, runCall: o.runCall });

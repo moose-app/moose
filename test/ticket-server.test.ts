@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { migrate } from "../src/db/migrate.js";
 import { startServer, type Shutdown } from "../src/server.js";
+import { loadSkillPacks } from "../src/skillpacks/index.js";
 import { fakeJira, TOKEN } from "./fixtures/fake-jira.js";
 
 // `actions.create_ticket` as the server builds it: an alert post, an agent run, an issue in Jira. Against a real
@@ -26,19 +27,34 @@ const freePort = async () => {
   return port;
 };
 
-/** Proposes a ticket, then answers. */
+const EVENT = "alert.posted:C2:1796549775.000001";
+
+/** Runs the pack's check, proposes a ticket, then answers. */
 const llm = () =>
   createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
-      const done = (JSON.parse(raw) as { messages: { role: string }[] }).messages.some((m) => m.role === "tool");
+      const turn = (JSON.parse(raw) as { messages: { role: string }[] }).messages.filter((m) => m.role === "tool").length;
+      const done = turn > 1;
+      const [name, args] = turn ? ["propose_ticket", { summary: "The rule is at fault", description: "It fires on nothing." }] : ["run_skill_command", { pack: "q", argv: ["replay", "check"] }];
       const delta = done
         ? { role: "assistant", content: "proposed" }
-        : { role: "assistant", tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "propose_ticket", arguments: JSON.stringify({ summary: "The rule is at fault", description: "It fires on nothing." }) } }] };
+        : { role: "assistant", tool_calls: [{ index: 0, id: `c${turn}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
       const chunk = (choices: object[], more = {}) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices, ...more })}\n\n`;
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end(chunk([{ index: 0, delta, finish_reason: null }]) + chunk([{ index: 0, delta: {}, finish_reason: done ? "stop" : "tool_calls" }], { usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }) + "data: [DONE]\n\n");
+    });
+  });
+
+/** The execution sandbox: every command passes its check of the event. */
+const executor = () =>
+  createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      const ran = raw && { id: (JSON.parse(raw) as { id: string }).id, exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: JSON.stringify({ check: "passed", event: EVENT }), stderr: "", truncated: { stdout: false, stderr: false }, egress: [] };
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ran || { exec: { available: true } }));
     });
   });
 
@@ -47,6 +63,7 @@ describe.skipIf(!admin)("create_ticket in the server", { timeout: 60_000 }, () =
   const url = Object.assign(new URL(admin ?? "postgres://x"), { pathname: `/${name}` }).href;
   const apiCall = WebClient.prototype.apiCall;
   const gateway = llm();
+  const sandbox = executor();
   let jira: Awaited<ReturnType<typeof fakeJira>>;
   let dir: string;
   let shutdown: Shutdown | undefined;
@@ -67,7 +84,8 @@ describe.skipIf(!admin)("create_ticket in the server", { timeout: 60_000 }, () =
     jira = await fakeJira("cloud");
     dir = await mkdtemp(path.join(tmpdir(), "moose-ticket-"));
     await mkdir(path.join(dir, "q"));
-    await writeFile(path.join(dir, "q", "SKILL.md"), "---\nname: q\ndescription: d\n---\nPropose a ticket.\n");
+    await writeFile(path.join(dir, "q", "SKILL.md"), "---\nname: q\ndescription: d\nsandbox: { tools: [replay] }\n---\nPropose a ticket.\n");
+    await new Promise<void>((r) => sandbox.listen(path.join(dir, "exec.sock"), r));
     WebClient.prototype.apiCall = async (method) =>
       ({ ok: true, user_id: "UBOT", bot_id: "BBOT", team_id: "T1", ts: "2.000001", channel: { id: "C2", name: "alerts", is_channel: true }, ...(method === "conversations.replies" && { messages: [{ ts: "1796549775.000001", text: "alert" }] }) }) as never;
   });
@@ -75,12 +93,14 @@ describe.skipIf(!admin)("create_ticket in the server", { timeout: 60_000 }, () =
     await shutdown?.("SIGTERM");
     WebClient.prototype.apiCall = apiCall;
     gateway.close();
+    sandbox.close();
     await jira?.close();
     if (dir) await rm(dir, { recursive: true });
     await adminSql(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
   });
 
-  it("files the ticket that an agent proposes on an alert, and counts the proposal", async () => {
+  it("files the ticket that an agent proposes on an alert after its required check, and counts the proposal", async () => {
+    const digest = (await loadSkillPacks({ dir, packs: ["q"], refs: {}, maxFileBytes: 1 << 20 })).index.get("q")!.digest;
     const [port, api, llmPort] = [await freePort(), await freePort(), await listen(gateway)];
     const cfg = loadConfig(
       { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", MOOSE_CONFIG: "c", DATABASE_URL: url, LLM_API_KEY: "k", JIRA_EMAIL: "bot@example.com", JIRA_API_TOKEN: TOKEN },
@@ -92,6 +112,7 @@ inbox: { triage: true }
 llm: { baseUrl: "http://127.0.0.1:${llmPort}/v1", model: m }
 jira: { baseUrl: "${jira.settings.baseUrl}", projects: [OPS] }
 skillPacks: { dir: "${dir}", packs: [q] }
+sandbox: { backend: local, socket: "${path.join(dir, "exec.sock")}", dataFiles: true }
 mcp: { servers: [{ name: o2, url: "http://o2.example.com/mcp", allowTools: [SearchSQL] }] }
 triage: { platforms: [{ baseUrl: "${BASE}", orgs: { default: o2 } }] }
 agents:
@@ -99,7 +120,8 @@ agents:
     description: d
     packs: [q]
     on: [{ event: alert.posted, channels: [C2] }]
-    actions: { create_ticket: { mode: auto, project: OPS, labels: [alert-rule] } }
+    workspace: command
+    actions: { create_ticket: { mode: auto, project: OPS, labels: [alert-rule], requires: [{ pack: q, digest: "${digest}", argv: [replay, check] }] } }
 `,
     );
     shutdown = await startServer({ cfg, log: pino({ level: "silent" }) });

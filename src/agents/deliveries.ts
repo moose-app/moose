@@ -416,7 +416,8 @@ export class AgentDeliveries {
       if (!given) throw new Stopped("overturned");
       return { s, given };
     };
-    // A refused proposal leaves the subject open: a newer conclusion that matches starts the wait again.
+    // A proposal refused for its conclusion leaves the subject open: a newer one that matches starts the wait again. Any
+    // other refusal ends it, as an answer does.
     let refused = false;
     const ending = async (tx: Tx) => {
       const { delivery: _, ...s } = (await check(tx)).s;

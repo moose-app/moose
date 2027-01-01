@@ -336,10 +336,10 @@ export class ActionService {
     };
     const lists = this.lists(fields);
     if (mode === "ask" && (!lists?.length || lists.some((l) => !l.length))) return refuse("no one in Slack could approve it");
-    return this.create(fields, undefined, mode, type.accept && ((tx) => type.accept!(tx, parsed.data)));
+    return this.create(fields, undefined, mode, type.accept && ((tx) => type.accept!(tx, parsed.data)), type.once?.(parsed.data));
   }
 
-  private async create(fields: NewAction, alert?: AlertRef, mode: Mode = "ask", accept?: (tx: Tx) => Promise<string | undefined>): Promise<Proposed> {
+  private async create(fields: NewAction, alert?: AlertRef, mode: Mode = "ask", accept?: (tx: Tx) => Promise<string | undefined>, once?: Record<string, string>): Promise<Proposed> {
     const { type, cluster, namespace, name, channel, requester, service } = fields;
     const runCall = fields.runCall ?? undefined;
     const threadTs = fields.threadTs ?? undefined;
@@ -356,6 +356,8 @@ export class ActionService {
       // A call made again after a lost Pod returns what it made the first time: nothing below may refuse it.
       const made = runCall ? await this.store.byRunCall(tx, runCall) : undefined;
       if (made) return { action: made, existing: true };
+      const same = once && (await this.store.proposed(tx, type, fields.route, once));
+      if (same) return { action: same, existing: true, answered: same.state !== "pending" };
       const gone = await accept?.(tx);
       if (gone) return { refused: gone, overturned: true as const };
       // A stop holds what nobody approves; \`shadow\` writes nothing.
@@ -389,7 +391,8 @@ export class ActionService {
     this.o.log.info({ actionId: made.action.id, type, route: made.action.route, requester, ...(cluster && { cluster, namespace, name }) }, "action proposed");
     if (made.voided) await this.show(made.voided);
     // \`shadow\` says nothing; the queue's worker posts the card of an \`auto\` action.
-    if (mode !== "ask") return { ok: true, action: made.action, existing: made.existing };
+    // Nor is a card posted for an earlier proposal that is past asking.
+    if (mode !== "ask" || ("answered" in made && made.answered)) return { ok: true, action: made.action, existing: made.existing };
     const posted = await this.post(made.action.id);
     if (posted === "failed" || posted === "never") return { ok: false, message: `I could not post the card of action \`${made.action.id}\`, so it is void. Ask again.` };
     return { ok: true, action: made.action, existing: made.existing, ...(posted === "posting" && { posting: true }) };
@@ -641,7 +644,10 @@ export class ActionService {
     const parsed = type.params.safeParse(a.params);
     if (!parsed.success) return drop("this version does not know its parameters");
     if (!this.mayPropose(a.route, a.type)) return drop(NO_LONGER);
-    if (!a.approver && (this.modeOf(a.route, type) !== "auto" || a.production)) return drop("it may no longer be done without a person");
+    const mode = this.modeOf(a.route, type);
+    // Also one that a person approved: `shadow` writes nothing.
+    if (mode === "shadow") return drop("its mode is shadow now");
+    if (!a.approver && (mode !== "auto" || a.production)) return drop("it may no longer be done without a person");
     if (a.approver) {
       const may = await this.mayAnswer(a.approver, a);
       if (may === false) return drop("its approver may no longer approve it");

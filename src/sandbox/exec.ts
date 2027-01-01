@@ -142,6 +142,16 @@ export class SkillExecutor {
 }
 
 /**
+ * `RunInput.commandRan` for a call of a lost Pod that is not made again: it may have run and failed, so an earlier pass
+ * must not stay the latest.
+ */
+export function commandLost(toolCallId: string, args: unknown, ran: RunInput["commandRan"]): void {
+  const { pack, argv } = (args ?? {}) as { pack?: unknown; argv?: unknown };
+  if (typeof pack !== "string" || !Array.isArray(argv)) return;
+  ran?.(toolCallId, { pack, digest: "", argv: argv.map((a) => redact(String(a)).text), exitCode: -1, stdout: "" });
+}
+
+/**
  * `run_skill_command` for one run: runs a command that one of the run's skill packs (`packs`) declares, in the
  * execution sandbox; the pack's declaration, not the model, sets network, credentials and limits. Undefined when
  * none of the packs can run anything, so the tool is not offered. With `runFiles`, the run's data files go along; `ran`

@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTicketType, proposeTicket, ticketKey, ticketSettled, unmet, CREATE_TICKET, type TicketParams, type TicketProposal } from "../src/actions/create-ticket.js";
 import { renderCard } from "../src/actions/card.js";
-import { ticketRun } from "../src/actions/ticket-tool.js";
+import { acceptTicket, ticketRun } from "../src/actions/ticket-tool.js";
 import type { CommandRun } from "../src/runs/types.js";
 import { checkRoutes, createActions } from "../src/actions/index.js";
 import { ActionService } from "../src/actions/service.js";
@@ -188,9 +188,11 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
   };
 
   let threads = 0;
+  /** A new event each time: the same one proposes once. */
+  let events = 0;
   const proposal = (over: Partial<TicketProposal> = {}): TicketProposal => {
     const agent = over.agent ?? "a";
-    return { agent, settings: agents[agent]!, platforms, event: { id: "E1", alert }, summary: "The rule is at fault", description: "It fires on nothing.", commands: [], channel: "C1", threadTs: `${++threads}.0`, ...over };
+    return { agent, settings: agents[agent]!, platforms, event: { id: `E${++events}`, alert }, summary: "The rule is at fault", description: "It fires on nothing.", commands: [], channel: "C1", threadTs: `${++threads}.0`, ...over };
   };
   const actions = () => sql("SELECT state, ticket_id FROM actions ORDER BY created_at");
   const states = async () => (await actions()).map((a) => a.state);
@@ -229,14 +231,15 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
 
   it("refuses an alert of an unknown platform, a missing check and a long text, and records nothing", async () => {
     agents.a = settings({ requires: [{ pack: "p", digest, argv: ["replay", "check"] }] });
-    const refused = async (over: Partial<TicketProposal>) => expect(await proposeTicket(pod().service, proposal(over))).toMatchObject({ ok: false });
+    const event = { id: "E1", alert };
+    const refused = async (over: Partial<TicketProposal>) => expect(await proposeTicket(pod().service, proposal({ event, ...over }))).toMatchObject({ ok: false });
     await refused({ commands: [] });
     await refused({ commands: [passed("E2")] });
     await refused({ commands: [passed("E1", { exitCode: 2 })] });
     await refused({ commands: [passed()], event: { id: "E1", alert: { ...alert, baseUrl: "https://evil.example.com" } } });
     await refused({ commands: [passed()], description: "x".repeat(2001) });
     expect(await states()).toEqual([]);
-    expect(await proposeTicket(pod().service, proposal({ commands: [passed()] }))).toMatchObject({ ok: true });
+    expect(await proposeTicket(pod().service, proposal({ event, commands: [passed()] }))).toMatchObject({ ok: true });
   });
 
   it("asks the approvers, and files only after their yes", async () => {
@@ -306,6 +309,36 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     await work();
     expect(await states()).toEqual(["void"]);
     expect(jira.writes).toBe(0);
+  });
+
+  it("files nothing that a person approved once the mode is shadow", async () => {
+    agents.a = settings({ mode: "ask", approvers: ["U0ALICE"] });
+    const p = await proposeTicket(pod().service, proposal());
+    if (!p.ok) throw new Error(p.message);
+    await pod().service.approve(p.action.id, p.action.paramsHash, "U0ALICE", "C1");
+    agents.a = settings({ mode: "shadow", approvers: ["U0ALICE"] });
+    await work();
+    expect(await states()).toEqual(["void"]);
+    expect(await details()).toContain("its mode is shadow now");
+    expect(jira.writes).toBe(0);
+  });
+
+  it("returns the first proposal for an event that is retried with other words, until that one is voided", async () => {
+    agents.a = settings({ mode: "ask", approvers: ["U0ALICE"] });
+    const event = { id: "E1", alert };
+    const propose = (summary: string) => proposeTicket(pod().service, proposal({ event, summary }));
+    const first = await propose("one");
+    if (!first.ok) throw new Error(first.message);
+    expect(await propose("two")).toMatchObject({ ok: true, existing: true, action: { id: first.action.id } });
+    await pod().service.reject(first.action.id, first.action.paramsHash, "U0ALICE", "C1");
+    const posted = cards.length;
+    expect(await propose("three")).toMatchObject({ ok: true, existing: true, action: { state: "rejected" } });
+    expect([cards.length, (await states()).length]).toEqual([posted, 1]);
+    await sql("UPDATE actions SET state = 'void'");
+    expect(await propose("four")).toMatchObject({ ok: true, existing: false });
+    // Another agent's and another event's are their own.
+    expect(await proposeTicket(pod().service, proposal({ event, agent: "b" }))).toMatchObject({ ok: true, existing: false });
+    expect(await proposeTicket(pod().service, proposal())).toMatchObject({ ok: true, existing: false });
   });
 
   it("gives one ticket for two proposals at once, and both learn of it", async () => {
@@ -681,6 +714,48 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
       'moose_actions_total{type="create_ticket",mode="shadow",outcome="refused"} 5',
       'moose_actions_total{type="create_ticket",mode="shadow",outcome="proposed"} 1',
     ]);
+  });
+
+  it("counts commands in the order they ran, whatever their call ids", async () => {
+    agents.a = settings({ mode: "shadow", requires: [{ pack: "p", digest, argv: ["replay", "check"] }] });
+    const run = { agent: "a", event: { key: "E1", data: { alert: { identity: "o2", url: alert.baseUrl, org: "prod", name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => {} };
+    const of = () => ticketRun(() => pod().service, { agents, platforms, log: { info: () => {} } }, run);
+    const first = of();
+    const saved: unknown[] = [];
+    const ran = (id: string, command?: CommandRun) => {
+      if (command) first.commandRan!(id, command);
+      const kept = first.keep!.save(id);
+      if (kept) saved.push(kept);
+    };
+    ran("call_0", passed("E1", { argv: ["other"] }));
+    ran("call_1", passed("E1"));
+    ran("call_0", passed("E1", { exitCode: 1 }));
+    // Another tool's call with the id of the passed one saves nothing.
+    ran("call_1");
+    expect(saved).toHaveLength(3);
+    const second = of();
+    second.keep!.restore(saved as never);
+    for (const r of [first, second]) expect(await r.runTools!({ softDeadline: 0 })[0]!.execute("t1", { summary: "s", description: "d" })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("did not pass") }] });
+  });
+
+  it("says again that its conclusion was overturned when the run goes on", () => {
+    let overturned = 0;
+    const run = { agent: "a", event: { key: "E1", data: {} } as never, channel: "C1", threadTs: "9.0", overturned: () => void overturned++ };
+    const earlier = [{ name: "propose_ticket", args: {}, isError: true, kept: { overturned: true } }];
+    ticketRun(() => undefined, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0, earlier });
+    expect(overturned).toBe(1);
+  });
+
+  it("keeps where its alert is from, and accepts only while that is configured", async () => {
+    agents.a = settings({ mode: "shadow" });
+    await proposeTicket(pod().service, proposal());
+    const [{ params }] = await sql("SELECT params FROM actions");
+    expect(params.alert).toEqual({ baseUrl: alert.baseUrl, org: "prod" });
+    const deliveries = { toActOn: async () => ({}) as never };
+    const why = (of: TicketProposal["platforms"]) => acceptTicket(deliveries, of)(undefined as never, params);
+    expect(await why(platforms)).toBeUndefined();
+    expect(await why([])).toContain("not configured");
+    expect(await why([{ baseUrl: alert.baseUrl, orgs: { stage: "o2" } }])).toContain("not configured");
   });
 
   it("names no alert for a triage that someone asked for on a thread", async () => {

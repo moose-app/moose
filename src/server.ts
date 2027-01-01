@@ -3,7 +3,7 @@ import { webApi } from "@slack/bolt";
 import type { Logger } from "pino";
 import { createActions, type ActionService, type ActionSlack } from "./actions/index.js";
 import { CREATE_TICKET, createTicketType, ticketSettled } from "./actions/create-ticket.js";
-import { acceptConclusion, ticketRun } from "./actions/ticket-tool.js";
+import { acceptTicket, ticketRun } from "./actions/ticket-tool.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import { AGENT_TIMER, AgentDeliveries } from "./agents/deliveries.js";
 import { subjectRecords } from "./agents/subjects.js";
@@ -410,7 +410,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     writeControls,
     catalog,
     ...(filing && {
-      types: [createTicketType({ db: database!, tickets: issues!, jira: jira!, outbox: new PgReplyOutbox(), agents: ticketAgents, accept: acceptConclusion(deliveries!) })],
+      types: [createTicketType({ db: database!, tickets: issues!, jira: jira!, outbox: new PgReplyOutbox(), agents: ticketAgents, accept: acceptTicket(deliveries!, cfg.triage.platforms) })],
       agents: Object.fromEntries(Object.entries(ticketAgents).map(([name, s]) => [name, { actions: { [CREATE_TICKET]: { mode: s.mode, approvers: s.approvers } } }])),
     }),
     slack: () => slackEntry.app.client as unknown as ActionSlack,
