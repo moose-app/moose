@@ -26,6 +26,8 @@ export interface NewTimer {
 export interface Timer extends NewTimer {
   id: string;
   state: "pending" | "fired" | "expired" | "cancelled";
+  /** The flow it was scheduled in, if any; its event's too. */
+  flowId?: string;
 }
 
 export interface Timers {

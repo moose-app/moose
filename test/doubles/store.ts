@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseUnavailable, inTransaction, Tx, type Transactor } from "../../src/db/tx.js";
+import { flow } from "../../src/sessions/cause.js";
 import { LeaseLost, type Json } from "../../src/store/index.js";
 import type { Inbox, InboxEvent, NewEvent, SessionLease } from "../../src/store/inbox.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type NewJob, type WorkspaceJobs } from "../../src/store/jobs.js";
@@ -57,6 +58,8 @@ export class MemoryDatabase implements Transactor {
 /** What a JSON column gives back, and a copy the caller cannot change the store through. */
 const stored = <T extends Json>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
+const inThisFlow = () => ({ ...(flow.getStore() && { flowId: flow.getStore()! }) });
+
 type EventRow = Omit<InboxEvent, "waitedMs"> & { state: "queued" | "claimed" | "done" | "dead"; notBefore?: number; epoch?: number };
 type LeaseRow = { epoch: number; held: boolean; expiresAt: number };
 
@@ -74,7 +77,8 @@ export class MemoryInbox implements Inbox {
     const found = [...this.events.values()].find((r) => r.source === e.source && r.dedupeKey === e.dedupeKey);
     if (found) return { id: found.id, duplicate: true };
     const id = randomUUID();
-    this.events.set(id, { ...e, payload: stored(e.payload), id, state: "queued", attempts: 0, createdAt: new Date() });
+    const flowId = flow.getStore() === undefined ? id : flow.getStore();
+    this.events.set(id, { ...e, payload: stored(e.payload), id, state: "queued", attempts: 0, createdAt: new Date(), ...(flowId && { flowId }) });
     return { id, duplicate: false };
   }
 
@@ -308,7 +312,7 @@ export class MemoryTimers implements Timers {
     if (found) return { id: found.id, duplicate: true };
     if ((await this.pending(tx, t.sessionId)).length >= MAX_PENDING_TIMERS) throw new TimerLimit(t.sessionId);
     const id = randomUUID();
-    this.rows.set(id, { ...t, dueAt: new Date(t.dueAt), data: stored(t.data), id, state: "pending" });
+    this.rows.set(id, { ...t, dueAt: new Date(t.dueAt), data: stored(t.data), id, state: "pending", ...inThisFlow() });
     return { id, duplicate: false };
   }
 
@@ -356,7 +360,7 @@ export class MemoryWorkspaceJobs implements WorkspaceJobs {
     const busy = all.find((r) => active(r) && r.sessionId === j.sessionId && r.kind === j.kind);
     if (busy) throw new JobActive(busy.id);
     const id = randomUUID();
-    this.rows.set(id, { ...j, spec: stored(j.spec), id, state: "queued", attempts: 0, createdAt: new Date(), epoch: 0, expiresAt: 0 });
+    this.rows.set(id, { ...j, spec: stored(j.spec), id, state: "queued", attempts: 0, createdAt: new Date(), epoch: 0, expiresAt: 0, ...inThisFlow() });
     return { id, duplicate: false };
   }
 

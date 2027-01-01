@@ -1,6 +1,6 @@
 import { pgTx } from "../db/index.js";
 import { jsonb } from "../db/json.js";
-import { SessionErased } from "../sessions/cause.js";
+import { flow, SessionErased } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
@@ -15,7 +15,7 @@ export interface JobStore extends WorkspaceJobs {
   seen(tx: Tx, runnerId: string): Promise<void>;
 }
 
-const COLUMNS = "id, idempotency_key, session_id, kind, spec, state, attempts, runner_id, result, result IS NOT NULL AS has_result, created_at";
+const COLUMNS = "id, idempotency_key, session_id, kind, spec, state, attempts, runner_id, result, result IS NOT NULL AS has_result, created_at, flow_id";
 /** An id that is no UUID would fail the statement and abort the caller's transaction. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,6 +31,7 @@ interface Row {
   result: Json;
   has_result: boolean;
   created_at: Date;
+  flow_id: string | null;
 }
 
 const jobOf = (r: Row): Job => ({
@@ -45,6 +46,7 @@ const jobOf = (r: Row): Job => ({
   ...(r.runner_id !== null && { runnerId: r.runner_id }),
   // A JSON null result and no result both read as null.
   ...(r.has_result && { result: r.result }),
+  ...(r.flow_id !== null && { flowId: r.flow_id }),
 });
 
 export class PgWorkspaceJobs implements JobStore {
@@ -58,8 +60,8 @@ export class PgWorkspaceJobs implements JobStore {
     for (let attempt = 0; attempt < 2; attempt++) {
       // ON CONFLICT covers the key and the active job alike, also against a transaction not yet committed.
       const added = await db.query<{ id: string }>(
-        "INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
-        [job.idempotencyKey, job.sessionId, job.kind, jsonb(job.spec)],
+        "INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING id",
+        [job.idempotencyKey, job.sessionId, job.kind, jsonb(job.spec), flow.getStore() ?? null],
       );
       if (added.rows[0]) return { id: added.rows[0].id, duplicate: false };
       const same = await db.query<{ id: string }>("SELECT id FROM workspace_jobs WHERE idempotency_key = $1", [job.idempotencyKey]);

@@ -23,6 +23,22 @@ export function withoutEvent<T>(work: () => Promise<T>): Promise<T> {
   return cause.run(rest, work);
 }
 
+/**
+ * The id of the flow that is being handled: its first event's (docs/design/034-platform-boundaries.md §4). Apart from
+ * `cause`, which work may drop or replace while its flow stays. Undefined: nothing is being handled, so an event stored
+ * now starts a flow. Null: what is handled has none, and neither gets what it stores. For no model and nobody outside.
+ */
+export const flow = new AsyncLocalStorage<string | null>();
+
+/** Runs `work` in the flow of a stored record: an event, a job, an action, a timer. What it stores takes that id. */
+export const inFlow = <T>(of: { flowId?: string | null | undefined }, work: () => T): T => flow.run(of.flowId ?? null, work);
+
+/** On each log line and span. */
+export function flowAttribute(): { "moose.flow_id"?: string } {
+  const id = flow.getStore();
+  return id ? { "moose.flow_id": id } : {};
+}
+
 /** What was asked has been deleted with its session: it is not to be worked on. */
 export class SessionErased extends Error {
   constructor() {

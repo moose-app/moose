@@ -20,6 +20,8 @@ export interface InboxEvent extends NewEvent {
   /** Its age at this claim, by the store's clock. */
   waitedMs: number;
   lastError?: string;
+  /** Absent on an event stored by a version without it. */
+  flowId?: string;
 }
 
 export interface SessionLease {
@@ -32,7 +34,10 @@ export interface SessionLease {
  * left claimed by an earlier holder back in the queue.
  */
 export interface Inbox {
-  /** Stores an event; one already there (same source and dedupe key) changes nothing and returns `duplicate`. */
+  /**
+   * Stores an event; one already there (same source and dedupe key) changes nothing and returns `duplicate`. It has the
+   * flow that is being handled (`inFlow`), or starts one with its own id.
+   */
   add(tx: Tx, event: NewEvent): Promise<{ id: string; duplicate: boolean }>;
 
   /**
