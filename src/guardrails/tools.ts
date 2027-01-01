@@ -306,6 +306,8 @@ export class McpGuard {
 const DAY_US = 86_400 * 1e6;
 const PAST_WINDOW_DAYS = 30;
 export const PAST_WINDOW_NOTE = "\n\n[No rows.";
+/** The whole note, where the guard puts it: at the end. A result's data can hold {@link PAST_WINDOW_NOTE} anywhere. */
+export const PAST_WINDOW_TAIL = /\n\n\[No rows\. This query's window ended \d{1,9} days ago; the current time is \d{1,20} microseconds since the epoch\.\]$/;
 
 /** A SearchSQL `request_body` sent as a JSON string, often without its last `}`, parsed; else `args` itself. */
 export function repairArgs(tool: string, args: Obj): Obj {

@@ -488,6 +488,11 @@ const fileSchema = z.object({
       // Longest wait for a slot; then the call fails as busy without running. The command's own deadline starts
       // only when it is sent.
       queueTimeoutSec: z.number().positive().max(3600).default(30),
+      // Read tools (MCP) take `save_as`, and run_skill_command takes `files` (docs/design/034 §6).
+      dataFiles: z.boolean().default(false),
+    })
+    .superRefine((s, ctx) => {
+      if (s.dataFiles && s.backend === "none") ctx.addIssue({ code: "custom", path: ["dataFiles"], message: "needs sandbox.backend local" });
     })
     .prefault({}),
   // The OpenObserve AI assistant entry (docs/design/002-o2-gateway-contract.md): O2 forwards each chat turn here and

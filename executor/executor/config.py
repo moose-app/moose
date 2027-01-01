@@ -45,7 +45,8 @@ class Config:
     # --disable-userns); refuse execution instead of falling back.
     require_procfs: bool = False
     max_concurrency: int = 4
-    max_request_bytes: int = 8 * 1024 * 1024
+    # 4 MiB of files that are JSON can double as JSON in the body, next to stdin.
+    max_request_bytes: int = 16 * 1024 * 1024
     max_output_bytes: int = 1024 * 1024
     defaults: Limits = field(default_factory=lambda: Limits(cpu=1.0, mem_mib=512, timeout_sec=60.0))
     maxima: Limits = field(default_factory=lambda: Limits(cpu=4.0, mem_mib=4096, timeout_sec=300.0))

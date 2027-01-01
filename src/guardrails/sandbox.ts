@@ -22,7 +22,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const MAX_ARGV = 256;
 const MAX_ARG_BYTES = 8192;
 const MAX_STDIN_BYTES = 1024 * 1024;
-const MAX_FILES_BYTES = 4 * 1024 * 1024;
+export const MAX_FILES_BYTES = 4 * 1024 * 1024;
 
 const deny = (rule: string, reason: string): ExecDecision => ({ ok: false, rule, reason });
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");

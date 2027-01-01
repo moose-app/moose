@@ -2,7 +2,7 @@ import { Agent, runToolCall, type AgentEvent, type AgentMessage, type AgentTool,
 import { getCurrentTools, type AssistantMessage, type ToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { context as otelContext, trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
-import { agentChatRequest, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
+import { agentChatRequest, codeResult, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
 import { mayRepeat, type RunPart } from "../agent/parts.js";
 import { isBudgetExceeded } from "../llm/breaker.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
@@ -387,7 +387,7 @@ export class PiAgentRunner implements AgentRunner {
         case "tool_execution_end": {
           // Rejected by pi's argument check or by the schema validator: either way an attempt.
           if (ev.toolName === SUBMIT_TOOL && ev.isError) invalidSubmits++;
-          const output = toolOutput(ev.result);
+          const output = toolOutput(codeResult(ev.result));
           const args = executedArgs(ev.result);
           const data = resultData(ev.result);
           ctx.observer.toolEnd?.({

@@ -97,6 +97,11 @@ export interface RunInput {
   /** Page context (O2: stream, SQL, time range, org) or alert labels. Untrusted. */
   context?: Record<string, unknown>;
   /**
+   * The event that started the run. With `sandbox.dataFiles` every `run_skill_command` of the run finds it as
+   * /work/event.json (docs/design/034-platform-boundaries.md §6). Set by the entry's code, never from model text.
+   */
+  event?: unknown;
+  /**
    * Skill packs in the system prompt; default: agent.entries[source]. They are also the packs the run may execute
    * commands through (their `sandbox` hosts and credentials), so set them from configuration, never from a request.
    */

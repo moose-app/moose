@@ -174,7 +174,7 @@ describe("SkillExecutor", () => {
 
   it("is off by default: backend none refuses every execution and offers no tool", async () => {
     const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" });
-    expect(cfg.sandbox).toEqual({ backend: "none", socket: "/run/executor/exec.sock", maxConcurrency: 4, queueTimeoutSec: 30 });
+    expect(cfg.sandbox).toEqual({ backend: "none", socket: "/run/executor/exec.sock", maxConcurrency: 4, queueTimeoutSec: 30, dataFiles: false });
     const { lines, log } = memLog();
     const ex = createSkillExecutor(cfg, index, log);
     expect(ex.enabled).toBe(false);

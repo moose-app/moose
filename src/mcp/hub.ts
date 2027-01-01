@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
-import { EXECUTED_ARGS, RESULT_DATA } from "../agent/executed.js";
+import { EXECUTED_ARGS, FULL_RESULT, RESULT_DATA, wantsFullResult } from "../agent/executed.js";
 import { repeatable } from "../agent/parts.js";
 import type { Config } from "../config/index.js";
 import { mcpToolName, type McpGuard } from "../guardrails/tools.js";
@@ -374,7 +374,7 @@ export class McpHub {
     // model's own arguments on tool events. `data` is what the entry needs of a result the model sees cut.
     return {
       content: [{ type: "text", text }],
-      details: { [EXECUTED_ARGS]: args, ...(data !== undefined && { [RESULT_DATA]: data }) },
+      details: { [EXECUTED_ARGS]: args, ...(data !== undefined && { [RESULT_DATA]: data }), ...(wantsFullResult(args) && { [FULL_RESULT]: resultText(res) }) },
       ...(res.isError && { isError: true }),
     };
   }
