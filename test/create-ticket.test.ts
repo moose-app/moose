@@ -329,6 +329,18 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     expect(await states()).toEqual(["failed", "failed"]);
   });
 
+  it("names the ticket in every action about it, also once it is filed", async () => {
+    await file();
+    await file();
+    await file();
+    close("Won't Do", 0);
+    await file();
+    const all = await actions();
+    expect(all.map((a) => a.state)).toEqual(["succeeded", "succeeded", "succeeded", "succeeded"]);
+    expect(new Set(all.map((a) => a.ticket_id))).toEqual(new Set([all[0]!.ticket_id]));
+    expect(all[0]!.ticket_id).toBeTruthy();
+  });
+
   it("gives agents with another `about` a ticket each", async () => {
     await file();
     await file({ agent: "b" });

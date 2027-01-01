@@ -210,11 +210,11 @@ Values are compared exactly, type included, and a field that the event lacks doe
 | The step | Then the flow |
 |---|---|
 | a timer or an approval that is due later; a delivery or job due for less than 10 minutes, or behind another of its session that runs | waits, for a time, for named people or for a free slot |
-| an `approved` action that a stop, a freeze, another action on its target or an unreadable user group holds | waits for its next try or until that ends; what held it is shown as "held earlier", since nothing records the end |
+| an `approved` action that a stop, a freeze, another action on its target or an unreadable user group holds, or that its queue has tried and not ended | waits for its next try or until that ends; what held it is shown as "held earlier", since nothing records the end |
 | an action that is `waiting`; a ticket that is `pending`, or `unknown` and still searched for; an open question to another team's agent | waits for its ticket, its next try, or the other team until the deadline |
 | a delivery, job, timer, `approved` action, ticket or reply that nobody has taken 10 minutes after it was due, or whose lease ended 10 minutes ago | **is stuck** |
 | a dead delivery; an action or reply that is `unknown`, or a ticket once Moose has stopped searching for it; a reply that `failed`; a failed run or job that nothing follows | **is stuck**, with the error |
-| every step ended, and none of the above | has ended |
+| every step ended, such as a `shadow` action, and none of the above | has ended |
 
 - **Due** counts from `not_before`, so a delivery between two tries waits. The 10 minutes after a lease are so that a rollout raises nothing. An `executing` action has 10 minutes in all, which is its lease. An `approved` one that waits in a queue, such as a ticket, is due at its next try: each try moves that, also while a stop holds it, so one that nobody takes after the resume is stuck at most 25 minutes later. Any other is due at its approval, or, while it is recorded as held, when it expires: nothing is stored when a freeze ends.
 - **What follows a failure** is a later run for the same event, or a later job of the same kind in the same session. A retry after a session merge is not seen, since its job has the other session: the failure counts until its 24 hours are over. While the event is tried again, or the job's end is handled, it is not stuck yet. Another step of the flow does not clear it.

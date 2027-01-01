@@ -100,24 +100,26 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
       if (ticket?.state === "pending" || ticket?.state === "creating" || (ticket?.state === "unknown" && !ticket.settled)) return { state: "waiting", ticketId: ticket.id, detail: "a ticket for this is being filed already" };
       if (ticket?.state === "created") {
         const known = ticket.issue!;
+        // The action names the ticket, so that `flow` finds both flows.
+        const done = (detail: string): Queued => ({ state: "succeeded", ticketId: ticket.id, detail });
         const old = known.key;
         const here = issue?.project === p.project;
         if (here && !issue.done) {
           const recent = key.commentedAt && Date.now() - key.commentedAt.getTime() < DAY_MS;
           await db.query("UPDATE ticket_keys SET declined_at = NULL, commented_at = $2 WHERE key_hash = $1", [id, recent ? key.commentedAt : new Date()]);
-          if (recent) return { state: "succeeded", detail: `${old} is open and had a comment within a day: nothing added` };
+          if (recent) return done(`${old} is open and had a comment within a day: nothing added`);
           const parts: JiraPart[] = [{ md: "Reported again (not reviewed):" }, { text: p.summary }, { text: p.description }];
           await d.outbox.add(tx, { idempotencyKey: `create_ticket:${actionId}`, sessionId: `ticket:${id}`, target: jiraTarget(known.id), body: { parts } as unknown as Json });
-          return { state: "succeeded", detail: `${old} is open: a comment is queued` };
+          return done(`${old} is open: a comment is queued`);
         }
         if (here && issue.resolution && s.again.fixedResolutions.includes(issue.resolution)) {
-          if (!issue.resolvedAt || Date.now() - issue.resolvedAt.getTime() < DAY_MS) return { state: "succeeded", detail: `${old} was fixed within a day: nothing done` };
+          if (!issue.resolvedAt || Date.now() - issue.resolvedAt.getTime() < DAY_MS) return done(`${old} was fixed within a day: nothing done`);
         } else {
           // Closed otherwise, deleted, moved or not visible: someone decided so.
           const since = key.declinedAt ?? new Date();
           await db.query("UPDATE ticket_keys SET declined_at = $2 WHERE key_hash = $1", [id, since]);
           const until = new Date(since.getTime() + s.again.declinedDays * DAY_MS);
-          if (Date.now() < until.getTime()) return { state: "succeeded", detail: `not filed: ${old} was closed or is gone, which holds until ${until.toISOString().slice(0, 10)}` };
+          if (Date.now() < until.getTime()) return done(`not filed: ${old} was closed or is gone, which holds until ${until.toISOString().slice(0, 10)}`);
         }
         generation++;
       }
