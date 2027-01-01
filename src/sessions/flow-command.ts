@@ -5,14 +5,17 @@ import type { Config } from "../config/index.js";
 import { esc } from "../integrations/mrkdwn.js";
 import { resolveRequesterIdentity, type SlackReader } from "../integrations/slack.js";
 import type { Task } from "../task.js";
-import { ARGUMENT, FlowQuery, REASONS, type Asked, type Flow, type FlowsOptions, type Reason, type Status, type Step, type Wait } from "./flows.js";
+import { threadOf } from "./commands.js";
+import { ARGUMENT, FlowQuery, REASONS, type Asked, type Flow, type Flows, type FlowsOptions, type Reason, type Status, type Step, type Wait } from "./flows.js";
+import type { Places } from "./places.js";
 
-// Slack `flow` and the metric `moose_flows_stuck` (docs/design/034-platform-boundaries.md §4). Code only, never the model.
+// Slack `flow`, the task API's read and the metric `moose_flows_stuck` (docs/design/034-platform-boundaries.md §4). Code only, never the model.
 
 export const FLOW_TRIGGERS = [`flow(?:\\s+(?:${ARGUMENT}))?`];
 export const FLOW_USAGE = "`flow` in a thread says what its events have set off and what that waits for; `flow <id>`, `flow <ticket key>` and `flow <merge request link>` work anywhere.";
 
 const COMMAND = new RegExp(`^\\s*flow(?:\\s+(${ARGUMENT}))?[\\s.!?]*$`, "i");
+const NAMED = new RegExp(`^(?:${ARGUMENT})$`, "i");
 const REFUSED = "Only company members can ask about flows: not guests, external or app accounts.";
 /** One text for all of these, so that it does not confirm a flow that the asker may not see. */
 const NONE = "I know of no flow for that. Either nothing of it is stored, or none of it is in a place whose content may be shown here.";
@@ -29,7 +32,7 @@ export interface FlowsConfig {
   github?: Pick<NonNullable<Config["github"]>, "webUrl"> | undefined;
 }
 
-export function createFlows(o: FlowsOptions & { cfg: FlowsConfig; log: Pick<Logger, "info" | "error"> }) {
+export function createFlows(o: FlowsOptions & { places: Pick<Places, "team">; cfg: FlowsConfig; log: Pick<Logger, "info" | "error"> }) {
   const query = new FlowQuery(o);
   let stuck: Record<Reason, number> | undefined;
   const poller = poll(
@@ -67,8 +70,20 @@ export function createFlows(o: FlowsOptions & { cfg: FlowsConfig; log: Pick<Logg
     }
   }
 
+  /** For the task API: as anyone in the company may read it, whoever asks. */
+  async function read(about: string): Promise<Flows | "unclear" | "no_workspace"> {
+    const asked = searched(about, o.cfg);
+    if (!asked) return "unclear";
+    const team = await o.places.team();
+    if (!team) return "no_workspace";
+    const { flows, more } = await query.find(asked, { team, company: true });
+    // `more` alone would tell that there is something.
+    return { flows: flows.map((f) => ({ ...f, steps: f.steps.map(unmentioned) })), more: more && flows.length > 0 };
+  }
+
   return {
     run,
+    read,
     stop: () => poller.stop(),
     /** As of the last minute; nothing while the database does not answer. */
     render: (): string[] =>
@@ -86,6 +101,25 @@ export function createFlows(o: FlowsOptions & { cfg: FlowsConfig; log: Pick<Logg
 export function askedFor(task: Pick<Task, "text" | "thread" | "reply">, cfg: Pick<FlowsConfig, "gitlab" | "github">): Asked | undefined {
   const about = COMMAND.exec(task.text)?.[1];
   if (!about) return task.thread && { thread: { channel: task.reply.channel, ts: task.thread.ts } };
+  return named(about, cfg);
+}
+
+/** What the task API is asked for, in plain text: an id, a ticket key, or the link of a merge request or a Slack thread. */
+export function searched(text: string, cfg: Pick<FlowsConfig, "gitlab" | "github">): Asked | undefined {
+  const about = text.trim();
+  const thread = threadOf(about);
+  if (thread) return { thread };
+  return linked(about, cfg) ?? (NAMED.test(about) ? named(about, cfg) : undefined);
+}
+
+/** Slack's markup for a person or a group says nothing outside Slack. */
+function unmentioned(s: Step): Step {
+  if (!s.waits?.people?.includes("<")) return s;
+  const { people: _, ...waits } = s.waits;
+  return { ...s, waits };
+}
+
+function named(about: string, cfg: Pick<FlowsConfig, "gitlab" | "github">): Asked | undefined {
   if (about.startsWith("<")) return linked(about.slice(1, -1).split("|")[0]!, cfg);
   return /^[0-9a-f]{8}-.*-.*-/i.test(about) ? { flow: about.toLowerCase() } : { ticket: about.toUpperCase() };
 }

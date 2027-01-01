@@ -451,6 +451,9 @@ where it is stuck. `flow <id>`, `flow <ticket key>` and `flow <merge request lin
 members only, answered to the sender alone. What may be shown depends on the channel where you ask: the rest is "a private
 step" with its state ([design 034 §4](design/034-platform-boundaries.md)). Agent runs are listed with
 `sessionLog.enabled` only: without it none is stored, and a request in Slack is "a private step" outside its channel.
+The console's page Flows, `/flows/<id>`, and `GET /api/v1/flows?about=` of the [task API](api/tasks.openapi.yaml) show
+the same to everyone who may use them, for an id, a ticket key, or the link of a merge request or a thread. They show
+what anyone in the company may read, whoever asks; a request in Slack without a stored run is always private there.
 `flow` is a built-in route name: a route or an agent of yours with that name stops the start, so rename it.
 
 `moose_flows_stuck{reason}` is the number of flows with a stuck step, read once a minute. A stuck row without a flow id

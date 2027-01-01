@@ -300,9 +300,9 @@ export class FlowQuery {
   /**
    * The flows that what is asked for belongs to, oldest first, as someone reads them in `at`. Only those of which a step
    * that answers the question is theirs to see: of any other nothing tells that it exists, unless it is asked about in
-   * its own thread, where all such are one entry without an id.
+   * its own thread, where all such are one entry without an id. `company`: read outside Slack, by anyone in the company.
    */
-  async find(asked: Asked, at: { team: string; channel: string }): Promise<Flows> {
+  async find(asked: Asked, at: { team: string } & ({ channel: string } | { company: true })): Promise<Flows> {
     const read = await this.o.db.transaction(async (tx) => {
       await pgTx(tx).query(NO_JIT);
       // The question being asked, in whatever words.
@@ -315,8 +315,8 @@ export class FlowQuery {
       return { refs, rows: rows.rows, more: rows.more || ids.length > MAX_FLOWS, ...(await this.about(tx, rows.rows)) };
     });
     const { team } = at;
-    const here = slackPlace(team, at.channel);
-    const to = await this.o.places.destination(here);
+    const here = "channel" in at ? slackPlace(team, at.channel) : undefined;
+    const to: Audience = here === undefined ? { kind: "org" } : await this.o.places.destination(here);
     const jobs = new Map(read.rows.filter((r) => r.table === "workspace_jobs").map((r) => [r.id, r]));
     const placesOf = (r: Row): string[] | undefined => this.placesOf(r, team, { jobs, subjects: read.subjects });
     // Only a run tells whether a request was ephemeral.
@@ -345,7 +345,7 @@ export class FlowQuery {
       const rows = read.rows.filter((r) => r.flow === id);
       const seen = rows.filter((r) => (r.table === "tickets" ? read.links.some((l) => l.ticket === r.id && l.flow === r.flow && open(linkPlace(l))) : mayRead(places.get(r))));
       if (!seen.some((r) => "flow" in asked || answers.has(`${r.table}:${r.id}`) || inThread(r))) {
-        if ("thread" in asked) for (const r of rows) unseen.add(statusOf(r));
+        if ("thread" in asked && here !== undefined) for (const r of rows) unseen.add(statusOf(r));
         continue;
       }
       // What is kept of a subject has its newest place: the error may be from another.
@@ -405,6 +405,8 @@ export class FlowQuery {
       await add("timers", `t.state = 'pending' AND t.data->'payload'->'event'->>'channel' = $1 AND t.data->'payload'->'event'->>'threadTs' = $2`, [channel, ts]);
       await add("runs", "t.keys && $1", [[key]]);
       await add("actions", "t.channel = $1 AND t.thread_ts = $2", [channel, ts]);
+      // The ticket's own row names no thread.
+      await add("tickets", "t.flow_id IS NULL AND t.id IN (SELECT a.ticket_id FROM actions a WHERE a.flow_id IS NULL AND a.channel = $1 AND a.thread_ts = $2)", [channel, ts]);
       await add("workspace_jobs", "t.session_id = ANY($1::uuid[])", [sessions]);
       await add("reply_outbox", "t.session_id = ANY($3) AND t.target->>'channel' = $1 AND t.target->>'threadTs' = $2", [channel, ts, sessions]);
       await add("a2a_tasks", "t.thread->>'channel' = $1 AND t.thread->>'threadTs' = $2", [channel, ts]);
@@ -491,7 +493,7 @@ export class FlowQuery {
       }
       case "reply_outbox": {
         const t = fields(r.target);
-        return t.kind === "slack" ? slack(t.channel, t.team) : this.requestPlace(t.kind, t.project, t.discussionId !== undefined);
+        return t.kind === "slack" ? slack(t.channel, t.team) : this.requestPlace(t.kind, t.project, t.discussionId !== undefined || r.state === "skipped");
       }
       case "timers":
       case "inbox_events": {
@@ -512,10 +514,10 @@ export class FlowQuery {
     }
   }
 
-  /** `members`: an answer in a discussion may be to an internal note, which GitLab alone has. */
+  /** `members`: an answer in a discussion, or one left out, may be to an internal note, which GitLab alone has. */
   private requestPlace(provider: unknown, project: unknown, members: boolean): string[] | undefined {
     if ((provider !== "gitlab" && provider !== "github") || typeof project !== "string") return undefined;
-    const place = this.o.jobPlace({ spec: { provider, project, iid: 1 } });
+    const place = this.o.jobPlace({ spec: { ...(provider === "github" && { provider }), project, iid: 1 } });
     return place === undefined ? undefined : [provider === "gitlab" && members ? membersOf(place) : place];
   }
 

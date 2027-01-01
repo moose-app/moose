@@ -534,7 +534,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Config validation has made sure callers come with the database.
   const tasksApi =
-    Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, log }) : undefined;
+    Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, flows: flows!, log }) : undefined;
   // The in-cluster port's APIs that need no agent run.
   const apiRoutes: Record<string, Route> = {
     ...(writeControls?.api && { [API_PREFIX]: writeControls.api }),
