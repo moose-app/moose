@@ -129,6 +129,14 @@ describe("the alert's rule after a restart", () => {
     expect((await check(sql, count(3), 6, alert, realGuard())).status).toBe("firing");
   });
 
+  it("judges no group whose label is redacted", async () => {
+    for (const [rule, data] of [[sql, count(0)], [promql, 0]] as const) {
+      const got = await check(rule, data, 10, { ...alert, groups: [{ pod: "x" }, { pod: "[REDACTED]", namespace: "ops" }] });
+      expect(got).toMatchObject({ status: "unknown", detail: expect.stringContaining("redacted") });
+      expect(got.asked).toEqual([]);
+    }
+  });
+
   it("reads a group's answer however many rows the rule matches", async () => {
     const wide = Array.from({ length: 60 }, () => ({ service: "api", log: "upstream timed out ".repeat(30) }));
     const o2 = (q: string) => (q.startsWith("SELECT count(*)") ? count(60) : { hits: wide });

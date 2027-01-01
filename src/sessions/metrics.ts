@@ -6,11 +6,13 @@ const resumed = { continued: 0, ended: 0, restarted: 0 };
 const writes = { buckets: WRITE_BUCKETS.map(() => 0), count: 0, sum: 0 };
 let mismatches = 0;
 let unwritten = 0;
+let triageFallbacks = 0;
 
 /** `continued`: a run went on. `ended`: its stored result was used. `restarted`: it could not go on and began again. */
 export const countResumed = (outcome: keyof typeof resumed): void => void resumed[outcome]++;
 export const countMismatch = (): void => void mismatches++;
 export const countUnwritten = (): void => void unwritten++;
+export const countTriageFallback = (): void => void triageFallbacks++;
 
 /** What storing one message added to its run. */
 export function observeWrite(seconds: number): void {
@@ -31,6 +33,9 @@ export const renderSessionLogMetrics = (): string[] => [
   "# HELP moose_session_log_unwritten_total Runs of which a message could not be stored.",
   "# TYPE moose_session_log_unwritten_total counter",
   `moose_session_log_unwritten_total ${unwritten}`,
+  "# HELP moose_session_log_triage_fallback_total Triage state reads and writes that the database did not take (sessionLog.triage): Redis, or the Pod, carried on.",
+  "# TYPE moose_session_log_triage_fallback_total counter",
+  `moose_session_log_triage_fallback_total ${triageFallbacks}`,
   "# HELP moose_session_log_write_seconds Time a run waited for one of its messages to be stored.",
   "# TYPE moose_session_log_write_seconds histogram",
   ...WRITE_BUCKETS.map((le, i) => `moose_session_log_write_seconds_bucket{le="${le}"} ${writes.buckets[i]}`),

@@ -69,8 +69,8 @@ export interface TriageState {
   /** The claim's owner, else an id of the claim itself; another for each new claim of the firing. */
   claimedBy(firing: string): Promise<string | undefined>;
   threads(firing: string): Promise<ThreadState[]>;
-  /** Whether any thread joined the firing; reads only, creates nothing. */
-  reported(firing: string): Promise<boolean>;
+  /** Whether any thread joined the firing; reads only, creates nothing. `lost` is asked only when Redis fails. */
+  reported(firing: string, lost?: () => Promise<boolean>): Promise<boolean>;
   /**
    * True for the one caller that is to post the reply in this thread. POSTING_INBOX goes to every caller that asks for
    * it: the reply outbox posts it once.
@@ -373,11 +373,11 @@ export class RedisTriageState implements TriageState {
     );
   }
 
-  reported(firing: string): Promise<boolean> {
+  reported(firing: string, lost?: () => Promise<boolean>): Promise<boolean> {
     return this.op(
       "reported",
       async () => (await this.client.hlen(this.keys(firing).threads)) > 0,
-      () => this.local.reported(firing),
+      async () => (await this.local.reported(firing)) || !!(await lost?.()),
     );
   }
 
