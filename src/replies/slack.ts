@@ -50,10 +50,10 @@ const IDENTIFIERS = new Set(["type", "action_id", "block_id", "value"]);
 const KEPT = /(<[^<>]*>|\[\d\]|\[R[EDACT]{0,8}(?:\]|…)|[^\s<>=:"']{0,5}…)/;
 
 /** Redacts around what {@link KEPT} matches: a second pass over it would break a link or lengthen a text past Slack's limit. */
-const redactRendered = (s: string) =>
+const redactRendered = (s: string, keepUrls: boolean) =>
   s
     .split(KEPT)
-    .map((part, i) => (i % 2 ? part : redact(part, { names: true }).text))
+    .map((part, i) => (i % 2 ? part : redact(part, { names: true, keepUrls }).text))
     .join("");
 
 function redactStrings(v: Json, clean: (s: string) => string): Json {
@@ -147,7 +147,7 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
     async send(reply) {
       const { target, body } = parse(reply);
       const keepUrls = body.keepLinks === true;
-      const clean = body.rendered === true ? redactRendered : (s: string) => redact(s, { keepUrls }).text;
+      const clean = (s: string) => (body.rendered === true ? redactRendered(s, keepUrls) : redact(s, { keepUrls }).text);
       const redacted = clean(body.text);
       const message = {
         channel: target.channel,
