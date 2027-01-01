@@ -2,7 +2,7 @@ import { pgTx } from "../db/index.js";
 import { flow } from "../sessions/cause.js";
 import type { Json, Tx } from "../store/index.js";
 
-export type ActionState = "pending" | "approved" | "rejected" | "expired" | "void" | "executing" | "succeeded" | "failed" | "unknown";
+export type ActionState = "shadow" | "waiting" | "pending" | "approved" | "rejected" | "expired" | "void" | "executing" | "succeeded" | "failed" | "unknown";
 
 export interface Action {
   id: string;
@@ -107,13 +107,15 @@ const COLUMNS = `id, type, cluster, coalesce(namespace, '') AS namespace, coales
 export type NewAction = Pick<Action, "type" | "cluster" | "namespace" | "name" | "route" | "params" | "targets" | "production" | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs" | "runCall">;
 
 export class PgActions {
-  async insert(tx: Tx, a: NewAction, ttlMinutes: number): Promise<Action> {
+  /** `approved`: nobody is asked, and the queue's worker takes it at once. */
+  async insert(tx: Tx, a: NewAction, ttlMinutes: number, state: "pending" | "approved" | "shadow" = "pending"): Promise<Action> {
     const { rows } = await pgTx(tx).query<Action>(
       `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, run_call, flow_id, expires_at,
-         route, params, targets, production)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, clock_timestamp() + make_interval(mins => $15), $16, $17, $18, $19) RETURNING ${COLUMNS}`,
+         route, params, targets, production, state, decided_at, due_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, clock_timestamp() + make_interval(mins => $15), $16, $17, $18, $19, $20,
+         CASE WHEN $20 = 'approved' THEN clock_timestamp() END, CASE WHEN $20 = 'approved' THEN clock_timestamp() END) RETURNING ${COLUMNS}`,
       [a.type, a.cluster, a.namespace || null, a.name || null, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, a.runCall ?? null, flow.getStore() ?? null, ttlMinutes,
-        a.route, JSON.stringify(a.params), a.targets, a.production],
+        a.route, JSON.stringify(a.params), a.targets, a.production, state],
     );
     return rows[0]!;
   }
@@ -177,7 +179,7 @@ export class PgActions {
   /** An action of the same parameters in the same thread that has yet to end: pending, approved or running. */
   async open(tx: Tx, a: Pick<NewAction, "paramsHash" | "channel" | "threadTs">): Promise<Action | undefined> {
     const { rows } = await pgTx(tx).query<Action>(
-      `SELECT ${COLUMNS} FROM actions WHERE (state = 'executing' OR (state IN ('pending', 'approved') AND expires_at > clock_timestamp()))
+      `SELECT ${COLUMNS} FROM actions WHERE (state IN ('executing', 'waiting') OR (state IN ('pending', 'approved') AND expires_at > clock_timestamp()))
          AND params_hash = $1 AND channel = $2 AND thread_ts IS NOT DISTINCT FROM $3 ORDER BY created_at DESC LIMIT 1`,
       [a.paramsHash, a.channel, a.threadTs],
     );
@@ -219,6 +221,37 @@ export class PgActions {
          decided_at = CASE WHEN $2 IN ('approved', 'rejected') OR $5::text IS NOT NULL THEN clock_timestamp() ELSE decided_at END WHERE id = $1`,
       [id, state, more.approver ?? null, more.executor ?? null, more.choice ?? null],
     );
+  }
+
+  /**
+   * A queue's action that is due: approved and to be run, or moved and its card to be shown. Due again in `ms` unless
+   * \`settled\` clears it; \`lease\` tells whether anything set it since.
+   */
+  async claimDue(tx: Tx, types: readonly string[], ms: number): Promise<(Action & { lease: string }) | undefined> {
+    const { rows } = await pgTx(tx).query<Action & { lease: string }>(
+      `UPDATE actions SET due_at = clock_timestamp() + make_interval(secs => $2)
+       WHERE id = (SELECT id FROM actions WHERE due_at <= clock_timestamp() AND type = ANY($1) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+       RETURNING ${COLUMNS}, due_at::text AS lease`,
+      [types, ms / 1000],
+    );
+    return rows[0];
+  }
+
+  async due(tx: Tx, id: string): Promise<void> {
+    await pgTx(tx).query("UPDATE actions SET due_at = clock_timestamp() WHERE id = $1", [id]);
+  }
+
+  async settled(tx: Tx, id: string, lease: string): Promise<void> {
+    await pgTx(tx).query("UPDATE actions SET due_at = NULL WHERE id = $1 AND due_at = $2::timestamptz", [id, lease]);
+  }
+
+  async setTicket(tx: Tx, id: string, ticketId: string): Promise<void> {
+    await pgTx(tx).query("UPDATE actions SET ticket_id = $2 WHERE id = $1", [id, ticketId]);
+  }
+
+  /** The actions that wait for this ticket, not locked. */
+  async waitingOn(tx: Tx, ticketId: string): Promise<string[]> {
+    return (await pgTx(tx).query<{ id: string }>("SELECT id FROM actions WHERE ticket_id = $1 AND state = 'waiting'", [ticketId])).rows.map((r) => r.id);
   }
 
   /** True when this caller may post the card: none is posted, nor being posted (a minute covers one that died). */

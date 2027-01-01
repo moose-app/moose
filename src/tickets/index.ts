@@ -4,9 +4,9 @@ import { JiraError, safeParts, safeText, type JiraApi } from "../integrations/ji
 import { inFlow } from "../sessions/cause.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { WriteRefused } from "../write-controls/gate.js";
-import { PgTickets, type Issue, type Leased, type NewTicket } from "./store.js";
+import { PgTickets, type Issue, type Leased, type NewTicket, type TicketState } from "./store.js";
 
-export type { Issue, NewTicket } from "./store.js";
+export type { Issue, NewTicket, TicketState } from "./store.js";
 
 // Creates a Jira issue exactly once for whoever asks (docs/design/032 §4, "Creating once"). Jira has no idempotency key,
 // so the row comes first, and after a lost answer the issue is looked for by a label made from the row's id.
@@ -66,6 +66,17 @@ export class Tickets {
   private store = new PgTickets();
 
   constructor(private o: TicketsOptions) {}
+
+  /** For a caller with a count of its own to hold while it asks. */
+  async lock(tx: Tx, source: string): Promise<void> {
+    await this.store.lock(tx, source);
+  }
+
+  /** The issue asked for under this key, its row locked; see \`request\` for the order of locks. */
+  async find(tx: Tx, source: string, key: string): Promise<{ id: string; state: TicketState; issue?: Issue } | undefined> {
+    const row = await this.store.find(tx, source, key, DAY_MS);
+    return row && { id: row.id, state: row.state, ...(row.issueKey && { issue: { id: row.issueId!, key: row.issueKey } }) };
+  }
 
   /**
    * Asks for an issue in the caller's transaction. The same `source` and `key` again changes nothing, but for a failed

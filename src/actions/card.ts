@@ -40,7 +40,12 @@ export const factsText = (c: ActionCard): string =>
 
 function status(a: Action, v: CardView): string {
   const by = a.approver ? `${who(a.approver)}${a.approver === a.requester ? " (their own request)" : ""}` : "";
+  const approved = by && ` Approved by ${by}.`;
   switch (a.state) {
+    case "shadow":
+      return ":memo: Recorded only: nothing is done.";
+    case "waiting":
+      return `:arrows_counterclockwise: Being filed.${approved}`;
     case "pending":
       return a.expired
         ? ":hourglass: Expired. Propose it again if it is still needed."
@@ -48,7 +53,7 @@ function status(a: Action, v: CardView): string {
     case "approved":
       return a.expired
         ? `:hourglass: Approved by ${by}, expired before it ran. Propose it again if it is still needed.`
-        : `:white_check_mark: Approved by ${by}. Not run yet${v.by === "executor" ? ": waiting for the cluster's executor" : ""}. Expires ${at(a.expiresAt)}.`;
+        : `:white_check_mark:${approved} Not run yet${v.by === "executor" ? ": waiting for the cluster's executor" : ""}. Expires ${at(a.expiresAt)}.`;
     case "rejected":
       return `:x: Rejected by ${by}.`;
     case "expired":
@@ -59,10 +64,12 @@ function status(a: Action, v: CardView): string {
       return `:arrows_counterclockwise: Running. Approved by ${by}.`;
     case "succeeded":
       if (v.by === "nobody") return `:white_check_mark: ${by} answered ${quoted(v.options?.find((o) => o.value === a.choice)?.label ?? a.choice ?? "", 200)}.`;
-      return `:white_check_mark: Done. Approved by ${by}.`;
+      return `:white_check_mark: Done.${approved}`;
     case "failed":
-      return `:warning: Failed. Approved by ${by}.`;
+      return `:warning: Failed.${approved}`;
     case "unknown":
+      // A queue's action locks no target.
+      if (v.by === "queue") return `:grey_question: *Result unknown.*${approved}`;
       return `:grey_question: *Result unknown.* The target stays locked until a person checks it: \`action resolve ${a.id} succeeded|failed reason=<what you saw>\`.`;
   }
 }
@@ -86,7 +93,8 @@ export function renderCard(a: Action, v: CardView, notes: readonly string[] = []
     text: { type: "plain_text", text: cut(visible(label), 75) },
     value: val,
   });
-  if (!a.expired && (a.state === "pending" || a.state === "approved")) {
+  // What nobody approved, nobody cancels.
+  if (!a.expired && (a.state === "pending" || (a.state === "approved" && a.approver))) {
     const answers =
       a.state === "approved"
         ? [button("cancel", "Cancel")]

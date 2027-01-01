@@ -63,6 +63,7 @@ export const gateOnyx = (c: OnyxClient, gate: WriteGate): OnyxClient => ({
 export const gateJira = (c: JiraApi, gate: WriteGate): JiraApi => ({
   findOpen: (...args) => c.findOpen(...args),
   findByLabel: (...args) => c.findByLabel(...args),
+  issue: (id) => c.issue(id),
   me: () => c.me(),
   comments: (...args) => c.comments(...args),
   create: async (issue) => (await gate("ticket"), c.create(issue)),

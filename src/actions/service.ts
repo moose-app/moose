@@ -10,7 +10,7 @@ import type { SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { sessionKey } from "../store/sessions.js";
 import { factsText, mention, optionKey, quoted, renderCard, who, type Card, type CardView } from "./card.js";
-import { restartType, typedHash, type ActionType, type Result } from "./types.js";
+import { restartType, Retry, typedHash, type ActionType, type Mode, type Queued, type Result } from "./types.js";
 import { poll, type Poller } from "../db/poll.js";
 import { stepsOf, type WriteStep } from "./steps.js";
 import { PgActions, type Action, type AuditEntry, type AuditEvent, type AuditFilter, type NewAction } from "./store.js";
@@ -29,6 +29,18 @@ const BOT_MS = 2_000;
 // A bot action ends this long before the sweep would call it unknown.
 const BOT_MARGIN_MS = 60_000;
 const NO_LONGER = "its type or route may no longer propose it";
+/** Between two tries of a queue's action that could not run. */
+const AGAIN_MS = 60_000;
+
+/** Ends the queueing transaction with nothing written. `held`: the action stays approved. */
+class Dropped extends Error {
+  constructor(
+    reason: string,
+    readonly held = false,
+  ) {
+    super(reason);
+  }
+}
 
 export interface Cards {
   /** Returns the message's ts. */
@@ -58,7 +70,7 @@ export interface ActionServiceOptions {
   /** The registered types beside the restart. */
   types?: readonly ActionType[];
   /** `routes.<name>.actions`: what each route may propose, and who approves it. */
-  routes?: Record<string, { actions?: Record<string, { approvers?: string[] | undefined }> | undefined }>;
+  routes?: Record<string, { actions?: Record<string, { approvers?: string[] | undefined; mode?: Mode | undefined } | undefined> | undefined }>;
 }
 
 /** A proposal of any type but a restart. `route` is code's, never a model's. */
@@ -141,9 +153,10 @@ export class ActionService {
   start(ms = SWEEP_MS): void {
     this.timer = setInterval(() => void (this.sweeping = this.sweep().catch((err) => this.o.log.error({ err }, "expired actions not swept"))), ms);
     this.timer.unref();
-    if (this.botTypes().length) {
+    if (this.botTypes().length || this.queueTypes().length) {
       this.bot = poll("bot actions", BOT_MS, async (stopped) => {
         while (!stopped() && (await this.runOne()));
+        while (!stopped() && (await this.runQueued()));
       }, this.o.log);
     }
   }
@@ -238,6 +251,9 @@ export class ActionService {
     const scope = type.scope(parsed.data);
     const card = type.card(parsed.data);
     if (factsText(card).length > 3000) return refuse("its facts do not fit on a card");
+    const mode = this.modeOf(p.route, type);
+    if (mode !== "ask" && !type.unattended) return refuse(`${type.name} needs a person's approval`);
+    if (mode === "auto" && scope.production) return refuse("a production action is never done without a person");
     if (type.run.by === "nobody") {
       const options = type.run.options(parsed.data);
       if (options.length < 1 || options.length > 5 || new Set(options.map((o) => o.value)).size !== options.length) return refuse("a question has one to five different options");
@@ -266,11 +282,11 @@ export class ActionService {
       runCall: p.runCall ?? null,
     };
     const lists = this.lists(fields);
-    if (!lists?.length || lists.some((l) => !l.length)) return refuse("no one in Slack could approve it");
-    return this.create(fields);
+    if (mode === "ask" && (!lists?.length || lists.some((l) => !l.length))) return refuse("no one in Slack could approve it");
+    return this.create(fields, undefined, mode, type.accept && ((tx) => type.accept!(tx, parsed.data)));
   }
 
-  private async create(fields: NewAction, alert?: AlertRef): Promise<Proposed> {
+  private async create(fields: NewAction, alert?: AlertRef, mode: Mode = "ask", accept?: (tx: Tx) => Promise<string | undefined>): Promise<Proposed> {
     const { type, cluster, namespace, name, channel, requester, service } = fields;
     const runCall = fields.runCall ?? undefined;
     const threadTs = fields.threadTs ?? undefined;
@@ -283,7 +299,10 @@ export class ActionService {
       // First: it holds the sessions of what is handled and of the thread, for all that follows.
       if (!asked) await log?.hold(tx, keys);
       else if (log && !(await log.asked(tx, { ...asked, keys }))) return { refused: "this thread's stored content was deleted after that was asked" };
-      const stopped = this.writeTarget({ type, cluster, service, production: fields.production });
+      const gone = await accept?.(tx);
+      if (gone) return { refused: gone };
+      // A stop holds what nobody approves; \`shadow\` writes nothing.
+      const stopped = mode === "ask" ? this.writeTarget({ type, cluster, service, production: fields.production }) : undefined;
       if (stopped) {
         const decision = await this.o.controls.check(tx, stopped);
         // A freeze holds execution, not the proposal: an exemption needs one to exist.
@@ -297,13 +316,13 @@ export class ActionService {
       let voided: string | undefined;
       if (open) {
         // A stop since then has voided it, though no click or claim has recorded that yet. What runs is past that.
-        const target = this.writeTarget(open);
+        const target = mode === "ask" ? this.writeTarget(open) : undefined;
         const since = target && (await this.o.controls.check(tx, target, open.createdAt));
-        if (open.state === "executing" || !since || since.allowed || since.by !== "stop") return { action: open, existing: true };
+        if (open.state === "executing" || open.state === "waiting" || !since || since.allowed || since.by !== "stop") return { action: open, existing: true };
         await this.end(tx, await this.steps(tx, [open.id]), open, "void", "voided", requester, since.reason);
         voided = open.id;
       }
-      const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes);
+      const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes, mode === "ask" ? "pending" : mode === "auto" ? "approved" : "shadow");
       await this.store.audit(tx, action, "proposed", requester, fields.reason);
       if (at) await log!.proposed(tx, { type, cluster, namespace, name, id: action.id, event: "proposed", actor: requester, at: asked ? new Date(asked.at) : action.createdAt }, at);
       if (type === RESTART && this.o.cfg.verify.enabled) await this.store.followUp(tx, action.id, (alert ?? null) as Json | null);
@@ -312,6 +331,8 @@ export class ActionService {
     if ("refused" in made) return { ok: false, message: `No proposal: ${made.refused}.` };
     this.o.log.info({ actionId: made.action.id, type, route: made.action.route, requester, ...(cluster && { cluster, namespace, name }) }, "action proposed");
     if (made.voided) await this.show(made.voided);
+    // \`shadow\` says nothing; the queue's worker posts the card of an \`auto\` action.
+    if (mode !== "ask") return { ok: true, action: made.action, existing: made.existing };
     const posted = await this.post(made.action.id);
     if (posted === "failed") return { ok: false, message: `I could not post the card of action \`${made.action.id}\`, so it is void. Ask again.` };
     return { ok: true, action: made.action, existing: made.existing, ...(posted === "posting" && { posting: true }) };
@@ -364,6 +385,10 @@ export class ActionService {
     let stale = false;
     const answer = await this.o.db.transaction(async (tx): Promise<Answer> => {
       const step = await this.steps(tx, [id]);
+      // Before the row is locked, as at the proposal.
+      const accepts = this.types.get(known.type);
+      const asked = to === "approved" && accepts?.accept ? accepts.params.safeParse(known.params) : undefined;
+      const gone = asked?.success ? await accepts!.accept!(tx, asked.data) : undefined;
       const a = (await this.store.get(tx, id, true))!;
       // A reaction counts on a pending card only, and a refused one never again.
       if (reaction && (a.state !== "pending" || (await this.store.refusedReaction(tx, id, user)))) {
@@ -413,7 +438,13 @@ export class ActionService {
         return no(`Not approved: ${decision.reason}. Propose it again after it is resumed.`);
       }
       if (!decision.allowed && decision.by === "unavailable") throw new Error(decision.reason);
+      if (gone) {
+        await this.store.set(tx, id, "void");
+        await step(a, "voided", user, gone);
+        return no(`Not approved: ${gone}.`);
+      }
       await this.store.set(tx, id, "approved", { approver: user });
+      if (type.run.by === "queue") await this.store.due(tx, id);
       await step(a, "approved", user, [reaction ? "by reaction" : "", decision.allowed ? "" : `held: ${decision.reason}`].filter(Boolean).join("; ") || undefined, user);
       return { ok: true, message: "Approved." };
     });
@@ -499,6 +530,99 @@ export class ActionService {
 
   private botTypes(): string[] {
     return [...this.types.values()].filter((t) => t.run.by === "bot").map((t) => t.name);
+  }
+
+  private queueTypes(): string[] {
+    return [...this.types.values()].filter((t) => t.run.by === "queue").map((t) => t.name);
+  }
+
+  /** Runs or shows one due action of a queue type; false when none is due. */
+  async runQueued(): Promise<boolean> {
+    const types = this.queueTypes();
+    if (!types.length || this.stopping) return false;
+    const a = await this.o.db.transaction((tx) => this.store.claimDue(tx, types, AGAIN_MS));
+    if (!a) return false;
+    await inFlow(a, async () => {
+      try {
+        if (a.state === "approved") await this.queue(a);
+        else if ((await this.post(a.id)) === "posted") {
+          await this.show(a.id);
+          await this.o.db.transaction((tx) => this.store.settled(tx, a.id, a.lease));
+        }
+      } catch (err) {
+        this.o.log.error({ err, actionId: a.id }, "queued action not run; tried again");
+      }
+    });
+    return true;
+  }
+
+  private async queue(a: Action): Promise<void> {
+    // The sweep records it.
+    if (a.expired) return;
+    const drop = async (reason: string) => {
+      await this.o.db.transaction(async (tx) => {
+        const step = await this.steps(tx, [a.id]);
+        const now = (await this.store.get(tx, a.id, true))!;
+        if (now.state !== "approved") return;
+        await this.end(tx, step, now, "void", "voided", "bot", reason);
+        await this.store.due(tx, a.id);
+      });
+    };
+    const type = this.types.get(a.type)!;
+    const run = type.run as Extract<ActionType["run"], { by: "queue" }>;
+    const parsed = type.params.safeParse(a.params);
+    if (!parsed.success) return drop("this version does not know its parameters");
+    if (!this.mayPropose(a.route, a.type)) return drop(NO_LONGER);
+    if (!a.approver && (this.modeOf(a.route, type) !== "auto" || a.production)) return drop("it may no longer be done without a person");
+    if (a.approver) {
+      const may = await this.mayAnswer(a.approver, a);
+      if (may === false) return drop("its approver may no longer approve it");
+      if (may === undefined) return;
+    }
+    try {
+      const commit = await run.prepare(parsed.data, a.id);
+      await this.o.db.transaction(async (tx) => {
+        // The ticket's rows first, then the action's, as \`settle\` takes them.
+        const q: Queued = await commit(tx);
+        const step = await this.steps(tx, [a.id]);
+        const gone = await type.accept?.(tx, parsed.data);
+        const now = (await this.store.get(tx, a.id, true))!;
+        if (now.state !== "approved" || now.expired) throw new Retry();
+        if (gone) throw new Dropped(gone);
+        const decision = await this.o.controls.check(tx, this.writeTarget(a)!, a.approver ? a.decidedAt! : undefined);
+        if (!decision.allowed) throw new Dropped(decision.reason, !a.approver || decision.by !== "stop");
+        if (q.ticketId) await this.store.setTicket(tx, a.id, q.ticketId);
+        await this.end(tx, step, now, q.state, q.state === "waiting" ? "claimed" : q.state, "bot", q.detail && redact(q.detail).text.slice(0, MAX_REASON));
+        await this.store.due(tx, a.id);
+      });
+    } catch (err) {
+      if (err instanceof Retry) return this.o.db.transaction((tx) => this.store.due(tx, a.id));
+      if (err instanceof Dropped && !err.held) return drop(err.message);
+      if (err instanceof Dropped) {
+        await this.o.db.transaction(async (tx) => {
+          const step = await this.steps(tx, [a.id]);
+          if ((await this.store.lastStep(tx, a.id))?.event !== "held") await step(a, "held", "bot", err.message);
+        });
+      } else this.o.log.warn({ err, actionId: a.id }, "queued action could not run; tried again");
+      // So the thread learns that it waits.
+      await this.post(a.id);
+      await this.show(a.id);
+    }
+  }
+
+  /**
+   * In the transaction that records a ticket's outcome (\`OnSettled\` of src/tickets/): ends the actions that wait for it.
+   * The queue's worker then rewrites their cards.
+   */
+  async settle(tx: Tx, ticketId: string, result: Result): Promise<void> {
+    const ids = await this.store.waitingOn(tx, ticketId);
+    const step = await this.steps(tx, ids);
+    for (const id of ids) {
+      const a = (await this.store.get(tx, id, true))!;
+      if (a.state !== "waiting") continue;
+      await this.end(tx, step, a, result.outcome, result.outcome, "bot", result.detail && redact(result.detail).text.slice(0, MAX_REASON));
+      await this.store.due(tx, id);
+    }
   }
 
   /** Runs one approved action of the bot's; false when none may run. */
@@ -669,6 +793,11 @@ export class ActionService {
     return type === RESTART && RESTART_ROUTES.includes(route);
   }
 
+  private modeOf(route: string, type: ActionType): Mode {
+    const entry = this.o.routes && Object.hasOwn(this.o.routes, route) ? this.o.routes[route]!.actions?.[type.name] : undefined;
+    return entry?.mode ?? (type.unattended ? "shadow" : "ask");
+  }
+
   /** The people of the action's route, as the configuration has them now. */
   private named(a: Pick<Action, "route" | "type">): string[] | undefined {
     return this.mayPropose(a.route, a.type) ? this.o.routes?.[a.route]?.actions?.[a.type]?.approvers : undefined;
@@ -768,7 +897,7 @@ export class ActionService {
     const by = this.types.get(a.type)?.run.by;
     // A question writes nothing; what the bot does is a write like any of its own.
     if (by === "nobody") return undefined;
-    if (by === "bot") return { kind: "write", actionType: a.type, ...(a.service && { service: a.service }), ...(a.production && { production: true }) };
+    if (by === "bot" || by === "queue") return { kind: "write", actionType: a.type, ...(a.service && { service: a.service }), ...(a.production && { production: true }) };
     return { kind: "action", cluster: a.cluster, actionType: a.type, service: a.service, ...(a.id && { actionId: a.id }) };
   }
 
@@ -807,7 +936,7 @@ export class ActionService {
       if (!view) return { a, card: undefined };
       const notes: string[] = [];
       // What the bot did is said on the card; an executor's success needs no words.
-      const ran = view.by === "bot" && (a.state === "succeeded" || a.state === "unknown");
+      const ran = (view.by === "bot" || view.by === "queue") && (a.state === "succeeded" || a.state === "unknown");
       const last = ran || a.state === "void" || a.state === "failed" || a.state === "approved" ? await this.store.lastStep(tx, id) : undefined;
       if (last?.detail && (a.state !== "approved" ? ["voided", "failed", "resolved", ...(ran ? ["succeeded", "unknown"] : [])].includes(last.event) : last.event === "held" && !a.expired)) {
         notes.push(`${a.state === "approved" ? ":pause_button: *Held earlier:*" : a.state === "succeeded" ? "*Result:*" : "*Why:*"} ${quoted(last.detail, 500)}`);

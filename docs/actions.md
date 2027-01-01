@@ -72,6 +72,24 @@ nobody when only the answer matters). The release registers none beside the rest
 - The bot runs an approved action once. A Pod that dies or an error while it runs leaves `unknown`, for
   `action resolve`.
 
+## Creating a ticket
+
+The type `create_ticket` ([design 034](design/034-platform-boundaries.md) §5) is built but **nothing proposes it yet**: agent definitions still refuse `actions`, so there is nothing to configure.
+
+A model gives the summary (at most 200 characters) and the description (2,000). Code gives the rest from the agent definition and the event: project, labels and the key, which is `about` (default the agent) with the rule of `key.rules`, else the alert's platform, org and name.
+
+| `mode` | |
+|---|---|
+| `shadow` (default) | checked and recorded; no card, no write |
+| `ask` | a card for the action's `approvers`, then as `auto` |
+| `auto` | queued without a person |
+
+- `requires` names a pack, its digest and the start of a command's arguments. The latest such command of the run must have exited with 0 and printed `{"check":"passed","event":"<event id>"}` as its last line.
+- One key gets one issue. While it is open, a further proposal adds a comment, at most one a day. Closed with a resolution of `again.fixedResolutions` over a day ago: a new issue that names the old one. Closed otherwise, gone or not visible: nothing for `again.declinedDays` (90).
+- `maxPerDay` (default 1) counts the agent's issues of the last 24 hours and those that wait.
+- A `writes` stop holds an `auto` ticket until the resume; it voids an approval given before it. What is already waiting for Jira is held either way.
+- The issue is created by [`src/tickets/`](design/032-ticket-driven-fixes.md), which finds it again after a lost answer. A comment goes through the reply outbox; one that fails is logged there and not reported to the thread.
+
 ## Propose
 
 - In a channel: `@bot restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`.
