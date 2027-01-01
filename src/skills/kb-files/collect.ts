@@ -4,6 +4,7 @@ import type { OnyxDocument } from "../../integrations/onyx.js";
 import { redact } from "../../integrations/redact.js";
 import { SlackFileError, type SlackFile, type SlackMessage } from "../../integrations/slack.js";
 import type { SkillContext } from "../types.js";
+import { Withdrawn } from "../../sessions/cause.js";
 import { WriteRefused } from "../../write-controls/gate.js";
 
 /** Slack file ids are stable, so sharing or collecting the same file again updates the same KB entry. */
@@ -160,8 +161,10 @@ export async function collectFiles(files: SharedFile[], ctx: SkillContext, src: 
       });
       ctx.log.info({ docId: doc.id, kind: ex.kind, sections: sections.length, redactions, truncated: ex.truncated }, "attachment indexed");
     } catch (err) {
-      if (err instanceof WriteRefused) {
-        for (const rest of batch.slice(i)) result.skipped.push({ name: rest.file.name, reason: err.message });
+      // Cancelled with some saved already: they are told, with their Undo.
+      const cancelled = err instanceof Withdrawn && err.why === "cancelled" && result.indexed.length > 0;
+      if (err instanceof WriteRefused || cancelled) {
+        for (const rest of batch.slice(i)) result.skipped.push({ name: rest.file.name, reason: cancelled ? "cancelled" : err.message });
         break;
       }
       if (err instanceof UnsupportedFileError || err instanceof SlackFileError) {

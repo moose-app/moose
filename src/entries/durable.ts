@@ -461,6 +461,8 @@ export function createDurableEntries(o: DurableOptions) {
             pending: async (tx, e) => {
               const { work, reply, team } = e.payload as unknown as DetachedPayload;
               const command = "command" in work;
+              // A split or merge has none.
+              if (command && work.command.group) return false;
               const sessionId = await o.sessions.find(tx, threadKey(team, reply.channel, command ? work.command.threadTs : work.followUp.threadTs));
               if (!sessionId) return false;
               return (await o.outbox.list(tx, sessionId)).some((r) => (command ? r.createdAt >= e.createdAt && r.idempotencyKey.startsWith("triage:") : r.idempotencyKey.startsWith(`followup:${e.dedupeKey}:`)));

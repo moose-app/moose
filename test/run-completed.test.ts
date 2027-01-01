@@ -159,7 +159,7 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
         await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state IN ('queued', 'claimed')")).length, { timeout: 10_000 }).toBe(0);
         await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
       }
-      const waits = () => sql("SELECT payload->'for'->>'by' AS by FROM inbox_events WHERE kind LIKE 'agent.subject:%' AND state = 'queued'");
+      const waits = () => sql("SELECT s.given->>'by' AS by FROM inbox_events e JOIN agent_subjects s ON s.delivery = e.dedupe_key WHERE e.kind LIKE 'agent.subject:%' AND e.state = 'queued'");
       await expect.poll(waits, { timeout: 10_000 }).toEqual([{ by }]);
       await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
       const cancel = (user: string) => p.db.transaction((tx) => p.sessionLog.cancel(tx, { key: `slack:T1:C1:${TS}`, user, admin: false, event: `c-${user}`, visibility: { kind: "org" } }));
@@ -169,6 +169,21 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       await idle();
       expect(given(b)).toHaveLength(1);
       expect(await sql("SELECT asked_by FROM runs WHERE route = 'later'")).toEqual([{ asked_by: by }]);
+    });
+
+    it("is another person's to stop once their conclusion has taken the delivery over", async () => {
+      const now = { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) };
+      const p = start({ agents: now, grouping: true, remembers: true, loaded: [], ...verdicts("false_positive") });
+      const by = async () => (await sql("SELECT given->>'by' AS by FROM agent_subjects"))[0]?.by;
+      await alert(p);
+      await expect.poll(by, { timeout: 10_000 }).toBeNull();
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'queued' AND kind LIKE 'agent.subject:%'")).length, { timeout: 10_000 }).toBe(1);
+      await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
+      await expect.poll(by, { timeout: 10_000 }).toBe("U7");
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
+      const cancel = (user: string) => p.db.transaction((tx) => p.sessionLog.cancel(tx, { key: `slack:T1:C1:${TS}`, user, admin: false, event: `c-${user}`, visibility: { kind: "org" } }));
+      expect(await cancel("U8")).toEqual({ stopped: 0, others: true });
+      expect(await cancel("U7")).toEqual({ stopped: 1, others: false });
     });
 
     it("leaves its subject open when a person stops the answer before it is posted", async () => {

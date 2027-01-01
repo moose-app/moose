@@ -255,7 +255,7 @@ export function createSlack(
         }
 
         // Before the inbox, where it would wait behind what it is to stop.
-        const cancelled = await cancel?.({ event: eventId, text: input.text, user, team: input.team, channel, threadTs: input.threadTs ?? ts });
+        const cancelled = await cancel?.({ event: eventId, text: input.text, user, team: input.team, channel, threadTs: input.threadTs ?? ts, viaApp: !!input.viaApp });
         if (cancelled !== undefined) {
           await safely("reply", () => notifier.reply(reply, cancelled), { eventId });
           return;

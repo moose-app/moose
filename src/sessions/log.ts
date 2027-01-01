@@ -168,7 +168,7 @@ export interface SessionLogOptions {
   retryMs?: readonly number[];
 }
 
-/** In an inbox event's payload: the session keys it was asked under, and by whom (`Cause.by`). */
+/** The session keys that an inbox event was asked under, and by whom (`Cause.by`). */
 type Whose = { keys: string[]; by?: string | null };
 
 type Write = Omit<NewEntry, "sessionId" | "askedAt" | "key"> & { askedAt: Date } & ({ key: string } | { sessionId: string });
@@ -274,14 +274,19 @@ export class SessionLog {
       [at.id, at.keys, c.key, RUN_HOURS],
     );
     // By its text, and read here: in the database, `->` fails on a \u0000 or half an emoji anywhere in a payload.
-    const events = await db.query<{ flow: string; payload: { asked?: Whose; for?: Whose } }>(
-      `SELECT flow_id AS flow, payload FROM inbox_events e WHERE state IN ('queued', 'claimed') AND flow_id IS NOT NULL
+    const events = await db.query<{ flow: string; key: string; payload: { asked?: Whose; for?: Whose; subject?: string } }>(
+      `SELECT flow_id AS flow, dedupe_key AS key, payload FROM inbox_events e WHERE state IN ('queued', 'claimed') AND flow_id IS NOT NULL
          AND EXISTS (SELECT 1 FROM unnest($1::text[]) k WHERE strpos(e.payload::text, k) > 0) AND ${NOT_STOPPED("e")}`,
       [at.keys.map((k) => JSON.stringify(k))],
     );
-    for (const { flow, payload } of events.rows) {
+    for (const { flow, key, payload } of events.rows) {
       const whose = payload.asked ?? payload.for;
       if (!whose?.keys.some((k) => at.keys.includes(k))) continue;
+      if (payload.for) {
+        // An agent's delivery about a subject is whose the subject's newest conclusion is.
+        const { rows: given } = await db.query<{ by: string | null; known: boolean }>("SELECT given->>'by' AS by, given ? 'by' AS known FROM agent_subjects WHERE subject = $1 AND delivery = $2", [payload.subject, key]);
+        if (given[0]?.known) whose.by = given[0].by;
+      }
       rows.push({ run: null, job: null, flow, by: whose.by ?? null, known: whose.by !== undefined, here: whose.keys.includes(c.key), held: false });
     }
     const going = new Map<string, Going[]>();

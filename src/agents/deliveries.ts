@@ -70,8 +70,11 @@ type Agents = NonNullable<Config["agents"]>;
 type Keys = Given["keys"];
 /** `at`, when it was asked, only if the inbox event comes later than that. `by`: as `Cause.by`. */
 type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; by?: string | null; at?: string } };
-/** `for`: whose it is, for `cancel` alone. Not `asked`: whether that was deleted is asked of the subject's newest event. */
-type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string; for: { keys: Keys; by?: string | null } };
+/**
+ * `for`: for `cancel` to find it. Not `asked`: whether that was deleted is asked of the subject's newest event, and so is
+ * who asked (`Given.by`), since a later conclusion may take the delivery over.
+ */
+type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string; for: { keys: Keys } };
 /** What becomes an inbox event when a delay is over. */
 type Waiting = { kind: string; payload: Payload | SubjectPayload };
 /** Why an agent must not answer after all; null: its delivery ended already, and was counted unless the Pod or the commit's answer was lost. */
@@ -300,8 +303,8 @@ export class AgentDeliveries {
     else if (next.askedLast!.event === event.key && s.given?.event.key !== event.key) now.given = { ...given!, at: await clock(tx) };
     if (delivery === "start") {
       const key = `${inboxSession(name, event)}:${++now.deliveries}`;
-      const { team, keys, by } = now.given!;
-      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team, subject, for: { keys, ...(by !== undefined && { by }) } } });
+      const { team, keys } = now.given!;
+      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team, subject, for: { keys } } });
       now.delivery = key;
     } else if (delivery === "end") {
       for (const t of await this.timers.pending(tx, inboxSession(name, event))) if (t.key === s.delivery) await this.timers.cancel(tx, t.id);

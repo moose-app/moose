@@ -337,6 +337,18 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       expect(await states()).toEqual(["cancelled"]);
     });
 
+    it("gives an app that posts as an admin no admin's right", async () => {
+      const p = start(() => "hang");
+      await p.mention("Ev1", ASK_TS, "ask one");
+      await expect.poll(() => asked.length).toBe(1);
+      const event = { type: "app_mention", user: "UADMIN", bot_id: "B7", channel: "C1", ts: "1796549990.000001", thread_ts: ASK_TS, text: "<@UBOT1> cancel" };
+      await p.send("EvApp", event);
+      expect(await states()).toEqual(["running"]);
+      await say(p, "UADMIN", "cancel");
+      await idle();
+      expect(await states()).toEqual(["cancelled"]);
+    });
+
     it("stops a triage that an alert started for anyone, with the run that would follow", async () => {
       const p = start(() => "hang");
       await p.alert("Ev1", ALERT_TS);

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { replyDelivery, startDelivery, type DeliveryOptions } from "../src/replies/delivery.js";
 import { MARKER_EVENT, slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
-import { flow, inFlow } from "../src/sessions/cause.js";
+import { inboxRun } from "../src/inbox/context.js";
+import { cause, flow, inFlow } from "../src/sessions/cause.js";
 import { KeyTaken, sessionKey } from "../src/store/sessions.js";
 import type { NewReply } from "../src/store/replies.js";
 import { MemoryDatabase, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
@@ -363,6 +364,18 @@ describe("reply delivery", () => {
     inFlow({ flowId: randomUUID() }, () => running.wake());
     await vi.waitFor(() => expect(lines).toEqual([["reply not sent", flowId]]));
     expect(seen).toEqual([flowId]);
+    await running.stop(1000);
+  });
+
+  it("delivers for nobody who woke it: a stop or a lost lease of theirs is not the reply's", async () => {
+    const s = await setup({ leaseMs: 5000 });
+    await s.add();
+    const seen: unknown[] = [];
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = (a) => (seen.push([cause.getStore(), inboxRun.getStore()]), post(a));
+    const running = startDelivery(s.options());
+    inboxRun.run({} as never, () => cause.run({ keys: ["k"], at: new Date().toISOString() }, () => running.wake()));
+    await vi.waitFor(() => expect(seen).toEqual([[undefined, undefined]]));
     await running.stop(1000);
   });
 

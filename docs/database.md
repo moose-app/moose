@@ -229,7 +229,7 @@ answers of other teams' agents. The O2 panel and routines are not.
     well, and nobody tells the comment's author.
   - Whoever asked may cancel, and `identity.admins` and `writeControls.sre`. What an alert or another agent's event
     started, anyone who may use the bot in that thread's channel. A coding job of an older version names nobody: only an
-    admin may.
+    admin may. A `cancel` that an app posts under an admin's name has no admin's right.
   - What was carried out already stays, and so does an action that a person approved. One that was to run without
     approval and has not yet is void. Nothing more is written to the knowledge base or to Jira; what was written just
     before is still told, with its Undo. A triage's answer that is being posted at that moment may still appear.

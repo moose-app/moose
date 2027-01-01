@@ -25,6 +25,8 @@ export interface CancelMessage {
   team: string;
   channel: string;
   threadTs: string;
+  /** Posted by an app under the person's name, perhaps an AI agent: for what that person asked, without an admin's right. */
+  viaApp: boolean;
 }
 
 export interface CancelOptions {
@@ -49,7 +51,7 @@ export function createCancel(o: CancelOptions) {
     try {
       const visibility = await o.sessionLog.places.source(slackPlace(m.team, m.channel));
       const { stopped, others } = await o.db.transaction((tx) =>
-        o.sessionLog.cancel(tx, { key, user: m.user, admin: admins.has(m.user), event: m.event, visibility }),
+        o.sessionLog.cancel(tx, { key, user: m.user, admin: !m.viaApp && admins.has(m.user), event: m.event, visibility }),
       );
       o.log.info({ by: m.user, channel: m.channel, stopped, others }, "cancel");
       if (stopped) {
