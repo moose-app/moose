@@ -215,6 +215,31 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect(ran(b)).toEqual(["one"]);
   });
 
+  const filing = (over: object = {}) => agent({ on: [{ event: "alert.posted", channels: ["C2"] }], actions: { create_ticket: { project: "OPS" } }, ...over });
+
+  it("starts no agent with actions on an alert from a platform that is not configured", () => {
+    const p = start({ agents: { one: filing(), two: agent({ on: ELSEWHERE }) } });
+    const from = (over: object) => p.deliveries.matching(alertPosted({ ...ALERT, channel: "C2", ...over }) as PostedEvent);
+    expect(from({})).toEqual(["one", "two"]);
+    expect(from({ baseUrl: "https://evil.example.com" })).toEqual(["two"]);
+    expect(from({ org: "other" })).toEqual(["two"]);
+  });
+
+  it("switches an agent off when a pack that `requires` pins has another digest", async () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const on = { agents: { one: filing({ workspace: "none", actions: { create_ticket: { project: "OPS" } } }), two: agent({ on: ELSEWHERE }) } };
+    const p = start(on);
+    const pinned = { ...p.cfg.agents!.one!.actions!.create_ticket!, requires: [{ pack: "q", digest, argv: ["x"] }] };
+    p.cfg.agents!.one!.actions!.create_ticket = pinned;
+    const claims = (found: string) => {
+      lines = [];
+      p.deliveries.worker({ get: () => ({ body: "b", digest: found }) as never }, p.durable.handler, "w");
+      return lines.filter((l) => l.msg.startsWith("agent is off")).map((l) => l.agent);
+    };
+    expect(claims(digest)).toEqual([]);
+    expect(claims(`sha256:${"b".repeat(64)}`)).toEqual(["one"]);
+  });
+
   it("leaves a delivery to a Pod that has the agent and its packs", async () => {
     const agents = { one: agent(), two: agent({ packs: ["p"] }) };
     const broken = start({ agents, loaded: ["p"] });

@@ -148,6 +148,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     mcp: []                     # names in mcp.servers
 #     workspace: none             # command: the packs' commands may run
 #     reply: none                 # thread: the answer goes to the alert's thread
+#     # actions: { create_ticket: { mode: shadow, project: OPS } }   # docs/actions.md; needs jira and on[].channels
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
 #   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);

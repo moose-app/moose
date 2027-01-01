@@ -126,7 +126,8 @@ export interface Proposal {
   runCall?: string | undefined;
 }
 
-export type Proposed = { ok: true; action: Action; existing: boolean; posting?: boolean } | { ok: false; message: string };
+/** `overturned`: the type's `accept` refused it, as after a contradiction. */
+export type Proposed = { ok: true; action: Action; existing: boolean; posting?: boolean } | { ok: false; message: string; overturned?: true };
 /** A step's answer; `message` is for the person who asked. */
 export type Answer = { ok: boolean; message: string };
 
@@ -165,6 +166,7 @@ export class ActionService {
   private bot: Poller | undefined;
   /** Waiting actions whose card this Pod has written, or Slack will never take. */
   private carded = new Set<string>();
+  private proposals = new Map<string, number>();
 
   constructor(private o: ActionServiceOptions) {
     this.store = o.store ?? new PgActions();
@@ -229,6 +231,15 @@ export class ActionService {
 
   /** Proposes a restart: records it and posts its card. Nothing runs. */
   async propose(p: Proposal): Promise<Proposed> {
+    return this.counted(restartType, p.route ?? "action", await this.proposeRestart(p));
+  }
+
+  private counted(type: ActionType<any>, route: string, made: Proposed): Proposed {
+    this.count(type.name, this.modeOf(route, type), !made.ok ? "refused" : made.existing ? "existing" : "proposed");
+    return made;
+  }
+
+  private async proposeRestart(p: Proposal): Promise<Proposed> {
     // With registered types alone there is no cluster, and there may be no catalog.
     if (!Object.keys(this.o.cfg.clusters).length) return { ok: false, message: "No proposal: restarts are not configured (actions.clusters)." };
     if (!NAMESPACE.test(p.namespace) || !DEPLOYMENT.test(p.name)) return { ok: false, message: "That is not a namespace and Deployment name." };
@@ -263,8 +274,24 @@ export class ActionService {
     return this.create(fields, p.alert);
   }
 
+  /** One proposal, for `moose_actions_total`. `type` is code's. */
+  count(type: string, mode: Mode, outcome: "proposed" | "existing" | "refused"): void {
+    const labels = `type="${type}",mode="${mode}",outcome="${outcome}"`;
+    this.proposals.set(labels, (this.proposals.get(labels) ?? 0) + 1);
+  }
+
+  metrics(): string[] {
+    return ["# HELP moose_actions_total Proposals of actions, by what became of them at once.", "# TYPE moose_actions_total counter", ...[...this.proposals].map(([labels, n]) => `moose_actions_total{${labels}} ${n}`)];
+  }
+
   /** Proposes any other registered type. Nothing runs. */
   async proposeAction(p: TypedProposal): Promise<Proposed> {
+    const made = await this.proposeTyped(p);
+    const type = this.types.get(p.type);
+    return type ? this.counted(type, p.route, made) : made;
+  }
+
+  private async proposeTyped(p: TypedProposal): Promise<Proposed> {
     const refuse = (why: string): Proposed => ({ ok: false, message: `No proposal: ${why}.` });
     const type = this.types.get(p.type);
     if (!type || type.run.by === "executor") return refuse(`${p.type} is no type that can be proposed this way`);
@@ -330,7 +357,7 @@ export class ActionService {
       const made = runCall ? await this.store.byRunCall(tx, runCall) : undefined;
       if (made) return { action: made, existing: true };
       const gone = await accept?.(tx);
-      if (gone) return { refused: gone };
+      if (gone) return { refused: gone, overturned: true as const };
       // A stop holds what nobody approves; \`shadow\` writes nothing.
       const stopped = mode === "ask" ? this.writeTarget({ type, cluster, service, production: fields.production }) : undefined;
       if (stopped) {
@@ -358,7 +385,7 @@ export class ActionService {
       if (type === RESTART && this.o.cfg.verify.enabled) await this.store.followUp(tx, action.id, (alert ?? null) as Json | null);
       return { action, existing: false, voided };
     });
-    if ("refused" in made) return { ok: false, message: `No proposal: ${made.refused}.` };
+    if ("refused" in made) return { ok: false, message: `No proposal: ${made.refused}.`, ...("overturned" in made && { overturned: true as const }) };
     this.o.log.info({ actionId: made.action.id, type, route: made.action.route, requester, ...(cluster && { cluster, namespace, name }) }, "action proposed");
     if (made.voided) await this.show(made.voided);
     // \`shadow\` says nothing; the queue's worker posts the card of an \`auto\` action.
@@ -580,9 +607,10 @@ export class ActionService {
       try {
         if (a.state === "approved") {
           await this.queue(a);
-          // Still waiting, and its card says so: tried less often the longer it has. A no-op if anything set it since.
+          // Still waiting, and its card says so: tried less often the longer it has. A no-op if anything set it since. An
+          // approved one expires, and keeps being tried each minute.
           const ms = Math.min(Math.max(Date.now() - a.decidedAt!.getTime(), AGAIN_MS), HELD_MS);
-          if (this.carded.has(a.id)) await this.o.db.transaction((tx) => this.store.later(tx, a.id, a.lease, ms));
+          if (this.carded.has(a.id) && !a.approver) await this.o.db.transaction((tx) => this.store.later(tx, a.id, a.lease, ms));
         } else {
           this.carded.delete(a.id);
           // Due again until its card is written, or never can be.
@@ -1068,7 +1096,10 @@ export class ActionService {
     try {
       const rendered = (await this.render(id)).card;
       // A type or parameters of another version: nothing to show.
-      if (!rendered) return "never";
+      if (!rendered) {
+        await this.voidPending(id);
+        return "never";
+      }
       card = rendered;
       ts = await this.o.cards.post(claim.a.channel, claim.a.threadTs ?? undefined, card);
     } catch (err) {

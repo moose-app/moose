@@ -4,6 +4,7 @@ import type { CreateTicketSettings } from "../config/create-ticket.js";
 import { pgTx } from "../db/index.js";
 import type { JiraApi, JiraPart } from "../integrations/jira.js";
 import { redact } from "../integrations/redact.js";
+import type { CommandRun } from "../runs/types.js";
 import { jiraTarget } from "../replies/jira.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { ReplyOutbox } from "../store/replies.js";
@@ -29,6 +30,8 @@ const params = z.strictObject({
   about: z.string(),
   project: z.string(),
   labels: z.array(z.string()),
+  // The subject of the conclusion it rests on, for `accept`.
+  subject: z.string().max(200).optional(),
   summary: z.string().max(MAX_SUMMARY),
   description: z.string().max(MAX_DESCRIPTION),
 });
@@ -179,16 +182,6 @@ export interface TicketEvent {
   subject?: string;
 }
 
-/** A command of a skill pack that ran in this run, as code saw it; in the order they ran. */
-export interface CommandRun {
-  pack: string;
-  /** Of the pack's files as it was loaded. */
-  digest: string;
-  argv: readonly string[];
-  exitCode: number;
-  stdout: string;
-}
-
 /** Why `requires` is not met. The latest matching command counts, and only what it said of this event. */
 export function unmet(requires: CreateTicketSettings["requires"], commands: readonly CommandRun[], eventId: string): string | undefined {
   for (const r of requires) {
@@ -230,6 +223,8 @@ export interface TicketProposal {
   /** `triage.platforms`: an alert from any other is no ground for a write. */
   platforms: readonly { baseUrl: string; orgs: Record<string, unknown> }[];
   event: TicketEvent;
+  /** The subject of the conclusion that started the run, if one did. */
+  subject?: string | undefined;
   /** The model's. */
   summary: string;
   description: string;
@@ -240,7 +235,10 @@ export interface TicketProposal {
 }
 
 export async function proposeTicket(service: ActionService, o: TicketProposal): Promise<Proposed> {
-  const refuse = (why: string): Proposed => ({ ok: false, message: `No proposal: ${why}.` });
+  const refuse = (why: string): Proposed => {
+    service.count(CREATE_TICKET, o.settings.mode, "refused");
+    return { ok: false, message: `No proposal: ${why}.` };
+  };
   const { alert } = o.event;
   if (alert && !o.platforms.some((p) => p.baseUrl === alert.baseUrl && Object.hasOwn(p.orgs, alert.org))) return refuse("the alert's platform and org are not configured");
   const summary = redact(o.summary.replace(/\s+/g, " ").trim()).text;
@@ -254,7 +252,7 @@ export async function proposeTicket(service: ActionService, o: TicketProposal): 
   // Where redaction changes it, a hash keeps two apart that differ only there.
   const shown = redact(key).text;
   const about = shown === key ? key : `${shown}#${hash(key).slice(0, 8)}`;
-  const p: TicketParams = { agent: o.agent, event: o.event.id, about, project: o.settings.project, labels: o.settings.labels, summary, description };
+  const p: TicketParams = { agent: o.agent, event: o.event.id, ...(o.subject !== undefined && { subject: o.subject }), about, project: o.settings.project, labels: o.settings.labels, summary, description };
   const over = factsText(card(p)).length - MAX_FACTS;
   if (over > 0) return refuse(`its text does not fit on a card: shorten the description by ${over} characters or more (\`<\`, \`>\` and \`&\` each count as several)`);
   return service.proposeAction({ type: CREATE_TICKET, params: p, route: o.agent, requester: o.agent, reason: summary, channel: o.channel, threadTs: o.threadTs, runCall: o.runCall });

@@ -2,12 +2,20 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { pino } from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createTicketType, type TicketParams } from "../src/actions/create-ticket.js";
+import { ActionService } from "../src/actions/service.js";
+import { acceptConclusion, ticketRun } from "../src/actions/ticket-tool.js";
+import type { ActionType } from "../src/actions/types.js";
 import { AGENT_TIMER } from "../src/agents/deliveries.js";
+import { actionsSchema } from "../src/config/actions.js";
+import { createTicketSchema } from "../src/config/create-ticket.js";
 import { migrate } from "../src/db/migrate.js";
 import type { RunInput } from "../src/runs/types.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { fireDueTimers } from "../src/timers/index.js";
+import type { Tx } from "../src/store/index.js";
 import { PgTimers } from "../src/timers/store.js";
+import { PgWriteControls } from "../src/write-controls/postgres.js";
 import { PgIncidents } from "../src/triage/incidents.js";
 import { BASE, FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
 
@@ -42,7 +50,7 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
   });
   beforeEach(async () => {
     lines = [];
-    await sql("TRUNCATE fake_slack, inbox_events, timers, agent_subjects, wrong_answers, session_entries, session_leases, session_erasures, reply_outbox, agents, agent_runs, runs, sessions, alert_incidents, alert_incident_members, triage_firings, triage_threads CASCADE");
+    await sql("TRUNCATE fake_slack, inbox_events, timers, agent_subjects, wrong_answers, session_entries, session_leases, session_erasures, actions, action_audit, reply_outbox, agents, agent_runs, runs, sessions, alert_incidents, alert_incident_members, triage_firings, triage_threads CASCADE");
   });
   afterEach(async () => void (await Promise.all(pods.splice(0).map((p) => p.stop()))));
   afterAll(() => sql(`DROP DATABASE ${name} WITH (FORCE)`, [], admin!));
@@ -235,6 +243,43 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       await idle();
       expect(p.inputs.filter(isFull)).toHaveLength(3);
       expect(await timers()).toEqual(["cancelled"]);
+    });
+
+    it("refuses a proposal on a conclusion that no longer holds, also after an approval, and then leaves the alert open", async () => {
+      const settings = { mode: "ask" as const, approvers: ["U0ALICE"] };
+      const agents = { filing: agent({ where: FALSE, channels: ["C1"] }, { actions: { create_ticket: { project: "OPS", ...settings } } }) };
+      const ticket = createTicketSchema.parse({ project: "OPS", ...settings });
+      let service: ActionService;
+      let gone = true;
+      const results: string[] = [];
+      const p = start({
+        agents,
+        remembers: true,
+        ...verdicts("false_positive", "false_positive", "real"),
+        actions: (run) => ticketRun(() => service, { agents: { filing: ticket }, platforms: [{ baseUrl: BASE, orgs: { default: "o2" } }], log }, run),
+        during: async (input) => {
+          const tool = input.runTools?.({ softDeadline: 0 })[0];
+          if (tool) results.push(((await tool.execute("t1", { summary: "s", description: "d" })).content[0] as { text: string }).text);
+        },
+      });
+      const accept = acceptConclusion(p.deliveries);
+      const type = createTicketType({ agents: { filing: ticket }, accept: async (tx: Tx, params: TicketParams) => (gone ? "the conclusion it rests on no longer holds" : accept(tx, params)) } as never);
+      service = new ActionService({ cfg: actionsSchema.parse({}), db: p.db, controls: new PgWriteControls([]), exemptions: undefined as never, catalog: undefined as never, cards: { post: async () => "1.0", update: async () => {}, notice: async () => {} }, groupMembers: async () => [], auditors: [], log, types: [type as ActionType], routes: { filing: { actions: { create_ticket: settings } } } });
+      await alert(p);
+      await idle();
+      expect(results).toEqual([expect.stringContaining("no longer holds")]);
+      // The subject is open: the same answer to `triage again` starts the agent again.
+      gone = false;
+      await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
+      await idle();
+      expect(results.at(-1)).toContain("awaiting approval");
+      // The run's proposal stood, so the subject is closed; a contradiction still voids the approval.
+      await p.mention("EvThird", "1796549791.000001", "triage again", TS);
+      await idle();
+      expect(results).toHaveLength(2);
+      const [a] = await sql("SELECT id, params_hash FROM actions");
+      expect(await service.approve(a!.id, a!.params_hash, "U0ALICE", "C1")).toMatchObject({ ok: false, message: expect.stringContaining("no longer holds") });
+      expect(await sql("SELECT state FROM actions")).toEqual([{ state: "void" }]);
     });
 
     it("starts nothing once its alert was merged into another's incident during the delay", async () => {

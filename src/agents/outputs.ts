@@ -24,6 +24,22 @@ export function outputIssues(agents: Record<string, { on: Subscription[] }>, sch
   return issues;
 }
 
+/**
+ * Each `requires` of `create_ticket` whose command its pack does not declare. A pack that did not load, or has another
+ * digest than pinned, is no reason to stop the start: its agent is off.
+ */
+export function requiresIssues(
+  agents: Record<string, { actions?: { create_ticket?: { requires: readonly { pack: string; digest: string; argv: readonly string[] }[] } | undefined } | undefined }>,
+  packOf: (name: string) => { digest?: string; sandbox?: { tools: readonly string[] } } | undefined,
+): string[] {
+  return Object.entries(agents).flatMap(([name, a]) =>
+    (a.actions?.create_ticket?.requires ?? []).flatMap((r, i) => {
+      const pack = packOf(r.pack);
+      return pack?.digest !== r.digest || pack.sandbox?.tools.includes(r.argv[0]!) ? [] : [`agents.${name}.actions.create_ticket.requires.${i}.argv: ${JSON.stringify(r.argv[0])} is not one of the pack's sandbox.tools`];
+    }),
+  );
+}
+
 /** Likewise each `where.agent` that the configuration could not check: `known` are its own agents, `extensions` the others that answer in channels. */
 export function followIssues(agents: Record<string, { on: Subscription[] }>, known: readonly string[], extensions: readonly string[]): string[] {
   return Object.entries(agents).flatMap(([name, { on }]) =>

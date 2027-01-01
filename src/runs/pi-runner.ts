@@ -346,8 +346,10 @@ export class PiAgentRunner implements AgentRunner {
       return journal.add({ ...s, ...(lastTurn && { last: lastTurn }) }, { activeMs: now() - (ctx.startedAt ?? now()), ...(begin && { begin }) });
     };
     const skills = () => {
-      const version = packsVersion(packs.flatMap((name) => index.get(name) ?? []));
-      return version && { skills: version };
+      const used = packs.flatMap((name) => index.get(name) ?? []);
+      const version = packsVersion(used);
+      const digests = used.flatMap((p) => (p.digest ? [`${p.name}@${p.digest}`] : [])).sort().join(",");
+      return version && { skills: version, ...(digests && { digests }) };
     };
     const storeResult = async (call: Pick<ToolCall, "id" | "name">, o: Parameters<typeof resultMessage>[1]): Promise<ToolResultMessage> => {
       const message = resultMessage(call, o, input.keep?.save(call.id));

@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTicketType, proposeTicket, ticketKey, ticketSettled, unmet, CREATE_TICKET, type CommandRun, type TicketParams, type TicketProposal } from "../src/actions/create-ticket.js";
+import { createTicketType, proposeTicket, ticketKey, ticketSettled, unmet, CREATE_TICKET, type TicketParams, type TicketProposal } from "../src/actions/create-ticket.js";
 import { renderCard } from "../src/actions/card.js";
+import { ticketRun } from "../src/actions/ticket-tool.js";
+import type { CommandRun } from "../src/runs/types.js";
 import { checkRoutes, createActions } from "../src/actions/index.js";
 import { ActionService } from "../src/actions/service.js";
 import { restartType, type ActionType } from "../src/actions/types.js";
@@ -600,6 +602,79 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     await file();
     expect(await states()).toEqual(["succeeded", "succeeded"]);
     expect(await details()).toContain("not filed: OPS-1 was closed or is gone");
+  });
+
+  it("retries a 403 that every request gets, and records nothing as declined", async () => {
+    await file();
+    jira.forbidden = true;
+    await file();
+    expect(await states()).toEqual(["succeeded", "approved"]);
+    expect(await sql("SELECT declined_at FROM ticket_keys")).toEqual([{ declined_at: null }]);
+  });
+
+  it("voids a pending action that has no card to post, as it says", async () => {
+    agents.a = settings({ mode: "ask", approvers: ["U0ALICE"] });
+    const p = await proposeTicket(pod().service, proposal({ runCall: "r1" }));
+    if (!p.ok) throw new Error(p.message);
+    await sql("ALTER TABLE actions DISABLE TRIGGER USER");
+    await sql(`UPDATE actions SET params = '{"old": true}', card_ts = NULL, card_claimed_at = NULL`).finally(() => sql("ALTER TABLE actions ENABLE TRIGGER USER"));
+    const again = await pod().service.proposeAction({ type: CREATE_TICKET, params: { agent: "a", event: "E1", about: "a", project: "OPS", labels: [], summary: "s", description: "d" }, route: "a", requester: "a", reason: "r", channel: "C1", runCall: "r1" });
+    expect(again).toMatchObject({ ok: false, message: expect.stringContaining("void") });
+    expect(await states()).toEqual(["void"]);
+  });
+
+  it("does not back off an approved ask action, which expires", async () => {
+    agents.a = settings({ mode: "ask", approvers: ["S0GROUP"] });
+    members = async () => ["U0ALICE"];
+    const p = await proposeTicket(pod().service, proposal());
+    if (!p.ok) throw new Error(p.message);
+    await pod().service.approve(p.action.id, p.action.paramsHash, "U0ALICE", "C1");
+    await age("decided_at", "clock_timestamp() - interval '1 day'");
+    members = async () => {
+      throw new Error("ratelimited");
+    };
+    await pod().service.runQueued();
+    const [{ wait }] = await sql("SELECT extract(epoch FROM due_at - clock_timestamp())::int AS wait FROM actions");
+    expect(wait).toBeLessThanOrEqual(60);
+  });
+
+  it("proposes through the agent's tool only after the required command passed, and counts both", async () => {
+    agents.a = settings({ mode: "shadow", requires: [{ pack: "p", digest, argv: ["replay", "check"] }] });
+    const { service } = pod();
+    const run = { agent: "a", event: { name: "alert.posted", key: "E1", data: { alert: { identity: "o2", url: alert.baseUrl, org: "prod", name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => {} };
+    const of = () => ticketRun(() => service, { agents, platforms, log: { info: () => {} } }, run);
+    const first = of();
+    const call = (r: ReturnType<typeof of>, earlier: { name: string; args: unknown; isError: boolean; kept?: never }[] = []) =>
+      r.runTools!({ softDeadline: 0, earlier })[0]!.execute("t1", { summary: "s", description: "d" });
+    const refused = async (why: string) => expect(await call(first)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(why) }] });
+    await refused("has not run");
+    first.commandRan!("c1", passed("E1", { argv: ["replay", "plan"] }));
+    await refused("has not run");
+    first.commandRan!("c2", passed("E1", { exitCode: 1 }));
+    await refused("did not pass");
+    first.commandRan!("c3", passed("E1", { argv: ["replay", "check", "--help"], stdout: "usage" }));
+    await refused("did not pass");
+    first.commandRan!("c4", passed("E2"));
+    await refused("did not pass");
+    expect(await states()).toEqual([]);
+    first.commandRan!("c5", passed("E1"));
+    // A run that goes on in another Pod gets the records back.
+    const second = of();
+    second.keep!.restore(["c1", "c2", "c3", "c4", "c5"].map((c) => first.keep!.save(c)!));
+    const made = await call(second);
+    expect(made).toMatchObject({ content: [{ text: expect.stringContaining("nothing will be filed") }] });
+    expect(await states()).toEqual(["shadow"]);
+    expect(await call(second)).toMatchObject({ isError: true, content: [{ text: "One proposal a run." }] });
+    expect(service.metrics().filter((l) => !l.startsWith("#"))).toEqual([
+      'moose_actions_total{type="create_ticket",mode="shadow",outcome="refused"} 5',
+      'moose_actions_total{type="create_ticket",mode="shadow",outcome="proposed"} 1',
+    ]);
+  });
+
+  it("names no alert for a triage that someone asked for on a thread", async () => {
+    const run = { agent: "a", event: { key: "E1", data: { alert: { identity: "request", url: alert.baseUrl, org: "prod", name: "thread" } } } as never, channel: "C1", threadTs: "9.0", overturned: () => {} };
+    const tool = ticketRun(() => pod().service, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0 })[0]!;
+    expect(await tool.execute("t1", { summary: "s", description: "d" })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("names nothing") }] });
   });
 
   it("takes a redacted secret at the end of a line and in an alert name, and refuses a raw one", async () => {

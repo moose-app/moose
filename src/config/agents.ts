@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { EVENT_NAMES, fieldIssue, isOutputField } from "../agents/events.js";
 import { canBothMatch, type Subscription } from "../agents/match.js";
+import { createTicketIssues, createTicketSchema } from "./create-ticket.js";
 import { MAX_TIMER_MS, MIN_TIMER_MS } from "../timers/index.js";
 
 // Agent definitions (docs/design/034-platform-boundaries.md §3). Strict keys: a typo must fail at startup.
@@ -32,7 +33,7 @@ const agentSchema = z.strictObject({
   // Unset: the limits of `agent`.
   budget: z.strictObject({ maxSteps: z.number().int().positive().optional(), wallClockSec: z.number().positive().optional() }).optional(),
   reply: z.enum(["none", "thread"]).default("none"),
-  actions: z.never({ error: "not built yet: this version has no actions for agents" }).optional(),
+  actions: z.strictObject({ create_ticket: createTicketSchema.optional() }).optional(),
 });
 
 export const agentsSchema = noProto.pipe(z.record(z.string().regex(/^[a-z][a-z0-9-]*$/, "an agent name is lowercase letters, digits and dashes"), agentSchema)).optional();
@@ -47,10 +48,11 @@ export function agentsIssues(
     skillPacks: { packs: readonly string[] };
     mcp: { servers: readonly { name: string; auth: string }[] };
     agent: { maxSteps: number; wallClockSec: { event: number } };
-    routes: Record<string, { ephemeral: boolean; mcp: readonly string[]; allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }>;
+    routes: Record<string, { ephemeral: boolean; mcp: readonly string[]; allowedChannels: readonly string[]; allowedDmUsers: readonly string[]; actions?: Record<string, unknown> | undefined }>;
     a2a: { agents: Record<string, { mode: readonly string[]; entries: readonly string[]; allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }> };
-    triage: { enabled: boolean; channels: string[]; platforms: readonly { orgs: Record<string, string> }[]; textAlerts: { enabled: boolean } };
-    sandbox: { backend: string };
+    triage: { enabled: boolean; channels: string[]; platforms: readonly { baseUrl: string; orgs: Record<string, string> }[]; textAlerts: { enabled: boolean } };
+    sandbox: { backend: string; dataFiles: boolean };
+    jira: { baseUrl?: string | undefined; projects: readonly string[] };
     database?: unknown;
     inbox: { triage: boolean };
     extensions: Record<string, unknown>;
@@ -59,8 +61,12 @@ export function agentsIssues(
   agentRoutes: readonly string[],
 ): { path: (string | number)[]; message: string }[] {
   const agents = Object.entries(cfg.agents ?? {});
-  if (!agents.length) return [];
-  const issues: { path: (string | number)[]; message: string }[] = [];
+  // No route has a tool or a key for it.
+  const issues: { path: (string | number)[]; message: string }[] = Object.entries(cfg.routes)
+    .filter(([, r]) => r.actions && Object.hasOwn(r.actions, "create_ticket"))
+    .map(([name]) => ({ path: ["routes", name, "actions", "create_ticket"], message: "only agents (agents.<name>.actions) propose tickets" }));
+  if (!agents.length) return issues;
+  issues.push(...createTicketIssues({ agents: cfg.agents!, jira: cfg.jira, platforms: cfg.triage.platforms }));
   if (!cfg.database || !cfg.inbox.triage) issues.push({ path: ["agents"], message: "needs database and inbox.triage: true: agents get their events from the inbox" });
   const known = new Set([...agentRoutes, ...agents.map(([name]) => name)]);
   /** Why no `run.completed` of `agent` can reach the agent `name` (§4), or undefined. */
@@ -81,6 +87,14 @@ export function agentsIssues(
   };
   for (const [name, a] of agents) {
     const add = (path: (string | number)[], message: string) => issues.push({ path: ["agents", name, ...path], message });
+    const ticket = a.actions?.create_ticket;
+    if (ticket && !cfg.jira.baseUrl) add(["actions", "create_ticket"], "needs jira.baseUrl");
+    ticket?.requires.forEach((r, i) => {
+      const at = ["actions", "create_ticket", "requires", i];
+      if (!a.packs.includes(r.pack)) add([...at, "pack"], `"${r.pack}" is not in the agent's packs, so its command cannot run`);
+      if (a.workspace !== "command") add(at, "needs workspace: command");
+      if (!cfg.sandbox.dataFiles) add(at, "needs sandbox.dataFiles: the command reads the event from event.json");
+    });
     if (routeNames.has(name)) add([], "is also a route: agents and routes share their names");
     if (Object.hasOwn(cfg.a2a.agents, name)) add([], "is also in a2a.agents: agents share their names");
     if ((a.budget?.maxSteps ?? 0) > cfg.agent.maxSteps) add(["budget", "maxSteps"], `may not exceed agent.maxSteps (${cfg.agent.maxSteps})`);

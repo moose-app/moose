@@ -43,7 +43,11 @@ agents:
   in the log.
 - **An alert is untrusted, its sender too:** any app that can post in the channel can send one. Give an agent only the servers and
   commands that it may use on anyone's word, none that writes.
-- **Not built yet:** `actions`, the other workspaces. They stop the start.
+- **`actions`** lets an agent propose a write that code checks and does: only `create_ticket`
+  ([actions.md](actions.md#creating-a-ticket)). Each of its events needs `channels`, and an alert from a platform or org that
+  `triage.platforms` does not list does not start it. A second agent in a chain has no alert to check again, and runs in a DM
+  send no `run.completed`.
+- **Not built yet:** the other workspaces. They stop the start.
 
 ## After another agent's run
 
@@ -81,6 +85,7 @@ agents:
 | You see | Then |
 |---|---|
 | `agent is off: these skill packs did not load` | The other agents run. Its events wait, for any time, and run once a Pod has the pack. Until then `moose_inbox_oldest_queued_seconds` grows |
+| `agent is off: these skill packs have another digest` | A pack that `actions.create_ticket.requires` pins changed. Its events wait. Review the pack, then change `digest` |
 | `moose_agent_deliveries_total{outcome="failed"}` | The run failed four times, within about 36 minutes. The log says why; nothing is said in the thread |
 | `outcome="over_limit"` | `maxRunsPerDay` is used up |
 | `outcome="expired"` | A delayed event was found more than 6 hours late, as after a long outage |

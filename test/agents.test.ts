@@ -5,7 +5,7 @@ import { parse, stringify } from "yaml";
 import { ZodError } from "zod";
 import { type EventName, type Where } from "../src/agents/events.js";
 import { canBothMatch, matches, whereMatches } from "../src/agents/match.js";
-import { followIssues, outputIssues } from "../src/agents/outputs.js";
+import { followIssues, outputIssues, requiresIssues } from "../src/agents/outputs.js";
 import { loadConfig } from "../src/config/index.js";
 
 // docs/design/034 §3 and §4.
@@ -87,8 +87,8 @@ describe("agents in the configuration", () => {
   });
 
   it.each<[string, Obj, RegExp]>([
-    ["actions", { actions: { create_ticket: {} } }, /^agents\.a\.actions: not built yet/],
-    ["empty actions", { actions: null }, /^agents\.a\.actions: not built yet/],
+    ["an unknown action", { actions: { restart_deployment: {} } }, /^agents\.a\.actions: Unrecognized key: "restart_deployment"/],
+    ["empty actions", { actions: null }, /^agents\.a\.actions/],
     ["an unknown key", { maxRunPerDay: 1 }, /Unrecognized key: "maxRunPerDay"/],
     ["an unknown key of an event", { on: [{ event: "alert.posted", channel: "C1" }] }, /Unrecognized key: "channel"/],
     ["no description", { description: undefined }, /^agents\.a\.description/],
@@ -124,6 +124,40 @@ describe("agents in the configuration", () => {
     ["an output of no agent", { where: { "output.verdict": "real" } }, /where\.output\.verdict: needs `agent` beside it/],
   ])("refuses %s", (_, on, message) => {
     expect(refusedOn(on)).toContainEqual(expect.stringMatching(message));
+  });
+
+  it("accepts create_ticket with its channels, and refuses what could not file or could not be checked", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const JIRA = { jira: { baseUrl: "https://jira.example.com", projects: ["OPS"] }, sandbox: { backend: "local", dataFiles: true } };
+    const why = (ticket: Obj, over: Obj = {}, cfg: Obj = JIRA) => {
+      const a = agent({ on: [{ event: "alert.posted", channels: ["C1"] }], workspace: "command", actions: { create_ticket: { project: "OPS", ...ticket } }, ...over });
+      try {
+        loadConfig({ ...ENV, JIRA_EMAIL: "bot@example.com", JIRA_API_TOKEN: "t" }, () => stringify(config({ a }, cfg)));
+        return [];
+      } catch (err) {
+        return (err as ZodError).issues.map((i) => `${i.path.join(".")}: ${i.message}`);
+      }
+    };
+    const requires = [{ pack: "pack-a", digest, argv: ["replay", "check"] }];
+    expect(why({ requires })).toEqual([]);
+    expect(why({}, { on: [{ event: "alert.posted" }] })).toEqual([expect.stringMatching(/^agents\.a\.on\.0\.channels: is required with actions/)]);
+    expect(why({ mode: "ask" })).toEqual([expect.stringMatching(/approvers: is required with mode ask/)]);
+    expect(why({ project: "X" })).toEqual([expect.stringMatching(/not in jira\.projects/)]);
+    expect(why({}, {}, { sandbox: JIRA.sandbox, jira: { projects: ["OPS"] } })).toEqual(["agents.a.actions.create_ticket: needs jira.baseUrl"]);
+    expect(why({ requires: [{ ...requires[0], pack: "other" }] })).toEqual([expect.stringMatching(/requires\.0\.pack: "other" is not in the agent's packs/)]);
+    expect(why({ requires }, { workspace: "none" })).toEqual([expect.stringMatching(/needs workspace: command/)]);
+    expect(why({ requires }, {}, { ...JIRA, sandbox: { backend: "local" } })).toEqual([expect.stringMatching(/needs sandbox\.dataFiles/)]);
+    expect(problems("routes: { r: { description: d, packs: [p], actions: { create_ticket: {} } } }\nskillPacks: { packs: [p] }")).toContainEqual(expect.stringMatching(/only agents/));
+  });
+
+  it("refuses a `requires` whose command its pack does not declare, unless the pack is another by now", () => {
+    const requires = [{ pack: "p", digest: "sha256:1", argv: ["replay", "check"] }];
+    const agents = { a: { actions: { create_ticket: { requires } } } };
+    const why = (pack?: { digest?: string; sandbox?: { tools: string[] } }) => requiresIssues(agents, () => pack);
+    expect(why({ digest: "sha256:1", sandbox: { tools: ["replay"] } })).toEqual([]);
+    expect(why({ digest: "sha256:1", sandbox: { tools: ["other"] } })).toEqual([expect.stringContaining('"replay" is not one of the pack\'s sandbox.tools')]);
+    expect(why({ digest: "sha256:2", sandbox: { tools: ["other"] } })).toEqual([]);
+    expect(why()).toEqual([]);
   });
 
   it("refuses a field that only another event has", () => {
