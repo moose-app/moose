@@ -79,9 +79,7 @@ describe("agents in the configuration", () => {
     const after = (name: string) => agent({ on: [{ event: "run.completed", where: { agent: name }, delayMinutes: 5 }] });
     expect(problems(stringify(config({ a: full, b: after("a"), c: after("ops-check") }, { ...TRIAGE, sandbox: { backend: "local" } })))).toEqual([
       NOT_BUILT,
-      "agents.a.on.0.delayMinutes: not built yet: this version hands events out at once",
-      "agents.a.on.1.delayMinutes: not built yet: this version hands events out at once",
-      ...["b", "c"].flatMap((n) => [`agents.${n}.on.0.event: not built yet: this version sends no run.completed`, `agents.${n}.on.0.delayMinutes: not built yet: this version hands events out at once`]),
+      ...["b", "c"].map((n) => `agents.${n}.on.0.event: not built yet: this version sends no run.completed`),
     ]);
   });
 
@@ -207,7 +205,7 @@ describe("agents in the configuration", () => {
   });
 
   it("refuses two delays of one agent for one event", () => {
-    const two = (a: Obj, b: Obj) => refused({ on: [{ event: "alert.posted", ...a }, { event: "alert.posted", ...b }] }).filter((p) => !p.includes("not built yet"));
+    const two = (a: Obj, b: Obj) => refused({ on: [{ event: "alert.posted", ...a }, { event: "alert.posted", ...b }] });
     const conflict = "agents.a.on.1.delayMinutes: differs from on.0, and one event can match both: an agent gets an event once";
     expect(two({}, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([conflict]);
     expect(two({ delayMinutes: 5 }, { delayMinutes: 60 })).toEqual([conflict]);

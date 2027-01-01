@@ -521,7 +521,8 @@ export class TriageService {
     return platform.orgs[e.org]!;
   }
 
-  private background(p: Promise<void>, ctx: object): void {
+  /** The promise returned never rejects. */
+  private background(p: Promise<void>, ctx: object): Promise<void> {
     const tracked = p.catch((err: unknown) => {
       if (err instanceof Interrupted) return this.o.log.info({ ...ctx, why: err.message }, "triage interrupted; its event is handled again");
       this.o.log.error({ err, ...ctx }, "triage failed");
@@ -529,11 +530,12 @@ export class TriageService {
     this.inflight.add(tracked);
     inboxRun.getStore()?.pending.add(tracked);
     void tracked.finally(() => this.inflight.delete(tracked));
+    return tracked;
   }
 
   /** `background` for another alert than the one handled: in its own flow, or in none if it was stored without one. */
-  private apart(m: { firing: string; flowId?: string | undefined }, work: () => Promise<void>): void {
-    inFlow(m, () => this.background(work(), { firing: m.firing }));
+  private apart(m: { firing: string; flowId?: string | undefined }, work: () => Promise<void>): Promise<void> {
+    return inFlow(m, () => this.background(work(), { firing: m.firing }));
   }
 
   /** Whether the message has had its `o2_alert` event. */
@@ -1035,8 +1037,7 @@ export class TriageService {
       if (((await this.o.state.snapshot(m.firing))?.seq ?? 0) >= 1) return;
       await this.show(m.firing, leads, 1, renderGrouped(others, link, this.langOf(m.channel)));
     };
-    const replies = members.filter((m) => m.firing !== firing).map((m) => inFlow(m, () => post(m)));
-    if (replies.length) this.background(Promise.all(replies).then(() => {}), { firing });
+    for (const m of members) if (m.firing !== firing) this.apart(m, () => post(m));
   }
 
   /**
@@ -1570,11 +1571,11 @@ export class TriageService {
    * Brings a finished triage up to date with its incident: the list of alerts, and, while triage.grouping.maxUpdates
    * allows, a new run when they are not those the conclusion covers. One caller at a time edits; it looks again after,
    * for changes that came meanwhile. A triage still running does this itself when it ends. All in the primary's flow,
-   * whichever alert brings it about.
+   * its failure too, whichever alert brings it about.
    */
   private async refresh(id: string): Promise<void> {
     const i = await this.o.incidents!.get(id);
-    if (i) await inFlow(i.primary, () => this.bringUpToDate(id));
+    if (i) await this.apart(i.primary, () => this.bringUpToDate(id));
   }
 
   private async bringUpToDate(id: string): Promise<void> {

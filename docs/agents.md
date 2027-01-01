@@ -13,6 +13,7 @@ agents:
       - event: alert.posted           # or alert.resolved
         where: { alert.org: prod, alert.name: DiskFull }
         channels: [C0123456789]       # left out: every channel Moose is in
+        delayMinutes: 10              # wait first, 5 to 20160 (14 days); left out: at once
     packs: [disk-notes]               # also in skillPacks.packs
     mcp: [metrics]                    # names in mcp.servers; default none
     workspace: none                   # command: the packs' commands may run (sandbox.backend)
@@ -30,6 +31,10 @@ agents:
 - **One reply per alert:** the start is refused when two agents with `reply: thread` can get the same event, or one where
   triage replies.
 - **`alert.resolved`** comes once per firing and channel, and a reply goes to the alert's thread. Of a text it comes once per post.
+- **`delayMinutes`** counts from when the event is stored. A restart does not lose the wait. With `sessionLog`, the event of a thread
+  whose stored content was deleted meanwhile does not run; without it, which is the default, `session delete` does not stop a
+  waiting event. `maxRunsPerDay` counts when the wait is over. Two entries that the same event
+  can match need the same delay.
 - **A pack that only agents name** is hidden from every other run, also if they could read it before. Add it to
   `agent.entries` to share it.
 - **During a rollout** an alert that a Pod with the old configuration receives does not reach a new agent.
@@ -38,7 +43,7 @@ agents:
   in the log.
 - **An alert is untrusted, its sender too:** any app that can post in the channel can send one. Give an agent only the servers and
   commands that it may use on anyone's word, none that writes.
-- **Not built yet:** `run.completed`, `delayMinutes`, `actions`, the other workspaces. They stop the start.
+- **Not built yet:** `run.completed`, `actions`, the other workspaces. They stop the start.
 
 ## When something is wrong
 
@@ -47,7 +52,8 @@ agents:
 | `agent is off: these skill packs did not load` | The other agents run. Its events wait, for any time, and run once a Pod has the pack. Until then `moose_inbox_oldest_queued_seconds` grows |
 | `moose_agent_deliveries_total{outcome="failed"}` | The run failed four times, within about 36 minutes. The log says why; nothing is said in the thread |
 | `outcome="over_limit"` | `maxRunsPerDay` is used up |
-| `outcome="removed"` | Events of an agent that no Pod has had in its configuration for 24 hours |
-| `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private; the same alert came with metadata; the thread's stored content was deleted |
+| `outcome="expired"` | A delayed event was found more than 6 hours late, as after a long outage |
+| `outcome="removed"` | Events, also delayed ones, of an agent that no Pod has had in its configuration for 24 hours |
+| `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private; the same alert came with metadata; the thread's stored content was deleted (with `sessionLog`), or the message that the agent would reply to |
 
 To stop an agent, remove it: its waiting events end after 24 hours. Put back sooner, it runs them.

@@ -188,11 +188,11 @@ export class SessionLog {
   }
 
   /**
-   * What somebody wrote, or an alert's post. `event` is its inbox event, stored in this transaction or before; `askedAt`
-   * when that one was made from an earlier one.
+   * What somebody wrote, or an alert's post. `event` is its inbox event, stored in this transaction or before, if it has
+   * one; `askedAt` when that one was made from an earlier one.
    */
   async message(tx: Tx, m: { event: string; key: string; dedupeKey: string; body: { [key: string]: Json }; visibility: Audience; askedAt?: Date }): Promise<void> {
-    const askedAt = m.askedAt ?? (await pgTx(tx).query<{ at: Date }>("SELECT created_at AS at FROM inbox_events WHERE id = $1", [m.event])).rows[0]!.at;
+    const askedAt = m.askedAt ?? (await pgTx(tx).query<{ at: Date }>("SELECT coalesce((SELECT created_at FROM inbox_events WHERE id = $1), clock_timestamp()) AS at", [m.event])).rows[0]!.at;
     await this.write(tx, { key: m.key, kind: "message", body: m.body, visibility: m.visibility, dedupeKey: m.dedupeKey, askedAt });
   }
 

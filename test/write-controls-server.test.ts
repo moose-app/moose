@@ -219,12 +219,13 @@ ${more}`,
     const bot = await start(true, `inbox: { triage: true }\nskillPacks: { dir: "${dir}", packs: [guide, absent] }\nagents: { helper: { ${on}, packs: [guide], reply: thread }, broken: { ${on}, packs: [absent] } }\n`);
     expect(bot.out()).toMatch(/"agent":"broken".*agent is off/);
     await bot.alert();
-    await until(() => /chat\.postMessage.*Onboard the cluster/.test(bot.out()), bot.out);
-    await new Promise((r) => setTimeout(r, 500));
-    expect(await bot.metrics()).toContain('moose_agent_deliveries_total{agent="helper",event="alert.posted",outcome="done"} 1');
+    // In the alert's thread: this bot may also post the answer that the one of the test before left in the outbox.
+    await until(() => bot.out().split("\n").some((l) => l.includes("chat.postMessage") && l.includes('"thread_ts":"2.0"') && l.includes("Onboard the cluster")), bot.out);
+    const soon = { timeout: 15_000, interval: 50 };
+    await expect.poll(bot.metrics, soon).toContain('moose_agent_deliveries_total{agent="helper",event="alert.posted",outcome="done"} 1');
     const c = new pg.Client({ connectionString: url });
     await c.connect();
-    expect((await c.query("SELECT kind, state FROM inbox_events WHERE kind LIKE 'agent:%' ORDER BY kind")).rows).toEqual([{ kind: "agent:broken", state: "queued" }, { kind: "agent:helper", state: "done" }]);
+    await expect.poll(async () => (await c.query("SELECT kind, state FROM inbox_events WHERE kind LIKE 'agent:%' ORDER BY kind")).rows, soon).toEqual([{ kind: "agent:broken", state: "queued" }, { kind: "agent:helper", state: "done" }]);
     // The Pod records both.
     expect((await c.query("SELECT name FROM agents ORDER BY name")).rows).toEqual([{ name: "broken" }, { name: "helper" }]);
     await c.end();
