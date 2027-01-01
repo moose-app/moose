@@ -475,6 +475,8 @@ To find the flows, as `moose_app`; then `flow <id>` where its thread is. Each fl
 not, such as a failed run that was tried again or an action that a freeze holds. Where `flow_id` is empty, ask `flow` in
 the thread that the row names, or `flow <merge request link>` for a review. Where it names only a session,
 `SELECT key FROM session_keys WHERE session_id = '<session_id>'` gives the thread, `slack:<team>:<channel>:<thread>`.
+Without a row the session was merged: look again with its `merged_into` from `sessions`. For a `code` job,
+`SELECT origin FROM code_changes WHERE session_id = '<session_id>'` names the thread that asked, also after an undone merge.
 
 ```sql
 SELECT e.flow_id, e.id, e.session_id, substring(e.payload::text from '"channel":"([^"]*)"') AS channel,
