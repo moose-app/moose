@@ -2,7 +2,7 @@ import { App, ExpressReceiver, SocketModeReceiver } from "@slack/bolt";
 import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
 import { authorize } from "../guardrails/policy.js";
-import type { Router } from "../router/index.js";
+import { NOT_HERE, type Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../integrations/slack.js";
 import { ALERT_EVENT_TYPE, alertEventIssue, parseAlertEvent, type AlertEvent } from "../triage/event.js";
 import type { FollowUp } from "../triage/followup.js";
@@ -12,7 +12,8 @@ import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
-import { erasedNotice, SessionErased } from "../sessions/log.js";
+import { SessionErased } from "../sessions/cause.js";
+import { erasedNotice } from "../sessions/log.js";
 import { FOLLOW_UP_MISSING } from "../router/routes.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
 import type { DurableEntries } from "./durable.js";
@@ -191,10 +192,10 @@ export function createSlack(
     return true;
   };
 
-  /** Routes a task; a failure is answered, except one that is to be tried again from the inbox. */
-  const handleTask = async (task: Task) => {
+  /** Routes a task, or has `route` go on with it; a failure is answered, except one that is to be tried again from the inbox. */
+  const handleTask = async (task: Task, route?: string) => {
     try {
-      await router.handle(task);
+      await router.handle(task, route);
     } catch (err) {
       const run = inboxRun.getStore();
       if (run && (run.failed !== undefined || run.signal.aborted)) throw err;
@@ -489,19 +490,25 @@ export function createSlack(
     );
   });
 
+  /** The allowlists may have changed since the request. */
+  const stillAllowed = (channel: string, user: string, dm: boolean | undefined) =>
+    authorize({ allowedChannels: dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user).ok;
+
   durable?.handle(
-    handleTask,
+    async (task) => {
+      if (!stillAllowed(task.reply.channel, task.actor.id, task.dm)) return notifier.reply(task.reply, NOT_HERE);
+      return handleTask(task, await durable.route());
+    },
     async (work, reply) => {
       const hooks = triage();
       if (!hooks) return;
+      if (!stillAllowed(reply.channel, ("command" in work ? work.command : work.followUp).user, false)) return notifier.reply(reply, NOT_HERE);
       if ("command" in work) return hooks.onCommand(work.command);
       if (!(await hooks.onFollowUp(work.followUp))) await notifier.reply(reply, FOLLOW_UP_MISSING);
     },
-    // The allowlists may have changed since the request.
     async (id, a) => {
       const { asked, channel } = a.thread;
-      const decision = authorize({ allowedChannels: asked.dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, asked.user);
-      return decision.ok && router.goOn(id, a);
+      return stillAllowed(channel, asked.user, asked.dm) && router.goOn(id, a);
     },
   );
 

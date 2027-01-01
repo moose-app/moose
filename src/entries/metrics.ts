@@ -81,6 +81,8 @@ export interface MetricsOptions {
   inbox?: Pick<InboxWorker, "render">;
   /** The GitLab and GitHub entries, and review. */
   forge?: { render(): string[] };
+  /** Present unless `sessionLog.runs` is off. */
+  sessionLog?: { render(): string[] };
   /** Present when ruleTickets is on. */
   ruleTickets?: { render(): string[] };
   /** What is plugged in, last: other teams' agents and extensions (src/app/extensions.ts). */
@@ -117,6 +119,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.database?.render() ?? []),
       ...(o.inbox?.render() ?? []),
       ...(o.forge?.render() ?? []),
+      ...(o.sessionLog?.render() ?? []),
       ...(o.ruleTickets?.render() ?? []),
       ...(o.extensions?.render() ?? []),
       "",

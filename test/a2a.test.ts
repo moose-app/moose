@@ -1,10 +1,12 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { KEPT, mayRepeat, type EarlierCall } from "../src/agent/parts.js";
 import { type AskOptions, createAskAgent } from "../src/a2a/ask.js";
 import { A2aClient } from "../src/a2a/client.js";
 import { a2aIssues, a2aSchema, a2aTokens } from "../src/config/a2a.js";
 import type { PeerPlace } from "../src/peers/contract.js";
+import type { Json } from "../src/store/index.js";
 
 // ask_agent and its client against an agent that speaks A2A 1.0 on this host.
 
@@ -39,7 +41,7 @@ const task = (state: string, more: object = {}, status: object = {}) => ({ id: "
 const said = (text: string) => ({ message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text }] } });
 const slack: PeerPlace = { source: "slack", channel: "C1", user: "U1", lang: "en" };
 
-async function tool(url: string, o: { cfg?: object; place?: PeerPlace; ledger?: any; later?: AskOptions["later"]; softMs?: number; requestTimeoutMs?: number; only?: string[] } = {}) {
+async function tool(url: string, o: { cfg?: object; place?: PeerPlace; ledger?: any; later?: AskOptions["later"]; softMs?: number; requestTimeoutMs?: number; only?: string[]; earlier?: readonly EarlierCall[] } = {}) {
   const cfg = a2aSchema.parse({ agents: { storage: { displayName: "Storage agent", description: "The storage service", notFor: "capacity", url, ...o.cfg } } }).agents.storage!;
   let clock = 0;
   const outcomes: string[] = [];
@@ -55,13 +57,15 @@ async function tool(url: string, o: { cfg?: object; place?: PeerPlace; ledger?: 
     ...(o.later && { later: o.later }),
   });
   const run = await consult.forRun({ place: o.place ?? slack, ...(o.ledger && { ledger: o.ledger }), ...(o.only && { only: o.only }) });
-  const t = run?.tools?.({ softDeadline: o.softMs ?? 100_000 })[0];
+  const t = run?.tools?.({ softDeadline: o.softMs ?? 100_000, ...(o.earlier && { earlier: o.earlier }) })[0];
   return {
     run,
     outcomes,
+    tool: t,
     ask: async (question = "why?", signal?: AbortSignal) => {
       const r: any = await t!.execute("1", { agent: "storage", question }, signal);
-      return { text: r.content[0].text as string, isError: r.isError === true };
+      const kept: Json | undefined = r.details?.[KEPT];
+      return { text: r.content[0].text as string, isError: r.isError === true, kept };
     },
   };
 }
@@ -252,6 +256,45 @@ describe("ask_agent", () => {
     expect(a.calls).toHaveLength(4);
     expect((await (await tool(a.url, { softMs: 20_000 })).ask()).text).toContain("not enough of the run left");
     expect(a.calls).toHaveLength(4);
+  });
+
+  it("keeps what a call asked and refuses the same question again, redacted", async () => {
+    const a = await agent(() => ({ result: said("ok") }));
+    const { ask, tool: t } = await tool(a.url);
+    expect(mayRepeat(t!)).toBe(true);
+    expect(await ask("  why does password=hunter2hunter2 fail?  ")).toMatchObject({ isError: false, kept: { agent: "storage", question: "why does password=[REDACTED] fail?" } });
+    // A different secret, the same redacted question.
+    expect((await ask("why does password=anothersecret fail?")).text).toContain("already asked");
+  });
+
+  it("goes on from an earlier call: refuses its question, and sends its kept context and task with a follow-up", async () => {
+    const a = await agent((_r, n) => (n === 1 ? { result: { task: task("INPUT_REQUIRED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "Which region?" }] } }) } } : { result: { task: task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) } }));
+    const { ask } = await tool(a.url);
+    const first = await ask("why?");
+    expect(first.kept).toEqual({ agent: "storage", question: "why?", contextId: "c1", taskId: "t1" });
+
+    const resumed = await tool(a.url, { earlier: [{ name: "ask_agent", args: { agent: "storage", question: "why?" }, isError: false, kept: first.kept }] });
+    expect((await resumed.ask("why?")).text).toContain("already asked");
+    const follow = await resumed.ask("eu-west-1");
+    expect(follow.isError).toBe(false);
+    expect(a.calls[1]!.params.message).toMatchObject({ contextId: "c1", taskId: "t1" });
+    // That task has ended: the conversation goes on by its context alone.
+    expect(follow.kept).toEqual({ agent: "storage", question: "eu-west-1", contextId: "c1" });
+  });
+
+  it("counts earlier calls against the budget, and does not count a refused one", async () => {
+    const a = await agent(() => ({ result: said("ok") }));
+    const call = (q: string): EarlierCall => ({ name: "ask_agent", args: { agent: "storage", question: q }, isError: false, kept: { agent: "storage", question: q } });
+    const four = [call("why?"), call("q2"), call("q3"), call("q4")];
+    const refused = await tool(a.url, { earlier: four });
+    expect(await refused.ask("five")).toMatchObject({ isError: true, text: expect.stringContaining("used up"), kept: undefined });
+
+    // A call refused before it counts keeps nothing and leaves the budget as it was.
+    const three = await tool(a.url, { earlier: four.slice(0, 3) });
+    const bad = await three.tool!.execute("1", { agent: "nope", question: "why?" });
+    expect(bad.details).toBeUndefined();
+    expect((await three.ask("fourth")).isError).toBe(false);
+    expect((await three.ask("fifth")).text).toContain("used up");
   });
 
   it("is offered only where the configuration says", async () => {

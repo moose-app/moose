@@ -1,4 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { KEPT, repeatable, type RunPart } from "../agent/parts.js";
+import type { Json } from "../store/index.js";
 import type { Evidence } from "../triage/ledger.js";
 import type { ActionService } from "./service.js";
 import type { AlertRef } from "./verify.js";
@@ -24,10 +26,14 @@ export interface ProposalRun {
   alert?: AlertRef | undefined;
 }
 
-export function proposeTool(service: ActionService, run: ProposalRun): AgentTool<any> {
-  let made = 0;
-  const reply = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError && { isError }) });
-  return {
+export function proposeTool(service: ActionService, run: ProposalRun, part?: Pick<RunPart, "earlier" | "runCall">): AgentTool<any> {
+  let made = (part?.earlier ?? []).filter((call) => call.name === PROPOSE_TOOL && call.kept !== undefined).length;
+  const reply = (text: string, isError = false, kept?: Json) => ({
+    content: [{ type: "text" as const, text }],
+    details: kept === undefined ? undefined : { [KEPT]: kept },
+    ...(isError && { isError }),
+  });
+  const tool: AgentTool<any> = repeatable({
     name: PROPOSE_TOOL,
     label: "Propose a Deployment restart",
     executionMode: "sequential",
@@ -43,7 +49,7 @@ export function proposeTool(service: ActionService, run: ProposalRun): AgentTool
         evidence: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", pattern: "^E[0-9]{1,3}$" }, description: "Evidence ids of results you got in this run." },
       },
     },
-    execute: async (_id, args: unknown) => {
+    execute: async (toolCallId, args: unknown) => {
       const a = (args ?? {}) as { namespace?: unknown; deployment?: unknown; reason?: unknown; evidence?: unknown };
       if (typeof a.namespace !== "string" || typeof a.deployment !== "string" || typeof a.reason !== "string") return reply("namespace, deployment and reason are required.", true);
       if (made >= MAX_PROPOSALS) return reply(`At most ${MAX_PROPOSALS} proposals a run.`, true);
@@ -56,10 +62,14 @@ export function proposeTool(service: ActionService, run: ProposalRun): AgentTool
       // A peer agent's answer is a claim: it cannot carry a proposal alone.
       if (evidence.every((e) => run.ledger.get(e.id)!.trust === "agent")) return reply("Cite at least one result you observed yourself, not only a peer agent's answer.", true);
       made++;
-      const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert });
-      if (!p.ok) return reply(p.message, true);
-      const at = p.action.state === "executing" ? "running now." : `${p.action.state === "approved" ? "approved" : "awaiting approval"}. Nothing has run.`;
-      return reply(`${p.existing ? "Already proposed" : "Proposed"}: action ${p.action.id} on cluster ${p.action.cluster}, ${at}`);
+      const p = await service.propose({ namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert, runCall: part?.runCall?.(toolCallId) });
+      if (!p.ok) return reply(p.message, true, {});
+      const { state } = p.action;
+      const waits = state === "pending" ? "awaiting approval" : state === "approved" && state;
+      // Another state: a call made again after a lost Pod, and the action has ended meanwhile.
+      const at = waits ? `${waits}. Nothing has run.` : state === "executing" ? "running now." : `${state}.`;
+      return reply(`${p.existing ? "Already proposed" : "Proposed"}: action ${p.action.id} on cluster ${p.action.cluster}, ${at}`, false, { action: p.action.id });
     },
-  };
+  });
+  return tool;
 }

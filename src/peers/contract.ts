@@ -1,4 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { RunPart } from "../agent/parts.js";
 
 // How agent runs, the router and triage see other teams' agents, however those are reached (docs/design/031): directly
 // over A2A (src/a2a/) or through an extension. Nothing here knows a transport.
@@ -92,8 +93,11 @@ export interface RunConsult {
   peers: string[];
   /** Images of the answers accepted in this run, in order. */
   images(): PeerImage[];
-  /** The run's tools, built again if it restarts on another model; absent when no agent is offered. */
-  tools?: (run: { softDeadline: number }) => AgentTool<any>[];
+  /**
+   * The run's tools, built again if it restarts on another model or goes on after a lost Pod; absent when no agent is
+   * offered. Then `earlier` has the calls made before: count them, and give back the images of their answers.
+   */
+  tools?: (run: RunPart) => AgentTool<any>[];
 }
 
 export interface PeerConsult {

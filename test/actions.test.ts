@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { KEPT, mayRepeat, type EarlierCall } from "../src/agent/parts.js";
 import { createActions } from "../src/actions/index.js";
 import { CHANGED, NO_VERSION, UNRECORDED } from "../src/action-executor/protocol.js";
 import { actionRoute, parseActionCommand, renderLog, TRIGGERS } from "../src/actions/route.js";
@@ -215,6 +216,33 @@ describe("propose_restart", () => {
     await call(["E1"]);
     expect((await call(["E1"])).isError).toBe(true);
     expect(propose).toHaveBeenCalledTimes(2);
+  });
+
+  it("may be made again, counts earlier calls and keeps what it made", async () => {
+    const propose = vi.fn(async (p: { runCall?: string }) => (p.runCall === "call:4" ? { ok: false, message: "no" } : { ok: true, existing: false, action: { id: "a1", cluster: "prod-1", state: "pending" } }));
+    const observed = { id: "E1", server: "o2", tool: "SearchSQL", args: {} };
+    const earlier: EarlierCall[] = [
+      { name: "propose_restart", args: {}, isError: false, kept: { action: "a1" } },
+      { name: "propose_restart", args: {}, isError: true, kept: {} },
+      { name: "search", args: {}, isError: false },
+    ];
+    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never }, { earlier, runCall: (id) => `call:${id}` });
+    expect(mayRepeat(tool)).toBe(true);
+    // The two earlier calls already used the budget of two.
+    expect(await tool.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).toMatchObject({ isError: true });
+    expect(propose).not.toHaveBeenCalled();
+
+    const fresh = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never }, { earlier: earlier.slice(2), runCall: (id) => `call:${id}` });
+    const made = await fresh.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] });
+    expect(made.details).toEqual({ [KEPT]: { action: "a1" } });
+    expect(propose).toHaveBeenCalledWith(expect.objectContaining({ runCall: "call:3" }));
+    const refused = await fresh.execute("4", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] });
+    expect(refused).toMatchObject({ isError: true, details: { [KEPT]: {} } });
+
+    // Made again after the action had ended.
+    propose.mockResolvedValueOnce({ ok: true, existing: true, action: { id: "a1", cluster: "prod-1", state: "rejected" } });
+    const again = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never }, { runCall: (id) => id });
+    expect((await again.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).content).toEqual([{ type: "text", text: "Already proposed: action a1 on cluster prod-1, rejected." }]);
   });
 });
 
@@ -605,6 +633,38 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     await service.claim("prod-1", "x");
     expect((await propose(service)).id).toBe(a.id);
     expect(cards).toHaveLength(1);
+  });
+
+  it("returns the action a run call made, whatever its state, and never makes a second", async () => {
+    const { service } = make();
+    const ask = { namespace: "pay", name: "payment-api", requester: OWNER, reason: "stuck", channel: "C1", threadTs: "1.0", runCall: "run:1" };
+    const first = await service.propose(ask);
+    if (!first.ok) throw new Error(first.message);
+    expect(first.existing).toBe(false);
+    const again = await service.propose(ask);
+    expect(again).toMatchObject({ ok: true, existing: true, action: { id: first.action.id } });
+    expect(await sql("SELECT 1 FROM actions")).toHaveLength(1);
+    expect(cards).toHaveLength(1);
+
+    // Rejected: the same call still returns it; without its runCall the budget would allow a new one.
+    await service.reject(first.action.id, first.action.paramsHash, OWNER, "C1");
+    expect(await state(first.action.id)).toBe("rejected");
+    expect(await service.propose(ask)).toMatchObject({ ok: true, existing: true, action: { id: first.action.id } });
+    expect(await sql("SELECT 1 FROM actions")).toHaveLength(1);
+    const other = await service.propose({ ...ask, runCall: "run:2" });
+    expect(other).toMatchObject({ ok: true, existing: false });
+    expect(other.ok && other.action.id).not.toBe(first.action.id);
+    expect((await service.propose({ ...ask, threadTs: "2.0", runCall: "run:3" })).ok).toBe(true);
+    expect(await sql("SELECT 1 FROM actions")).toHaveLength(3);
+  });
+
+  it("counts the proposals earlier calls of the run made", async () => {
+    const { service } = make();
+    const earlier: EarlierCall[] = [{ name: "propose_restart", args: {}, isError: false, kept: { action: "a1" } }, { name: "propose_restart", args: {}, isError: true, kept: {} }];
+    const observed = { id: "E1", server: "o2", tool: "SearchSQL", args: {} };
+    const tool = proposeTool(service, { channel: "C1", threadTs: "1.0", requester: OWNER, clusters: ["prod-1"], ledger: { get: () => observed } as never }, { earlier });
+    expect(await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).toMatchObject({ isError: true });
+    expect(await sql("SELECT 1 FROM actions")).toHaveLength(0);
   });
 
   it("does not name a freeze-held action ahead of an exempt one", async () => {

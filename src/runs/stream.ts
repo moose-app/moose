@@ -20,6 +20,11 @@ export interface ResilientStreamOptions {
   /** llm.extraBody, then the effort's llm.models.<key>.effortBody, merged into every request body. */
   extraBody?: Record<string, unknown>;
   effortBody?: ChainStep["effortBody"];
+  /**
+   * Thinking blocks of the run's responses, which go into later requests with the same assistant message. This adds
+   * those it streams; a run that goes on brings the earlier ones. Default: a list of its own.
+   */
+  thinking?: CapturedTurn[];
   /** Effort of the current request, for effortBody; undefined adds none. Default: derived from the thinking level. */
   effort?: () => Effort | undefined;
   temperature?: number;
@@ -50,9 +55,8 @@ const defaultSleep = async (ms: number, signal?: AbortSignal): Promise<void> => 
  */
 export function resilientStream(inner: StreamFn, o: ResilientStreamOptions): StreamFn {
   const sleep = o.sleep ?? defaultSleep;
-  // Thinking blocks of responses this run streamed, replayed with the same assistant message. Kept per run
-  // (one resilientStream per agent run), so blocks never leak between runs.
-  const replay: CapturedTurn[] = [];
+  // Kept per run (one resilientStream per agent run), so blocks never leak between runs.
+  const replay = o.thinking ?? [];
   return (model, context, options) => {
     const out = createAssistantMessageEventStream();
     const userSignal = options?.signal;
@@ -162,15 +166,7 @@ export function resilientStream(inner: StreamFn, o: ResilientStreamOptions): Str
           return;
         }
         const blocks = finalizeThinkingBlocks(captured);
-        if (blocks.length > 0) {
-          const toolCallIds: string[] = [];
-          let text = "";
-          for (const block of final.content ?? []) {
-            if (block.type === "toolCall" && block.id) toolCallIds.push(block.id);
-            else if (block.type === "text" && block.text.trim().length > 0) text += block.text;
-          }
-          replay.push({ model: { provider: model.provider, id: model.id }, toolCallIds, text, blocks });
-        }
+        if (blocks.length > 0) replay.push(capturedTurn({ provider: model.provider, id: model.id }, final, blocks));
         ended?.(final);
         if (!forwarded && start) out.push(start);
         out.push({ type: "done", reason: final.stopReason as Extract<AssistantMessageEvent, { type: "done" }>["reason"], message: final });
@@ -187,7 +183,7 @@ type ReplayThinkingBlock =
   | { type: "redacted_thinking"; data: string };
 
 /** One successful response's thinking blocks, matched to the assistant message pi-ai later replays. */
-interface CapturedTurn {
+export interface CapturedTurn {
   /** The model that produced the blocks: replay only to requests for the same provider and model id. */
   model: { provider: string; id: string };
   /** Tool call ids of the response, when it called tools: unique to that assistant message. */
@@ -195,6 +191,17 @@ interface CapturedTurn {
   /** Assistant text of the response, for a tool-less turn replayed in a later request. */
   text: string;
   blocks: ReplayThinkingBlock[];
+}
+
+/** `blocks`, to be found again by the message they came with. */
+export function capturedTurn(model: CapturedTurn["model"], message: Pick<AssistantMessage, "content">, blocks: CapturedTurn["blocks"]): CapturedTurn {
+  const toolCallIds: string[] = [];
+  let text = "";
+  for (const block of message.content ?? []) {
+    if (block.type === "toolCall" && block.id) toolCallIds.push(block.id);
+    else if (block.type === "text" && block.text.trim().length > 0) text += block.text;
+  }
+  return { model, toolCallIds, text, blocks };
 }
 
 type CapturedBlock =

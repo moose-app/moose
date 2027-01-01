@@ -28,7 +28,7 @@ export function recalled(entries: readonly Entry[], key: string): Recalled[] {
   const out: Recalled[] = [];
   let left = TOTAL_CHARS;
   for (const e of [...entries].reverse()) {
-    if (e.kind === "model" || e.key === key || !e.body || typeof e.body !== "object" || Array.isArray(e.body)) continue;
+    if (e.kind === "note" || e.key === key || !e.body || typeof e.body !== "object" || Array.isArray(e.body)) continue;
     // A private run's result says only that it ran, a failed one's nothing about the matter.
     if (e.kind === "result" && ((e.runId && last.get(e.runId) !== e) || (e.body.answer === undefined && e.body.output === undefined) || (e.body.state !== "done" && e.body.state !== "budget_exhausted"))) continue;
     const item: Recalled = { ...(cut(e.body) as { [field: string]: Json }), at: e.at.toISOString(), where: whereOf(e.key), kind: e.kind };

@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontex
 import { ErrorCode, McpError, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
 import { EXECUTED_ARGS, RESULT_DATA } from "../agent/executed.js";
+import { repeatable } from "../agent/parts.js";
 import type { Config } from "../config/index.js";
 import { mcpToolName, type McpGuard } from "../guardrails/tools.js";
 import type { Credential, RunMcpAccess } from "../runs/types.js";
@@ -256,7 +257,8 @@ export class McpHub {
   private wrap({ tool: t, full }: ToolDef, call: (args: unknown, signal?: AbortSignal) => Promise<AgentToolResult<McpCallDetails>>): AgentTool<any> {
     // pi validates arguments against the tool's JSON Schema, which comes from the server as is.
     const { $schema: _ignored, ...schema } = t.inputSchema as Record<string, unknown>;
-    return {
+    // The allowlisted tools only read (callWithRetry).
+    return repeatable({
       name: full,
       label: t.title ?? t.annotations?.title ?? t.name,
       description: t.description ?? "",
@@ -264,7 +266,7 @@ export class McpHub {
       executionMode: "parallel",
       prepareArguments: (args: unknown) => this.o.guard.prepare(full, args) as never,
       execute: (_id, params, signal) => call(params, signal),
-    };
+    });
   }
 
   /**

@@ -1,5 +1,6 @@
 // One Pod of the Slack paths through the inbox, against a Slack kept in a table, for test/inbox-entries.test.ts: run
 // directly it is a process the test kills.
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { webApi } from "@slack/bolt";
 import type { ArtifactStore } from "../../src/artifacts/index.js";
 import { pino } from "pino";
@@ -14,12 +15,16 @@ import { startDelivery } from "../../src/replies/delivery.js";
 import { slackReplySender, type ReplySlackApi } from "../../src/replies/slack.js";
 import { PgReplyOutbox } from "../../src/replies/store.js";
 import type { ReplyOutbox } from "../../src/store/replies.js";
-import type { RunHandle, SubmitResult } from "../../src/runs/manager.js";
+import { createLlmModels } from "../../src/llm/models.js";
+import { RunManager, type RunHandle, type SubmitResult } from "../../src/runs/manager.js";
+import { PiAgentRunner, type PiRunnerOptions } from "../../src/runs/pi-runner.js";
 import type { RunInput, RunResult } from "../../src/runs/types.js";
+import { SkillPackIndex } from "../../src/skillpacks/index.js";
 import { agentRoute } from "../../src/router/agent.js";
-import { SessionLog } from "../../src/sessions/log.js";
-import { PgSessions } from "../../src/sessions/pg.js";
+import { SessionLog, type RunsMode } from "../../src/sessions/log.js";
+import { PgSessions, type NewEntry } from "../../src/sessions/pg.js";
 import { Places } from "../../src/sessions/places.js";
+import type { Transactor, Tx } from "../../src/store/index.js";
 import type { Notifier, Task } from "../../src/task.js";
 import type { TriageOutput } from "../../src/triage/output.js";
 import { TriageService } from "../../src/triage/service.js";
@@ -74,13 +79,40 @@ export interface PodOptions {
   privateChannels?: string[];
   /** Before a run ends. */
   during?: (input: RunInput) => Promise<void>;
+  /** `sessionLog.runs`. */
+  runs?: RunsMode;
+  /** Real agent runs, on this model and these tools. */
+  agent?: { model: NonNullable<PiRunnerOptions["streamFn"]>; tools: AgentTool<any>[]; concurrency?: number; maxSteps?: number };
+  /** The Pod is lost once this entry is committed: nothing it does after reaches the database, nor is anything given back. */
+  diesAfter?: (e: NewEntry) => boolean;
+  /** Before each transaction: throws as the database would. */
+  database?: () => void;
 }
 
 export function pod(o: PodOptions) {
   const mode = o.mode ?? "ok";
   const said = o.said ?? (() => {});
   const on = o.on ?? true;
-  const db = new Database({ url: o.url, poolSize: 8, queryTimeoutMs: 1000, log: silent });
+  const real = new Database({ url: o.url, poolSize: 8, queryTimeoutMs: 1000, log: silent });
+  let life: "alive" | "dying" | "lost" = "alive";
+  const db: Transactor = {
+    async transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+      if (life !== "lost") {
+        o.database?.();
+        const result = await real.transaction(fn);
+        if (life === "dying") life = "lost";
+        if (life !== "lost") return result;
+      }
+      return new Promise<never>(() => {});
+    },
+  };
+  class Sessions extends PgSessions {
+    override async insert(tx: Tx, e: NewEntry) {
+      const seq = await super.insert(tx, e);
+      if (o.diesAfter?.(e)) life = "dying";
+      return seq;
+    }
+  }
   const q = <R extends object>(text: string, values?: unknown[]) => db.transaction(async (tx) => (await pgTx(tx).query<R>(text, values)).rows);
   const messages = (channel: string, threadTs?: string) =>
     q<{ ts: string; text: string; metadata: unknown; thread_ts: string }>("SELECT ts, text, metadata, thread_ts, $3::text AS \"user\" FROM fake_slack WHERE channel = $1 AND ($2::text IS NULL OR thread_ts = $2) ORDER BY seq", [channel, threadTs ?? null, BOT]);
@@ -133,11 +165,20 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
     channel: async (id: string) => ({ id, name: id, kind: o.privateChannels?.includes(id) ? ("private" as const) : ("public" as const) }),
     botWorkspace: async () => ({ teamId: "T1" }),
   };
-  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1] }) : undefined;
+  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], sessions: new Sessions(), ...(o.runs && { runs: o.runs }) }) : undefined;
 
   let runCount = 0;
   const inputs: RunInput[] = [];
-  const runs = {
+  const agent = o.agent && new RunManager({
+    runner: new PiAgentRunner({ jobOnly: [], llmModels: createLlmModels(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "llm: { baseUrl: http://gw.test/v1, model: m }")), index: new SkillPackIndex(new Map()), botName: "moose", entries: {}, firstTokenTimeoutMs: 20_000, maxRetries: 0, charsPerToken: 4, streamFn: o.agent.model, tools: o.agent.tools }),
+    concurrency: o.agent.concurrency ?? 4,
+    perUserPerHour: 100,
+    maxSteps: o.agent.maxSteps ?? 10,
+    maxInputTokens: 100_000,
+    wallClockSec: { slack: 60, triage: 60, o2: 60, job: 60 } as never,
+    finalReserveSec: 5,
+  });
+  const runs = agent ?? {
     submit(input: RunInput): SubmitResult {
       const id = `run${++runCount}`;
       inputs.push(input);
@@ -165,7 +206,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
       );
       return {
         goOn: async () => false,
-        async handle(task: Task) {
+        async handle(task: Task, route?: string) {
           routed.push(task);
           if (task.text === "triage" || task.text === "triage again") {
             await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: task.text.endsWith("again") });
@@ -179,7 +220,7 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
             await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: false });
             return;
           }
-          if (task.text.startsWith("ask")) {
+          if (task.text.startsWith("ask") || route === "kb") {
             return ask.run(task, { channel: task.reply.channel, dm: false, user: task.actor.id, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false });
           }
           if (task.text === "slow") await new Promise(() => {});
@@ -210,6 +251,9 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
 
   return {
     db,
+    /** This Pod no longer reaches the database. */
+    lose: () => void (life = "lost"),
+    agent,
     app: slackEntry.app,
     /** A bot's post that links to the platform, without O2's metadata. */
     text: (eventId: string, ts: string) => send(eventId, { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts, text: `*[obs]_DiskFull* is firing <${BASE}/web/alerts|view>` }),
@@ -235,11 +279,13 @@ triage: { enabled: true, textAlerts: { enabled: true, bots: ["*"], graceSec: 1 }
         },
       }),
     /** Stops at once, handing back what runs, as at the end of a drain timeout. */
-    async stop() {
-      await durable.worker.drain(10);
+    async stop(drainMs = 10) {
+      if (life === "lost") return real.close();
+      void agent?.drain(drainMs);
+      await durable.worker.drain(drainMs);
       await delivery.stop(1000);
       await triage!.drain(100);
-      await db.close();
+      await real.close();
     },
   };
 }

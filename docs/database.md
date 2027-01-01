@@ -93,7 +93,10 @@ alerts.
 
 A failed run is retried 3 times (after 2 s, 10 s and 60 s), then its events are `dead`; a kind may set its own waits (GitLab
 comments: 6 retries over about two hours), and an error's `retryAfterMs` lengthens one, up to an hour. A run that was cut off by a
-lost Pod runs again after the 30 s lease, so it runs at least once. `/metrics` has `moose_inbox_events{state}`,
+lost Pod runs again after the 30 s lease, so it runs at least once. A Pod that stops in an orderly way gives back what
+it has not finished, agent runs that wait for a slot included: another Pod takes them up at once, and it does not count
+as a try. What an event sets off only once ends there with what it has: the triage of an alert that a `split`, or an
+incident or burst without an answer, sets free, and an incident's update after a `split` or `merge`. `/metrics` has `moose_inbox_events{state}`,
 `moose_inbox_oldest_queued_seconds`, `moose_inbox_wait_seconds`, `moose_inbox_retries_total` and
 `moose_inbox_dead_total`. Alert on `increase(moose_inbox_dead_total[10m]) > 0`, not on the `dead` gauge: done and
 dead events are kept (their keys are what stops a redelivery), so that gauge never falls.
@@ -185,7 +188,7 @@ config:
   sessionLog: { enabled: true }
 ```
 
-What happens in a session is then written to it ([design 033](design/033-session-log.md) §2, step 1): Slack messages that
+What happens in a session is then written to it ([design 033](design/033-session-log.md) §2): Slack messages that
 mention the bot and alerts, both only as far as they go through the inbox (`inbox.slack`, `inbox.triage`); GitLab and
 GitHub comments with a command; what each agent run answered; ends of coding and review jobs; steps of actions; late
 answers of other teams' agents. The O2 panel and routines are not.
@@ -198,7 +201,7 @@ answers of other teams' agents. The O2 panel and routines are not.
 - **A run gets what happened elsewhere in its session** (linked threads and merge requests, jobs, actions), as far as
   everyone in its thread may read it.
 - `runs` has a row for each agent run: what started it, its state, when it ended. A task whose session has an open run
-  is `running`. A run never ended, as after a lost Pod, counts for a day, then becomes `failed`.
+  is `running`. A run never ended, as after a lost Pod that nobody goes on for, counts for a day, then becomes `failed`.
 - **When the database is away,** a run goes on and answers; its record is tried again, then left out with a warning
   (`session log: the database did not take this`).
 - **`session delete` then also stops what is open.** The session's runs end without an answer, waiting questions are
@@ -215,6 +218,59 @@ answers of other teams' agents. The O2 panel and routines are not.
 -- Runs of the last day, with how they ended.
 SELECT created_at, work, route, phase, state, ended_at - created_at AS took FROM runs WHERE created_at > now() - interval '1 day' ORDER BY created_at;
 ```
+
+### Runs that go on after a lost Pod
+
+Without this, an agent run lives in one Pod: when that is lost, its event is handled again from the start, which pays
+for the same model calls twice and may reach another conclusion. With `runs`, every message of an agent run is written
+to the session log before anything follows from it ([design 033](design/033-session-log.md) §5):
+
+```yaml
+config:
+  sessionLog: { enabled: true, runs: "off" }   # off | record | resume
+```
+
+| `runs` | Does |
+|---|---|
+| `off` | Writes no messages. An event handled again starts its runs again |
+| `record` | Writes them, and compares at each run's end what the log would give back with what the model was sent. Changes nothing else |
+| `resume` | Runs that begin from now on go on in another Pod: with the same prompt and tool definitions, after the last message stored |
+
+- **Order.** `record` first, once every Pod has this version. After a week without a rise of
+  `moose_session_log_mismatch_total`, `resume`. Back at any time: runs under way then start again if their Pod is lost,
+  and nothing is posted twice.
+- **What goes on:** Slack agent routes and triage with its follow-ups, as far as they come through the inbox. Not the
+  O2 panel, not routines, not a run whose answer only the asker sees or that read data as the asker; nor one with a
+  message over 256 KB. These start again as before. An alert's triage after a `split`, or after its incident or burst
+  ended without an answer, is not tried again after a lost Pod, as before: `triage again` in its thread does.
+- **Calls that were under way.** Reads are made again; so is a question to another team's agent. A `propose_restart`
+  returns the action it made the first time. `run_skill_command`, and an extension's tool that is not marked
+  `repeatable`, are not made again: the model is told that nobody knows whether they ran, and to check.
+- **Limits hold over all Pods together:** steps, time, questions to agents, proposals. The time between a run's last
+  stored message and the loss of its Pod is not known, and not counted.
+- **How often** has no setting of its own: the inbox handles an event at most four times, so a run goes on three times
+  at most. Then it is given up and the thread is told. A Pod that stops in an orderly way does not count.
+- **Checked again:** Slack's allowlists and whether the route is open to the asker there. If not, the run ends and the
+  asker is told.
+- **`session delete`** has a run that was asked for after the command, and may have read what is deleted, start again.
+- **What is stored.** `data` is redacted and stays 180 days like the rest of the log; nobody but the run reads it, and
+  neither the task API nor the console shows it. `replay` is the message as it was sent, **not redacted**, where that
+  differs: it is cleared when the run ends, at the latest after a day. `run_prompts` has the system prompts and tool
+  definitions.
+- **Cost.** A write is six short statements. With a round trip of 3 ms to the database, a stored message took 25 to
+  32 ms (p95 under 50), so a run with ten queries answers 0.6 to 0.85 s later; next to the database, 0.1 s.
+- **When the database is away,** a run under `resume` waits for it, until its lease on the event has run out; then the
+  event is handled again. Under `record` the rest of the run is not written.
+
+| Metric | |
+|---|---|
+| `moose_runs_resumed_total{outcome}` | Events handled again: `continued` a run, used what it had `ended` with, or `restarted` one that could not go on |
+| `moose_session_log_mismatch_total` | Under `record`: runs the log would not have given back as they were sent |
+| `moose_session_log_unwritten_total` | Runs with a message that could not be stored |
+| `moose_session_log_write_seconds` | What storing one message added to its run |
+
+Before going back to a version without this: `runs: "off"` on every Pod, then
+`UPDATE session_entries SET replay = NULL WHERE replay IS NOT NULL`.
 
 ## Reply outbox and timers
 

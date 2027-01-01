@@ -1487,7 +1487,7 @@ describe("follow-ups", () => {
     const replies = calls.filter((c) => c.op === "reply");
     expect(replies.map((c) => c.metadata)).toEqual([
       { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } },
-      { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert), followup: true } },
+      { event_type: "moose_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert), followup: true, asked: asked("").ts } },
     ]);
     const last = calls.at(-1)!;
     expect(last).toMatchObject({ op: "update", ts: "1796549800.000101" });

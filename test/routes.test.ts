@@ -467,6 +467,22 @@ describe("agent routes", () => {
     expect(s.chat).toHaveBeenCalledTimes(3);
   });
 
+  it("go on with a request they have already, without asking the router's model again, where they are still open", async () => {
+    const routes = "routes:\n  infra: { description: x, packs: [ops-check], allowedChannels: [COPS] }\n";
+    const open = setup({ routes, channel: "COPS", llm: ['{"route":"kb-ask"}'] });
+    await open.router.handle(open.task("look at the disk"), "infra");
+    expect(open.submitted).toHaveLength(1);
+    expect(open.chat).not.toHaveBeenCalled();
+    const closed = setup({ routes });
+    await closed.router.handle(closed.task("look at the disk"), "infra");
+    expect(closed.submitted).toEqual([]);
+    expect(closed.sent).toEqual([expect.stringContaining("no longer open to you")]);
+    // Gone from the configuration: routed anew.
+    const gone = setup({ llm: ['{"route":"kb-ask"}'] });
+    await gone.router.handle(gone.task("look at the disk"), "infra");
+    expect(gone.ran).toEqual(["kb-ask"]);
+  });
+
   it("close the other kind of place when only one list is set", async () => {
     const dm = { dm: true, reply: { kind: "slack" as const, channel: "D2" } };
     // Channels only: no DM, the listed channel's members included.
