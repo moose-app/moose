@@ -170,6 +170,7 @@ describe.skipIf(!helm)("chart: other teams' agents", () => {
     };
     const none = grace("config.a2a.agents.storage.mode[0]=consult");
     expect(grace("config.a2a.agents.storage.mode[0]=delegate")).toBeGreaterThan(none);
+    expect(grace("config.agents.a.reply=none")).toBeGreaterThan(none);
     // The chart cannot see whether an extension's agents are routes.
     expect(render("config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null").find((d) => d.kind === "Deployment")!.spec.template.spec.terminationGracePeriodSeconds).toBeGreaterThan(none);
     expect(grace("config.a2a.agents.storage.mode[0]=delegate", "config.a2a.agents.storage.entries[0]=o2")).toBe(none);

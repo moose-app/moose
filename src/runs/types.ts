@@ -106,6 +106,8 @@ export interface RunInput {
    * commands through (their `sandbox` hosts and credentials), so set them from configuration, never from a request.
    */
   packs?: string[];
+  /** False: the run gets no `run_skill_command`, whatever its packs declare. Set from configuration. */
+  commands?: boolean;
   /** Links for the "AI unavailable" answer (stream, dashboard, ...), built by the entry. */
   links?: { title: string; url: string }[];
   /**
@@ -150,7 +152,7 @@ export interface RunInput {
   traceparent?: string;
   /** Which pass of a multi-run task this run is (triage: first_look, full), for its trace span. */
   phase?: string;
-  /** A routine's input (internal API), serialized; in the prompt inside <job_input>. Untrusted. */
+  /** A routine's input (internal API), or the event that started an agent, serialized; in the prompt inside <job_input>. Untrusted. */
   jobInput?: string;
   /**
    * JSON Schema (an object schema) of the run's result. The run then gets a `submit_output` tool taking exactly this

@@ -99,17 +99,18 @@ agents:
 - **An agent with `actions` names its `channels`** for each event that can come from a channel, or the start is refused: a ticket has other readers than the channel. Without `actions`, a missing `channels` means every channel Moose may read (`slack.allowPrivateChannels`).
 - **Subscribed runs have slots of their own,** `agent.concurrency.subscribed` (default 2 per Pod), apart from `total`, as routines have. An alert storm then takes no slot from triage or a question. `maxRunsPerDay` (default 100) limits each agent; a delivery over it ends as dropped and is counted, and the first one of a day is logged as a warning.
 
-**Built:** the section `agents` with its checks (`src/config/agents.ts`). It is **not usable yet**: with any agent in it Moose does not start, until events are handed out. What this section left open:
+**Built:** the section `agents` with its checks (`src/config/agents.ts`), and its runs (§4). For operators: [agents.md](../agents.md). What this section left open:
 
-- `actions` is refused until phase 2, and `agent.concurrency.subscribed` comes with the deliveries.
-- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route or of one in `a2a.agents`, since all are agents in `run.completed`.
-- `budget.maxSteps` may not exceed `agent.maxSteps`. The check of `budget.wallClockSec` comes with the deliveries, when the source of these runs, and so its limit, is known.
-- `where.agent` may not name what never sends the agent a `run.completed`: the agent itself, triage while it is off, or a route that answers for its asker alone (`ephemeral`, or a server with `auth: requester`).
+- Refused as "not built yet": `actions` (phase 2), a subscription to `run.completed`, `delayMinutes`, and the workspaces `investigate`, `code` and `review`. `command` needs `sandbox.backend`.
+- `agents` needs the database and `inbox.triage`, since the inbox is where agents get their events from, and an LLM.
+- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route, also one that an extension adds, or of one in `a2a.agents`, since all are agents in `run.completed`.
+- `budget.maxSteps` may not exceed `agent.maxSteps`, nor `budget.wallClockSec` `agent.wallClockSec.event` (default 600).
+- `where.agent` may not name what never sends the agent a `run.completed`: the agent itself, triage while it is off, a route with a server with `auth: requester`, or an `ephemeral` route that cannot be used in DMs. In a DM an `ephemeral` route answers like any other. Of `a2a.agents` only one in mode `delegate` with the entry `slack` has runs of its own.
 - Two entries of one agent that can match the same event have the same `delayMinutes`, since the agent gets that event once.
 - A missing `channels` means every channel; an empty list is refused.
 - A server with `auth: requester` is refused: an event has nobody to sign for.
-- A `where` on `output` must name its `agent`. The configuration is read before the packs, so the field and value are checked at startup after they are loaded (`src/agents/outputs.ts`), once agents can run.
-- `code` and `review` count as provided when a runner in `jobQueue.runners` has that kind, `command` when `sandbox.backend` is set.
+- A `where` on `output` must name its `agent`. The configuration is read before the packs, so the field and value are checked at startup after they are loaded (`src/agents/outputs.ts`).
+- A pack that only agents name is hidden from every other entry's runs, as one that only routines name is.
 
 ## 4. Events and subscriptions
 
@@ -118,7 +119,7 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 | Event | From | Today |
 |---|---|---|
 | `slack.mention`, `slack.dm` | Slack | routed (one route) |
-| `alert.posted`, `alert.resolved` | an alert post in Slack | goes to triage alone |
+| `alert.posted`, `alert.resolved` | an alert post in Slack | goes to triage, and to each agent that subscribes |
 | `gitlab.comment`, `github.comment`, `*.merge_request` | webhooks | comments that mention the bot; new commits are polled by review |
 | `jira.labeled` | a poll of the changelog | not built |
 | `job.completed` | the queue | built as `job_done`, to one handler per kind |
@@ -139,6 +140,17 @@ Values are compared exactly, type included, and a field that the event lacks doe
 
 - **Replies.** At most one agent per event and place has `reply: thread`; startup refuses two whose filters can both match. While `triage.enabled`, triage counts as one that replies to `alert.posted` in `triage.channels`. The others speak through what they do.
 - **The same change.** Agents that may want the same ticket share its key by giving it the same `about` (§5). Without that, each has keys of its own.
+
+**Built** for `alert.posted` and `alert.resolved` (`src/agents/deliveries.ts`, `src/triage/agent-events.ts`), from any channel, whether triage handles it or not:
+
+- **The events.** `alert.posted` is the first post of a firing, as for triage: an edit of it or a repeat is none. `alert.resolved` comes once per firing and channel, since OpenObserve may mark its replies in the thread resolved too; the run finds the thread of such a reply before it starts. Of a text, which names no firing, it comes once per post. Alerts that OpenObserve posts with Moose's own Slack app count: Moose posts no `o2_alert` metadata itself, and Bolt drops its plain messages. The same alert in two channels is two events. The run gets all that the post says of the alert, also what `where` may not name. A text is an alert only as `triage.textAlerts` says, also with triage off. If its metadata event comes after all, that one counts and the text's delivery is dropped.
+- **The sender is not checked yet.** Any app that can post in a channel Moose is in can send `o2_alert` metadata, with any org, and so start an agent; triage checks the platform, this does not. Before `actions` can be used (phase 2), an event from a platform that is not configured has to start nothing.
+- **Private channels.** Without `slack.allowPrivateChannels` nothing of a post in one is stored for agents. If Slack does not say in a second what the channel is, the delivery asks again before it runs. `slack.allowedChannels` is about what people ask, and does not apply.
+- **The run.** Its source is `event`. The event is in `<job_input>`, marked as untrusted, and in `event.json` with `sandbox.dataFiles`. `packs`, `mcp`, `workspace`, `chain` and `budget` bound it. It has no other team's agents and no cluster reader, which a definition cannot name. Its record in the session log belongs to the thread.
+- **Slots.** Deliveries have an inbox worker of their own with `agent.concurrency.subscribed` slots, which claims one only for a free slot. So waiting is no try. The agents take turns, so that one in a storm does not hold back another.
+- **A failed run** is tried again after 1, 5 and 30 minutes, then the delivery is dead: in the log and the metric, not in the thread. A lost Pod's run goes on elsewhere as §8 of 033 says. `maxRunsPerDay` counts the delivery, not the tries, per UTC day.
+- **When the event cannot be stored,** Slack sends it again. Triage has then said in the thread that it is off, so only the agents get it. Without Redis only the Pod that said so knows, and another triages it too.
+- **The same reply rule, coarser than triage:** the event names the org but not the platform, so an org of the same name on another platform counts as triage's. With `triage.textAlerts` off, a pasted text does not.
 
 **`run.completed`** carries agent, run, session, state, the structured output, the event that started the run, and `complete`: false when a source that the run needed could not be read. For an alert it also says whether the alert is the primary of its incident. **Its key names the conclusion, not the firing:** the record and the conclusion's number in it, since an incident's update writes to the same record as the first triage. It is stored in the transaction that stores the result (033 §4, step 6). It is sent once the agent has its final answer, so triage's first look sends none. **Private runs send none** (033 §2).
 
@@ -349,9 +361,9 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | One agent's run | its delivery is tried again, then dead; the others are not affected |
 | A pack does not load, or has another digest than `requires` pins | its agent is off and logged, its deliveries wait; the others run |
 | Command sandbox | the command fails, so `requires` is not met and nothing is written |
-| A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing |
+| A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing. Built: every 10 minutes, in the table `agents`, also by Pods without any agent |
 
-`moose_agent_deliveries_total{agent, event, outcome}` counts them; `moose_actions_total{type, mode, outcome}` counts proposals.
+`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
 
 ## 13. Alternatives and open questions
 

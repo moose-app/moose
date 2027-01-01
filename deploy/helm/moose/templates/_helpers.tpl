@@ -153,9 +153,9 @@ runs and hold their Slack task until the run answers, so shutdown drains for age
 {{- if (default dict .Values.peerRelay).extensionPaths -}}true{{- end -}}
 {{- end }}
 
-{{/* Agent runs start: the O2 entry, the internal API or an agent route. */}}
+{{/* Agent runs start: the O2 entry, the internal API, an agent route or an agent that events start. */}}
 {{- define "moose.agentRuns" -}}
-{{- if or (include "moose.o2Enabled" .) (include "moose.jobsApiEnabled" .) (include "moose.agentRoutes" .) -}}true{{- end -}}
+{{- if or (include "moose.o2Enabled" .) (include "moose.jobsApiEnabled" .) (include "moose.agentRoutes" .) .Values.config.agents -}}true{{- end -}}
 {{- end }}
 
 {{/*
@@ -193,7 +193,7 @@ moose-job. The NetworkPolicy lets Pods with it in; nothing else in the namespace
 {{- end }}
 
 {{/*
-terminationGracePeriodSeconds: the value, else with agent runs (O2 entry, internal API or an agent route) the drain
+terminationGracePeriodSeconds: the value, else with agent runs (O2 entry, internal API, an agent route or config.agents) the drain
 plus 20 s (the process still closes the agent port and MCP and flushes traces after it; 660 with the defaults), else 30.
 */}}
 {{- define "moose.grace" -}}

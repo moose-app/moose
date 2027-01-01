@@ -3,6 +3,8 @@ import { webApi } from "@slack/bolt";
 import type { Logger } from "pino";
 import { createActions, type ActionSlack } from "./actions/index.js";
 import { createActionQueue } from "./entries/action-queue.js";
+import { AgentDeliveries } from "./agents/deliveries.js";
+import { outputIssues } from "./agents/outputs.js";
 import type { Extension } from "./app/extension.js";
 import { createA2a } from "./a2a/index.js";
 import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.js";
@@ -30,7 +32,7 @@ import { CatalogMetrics } from "./catalog/metrics.js";
 import { createCatalog } from "./catalog/store.js";
 import { Database } from "./db/index.js";
 import type { Poller } from "./db/poll.js";
-import { createInbox } from "./inbox/index.js";
+import { createInbox, type InboxWorker } from "./inbox/index.js";
 import { createDurableEntries } from "./entries/durable.js";
 import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
@@ -82,6 +84,7 @@ import type { SlackReader } from "./integrations/slack.js";
 import { mayKeep, RuleTickets } from "./rule-tickets/index.js";
 import { replayRule } from "./rule-tickets/replay.js";
 import { ruleTicketRecords } from "./rule-tickets/store.js";
+import { FULL_SCHEMA } from "./triage/output.js";
 import { recordKey, TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
@@ -178,6 +181,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   } else log.warn("no LLM configured (llm.model or llm.chains); requests cannot be routed until it is");
   // The endpoint is set up with the agent runs, which need the LLM; without one it would never listen.
   if (cfg.admission.enabled && !llmModels) throw new Error("admission.enabled needs an LLM (llm.model or llm.chains)");
+  const agentNames = Object.keys(cfg.agents ?? {});
+  if (agentNames.length && !llmModels) throw new Error("agents needs an LLM (llm.model or llm.chains)");
 
   let onyx: OnyxClient | undefined;
   if (cfg.onyx.baseUrl) {
@@ -276,6 +281,12 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   // Started once the handlers are registered; declared here for a shutdown that arrives first.
   let timers: Poller | undefined;
 
+  // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
+  const deliveries =
+    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, log });
+  let agentWorker: InboxWorker | undefined;
+  let agentSweep: Poller | undefined;
+
   // Slack mentions, DMs and alerts through the inbox (inbox.slack, inbox.triage); with the database, stored events are
   // run even with both off.
   const durable =
@@ -290,10 +301,11 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       switches: cfg.inbox,
       triage: () => triage,
       sessionLog,
+      ...(agentNames.length && { agents: { deliveries: deliveries!, triage: cfg.triage } }),
       log,
     });
   const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? [])] });
-  const inboxMetrics = { render: () => inbox!.worker.render(durable ? [durable.worker] : []) };
+  const inboxMetrics = { render: () => [...inbox!.worker.render([...(durable ? [durable.worker] : []), ...(agentWorker ? [agentWorker] : [])]), ...(agentNames.length ? deliveries!.render() : [])] };
 
   // The task center: the Slack command, and the API the console and other callers read.
   const tasks = database && new PgTasks({ jobs: new PgWorkspaceJobs(sessionLog), timers: new PgTimers(), inbox: new PgInbox() });
@@ -551,7 +563,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     relayPort?.drain();
     gitlabPort?.drain();
     githubPort?.drain();
-    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop());
+    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop(), agentSweep?.stop());
     try {
       await slackEntry.stop(); // stop accepting new events
     } catch (err) {
@@ -563,7 +575,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // get agent.drainSec too, which the pod's grace period must cover.
     // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
     // period again, to a Pod that is not going away.
-    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , ticketsDone, actionsDone, extensionsDone, passesDone] = await Promise.all([
+    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, agentsDone, , ticketsDone, actionsDone, extensionsDone, passesDone] = await Promise.all([
       slackEntry.drain(within(hasAgentRoutes(cfg, extensions.peerRoutes) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
       runs?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
       routines?.drain(within(DRAIN_TIMEOUT_MS)) ?? true,
@@ -573,6 +585,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       replies?.stop(within(DRAIN_TIMEOUT_MS)) ?? true,
       // Stored events' runs are triages and agent routes: they get as long as those.
       durable?.worker.drain(within(runs ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)) ?? true,
+      agentWorker?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
       timers?.stop(),
       // Longer than a pass: a call to Jira cut short leaves a ticket nobody knows of, to be searched for.
       ticketCreation ? bounded(ticketCreation.stop(), within(DRAIN_TIMEOUT_MS)) : undefined,
@@ -593,7 +606,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       log.warn("agent runs still going after agent.drainSec were aborted");
       code = 1;
     }
-    if (!inboxDone || !eventsDone) {
+    if (!inboxDone || !eventsDone || !agentsDone) {
       log.warn("inbox runs still going after the drain timeout were handed back");
       code = 1;
     }
@@ -717,19 +730,22 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   if (connectors) log.info({ port: cfg.peerRelay.port, connectors: Object.keys(cfg.connectors), via: cfg.gitlab?.via }, "connectors may connect");
   if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
-  if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg, extensions.peerRoutes)) {
+  if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg, extensions.peerRoutes) || agentNames.length > 0) {
     if (!llmModels) {
       log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
     } else {
       const index = await loadConfiguredSkillPacks(cfg, log);
       const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
       if (packIssues.length) throw new Error(`invalid routines: ${packIssues.join("; ")}`);
+      const whereIssues = outputIssues(cfg.agents ?? {}, (agent) => (agent === "triage" ? FULL_SCHEMA : undefined));
+      if (whereIssues.length) throw new Error(`invalid agents: ${whereIssues.join("; ")}`);
       const versions = entryVersions(cfg, index);
       setAgentVersions(versions);
       log.info({ versions }, "agent versions");
       mcp = await startMcp(cfg, log);
       const executor = createSkillExecutor(cfg, index, log);
       runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }), ...(peerConsult && { peers: peerConsult }) });
+      if (agentNames.length) agentWorker = deliveries!.worker(index, durable!.handler, pod);
       const routes: Record<string, Route> = { ...apiRoutes };
       let jobSlots: Slots | undefined;
       let admissionMetrics: AdmissionMetrics | undefined;
@@ -898,6 +914,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   reviewWatch = review?.startWatching();
   ruleReplays = ruleTickets?.start();
   durable?.worker.start();
+  agentSweep = deliveries?.start();
+  agentWorker?.start();
   actions?.start();
   followUps = restarts?.followUps?.start();
   timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });

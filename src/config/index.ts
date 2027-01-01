@@ -34,7 +34,8 @@ export const CHAINS = ["agent", "job", "gate", "summary"] as const;
 export type ChainName = (typeof CHAINS)[number];
 /** Where an agent run comes from; budgets and default skill packs are set per source. */
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
-export type RunSource = (typeof RUN_SOURCES)[number];
+/** `event`: an agent that an event started; it gets what its definition names, so no list of entries has it. */
+export type RunSource = (typeof RUN_SOURCES)[number] | "event";
 /** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
 export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup", "triage-group", "admission", "ticket-create", "service-owner", "identity", "tasks", "handover", "incident-record", "code-change", "action", "session"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
@@ -183,7 +184,7 @@ const fileSchema = z.object({
       }),
     )
     .default({}),
-  // Agents that events start (src/config/agents.ts). Not usable yet: a definition is checked, then stops the start.
+  // Agents that events start (docs/agents.md). Needs database, inbox.triage and an LLM.
   agents: agentsSchema,
   // ticket-create: a ticket drafted from a Slack thread, created in Jira only when someone clicks Create. Off without
   // baseUrl. Secrets from env: JIRA_API_TOKEN (and JIRA_EMAIL with flavor cloud); use a service account with only
@@ -355,6 +356,8 @@ const fileSchema = z.object({
           o2: z.number().positive().default(600),
           job: z.number().positive().default(900),
           triage: z.number().positive().default(600),
+          // Agents that events start; `agents.<name>.budget` may lower it.
+          event: z.number().positive().default(600),
         })
         .prefault({}),
       finalReserveSec: z.number().nonnegative().default(90),
@@ -364,6 +367,8 @@ const fileSchema = z.object({
         .object({
           // Runs at once across all entries; more wait in a FIFO queue.
           total: z.number().int().positive().default(4),
+          // Runs at once per Pod of agents that events start: they neither wait for nor take one of `total`.
+          subscribed: z.number().int().positive().default(2),
           // Per user (or per session when the user is unknown).
           perUserPerHour: z.number().int().positive().default(20),
           // Emails not counted against perUserPerHour (e.g. an eval runner); total still applies.

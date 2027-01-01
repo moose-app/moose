@@ -294,13 +294,29 @@ export function createSlack(
 
   const teamOf = (body: object, context: { teamId?: string }) => (body as { team_id?: string }).team_id ?? context.teamId ?? "";
 
+  /** Stores the deliveries of an alert post to agents, apart from any triage of it. Stored again they change nothing. */
+  const handOut = async (eventId: string, body: object, add: () => Promise<void>) => {
+    try {
+      await add();
+    } catch (err) {
+      log.error({ err, eventId }, "alert not handed to agents; Slack is to send it again");
+      unstored.add(body);
+    }
+  };
+
   /**
    * Stores an alert event. When the inbox can't, the thread is told that triage is off, and the event is acked: a
-   * redelivery would add a triage under that notice.
+   * redelivery would add a triage under that notice. With `forAgents` Slack does send it again, for the agents alone.
    */
-  const storeAlert = async (eventId: string, body: object, channel: string, ts: string, add: () => Promise<void>, graceMs = 0) => {
+  const storeAlert = async (eventId: string, body: object, channel: string, ts: string, add: () => Promise<void>, forAgents?: () => Promise<void>, graceMs = 0) => {
+    const untriaged = `untriaged:${eventId}`;
+    if (forAgents) {
+      if (await dedupe.isDuplicate(untriaged)) return handOut(eventId, body, forAgents);
+      await dedupe.forget(untriaged);
+    }
     if (await store(eventId, body, add)) return;
-    unstored.delete(body);
+    if (forAgents) await dedupe.isDuplicate(untriaged);
+    else unstored.delete(body);
     const notice = async () => {
       if (graceMs) {
         await delay(graceMs);
@@ -342,19 +358,22 @@ export function createSlack(
     const e = event as unknown as MaybeDm;
     if (!isDmMessage(e)) {
       const hooks = triage();
-      const alert = hooks ? parseAlertMessage(event) : undefined;
-      if (!hooks || !alert) return;
+      const alert = hooks || durable?.hasAgents ? parseAlertMessage(event) : undefined;
+      if (!alert) return;
       const eventId = (body as { event_id?: string }).event_id ?? `message:${alert.channel}:${alert.ts}`;
       const via: EventVia = { type: "message", eventId, ...(context.retryNum !== undefined && { retry: context.retryNum }) };
       // Layer 1 of a triage's trail: Slack delivered the post. Only in triage channels: other bots' posts elsewhere
       // are no concern of triage.
-      const inTriage = cfg.triage.channels.includes(alert.channel);
+      const inTriage = !!hooks && cfg.triage.channels.includes(alert.channel);
       if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts, botId: alert.botId }, "triage: slack event");
+      const forAgents = durable?.textForAgents(alert, teamOf(body, context));
       if (durable?.on.triage && durable.expectsText(alert)) {
         // The post's metadata event may still arrive, and triage it: wait for it as onMessage does before saying not.
-        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context)), cfg.triage.textAlerts.graceSec * 1000);
+        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context), !!forAgents), forAgents, cfg.triage.textAlerts.graceSec * 1000);
         return;
       }
+      if (forAgents) await handOut(eventId, body, forAgents);
+      if (!hooks) return;
       if (await dedupe.isDuplicate(eventId)) {
         if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
         return;
@@ -386,7 +405,7 @@ export function createSlack(
   for (const type of ["message_metadata_posted", "message_metadata_updated"] as const) {
     app.event(type, async ({ event, body, context }) => {
       const hooks = triage();
-      if (!hooks) return;
+      if (!hooks && !durable?.hasAgents) return;
       const raw = event as { channel_id?: string; message_ts?: string; metadata?: { event_type?: string } };
       // Only o2_alert events are ours; another app's metadata is no concern of the bot's.
       if (raw.metadata?.event_type !== ALERT_EVENT_TYPE) return;
@@ -399,10 +418,14 @@ export function createSlack(
         log.warn({ ...via, channel: raw.channel_id, ts: raw.message_ts, issue: alertEventIssue(event) }, "triage: o2_alert event not read");
         return;
       }
+      // Also of Moose's own app, which O2 may post with: nothing that Moose itself posts has this event type.
+      const forAgents = durable?.alertForAgents(alert, teamOf(body, context));
       if (durable?.on.triage && (await durable.expects(alert))) {
-        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeAlert(alert, via, teamOf(body, context)));
+        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeAlert(alert, via, teamOf(body, context), !!forAgents), forAgents);
         return;
       }
+      if (forAgents) await handOut(eventId, body, forAgents);
+      if (!hooks) return;
       if (await dedupe.isDuplicate(eventId)) {
         log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
         return;

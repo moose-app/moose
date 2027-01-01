@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
+import type { AgentDeliveries } from "../agents/deliveries.js";
+import type { PostedEvent } from "../agents/match.js";
 import { inboxRun, type Detached, type InboxRun } from "../inbox/context.js";
 import { InboxWorker, type Batch, type Handler } from "../inbox/worker.js";
 import type { Arrival } from "../peers/contract.js";
@@ -10,11 +12,13 @@ import { cause, type Cause } from "../sessions/cause.js";
 import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import type { Audience } from "../sessions/visibility.js";
+import type { Config } from "../config/index.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent } from "../store/inbox.js";
 import type { Reply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { Notifier, Task } from "../task.js";
+import { alertPosted, textPosted } from "../triage/agent-events.js";
 import { firingKey, type AlertEvent } from "../triage/event.js";
 import { type EventVia, type TriageService, type TriageSlack } from "../triage/service.js";
 import type { AlertMessage } from "../triage/text.js";
@@ -51,6 +55,8 @@ export interface DurableOptions {
   triage(): TriageService | undefined;
   /** With sessionLog.enabled: messages are written with their events, and what a deletion came after is left out. */
   sessionLog?: SessionLog | undefined;
+  /** With agents: alert posts are handed to those that subscribe to them, `triage` says which posts are alerts. */
+  agents?: { deliveries: Pick<AgentDeliveries, "matching" | "mayStore" | "store">; triage: Config["triage"] } | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
   pollMs?: number;
   leaseMs?: number;
@@ -324,21 +330,55 @@ export function createDurableEntries(o: DurableOptions) {
     await addReply(tx, `slack:${e.dedupeKey}:0`, team, channel, threadTs, { text: arrival.post, keepLinks: false, metadata: { event_type: RELAYED_EVENT, event_payload: {} } });
   };
 
-  async function add(kind: string, eventId: string, lease: string, keys: [string, ...string[]], payload: TaskPayload | AlertPayload | TextPayload, said: Said): Promise<void> {
+  /** Stores an event and, with `forAgents`, its deliveries; without `event` only those. */
+  async function add(event: { kind: string; id: string; lease: string; payload: TaskPayload | AlertPayload | TextPayload } | undefined, team: string, keys: [string, ...string[]], said: Said, forAgents?: PostedEvent): Promise<void> {
     const log = o.sessionLog;
+    const posted = forAgents && (await o.agents!.deliveries.mayStore(forAgents)) ? forAgents : undefined;
+    if (!event && !posted) return;
     // Asked of Slack before the transaction.
-    const visibility = await log?.places.source(slackPlace(payload.team, said.channel));
+    const visibility = await log?.places.source(slackPlace(team, said.channel));
     await o.db.transaction(async (tx) => {
       await log?.hold(tx, keys);
       const { sessionId } = await attach(tx, o.sessions, keys);
-      const added = await o.inbox.add(tx, { source: "slack", dedupeKey: eventId, sessionId: lease || sessionId, kind, payload: json({ ...payload, ...(log && { asked: { keys } }) }) });
-      if (log && !added.duplicate) await log.message(tx, { event: added.id, key: said.key, dedupeKey: said.dedupeKey, body: said.body, visibility: visibility! });
+      const added = event && (await o.inbox.add(tx, { source: "slack", dedupeKey: event.id, sessionId: event.lease || sessionId, kind: event.kind, payload: json({ ...event.payload, ...(log && { asked: { keys } }) }) }));
+      const id = posted ? await o.agents!.deliveries.store(tx, posted, { team, keys, stored: added?.id }) : added?.id;
+      if (log && id !== undefined && !added?.duplicate) await log.message(tx, { event: id, key: said.key, dedupeKey: said.dedupeKey, body: said.body, visibility: visibility! });
     });
   }
+
+  const alertOf = (alert: AlertEvent, team: string): { keys: [string, ...string[]]; said: Said } => {
+    const { channel, ts, alertName, status, priority, org, groupLabels: labels } = alert;
+    const key = threadKey(team, channel, ts);
+    // Its post stays with its thread when the alert is grouped with another.
+    return { keys: [sessionKey.alert(org, firingKey(alert)), key], said: { key, channel, dedupeKey: `post:${key}`, body: { alert: alertName, status, priority, org, labels, ts } } };
+  };
+  const textOf = (message: AlertMessage, team: string): { keys: [string, ...string[]]; said: Said } => {
+    const { channel, ts, botId, title, text } = message;
+    const key = threadKey(team, channel, ts);
+    return { keys: [key], said: { key, channel, dedupeKey: `post:${key}`, body: { alert: title, from: botId, text, ts } } };
+  };
+  /** The event of a post, if an agent gets it. */
+  const wanted = (e: PostedEvent | undefined) => (e && o.agents?.deliveries.matching(e).length ? e : undefined);
+  const postedAlert = (a: AlertEvent) => (o.agents ? wanted(alertPosted(a)) : undefined);
+  const postedText = (m: AlertMessage) => (o.agents ? wanted(textPosted(o.agents.triage, m)) : undefined);
 
   return {
     on: o.switches,
     worker,
+    handler,
+    /** Alert posts are handed to agents. */
+    hasAgents: !!o.agents,
+    /** What stores an alert post's deliveries alone, without its triage; undefined when no agent gets it. */
+    alertForAgents(alert: AlertEvent, team: string): (() => Promise<void>) | undefined {
+      const e = postedAlert(alert);
+      const { keys, said } = alertOf(alert, team);
+      return e && (() => add(undefined, team, keys, said, e));
+    },
+    textForAgents(message: AlertMessage, team: string): (() => Promise<void>) | undefined {
+      const e = postedText(message);
+      const { keys, said } = textOf(message, team);
+      return e && (() => add(undefined, team, keys, said, e));
+    },
     expects: async (e: AlertEvent) => (await o.triage()?.expects(e)) ?? false,
     expectsText: (m: AlertMessage) => o.triage()?.expectsText(m) ?? false,
     unavailable: (channel: string) => o.triage()?.unavailable(channel),
@@ -471,26 +511,22 @@ export function createDurableEntries(o: DurableOptions) {
       const { channel, threadTs } = task.reply;
       const key = threadKey(team, channel, threadTs ?? task.id);
       const text = LINK_COMMAND.test(task.text) ? "identity link" : task.text;
-      return add(TASK, task.id, "", [key], { task, team }, {
+      return add({ kind: TASK, id: task.id, lease: "", payload: { task, team } }, team, [key], {
         key, channel, dedupeKey: `slack:${task.id}`, body: { from: task.actor.id, text, ...(task.triggerTs && { ts: task.triggerTs }), ...(task.viaApp && { viaApp: true }) },
       });
     },
-    /** Stores an alert event under a lease of its own, so that questions in its thread don't wait for its triage. */
-    storeAlert(alert: AlertEvent, via: EventVia, team: string): Promise<void> {
+    /** Stores an alert event, and for agents its deliveries, under a lease of its own, so that questions in its thread don't wait for its triage. */
+    storeAlert(alert: AlertEvent, via: EventVia, team: string, forAgents: boolean): Promise<void> {
       const id = via.eventId ?? `${via.type}:${alert.channel}:${alert.ts}`;
-      const { channel, ts, alertName, status, priority, org, groupLabels: labels } = alert;
-      const key = threadKey(team, channel, ts);
-      return add(ALERT, id, `alert:${channel}:${ts}`, [sessionKey.alert(org, firingKey(alert)), key], { alert, via, team }, {
-        // Its post stays with its thread when the alert is grouped with another.
-        key, channel, dedupeKey: `post:${key}`, body: { alert: alertName, status, priority, org, labels, ts },
-      });
+      const { keys, said } = alertOf(alert, team);
+      return add({ kind: ALERT, id, lease: `alert:${alert.channel}:${alert.ts}`, payload: { alert, via, team } }, team, keys, said, forAgents ? postedAlert(alert) : undefined);
     },
-    storeText(message: AlertMessage, via: EventVia, team: string): Promise<void> {
-      const { channel, ts, botId, title, text } = message;
+    storeText(message: AlertMessage, via: EventVia, team: string, forAgents: boolean): Promise<void> {
+      const { channel, ts } = message;
       const id = via.eventId ?? `message:${channel}:${ts}`;
-      const key = threadKey(team, channel, ts);
+      const { keys, said } = textOf(message, team);
       // Not the alert's lease: this one waits for the post's metadata event. The post is written once, by whichever comes first.
-      return add(TEXT, id, `text:${channel}:${ts}`, [key], { message, via, team }, { key, channel, dedupeKey: `post:${key}`, body: { alert: title, from: botId, text, ts } });
+      return add({ kind: TEXT, id, lease: `text:${channel}:${ts}`, payload: { message, via, team } }, team, keys, said, forAgents ? postedText(message) : undefined);
     },
   };
 }

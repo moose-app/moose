@@ -269,6 +269,12 @@ describe("slack file download", () => {
     const [m] = await r.thread("C1", "1");
     expect(m!.attachments).toEqual([{ id: "F1", name: "a.pdf", mimetype: "application/pdf", size: 5, permalink: "https://x/F1", downloadUrl: "https://files.slack.com/a" }]);
   });
+
+  it("says which thread a message is in", async () => {
+    const replies = vi.fn().mockResolvedValue({ messages: [{ ts: "1", thread_ts: "1" }, { ts: "2", thread_ts: "1" }, { ts: "3" }] });
+    const r = createSlackReader({ ...api, conversations: { replies, info: vi.fn() } } as unknown as SlackWebApi);
+    expect((await r.thread("C1", "2")).map((m) => m.threadTs)).toEqual([undefined, "1", undefined]);
+  });
 });
 
 // ---- Onyx search -----------------------------------------------------------------------------------------

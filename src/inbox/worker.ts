@@ -68,6 +68,8 @@ export interface WorkerOptions {
   settleMs: number;
   /** Sessions worked at once on this Pod. */
   concurrency: number;
+  /** Sessions worked at once by all pools together, which then take turns. */
+  total?: number;
   /** Events of a session in one run; all that wait without it. */
   maxEvents?: number;
   pollMs?: number;
@@ -88,7 +90,7 @@ interface Running {
 const maxAttempts = (handler: Handler | undefined) => (handler?.backoffMs ? 1 + handler.backoffMs.length : MAX_ATTEMPTS);
 
 export class InboxWorker {
-  private o: Required<Omit<WorkerOptions, "maxEvents">> & Pick<WorkerOptions, "maxEvents">;
+  private o: Required<Omit<WorkerOptions, "maxEvents" | "total">> & Pick<WorkerOptions, "maxEvents" | "total">;
   private handlers = new Map<string, Handler>();
   private pools = new Map<string, string[]>();
   private running = new Set<Running>();
@@ -204,9 +206,10 @@ export class InboxWorker {
   }
 
   private async claimAll(): Promise<void> {
+    const { total } = this.o;
     try {
       for (const [pool, kinds] of this.pools) {
-        while (!this.stopped && [...this.running].filter((r) => r.pool === pool).length < this.o.concurrency) {
+        while (!this.stopped && this.running.size < (total ?? Infinity) && [...this.running].filter((r) => r.pool === pool).length < this.o.concurrency) {
           const since = Date.now();
           const claim = await this.o.db.transaction((tx) =>
             this.o.inbox.claim(tx, { holder: this.o.holder, ttlMs: this.o.leaseMs, settleMs: this.o.settleMs, kinds, ...(this.o.maxEvents && { limit: this.o.maxEvents }) }),
@@ -215,6 +218,11 @@ export class InboxWorker {
           if (!claim) break;
           if (this.stopped) return await this.release(claim.lease);
           this.startRun(pool, claim.lease, claim.events, since);
+          if (total === undefined) continue;
+          // To the end, where this loop comes to it again.
+          this.pools.delete(pool);
+          this.pools.set(pool, kinds);
+          break;
         }
       }
     } catch (err) {
