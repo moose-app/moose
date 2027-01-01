@@ -89,13 +89,62 @@ describe("what the Slack entry removes", () => {
     }
   });
 
+  it("ends a query value where the Slack link closes, whatever follows", () => {
+    for (const after of ["\uff0c\u5e2e\u6211\u770b\u4e0b", "?", "!", "*", "_", "~", "-", "&gt;", "then"]) {
+      for (const label of ["", "|view", "|Logs | prod", "|o2.example.com/x?token=abc123def"]) {
+        const out = label.replace("abc123def", "[REDACTED]");
+        expect(entry(`<https://o2.example.com/x?token=abc123def${label}>${after}`)).toBe(`<https://o2.example.com/x?token=[REDACTED]${out}>${after}`);
+      }
+    }
+  });
+
+  it("removes a form-body password with `>` or `|` before punctuation", () => {
+    for (const typed of ["Summer<2026>!", "Summer<2026>.pass", "abcdef>*ghi", "abcdef|ghi>"]) {
+      expect(entry(`curl -d 'a=1&password=${typed}' <https://example.com>`)).toBe("curl -d 'a=1&password=[REDACTED]' <https://example.com>");
+    }
+  });
+
+  const shapes = [
+    token,
+    `ghp_${"a1B2".repeat(9)}`,
+    `xoxb-${"1234567890-".repeat(2)}abc`,
+    `AKIA${"ABCD2345".repeat(2)}`,
+    `o2ut.${"a1B2".repeat(4)}.${"c3D4".repeat(4)}`,
+    ["eyJ", "a1B2c3D4e5"].join("").concat(".", "f6G7h8I9j0", ".", "k1L2m3N4o5"),
+  ];
+
+  it("removes a token in Slack italics, at the entry and in full", () => {
+    for (const secret of shapes) {
+      for (const knownOnly of [true, false]) {
+        const text = redact(`see _${secret}_ and *_${secret}_*.`, { knownOnly }).text;
+        expect(text, secret).toMatch(/^see _\[REDACTED\]_? and \*_\[REDACTED\]_?\*\.$/);
+      }
+    }
+  });
+
+  it("leaves a token shape inside a longer name", () => {
+    for (const text of [`build_${shapes[3]}`, `${shapes[3]}_id`, `my_${token}`, `x_${shapes[1]}`, "_ghp_short_ and _italic words_"]) {
+      expect(entry(text)).toBe(text);
+    }
+  });
+
+  it("removes a password written as inline code, at the entry and in full", () => {
+    for (const knownOnly of [true, false]) {
+      expect(redact("password: `hunter2-hunter2` ok", { knownOnly }).text).toBe("password: `[REDACTED]` ok");
+      expect(redact("token=`abc123def`", { knownOnly }).text).toBe("token=`[REDACTED]`");
+      for (const text of ["the `password:` field", "set `token` = `x`", "const tokenKey = `${prefix}:${id}`;", "password: `see the vault`"]) {
+        expect(redact(text, { knownOnly }).text).toBe(text);
+      }
+    }
+  });
+
   it("redacts a title before it is cut", () => {
     const post = { type: "message", subtype: "bot_message", channel: "C1", ts: "1.1", bot_id: "B1", text: `${"x ".repeat(90)}${token}` };
     expect(parseAlertMessage(post)!.title).not.toContain("glpat-");
   });
 
   it("stays linear on long hostile text", () => {
-    for (const unit of ["?token=", "?token=a&", "token=ab&", `?${"a".repeat(80)}token=`, "&amp;password=", "?token=a>", "?token=a|", "?token=abcdef|", "&token=ab>.?", "password=&amp;"]) {
+    for (const unit of ["?token=", "?token=a&", "token=ab&", `?${"a".repeat(80)}token=`, "&amp;password=", "?token=a>", "?token=a|", "<https://a?token=abcdef", "?token=abcdef>", "<a:?token=abcdef|", "_glpat-", "-_ghp_", "__github_pat_", "_eyJ", "-_xoxb-", "password=`", "?token=abcdef|", "&token=ab>.?", "password=&amp;"]) {
       const start = performance.now();
       entry(unit.repeat(Math.ceil(1_000_000 / unit.length)));
       expect(performance.now() - start, unit).toBeLessThan(2000);

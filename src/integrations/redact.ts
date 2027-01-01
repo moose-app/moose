@@ -32,6 +32,11 @@ function value(min: number): string {
 }
 /** Before a word: also a line break or tab written as an escape (`\nCookie:`). */
 const ESCAPE = String.raw`(?<=\\[nrt])`;
+/** A token's edges: a word boundary, or the \`_\` of Slack italics, which \`\b\` counts as part of the word. */
+const START = String.raw`(?:\b|(?<=(?<![A-Za-z0-9])_))`;
+const END = String.raw`(?:\b|(?=_(?![A-Za-z0-9])))`;
+/** A token shape between those edges. */
+const shape = (re: RegExp) => new RegExp(`${START}(?:${re.source})`, re.flags);
 
 const SECRET_TAG = String.raw`(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)`;
 /** An XML tag, with or without a namespace and attributes, which may wrap. Linear: no run crosses a `<`. */
@@ -120,7 +125,8 @@ const ASSIGNED = String.raw`[^\s"'\x60,;]`;
 const assignedValue = (c: string) => String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${c}+?(?=${NEXT_ANCHOR})|${atLeast(c, 6)})`;
 const assignment = (v: string) =>
   new RegExp(
-    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*["']?)${v})?`,
+    // A backtick opens inline code; before `${` it opens a template literal, which is code.
+    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*(?:["']|\x60(?!\$\{))?)${v})?`,
     "gi",
   );
 // Slack writes a typed `&`, `<` or `>` as an entity. `knownOnly` reads each as one character, so that its `;` ends no
@@ -131,8 +137,10 @@ const writeEntities = (s: string) => s.replace(/[\x01-\x03]/g, (c) => ENTITIES[c
 /** Just after `?name=` or `&name=`, in a link or a form body. */
 const QUERY = String.raw`[?&\x01][\w.%-]{0,80}=`;
 const QUERY_CHAR = String.raw`[^\s"'\x60,;&\x01]`;
-/** Where a Slack link goes on after its URL. `#`, and `|`, `<` or `>` elsewhere, may be part of a password. */
-const LINK_END = String.raw`\|[^|<>\r\n]*>|>(?=$|[\s<.,;:)\]"'\x60])|<(?=https?:|mailto:|[/#@!])`;
+/** An open Slack link: `<scheme:`. */
+const LINK = String.raw`<[a-z][\w+.-]{0,30}:`;
+/** Where a Slack link goes on after its URL. `#`, and `|`, `<` or `>` outside a link, may be part of a password. */
+const LINK_END = String.raw`\|(?<=${LINK}[^\s<>|]*\|)|>(?<=${LINK}[^<>\r\n]*>)|<(?=https?:|mailto:|[/#@!])`;
 // The second part is `assignedValue` that also ends at LINK_END, each scan stopping at the first end to stay linear.
 const QUERY_VALUE = String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${QUERY_CHAR}{1,5}?(?=${NEXT_ANCHOR})|${until(QUERY_CHAR, 6, `${LINK_END}|${NEXT_ANCHOR}`)})`;
 
@@ -153,14 +161,14 @@ interface Pattern {
 const PATTERNS: Pattern[] = [
   // O2's per-turn user token (o2ut.<claims>.<mac>), whole: the claims part alone names the user and org. Also a
   // token cut short (no MAC yet), as a capped log line would leave it.
-  { name: "o2-user-token", re: /\bo2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g },
+  { name: "o2-user-token", re: shape(/o2ut\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?/g) },
   // Without an END the match takes the rest of the text and leaves it: no later BEGIN has one either.
   { name: "private-key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)|[\s\S]*)/g, needs: 1 },
-  { name: "aws-access-key", re: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b/g },
-  { name: "slack-token", re: /\bxox[abprso]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*\b/g },
-  { name: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30}[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]{40}[A-Za-z0-9_]*)\b/g },
-  { name: "gitlab-token", re: /\bgl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20}[A-Za-z0-9_-]*/g },
-  { name: "jwt", re: /\beyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*(\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\b)?/g, needs: 1 },
+  { name: "aws-access-key", re: shape(new RegExp(`(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}${END}`, "g")) },
+  { name: "slack-token", re: shape(new RegExp(`xox[abprso]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*${END}`, "g")) },
+  { name: "github-token", re: shape(new RegExp(`(?:gh[pousr]_[A-Za-z0-9]{30}[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]{40}[A-Za-z0-9_]*)${END}`, "g")) },
+  { name: "gitlab-token", re: shape(/gl(?:pat|ptt|dt|rt|cbt|soat|ft|imt|agent)-[A-Za-z0-9_-]{20}[A-Za-z0-9_-]*/g) },
+  { name: "jwt", re: shape(/eyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*(\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\b)?/g), needs: 1 },
   { name: "bearer", re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16}[A-Za-z0-9._~+/=-]*/gi, replace: `$1${MARK}` },
   // The next few skip a value that only names a variable or a placeholder: the publish check reads them too.
   { name: "basic-auth", re: /\b(authorization\W{1,8}basic[ \t]+)[A-Za-z0-9+/_-]{6}[A-Za-z0-9+/_-]*={0,2}/gi, replace: `$1${MARK}` },
