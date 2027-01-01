@@ -294,13 +294,29 @@ export function createSlack(
 
   const teamOf = (body: object, context: { teamId?: string }) => (body as { team_id?: string }).team_id ?? context.teamId ?? "";
 
+  /** Stores the deliveries of an alert post to agents, apart from any triage of it. Stored again they change nothing. */
+  const handOut = async (eventId: string, body: object, add: () => Promise<void>) => {
+    try {
+      await add();
+    } catch (err) {
+      log.error({ err, eventId }, "alert not handed to agents; Slack is to send it again");
+      unstored.add(body);
+    }
+  };
+
   /**
    * Stores an alert event. When the inbox can't, the thread is told that triage is off, and the event is acked: a
-   * redelivery would add a triage under that notice.
+   * redelivery would add a triage under that notice. With `forAgents` Slack does send it again, for the agents alone.
    */
-  const storeAlert = async (eventId: string, body: object, channel: string, ts: string, add: () => Promise<void>, graceMs = 0) => {
+  const storeAlert = async (eventId: string, body: object, channel: string, ts: string, add: () => Promise<void>, forAgents?: () => Promise<void>, graceMs = 0) => {
+    const untriaged = `untriaged:${eventId}`;
+    if (forAgents) {
+      if (await dedupe.isDuplicate(untriaged)) return handOut(eventId, body, forAgents);
+      await dedupe.forget(untriaged);
+    }
     if (await store(eventId, body, add)) return;
-    unstored.delete(body);
+    if (forAgents) await dedupe.isDuplicate(untriaged);
+    else unstored.delete(body);
     const notice = async () => {
       if (graceMs) {
         await delay(graceMs);
@@ -342,19 +358,22 @@ export function createSlack(
     const e = event as unknown as MaybeDm;
     if (!isDmMessage(e)) {
       const hooks = triage();
-      const alert = hooks ? parseAlertMessage(event) : undefined;
-      if (!hooks || !alert) return;
+      const alert = hooks || durable?.hasAgents ? parseAlertMessage(event) : undefined;
+      if (!alert) return;
       const eventId = (body as { event_id?: string }).event_id ?? `message:${alert.channel}:${alert.ts}`;
       const via: EventVia = { type: "message", eventId, ...(context.retryNum !== undefined && { retry: context.retryNum }) };
       // Layer 1 of a triage's trail: Slack delivered the post. Only in triage channels: other bots' posts elsewhere
       // are no concern of triage.
-      const inTriage = cfg.triage.channels.includes(alert.channel);
+      const inTriage = !!hooks && cfg.triage.channels.includes(alert.channel);
       if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts, botId: alert.botId }, "triage: slack event");
+      const forAgents = durable?.textForAgents(alert, teamOf(body, context));
       if (durable?.on.triage && durable.expectsText(alert)) {
         // The post's metadata event may still arrive, and triage it: wait for it as onMessage does before saying not.
-        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context)), cfg.triage.textAlerts.graceSec * 1000);
+        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeText(alert, via, teamOf(body, context), !!forAgents), forAgents, cfg.triage.textAlerts.graceSec * 1000);
         return;
       }
+      if (forAgents) await handOut(eventId, body, forAgents);
+      if (!hooks) return;
       if (await dedupe.isDuplicate(eventId)) {
         if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
         return;
@@ -386,7 +405,7 @@ export function createSlack(
   for (const type of ["message_metadata_posted", "message_metadata_updated"] as const) {
     app.event(type, async ({ event, body, context }) => {
       const hooks = triage();
-      if (!hooks) return;
+      if (!hooks && !durable?.hasAgents) return;
       const raw = event as { channel_id?: string; message_ts?: string; metadata?: { event_type?: string } };
       // Only o2_alert events are ours; another app's metadata is no concern of the bot's.
       if (raw.metadata?.event_type !== ALERT_EVENT_TYPE) return;
@@ -399,10 +418,14 @@ export function createSlack(
         log.warn({ ...via, channel: raw.channel_id, ts: raw.message_ts, issue: alertEventIssue(event) }, "triage: o2_alert event not read");
         return;
       }
+      // Also of Moose's own app, which O2 may post with: nothing that Moose itself posts has this event type.
+      const forAgents = durable?.alertForAgents(alert, teamOf(body, context));
       if (durable?.on.triage && (await durable.expects(alert))) {
-        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeAlert(alert, via, teamOf(body, context)));
+        await storeAlert(eventId, body, alert.channel, alert.ts, () => durable.storeAlert(alert, via, teamOf(body, context), !!forAgents), forAgents);
         return;
       }
+      if (forAgents) await handOut(eventId, body, forAgents);
+      if (!hooks) return;
       if (await dedupe.isDuplicate(eventId)) {
         log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
         return;
@@ -490,6 +513,21 @@ export function createSlack(
     );
   });
 
+  // A thumbs-up or check-mark on an approval card (docs/actions.md). Code finds the card; other messages are ignored.
+  // Listened for only when an action type takes reactions: each one costs a route and a span with its user.
+  const takeReactions = () =>
+    app.event("reaction_added", async ({ event }) => {
+      const { user, reaction, item } = event;
+      if (item.type !== "message" || !/^(\+1|thumbsup|white_check_mark)(::skin-tone-[2-6])?$/.test(reaction)) return;
+      if (!authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, item.channel, user).ok) return;
+      await inflight.track(
+        router.handleAction("action:reaction", item.ts, { id: user }, item.channel).then(
+          () => {},
+          (err) => log.error({ err, channel: item.channel, user }, "reaction not handled"),
+        ),
+      );
+    });
+
   /** The allowlists may have changed since the request. */
   const stillAllowed = (channel: string, user: string, dm: boolean | undefined) =>
     authorize({ allowedChannels: dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user).ok;
@@ -515,6 +553,7 @@ export function createSlack(
   return {
     app,
     notifier,
+    takeReactions,
     /**
      * Starts receiving. Socket mode does not wait for Slack: the connection is retried in the background (a Slack
      * outage must not hold up the process or the O2 entry), and `fatal` is called if Slack refuses the app token.

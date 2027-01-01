@@ -283,6 +283,7 @@ describe("skill pack visibility outside routines", () => {
     const entries = (e: string) => jobOnlyPacks({ ...cfgFor(), agent: { ...cfgFor().agent, entries: JSON.parse(e) } });
     expect(entries('{"job": ["triage"]}')).toEqual(["triage"]);
     expect(entries('{"slack": ["triage"]}')).toEqual([]);
+    expect(jobOnlyPacks({ ...cfgFor(), agents: { a: { packs: ["notes"] } } as never })).toEqual(["triage", "notes"]);
   });
 });
 

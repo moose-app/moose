@@ -11,6 +11,8 @@ export interface SlackFile {
 
 export interface SlackMessage {
   ts: string;
+  /** Of a reply: its thread's first message. Reading a thread by a reply's ts may give that reply alone. */
+  threadTs?: string;
   userId?: string;
   userName: string;
   text: string;
@@ -171,6 +173,7 @@ export class SlackFileError extends Error {
 
 interface RawMessage {
   ts?: string;
+  thread_ts?: string;
   user?: string;
   bot_id?: string;
   username?: string;
@@ -336,6 +339,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
         if (!m.ts || m.subtype === "channel_join" || m.subtype === "channel_leave") continue;
         out.push({
           ts: m.ts,
+          ...(m.thread_ts && m.thread_ts !== m.ts && { threadTs: m.thread_ts }),
           userId: m.user,
           userName: m.user ? await userName(m.user) : (m.username ?? "bot"),
           text: await clean(m.text ?? ""),

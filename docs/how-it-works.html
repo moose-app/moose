@@ -364,7 +364,7 @@ html { scroll-padding-top: 64px; }
             <tr><td>Sandbox guard</td><td>Only the commands a run's own packs declare, run in a bubblewrap sandbox in the executor sidecar</td><td><code>src/guardrails/sandbox.ts</code>, <code>executor/</code></td></tr>
             <tr><td>Redaction</td><td>Secrets removed from Slack text, prompts, tool output and traces</td><td><code>src/integrations/redact.ts</code></td></tr>
             <tr><td>Writes by code</td><td>The model never chooses what is written to the knowledge base or to Jira; code does the Onyx writes, and a Jira ticket is created only by a person's click on Create</td><td><code>src/skills/</code></td></tr>
-            <tr><td>Action proposals</td><td>With <code>actions.clusters</code>: <code>restart …</code>, or a triage's <code>propose_restart</code>, posts an approval card; a service's owner or on-call approves; every step is in an append-only log. The cluster's own executor, if it has one, restarts it after checking its own allowlists. An approval is void if the approver is no longer an owner or on-call, or the Deployment's Pod template changed since the proposal. With <code>actions.verify</code>, code then checks the rollout, the Pods and the alert's rule, and again later. See <code>docs/actions.md</code></td><td><code>src/actions/</code>, <code>src/action-executor/</code></td></tr>
+            <tr><td>Action proposals</td><td>With <code>actions.clusters</code>: <code>restart …</code>, or a triage's <code>propose_restart</code>, posts an approval card; a service's owner or on-call approves (a route may name approvers, which in production only narrows them); every step is in an append-only log. The cluster's own executor, if it has one, restarts it after checking its own allowlists. An approval is void if the approver is no longer an owner or on-call, or the Deployment's Pod template changed since the proposal. With <code>actions.verify</code>, code then checks the rollout, the Pods and the alert's rule, and again later. See <code>docs/actions.md</code></td><td><code>src/actions/</code>, <code>src/action-executor/</code></td></tr>
             <tr><td>Write controls</td><td>With a database, SREs stop writes with <code>stop</code> / <code>resume</code> (read by code, no model): knowledge base, Jira and Confluence writes are refused under <code>stop writes</code> or while the database cannot be read. See <code>docs/write-controls.md</code></td><td><code>src/write-controls/</code></td></tr>
           </tbody>
         </table></div>
@@ -714,7 +714,7 @@ config:
 
     <section class="sub" id="pack-notes" aria-labelledby="pack-notes-h">
       <h3 id="pack-notes-h"><a class="anchor" href="#pack-notes">Good to know</a></h3>
-<p>Every loaded pack (except routine-only and step packs) appears in the pack list of every agent run, so runs from other routes or the O2 panel can read it with <code>read_skill</code>. Only the route's own runs get its full <code>SKILL.md</code> in the system prompt and may run its commands. To put it in the O2 panel too, add it to <code>agent.entries.o2</code>. A route's runs share the agent limits: 360 s, 30 steps, and the per-user hourly limit.</p>
+<p>Every loaded pack (except step packs and those that only routines or <code>agents</code> name) appears in the pack list of every agent run, so runs from other routes or the O2 panel can read it with <code>read_skill</code>. Only the route's own runs get its full <code>SKILL.md</code> in the system prompt and may run its commands. To put it in the O2 panel too, add it to <code>agent.entries.o2</code>. A route's runs share the agent limits: 360 s, 30 steps, and the per-user hourly limit.</p>
     </section>
   </section>
 
@@ -764,7 +764,7 @@ const NODES = {
 
   // front doors
   sgw:    { col: "door", kind: "core", name: "Slack entry", sub: "verify · skip duplicates", src: "src/entries/slack.ts",
-            what: "Receives Slack events, either as HTTPS POSTs to <code>/slack/events</code> checked against the signing secret, or over an outbound Socket Mode connection. Drops events it has already seen (by Slack's <code>event_id</code>). Alert posts go to triage; mentions and DMs go to the guardrails and the router." },
+            what: "Receives Slack events, either as HTTPS POSTs to <code>/slack/events</code> checked against the signing secret, or over an outbound Socket Mode connection. Drops events it has already seen (by Slack's <code>event_id</code>). Alert posts go to triage and to the agents that subscribe to them (<code>agents</code>); mentions and DMs go to the guardrails and the router." },
   o2gw:   { col: "door", kind: "core", name: "O2 panel entry", sub: "agent key · streams answer", src: "src/entries/o2.ts",
             what: "Takes questions from the OpenObserve assistant panel and streams the answer back while it is being written (server-sent events)." },
   iapi:   { col: "door", kind: "core", name: "Internal API", sub: "routines · alert admission", src: "src/entries/internal.ts, src/routines/",

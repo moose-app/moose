@@ -360,6 +360,9 @@ ${yaml}`),
       await refused([relay], `peerRelay: { port: ${apiPort} }`, "must differ from o2Gateway.port");
       const route = (name: string): Extension => ({ name: "reach", setup: () => ({ peers: { consult: { forRun: async () => undefined }, routes: [{ name, displayName: "X", description: "d", allowedChannels: [], allowedDmUsers: [], note: "n" }] } }) });
       await refused([route("triage")], "", 'the agent "triage" has another route\'s name');
+      const agents = "inbox: { triage: true }\nskillPacks: { packs: [p] }\nagents: { noter: { description: d, on: [{ event: alert.posted }], packs: [p] } }";
+      await refused([], `${database}\n${agents}`, "agents needs an LLM");
+      await refused([route("noter")], `${database}\nllm: { baseUrl: "${llm.LLM_BASE_URL}", model: m }\n${agents}`, 'the agent "noter" has another route\'s name');
     }, 30_000);
 
     it("for a start that fails", async () => {

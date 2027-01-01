@@ -23,7 +23,7 @@ export interface RunManagerOptions {
   /** Runs at once; the rest wait in submission order. */
   concurrency: number;
   /**
-   * Sources whose callers limit their own concurrency (routines: jobsApi.concurrency). Their runs neither wait for
+   * Sources whose callers limit their own concurrency (routines: jobsApi.concurrency; events: agent.concurrency.subscribed). Their runs neither wait for
    * nor take one of `concurrency`, and are not rate limited; one run per session still holds.
    */
   selfLimited?: readonly RunSource[];

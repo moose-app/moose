@@ -68,7 +68,7 @@ import {
 } from "./render.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
 import { redact } from "../integrations/redact.js";
-import { cleanTitle, linksOf, parseAlertMessage, type AlertMessage } from "./text.js";
+import { cleanTitle, linksOf, parseAlertMessage, platformOf, type AlertMessage } from "./text.js";
 
 /** A reply in the thread before a request, for a triage of a thread that doesn't start with an alert. */
 interface ThreadPost {
@@ -552,7 +552,7 @@ export class TriageService {
   expectsText(m: AlertMessage): boolean {
     const t = this.o.cfg.triage;
     const x = t.textAlerts;
-    return t.enabled && t.channels.includes(m.channel) && x.enabled && !m.hasO2Metadata && !m.resolved && (x.bots.includes("*") || x.bots.includes(m.botId)) && !!this.platformOf(m.links);
+    return t.enabled && t.channels.includes(m.channel) && x.enabled && !m.hasO2Metadata && !m.resolved && (x.bots.includes("*") || x.bots.includes(m.botId)) && !!platformOf(this.o.cfg.triage.platforms, m.links);
   }
 
   /** The reply for a thread whose alert can't be triaged now. */
@@ -600,7 +600,7 @@ export class TriageService {
     if (!x.enabled) return skip("triage.textAlerts is off");
     if (!x.bots.includes("*") && !x.bots.includes(m.botId)) return skip("bot not in triage.textAlerts.bots");
     if (m.resolved) return skip("a resolved post");
-    const where = this.platformOf(m.links);
+    const where = platformOf(this.o.cfg.triage.platforms, m.links);
     if (!where) return skip("no link to a platform in triage.platforms");
     this.background(this.fromText(m, where, via), { channel: m.channel, ts: m.ts });
   }
@@ -670,10 +670,10 @@ export class TriageService {
     let e = parseAlertEvent({ type: "message_metadata_posted", channel_id: c.channel, message_ts: c.threadTs, metadata: raw.metadata });
     if (!e) {
       const m = parseAlertMessage({ ...raw, type: "message", channel: c.channel });
-      const where = m && this.platformOf(m.links);
+      const where = m && platformOf(this.o.cfg.triage.platforms, m.links);
       if (m && where) e = await this.textEvent(m, where);
       else {
-        e = this.requestEvent(c, text, this.platformOf(linksOf(raw)) ?? this.requestOrg());
+        e = this.requestEvent(c, text, platformOf(this.o.cfg.triage.platforms, linksOf(raw)) ?? this.requestOrg());
         run.thread = await this.threadOf(c);
       }
     }
@@ -919,28 +919,6 @@ export class TriageService {
     if (!(await this.wanted())) return leaveOut();
     await this.update(o.firing, { channel: f.channel, ts: f.threadTs }, replyTs, shown, answered ? meta(true) : undefined);
     this.o.log.info({ ...ctx, replyTs, state: run?.record.state, answered: !!answered, traceId: run?.record.traceId }, "triage: follow-up answered");
-  }
-
-  /**
-   * The platform and org a text alert is queried in: its first link to a listed platform whose org is known (the
-   * link's `org_identifier`, else the platform's only org); undefined when there is none.
-   */
-  private platformOf(links: string[]): { baseUrl: string; org: string } | undefined {
-    const { platforms } = this.o.cfg.triage;
-    for (const link of links) {
-      const p = platforms.find((q) => link === q.baseUrl || link.startsWith(`${q.baseUrl}/`) || link.startsWith(`${q.baseUrl}?`));
-      if (!p) continue;
-      let param: string | null = null;
-      try {
-        param = new URL(link).searchParams.get("org_identifier");
-      } catch {
-        // not a URL after all: the platform still matched
-      }
-      const orgs = Object.keys(p.orgs);
-      const org = param && Object.hasOwn(p.orgs, param) ? param : orgs.length === 1 ? orgs[0] : undefined;
-      if (org) return { baseUrl: p.baseUrl, org };
-    }
-    return undefined;
   }
 
   /**
