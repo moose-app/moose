@@ -1,15 +1,23 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  # Not on push: build-image.yml calls this on every push to main, and no image is published unless it passes.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A called run has its caller's name and ref: the prefix avoids the caller's own group (a deadlock), and the run id
+  # keeps two callers' runs apart. The caller's group cancels superseded runs.
+  group: ci-${{ github.workflow }}-${{ inputs.ref && format('{0}-{1}', github.run_id, inputs.ref) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -32,11 +40,15 @@ jobs:
       MOOSE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: npm
+          # Never from another commit than the run's own: a dispatched branch must not write main's caches.
+          cache: ${{ (!inputs.ref || inputs.ref == github.sha) && 'npm' || '' }}
+          package-manager-cache: false
 
       # test/chart.test.ts renders the chart.
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -51,6 +63,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: helm lint deploy/helm/moose --set image.repository=ghcr.io/moose-app/moose --set image.tag=ci
       - run: helm template moose deploy/helm/moose --set image.repository=ghcr.io/moose-app/moose --set image.tag=ci --set ingress.enabled=true > /dev/null
@@ -75,6 +89,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - name: Debian archive state
         id: debian
         run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
@@ -84,8 +100,11 @@ jobs:
           context: .
           load: true
           tags: moose:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # A scope of its own to write: the publish builds run next and keep theirs.
+          cache-from: |
+            type=gha
+            type=gha,scope=ci
+          cache-to: ${{ (!inputs.ref || inputs.ref == github.sha) && 'type=gha,mode=max,scope=ci' || '' }}
           # Rebuilds the apt upgrade layer once Debian publishes, instead of scanning a stale cached one.
           build-args: DEBIAN_ARCHIVE=${{ steps.debian.outputs.state }}
 
@@ -93,6 +112,7 @@ jobs:
       - name: Scan image for fixed vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           image-ref: moose:ci
           severity: CRITICAL,HIGH
           ignore-unfixed: true
@@ -105,6 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -125,6 +146,7 @@ jobs:
       - name: Scan image for fixed vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           image-ref: moose-console:ci
           severity: CRITICAL,HIGH
           ignore-unfixed: true
@@ -137,6 +159,8 @@ jobs:
     name: executor
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/executor-check.yml
+    with:
+      ref: ${{ inputs.ref }}
 
   secrets:
     name: gitleaks
@@ -144,6 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       # Release downloads sometimes answer 5xx: retry instead of failing the run. Download to a file and check it
@@ -160,4 +185,20 @@ jobs:
           sudo tar -xzf "$RUNNER_TEMP/$file" -C /usr/local/bin gitleaks
 
       - name: scan for secrets
-        run: gitleaks git --config .gitleaks.toml --verbose .
+        # The history of this commit alone: another branch must not block a publish.
+        run: gitleaks git --config .gitleaks.toml --verbose --log-opts=HEAD .
+
+  migrations:
+    name: released migrations unchanged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      # A pull request's HEAD is the merge commit, so HEAD^1 is the base. Else the script takes what HEAD has of main.
+      - name: compare with what was released
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: .github/check-migrations.sh ${BASE:+"$BASE"}
