@@ -65,6 +65,21 @@ describe('check-migrations.sh', () => {
     expect(check().status).toBe(0);
   });
 
+  it('accepts the repairs that .github/migration-exceptions names', () => {
+    write('1_a.sql', 'SELECT 1;\n');
+    mkdirSync(join(dir, '.github'));
+    const now = git('hash-object', 'migrations/1_a.sql').toString().trim();
+    const except = (line: string) => {
+      writeFileSync(join(dir, '.github/migration-exceptions'), line);
+      commit();
+      return check().status;
+    };
+    expect(except(`migrations/1_a.sql ${now}\n`)).toBe(0);
+    rmSync(join(dir, 'migrations/1_a.sql'));
+    expect(except(`migrations/1_a.sql ${now}\n`)).toBe(1);
+    expect(except('migrations/1_a.sql removed\n')).toBe(0);
+  });
+
   it('ignores what the base gained after the branch left it', () => {
     git('checkout', '-q', 'base');
     write('2_b.sql', 'SELECT 1;\n');
