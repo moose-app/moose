@@ -38,8 +38,6 @@ export interface CodeRun {
   notes: string[];
   /** No executor is there: the run gets no tools, and the reply says so. */
   offline: boolean;
-  /** A text of the run's answer without code blocks and without lines that a call brought. */
-  clean(text: string): string;
 }
 
 export interface Investigator {
@@ -79,7 +77,7 @@ export function createInvestigator(
       if (!names.length) return undefined;
       if (!(await o.calls.up())) {
         o.log.warn({ triage: q.triage }, "investigate: no executor is there; the triage goes on without source code");
-        return { tools: () => [], notes: ["Source code and configuration cannot be read now: what would need them is missing from this triage, so do not guess at it."], offline: true, clean: (text) => text };
+        return { tools: () => [], notes: ["Source code and configuration cannot be read now: what would need them is missing from this triage, so do not guess at it."], offline: true };
       }
       const until = Math.max(now(), q.at);
       const pinned = names.filter((n) => cfg.repos[n]!.images);
@@ -88,8 +86,7 @@ export function createInvestigator(
       const repos = names.map((name): AllowedRepo => (cfg.repos[name]!.at ? { name, versions: [], at: new Date(q.at).toISOString() } : { name, versions: (ran?.get(name) ?? []).map((r) => r.version) }));
       const access: CodeAccess = { workspace: `t-${createHash("sha256").update(q.triage).digest("hex").slice(0, 32)}`, repos };
       o.log.info({ triage: q.triage, repos: repos.map((r) => ({ name: r.name, versions: r.versions.length, ...(r.at && { at: r.at }) })) }, "investigate: repositories offered");
-      const { tools, clean } = codeTools({ cfg, calls: o.calls, access, maxChars: o.maxChars });
-      return { tools, clean, offline: false, notes: [CODE_NOTE, [`The repositories of this triage${ran ? (asked.partial ? " (the metrics that name the running versions were read in part only: others may have run)" : "") : " (the metrics that name the running versions could not be read)"}:`, ...repos.map((r) => line(r, ran?.get(r.name) ?? [], q.at - DAY_MS, until))].join("\n")] };
+      return { tools: codeTools({ cfg, calls: o.calls, access, maxChars: o.maxChars }), offline: false, notes: [CODE_NOTE, [`The repositories of this triage${ran ? (asked.partial ? " (the metrics that name the running versions were read in part only: others may have run)" : "") : " (the metrics that name the running versions could not be read)"}:`, ...repos.map((r) => line(r, ran?.get(r.name) ?? [], q.at - DAY_MS, until))].join("\n")] };
     },
   };
 
