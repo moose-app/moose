@@ -30,7 +30,7 @@ import { PgSessions, type NewEntry } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 import { PgTasks } from "../src/tasks/store.js";
 import { Tickets } from "../src/tickets/index.js";
-import { fireDueTimers } from "../src/timers/index.js";
+import { fireDueTimers, type TimerHandler } from "../src/timers/index.js";
 import { PgTimers } from "../src/timers/store.js";
 import { MemoryTriageState } from "../src/triage/state.js";
 import { PgWriteControls } from "../src/write-controls/postgres.js";
@@ -47,6 +47,7 @@ const TABLES = ["inbox_events", "runs", "actions", "workspace_jobs", "timers", "
 describe.skipIf(!admin)("the flow's id on PostgreSQL", { timeout: 40_000 }, () => {
   const name = `t_flow_${randomBytes(6).toString("hex")}`;
   const [inbox, timers, outbox, sessions] = [new PgInbox(), new PgTimers(), new PgReplyOutbox(), new PgSessions()];
+  const wake: TimerHandler = async (tx, t) => void (await inbox.add(tx, { source: "timer", dedupeKey: t.id, sessionId: t.sessionId, kind: "timer", payload: {} }));
   let url: string;
   let db: Database;
   const pods: ReturnType<typeof pod>[] = [];
@@ -188,7 +189,7 @@ services:
         await jobEnded(inbox, t, claimed.job);
       }
     });
-    await fireDueTimers({ db, timers, inbox, log: quiet });
+    await fireDueTimers({ db, timers, handlers: { p: wake }, log: quiet });
     worker.start();
     await idle();
     expect((await sql("SELECT flow_id FROM runs WHERE route = 'after'")).map((r) => r.flow_id).sort()).toEqual(ids);
@@ -342,7 +343,7 @@ services:
       expect(claimed.job).not.toHaveProperty("flowId");
       await jobEnded(inbox, t, claimed.job);
     });
-    await fireDueTimers({ db, timers, inbox, log: quiet });
+    await fireDueTimers({ db, timers, handlers: { p: wake }, log: quiet });
     expect((await sql("SELECT kind FROM inbox_events ORDER BY kind")).map((r) => r.kind)).toEqual(["job_done", "later", "old", "timer"]);
     for (const table of ["inbox_events", "workspace_jobs", "timers", "reply_outbox"]) expect(await flows(table)).toEqual([null]);
   });

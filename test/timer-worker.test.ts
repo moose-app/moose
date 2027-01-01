@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { fireDueTimers, MAX_TIMER_MS, MIN_TIMER_MS, scheduleTimer, TimerOutOfRange } from "../src/timers/index.js";
+import { firedElsewhere, fireDueTimers, MAX_TIMER_MS, MIN_TIMER_MS, scheduleTimer, TimerOutOfRange } from "../src/timers/index.js";
 import { TIMER_EXPIRY_MS } from "../src/store/timers.js";
+import { InboxWorker } from "../src/inbox/worker.js";
+import { flow } from "../src/sessions/cause.js";
+import type { Timer } from "../src/store/timers.js";
+import type { TimerHandler } from "../src/timers/index.js";
 import { MemoryDatabase, MemoryInbox, MemoryTimers } from "./doubles/store.js";
 
 const log = { info: () => {}, warn: () => {}, error: () => {} };
@@ -11,22 +15,23 @@ function setup() {
   const db = new MemoryDatabase();
   const timers = new MemoryTimers(db);
   const inbox = new MemoryInbox(db);
-  const due = (ago: number, sessionId: string = randomUUID()) =>
-    db.transaction((tx) => timers.schedule(tx, { sessionId, key: randomUUID(), dueAt: new Date(Date.now() - ago), purpose: "recheck", data: { n: 1 } }));
+  const due = (ago: number, sessionId: string = randomUUID(), purpose = "recheck") =>
+    db.transaction((tx) => timers.schedule(tx, { sessionId, key: randomUUID(), dueAt: new Date(Date.now() - ago), purpose, data: { n: 1 } }));
   const events = () => db.transaction(async (tx) => (await inbox.claim(tx, { holder: "w", ttlMs: 1000 }))?.events ?? []);
-  return { db, timers, inbox, due, events, o: { db, timers, inbox, log } };
+  const wake: TimerHandler = async (tx, t) => void (await inbox.add(tx, { source: "x", dedupeKey: t.id, sessionId: t.sessionId, kind: `woken.${t.state}`, payload: t.data }));
+  return { db, timers, inbox, due, events, wake, o: { db, timers, handlers: { recheck: wake }, log } };
 }
 
 describe("timers", () => {
-  it("wakes the session once however many replicas scan", async () => {
+  it("are handled once however many replicas scan", async () => {
     const s = setup();
     const { id } = await s.due(1000);
     await Promise.all([fireDueTimers(s.o), fireDueTimers(s.o)]);
-    expect(await s.events()).toMatchObject([{ source: "timer", dedupeKey: id, kind: "timer", payload: { timerId: id, purpose: "recheck", data: { n: 1 } } }]);
+    expect(await s.events()).toMatchObject([{ dedupeKey: id, kind: "woken.fired", payload: { n: 1 } }]);
     expect(await s.events()).toEqual([]);
   });
 
-  it("fires after an hour's outage what came due in it, every batch", async () => {
+  it("fires after an hour's outage what came due in it", async () => {
     const s = setup();
     const session = randomUUID();
     for (let i = 0; i < 5; i++) await s.due(HOUR, session);
@@ -36,21 +41,59 @@ describe("timers", () => {
     expect(await s.events()).toHaveLength(5);
   });
 
-  it("expires one more than 6 hours late without waking its session", async () => {
+  it("go to the handler of their purpose, and wait without one", async () => {
+    const s = setup();
+    const seen: string[] = [];
+    const sees = (by: string): TimerHandler => async (_tx, t) => void seen.push(`${by}:${t.purpose}`);
+    await s.due(1000, "a", "wait");
+    await s.due(900, "b", "recheck");
+    await s.due(800, "c", "toString");
+    await fireDueTimers({ ...s.o, handlers: { wait: sees("1"), recheck: sees("2") } });
+    expect(seen).toEqual(["1:wait", "2:recheck"]);
+    expect((await s.db.transaction((tx) => s.timers.pending(tx))).map((t) => t.purpose)).toEqual(["toString"]);
+  });
+
+  it("holds back no other when a handler fails, and tries that one again", async () => {
+    const s = setup();
+    await s.due(2000, "a", "broken");
+    await s.due(1000, "b");
+    await fireDueTimers({ ...s.o, handlers: { broken: async (tx, t) => { await s.wake(tx, t); throw new Error("no"); }, recheck: s.wake } });
+    expect(await s.events()).toMatchObject([{ sessionId: "b" }]);
+    expect(await s.events()).toEqual([]);
+    await fireDueTimers({ ...s.o, handlers: { broken: s.wake } });
+    expect(await s.events()).toMatchObject([{ sessionId: "a" }]);
+  });
+
+  it("fails as a whole while the database is down", async () => {
+    const s = setup();
+    await s.due(1000);
+    s.db.down = true;
+    await expect(fireDueTimers(s.o)).rejects.toThrow("unavailable");
+  });
+
+  it("are handled also when a Pod of an older version made them events, and hold back nothing without a handler", async () => {
+    const s = setup();
+    const old = (session: string, purpose: string) =>
+      s.db.transaction((tx) => s.inbox.add(tx, { source: "timer", dedupeKey: session, sessionId: session, kind: "timer", payload: { timerId: `t-${session}`, key: "k", purpose, data: { n: 2 }, dueAt: new Date(0).toISOString() } }));
+    const { id } = await old("a", "recheck");
+    await old("b", "other");
+    await s.db.transaction((tx) => s.inbox.add(tx, { source: "x", dedupeKey: "after", sessionId: "b", kind: "message", payload: {} }));
+    const got: (Timer | string | null | undefined)[] = [];
+    const worker = new InboxWorker({ db: s.db, inbox: s.inbox, holder: "w", log, settleMs: 0, concurrency: 2, pollMs: 5 });
+    worker.handle("timer", firedElsewhere({ recheck: async (_tx, t) => void got.push(t, flow.getStore()) }));
+    worker.handle("message", { run: async () => void got.push("message") });
+    worker.start();
+    await expect.poll(() => got.length).toBe(3);
+    await worker.drain(100);
+    expect(got).toEqual(expect.arrayContaining([{ id: "t-a", key: "k", sessionId: "a", dueAt: new Date(0), purpose: "recheck", data: { n: 2 }, state: "fired", flowId: id }, id, "message"]));
+  });
+
+  it("tells the handler of one more than 6 hours late that it expired", async () => {
     const s = setup();
     await s.due(TIMER_EXPIRY_MS + 60_000);
     await fireDueTimers(s.o);
-    expect(await s.events()).toEqual([]);
+    expect(await s.events()).toMatchObject([{ kind: "woken.expired" }]);
     expect(await s.db.transaction((tx) => s.timers.pending(tx))).toEqual([]);
-  });
-
-  it("leaves a timer pending when its event cannot be written", async () => {
-    const s = setup();
-    await s.due(1000);
-    const inbox = { add: async () => Promise.reject(new Error("no")) };
-    await expect(fireDueTimers({ ...s.o, inbox })).rejects.toThrow("no");
-    await fireDueTimers(s.o);
-    expect(await s.events()).toHaveLength(1);
   });
 
   it("answers a retry of a scheduled timer with less than 5 minutes left as a duplicate", async () => {

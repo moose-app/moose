@@ -43,7 +43,7 @@ import { createSessionLog } from "./app/session-log.js";
 import { runRecords } from "./sessions/log.js";
 import { renderSessionLogMetrics } from "./sessions/metrics.js";
 import { startRetention } from "./sessions/retention.js";
-import { createTimerWorker } from "./timers/index.js";
+import { createTimerWorker, firedElsewhere, TIMER_EVENT, type TimerHandlers } from "./timers/index.js";
 import { PgTimers } from "./timers/store.js";
 import { createGithubEntry, GITHUB_EVENT, type GithubEntry } from "./entries/github.js";
 import { createGitlabEntry, GITLAB_EVENT, type GitlabEntry } from "./entries/gitlab.js";
@@ -280,6 +280,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   let githubReconciler: Poller | undefined;
   // Started once the handlers are registered; declared here for a shutdown that arrives first.
   let timers: Poller | undefined;
+  /** What due timers do, by purpose. */
+  const timerHandlers: TimerHandlers = {};
 
   // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
   const deliveries =
@@ -908,6 +910,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     githubReconciler = github.startReconciling();
     log.info({ port: cfg.github!.port, repos: cfg.github!.repos }, "github entry listening");
   }
+  inbox?.worker.handle(TIMER_EVENT, firedElsewhere(timerHandlers));
   // After the handlers are registered.
   inbox?.worker.start();
   pipelineWatch = codeChanges?.startWatching();
@@ -918,7 +921,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   agentWorker?.start();
   actions?.start();
   followUps = restarts?.followUps?.start();
-  timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), inbox: inbox.inbox, log });
+  timers = inbox && createTimerWorker({ db: database!, timers: new PgTimers(), handlers: timerHandlers, log });
   reminders = handover?.startReminders();
   await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
   log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "moose started");
