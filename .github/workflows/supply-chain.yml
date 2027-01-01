@@ -76,6 +76,7 @@ jobs:
           persist-credentials: false
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           scan-type: config
           scan-ref: .
           trivy-config: .github/trivy-config.yaml
@@ -83,6 +84,7 @@ jobs:
           exit-code: '1'
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           scan-type: config
           scan-ref: deploy/helm/console
           trivy-config: .github/trivy-console-config.yaml

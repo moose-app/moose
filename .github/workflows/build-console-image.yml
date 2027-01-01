@@ -90,6 +90,7 @@ jobs:
         env:
           TRIVY_PLATFORM: linux/arm64
         with:
+          version: v0.77.0
           image-ref: ${{ steps.meta.outputs.image }}
           severity: CRITICAL,HIGH
           ignore-unfixed: true
