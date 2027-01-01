@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { pgTx } from "../db/index.js";
 import type { JiraPart } from "../integrations/jira.js";
+import { flow } from "../sessions/cause.js";
 import type { Tx } from "../store/index.js";
 
 // The table `tickets` (docs/design/032 §4, "Creating once").
@@ -33,6 +34,7 @@ export interface Leased extends Omit<NewTicket, "key"> {
   tries: number;
   sinceMs: number;
   lostMs: number;
+  flowId: string | null;
 }
 
 const hash = (key: string) => createHash("sha256").update(key).digest("hex");
@@ -65,15 +67,15 @@ export class PgTickets {
     return rows[0]!.n;
   }
 
-  /** A new row, or the text and another try for the one `find` returned. `shown`: the key, redacted. */
+  /** A new row, or the text and another try for the one `find` returned, which keeps its flow. `shown`: the key, redacted. */
   async put(tx: Tx, t: NewTicket, shown: string): Promise<string> {
     const { rows } = await pgTx(tx).query<{ id: string }>(
-      `INSERT INTO tickets AS t (source, key, state, project, issue_type, labels, summary, description, due_at, key_hash)
-       VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, clock_timestamp(), $8)
+      `INSERT INTO tickets AS t (source, key, state, project, issue_type, labels, summary, description, due_at, key_hash, flow_id)
+       VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, clock_timestamp(), $8, $9)
        ON CONFLICT (source, key_hash) DO UPDATE SET state = 'pending', project = EXCLUDED.project, issue_type = EXCLUDED.issue_type, labels = EXCLUDED.labels,
          summary = EXCLUDED.summary, description = EXCLUDED.description, due_at = EXCLUDED.due_at, tries = 0, since = clock_timestamp(), settled_at = NULL, error = NULL
        RETURNING id`,
-      [t.source, shown, t.project, t.type, t.labels, t.summary, JSON.stringify(t.description), hash(t.key)],
+      [t.source, shown, t.project, t.type, t.labels, t.summary, JSON.stringify(t.description), hash(t.key), flow.getStore() ?? null],
     );
     return rows[0]!.id;
   }
@@ -90,7 +92,7 @@ export class PgTickets {
          lost_at = CASE WHEN t.state = 'creating' THEN clock_timestamp() ELSE t.lost_at END,
          called_at = CASE WHEN t.state = 'pending' AND t.lost_at IS NULL THEN clock_timestamp() ELSE t.called_at END
        FROM due WHERE t.id = due.id
-       RETURNING t.id, t.lease, t.state, t.source, t.project, t.issue_type AS type, t.labels, t.summary, t.description, t.tries,
+       RETURNING t.id, t.lease, t.state, t.source, t.project, t.issue_type AS type, t.labels, t.summary, t.description, t.tries, t.flow_id AS "flowId",
          (extract(epoch FROM clock_timestamp() - t.since) * 1000)::float8 AS "sinceMs",
          (extract(epoch FROM clock_timestamp() - coalesce(t.lost_at, clock_timestamp())) * 1000)::float8 AS "lostMs"`,
       [limit, secs(leaseMs), sources],

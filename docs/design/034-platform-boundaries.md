@@ -160,6 +160,8 @@ Values are compared exactly, type included, and a field that the event lacks doe
 - **When two flows meet,** in one ticket or one incident, each keeps its id. The ticket has the flow that created it, and later events on it belong to that one. The other's action names the ticket, so the query shows both ways.
 - **In traces and the log** it is the attribute `moose.flow_id` on every span and line of a run, action or job. A flow is not one trace: it may take days, and a trace that long cannot be read or kept. It is no metric label and is not sent to other teams' agents.
 
+**Built:** the columns (with one on `a2a_tasks`, whose late answers outlive their event), with or without the session log, and the attribute. `inFlow` (`src/sessions/cause.ts`) sets the flow in the async context: the inbox worker for each event, and a poller for the record it works on. The stores read it there, so a caller passes nothing. A comment on a GitLab merge request that Moose opened, and a review of its new commits, take the flow of its job. Without an event, such as a button or a Slack request while `inbox.slack` is off, nothing has an id. The query, and events about tickets, are not built.
+
 **Where a flow stands** is asked of those tables, so nothing can disagree with them. For an id, or for the thread, ticket or merge request it touched, the answer lists each step in order: agent or type, state, since when, and what it waits for:
 
 | The step | Then the flow |

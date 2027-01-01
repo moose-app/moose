@@ -12,6 +12,7 @@ import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import type { LlmClient } from "../src/llm/client.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
 import { buildRoutes } from "../src/router/registry.js";
+import { inFlow } from "../src/sessions/cause.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 import { sessionKey } from "../src/store/sessions.js";
@@ -364,7 +365,8 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
   it("reminds the owner once of an unanswered offer", async () => {
     const id = await task();
     await say("UANN", `handover ${id} <@UBOB>`);
-    await say("UANN", "handover send all");
+    const flowId = randomUUID();
+    await inFlow({ flowId }, () => say("UANN", "handover send all"));
     await commands.remind();
     expect(await dms()).toHaveLength(1);
     await sql("UPDATE task_handovers SET offered_at = now() - interval '31 minutes'");
@@ -372,5 +374,7 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     await commands.remind();
     expect((await dms()).map((d) => d.to)).toEqual(["DUBOB", "DUANN"]);
     expect(await steps(id)).toEqual(["drafted", "offered", "reminded"]);
+    // The reminder is in the offer's flow.
+    expect(await sql("SELECT DISTINCT flow_id FROM reply_outbox")).toEqual([{ flow_id: flowId }]);
   });
 });

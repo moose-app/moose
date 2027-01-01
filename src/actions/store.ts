@@ -1,4 +1,5 @@
 import { pgTx } from "../db/index.js";
+import { flow } from "../sessions/cause.js";
 import type { Json, Tx } from "../store/index.js";
 import type { Params } from "./targets.js";
 
@@ -16,6 +17,8 @@ export interface Action extends Params {
   threadTs: string | null;
   /** The call of a run that proposed it (docs/design/033-session-log.md §5). */
   runCall: string | null;
+  /** The flow it was proposed in. */
+  flowId: string | null;
   createdAt: Date;
   expiresAt: Date;
   /** By the database's clock, when this was read. */
@@ -85,7 +88,7 @@ const LAPSED = "state IN ('pending', 'approved') AND expires_at <= clock_timesta
 const LOST = "state = 'executing' AND claimed_at <= clock_timestamp() - make_interval(secs => $1)";
 
 const COLUMNS = `id, type, cluster, namespace, name, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
-  thread_ts AS "threadTs", run_call AS "runCall", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
+  thread_ts AS "threadTs", run_call AS "runCall", flow_id AS "flowId", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
   card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor, target_version AS version, ${VERSION_DUE} AS "versionDue"`;
 
 export type NewAction = Pick<Action, keyof Params | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs" | "runCall">;
@@ -93,9 +96,9 @@ export type NewAction = Pick<Action, keyof Params | "paramsHash" | "service" | "
 export class PgActions {
   async insert(tx: Tx, a: NewAction, ttlMinutes: number): Promise<Action> {
     const { rows } = await pgTx(tx).query<Action>(
-      `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, run_call, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, clock_timestamp() + make_interval(mins => $14)) RETURNING ${COLUMNS}`,
-      [a.type, a.cluster, a.namespace, a.name, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, a.runCall ?? null, ttlMinutes],
+      `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, run_call, flow_id, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, clock_timestamp() + make_interval(mins => $15)) RETURNING ${COLUMNS}`,
+      [a.type, a.cluster, a.namespace, a.name, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, a.runCall ?? null, flow.getStore() ?? null, ttlMinutes],
     );
     return rows[0]!;
   }

@@ -11,7 +11,7 @@ import { notedIn, READS_PI, takesOutput } from "../runs/resume.js";
 import type { RunResult } from "../runs/types.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Job, JobKind } from "../store/jobs.js";
-import { cause, SessionErased, type Cause } from "./cause.js";
+import { cause, flow, SessionErased, type Cause } from "./cause.js";
 import { forgetReplay, MAX_ENTRY_BYTES, SessionJournal, transcriptOf } from "./journal.js";
 import { countResumed } from "./metrics.js";
 import { PgSessions, PURGE_BATCH, RETENTION_DAYS, TREE, type NewEntry } from "./pg.js";
@@ -139,7 +139,7 @@ export interface SessionLogOptions {
    * The kinds of job whose end something handles, and what wakes it. A job of another kind, whose feature is off, is
    * cancelled: an event that nothing handles would hold back its session.
    */
-  jobEnded?: { kinds: readonly JobKind[]; wake: (tx: Tx, job: { id: string; sessionId: string }) => Promise<unknown> };
+  jobEnded?: { kinds: readonly JobKind[]; wake: (tx: Tx, job: { id: string; sessionId: string; flowId: string | null }) => Promise<unknown> };
   /** In the transaction of a deletion, with the session's keys: ends what else would start work for it. */
   onErase?: (tx: Tx, keys: string[]) => Promise<void>;
   /** Default: off. */
@@ -219,12 +219,12 @@ export class SessionLog {
       if (going) return going;
       // Without a cause it is asked now: by the database's clock, as a deletion is.
       const { rows } = await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt">>(
-        `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given)
-         VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()), $9, $10, $11)
+        `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given, flow_id)
+         VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()), $9, $10, $11, $12)
          ON CONFLICT (origin) DO UPDATE SET state = 'running', epoch = runs.epoch + 1, event_id = EXCLUDED.event_id, route = EXCLUDED.route, private = EXCLUDED.private,
            resumable = EXCLUDED.resumable, given = EXCLUDED.given, created_at = clock_timestamp(), ended_at = NULL, ${AGAIN}
          RETURNING id, epoch, asked_at AS "askedAt"`,
-        [origin, c?.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, c ? new Date(c.at) : null, spec.private, resumable, spec.given === undefined ? null : JSON.stringify(spec.given)],
+        [origin, c?.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, c ? new Date(c.at) : null, spec.private, resumable, spec.given === undefined ? null : JSON.stringify(spec.given), flow.getStore() ?? null],
       );
       const run = rows[0]!;
       if (run.epoch > 1) await forgetReplay(tx, [run.id]);
@@ -468,8 +468,8 @@ export class SessionLog {
     const mine = rows.filter((j) => j.own || keys.includes(this.o.jobKey?.(j) ?? "")).map((j) => j.id);
     if (!mine.length) return true;
     // All or none: one that a runner takes at this moment is locked, and refuses.
-    const idle = await pgTx(tx).query<{ id: string; kind: JobKind; sessionId: string }>(
-      `SELECT id, kind, session_id AS "sessionId" FROM workspace_jobs WHERE id = ANY($1)
+    const idle = await pgTx(tx).query<{ id: string; kind: JobKind; sessionId: string; flowId: string | null }>(
+      `SELECT id, kind, session_id AS "sessionId", flow_id AS "flowId" FROM workspace_jobs WHERE id = ANY($1)
          AND (state = 'queued' AND changed_at < now() - interval '1 hour' OR state = 'running' AND lease_expires_at < now() - interval '1 hour') FOR UPDATE SKIP LOCKED`,
       [mine],
     );

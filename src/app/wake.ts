@@ -3,7 +3,7 @@ import { LeaseLost } from "../store/index.js";
 import type { Inbox, InboxEvent } from "../store/inbox.js";
 import type { Json, Tx } from "../store/index.js";
 import type { ReplyOutbox } from "../store/replies.js";
-import type { Cause } from "../sessions/cause.js";
+import { inFlow, type Cause } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import type { Audience } from "../sessions/visibility.js";
@@ -106,7 +106,7 @@ export function wakeHandler(o: {
       for (const e of batch.events) {
         if (batch.signal.aborted) return;
         try {
-          await one(batch, e);
+          await inFlow(e, () => one(batch, e));
         } catch (err) {
           if (err instanceof LeaseLost) throw err;
           failed ??= { err };

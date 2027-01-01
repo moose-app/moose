@@ -83,6 +83,10 @@ retried, dead-lettered or deleted, and holds back every later event of its sessi
 `moose_inbox_oldest_queued_seconds` grows from the first one. The result is kept on the job (`workspace_jobs`). The
 change that adds a handler gets the queued events.
 
+`flow_id` is the first event's id on everything that follows from it: later events, `runs`, `actions`, `workspace_jobs`, `timers`,
+`tickets`, `reply_outbox` and `a2a_tasks` ([design 034 §4](design/034-platform-boundaries.md)). Log lines and spans have it as
+`moose.flow_id`. It is null on rows from before it and on those of an older Pod, and is not filled in later.
+
 ```yaml
 config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod

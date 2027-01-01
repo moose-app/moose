@@ -6,6 +6,7 @@ import { PgIdentities } from "../identity/store.js";
 import { resolveRequesterIdentity, slackText, type SlackReader } from "../integrations/slack.js";
 import type { LlmClient } from "../llm/client.js";
 import type { SlackTarget } from "../replies/slack.js";
+import { inFlow } from "../sessions/cause.js";
 import { PgSessions } from "../sessions/pg.js";
 import { mayQuote, type Audience } from "../sessions/visibility.js";
 import { fitToBudget, prepare, transcriptOf } from "../skills/kb-collect/prepare.js";
@@ -451,7 +452,7 @@ export class HandoverCommands {
         const h = await this.handovers.markReminded(tx, due.id, t.owner);
         if (!h) return false;
         await this.o.tasks.recordHandover(tx, t.id, "code", { step: "reminded", handover: h.id });
-        await this.dm(tx, h, "from", "remind", `<@${h.toUser}> has not answered the handover of *${escape(t.title)}*. You are still responsible; \`handover withdraw ${h.id}\` takes it back.`);
+        await inFlow({ flowId: await this.handovers.offerFlow(tx, h.id) }, () => this.dm(tx, h, "from", "remind", `<@${h.toUser}> has not answered the handover of *${escape(t.title)}*. You are still responsible; \`handover withdraw ${h.id}\` takes it back.`));
         return true;
       });
       if (reminded) this.o.wake();

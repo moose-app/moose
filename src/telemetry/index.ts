@@ -3,8 +3,17 @@ import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-ho
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { detectResources, envDetector, resourceFromAttributes, type Resource } from "@opentelemetry/resources";
-import { BatchSpanProcessor, TracerProvider, type ReadableSpan, type SpanExporter } from "@opentelemetry/sdk-trace";
+import { BatchSpanProcessor, TracerProvider, type ReadableSpan, type SpanExporter, type SpanProcessor } from "@opentelemetry/sdk-trace";
 import type { Logger } from "pino";
+import { flowAttribute } from "../sessions/cause.js";
+
+/** Names the flow on every span started while it is handled. */
+const flowProcessor: SpanProcessor = {
+  onStart: (span) => void span.setAttributes(flowAttribute()),
+  onEnd: () => {},
+  forceFlush: async () => {},
+  shutdown: async () => {},
+};
 
 type Log = Pick<Logger, "error" | "warn" | "info">;
 
@@ -119,7 +128,7 @@ export function startTelemetry(opts: { exporter?: SpanExporter; log?: Log } = {}
   const exporter = opts.exporter ?? new OTLPTraceExporter();
   const provider = new TracerProvider({
     resource: telemetryResource(),
-    spanProcessors: [new BatchSpanProcessor({ exporter: opts.log ? new ReportingExporter(exporter, opts.log) : exporter })],
+    spanProcessors: [flowProcessor, new BatchSpanProcessor({ exporter: opts.log ? new ReportingExporter(exporter, opts.log) : exporter })],
     // An admission span holds two events for each of up to 500 groups; past the limit (default 128) the oldest are lost.
     spanLimits: { eventCountLimit: 1000 },
   });

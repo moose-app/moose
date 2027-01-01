@@ -1,6 +1,7 @@
 import { pino } from "pino";
 import { loadConfig, type Config } from "../config/index.js";
 import { startServer, type Shutdown } from "../server.js";
+import { flowAttribute } from "../sessions/cause.js";
 import { startTelemetry } from "../telemetry/index.js";
 import type { Extension } from "./extension.js";
 
@@ -44,7 +45,7 @@ export interface App {
  */
 export async function createApp({ extensions, config }: AppOptions = {}): Promise<App> {
   const cfg = config ?? loadConfig();
-  const shutdown = await startServer({ cfg, log: pino({ level: cfg.logLevel }), ...(extensions && { extensions }) });
+  const shutdown = await startServer({ cfg, log: pino({ level: cfg.logLevel, mixin: flowAttribute }), ...(extensions && { extensions }) });
   return {
     async stop() {
       // Some of what a shutdown waits for does not keep a process alive; a caller that awaits this must get its answer.
@@ -61,7 +62,7 @@ export async function createApp({ extensions, config }: AppOptions = {}): Promis
 /** The bot as a process: `createApp` with tracing, stopped by SIGTERM or SIGINT, after which the process exits. */
 export async function runApp({ extensions, config }: AppOptions = {}): Promise<void> {
   const cfg = config ?? loadConfig();
-  const log = pino({ level: cfg.logLevel });
+  const log = pino({ level: cfg.logLevel, mixin: flowAttribute });
   const telemetry = startTelemetry({ log });
   if (telemetry) log.info({ captureContent: cfg.telemetry.captureContent }, "tracing to OTLP");
   // Registered before anything listens: a SIGTERM during startup (the agent API is already taking runs while Slack

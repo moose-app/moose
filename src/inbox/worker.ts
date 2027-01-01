@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import { redact } from "../integrations/redact.js";
 import { DatabaseUnavailable } from "../db/tx.js";
+import { inFlow } from "../sessions/cause.js";
 import { LeaseLost, type Transactor, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent, SessionLease } from "../store/inbox.js";
 import { Interrupted } from "./context.js";
@@ -50,10 +51,11 @@ export interface Handler {
   /**
    * Throw to retry (MAX_RETRIES times or `backoffMs`, with backoff; an error's `retryAfterMs` lengthens the wait),
    * PermanentError to give up, Interrupted to hand the events back when this Pod stops. A returned function writes in
-   * the transaction that completes the events: both happen or neither does.
+   * the transaction that completes the events: both happen or neither does. It runs in the first event's flow: one that
+   * works its events apart runs each in its own (`inFlow`), as `Batch.complete` does the commit it is given.
    */
   run(batch: Batch): Promise<void | ((tx: Tx) => Promise<void>)>;
-  /** Tells the owner, in the transaction that declares the events dead. */
+  /** Tells the owner, in the transaction that declares the events dead: called for each, in its flow. */
   dead?(tx: Tx, events: InboxEvent[], error: string): Promise<void>;
 }
 
@@ -290,18 +292,18 @@ export class InboxWorker {
     let left = batch;
     const complete: Batch["complete"] = async (done, commit) => {
       await write(async (tx) => {
-        await commit?.(tx);
+        if (commit) await inFlow(done[0] ?? {}, () => commit(tx));
         await this.o.inbox.complete(tx, lease, done.map((e) => e.id));
       });
       left = left.filter((e) => !done.includes(e));
     };
     try {
       if (!handler) throw new Error(`no handler for event kind "${batch[0]!.kind}"`);
-      const commit = await handler.run({ sessionId: lease.sessionId, events: batch, signal, write, complete });
+      const commit = await inFlow(batch[0]!, () => handler.run({ sessionId: lease.sessionId, events: batch, signal, write, complete }));
       // A handler may return early on abort: what it did not finish must not be completed.
       if (signal.aborted) return true;
       await write(async (tx) => {
-        await commit?.(tx);
+        if (commit) await inFlow(batch[0]!, () => commit(tx));
         await this.o.inbox.complete(tx, lease, left.map((e) => e.id));
       });
     } catch (err) {
@@ -332,7 +334,7 @@ export class InboxWorker {
         }
         if (dead.length) {
           await inbox.fail(tx, lease, dead.map((e) => e.id), { error });
-          if (tell) await handler?.dead?.(tx, dead, error);
+          if (tell) for (const e of dead) await inFlow(e, () => handler?.dead?.(tx, [e], error));
         }
       });
     try {

@@ -54,6 +54,15 @@ export async function watched(tx: Tx): Promise<CodeChange[]> {
   ).rows;
 }
 
+/** The flow of a merge request that Moose opened: its job's. */
+export async function mergeRequestFlow(tx: Tx, project: string, iid: number): Promise<string | undefined> {
+  const { rows } = await pgTx(tx).query<{ flow: string | null }>(
+    "SELECT j.flow_id AS flow FROM code_changes c JOIN workspace_jobs j ON j.id = c.job_id WHERE c.project = $1 AND c.mr_iid = $2",
+    [project, iid],
+  );
+  return rows[0]?.flow ?? undefined;
+}
+
 /** Where the session's running or open changes were asked for. */
 export async function liveOrigins(tx: Tx, sessionId: string): Promise<CodeChange["origin"][]> {
   const { rows } = await pgTx(tx).query<{ origin: CodeChange["origin"] }>("SELECT origin FROM code_changes WHERE session_id = $1 AND state IN ('working', 'open')", [sessionId]);

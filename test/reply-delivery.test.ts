@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { replyDelivery, startDelivery, type DeliveryOptions } from "../src/replies/delivery.js";
 import { MARKER_EVENT, slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
+import { flow, inFlow } from "../src/sessions/cause.js";
 import { KeyTaken, sessionKey } from "../src/store/sessions.js";
 import type { NewReply } from "../src/store/replies.js";
 import { MemoryDatabase, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
@@ -346,6 +347,18 @@ describe("reply delivery", () => {
     await to("C6", "1.0");
     running.wake();
     await vi.waitFor(() => expect(s.slack.posted.map((m) => m.channel)).toContain("C6"), { timeout: 500, interval: 10 });
+    await running.stop(1000);
+  });
+
+  it("posts others' replies outside the flow of what woke it", async () => {
+    const s = await setup({ leaseMs: 5000 });
+    await s.add();
+    const seen: unknown[] = [];
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = (a) => (seen.push(flow.getStore()), post(a));
+    const running = startDelivery(s.options());
+    inFlow({ flowId: randomUUID() }, () => running.wake());
+    await vi.waitFor(() => expect(seen).toEqual([undefined]));
     await running.stop(1000);
   });
 

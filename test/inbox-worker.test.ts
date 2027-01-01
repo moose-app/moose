@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InboxWorker, PermanentError, type Batch, type Handler } from "../src/inbox/index.js";
 import { DatabaseUnavailable } from "../src/db/tx.js";
+import { flow } from "../src/sessions/cause.js";
 import { LeaseLost } from "../src/store/index.js";
 import type { InboxEvent, NewEvent } from "../src/store/inbox.js";
 import { MemoryDatabase, MemoryInbox } from "./doubles/store.js";
@@ -63,6 +64,29 @@ describe("inbox worker", () => {
     expect(worker.render()).toContain("moose_inbox_retries_total 3");
     expect(worker.render()).toContain("moose_inbox_dead_total 1");
     expect(worker.render()).toContain("moose_inbox_wait_seconds_count 1");
+  });
+
+  it("runs, commits and gives up each event in its own flow, and outlives none", async () => {
+    const { add, start, db, inbox } = setup({ settleMs: 50, backoffMs: [] });
+    const seen: [string, string | null | undefined][] = [];
+    const note = (what: string) => void seen.push([what, flow.getStore()]);
+    start({
+      run: async (b) => {
+        note("run");
+        await b.complete(b.events.filter((e) => e.dedupeKey === "b"), async () => note("commit b"));
+        throw new PermanentError("x");
+      },
+      dead: async (tx, events) => {
+        note(`dead ${events.map((e) => e.dedupeKey)}`);
+        await inbox.add(tx, { source: "slack", dedupeKey: `after ${events[0]!.dedupeKey}`, sessionId: "other", kind: "later", payload: {} });
+      },
+    });
+    const ids = Object.fromEntries(await Promise.all(["a", "b", "c"].map(async (k) => [k, (await add("s", { dedupeKey: k })).id])));
+    await expect.poll(() => seen.length, { timeout: 2000 }).toBe(4);
+    expect(seen).toEqual([["run", ids.a], ["commit b", ids.b], ["dead a", ids.a], ["dead c", ids.c]]);
+    const later = (await db.transaction((tx) => inbox.claim(tx, { holder: "x", ttlMs: 1000, kinds: ["later"] })))!;
+    expect(later.events.map((e) => e.flowId)).toEqual([ids.a, ids.c]);
+    expect(flow.getStore()).toBeUndefined();
   });
 
   it("retries and gives up only the events a run did not complete", async () => {

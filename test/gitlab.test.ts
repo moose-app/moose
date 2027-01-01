@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -374,6 +374,17 @@ describe.skipIf(!admin)("gitlab entry", () => {
     return worker;
   }
   const replies = async () => (await sql(url, "SELECT idempotency_key FROM reply_outbox")).rows.length;
+
+  it("stores a webhook's comment in the flow of Moose's record of the merge request, else in its own", async () => {
+    const id = randomUUID();
+    let record: string | undefined = id;
+    entry = createGitlabEntry({ cfg, secret: SECRET, api: gitlab.api, db, inbox, sessions, outbox, log: quiet, recordFlow: async (_tx, project, iid) => (project === "group/project" && iid === 7 ? record : undefined) });
+    await send(hook(gitlab.comment(DEV, "@moose review"), DEV));
+    record = undefined;
+    await send(hook(gitlab.comment(DEV, "@moose review"), DEV));
+    const rows = (await sql(url, "SELECT id, flow_id FROM inbox_events ORDER BY seq")).rows;
+    expect(rows.map((r: { flow_id: string }) => r.flow_id)).toEqual([id, rows[1].id]);
+  });
 
   it("keeps a comment through more failures than the inbox's usual three retries", async () => {
     await send(hook(gitlab.comment(DEV, "@moose review"), DEV));

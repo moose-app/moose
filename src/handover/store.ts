@@ -135,4 +135,10 @@ export class PgHandovers {
     );
     return rows[0] && of(rows[0]);
   }
+
+  /** The flow an offer was sent in: that of its message. */
+  async offerFlow(tx: Tx, id: string): Promise<string | null> {
+    const { rows } = await pgTx(tx).query<{ flow_id: string | null }>("SELECT flow_id FROM reply_outbox WHERE idempotency_key = $1", [`handover:${id}:offer`]);
+    return rows[0]?.flow_id ?? null;
+  }
 }

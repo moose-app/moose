@@ -6,6 +6,7 @@ import { redact } from "../integrations/redact.js";
 import { capText, MAX_RAW_CHARS } from "../peers/text.js";
 import { uuidv7 } from "../peers/ids.js";
 import type { PeerThread } from "../peers/contract.js";
+import { flow, inFlow } from "../sessions/cause.js";
 import type { Transactor, Tx } from "../store/index.js";
 import { A2aError, type A2aState } from "./client.js";
 import type { A2aAgent } from "./ask.js";
@@ -29,6 +30,7 @@ export interface LateTask {
   lang: "en" | "zh";
   /** By the database's clock. */
   overdue: boolean;
+  flowId?: string | null;
 }
 
 /** Tasks still waited for (migrations/*_a2a_tasks.sql). */
@@ -49,13 +51,14 @@ export interface LateTasks {
 
 export class PgLateTasks implements LateTasks {
   async add(tx: Tx, t: { agent: string; taskId: string; thread: PeerThread; lang: "en" | "zh"; deadlineAt: Date }) {
-    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, thread, lang, deadline_at, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, now() + interval '2 minutes')", [
+    await pgTx(tx).query("INSERT INTO a2a_tasks (id, agent, task_id, thread, lang, deadline_at, flow_id, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now() + interval '2 minutes')", [
       uuidv7(),
       t.agent,
       t.taskId,
       JSON.stringify(t.thread),
       t.lang,
       t.deadlineAt,
+      flow.getStore() ?? null,
     ]);
   }
 
@@ -63,7 +66,7 @@ export class PgLateTasks implements LateTasks {
     const { rows } = await pgTx(tx).query<LateTask>(
       `UPDATE a2a_tasks SET next_check_at = now() + make_interval(secs => ${CLAIM_SEC})
        WHERE id IN (SELECT id FROM a2a_tasks WHERE ended_at IS NULL AND next_check_at <= now() ORDER BY next_check_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)
-       RETURNING id, agent, task_id AS "taskId", thread, lang, deadline_at <= now() AS overdue`,
+       RETURNING id, agent, task_id AS "taskId", thread, lang, deadline_at <= now() AS overdue, flow_id AS "flowId"`,
     );
     return rows;
   }
@@ -109,7 +112,7 @@ export async function checkLateTasks(o: LateOptions): Promise<void> {
     return o.tasks.claim(tx);
   });
   // Each on its own: what fails for one holds back no other, and is reported once all are done.
-  const failed = (await Promise.allSettled(due.map((t) => check(o, t)))).find((r) => r.status === "rejected");
+  const failed = (await Promise.allSettled(due.map((t) => inFlow(t, () => check(o, t))))).find((r) => r.status === "rejected");
   if (failed) throw failed.reason;
 }
 
