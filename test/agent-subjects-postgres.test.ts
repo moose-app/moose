@@ -290,6 +290,8 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     expect(p.ran()).toHaveLength(1);
     expect(await p.replies()).toEqual(["C1/1.1: acted"]);
     expect(await sql("SELECT ended, delivery FROM agent_subjects")).toEqual([{ ended: true, delivery: null }]);
+    // The count was lost with the Pod.
+    expect(p.outcomes()).toEqual({});
   });
 
   it("acts once also without a reply", async () => {

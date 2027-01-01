@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import { poll, type Poller } from "../db/poll.js";
 import { passing, PermanentError, type Handler } from "../inbox/worker.js";
 import { inFlow } from "../sessions/cause.js";
-import type { Json, Transactor, Tx } from "../store/index.js";
+import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { NewTimer, Timer, Timers } from "../store/timers.js";
 
 // Waking sessions later (docs/design/019 §1).
@@ -92,8 +92,9 @@ export const TIMER_EVENT = "timer";
 
 /** Handles those events as if the timer fired here. Those without a handler are given up, or they would hold back their session. */
 export const firedElsewhere = (handlers: TimerHandlers): Handler => ({
-  async run({ events, complete }) {
+  async run({ events, complete, signal }) {
     let unknown: string | undefined;
+    const failed: unknown[] = [];
     for (const e of events) {
       const { timerId, key, purpose, data, dueAt } = e.payload as { timerId: string; key: string; purpose: string; data: Json; dueAt: string };
       const handle = handlerOf(handlers, purpose);
@@ -103,9 +104,17 @@ export const firedElsewhere = (handlers: TimerHandlers): Handler => ({
       }
       const t: Timer = { id: timerId, key, sessionId: e.sessionId, dueAt: new Date(dueAt), purpose, data, state: "fired", ...(e.flowId && { flowId: e.flowId }) };
       let after: void | (() => void);
-      await complete([e], async (tx) => void (after = await handle(tx, t)));
-      inFlow(e, () => after && after());
+      try {
+        await complete([e], async (tx) => void (after = await handle(tx, t)));
+        inFlow(e, () => after && after());
+      } catch (err) {
+        // These would fail the next one too.
+        if (err instanceof LeaseLost || signal.aborted || passing(err)) throw err;
+        failed.push(err);
+      }
     }
+    // First, as a PermanentError would give up the failed ones too.
+    if (failed.length) throw failed[0];
     if (unknown !== undefined) throw new PermanentError(`no handler for timers of the purpose "${unknown}"`);
   },
 });

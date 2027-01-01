@@ -5,7 +5,7 @@ import { TIMER_EXPIRY_MS } from "../src/store/timers.js";
 import { InboxWorker } from "../src/inbox/worker.js";
 import { DatabaseUnavailable } from "../src/db/tx.js";
 import { flow, inFlow } from "../src/sessions/cause.js";
-import type { Tx } from "../src/store/index.js";
+import { LeaseLost, type Tx } from "../src/store/index.js";
 import type { Timer } from "../src/store/timers.js";
 import type { TimerHandler } from "../src/timers/index.js";
 import { MemoryDatabase, MemoryInbox, MemoryTimers } from "./doubles/store.js";
@@ -105,6 +105,32 @@ describe("timers", () => {
     await worker.drain(100);
     expect(got).toEqual([["A", "A"], ["after A", "A"], ["C", "C"], ["after C", "C"]]);
     expect(dead).toEqual([[1, 'no handler for timers of the purpose "other"', "B"]]);
+  });
+
+  it("handles the others of such a batch at the first try when one fails, and tries only that one again", async () => {
+    const s = setup();
+    for (const purpose of ["broken", "other", "recheck"])
+      await s.db.transaction((tx) => s.inbox.add(tx, { source: "timer", dedupeKey: purpose, sessionId: "a", kind: "timer", payload: { timerId: purpose, key: purpose, purpose, data: {}, dueAt: new Date(0).toISOString() } }));
+    const got: string[] = [];
+    const dead: unknown[] = [];
+    const error = (about: { err: string }, msg: string) => void (msg === "inbox: events are dead" && dead.push(about.err));
+    const worker = new InboxWorker({ db: s.db, inbox: s.inbox, holder: "w", log: { ...log, error } as never, settleMs: 0, concurrency: 1, pollMs: 5, backoffMs: [5] });
+    worker.handle("timer", firedElsewhere({
+      broken: async () => { got.push("broken"); if (got.length === 1) throw new Error("no"); },
+      recheck: async () => void got.push("recheck"),
+    }));
+    worker.start();
+    await expect.poll(() => dead.length).toBe(1);
+    await worker.drain(100);
+    expect(got).toEqual(["broken", "recheck", "broken"]);
+    expect(dead).toEqual(['no handler for timers of the purpose "other"']);
+  });
+
+  it.each([["the lease is lost", new LeaseLost("a")], ["the database is away", new DatabaseUnavailable("away")]])("stops such a batch at once when %s", async (_, err) => {
+    const event = (id: string) => ({ id, sessionId: "a", payload: { timerId: id, key: id, purpose: "recheck", data: {}, dueAt: new Date(0).toISOString() } });
+    const complete = vi.fn(async () => { throw err; });
+    await expect(firedElsewhere({ recheck: async () => {} }).run({ events: [event("1"), event("2")], complete, signal: new AbortController().signal } as never)).rejects.toBe(err);
+    expect(complete).toHaveBeenCalledTimes(1);
   });
 
   it("do what is for after the commit only then, once", async () => {

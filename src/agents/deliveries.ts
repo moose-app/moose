@@ -71,7 +71,7 @@ type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; at?: str
 type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string };
 /** What becomes an inbox event when a delay is over. */
 type Waiting = { kind: string; payload: Payload | SubjectPayload };
-/** Why an agent must not answer after all; null: its delivery ended already, and was counted. */
+/** Why an agent must not answer after all; null: its delivery ended already, and was counted unless the Pod or the commit's answer was lost. */
 class Stopped extends Error {
   constructor(readonly outcome: Outcome | null) {
     super(`stopped: ${outcome}`);
