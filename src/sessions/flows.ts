@@ -19,7 +19,7 @@ export type Reason = (typeof REASONS)[number];
 export type Status = "stuck" | "running" | "waiting" | "ended";
 
 export interface Wait {
-  for: "time" | "people" | "slot" | "turn" | "ticket" | "answer" | "resume" | "outcome";
+  for: "time" | "people" | "slot" | "turn" | "ticket" | "answer" | "resume" | "hold" | "outcome";
   until?: Date;
   /** Who may answer, in mrkdwn, as on the action's card. */
   people?: string;
@@ -81,6 +81,15 @@ const LIVE = "coalesce(l.held AND l.expires_at > now(), false)";
 /** A session's events go in order: one that waits for its retry holds back the rest. */
 const RETRY = "(SELECT max(o.not_before) FROM inbox_events o WHERE o.session_id = t.session_id AND o.state = 'queued')";
 
+/** Why an approved action is held, if it is: recorded at the approval, or when its turn came. */
+const HOLD = `(SELECT CASE WHEN s.event = 'held' OR (s.event = 'approved' AND s.detail ~ '^(by reaction; )?held: ') THEN s.detail END
+  FROM action_audit s WHERE s.action_id = t.id AND s.event IN ('approved', 'held', 'exempted') ORDER BY s.seq DESC LIMIT 1)`;
+/** By that, or by another on its target. */
+const HELD = `(${HOLD} IS NOT NULL OR EXISTS (SELECT 1 FROM actions o WHERE o.targets && t.targets AND o.id <> t.id AND o.state IN ('executing', 'unknown')))`;
+/** Those of the session that stands for the job's now: a merge moves the keys, and the job keeps its session's id. */
+const JOB_KEYS = `ARRAY(WITH RECURSIVE up AS (SELECT id, merged_into FROM sessions WHERE id = t.session_id UNION SELECT s.id, s.merged_into FROM sessions s JOIN up ON s.id = up.merged_into)
+  SELECT k.key FROM up JOIN session_keys k ON k.session_id = up.id WHERE up.merged_into IS NULL)`;
+
 interface Source {
   from: string;
   /** When it was stored. */
@@ -129,12 +138,13 @@ const SOURCES = {
     began: "t.created_at",
     since: `CASE t.state WHEN 'pending' THEN t.created_at WHEN 'approved' THEN t.decided_at WHEN 'executing' THEN t.claimed_at
       ELSE coalesce((SELECT max(at) FROM action_audit WHERE action_id = t.id AND event NOT IN ('refused', 'verified', 'rechecked')), t.decided_at, t.created_at) END`,
-    stuck: `CASE WHEN t.state = 'unknown' THEN 'unknown' WHEN t.state = 'approved' AND t.decided_at <= ${LATE} THEN 'unclaimed'
-      WHEN t.state = 'pending' AND t.expires_at <= ${LATE} THEN 'unclaimed'
+    // A queue's has `due_at`, which each try moves, held or not. Any other that is held ends when it expires.
+    stuck: `CASE WHEN t.state = 'unknown' THEN 'unknown'
+      WHEN CASE t.state WHEN 'pending' THEN t.expires_at WHEN 'approved' THEN coalesce(t.due_at, CASE WHEN ${HELD} THEN t.expires_at ELSE t.decided_at END) END <= ${LATE} THEN 'unclaimed'
       WHEN t.state = 'executing' AND t.claimed_at <= now() - interval '${LEASE_MS} milliseconds' THEN 'lease_lost' END`,
     until: "CASE WHEN t.state = 'pending' OR (t.state = 'approved' AND t.approver IS NOT NULL) THEN t.expires_at END",
-    error: `CASE WHEN t.state IN ('failed', 'unknown') THEN (SELECT detail FROM action_audit WHERE action_id = t.id AND event NOT IN ('refused', 'verified', 'rechecked') ORDER BY seq DESC LIMIT 1) END`,
-    more: "t.type, t.channel, t.ticket_id, k.issue_key",
+    error: `CASE WHEN t.state IN ('failed', 'unknown') THEN (SELECT detail FROM action_audit WHERE action_id = t.id AND event NOT IN ('refused', 'verified', 'rechecked') ORDER BY seq DESC LIMIT 1) WHEN t.state = 'approved' THEN ${HOLD} END`,
+    more: `t.type, t.channel, t.ticket_id, k.issue_key, t.state = 'approved' AND ${HELD} AS held`,
     candidates: ["t.state IN ('pending', 'approved', 'executing', 'unknown')"],
   },
   workspace_jobs: {
@@ -146,7 +156,7 @@ const SOURCES = {
         AND NOT EXISTS (SELECT 1 FROM workspace_jobs o WHERE o.session_id = t.session_id AND o.kind = t.kind AND o.seq > t.seq) THEN 'failed' END`,
     until: "NULL::timestamptz",
     error: "CASE WHEN t.state = 'failed' THEN coalesce(t.result->>'reason', t.result->>'status', 'it ended without a result') END",
-    more: `t.kind, t.spec - 'context' - 'prompt' AS spec, ARRAY(SELECT key FROM session_keys WHERE session_id = t.session_id) AS keys`,
+    more: `t.kind, t.spec - 'context' - 'prompt' AS spec, ${JOB_KEYS} AS keys`,
     candidates: ["t.state IN ('queued', 'running')", `t.state = 'failed' AND t.changed_at > ${RECENT}`],
   },
   timers: {
@@ -163,9 +173,10 @@ const SOURCES = {
     from: "tickets t",
     began: "t.created_at",
     since: "CASE t.state WHEN 'unknown' THEN coalesce(t.settled_at, t.lost_at, t.since) WHEN 'creating' THEN coalesce(t.called_at, t.since) ELSE coalesce(t.settled_at, t.since) END",
-    stuck: `CASE WHEN t.state = 'unknown' THEN 'unknown' WHEN t.state = 'creating' AND t.due_at <= ${LATE} THEN 'lease_lost'
-      WHEN t.state = 'pending' AND t.due_at <= ${LATE} THEN 'unclaimed' END`,
-    until: "CASE WHEN t.state = 'pending' THEN t.due_at END",
+    // An unknown one is searched for while it has `due_at`.
+    stuck: `CASE WHEN t.state = 'unknown' AND t.due_at IS NULL THEN 'unknown' WHEN t.state = 'creating' AND t.due_at <= ${LATE} THEN 'lease_lost'
+      WHEN t.state IN ('pending', 'unknown') AND t.due_at <= ${LATE} THEN 'unclaimed' END`,
+    until: "CASE WHEN t.state IN ('pending', 'unknown') THEN t.due_at END",
     error: "t.error",
     more: "t.project, t.issue_key",
     candidates: ["t.state IN ('pending', 'creating', 'unknown')"],
@@ -263,7 +274,8 @@ const shown = (error: string) => {
 };
 const AGENT_KIND = /^agent(?:\.subject)?:(.+)$/;
 const RUNNING = new Set(["claimed", "running", "executing", "creating", "sending"]);
-const WAITING = new Set(["queued", "waiting", "pending", "approved"]);
+/** `unknown` without a reason: a ticket that is still searched for. */
+const WAITING = new Set(["queued", "waiting", "pending", "approved", "unknown"]);
 
 export interface FlowsOptions {
   db: Transactor;
@@ -468,7 +480,9 @@ export class FlowQuery {
         return slack(fields(r.thread).channel);
       case "workspace_jobs": {
         const code = this.o.jobPlace({ spec: r.spec! });
-        return code === undefined ? undefined : [code, ...(keyPlaces(r.keys!) ?? [])];
+        const threads = keyPlaces(r.keys!);
+        // A change is asked for in Slack; a review's session may have no thread.
+        return code === undefined || !r.keys!.length || (r.kind === "code" && !threads) ? undefined : [code, ...(threads ?? [])];
       }
       case "reply_outbox": {
         const t = fields(r.target);
@@ -553,7 +567,7 @@ function whatOf(r: Row, opened: string | undefined): string {
 
 function waitOf(r: Row, people: string | undefined): Wait {
   const until = r.until && { until: r.until };
-  if (r.table === "actions") return r.state === "pending" ? { for: "people", ...(people !== undefined && { people }), ...until } : r.state === "waiting" ? { for: "ticket" } : { for: "slot", ...until };
+  if (r.table === "actions") return r.state === "pending" ? { for: "people", ...(people !== undefined && { people }), ...until } : r.state === "waiting" ? { for: "ticket" } : { for: r.held ? "hold" : "slot", ...until };
   if (r.table === "a2a_tasks") return { for: "answer", ...until };
   if (r.table === "runs" && r.state === "waiting") return { for: "outcome" };
   if (r.held) return { for: "resume" };

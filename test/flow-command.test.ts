@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { jobPlaceOf } from "../src/app/session-log.js";
@@ -137,6 +138,14 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
   const reply = (flow: string | null, row: Record<string, unknown> = {}, when = "30 minutes", times: Record<string, string> = {}) =>
     insert("reply_outbox", { flow_id: flow, idempotency_key: randomUUID(), session_id: "s", target: { kind: "slack", team: "T1", channel: "C1", threadTs: TS }, body: { text: "SECRET-REPLY" }, state: "sent", ...row }, { ...at(when), ...times });
   const peer = (flow: string, deadline: string) => insert("a2a_tasks", { id: randomUUID(), flow_id: flow, agent: "peer", task_id: "t", thread: { channel: "C1", threadTs: TS }, lang: "en" }, { deadline_at: deadline, created_at: ago("40 minutes") });
+  const step = (a: Record<string, any>, event: string, detail: string) =>
+    insert("action_audit", { action_id: a.id, event, actor: "x", requester: "U1", type: "t", cluster: "c", service: "s", params_hash: "h", evidence: "{}", detail });
+  const STOPPED = "stopped: writes, everything";
+  /** The flows that the runbook's queries find. */
+  const runbook = async () => {
+    const queries = /To find the flows[^]*?```sql\n([^]*?)```/.exec(readFileSync("docs/database.md", "utf8"))![1]!.split(/;\n/).filter((q) => q.trim());
+    return new Set((await Promise.all(queries.map((q) => sql(q)))).flat().map((r) => r.flow_id as string));
+  };
   const counted = async () => Object.fromEntries((await sql(STUCK_SQL)).map((r) => [r.reason, r.n]));
 
   it("lists each step of three agents in order and names the one it waits for", async () => {
@@ -192,10 +201,24 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     ["a failed job that one of another kind follows", "failed", async (f) => (await job(f, { state: "failed" }), job(f, { kind: "command" }, "20 minutes"))],
     ["an unknown action", "unknown", async (f) => {
       const a = await action(f, { state: "unknown" });
-      await insert("action_audit", { action_id: a.id, event: "unknown", actor: "x", requester: "U1", type: "t", cluster: "c", service: "s", params_hash: "h", evidence: "{}", detail: "timed out" });
+      await step(a, "unknown", "timed out");
     }, "timed out"],
     ["an approved action without an approver", "unclaimed", (f) => action(f, { state: "approved" }, { decided_at: ago("11 minutes") })],
     ["an action whose executor is gone", "lease_lost", (f) => action(f, { state: "executing" }, { claimed_at: ago("11 minutes") })],
+    ["a held action that nobody took after the resume", "unclaimed", async (f) => step(await action(f, { state: "approved" }, { decided_at: ago("2 hours"), due_at: ago("11 minutes") }), "held", STOPPED)],
+    ["a held action past its expiry", "unclaimed", async (f) => step(await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("2 hours"), expires_at: ago("11 minutes") }), "approved", "held: freeze")],
+    ["an exempted action", "unclaimed", async (f) => {
+      const a = await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("11 minutes") });
+      await step(a, "approved", "held: freeze");
+      await step(a, "exempted", "urgent");
+    }],
+    ["a pending action past its expiry", "unclaimed", (f) => action(f, {}, { expires_at: ago("11 minutes") })],
+    ["a job queued for days", "unclaimed", (f) => job(f, { state: "queued" }, "3 days")],
+    ["a reply that nobody sends", "unclaimed", (f) => reply(f, { state: "pending" }, "3 days")],
+    ["a reply whose sender is gone", "lease_lost", (f) => reply(f, { state: "sending" }, "3 days", { expires_at: ago("11 minutes") })],
+    ["a ticket that nobody creates", "unclaimed", (f) => ticket(f, { state: "pending" }, { due_at: ago("11 minutes") })],
+    ["a ticket whose creator is gone", "lease_lost", (f) => ticket(f, { state: "creating" }, { due_at: ago("11 minutes") })],
+    ["a lost ticket that nobody searches for", "unclaimed", async (f) => asksFor(f, await ticket(f, { state: "unknown" }, { due_at: ago("11 minutes") }), { state: "waiting" })],
     ["an unknown ticket", "unknown", async (f) => asksFor(f, await ticket(f, { state: "unknown", error: "jira timed out" }, { settled_at: ago("5 minutes") }), { state: "waiting" }), "jira timed out"],
     ["a timer that did not fire", "unclaimed", (f) => timer(f, ago("11 minutes"))],
     ["an unknown reply", "unknown", (f) => reply(f, { state: "unknown", error: "no answer" }), "no answer"],
@@ -206,6 +229,9 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     await make(await event());
     const text = await say();
     expect(text).toContain("*is stuck* at ");
+    const found = [...(await runbook())];
+    expect(found).toHaveLength(1);
+    expect(await say(`flow ${found[0]}`)).toContain("*is stuck* at ");
     if (error) expect(text).toContain(`; \`${error}\``);
     expect(await counted()).toEqual({ [reason]: 1 });
   });
@@ -227,12 +253,59 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     ["a job whose lease has just ended", (f) => job(f, { state: "running" }, "25 minutes", { lease_expires_at: ago("2 minutes") })],
     ["a shadow action", (f) => action(f, { state: "shadow" })],
     ["an action that waits for its ticket", (f) => action(f, { state: "waiting" })],
+    ["an action that a stop holds", async (f) => step(await action(f, { state: "approved" }, { decided_at: ago("2 hours"), due_at: "now() + interval '5 minutes'" }), "held", STOPPED)],
+    ["an action approved in a freeze", async (f) => {
+      const a = await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("2 hours") });
+      await step(a, "approved", "by reaction; held: freeze");
+      await step(a, "recorded", "Pod template x");
+    }],
+    ["an action whose target is taken", async (f) => (await action(f, { state: "approved", approver: "U2", targets: ["t"] }, { decided_at: ago("15 minutes") }), action(f, { state: "executing", targets: ["t"] }, { claimed_at: ago("2 minutes") }))],
+    ["a lost ticket that is searched for", async (f) => asksFor(f, await ticket(f, { state: "unknown", error: "jira timed out" }, { lost_at: ago("2 minutes"), due_at: "now() + interval '1 minute'" }), { state: "waiting" })],
     ["a ticket that waits for its next try", async (f) => asksFor(f, await ticket(f, { state: "pending" }, { due_at: "now() + interval '1 minute'" }))],
   ];
   it.each(fine)("does not call %s stuck", async (_, make) => {
     await make(await event());
     expect(await say()).not.toContain("stuck");
     expect(await counted()).toEqual({});
+  });
+
+  it("says what a held action and a lost ticket wait for", async () => {
+    const f = await event();
+    const t = await ticket(f, { state: "unknown", error: "jira timed out" }, { due_at: "now() + interval '1 minute'" });
+    await asksFor(f, t, { state: "waiting" });
+    expect(await say()).toMatch(/ticket in OPS: unknown since .*, waits until .* UTC; `jira timed out`/);
+    const a = await action(f, { state: "approved" }, { decided_at: ago("2 hours"), due_at: "now() + interval '5 minutes'" });
+    await step(a, "held", STOPPED);
+    expect(await say()).toMatch(new RegExp(`action restart_deployment: approved since .*, waits until what holds it ends; \`${STOPPED}\``));
+    await sql("UPDATE actions SET approver = 'U2' WHERE id = $1", [a.id]);
+    expect(await say()).toMatch(/waits until what holds it ends, or .* UTC; /);
+  });
+
+  it("keeps a merged session's job, and its end, as private as its thread", async () => {
+    const sessions = await Promise.all([PTS, "9.1", "9.2"].map((ts) => session(sessionKey.slack("T1", "CPRIVATE", ts))));
+    const f = randomUUID();
+    const j = await job(f, { session_id: sessions[0] });
+    await event({ source: "job", kind: "job_done", payload: { jobId: j.id }, flow_id: f });
+    const none = await say(`flow ${randomUUID()}`);
+    expect(await say(`flow ${f}`)).toBe(none);
+    for (const i of [0, 1]) {
+      await db.transaction((tx) => new PgSessions().merge(tx, { from: sessions[i]!, into: sessions[i + 1]!, confirmedBy: "U1" }));
+      expect(await say(`flow ${f}`)).toBe(none);
+      const inside = await say(`flow ${f}`, inPrivate);
+      for (const what of ["code job in app", "event job_done"]) expect(inside).toContain(what);
+    }
+    // Without its thread, or without any key, nothing tells where it is.
+    await session(sessionKey.gitlabMr("gitlab.example.com", "grp/open", 8));
+    await sql("UPDATE workspace_jobs SET session_id = (SELECT session_id FROM session_keys WHERE key LIKE 'gitlab%')");
+    expect(await say(`flow ${f}`)).toBe(none);
+    await sql("UPDATE workspace_jobs SET session_id = $1, kind = 'review'", [randomUUID()]);
+    expect(await say(`flow ${f}`)).toBe(none);
+  });
+
+  it("keeps a delivery about a subject that is gone private", async () => {
+    const f = randomUUID();
+    await delivery(f, "noter", "30 minutes", { kind: "agent.subject:noter", payload: { event: { name: "run.completed" }, team: "T1", subject: "s1" } });
+    expect(await say(`flow ${f}`)).toContain(NONE);
   });
 
   it("redacts an error before it cuts it", async () => {

@@ -465,21 +465,31 @@ by itself; `flow` still shows them.
 
 | `reason` | Means | Look at |
 |---|---|---|
-| `unclaimed` | due for 10 minutes, and nobody took it | Is a worker, job runner or executor for it running, and its feature on? After `stop writes`, jobs wait too |
+| `unclaimed` | due for 10 minutes, and nobody took it | Is a worker, job runner or executor for it running, and its feature on? After `stop writes`, jobs count too; a held action or reply does not while it is tried again |
 | `lease_lost` | taken, and its lease ended 10 minutes ago | the same: no other Pod took it over |
 | `dead` | a delivery failed on every try | `last_error`; "A finished job whose feature is off" above revives one |
-| `unknown` | an action, ticket or reply that may or may not have happened | check the target by hand before you repeat it |
+| `unknown` | an action, ticket or reply that may or may not have happened, and that Moose no longer looks for | check the target by hand before you repeat it |
 | `failed` | a run, job or reply failed and was not tried again | the error in `flow`, then ask again |
 
-To find the flows, as `moose_app`; then `flow <id>` where its thread is:
+To find the flows, as `moose_app`; then `flow <id>` where its thread is. Each flow that counts is here, and some that do
+not, such as a failed run that was tried again or an action that a freeze holds:
 
 ```sql
-SELECT flow_id, kind, last_error FROM inbox_events WHERE state = 'dead' AND changed_at > now() - interval '1 day';
+SELECT e.flow_id, e.kind, e.state, e.not_before, e.last_error FROM inbox_events e LEFT JOIN session_leases l USING (session_id)
+  WHERE (e.state IN ('queued', 'claimed') AND e.changed_at <= now() - interval '10 minutes' AND (l.held AND l.expires_at > now()) IS NOT TRUE)
+    OR (e.state = 'dead' AND e.changed_at > now() - interval '1 day');
 SELECT flow_id, route FROM runs WHERE state = 'failed' AND ended_at > now() - interval '1 day';
-SELECT flow_id, kind, state, result->>'reason' FROM workspace_jobs WHERE state IN ('queued', 'running', 'failed') AND changed_at > now() - interval '1 day';
-SELECT flow_id, type, state FROM actions WHERE state IN ('approved', 'executing', 'unknown');
-SELECT flow_id, state, error FROM tickets WHERE state IN ('pending', 'creating', 'unknown');
-SELECT flow_id, state, error FROM reply_outbox WHERE state IN ('pending', 'sending', 'unknown', 'failed') AND changed_at > now() - interval '1 day';
+SELECT flow_id, kind, state, result->>'reason' AS reason FROM workspace_jobs WHERE (state = 'queued' AND changed_at <= now() - interval '10 minutes')
+  OR (state = 'running' AND lease_expires_at <= now() - interval '10 minutes') OR (state = 'failed' AND changed_at > now() - interval '1 day');
+SELECT flow_id, type, state, due_at, expires_at FROM actions WHERE (state = 'pending' AND expires_at <= now() - interval '10 minutes')
+  OR (state = 'approved' AND coalesce(due_at, decided_at) <= now() - interval '10 minutes')
+  OR (state = 'executing' AND claimed_at <= now() - interval '10 minutes') OR state = 'unknown';
+SELECT flow_id, purpose, due_at FROM timers WHERE state = 'pending' AND due_at <= now() - interval '10 minutes';
+SELECT flow_id, state, due_at, error FROM tickets WHERE state IN ('pending', 'creating', 'unknown')
+  AND (due_at <= now() - interval '10 minutes' OR (due_at IS NULL AND settled_at > now() - interval '1 day'));
+SELECT flow_id, state, error FROM reply_outbox WHERE (state = 'pending' AND greatest(changed_at, retry_at, held_at) <= now() - interval '10 minutes')
+  OR (state = 'sending' AND expires_at <= now() - interval '10 minutes') OR (state IN ('unknown', 'failed') AND changed_at > now() - interval '1 day');
+SELECT flow_id, agent, deadline_at FROM a2a_tasks WHERE ended_at IS NULL AND deadline_at <= now() - interval '10 minutes';
 ```
 
 ## When the database fails

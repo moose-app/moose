@@ -209,12 +209,13 @@ Values are compared exactly, type included, and a field that the event lacks doe
 | The step | Then the flow |
 |---|---|
 | a timer or an approval that is due later; a delivery or job due for less than 10 minutes, or behind another of its session that runs | waits, for a time, for named people or for a free slot |
-| an action that is `waiting`; a `pending` ticket; an open question to another team's agent | waits for its ticket, its next try, or the other team until the deadline |
+| an `approved` action that a stop, a freeze, another action on its target or an unreadable user group holds | waits until that ends |
+| an action that is `waiting`; a ticket that is `pending`, or `unknown` and still searched for; an open question to another team's agent | waits for its ticket, its next try, or the other team until the deadline |
 | a delivery, job, timer, `approved` action, ticket or reply that nobody has taken 10 minutes after it was due, or whose lease ended 10 minutes ago | **is stuck** |
-| a dead delivery; an action, ticket or reply that is `unknown`; a reply that `failed`; a failed run or job that nothing follows | **is stuck**, with the error |
+| a dead delivery; an action or reply that is `unknown`, or a ticket once Moose has stopped searching for it; a reply that `failed`; a failed run or job that nothing follows | **is stuck**, with the error |
 | every step ended, and none of the above | has ended |
 
-- **Due** counts from `not_before`, so a delivery between two tries waits. The 10 minutes after a lease are so that a rollout raises nothing. An `approved` or `executing` action has 10 minutes in all, which is its lease.
+- **Due** counts from `not_before`, so a delivery between two tries waits. The 10 minutes after a lease are so that a rollout raises nothing. An `executing` action has 10 minutes in all, which is its lease. An `approved` one that waits in a queue, such as a ticket, is due at its next try: each try moves that, also while a stop holds it, so one that nobody takes after the resume is stuck at most 25 minutes later. Any other is due at its approval, or, while it is recorded as held, when it expires: nothing is stored when a freeze ends.
 - **What follows a failure** is a later run for the same event, or a later job of the same kind in the same session; while the event is tried again, or the job's end is handled, it is not stuck yet. Another step of the flow does not clear it.
 
 People ask with `@moose flow` in the thread, or `flow` with an id, a ticket key or a merge request's link anywhere; the console is to show the same. Any other text that begins with "flow" is a request as before. The question itself is no step and no flow: the one being asked by its event's id, earlier ones by their words. One in the words of a trigger of your own stays as a request that ended.
@@ -224,7 +225,7 @@ People ask with `@moose flow` in the thread, or `flow` with an id, a ticket key 
 
 **Who sees a step** is decided by the place where the question is asked, not by the asker's memberships, with the rule for what one place may be told of another (033 §2). The answer goes to the asker alone, since it mentions approvers.
 
-- A run that is ephemeral or used its asker's own data is private everywhere, with the event that started it. Only a run tells this, and without `sessionLog` none is stored. So a Slack request without a run is shown in its own channel alone, without its error; anywhere else it is a private step. A delivery about a subject goes by the place of its newest conclusion, and shows no error, which may be from another place. A ticket has no session: an action of its flow that asked for it decides. A job goes by its code's project and its thread. What code cannot place is private.
+- A run that is ephemeral or used its asker's own data is private everywhere, with the event that started it. Only a run tells this, and without `sessionLog` none is stored. So a Slack request without a run is shown in its own channel alone, without its error; anywhere else it is a private step. A delivery about a subject goes by the place of its newest conclusion, and shows no error, which may be from another place. A ticket has no session: an action of its flow that asked for it decides. A job goes by its code's project and every thread of the session that stands for its own now, after a merge the one that absorbed it; a code job without a thread is private. What code cannot place is private.
 - To others it is "a private step" with its state (waiting, running, stuck, ended), without a count. An id, a ticket or a merge request of which nothing may be shown is answered like one that is unknown. In a thread, flows that are private throughout are one line without an id.
 - How long an answer takes can hint that a flow in a place that may not be shown exists. That is accepted: only company members can ask.
 
