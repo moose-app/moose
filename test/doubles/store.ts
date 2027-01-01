@@ -210,8 +210,8 @@ export class MemorySessions implements Sessions {
   }
 }
 
-type ReplyRow = Reply & { epoch: number; expiresAt: number; retryAt: number; maybeSent: boolean };
-const replyOf = ({ epoch: _e, expiresAt: _x, retryAt: _r, maybeSent: _m, ...r }: ReplyRow): Reply => structuredClone(r);
+type ReplyRow = Reply & { epoch: number; expiresAt: number; retryAt: number; maybeSent: boolean; flowId?: string };
+const replyOf = ({ epoch: _e, expiresAt: _x, retryAt: _r, maybeSent: _m, flowId: _f, ...r }: ReplyRow): Reply => structuredClone(r);
 
 export class MemoryReplyOutbox implements ReplyOutbox {
   private rows;
@@ -227,7 +227,7 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     const id = randomUUID();
     this.rows.set(id, {
       ...r, target: stored(r.target), body: stored(r.body), id, state: r.skip === undefined ? "pending" : "skipped",
-      attempts: 0, createdAt: new Date(), epoch: 0, expiresAt: 0, retryAt: 0, maybeSent: false,
+      attempts: 0, createdAt: new Date(), epoch: 0, expiresAt: 0, retryAt: 0, maybeSent: false, ...inThisFlow(),
     });
     return { id, duplicate: false };
   }
@@ -259,7 +259,7 @@ export class MemoryReplyOutbox implements ReplyOutbox {
     return due.slice(0, o.limit).map((r) => {
       r.maybeSent ||= r.state === "sending";
       Object.assign(r, { state: "sending", epoch: r.epoch + 1, expiresAt: now + o.ttlMs, attempts: r.attempts + 1 });
-      return { reply: replyOf(r), lease: { replyId: r.id, epoch: r.epoch }, maybeSent: r.maybeSent };
+      return { reply: replyOf(r), lease: { replyId: r.id, epoch: r.epoch }, maybeSent: r.maybeSent, ...(r.flowId && { flowId: r.flowId }) };
     });
   }
 

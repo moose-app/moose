@@ -22,6 +22,7 @@ interface Row {
   error: string | null;
   created_at: Date;
   held_at: Date | null;
+  flow_id: string | null;
 }
 
 const replyOf = (r: Row): Reply => ({
@@ -90,7 +91,7 @@ export class PgReplyOutbox implements ReplyOutbox {
     );
     return rows
       .sort((a, b) => Number(a.seq) - Number(b.seq))
-      .map((r) => ({ reply: replyOf(r), lease: { replyId: r.id, epoch: r.epoch }, maybeSent: r.maybe_sent }));
+      .map((r) => ({ reply: replyOf(r), lease: { replyId: r.id, epoch: r.epoch }, maybeSent: r.maybe_sent, ...(r.flow_id !== null && { flowId: r.flow_id }) }));
   }
 
   async renew(tx: Tx, lease: ReplyLease, ttlMs: number) {

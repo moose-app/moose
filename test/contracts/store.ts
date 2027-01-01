@@ -302,6 +302,16 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(claims.every((c) => !c.maybeSent)).toBe(true);
     });
 
+    it("names the flow a reply was written in with its claim, not on the reply", async () => {
+      const { run } = await open(make);
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => run((s, tx) => s.add(tx, reply(randomUUID()))));
+      await run((s, tx) => s.add(tx, reply(randomUUID())));
+      const claims = await run((s, tx) => claim(s, tx));
+      expect(claims.map((c) => c.flowId)).toEqual([flowId, undefined]);
+      expect(JSON.stringify(claims.map((c) => c.reply))).not.toContain(flowId);
+    });
+
     it("renews a claim, and tells a worker that lost it before it posts", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.add(tx, reply(randomUUID())));
