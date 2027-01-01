@@ -334,6 +334,41 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect(await sql("SELECT state FROM runs")).toEqual([{ state: "done" }]);
   });
 
+  it("finds the alert's thread when Slack answers a reply's ts with the whole thread", async () => {
+    const p = start({ logged: true, agents: { one: agent({ on: RESOLVED, reply: "thread" }) }, thread: async () => [{ ts: TS }, { ts: REPLY, threadTs: TS }] });
+    await alert(p, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1 });
+    await until({ "agent:one": "done" });
+    await expect.poll(posts).toEqual([expect.objectContaining({ thread_ts: TS })]);
+    expect((p.inputs[0]!.event as { thread: string }).thread).toBe(TS);
+    expect(await keyed(TS)).toEqual(await keyed(REPLY));
+  });
+
+  const slackError = (error: string) => Object.assign(new Error(`An API error occurred: ${error}`), { code: "slack_webapi_platform_error", data: { ok: false, error } });
+
+  it.each(["thread_not_found", "message_not_found"])("runs for a message that was deleted meanwhile (%s)", async (error) => {
+    const p = start({ agents: { one: agent({ on: RESOLVED }) }, thread: async () => { throw slackError(error); } });
+    await alert(p, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1 });
+    await until({ "agent:one": "done" });
+    expect(p.inputs.map((i) => (i.event as { thread: string }).thread)).toEqual([REPLY]);
+    expect((await deliveries())[0].last_error).toBeNull();
+  });
+
+  it("looks the thread up again after another error of Slack, and counts the delivery once", async () => {
+    let asked = 0;
+    const p = start({ agents: { one: agent({ on: RESOLVED, maxRunsPerDay: 1 }) }, thread: async () => { if (!asked++) throw slackError("internal_error"); return [{ ts: REPLY, threadTs: TS }]; } });
+    await alert(p, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1 });
+    await until({ "agent:one": "done" });
+    expect(asked).toBe(2);
+    expect(p.inputs.map((i) => (i.event as { thread: string }).thread)).toEqual([TS]);
+    expect(await sql("SELECT runs, dropped FROM agents")).toEqual([{ runs: 1, dropped: 0 }]);
+    // Over the limit, Slack is not asked.
+    await alert(p, "Ev2", REPLY, "C2", { status: "resolved", refire_count: 1, group_key: "h" });
+    await expect.poll(async () => (await sql("SELECT dropped FROM agents"))[0].dropped).toBe(1);
+    await expect.poll(async () => (await deliveries()).every((d) => d.state === "done")).toBe(true);
+    expect(asked).toBe(2);
+    expect(p.inputs).toHaveLength(1);
+  });
+
   it("runs nothing for a thread whose content was deleted while the delivery waited", async () => {
     const agents = { one: agent() };
     const waits = start({ logged: true, agents, loaded: [] });

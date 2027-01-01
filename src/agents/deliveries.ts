@@ -38,6 +38,8 @@ const GONE_HOURS = 24;
 const KEEP_CHANNEL_MS = 60_000;
 /** Slack wants its event acked within 3 s. */
 const CHANNEL_WAIT_MS = 1_000;
+/** Slack's errors for a message that was deleted. */
+const DELETED = new Set<unknown>(["message_not_found", "thread_not_found"]);
 
 export const deliveryKind = (agent: string) => `${KIND}${agent}`;
 const agentOf = (kind: string) => kind.slice(KIND.length);
@@ -137,8 +139,8 @@ export class AgentDeliveries {
     const end = (outcome: Outcome) => this.end(name, event.name, outcome, { event: event.key });
     if (!(await this.readable(channel))) return end("private_channel");
     if (event.unless !== undefined && (await this.o.slack()!.thread(channel, event.threadTs))[0]?.metadata?.event_type === event.unless) return end("superseded");
-    const threadTs = event.maybeReply ? await this.rootOf(event, team, asked.keys) : event.threadTs;
     if (!(await inboxRun.getStore()!.write((tx) => this.admit(tx, name, a.maxRunsPerDay, e.id)))) return end("over_limit");
+    const threadTs = event.maybeReply ? await this.rootOf(event, team, asked.keys) : event.threadTs;
 
     const runs = this.o.runs();
     if (!runs) throw new Error("agent runs are not started");
@@ -177,7 +179,12 @@ export class AgentDeliveries {
 
   /** The thread that the event's message is in. Its session becomes the delivery's, unless it has one. */
   private async rootOf({ channel, threadTs: ts }: PostedEvent, team: string, asked: Payload["asked"]["keys"]): Promise<string> {
-    const root = (await this.o.slack()!.thread(channel, ts))[0]?.threadTs ?? ts;
+    const thread = await this.o.slack()!.thread(channel, ts).catch((err: { data?: { error?: unknown } }) => {
+      if (DELETED.has(err.data?.error)) return [];
+      throw err;
+    });
+    // Slack answers a reply's ts with the reply alone or with the whole thread, whose first message names no thread.
+    const root = thread[0]?.threadTs ?? thread[0]?.ts ?? ts;
     if (root === ts) return ts;
     const keys: typeof asked = [...asked, sessionKey.slack(team, channel, root)];
     await inboxRun.getStore()!.write(async (tx) => {

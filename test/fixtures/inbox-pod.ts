@@ -85,6 +85,8 @@ export interface PodOptions {
   privateChannels?: string[];
   /** Slack's answer to what a channel is, instead. */
   channelKind?: () => Promise<"public" | "private">;
+  /** Slack's answer to a thread's messages, instead. */
+  thread?: (ts: string) => Promise<{ ts: string; threadTs?: string }[]>;
   /** Before a run ends. */
   during?: (input: RunInput) => Promise<void>;
   /** `sessionLog.runs`. */
@@ -183,7 +185,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   const slack = {
     channel: async (id: string) => ({ id, name: id, kind: o.channelKind ? await o.channelKind() : o.privateChannels?.includes(id) ? ("private" as const) : ("public" as const) }),
     botWorkspace: async () => ({ teamId: "T1" }),
-    thread: async (channel: string, ts: string) => (await q<{ ts: string; threadTs: string | null; metadata: { event_type: string } | null }>("SELECT ts, thread_ts AS \"threadTs\", metadata FROM fake_slack WHERE channel = $1 AND ts = $2", [channel, ts])) as never,
+    thread: async (channel: string, ts: string) => (o.thread ? await o.thread(ts) : await q<{ ts: string; threadTs: string | null; metadata: { event_type: string } | null }>("SELECT ts, thread_ts AS \"threadTs\", metadata FROM fake_slack WHERE channel = $1 AND ts = $2", [channel, ts])) as never,
   };
   const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], sessions: new Sessions(), ...(o.runs && { runs: o.runs }) }) : undefined;
 
