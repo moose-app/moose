@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { esc } from "../integrations/mrkdwn.js";
 import type { Action } from "./store.js";
 import type { ActionCard, ActionType, Option } from "./types.js";
@@ -29,6 +30,9 @@ export const quoted = (s: string, n: number): string => `\`${esc(cut(oneLine(s),
 const at = (d: Date) => `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", text: cut(text, 3000) } });
 const context = (text: string) => ({ type: "context", elements: [{ type: "mrkdwn", text: cut(text, 2000) }] });
+
+/** What a button carries of its option: a Pod that lists the options in another order still records the one clicked. */
+export const optionKey = (value: string): string => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 /** The facts, uncut: a proposal whose facts do not fit is refused, since what is not shown cannot be approved. */
 export const factsText = (c: ActionCard): string =>
@@ -87,7 +91,7 @@ export function renderCard(a: Action, v: CardView, notes: readonly string[] = []
       a.state === "approved"
         ? [button("cancel", "Cancel")]
         : v.by === "nobody"
-          ? [...(v.options ?? []).map((o, i) => button(`choose-${i}`, o.label, `${value}|${i}`)), button("reject", "Reject")]
+          ? [...(v.options ?? []).map((o, i) => button(`choose-${i}`, o.label, `${value}|${optionKey(o.value)}`)), button("reject", "Reject")]
           : [button("approve", "Approve", value, "danger"), button("reject", "Reject")];
     blocks.push({ type: "actions", elements: answers });
   }

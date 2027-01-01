@@ -9,7 +9,7 @@ import { cause, inFlow } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { sessionKey } from "../store/sessions.js";
-import { factsText, mention, quoted, renderCard, who, type Card, type CardView } from "./card.js";
+import { factsText, mention, optionKey, quoted, renderCard, who, type Card, type CardView } from "./card.js";
 import { restartType, typedHash, type ActionType, type Result } from "./types.js";
 import { poll, type Poller } from "../db/poll.js";
 import { stepsOf, type WriteStep } from "./steps.js";
@@ -114,10 +114,9 @@ export type Outcome = "succeeded" | "failed" | "unknown";
 
 /** The built-in routes that may propose a restart without an entry. */
 export const RESTART_ROUTES: readonly string[] = ["triage", "action"];
-type Decision = "approved" | "rejected" | "cancelled" | { choose: number };
+type Decision = "approved" | "rejected" | "cancelled" | { choose: string };
 const verbs = { approved: "approve", rejected: "reject", cancelled: "cancel" } as const;
 
-const hashOf = (a: Action): string => (a.type === RESTART ? paramsHash(a as Action & Params) : typedHash(a));
 const evidenceOf = (e: Proposal["evidence"]): Json => (e ?? []).map((x) => ({ id: x.id, label: redact(x.label).text, ...(x.query && { query: redact(x.query).text }) }));
 const reasonOf = (r: string): string => redact(r.trim()).text.slice(0, MAX_REASON) || "no reason given";
 const no = (message: string): Answer => ({ ok: false, message });
@@ -146,6 +145,11 @@ export class ActionService {
         while (!stopped() && (await this.runOne()));
       }, this.o.log);
     }
+  }
+
+  /** Whether a registered type takes a reaction: without one, no reaction event is listened for. */
+  get takesReactions(): boolean {
+    return [...this.types.values()].some((t) => t.reactions);
   }
 
   /** Resolves once the sweep and the bot's action under way have ended. */
@@ -179,6 +183,8 @@ export class ActionService {
 
   /** Proposes a restart: records it and posts its card. Nothing runs. */
   async propose(p: Proposal): Promise<Proposed> {
+    // With registered types alone there is no cluster, and there may be no catalog.
+    if (!Object.keys(this.o.cfg.clusters).length) return { ok: false, message: "No proposal: restarts are not configured (actions.clusters)." };
     if (!NAMESPACE.test(p.namespace) || !DEPLOYMENT.test(p.name)) return { ok: false, message: "That is not a namespace and Deployment name." };
     const t = resolveTarget({ actions: this.o.cfg, catalog: this.o.catalog }, { namespace: p.namespace, name: p.name, chosen: p.cluster, labelled: p.labelled });
     if (!t.ok) {
@@ -244,7 +250,7 @@ export class ActionService {
       name: "",
       // The queue's name first, so no type's target is a cluster's.
       targets: type.run.by === "bot" ? type.targets(parsed.data).map((t) => `bot:${t}`) : [],
-      paramsHash: typedHash(typed),
+      paramsHash: typedHash(typed, this.fixedApprover({ ...typed, requester: p.requester })),
       requester: p.requester,
       reason: reasonOf(p.reason),
       evidence: evidenceOf(p.evidence),
@@ -270,7 +276,7 @@ export class ActionService {
       // First: it holds the sessions of what is handled and of the thread, for all that follows.
       if (!asked) await log?.hold(tx, keys);
       else if (log && !(await log.asked(tx, { ...asked, keys }))) return { refused: "this thread's stored content was deleted after that was asked" };
-      const stopped = this.writeTarget({ type, cluster, service });
+      const stopped = this.writeTarget({ type, cluster, service, production: fields.production });
       if (stopped) {
         const decision = await this.o.controls.check(tx, stopped);
         // A freeze holds execution, not the proposal: an exemption needs one to exist.
@@ -318,9 +324,9 @@ export class ActionService {
     return this.decide(id, hash, user, channel, "cancelled");
   }
 
-  /** The answer to a question: the option at `index`. */
-  async choose(id: string, hash: string, index: number, user: string, channel: string): Promise<Answer> {
-    return this.decide(id, hash, user, channel, { choose: index });
+  /** The answer to a question: the option whose `optionKey` the button carried. */
+  async choose(id: string, hash: string, key: string, user: string, channel: string): Promise<Answer> {
+    return this.decide(id, hash, user, channel, { choose: key });
   }
 
   /**
@@ -361,7 +367,7 @@ export class ActionService {
         await step(a, "refused", user, reaction ? `by reaction: ${message}` : message);
         return no(message);
       };
-      if (channel !== a.channel || hash !== a.paramsHash || hashOf(a) !== a.paramsHash) return refuse("That card's parameters do not match the action's.");
+      if (channel !== a.channel || hash !== a.paramsHash || this.hashOf(a) !== a.paramsHash) return refuse("That card's parameters do not match the action's.");
       const verb = typeof to === "object" ? "answer" : verbs[to];
       // A requester may withdraw their own.
       if (!may && !((to === "rejected" || to === "cancelled") && user === a.requester)) return refuse(`Only ${this.approversText(a)} can ${verb} this.`);
@@ -386,7 +392,7 @@ export class ActionService {
       if ((type.run.by === "nobody") !== (typeof to === "object")) return refuse("That is no answer to this action.");
       if (type.run.by === "nobody" && typeof to === "object") {
         const parsed = type.params.safeParse(a.params);
-        const option = parsed.success ? type.run.options(parsed.data)[to.choose] : undefined;
+        const option = parsed.success ? type.run.options(parsed.data).find((o) => optionKey(o.value) === to.choose) : undefined;
         if (!option) return refuse("That is no option of this question.");
         await this.store.set(tx, id, "succeeded", { approver: user, choice: option.value });
         await step(a, "succeeded", user, `choice: ${option.value}`, user);
@@ -432,10 +438,8 @@ export class ActionService {
     const known = await this.o.db.transaction((tx) => this.store.get(tx, id));
     if (!known) return no("There is no such action.");
     const may = await this.mayAnswer(user, known);
-    // Where nobody can be named, or none can be read, an SRE frees the lock.
-    const lists = this.lists(known);
-    const orphaned = may === undefined || !lists || lists.some((l) => !l.length);
-    if (!may && !(orphaned && this.o.auditors.includes(user))) return no(`Only ${this.approversText(known)} can resolve this.`);
+    // Where the approvers cannot answer, an SRE frees the lock.
+    if (!may && !(this.o.auditors.includes(user) && (await this.orphaned(known)))) return no(`Only ${this.approversText(known)} can resolve this.`);
     if (!reason.trim()) return no("Say what you checked: `reason=<text>`.");
     const answer = await this.o.db.transaction(async (tx): Promise<Answer> => {
       const step = await this.steps(tx, [id]);
@@ -550,7 +554,7 @@ export class ActionService {
             continue;
           }
           if ((await this.store.sameTarget(tx, a)).some((b) => b.state === "executing" || b.state === "unknown")) continue;
-          const decision: WriteDecision = hashOf(a) === a.paramsHash ? await this.o.controls.check(tx, this.writeTarget(a)!, a.decidedAt!) : { allowed: false, by: "stop", reason: "parameters do not match the approval" };
+          const decision: WriteDecision = this.hashOf(a) === a.paramsHash ? await this.o.controls.check(tx, this.writeTarget(a)!, a.decidedAt!) : { allowed: false, by: "stop", reason: "parameters do not match the approval" };
           if (!decision.allowed) {
             if (decision.by === "unavailable") throw new Error(decision.reason);
             // A freeze ends; a stop voids the approval for good.
@@ -665,6 +669,35 @@ export class ActionService {
     return this.types.get(a.type)?.approvers.from === "catalog" && !this.named(a);
   }
 
+  private fixedApprover(a: Pick<Action, "type" | "params" | "requester">): string | undefined {
+    const type = this.types.get(a.type);
+    if (type?.approvers.from !== "fixed") return undefined;
+    const parsed = type.params.safeParse(a.params);
+    return parsed.success ? type.approvers.user(parsed.data, a.requester) : undefined;
+  }
+
+  private hashOf(a: Action): string {
+    return a.type === RESTART ? paramsHash(a as Action & Params) : typedHash(a, this.fixedApprover(a));
+  }
+
+  /**
+   * Whether the lists leave an unknown result to nobody: one is empty or has a user group that cannot be read, or no
+   * user is in all of them.
+   */
+  private async orphaned(a: Action): Promise<boolean> {
+    const lists = this.lists(a);
+    if (!lists?.length) return true;
+    try {
+      const [first, ...rest] = await Promise.all(
+        lists.map(async (l) => new Set((await Promise.all(l.map(async (x) => (x.startsWith("S") ? this.o.groupMembers(x) : [x])))).flat())),
+      );
+      return ![...first!].some((user) => rest.every((list) => list.has(user)));
+    } catch (err) {
+      this.o.log.warn({ err, actionId: a.id }, "approvers not read; an SRE may resolve");
+      return true;
+    }
+  }
+
   /**
    * An answer needs a place in every list: one, or for a production action whose route narrows the catalog's people,
    * both. Undefined when the type or route may not propose it any more.
@@ -722,11 +755,11 @@ export class ActionService {
     });
   }
 
-  private writeTarget(a: { type: string; cluster: string; service: string; id?: string }): WriteTarget | undefined {
+  private writeTarget(a: { type: string; cluster: string; service: string; production: boolean; id?: string }): WriteTarget | undefined {
     const by = this.types.get(a.type)?.run.by;
     // A question writes nothing; what the bot does is a write like any of its own.
     if (by === "nobody") return undefined;
-    if (by === "bot") return { kind: "write", actionType: a.type, ...(a.service && { service: a.service }) };
+    if (by === "bot") return { kind: "write", actionType: a.type, ...(a.service && { service: a.service }), ...(a.production && { production: true }) };
     return { kind: "action", cluster: a.cluster, actionType: a.type, service: a.service, ...(a.id && { actionId: a.id }) };
   }
 

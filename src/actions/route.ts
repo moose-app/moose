@@ -73,7 +73,10 @@ function threadClusters(payload: unknown): string[] {
 
 const UNAVAILABLE = "Production actions are unavailable: Moose could not start them. Ask an operator to check its logs.";
 
-/** `configured`: `actions.clusters` is set, so the route answers even when the service could not start. */
+/**
+ * `configured`: `actions.clusters` is set, so the route answers even when the service could not start. Without it, the
+ * route answers where registered types made a service.
+ */
 export function actionRoute(service: () => ActionService | undefined, notifier: Notifier, configured: boolean): Route {
   const tell = async (task: Task, text: string) => {
     if (task.dm) return notifier.reply(task.reply, text);
@@ -86,7 +89,7 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
     kind: "code",
     description: `Propose restarting a Deployment, for an owner or on-call to approve: ${USAGE}`,
     triggers: TRIGGERS,
-    available: () => configured,
+    available: () => configured || !!service(),
     offered: () => false,
     async run(task, c) {
       const s = service();
@@ -128,19 +131,19 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
     },
     async onAction({ id, value, actor, channel }: SkillAction) {
       const s = service();
-      const [actionId = "", hash = ""] = value.split("|");
-      const option = /^choose-([0-4])$/.exec(id)?.[1];
+      const [actionId = "", hash = "", key = ""] = value.split("|");
+      const option = /^choose-[0-4]$/.test(id);
       // A reaction on any message comes here, with the message's ts: silent unless it is a card's.
       if (id === "reaction") {
         await s?.react(channel, value, actor.id);
         return undefined;
       }
-      if (id !== "approve" && id !== "reject" && id !== "cancel" && option === undefined) return undefined;
+      if (id !== "approve" && id !== "reject" && id !== "cancel" && !option) return undefined;
       if (!s) {
         await notifier.ephemeral?.({ kind: "slack", channel }, actor.id, UNAVAILABLE);
         return undefined;
       }
-      const answer = option === undefined ? await s[id as "approve" | "reject" | "cancel"](actionId, hash, actor.id, channel) : await s.choose(actionId, hash, Number(option), actor.id, channel);
+      const answer = !option ? await s[id as "approve" | "reject" | "cancel"](actionId, hash, actor.id, channel) : await s.choose(actionId, hash, key, actor.id, channel);
       // The card is rewritten from the record; a refusal is for the clicker alone.
       if (!answer.ok) await s.tell(actionId, actor.id, answer.message);
       return undefined;

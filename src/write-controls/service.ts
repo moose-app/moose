@@ -47,7 +47,14 @@ const code = (s: string): string => {
 };
 
 export class WriteControlService {
+  private registered: { name: string; bot: boolean }[] = [];
+
   constructor(private o: ServiceOptions) {}
+
+  /** The action types features registered: a stop may name them. `bot`: the bot runs it, as a write. */
+  register(types: readonly { name: string; bot: boolean }[]): void {
+    this.registered = [...types];
+  }
 
   /** Whether anyone can stop or resume. */
   get configured(): boolean {
@@ -75,7 +82,7 @@ export class WriteControlService {
     const known = this.o.known?.() ?? {};
     const unknown = (["cluster", "service", "actionType"] as const).flatMap((field) => {
       const value = scope[field];
-      const list = known[field];
+      const list = field === "actionType" && known[field] ? [...known[field], ...this.registered.map((t) => t.name)] : known[field];
       // A typed value may hold a pasted secret; a configured name stays readable.
       if (value === undefined || !list?.length || list.includes(value)) return [];
       // A match but for the case is listed first, so a long list does not cut it.
@@ -90,6 +97,9 @@ export class WriteControlService {
     const problems = unknown.length ? [`${unknown.join("; ")}. Values are compared exactly: if one is misspelt, stop again`] : [];
     const type = scope.actionType;
     if (level === "actions" && type !== undefined && (WRITE_ONLY as readonly string[]).includes(type)) problems.push(`\`stop actions\` does not cover ${code(type)}: use \`stop writes action=${type}\``);
+    // Whether one is a production action depends on its parameters.
+    const bots = this.registered.filter((t) => t.bot && (type === undefined || t.name === type));
+    if (level === "actions" && bots.length) problems.push(`\`stop actions\` holds only the production actions of ${bots.map((t) => code(t.name)).join(", ")}: for their others use \`stop writes\``);
     if (!problems.length) return undefined;
     return `This stop may not stop what you meant: ${problems.join("; ")}. It is in force until you resume it.`;
   }

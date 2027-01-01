@@ -82,7 +82,7 @@ interface ActionType<P> {
 - `namespace` and `name` become nullable here and in the audit log, and the check on `type` goes. New columns are nullable or have a default for one release, because Pods of the old version write rows during a rollout.
 - `cluster` and `service` may be empty. They are still what stops, freezes and the log filter by. Only a restart may name a cluster until another type has an executor: the table refuses it, so a Pod of the version before, which claims by cluster alone, never takes another type.
 - **Restarts from before, and from an old Pod.** The migration fills the new columns of existing rows, and an insert trigger fills them for a restart that an old Pod writes. The unique index on cluster, namespace and name stays, and claims of a cluster keep the lock key they use now, so old and new Pods still take turns.
-- **A restart keeps its hash formula.** For new types the hash covers the type, route, queue, scope and parameters.
+- **A restart keeps its hash formula.** For new types the hash covers the type, route, queue, scope and parameters, and for a fixed approver that person: the same question for another one is another action.
 - **The same change from two routes** makes two actions, since different people answer them. A restart is the exception and stays one action in a thread, as today, with the route and approvers of the first proposal.
 - **`route` always has a value.** Restarts from before and from an old Pod get `triage` if they carry evidence, which only triage's do, and `action` otherwise. A feature without a route stores `feature:<name>`, which cannot be a route's name.
 - A restart is `production` when its cluster's `environment` is `production`, as on today's card.
@@ -123,7 +123,7 @@ routes:
 - The built-in routes `triage` and `action` may propose a restart without an entry, as today, and are the only built-in ones that take `actions`. An agent route may propose only what its `actions` lists.
 - A feature that proposes without a route, such as publishing a coding job's diff, names its approvers in its own section of the configuration in the same form.
 - The people are read from the configuration when someone answers, for the route on record. So removing a person takes effect on open cards, and if the route is gone or may no longer propose that type, nobody can approve. A user group that cannot be read gives nobody the right. If nobody is named, there is no proposal.
-- The same people reject, cancel and resolve an `unknown` result. A person approves only what their own route proposed. If the route or the type is gone, or its approvers cannot be read, `writeControls.sre` may resolve an `unknown` result, so its lock does not stay forever.
+- The same people reject, cancel and resolve an `unknown` result. A person approves only what their own route proposed. Where they cannot (the route or the type is gone, a list is empty, a user group cannot be read, or no one is in both lists), `writeControls.sre` may resolve an `unknown` result, so its lock does not stay forever. That is read from the lists, whoever asks.
 - An approver may approve their own request, unless the route sets `selfApproval: false`. The audit log marks it.
 - An old Pod knows only the catalog's rule and refuses a configuration with `actions` on a route. Upgrade first, then name approvers.
 - Narrowing holds per route. A restart can also be typed (route `action`), so narrow both routes for a list that holds for every restart. Neither way reaches past the owners and on-call.
@@ -144,12 +144,12 @@ What is new:
 - **Warnings** set by code: deletes data, grants access, returns a key, production.
 - **A type with `deletes`** has a confirmation dialog on Approve and takes no reactions.
 - **An approved action keeps a Cancel button** until it is claimed.
-- **Options.** A type `by: "nobody"` may list up to five, made by code. A model's text never becomes a button.
+- **Options.** A type `by: "nobody"` may list up to five, made by code. A model's text never becomes a button. A button carries a hash of its option's value, not its place in the list.
 - A card is visible to everyone in its thread, so a route with `ephemeral: true` cannot propose actions. Startup refuses it.
 
 *(Built: the event alone. The sweep does not read reactions, so a lost event counts for nothing and the person uses the button. A refused reaction is found in the audit log, so there is no `action_reactions` table. A restart takes no reactions.)*
 
-**Reactions.** Where the type allows it, 👍 or ✅ on the card means Approve, in any skin tone, with the same checks as a click. It counts only on the card itself, while the action is pending. Removing it changes nothing. **A reaction that was refused is recorded once and never counts later**, for example after its author became an approver; that person uses the button.
+**Reactions.** Moose listens for them only when a registered type takes them, so others need neither the scope nor the event. Where the type allows it, 👍 or ✅ on the card means Approve, in any skin tone, with the same checks as a click. It counts only on the card itself, while the action is pending. Removing it changes nothing. **A reaction that was refused is recorded once and never counts later**, for example after its author became an approver; that person uses the button.
 
 Reactions need the `reactions:read` scope and the `reaction_added` event, so the app must be reinstalled. An event can be lost, so the sweep also reads the reactions of pending cards every 5 minutes. Buttons always work.
 
@@ -189,7 +189,7 @@ A result may carry one, such as a new key:
 
 For actions an executor runs, [write-controls.md](../write-controls.md) stays as it is: the stop switch is asked at proposal, approval and claim, a stop voids what was approved before it, and a freeze holds the claim until it ends or someone on call exempts the action. Each type is its own action type for scopes, so `stop action=api_change` stops only those. A target may leave out its cluster; a stop scoped to a cluster then covers it too, which is the existing rule.
 
-- **Actions run by the bot** ask at the claim as the writes they are today (`kind: "write"`): a `writes` stop halts them, an `actions` stop and a freeze do not.
+- **Actions run by the bot** are writes (`kind: "write"`): a `writes` stop halts them, and a freeze does not. A production one writes to production, so an `actions` stop, the default, halts it too; `stop actions` warns that it does not halt the others. A shutdown waits 20 s for the one running.
 - **Questions** write nothing and ask nothing.
 - **A freeze does not use up `startWithinMinutes`.** It counts from the approval, the end of the freeze or the exemption, whichever is last. The action's own expiry still applies.
 

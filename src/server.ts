@@ -482,6 +482,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     writeControls?.command,
     durable,
   );
+  if (actions?.takesReactions) slackEntry.takeReactions();
   // Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal
   // API share the in-cluster port (o2Gateway.port), routed by path.
   let mcp: McpHub | undefined;
@@ -535,11 +536,12 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     let code = exitCode;
     // First, and beside everything below: from here on no extension's relay route hands out more work. The database is still open.
     const extensionsStopped = extensions.stop();
-    const sweep = actions?.stop();
+    // No further claim. An action the bot runs is done once: one cut short is left unknown, so it is waited for below.
+    const actionsStopped = actions && bounded(actions.stop(), within(DRAIN_TIMEOUT_MS));
     // No further tick. A process that exits does not wait for the one under way: the next Pod's covers what it leaves,
     // and a check cut short is taken up again once its claim runs out. `createApp`'s caller lives on, so there they are
     // waited for below, before what they use is closed.
-    const passes: (Promise<unknown> | undefined)[] = [sweep, followUps?.stop()];
+    const passes: (Promise<unknown> | undefined)[] = [followUps?.stop()];
     jobQueue?.stop();
     connectors?.stop();
     passes.push(...(retention ?? []).map((r) => r.stop()));
@@ -561,7 +563,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     // get agent.drainSec too, which the pod's grace period must cover.
     // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
     // period again, to a Pod that is not going away.
-    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , ticketsDone, extensionsDone, passesDone] = await Promise.all([
+    const [tasksDone, runsDone, periodsDone, triagesDone, inboxDone, repliesDone, eventsDone, , ticketsDone, actionsDone, extensionsDone, passesDone] = await Promise.all([
       slackEntry.drain(within(hasAgentRoutes(cfg, extensions.peerRoutes) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS)),
       runs?.drain(within(cfg.agent.drainSec * 1000)) ?? true,
       routines?.drain(within(DRAIN_TIMEOUT_MS)) ?? true,
@@ -574,6 +576,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       timers?.stop(),
       // Longer than a pass: a call to Jira cut short leaves a ticket nobody knows of, to be searched for.
       ticketCreation ? bounded(ticketCreation.stop(), within(DRAIN_TIMEOUT_MS)) : undefined,
+      actionsStopped,
       extensionsStopped,
       o.onStopped ? undefined : bounded(Promise.all(passes), within(PASS_TIMEOUT_MS)),
     ]);
@@ -604,6 +607,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     }
     if (ticketsDone === "timeout") {
       log.warn("a ticket still being created after the drain timeout; it will be searched for");
+      code = 1;
+    }
+    if (actionsDone === "timeout") {
+      log.warn("an action still running after the drain timeout; it ends as unknown, for a person to resolve");
       code = 1;
     }
     if (!extensionsDone) code = 1;

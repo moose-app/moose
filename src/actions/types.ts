@@ -94,9 +94,12 @@ const stable = (v: Json): string => {
     .join(",")}}`;
 };
 
-/** What an answer is of, for every type but a restart, which keeps the executor's formula. */
-export const typedHash = (a: { type: string; route: string; environment: string; production: boolean; service: string; params: Json }): string =>
+/**
+ * What an answer is of, for every type but a restart, which keeps the executor's formula. `only`: a fixed type's
+ * approver, so that the same question for another person is another action.
+ */
+export const typedHash = (a: { type: string; route: string; environment: string; production: boolean; service: string; params: Json }, only?: string): string =>
   createHash("sha256")
-    .update(stable(["typed", a.type, a.route, a.environment, a.production, a.service, a.params]))
+    .update(stable(["typed", a.type, a.route, a.environment, a.production, a.service, a.params, ...(only ? [only] : [])]))
     .digest("hex")
     .slice(0, 32);

@@ -45,6 +45,8 @@ config:
 - The list is read when someone answers and again when the action runs, for the route that proposed it.
 - A restart can also be typed, so narrow `action` as well as `triage` for a list that holds for every restart.
 - Upgrade every Pod before you add `actions`: the version before refuses to start with it.
+- **Cancel** works once every Pod runs this version. During a rollout Slack may hand the click to an old Pod, which drops
+  it without a reply, and the action can still run: check that the card says it is void.
 
 ## Other action types
 
@@ -54,11 +56,19 @@ nobody when only the answer matters). The release registers none beside the rest
 - An agent route lists it under `actions` with its approvers; it must set `allowedChannels`, not be `ephemeral`, and no
   other route of those channels may list the same type. Startup refuses anything else, an unknown type, and a type
   without approvers of its own that names none.
-- The same checks, card and audit log apply. A stop of `writes` halts what the bot runs; a freeze does not hold it.
+- The same checks, card and audit log apply. A production action the bot runs is held by either stop level; any other
+  only by `stop writes`. A freeze holds neither.
 - A type may take a reaction: 👍 or ✅ on the card approves, for a pending action, from someone who may approve. A
   refused reaction is recorded once and never counts later; that person uses the button. This needs the Slack scope
   `reactions:read` and the event `reaction_added` (`deploy/slack-app-manifest.yaml`; reinstall the app). A restart
-  takes no reactions.
+  takes no reactions. Without a registered type that takes them, Moose does not listen for reactions, and the scope and
+  event are not needed.
+- A type whose approver is fixed, such as a question for its requester, is one action per approver: the same question
+  from someone else gets its own card.
+- `action resolve` and `action log` work with registered types and no `actions.clusters`. An SRE may resolve an
+  `unknown` result when the approvers cannot: a user group cannot be read, nobody is named, or no one is in both the
+  route's list and the service's owners and on-call.
+- A shutting-down Pod waits 20 s for the action it runs; one that takes longer is left `unknown`.
 - The bot runs an approved action once. A Pod that dies or an error while it runs leaves `unknown`, for
   `action resolve`.
 

@@ -7,6 +7,7 @@ import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { paramsHash } from "../src/action-executor/protocol.js";
+import { optionKey } from "../src/actions/card.js";
 import { checkRoutes, createActions } from "../src/actions/index.js";
 import { actionRoute } from "../src/actions/route.js";
 import { ActionService, type ActionServiceOptions, type TypedProposal } from "../src/actions/service.js";
@@ -19,6 +20,7 @@ import { Database } from "../src/db/index.js";
 import { migrate, MIGRATIONS_DIR } from "../src/db/migrate.js";
 import { Dedupe } from "../src/entries/dedupe.js";
 import { createSlack } from "../src/entries/slack.js";
+import { buildRoutes } from "../src/router/registry.js";
 import { PgWriteControls } from "../src/write-controls/postgres.js";
 import { WriteControlService } from "../src/write-controls/service.js";
 
@@ -126,6 +128,10 @@ describe("the reaction event", () => {
     let n = 0;
     const react = (reaction: string, channel = "C1", item = "message") =>
       g.app.processEvent({ body: { type: "event_callback", team_id: "T1", event_id: `Ev${++n}`, event: { type: "reaction_added", user: "U1", reaction, item: { type: item, channel, ts: "5.0" } } }, ack: async () => {} } as never);
+    // Not listened for until a type takes reactions.
+    await react("+1");
+    expect(handleAction).not.toHaveBeenCalled();
+    g.takeReactions();
     for (const name of ["+1", "thumbsup::skin-tone-3", "white_check_mark"]) await react(name);
     await react("-1");
     await react("+1", "C2");
@@ -306,11 +312,11 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     expect(cards[0]).toContain(`an answer from <@${ASKER}>`);
     expect(cards[0]).toContain("action:choose-1");
     await service.react("C1", ts(), ASKER);
-    expect((await service.choose(a.id, a.paramsHash, 1, ALICE, "C1")).ok).toBe(false);
+    expect((await service.choose(a.id, a.paramsHash, optionKey("two"), ALICE, "C1")).ok).toBe(false);
     expect((await service.approve(a.id, a.paramsHash, ASKER, "C1")).ok).toBe(false);
-    expect((await service.choose(a.id, a.paramsHash, 5, ASKER, "C1")).ok).toBe(false);
+    expect((await service.choose(a.id, a.paramsHash, optionKey("three"), ASKER, "C1")).ok).toBe(false);
     const route = actionRoute(() => service, { ephemeral: vi.fn() } as never, false);
-    await route.onAction!({ id: "choose-1", value: `${a.id}|${a.paramsHash}|1`, actor: { id: ASKER }, channel: "C1" });
+    await route.onAction!({ id: "choose-1", value: `${a.id}|${a.paramsHash}|${optionKey("two")}`, actor: { id: ASKER }, channel: "C1" });
     expect(await row(a.id)).toMatchObject({ state: "succeeded", choice: "two", approver: ASKER });
     expect(cards[0]).toContain("answered `two`");
     expect((await audit(a.id)).at(-1)).toMatchObject({ event: "succeeded", detail: "choice: two", self_approved: true });
@@ -374,6 +380,132 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     expect((await service.cancel(b.id, b.paramsHash, ASKER, "C1")).ok).toBe(true);
     expect(await service.runOne()).toBe(false);
     expect((await row(b.id)).state).toBe("void");
+  });
+
+  const restart = async (s: ActionService) => {
+    const p = await s.propose({ namespace: "pay", name: "payment-api", cluster: "prod-1", requester: ASKER, reason: "stuck", channel: "C1", threadTs: "1.0" });
+    if (!p.ok) throw new Error(p.message);
+    await sql(url, `UPDATE actions SET state = 'unknown' WHERE id = '${p.action.id}'`);
+    return p.action.id;
+  };
+  const narrowed = (approvers: string[]) => ({ action: { actions: { restart_deployment: { approvers } } } });
+
+  it.each([
+    ["one list, whose group cannot be read", undefined, true],
+    ["two lists, where the owners' group cannot be read", [ALICE], true],
+    ["two lists that share no one", [ALICE], false],
+  ])("lets an SRE free a restart that nobody may be able to resolve: %s", async (_name, route, unread) => {
+    const groupMembers = async (): Promise<string[]> => (unread ? Promise.reject(new Error("no such group")) : [MEMBER]);
+    const { service } = make({ groupMembers, ...(route && { routes: narrowed(route) }) });
+    const id = await restart(service);
+    expect((await service.resolve(BOB, id, "failed", "saw")).ok).toBe(false);
+    expect((await service.resolve(SRE, id, "failed", "saw")).ok).toBe(true);
+  });
+
+  it("gives an SRE nothing where an approver of both lists can be read", async () => {
+    const { service } = make({ routes: narrowed([MEMBER]) });
+    const id = await restart(service);
+    expect((await service.resolve(SRE, id, "failed", "saw")).ok).toBe(false);
+    expect((await service.resolve(MEMBER, id, "failed", "saw")).ok).toBe(true);
+  });
+
+  it("asks each requester their own question", async () => {
+    const { service } = make();
+    const ask = { type: "pick_cluster", params: { clusters: ["one", "two"] } };
+    const mine = await propose(service, ask);
+    const theirs = await propose(service, { ...ask, requester: BOB });
+    expect(theirs.id).not.toBe(mine.id);
+    expect(cards).toHaveLength(2);
+    expect((await propose(service, ask)).id).toBe(mine.id);
+    expect((await service.choose(theirs.id, theirs.paramsHash, optionKey("one"), BOB, "C1")).ok).toBe(true);
+  });
+
+  it("records the option clicked, however the options are ordered by then", async () => {
+    const { service } = make();
+    const a = await propose(service, { type: "pick_cluster", params: { clusters: ["one", "two"] } });
+    const value = (JSON.parse(cards[0]!) as { elements?: { value: string }[] }[]).at(-1)!.elements![0]!.value;
+    const reversed: typeof question = { ...question, run: { by: "nobody", options: (p) => p.clusters.map((c) => ({ value: c, label: c })).reverse() } };
+    const route = actionRoute(() => make({ types: [reversed] }).service, { ephemeral: vi.fn() } as never, false);
+    await route.onAction!({ id: "choose-0", value, actor: { id: ASKER }, channel: "C1" });
+    expect(await row(a.id)).toMatchObject({ state: "succeeded", choice: "one" });
+  });
+
+  it("holds a production action of the bot's under a default stop, and warns for the others", async () => {
+    const { service, control } = make();
+    const a = await propose(service);
+    await service.approve(a.id, a.paramsHash, ALICE, "C1");
+    await control.stop(SRE, { level: "actions", scope: {}, reason: "incident" });
+    expect(await service.runOne()).toBe(false);
+    expect((await row(a.id)).state).toBe("void");
+    expect(ran).not.toHaveBeenCalled();
+    expect(await service.proposeAction({ type: "api_change", params: { what: "x", on: [] }, route: "library-help", requester: ASKER, reason: "r", channel: "C1" })).toMatchObject({ ok: false });
+
+    const staging: typeof change = { ...change, scope: () => ({ environment: "staging", production: false }) };
+    const other = make({ types: [staging] }).service;
+    const b = await propose(other, { threadTs: "2.0" });
+    await other.approve(b.id, b.paramsHash, ALICE, "C1");
+    expect(await other.runOne()).toBe(true);
+    expect((await row(b.id)).state).toBe("succeeded");
+  });
+
+  it("knows a registered type in a stop's scope", () => {
+    const { control } = make();
+    const wc = { sre: [SRE] };
+    const service = new WriteControlService({ cfg: writeControlsSchema.parse(wc), db, controls: new PgWriteControls([]), post: async () => {}, log: quiet, known: () => ({ actionType: ["restart_deployment"] }) });
+    createActions({ cfg: { actions: actionsSchema.parse({}), routes: {}, writeControls: wc } as never, types, db: undefined, writeControls: { service, controls: {} as never }, catalog: undefined, slack: () => undefined as never, log: quiet as never, verify: { reader: () => undefined, hub: () => undefined } });
+    expect(service.warning({ level: "writes", scope: { actionType: "api_change" } })).toBeUndefined();
+    expect(service.warning({ level: "writes", scope: { actionType: "api_chnge" } })).toContain("unknown action");
+    expect(service.warning({ level: "actions", scope: { actionType: "api_change" } })).toContain("only the production actions of `api_change`");
+    expect(service.warning({ level: "actions", scope: {} })).toContain("only the production actions of `api_change`");
+    expect(service.warning({ level: "actions", scope: { actionType: "pick_cluster" } })).toBeUndefined();
+    expect(service.warning({ level: "actions", scope: { actionType: "restart_deployment" } })).toBeUndefined();
+    expect(control.warning({ level: "actions", scope: {} })).toBeUndefined();
+  });
+
+  it("serves the typed commands with registered types and no cluster", async () => {
+    const wc = writeControlsSchema.parse({ sre: [SRE] });
+    const controls = new PgWriteControls([]);
+    const said: string[] = [];
+    const config = { actions: actionsSchema.parse({}), routes: routes(), writeControls: wc, mcp: undefined };
+    const actions = createActions({
+      cfg: config as never, types, db, writeControls: { controls, service: new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet }) }, catalog: undefined,
+      slack: () => ({ chat: { postMessage: async () => ({ ts: "1" }), update: async () => {} } }) as never, log: quiet as never, verify: { reader: () => undefined, hub: () => undefined },
+    })!;
+    const route = buildRoutes({ cfg: { ...config, routes: {} } as never, skills: [], notifier: { ephemeral: async (_t: unknown, _u: unknown, text: string) => void said.push(text) } as never, log: quiet as never, actions: () => actions.service, context: () => undefined } as never).find((r) => r.name === "action")!;
+    expect(route.available({} as never)).toBe(true);
+    const a = await propose(actions.service);
+    await sql(url, `UPDATE actions SET state = 'unknown' WHERE id = '${a.id}'`);
+    const type = (text: string, user: string) => route.run({ text, actor: { id: user }, reply: { kind: "slack", channel: "C1" } } as never, {} as never);
+    await type(`action resolve ${a.id} failed reason=nothing changed`, ALICE);
+    await type("action log", SRE);
+    await type("restart namespace=pay deployment=payment-api", ALICE);
+    expect(said).toEqual([expect.stringContaining("Recorded as failed"), expect.stringContaining("*resolved*"), expect.stringContaining("not configured")]);
+  });
+
+  it("calls an action of the bot's unknown when it does not end in time, or is never heard of again", async () => {
+    const { service } = make();
+    const [a, b] = [await propose(service), await propose(service, { params: { what: "other", on: ["z"] } })];
+    await service.approve(a.id, a.paramsHash, ALICE, "C1");
+    ran.mockImplementationOnce(() => new Promise(() => {}));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const first = service.runOne();
+      await vi.waitFor(() => expect(ran).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      await first;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await row(a.id)).state).toBe("unknown");
+    expect((await audit(a.id)).at(-1)).toMatchObject({ event: "unknown", detail: "it did not end in time" });
+
+    // The Pod died: the sweep says so, and a result that comes after it is not taken.
+    await service.approve(b.id, b.paramsHash, ALICE, "C1");
+    await sql(url, `UPDATE actions SET state = 'executing', executor = 'bot', claimed_at = now() - interval '11 minutes' WHERE id = '${b.id}'`);
+    await service.sweep();
+    expect((await row(b.id)).state).toBe("unknown");
+    expect(await service.finish(b.id, "bot", "succeeded")).toBe(false);
+    expect(await service.runOne()).toBe(false);
   });
 
   it("refuses what it cannot show, and secrets, and what the route may not propose", async () => {
