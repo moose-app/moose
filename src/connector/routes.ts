@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ciPath, DENIED_PATHS, pathMatches, Refused, safePath } from "../code-changes/patch.js";
+import { ciPath, DENIED_PATHS, pathMatches, Refused, safePath } from "../guardrails/patch.js";
 import { projectList } from "../gitlab-projects.js";
 import { type ConnectorQuery, maxRequestBytes } from "./protocol.js";
 

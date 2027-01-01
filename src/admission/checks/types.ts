@@ -1,8 +1,8 @@
 import type { Config } from "../../config/index.js";
+import type { LiveQuery, LiveResults } from "../../mcp/promql.js";
 import type { TriageState } from "../../triage/state.js";
 import type { Group } from "../decide.js";
 import type { History } from "../history.js";
-import type { LiveQuery, LiveResults } from "../live.js";
 import type { AdmissionRequest, Reason } from "../schema.js";
 
 /** What a check found. `evidence` holds counts and reason codes only (it goes to the trace). */

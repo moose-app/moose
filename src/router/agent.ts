@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import type { ArtifactStore } from "../artifacts/types.js";
 import type { HistoryTurn, RunInput, RunManager } from "../runs/index.js";
-import { toMrkdwn } from "../skills/kb-ask/index.js";
+import { toMrkdwn } from "../integrations/mrkdwn.js";
 import { answerBlocks } from "./slack-blocks.js";
 import type { Arrival, PeerPlace } from "../peers/contract.js";
 import type { Notifier, Task } from "../task.js";

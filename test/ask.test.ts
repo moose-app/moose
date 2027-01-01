@@ -27,7 +27,7 @@ import { PgReplyOutbox } from "../src/replies/store.js";
 import { MAX_ANSWER, safeAnswer, safeName } from "../src/review/answer.js";
 import { commandRecords, MAX_QUEUED, RUNNER_WAIT_MS } from "../src/review/commands.js";
 import { createReview } from "../src/review/index.js";
-import { githubThread, gitlabThread } from "../src/review/lines.js";
+import { githubThread, gitlabThread } from "../src/integrations/diff-lines.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
 

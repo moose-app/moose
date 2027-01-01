@@ -1,12 +1,11 @@
 import type { Task } from "../../task.js";
+import { esc, toMrkdwn } from "../../integrations/mrkdwn.js";
 import { OnyxError, type OnyxSearchResult } from "../../integrations/onyx.js";
 import { redact } from "../../integrations/redact.js";
 import type { CodeSkill, SkillContext } from "../types.js";
 
 const NAME = "kb-ask";
 const MAX_SOURCE_CHARS = 6000;
-// Slack caps a section block's text at 3000 characters.
-const MAX_ANSWER_CHARS = 2800;
 
 const SYSTEM = `You answer a team member's question using ONLY the numbered sources retrieved from the team knowledge base (recorded Slack threads and files such as PDF, Word, Excel, PowerPoint).
 
@@ -16,24 +15,6 @@ Rules:
 - Cite the sources you used inline as [1], [2]. Quote exact figures, names, commands and error strings as written.
 - Be concise: a short answer first, then details if they help. Plain text and simple lists; no tables or headings.
 - Answer in the language of the question.`;
-
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-/**
- * Model markdown to Slack mrkdwn, unsliced. Escapes first so document text can never produce <!channel> or <@user>
- * pings. Callers enforce their own length limits (a section block caps text at 3,000 chars).
- */
-export function markdownToMrkdwn(answer: string): string {
-  return esc(answer.trim())
-    .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
-    .replace(/\*\*(.+?)\*\*/g, "*$1*")
-    .replace(/^(\s*)[-*]\s+/gm, "$1• ");
-}
-
-/** Model markdown to Slack mrkdwn, cut to kb-ask's single-section answer cap. */
-export function toMrkdwn(answer: string): string {
-  return markdownToMrkdwn(answer).slice(0, MAX_ANSWER_CHARS);
-}
 
 const safeLink = (u?: string) => (u && /^https?:\/\/[^\s<>|]+$/i.test(u) ? u : undefined);
 

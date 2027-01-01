@@ -1,6 +1,6 @@
 import { compare, OPERATORS, REDACTED, SAFE_ID } from "../actions/verify.js";
 import { redact } from "../integrations/redact.js";
-import { AnswerCut, askTool, CallRefused, groupExpr, pastExpr, rangeQuery, ToolFailed, type LiveOptions, type Series } from "../admission/live.js";
+import { AnswerCut, askTool, CallRefused, groupExpr, pastExpr, rangeQuery, ToolFailed, type LiveOptions, type Series } from "../mcp/promql.js";
 
 // Whether an alert's live rule reproduces a firing (docs/design/032 §3). Code reads the rule and judges it as O2 does:
 // it steps through the rule's whole period, where an instant query sees the last point only. It only reads.

@@ -16,7 +16,7 @@ import type { SessionLog } from "../sessions/log.js";
 import type { PgSessions } from "../sessions/pg.js";
 import { KeyTaken, sessionKey } from "../store/sessions.js";
 import type { Task } from "../task.js";
-import { Refused } from "./patch.js";
+import { Refused } from "../guardrails/patch.js";
 import { checksText, createPublisher, jobResultSchema, type PublishApi } from "./publisher.js";
 import { addChange, cancelled, findChange, setChange, watched, type CodeChange } from "./store.js";
 

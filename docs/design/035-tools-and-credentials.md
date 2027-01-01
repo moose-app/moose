@@ -16,7 +16,7 @@ So the rule becomes: **a workspace may use a credential, but should not be able 
 | C4 | Tools the platform runs as remote MCP servers are called by the Runtime. Everything a tenant brings runs in, or is called from, a workspace (§4). |
 | C5 | A credential reaches a tool in one of three ways, the first that works: added by an egress proxy, short-lived, or long-lived in a container of its own (§5). |
 | C6 | The third way is part of the design, although nobody has needed it yet. An admin approves each use, and it is refused in workspaces that run repository code. |
-| C7 | **Decided 2026-12-31: a tenant's command-line tools run in the workspace, writes included, without Moose's approval step.** The workspace is the sandbox. §6 says what that does not cover. **Not for production:** a write connection to it is refused in every stage, until the action executor can serve it. |
+| C7 | **Decided 2026-12-31: a tenant's command-line tools run in the workspace, writes included, without Moose's approval step.** The workspace is the sandbox. §6 says what that does not cover. **Not for production:** a write connection to it is refused in every stage, until the action executor can serve it. Every other one lists the commands that an agent may start (§6). |
 | C8 | **Decided 2026-12-31: a tenant's programs run in the agent workspace, whatever its back end.** The first is the process sandbox built today (bubblewrap, in Moose's Pod), under four conditions; stronger ones such as gVisor or a VM lift them (§4). |
 | C9 | A `writes` stop cuts credentials off where they are handed out: at the proxy and at the issuer (§7). |
 | C10 | Credentials for production that the platform holds stay with the action executor (019, [actions](../actions.md)). No connection offers them. |
@@ -36,7 +36,7 @@ connections:                              # who it acts as
   team-a-code-host:
     tool: code-host
     owner: { team: team-a }              # platform | tenant | team | person
-    access: read                          # read | write
+    access: read                          # read | write; write also needs `commands` (§6)
     secrets: { CODE_TOKEN: { ref: team-a/code-token } }
 agents:                                   # grants (034 §3)
   release-notes:
@@ -133,6 +133,7 @@ A tenant's tool may write to the tenant's systems, and Moose asks nobody (C7). I
 
 - **The sandbox limits what a tool can do to Moose** and to other sessions: files, processes, network addresses. **It does not limit what the credential can do outside.** A deletion through an allowed host looks like any other request.
 - **So the credential's own rights are the limit.** Moose cannot tell a harmless command from a harmful one by its name. Text in a ticket or log may talk the model into a command that the skill never meant.
+- **A write connection lists what an agent may start** (decided 2026-12-31), still without an approval: `commands`, each a beginning of the argument list, such as `[codehost, release, create]`, or a wrapper script that checks its own arguments. Code compares whole arguments before the start, runs no shell, and refuses everything else; a connection without the list stops the start. For an MCP server the list names its tools. A risky step is a wrapper script, so that the model does not put it together from single commands. **The list is no boundary:** what an allowed command does with its further arguments is up to the program, and the credential's rights still are the limit.
 - **The person who makes a connection decides that,** and is told so: `access: write` shows a warning that agents will use it without asking, and names the agents that have it.
 - **Moose's own writes stay proposals** (034 §5): tickets, comments, merge requests and restarts. A tenant can reach the same systems with its own credential, under its own name. That is not a way round an approval, because the platform's credential is not in it, but it has no approval, limit per day or key either.
 - **A tenant that wants a question first** has its agent propose an action, or gives it a read-only connection.
@@ -184,7 +185,7 @@ A tenant's tool may write to the tenant's systems, and Moose asks nobody (C7). I
 | Phase | Adds | Tests | Done when |
 |---|---|---|---|
 | 1 | the three records in configuration, read from `mcp.servers` and packs too; the audit line | today's configuration behaves as before; a tenant's tool with a platform name is refused; a team's connection in an agent of another team stops the start; a run nobody started gets no person's connection; no fall back; an entry of `mcp.servers` from before works during a `writes` stop; a tenant's tool has a name that the model accepts | an agent gets a tool through a grant |
-| 2 | the proxy ends TLS; stops at the proxy; tenants' commands in the process sandbox (§4, stage 1) | the value is in no file, variable, output or log; another host, a redirect, another header and a repeated value get nothing; a stop during a long call; the control store away; a second tenant or an MCP server in stage 1 stops the start, and in any stage a write connection that does not state `production: false` | a command-line tool with a write connection works, and a stop ends it within 5 seconds |
+| 2 | the proxy ends TLS; stops at the proxy; tenants' commands in the process sandbox (§4, stage 1) | the value is in no file, variable, output or log; another host, a redirect, another header and a repeated value get nothing; a stop during a long call; the control store away; a second tenant or an MCP server in stage 1 stops the start, and in any stage a write connection that does not state `production: false` or lists no `commands`; a command that is not listed, one that only begins with the same letters, and one with `;` or `$(` in an argument start nothing else | a command-line tool with a write connection works, and a stop ends it within 5 seconds |
 | 3 | short-lived credentials | expiry during a call; revoked at a stop; the lost Pod does not repeat a write; nothing left on a volume | one tool that signs its requests |
 | 4 | a back end outside Moose's Pod (§4, stage 2); MCP servers in it, tenants' remote ones included | a tenant's tool reaches neither Moose's Pod nor another tenant's files; a server that names internal addresses; one that never answers; a description with instructions | an agent uses one tenant's command-line tool and one tenant's server, both outside Moose's Pod |
 | 5 | long-lived, apart | the agent's process cannot read the other container's files, memory or environment; a new digest asks again; refused in a coding workspace | **waits for a first real need** |
@@ -199,16 +200,15 @@ Tickets for alert rules (034 §9) need none of this: their tool is the platform'
 **Not chosen**
 
 - **No credentials in workspaces at all.** Safer, and tenants could bring nothing but text.
-- **Approval for each write of a tenant's tool.** Moose would have to recognise a write in any program's arguments. It cannot, and a list of commands would promise what it does not hold.
+- **Approval for each write of a tenant's tool.** Moose would have to recognise a write in any program's arguments, and it cannot. The list of commands (§6) narrows what an agent starts; it does not tell a write from a read.
 - **All tools in the workspace,** the platform's MCP servers too. It would put the platform's credentials nearer to code nobody reviewed, for no gain.
 - **Secrets as environment variables of the workspace.** Every process there could read them, repository code included.
 
 **Open**
 
-1. **Must a write connection list the subcommands, or the wrapper scripts with checked arguments, that an agent may start?** Without an approval either way (C7). Proposed: yes. It keeps the model from putting risky commands together itself, and gives the reviewer something to read. It is no boundary: the credential's rights still are (§6). Until this is settled an agent may call a reviewed program with any arguments.
-2. **Where are tenants' secrets kept** once they are not in the configuration, and who may read them there?
-3. **Personal connections:** is OAuth with a refresh token kept by Moose acceptable, or only 017's signed tokens?
-4. **Which back end comes first in stage 2:** gVisor, a microVM, a VM, or a product such as OpenShell, which has not been tried? And does it live for a call, a run or a session?
-5. **Which tool would need the third way?** Without one, phase 5 is not started.
+1. **Where are tenants' secrets kept** once they are not in the configuration, and who may read them there?
+2. **Personal connections:** is OAuth with a refresh token kept by Moose acceptable, or only 017's signed tokens?
+3. **Which back end comes first in stage 2:** gVisor, a microVM, a VM, or a product such as OpenShell, which has not been tried? And does it live for a call, a run or a session?
+4. **Which tool would need the third way?** Without one, phase 5 is not started.
 
 **To correct when it is built:** write controls ("Not gated"), 019 §4 (what a coding host may hold), `executor/README.md` (TLS), [agent runs](../agent-runs.md) (`mcp.servers`, packs' credentials), 033 §5 (tools that may be repeated), AGENTS.md (layout, vocabulary).

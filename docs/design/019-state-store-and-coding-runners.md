@@ -91,7 +91,7 @@ Rules:
 - A task has limits on cost, runs and age. A job to fix a failed CI run counts as started by the task's requester, and, like one started by review feedback, starts only while the branch head is the commit Moose published.
 - A job's state is in PostgreSQL, so a Moose restart does not stop a running job.
 
-**Accepted risk.** Two OS users are weaker isolation than 018's gVisor Pods: a job that escalates to root can read the runner's secrets and every repo mirrored on the host, and what a job manages to leave outside its own directories can reach later jobs. So only the operating team may start coding jobs, whether by request or by review feedback, only on its own repos, and hosts are rebuilt from a script on a schedule. Coding jobs are not offered to other teams until they run in a sandbox with gVisor or microVM isolation; [Agent Substrate](https://github.com/agent-substrate/substrate) is the intended one.
+**Accepted risk.** Two OS users are weaker isolation than 018's gVisor Pods: a job that escalates to root can read the runner's secrets and every repo mirrored on the host, and what a job manages to leave outside its own directories can reach later jobs. So only the operating team may start coding jobs, whether by request or by review feedback, only on its own repos, and hosts are rebuilt from a script on a schedule. Coding jobs are not offered to other teams until they run in a sandbox with gVisor or microVM isolation; what manages it is open. Plain Pods, [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) (018 §5) and [Agent Substrate](https://github.com/agent-substrate/substrate) are candidates.
 
 **Review jobs** read a merge request and change nothing:
 

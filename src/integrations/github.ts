@@ -1,5 +1,5 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
-import type { GithubDiffLines } from "../review/lines.js";
+import type { GithubDiffLines } from "./diff-lines.js";
 import { ForgeError } from "./forge-error.js";
 import type { GitlabDiff, GitlabDiscussion, GitlabMergeRequest, GitlabNote, GitlabPosition, GitlabUser } from "./gitlab.js";
 

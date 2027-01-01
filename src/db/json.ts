@@ -10,3 +10,6 @@ export function storable(v: Json): Json {
 }
 
 export const jsonb = (v: Json): string => JSON.stringify(storable(v));
+
+/** A slice may cut a surrogate pair, and PostgreSQL refuses a lone half. */
+export const wellFormed = (s: string): string => s.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");

@@ -4,8 +4,9 @@ Status: **built** · Date: 2026-12-26 · Amends: none · Related: 006 (alert tri
 
 A reviewed YAML file that says who owns which service: team, repositories, alerts, clusters and namespaces, Slack
 channels, on-call and owners. Code looks owners up in it; the model never guesses one. Alert routing, approvals and
-handovers are meant to use the same lookups. Today two things do: the `service-owner` skill (`@bot who owns
-payment-api`) and alert admission, which records an alert's owner without routing by it (013 §11).
+handovers are meant to use the same lookups. Today four things do: the `service-owner` skill (`@bot who owns
+payment-api`), the approvals of production [actions](../actions.md), triage's grouping of alerts, and alert admission,
+which records an alert's owner without routing by it (013 §11).
 
 ```yaml
 catalog:
@@ -29,7 +30,7 @@ and CI runs the check (§5).
 | `services[].name` | Unique in the whole catalog; lowercase. |
 | `team`, `channels` | The team, and its Slack channel ids, the main one first (at least one). |
 | `oncall` | `name`, and `slack` (a user or user group id) and/or `url` (the schedule). A reference: the catalog holds no shifts. |
-| `owners[]` | `name` and `slack`: people or groups who may approve actions later. Nothing reads them for that yet. |
+| `owners[]` | `name` and `slack`: people or groups who may approve [actions](../actions.md) on the service, as its `oncall.slack` may. |
 | `repos[]` | `project` (full path, case-insensitive) and `paths` (globs, default the whole repository). |
 | `alerts[].match` | Label name to value. All labels of an entry must match; one entry is enough. |
 | `runtime[]` | `cluster` and its `namespaces`. |
@@ -116,5 +117,5 @@ who can ask the bot can read the answer: the catalog must hold nothing that they
 ## 7. Not built
 
 - The person on shift right now: the answer has the on-call's name and link, not a scheduler query.
-- Use by triage, approvals and handovers; routing alerts by admission's `route`.
+- Use by handovers; routing alerts by admission's `route`.
 - Filling the catalog from Kubernetes labels, or editing it in a UI.

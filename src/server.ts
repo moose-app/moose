@@ -21,7 +21,7 @@ import { MemoryAdmissionCache, RedisAdmissionCache } from "./admission/cache.js"
 import { AdmissionCommands } from "./admission/commands.js";
 import { createAdmission } from "./admission/handler.js";
 import { createHistory } from "./admission/history.js";
-import { createLiveQueries } from "./admission/live.js";
+import { createLiveQueries } from "./mcp/promql.js";
 import { AdmissionMetrics } from "./admission/metrics.js";
 import { createRouter } from "./admission/route.js";
 import { RedisAdmissionState } from "./admission/state.js";

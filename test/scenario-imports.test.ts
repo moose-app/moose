@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 
 // docs/design/034 §8: the core imports no scenario.
 const CORE = [
-  "a2a", "action-executor", "actions", "agent", "app", "artifacts", "catalog", "cluster-reader", "config", "connector", "db", "entries",
+  "a2a", "action-executor", "actions", "agent", "agents", "app", "artifacts", "catalog", "cluster-reader", "config", "connector", "db", "entries",
   "guardrails", "identity", "inbox", "integrations", "job-queue", "llm", "mcp", "outbox", "peers", "replies", "router", "routines", "runs",
   "sandbox", "sessions", "skillpacks", "state", "store", "tasks", "telemetry", "tickets", "timers", "write-controls",
 ];
@@ -15,15 +15,8 @@ const COMMAND = "evalset";
 
 /** Files outside the scenarios, with the scenarios each still imports. Only ever remove from it. */
 const VIOLATIONS: Record<string, string[]> = {
-  "a2a/index.ts": ["skills"],
-  "actions/card.ts": ["triage"],
-  "actions/follow-up.ts": ["triage"],
   "actions/route.ts": ["skills", "triage"],
   "actions/tool.ts": ["triage"],
-  "actions/verify.ts": ["admission"],
-  "app/wake.ts": ["review"],
-  "config/rule-tickets.ts": ["rule-tickets"],
-  "connector/routes.ts": ["code-changes"],
   "entries/durable.ts": ["triage"],
   "entries/github.ts": ["review"],
   "entries/gitlab.ts": ["review"],
@@ -31,12 +24,9 @@ const VIOLATIONS: Record<string, string[]> = {
   "entries/metrics.ts": ["admission"],
   "entries/slack.ts": ["triage"],
   "inbox/context.ts": ["triage"],
-  "integrations/github.ts": ["review"],
-  "router/agent.ts": ["skills"],
   "router/index.ts": ["skills", "triage"],
   "router/registry.ts": ["admission", "code-changes", "skills"],
   "router/routes.ts": ["admission", "code-changes", "handover", "incident-record", "skills", "triage"],
-  "router/slack-blocks.ts": ["skills"],
   "routines/triage-context.ts": ["triage"],
   "server.ts": ["admission", "code-changes", "handover", "incident-record", "review", "rule-tickets", "skills", "triage"],
   "sessions/commands.ts": ["code-changes", "incident-record"],

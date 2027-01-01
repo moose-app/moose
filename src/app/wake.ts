@@ -10,7 +10,7 @@ import type { Audience } from "../sessions/visibility.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { Arrival, PeerThread } from "../peers/contract.js";
 import { RELAYED_EVENT } from "../replies/relayed.js";
-import { wellFormed } from "../review/output.js";
+import { wellFormed } from "../db/json.js";
 import type { ExtensionParts, SessionWaker } from "./extension.js";
 
 // Waking a conversation from an extension (docs/design/026-extensions.md §3): an inbox event of the extension's own

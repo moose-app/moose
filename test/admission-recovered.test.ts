@@ -3,7 +3,7 @@ import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import { describe, expect, it, vi } from "vitest";
 import { createDecide } from "../src/admission/decide.js";
 import { createAdmission } from "../src/admission/handler.js";
-import type { LiveQueries, LiveQuery, Series } from "../src/admission/live.js";
+import type { LiveQueries, LiveQuery, Series } from "../src/mcp/promql.js";
 import { AdmissionMetrics } from "../src/admission/metrics.js";
 import { AdmissionRequest } from "../src/admission/schema.js";
 import { RedisAdmissionState } from "../src/admission/state.js";

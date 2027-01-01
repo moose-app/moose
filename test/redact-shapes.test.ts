@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { secretsIn } from "../src/code-changes/patch.js";
+import { secretsIn } from "../src/guardrails/patch.js";
 import { redact } from "../src/integrations/redact.js";
 
 // Every value is made up.
