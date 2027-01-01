@@ -329,7 +329,7 @@ investigate:
   });
 
   it("refuses a link with a user or a password in it", () => {
-    for (const who of ["someone", "someone:word", ":word"]) expect(() => load(YAML.replace("https://gitlab.example.com/payments/payment-api", `https://${who}.example.com/payments/payment-api`)), who).toThrow("no user or password in a link");
+    for (const who of ["someone", "someone:word", ":word"]) expect(() => load(YAML.replace("https://gitlab.example.com/payments/payment-api", `https://${who}@gitlab.example.com/payments/payment-api`)), who).toThrow("no user or password in a link");
   });
 
   it("takes the next key for rotation", () => {
