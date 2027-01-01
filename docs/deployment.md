@@ -23,6 +23,10 @@ The product was renamed with no aliases. Before `helm upgrade` to the `deploy/he
 - **For an agent Moose cannot reach**, an extension in the image can serve `/peers/v1/` on the relay port: list its path in `peerRelay.extensionPaths` (docs/design/026-extensions.md).
 - `peerRelay.port` and `peerRelay.pullWaitSec` are unchanged. Cluster readers, action executors, connectors, job runners and extensions are unaffected.
 
+## Upgrading: agents and `triage.platforms`
+
+An alert now starts an agent ([agents.md](agents.md)) only if `triage.platforms` lists its platform and org, also with triage off. Before, every agent without `actions` got alerts of any platform. Before the upgrade, list each platform and org that your agents are to hear, or their alerts start nothing, those already waiting included. Moose starts either way; [agents.md](agents.md#when-something-is-wrong) says what the log shows.
+
 ## CI / deploy
 
 - `.github/workflows/ci.yml`: typecheck, tests, build, helm lint/template, docker build, gitleaks; runs on pull requests, and on `main` as part of the image builds.

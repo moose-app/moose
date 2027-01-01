@@ -83,7 +83,7 @@ class Stopped extends Error {
     super(`stopped: ${outcome}`);
   }
 }
-type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "cancelled" | "removed" | "expired" | "overturned";
+type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "cancelled" | "removed" | "expired" | "overturned" | "unconfigured_platform";
 
 const question = (reply: "none" | "thread") =>
   [
@@ -147,13 +147,25 @@ export class AgentDeliveries {
 
   /** The agents that get `event`. */
   matching(event: PostedEvent): string[] {
+    return this.knownSource(event) ? this.subscribers(event) : [];
+  }
+
+  /** For an entry, once per post: whether any agent gets it. Says which do not for its platform. */
+  takes(event: PostedEvent): boolean {
+    const names = this.subscribers(event);
+    if (this.knownSource(event)) return names.length > 0;
+    for (const name of names) this.end(name, event.name, "unconfigured_platform", { event: event.key });
+    return false;
+  }
+
+  private subscribers(event: PostedEvent): string[] {
     if (event.depth > MAX_DEPTH) return [];
     return Object.entries(this.agents)
-      .filter(([name, a]) => !event.by?.includes(name) && a.on.some((on) => matches(on, event)) && (!a.actions || this.knownSource(event)))
+      .filter(([name, a]) => !event.by?.includes(name) && a.on.some((on) => matches(on, event)))
       .map(([name]) => name);
   }
 
-  /** An alert from a platform or org that `triage.platforms` does not list may be anyone's: it starts no agent that writes. */
+  /** An alert from a platform or org that `triage.platforms` does not list may be anyone's: it starts no agent. */
   private knownSource({ data }: PostedEvent): boolean {
     const alert = data.alert;
     return !isObj(alert) || this.o.cfg.triage.platforms.some((p) => p.baseUrl === alert.url && typeof alert.org === "string" && Object.hasOwn(p.orgs, alert.org));
@@ -370,6 +382,8 @@ export class AgentDeliveries {
       erased: async (_tx, e) => this.withdrawn(e, "deleted"),
       cancelled: (e) => this.withdrawn(e, "cancelled"),
     });
+    const onAlerts = Object.keys(this.agents).filter((name) => this.agents[name]!.on.some((on) => on.event.startsWith("alert.")));
+    if (onAlerts.length && !cfg.triage.platforms.length) log.warn({ agents: onAlerts }, "no alert starts these agents: triage.platforms lists no platform");
     for (const [name, a] of Object.entries(this.agents)) {
       // A step pack is for the routine engine alone.
       const missing = a.packs.filter((p) => packs.get(p)?.body === undefined || packs.get(p)?.pipeline);
@@ -443,6 +457,8 @@ export class AgentDeliveries {
   ): Promise<Outcome> {
     const a = this.agents[name]!;
     const { channel } = event;
+    // Also for one stored before its platform left the configuration.
+    if (!this.knownSource(event)) return "unconfigured_platform";
     if (!(await this.readable(event))) return "private_channel";
     // Undefined: the message was deleted. Asked of Slack at most once.
     let asking: ReturnType<typeof this.threadOf> | undefined;
