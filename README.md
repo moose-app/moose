@@ -57,7 +57,7 @@ Slack needs a public URL for `/slack/events`, or use socket mode, which needs no
 | [Getting started](docs/getting-started.md) | Setup, local run, Helm, optional features |
 | [How it works](docs/how-it-works.html), [architecture](docs/architecture.html) | Flows, terms, guards, adding a skill pack (open in a browser) |
 | [Slack requests](docs/slack-requests.md) | Files and questions, routing, Jira tickets, service catalog |
-| [OpenObserve](docs/openobserve.md), [GitLab](docs/gitlab.md), [GitHub](docs/github.md), [routines](docs/routines.md) | The other ways in |
+| [OpenObserve](docs/openobserve.md), [GitLab](docs/gitlab.md), [GitHub](docs/github.md), [routines](docs/routines.md), [agents on events](docs/agents.md) | The other ways in |
 | [Agent runs](docs/agent-runs.md), [LLM](docs/llm.md) | MCP tools, sandbox, team agents over A2A, clusters; gateways and traces |
 | [Deployment](docs/deployment.md), [database](docs/database.md) | CI, chart, secrets, PostgreSQL |
 | [Design](docs/design) | Architecture and decisions |

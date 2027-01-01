@@ -1,6 +1,6 @@
 # Moose — Design 034: What belongs in Moose, and where work runs
 
-Status: **proposed**, nothing here is built unless it says so · Date: 2026-12-31 · Builds on: 019 (inbox, jobs), 023 (action types), 026 (extensions), 033 (session log) · Amends: 006, 019 §2, 023 §3 and §4, 032 (§9 below) · Amended by: [036](036-investigation-workspace.md) (draft: §4, what `run.completed` leaves out)
+Status: **proposed**, nothing here is built unless it says so · Date: 2026-12-31 · Builds on: 019 (inbox, jobs), 023 (action types), 026 (extensions), 033 (session log) · Amends: 006, 019 §2, 023 §3 and §4, 032 (§9 below) · Amended by: [036](036-investigation-workspace.md) (draft: §4, what `run.completed` says and leaves out)
 
 Moose is a platform for agents that do a team's work. Its core takes events in, decides who handles them, schedules and limits the work, and sends results out. How a team triages an alert or when it wants a ticket is not the platform's business.
 
@@ -78,7 +78,7 @@ agents:
     workspace: command            # none | command | investigate | code | review
     chain: agent
     budget: { maxSteps: 20, wallClockSec: 300 }
-    reply: thread                 # none | thread
+    reply: none                   # none | thread; in shadow, nobody is told of a ticket that is not there
     actions:
       create_ticket:
         mode: shadow              # shadow | auto | ask
@@ -91,6 +91,7 @@ agents:
         maxPerDay: 5
 ```
 
+- **`mode` covers only actions, not the reply.** An agent in `shadow` with `reply: thread` still answers in the thread, so the example has `reply: none`.
 - **A route is an agent definition without `on`.** `routes.<name>` keeps working and is read as one; its keys are public.
 - **`where`** compares named fields with values, all of which must match. No expressions and no code: what needs judgment is the agent's to judge. A field that the event's schema does not have stops the start.
 - **Output** has a JSON Schema from the pack, as a routine's classify step has today. A `where` on another agent's `output` is checked against it.
@@ -99,17 +100,19 @@ agents:
 - **An agent with `actions` names its `channels`** for each event that can come from a channel, or the start is refused: a ticket has other readers than the channel. Without `actions`, a missing `channels` means every channel Moose may read (`slack.allowPrivateChannels`).
 - **Subscribed runs have slots of their own,** `agent.concurrency.subscribed` (default 2 per Pod), apart from `total`, as routines have. An alert storm then takes no slot from triage or a question. `maxRunsPerDay` (default 100) limits each agent; a delivery over it ends as dropped and is counted, and the first one of a day is logged as a warning.
 
-**Built:** the section `agents` with its checks (`src/config/agents.ts`). It is **not usable yet**: with any agent in it Moose does not start, until events are handed out. What this section left open:
+**Built:** the section `agents` with its checks (`src/config/agents.ts`), and its runs (§4). For operators: [agents.md](../agents.md). What this section left open:
 
-- `actions` is refused until phase 2, and `agent.concurrency.subscribed` comes with the deliveries.
-- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route or of one in `a2a.agents`, since all are agents in `run.completed`.
-- `budget.maxSteps` may not exceed `agent.maxSteps`. The check of `budget.wallClockSec` comes with the deliveries, when the source of these runs, and so its limit, is known.
-- `where.agent` may not name what never sends the agent a `run.completed`: the agent itself, triage while it is off, or a route that answers for its asker alone (`ephemeral`, or a server with `auth: requester`).
+- Refused as "not built yet": `actions` (phase 2), and the workspaces `investigate`, `code` and `review`. `command` needs `sandbox.backend`.
+- `agents` needs the database and `inbox.triage`, since the inbox is where agents get their events from, and an LLM.
+- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route, also one that an extension adds, or of one in `a2a.agents`, since all are agents in `run.completed`.
+- `budget.maxSteps` may not exceed `agent.maxSteps`, nor `budget.wallClockSec` `agent.wallClockSec.event` (default 600).
+- `where.agent` may not name what never sends the agent a `run.completed`: the agent itself, triage while it is off, or a route that can only answer privately (§4): with a server with `auth: requester`, `ephemeral`, or open only in DMs. Nor a built-in route, which sends none. Of `a2a.agents` only one in mode `delegate` with the entry `slack`, and not open only in DMs, has runs to follow. With a section in `extensions`, a name that the configuration does not know is checked at startup, once the extensions have said which agents they add.
+- `complete` and `alert.primary` are refused beside a `where.agent` other than `triage`: only its event has them. Without `where.agent` they match triage's alone.
 - Two entries of one agent that can match the same event have the same `delayMinutes`, since the agent gets that event once.
 - A missing `channels` means every channel; an empty list is refused.
 - A server with `auth: requester` is refused: an event has nobody to sign for.
-- A `where` on `output` must name its `agent`. The configuration is read before the packs, so the field and value are checked at startup after they are loaded (`src/agents/outputs.ts`), once agents can run.
-- `code` and `review` count as provided when a runner in `jobQueue.runners` has that kind, `command` when `sandbox.backend` is set.
+- A `where` on `output` must name its `agent`. The configuration is read before the packs, so the field and value are checked at startup after they are loaded (`src/agents/outputs.ts`).
+- A pack that only agents name is hidden from every other entry's runs, as one that only routines name is.
 
 ## 4. Events and subscriptions
 
@@ -118,11 +121,12 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 | Event | From | Today |
 |---|---|---|
 | `slack.mention`, `slack.dm` | Slack | routed (one route) |
-| `alert.posted`, `alert.resolved` | an alert post in Slack | goes to triage alone |
+| `alert.posted`, `alert.resolved` | an alert post in Slack | goes to triage, and to each agent that subscribes |
 | `gitlab.comment`, `github.comment`, `*.merge_request` | webhooks | comments that mention the bot; new commits are polled by review |
 | `jira.labeled` | a poll of the changelog | not built |
 | `job.completed` | the queue | built as `job_done`, to one handler per kind |
-| `run.completed`, `run.rated` | an agent's run, a person's rating | not built; triage tells one observer |
+| `run.completed` | a run of triage, a route or an agent | goes to each agent that subscribes |
+| `run.rated` | a person's rating | not built: triage tells its observers, and a rating as wrong ends a waiting delivery |
 
 **What `where` may name** is in `src/agents/events.ts` (built). The core defines it, and whoever sends an event maps what it knows onto it:
 
@@ -133,25 +137,63 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 
 Values are compared exactly, type included, and a field that the event lacks does not match.
 
-**Handing out.** The transaction that stores an event also stores one delivery per matching agent, in the inbox, with the key `<event>:<agent>`. So each agent gets an event once, also when it is delivered again, and one that fails holds back no other: each delivery has an inbox session of its own, as an alert has today, and is linked to the thread's session. A rolling update may match with old and new definitions; the key still allows one run per agent. **A Pod claims only deliveries of agents that it has loaded,** as the inbox does with kinds of events, so an old Pod leaves those of a new agent alone.
+**Handing out.** The transaction that stores an event also stores one delivery per matching agent, in the inbox, with the key `<event>:<agent>`. So each agent gets an event once, also when it is delivered again, and one that fails holds back no other: each delivery has an inbox session of its own, as an alert has today, and is linked to the thread's session. Only the deliveries of one agent about one subject (below) share one, so they run one after the other. A rolling update may match with old and new definitions; the key still allows one run per agent. **A Pod claims only deliveries of agents that it has loaded,** as the inbox does with kinds of events, so an old Pod leaves those of a new agent alone.
 
 **Several agents on one event** do not know of each other. One may file a ticket and another prepare a fix. When only one of them should act, that is one decision, so it is one agent with both skills. Two things need care:
 
 - **Replies.** At most one agent per event and place has `reply: thread`; startup refuses two whose filters can both match. While `triage.enabled`, triage counts as one that replies to `alert.posted` in `triage.channels`. The others speak through what they do.
 - **The same change.** Agents that may want the same ticket share its key by giving it the same `about` (§5). Without that, each has keys of its own.
 
-**`run.completed`** carries agent, run, session, state, the structured output, the event that started the run, and `complete`: false when a source that the run needed could not be read. For an alert it also says whether the alert is the primary of its incident. **Its key names the conclusion, not the firing:** the record and the conclusion's number in it, since an incident's update writes to the same record as the first triage. It is stored in the transaction that stores the result (033 §4, step 6). It is sent once the agent has its final answer, so triage's first look sends none. **Private runs send none** (033 §2).
+**Built** for `alert.posted` and `alert.resolved` (`src/agents/deliveries.ts`, `src/triage/agent-events.ts`), from any channel, whether triage handles it or not:
 
-**Several conclusions about one thing.** An event may name its **subject**, for a triage the firing, and two times: when `triage again` was asked for (none for the first triage) and when it concluded. Per agent and subject two conclusions are kept, also when no delivery waits: the one **asked for last** (of several with the same time, the one that concluded last) and the one that **concluded last**.
+- **The events.** `alert.posted` is the first post of a firing, as for triage: an edit of it or a repeat is none. `alert.resolved` comes once per firing and channel, since OpenObserve may mark its replies in the thread resolved too; the run finds the thread of such a reply before it starts. Of a text, which names no firing, it comes once per post. Alerts that OpenObserve posts with Moose's own Slack app count: Moose posts no `o2_alert` metadata itself, and Bolt drops its plain messages. The same alert in two channels is two events. The run gets all that the post says of the alert, also what `where` may not name. A text is an alert only as `triage.textAlerts` says, also with triage off. If its metadata event comes after all, that one counts and the text's delivery is dropped.
+- **The sender is not checked yet.** Any app that can post in a channel Moose is in can send `o2_alert` metadata, with any org, and so start an agent; triage checks the platform, this does not. Before `actions` can be used (phase 2), an event from a platform that is not configured has to start nothing.
+- **Private channels.** Without `slack.allowPrivateChannels` nothing of a post in one is stored for agents. If Slack does not say in a second what the channel is, the delivery asks again before it runs. `slack.allowedChannels` is about what people ask, and does not apply.
+- **The run.** Its source is `event`. The event is in `<job_input>`, marked as untrusted, and in `event.json` with `sandbox.dataFiles`. `packs`, `mcp`, `workspace`, `chain` and `budget` bound it. It has no other team's agents and no cluster reader, which a definition cannot name. Its record in the session log belongs to the thread.
+- **Slots.** Deliveries have an inbox worker of their own with `agent.concurrency.subscribed` slots, which claims one only for a free slot. So waiting is no try. The agents take turns, so that one in a storm does not hold back another.
+- **A failed run** is tried again after 1, 5 and 30 minutes, then the delivery is dead: in the log and the metric, not in the thread. A lost Pod's run goes on elsewhere as §8 of 033 says. `maxRunsPerDay` counts the delivery, not the tries, per UTC day.
+- **`delayMinutes`.** The timer's purpose is `agent`. `src/timers/index.ts` calls the handler registered for a purpose in the transaction that marks the timer fired or expired; here it adds the delivery. A timer whose handler fails is tried again until it expires, and is cancelled if the handler fails then too. Timers make no inbox events any more, so one without a handler holds back nothing.
+- **A message that was deleted** is no failure. With `reply: thread` the delivery ends as `deleted` before it runs, since its answer could not be placed; otherwise the agent runs.
+- **When the event cannot be stored,** Slack sends it again. Triage has then said in the thread that it is off, so only the agents get it. Without Redis only the Pod that said so knows, and another triages it too.
+- **The same reply rule, coarser than triage:** the event names the org but not the platform, so an org of the same name on another platform counts as triage's. With `triage.textAlerts` off, a pasted text does not.
+
+**`run.completed`** is sent once an agent has its final answer, in state `done` or `budget_exhausted`. **Built** for triage, routes and agents, those of extensions included (`src/agents/completed.ts`, `src/triage/agent-events.ts`):
+
+| | Triage | A route or an agent |
+|---|---|---|
+| Says | `agent`, `run`, `state`, `output`, `complete` (false when a source such as a cluster went unread), `alert` with `primary` | `agent`, `run`, `state`, `event` (the name of what started it, `agent.answer` for another team's agent's late answer, and its id, the inbox's key; a mention that did not go through the inbox has none), and the `alert` of that event, without `primary` |
+| Key | the run: each conclusion, an incident's update too, has one of its own | the event that it handled and the run's name in it, so handling it again sends no second one |
+| Stored | after the run ended, with retries | in the transaction that stores the result (033 §4, step 6). Without the session log or the inbox, for a run that the log does not take, or when Slack does not say in a second what the channel is: after the answer, with retries; the thread, or the agent's slot, waits 3 seconds for it, and the rest goes on in the background |
+| Subject | the firing | none: each event counts for itself |
+
+- **Triage's way is accepted as it is:** a Pod lost in between may lose the event, or send a second one with a new key, which the rule for conclusions below makes harmless. Its observers are told side by side, and none waits for another. A shutdown waits for what is being sent, a route's or an agent's too, within `agent.drainSec`; then the tries end, and what may be lost is in the log.
+- **No conclusion, no event:** triage's first look sends none, also when the full run fails and the first look stays, and neither does a follow-up's answer, which so ends no wait. A run that ends `done` with nothing to post sends none either. With `reply: none` an agent's answer is for the record alone, but there must be one: a run without text ends `failed`, which sends none.
+- **The event may come before the answer is in the thread:** it is stored with the result, and the reply goes out after. An agent that reads the thread needs `delayMinutes`.
+- **A route's or agent's event has no text.** It would have only structured output, and neither has a schema for that yet.
+- **A contradiction does not reach down a chain.** An agent's event names no subject of the alert before it. A run that was contradicted before its result was stored hands nothing on; once it has, a new conclusion of triage does not stop the agents that follow it.
+- **`alert.primary`** is read from the incident tables when the event is stored and again before the run. It is true for an alert in no incident, so always without `triage.grouping`. A `request` has none.
+- **Private runs send none:** an ephemeral answer, data of the asker (033 §2), and any run in a DM or group DM, whatever the configuration. One in a private channel sends only with `slack.allowPrivateChannels`, as its alert post does. A place that Slack does not describe may be a group DM, so it sends none; while Slack gives no answer, nothing is stored and it is asked again.
+- **Nothing of a private place is stored for an agent,** neither channel id, thread nor session key. A conclusion shown in a public and a private thread keeps only the public one. Its alert's session key is kept too, and all threads of the alert share that session, so a deletion in the private one still stops the delivery. If the private thread's alert has a session of its own, as another alert of the incident may, a deletion there is checked when the event is stored, but not after.
+
+**Several conclusions about one thing.** An event may name its **subject**, for a triage the firing, and two times: when `triage again` was asked for (none for the first triage) and when it concluded. Per agent and subject two conclusions are kept, also when no delivery waits: the one **asked for last** (of several with the same time, the one that concluded last) and the one that **concluded last**. Of two that no time tells apart, one that does not match counts as the later.
 
 **The agent acts only while both match `where`.** So an update of the first triage that contradicts a later `triage again` stops a ticket, and one that agrees again lets it go on. For one agent and one subject:
 
-- When both come to match, a delivery starts to wait. While it waits, a newer conclusion that matches takes the place of its event and does not restart the wait. When one of the two no longer matches, the delivery ends.
+- When both come to match, a delivery starts to wait. Its event is that of the conclusion asked for last: while it waits, a newer one of these that matches takes the place of its event and does not restart the wait, and an update of the first triage that agrees with a later `triage again` changes nothing. So the event does not depend on the order of arrival. When one of the two no longer matches, the delivery ends.
+- After a delivery was dropped for another reason (a rating, a merge, a refused proposal), one starts again only when there is another event to act on, as after a new `triage again`.
 - **One from a channel that `channels` does not list** is kept only if it does not match, as "does not match" and its times, without what it says. So it can end a delivery, but never start one or replace its event.
-- Once a run of the agent has ended with a result for the subject, later conclusions start nothing.
+- Once a run of the agent has ended with a result for the subject, later conclusions start nothing, and a delivery that is claimed after that is dropped. Since the deliveries share an inbox session, one that starts after a contradiction was lifted waits for a run still under way, and does not act a second time.
 
-- **No loops.** An event carries its depth. An agent gets no event that its own run caused, and nothing is handed out beyond depth 3. **What Moose did outside comes back through an entry as a new event,** so each entry compares the author with Moose's own account there. A message, comment or label of its own starts nothing, as with comments today. A merge request it opened takes its depth and cause from the record of the run that opened it; without a record it is not handed out.
-- **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. The timers exist, but nothing handles their events, and an event without a handler holds back its session. That comes first (033 §6 needs it too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code matches `where` again on the newest conclusion and on what can change without one, such as `alert.primary` after a merge. It drops the delivery if that fails, or if a person rated the answer as wrong. **It checks the same again** before a failed delivery is retried and in the transaction that accepts a proposal, also after an `ask` card is approved, so a contradiction during the run still prevents the write.
+- **No loops.** An event carries its depth. An agent gets no event that its own run caused, also through others: after A, then B, A does not start again. Nothing is handed out beyond depth 3: a mention or an alert is 1, its run's event 2, the next agent's event 3. **What Moose did outside comes back through an entry as a new event,** so each entry compares the author with Moose's own account there. A message, comment or label of its own starts nothing, as with comments today. A merge request it opened takes its depth and cause from the record of the run that opened it; without a record it is not handed out.
+- **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. A due timer goes to the handler of its kind (033 §6 needs that too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code matches `where` again on the newest conclusion and on what can change without one, such as `alert.primary` after a merge. It drops the delivery if that fails, or if a person rated the answer as wrong. **It checks the same again** before a failed delivery is retried and in the transaction that accepts a proposal, also after an `ask` card is approved, so a contradiction during the run still prevents the write.
+
+**Built** for several conclusions, except in the transaction that accepts a proposal (`src/agents/subjects.ts`, `deliveries.ts`):
+
+- **A delivery names the subject, not an event.** Its event is read when it runs, so a newer one only changes the row. Its kind is `agent.subject:<name>`, which older Pods leave alone. Whether one waits is read from its timer or inbox event, so none that failed for good, expired or was removed is taken for waiting.
+- **`toActOn` is the check,** under the subject's lock: when a delivery is claimed, which is right after its timer and before each retry, and again in the transaction that stores the answer in the reply outbox and marks the subject as ended. So no second answer about it is stored; a contradiction that comes after that transaction does not recall the answer. The transaction that accepts a proposal is to call it too. A run that it stops ends as `overturned`, with no answer, and does not count as the agent's one result.
+- **A rating as wrong** is what 032 counts as one, with one list for both (`AGAINST`, `src/triage/observer.ts`). It is for good, for the triage's record with its later updates: changing the rating changes nothing.
+- **An agent with several entries** takes a conclusion in a channel of one that only another entry's `where` matches as a contradiction.
+- **What the newest event says** stays in `agent_subjects` until its last change is 180 days old. With `sessionLog`, a deletion of its session stops the delivery, but does not delete it, as with payloads in the inbox.
 
 **One id for the whole flow.** An alert may be triaged by one agent, become a ticket through a second and a fix through a third, over days. The first event's id is the `flow_id` of all of it.
 
@@ -160,18 +202,36 @@ Values are compared exactly, type included, and a field that the event lacks doe
 - **When two flows meet,** in one ticket or one incident, each keeps its id. The ticket has the flow that created it, and later events on it belong to that one. The other's action names the ticket, so the query shows both ways.
 - **In traces and the log** it is the attribute `moose.flow_id` on every span and line of a run, action or job. A flow is not one trace: it may take days, and a trace that long cannot be read or kept. It is no metric label and is not sent to other teams' agents.
 
-**Built:** the columns (with one on `a2a_tasks`, whose late answers outlive their event), with or without the session log, and the attribute. `inFlow` (`src/sessions/cause.ts`) sets the flow in the async context: the inbox worker for each event, and a poller for the record it works on. The stores read it there, so a caller passes nothing. A comment on a GitLab merge request that Moose opened, and a review of its new commits, take the flow of its job. A review of anyone else's new commits has a random id of its own, since no event is stored for them. In an incident or a burst, each alert's id is stored with it, and its triage, updates and notices about its incident have that id, whichever alert, button or Pod brings them about, also after a split; `triage` and `triage again` are a new triage in the flow of the message that asks. An extension that wakes a thread outside an event starts a flow of its own. Without an event, such as a button or a Slack request while `inbox.slack` is off, nothing else has an id. The query, and events about tickets, are not built.
+**Built:** the columns (with one on `a2a_tasks`, whose late answers outlive their event), with or without the session log, and the attribute. `inFlow` (`src/sessions/cause.ts`) sets the flow in the async context: the inbox worker for each event, and a poller for the record it works on. The stores read it there, so a caller passes nothing. A comment on a GitLab merge request that Moose opened, and a review of its new commits, take the flow of its job. A review of anyone else's new commits has a random id of its own, since no event is stored for them. In an incident or a burst, each alert's id is stored with it, and its triage, updates and notices about its incident have that id, whichever alert, button or Pod brings them about, also after a split; `triage` and `triage again` are a new triage in the flow of the message that asks. An extension that wakes a thread outside an event starts a flow of its own. Without an event, such as a button or a Slack request while `inbox.slack` is off, nothing else has an id. The query is `src/sessions/flows.ts`, used by `flow` in Slack, the task API (`GET /api/v1/flows`), whose answer the console shows, and the metric. Events about tickets are not built.
 
 **Where a flow stands** is asked of those tables, so nothing can disagree with them. For an id, or for the thread, ticket or merge request it touched, the answer lists each step in order: agent or type, state, since when, and what it waits for:
 
 | The step | Then the flow |
 |---|---|
-| a timer or an approval that is due later; a delivery or job queued for less than 10 minutes | waits, for a time, for named people or for a free slot |
-| a delivery or job that nobody has claimed for 10 minutes, or whose lease ended and was not taken over | **is stuck** |
-| a dead delivery; an action or ticket that is `unknown`; a failed run or job that nothing follows | **is stuck**, with the error |
+| a timer or an approval that is due later; a delivery or job due for less than 10 minutes, or behind another of its session that runs | waits, for a time, for named people or for a free slot |
+| an `approved` action that a stop, a freeze, another action on its target or an unreadable user group holds | waits for its next try or until that ends; what held it is shown as "held earlier", since nothing records the end |
+| an action that is `waiting`; a ticket that is `pending`, or `unknown` and still searched for; an open question to another team's agent | waits for its ticket, its next try, or the other team until the deadline |
+| a delivery, job, timer, `approved` action, ticket or reply that nobody has taken 10 minutes after it was due, or whose lease ended 10 minutes ago | **is stuck** |
+| a dead delivery; an action or reply that is `unknown`, or a ticket once Moose has stopped searching for it; a reply that `failed`; a failed run or job that nothing follows | **is stuck**, with the error |
 | every step ended, and none of the above | has ended |
 
-People ask with `@moose flow` in the thread, and the console shows the same. Both show a step only to those who may see its session; to others it is "a private step", with its state alone. `moose_flows_stuck{reason}` counts them for an alert. A flow can be asked about for as long as its rows are kept.
+- **Due** counts from `not_before`, so a delivery between two tries waits. The 10 minutes after a lease are so that a rollout raises nothing. An `executing` action has 10 minutes in all, which is its lease. An `approved` one that waits in a queue, such as a ticket, is due at its next try: each try moves that, also while a stop holds it, so one that nobody takes after the resume is stuck at most 25 minutes later. Any other is due at its approval, or, while it is recorded as held, when it expires: nothing is stored when a freeze ends.
+- **What follows a failure** is a later run for the same event, or a later job of the same kind in the same session. A retry after a session merge is not seen, since its job has the other session: the failure counts until its 24 hours are over. While the event is tried again, or the job's end is handled, it is not stuck yet. Another step of the flow does not clear it.
+
+People ask with `@moose flow` in the thread, or `flow` with an id, a ticket key or a merge request's link anywhere. The console's page Flows takes the same, and a thread's link. Any other text that begins with "flow" is a request as before. The question itself is no step and no flow: the one being asked by its event's id, earlier ones by their words. One in the words of a trigger of your own stays as a request that ended.
+
+- **In a thread** an agent's delivery is found by the thread that its event names (migration `20270113000100`). One about a subject does not name it: once it has ended, it is found only with its flow, by another step of the thread. So is one about an `alert.resolved` that came as a reply, which names that reply; `flow <id>` finds both.
+- **Rows without a flow id** are listed under "Steps without a flow id": what belongs together is not known.
+
+**Who sees a step** is decided by the place where the question is asked, not by the asker's memberships, with the rule for what one place may be told of another (033 §2). The answer goes to the asker alone, since it mentions approvers.
+
+- A run that is ephemeral or used its asker's own data is private everywhere, with the event that started it. Only a run tells this, and without `sessionLog` none is stored. So a Slack request without a run is shown in its own channel alone, without its error; anywhere else it is a private step. A delivery about a subject goes by the place of its newest conclusion, and shows no error, which may be from another place. A ticket has no session: an action of its flow that asked for it decides. A job goes by its code's project and every thread of the session that stands for its own now, after a merge the one that absorbed it. A code job goes also by where its change was asked for, since a job queued during a merge stays with that session after an undo; without a thread or that place it is private. What code cannot place is private.
+- **In the console and the task API** the reader is anyone in the company, whoever is signed in: as in a public channel, but no place is the reader's own. So a Slack request without a run is always private there, and a thread that is private throughout is answered like one that is unknown, also by its link. Code of the bot decides this, before the answer leaves it. Approvers named by their Slack accounts are "its approvers".
+- On a GitLab merge request a comment and a reply go by the project, if the log tells that the comment was no internal note. An answer in a discussion, the record of one left out, or a job that a comment asked for (`ask`, `improve`, `review`, `fix`) may be about such a note: it is for the project's members, so it is private everywhere. So is a job that a task's retry runs again, whose key no longer tells who asked. A job that a push, a failed pipeline or a Slack thread asked for goes by the rule above.
+- To others it is "a private step" with its state (waiting, running, stuck, ended), without a count. An id, a ticket or a merge request of which nothing may be shown is answered like one that is unknown. In a thread, flows that are private throughout are one line without an id.
+- How long an answer takes can hint that a flow in a place that may not be shown exists. That is accepted: only company members can ask.
+
+`moose_flows_stuck{reason}` counts the flows that have a stuck step, each once per reason (`unclaimed`, `lease_lost`, `dead`, `unknown`, `failed`). A stuck row without a flow id counts as one flow. Every Pod exports the same total. The last three are final and count for 24 hours, so that an alert ends; the answer shows them for as long as the rows are kept.
 
 **Not subscriptions:** alert admission and the O2 panel answer a waiting caller, so they stay calls.
 
@@ -216,7 +276,7 @@ So a read tool's call may name a file: `save_as: "before.json"`. The Runtime sto
 - **`event.json` is always there,** written by code from the event that started the run; the model cannot name a file so. A check takes its subject from it, never from an argument the model chose.
 - Files belong to the run and are deleted with it. They have the run's audience.
 - Output of a command can be kept as a file in the same way.
-- A run that goes on after a lost Pod (033) needs them again, so they go to the object storage that run records use today. 033 has no place for them yet.
+- A run that goes on after a lost Pod (033) needs them again: see below.
 
 **Built** (`sandbox.dataFiles`, off by default; `src/sandbox/files.ts`):
 
@@ -226,6 +286,20 @@ So a read tool's call may name a file: `save_as: "before.json"`. The Runtime sto
 - `event.json` is what the entry's code puts in `RunInput.event`, redacted, also by the name a value stands under (one that cannot be scanned is not written), and goes with every command of the run. **No entry sets it yet**, so until one does a run has no such file, and a check must refuse without it.
 
 **Not built:** keeping a command's output as a file, and keeping files for a run that goes on after a lost Pod: they are in the Pod's memory, and such a run is told to save again.
+
+**Files of a run that goes on** (proposed; build it with 033 step 3, where a run that waited for an approval always goes on without them):
+
+| | PostgreSQL | Artifact store | Ask the model to save again |
+|---|---|---|---|
+| Retention | deleted in the transaction that ends the run or starts it again; at most a day (033 §8) | a deletion after the commit, which can fail; a lifecycle rule as backstop | nothing is kept |
+| `session delete` | in its transaction, with the runs it cancels | needs 033's pending deletions (step 5), not built | nothing to do |
+| Audience | read by the run alone, by run id and epoch | the same, and by whoever can read the bucket | the new read is checked as any call |
+| Size | up to 16 MiB a run, for open runs only; WAL and backups carry it | no concern | none; tokens for the repeated calls |
+| Also | works wherever `sessionLog` does | optional today: a deployment without one keeps nothing | the data may have changed or aged out, and the run may not ask again |
+
+**Recommended: PostgreSQL.** A table `run_files (run_id, name, content text, tenant_id)`, written in the transaction that stores the tool result that made the file, so the log never says "saved" for a file that is not there, and read back into `RunFiles` with the transcript, names and total included. A file that the database does not take is the case of today: the run is told to save again. The files live a day at most and are bounded, which is what object storage would be for (033 §2). This replaces the earlier intent to use the object storage of run records.
+
+**`event.json` is not stored again.** The entry's code sets `RunInput.event` from the stored inbox event, which is kept for longer than a run lives (a run woken by 033 §6 names the first one), so building the run again writes the same file. An entry that sets it must take it from the stored payload alone, never from a new read of the platform.
 
 ## 7. One kind of job
 
@@ -255,6 +329,7 @@ interface JobSpec {
 |---|---|---|
 | `rule-tickets` (757) | the linear patterns | everything else (§9) |
 | `tickets`, `replies` | all | |
+| `agents` (new) | all: definitions, subscriptions and deliveries (§3, §4) | |
 | `incident-record` (880), `handover` (700) | the record and who is responsible, as task data | the drafts' prompts and form |
 | `skills` (1,749) | the clients they call, saving to the knowledge base as an action | prompts and steps |
 | `review` (1,862) | which lines may be commented on, posting once, resolving | when to review, what is worth saying |
@@ -291,7 +366,8 @@ interface JobSpec {
 | K10: no ticket unless the replay reproduces the firing | Kept through `requires`. The replay is now the pack's, run on data that code fetched |
 | §2: `rule_fault` in triage's schema | Goes. The new agent judges it, at the price of one more run per false positive |
 | §3: `src/rule-tickets/replay.ts` | Becomes the pack's script, with its tests |
-| §9: `TriageObserver`, `ruleTickets`, `src/config/rule-tickets.ts` | Go. `run.completed` and the agent definition replace them |
+| §9: `ruleTickets`, `src/config/rule-tickets.ts` | Go. `run.completed` and the agent definition replace them. `TriageObserver` stays until triage moves: it is how triage sends the event |
+| The record of which firings were reported, which admission's duplicate check asks | Goes with triage. Without triage, admission then cannot tell that a firing was already reported: the check gives no answer, as today without triage. How admission asks it after the move is settled before phase 4 |
 | §9: `rule_tickets`, `rule_overturns` | Dropped a release after the code. The order of conclusions (§4) does what `rule_overturns` did |
 | §9: `rule_firings` | Nothing writes to it any more, but it stays until §13, question 1 is settled: replaying a **new** rule on earlier firings (032 §6) needs that history. Its labels are not redacted, so the purge of all three tables after 180 days moves to the core and runs until they are dropped |
 | §11, phase 1b | The policy is not built in the core. What 1b has built stays |
@@ -300,7 +376,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 
 ## 10. With 033
 
-- Subscriptions and `run.completed` need the inbox and, for the result's transaction, 033 step 1. Until then the event is stored after triage's answer, and a Pod lost in between loses it. That is no worse than the observer today.
+- Subscriptions and `run.completed` need the inbox and, for the result's transaction, 033 step 1. Where a run has no such transaction, and for triage, the event is stored after the run (§4), and a Pod lost in between may lose it. That is no worse than the observer.
 - A delivery is an inbox event, so a run it starts has an `origin` and goes on as 033 says.
 - An action or job that a run waits for needs 033 step 3. Nothing here waits: the run ends after proposing, and `job.completed` starts a new one.
 - Triage is taken apart after 033 step 4, so that its state moves once. **That step is what phase 4 waits for.** If it is late, phases 5 and 6 go first; triage is not moved without it.
@@ -313,8 +389,8 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | 0 | the import test and its list | a new import from a scenario fails; a new directory fails; a stale entry fails | built: it runs in CI |
 | 1 | agent definitions, deliveries, `run.completed`, timers handled, `save_as` (built, §6), `flow_id` and its query | a flow of three agents with a timer, a job and a label from outside has one id, and the query names the step it waits for; it finds each kind of stuck step; a private step shows no content; rows of an older Pod do no harm; two agents each get an event once with two replicas and a redelivery; one fails, the other does not; an old Pod leaves a new agent's delivery; an update that contradicts the first answer drops a waiting delivery, one that confirms it does not restart the wait or run the agent twice; an update of the first triage after `triage again` starts nothing, but drops the delivery if it contradicts it; a conclusion from a channel that is not listed drops one and never starts one; a contradiction during the run, or before a retry, prevents the write; a merge during the delay drops it; a pack broken for two days loses no delivery; no loop, also through a comment, label or merge request of Moose's own; a storm of events leaves triage its slots; a run over `maxRunsPerDay` is dropped and counted; `actions` without `channels` stops the start; a private run sends nothing; a file over the limit is an error; without `agents`, behaviour is as before | a made-up agent runs on an event with no change in `src/` |
 | 2 | 023 phase 1; `create_ticket`, `mode`, `requires` | each limit alone prevents a ticket; `ask` without approvers stops the start; a pack whose script changed under the same version is off; a stop holds it; `auto` on a restart stops the start; a key from hostile text; a proposal without the required command is refused, and so is one after `plan` alone, after a failed `check`, after `check --help`, or whose check ran on another rule; two agents with the same `about` get one issue, others one each; two proposals at once, after the issue was closed as fixed and while it is open, give one issue or one comment; a Pod lost while the ticket is queued; every row of 032 §4's table; an issue that Jira refuses ends the action as `failed` | shadow proposals are recorded |
-| 3 | the pack for 032, in `shadow`; `src/rule-tickets` is deleted | the old replay's tests pass on the script; an altered or missing file is refused, and so is an unknown argument; the last line is the one §5 asks for | a real false positive goes through the pack to a recorded proposal, and `src/rule-tickets`, `TriageObserver`, `rule_fault` and `ruleTickets` are gone |
-| 4 | triage, once 033 step 4 is done (§10) | the evaluation set, before and after | no worse on a set that people labelled, and `src/triage` is gone |
+| 3 | the pack for 032, in `shadow`; `src/rule-tickets` is deleted | the old replay's tests pass on the script; an altered or missing file is refused, and so is an unknown argument; the last line is the one §5 asks for | a real false positive goes through the pack to a recorded proposal, and `src/rule-tickets`, `rule_fault` and `ruleTickets` are gone. A configuration that still has `ruleTickets` stops the start, with a message that an agent replaces it |
+| 4 | triage, once 033 step 4 is done (§10) | the evaluation set, before and after | no worse on a set that people labelled, and `src/triage` is gone. Ratings, follow-ups and split or merge stay possible; how is settled before this phase |
 | 5 | incident record, handover, code skills | each scenario's tests, on the pack | their directories are off the list |
 | 6 | the generic job; then code changes and review | the contract tests on two runners; an old runner with a new Moose, and the reverse | a new template needs no change in Moose, and both directories are off the list |
 
@@ -349,16 +425,16 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | One agent's run | its delivery is tried again, then dead; the others are not affected |
 | A pack does not load, or has another digest than `requires` pins | its agent is off and logged, its deliveries wait; the others run |
 | Command sandbox | the command fails, so `requires` is not met and nothing is written |
-| A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing |
+| A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing. Built: every 10 minutes, in the table `agents`, also by Pods without any agent |
 
-`moose_agent_deliveries_total{agent, event, outcome}` counts them; `moose_actions_total{type, mode, outcome}` counts proposals.
+`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted`, `expired`, `overturned` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
 
 ## 13. Alternatives and open questions
 
 **Not chosen**
 
 - **A workflow engine.** Steps in configuration would be a second programming language. Order and judgment are the skill's; what must hold is the platform's.
-- **A list of observers in triage.** It turns the dependency round, but each scenario is still code in the core.
+- **A list of observers in triage,** as the way to add scenarios. It turns the dependency round, but each scenario is still code in the core. There are two for the transition: `src/rule-tickets`, and the one that sends `run.completed`.
 - **Each scenario as an extension.** It would move the code, not the coupling: a release of code for each change of a team's process.
 - **The router's model picks one agent per event.** It would run for every alert, and a wrong pick would be silent.
 

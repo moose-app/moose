@@ -1,6 +1,8 @@
-import { useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { noteFailure, request, STATES, usePolled, type Item, type Runners, type Schedules, type Task } from "./api.js";
+import { FlowsPage } from "./flows.js";
+import { Link, navigate, Time, Unavailable, words } from "./parts.js";
 
 interface Me {
   email: string;
@@ -10,25 +12,9 @@ interface Me {
 
 const PAGE = 50;
 
-/** In the viewer's time zone, named. */
-const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" });
-function Time({ at }: { at: string | null }) {
-  if (!at) return <span className="muted">—</span>;
-  const date = new Date(at);
-  return <time dateTime={at} title={at}>{`${time.format(date)} ${zone.formatToParts(date).find((p) => p.type === "timeZoneName")?.value ?? ""}`}</time>;
-}
-
-const words = (s: string) => s.replaceAll("_", " ");
-
 /** Code's next step for a task that waits names the time in UTC: the viewer's zone is shown instead. */
 const NextStep = ({ task }: { task: Task }) =>
   !task.nextStep ? "—" : task.nextStep.by === "code" && task.nextCheckAt ? <>Moose checks again at <Time at={task.nextCheckAt} /></> : task.nextStep.text;
-
-function navigate(to: string, replace = false) {
-  history[replace ? "replaceState" : "pushState"](null, "", to);
-  dispatchEvent(new PopStateEvent("popstate"));
-}
 
 function useLocation() {
   const read = () => location.pathname + location.search;
@@ -39,26 +25,6 @@ function useLocation() {
     return () => removeEventListener("popstate", moved);
   }, []);
   return new URL(at, location.origin);
-}
-
-function Link({ to, children, className }: { to: string; children: ReactNode; className?: string }) {
-  const click = (e: MouseEvent) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-    e.preventDefault();
-    navigate(to);
-  };
-  return <a href={to} onClick={click} className={className}>{children}</a>;
-}
-
-/** Says when what the page shows may be old. */
-function Unavailable({ what, error, refused, readAt }: { what?: string; error?: string; refused?: boolean; readAt?: Date }) {
-  if (!error) return null;
-  if (refused) return <div className="alert" role="alert">Moose will not show {what ?? "this"}: {error}.</div>;
-  return (
-    <div className="alert" role="alert">
-      Cannot read {what && `${what} `}from Moose: {error}. {readAt ? <>Shown as last read at <Time at={readAt.toISOString()} />.</> : "Nothing to show yet."} Trying again.
-    </div>
-  );
 }
 
 function Tasks({ query, me }: { query: URLSearchParams; me: Me }) {
@@ -342,17 +308,19 @@ function App() {
   if (!me) return <main><Unavailable error={error} /></main>;
 
   const id = /^\/tasks\/([^/]+)$/.exec(url.pathname)?.[1];
+  const flow = /^\/flows(?:\/([^/]+))?$/.exec(url.pathname);
   const tab = (to: string, label: string) => <Link to={to} className={url.pathname === to ? "current" : undefined}>{label}</Link>;
   return (
     <>
       <header>
         <strong>Moose</strong>
-        <nav>{tab("/", "Tasks")} · {tab("/schedules", "Schedules")} · {tab("/runners", "Runners")}</nav>
+        <nav>{tab("/", "Tasks")} · {tab("/flows", "Flows")} · {tab("/schedules", "Schedules")} · {tab("/runners", "Runners")}</nav>
         <span className="who">{me.email || "no sign-in (port-forward)"}</span>
         {me.email && <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form>}
       </header>
       <main>
         {id ? <Detail key={id} id={id} me={me} />
+          : flow ? <FlowsPage about={flow[1] ?? url.searchParams.get("about") ?? ""} />
           : url.pathname === "/schedules" ? <SchedulesPage />
           : url.pathname === "/runners" ? <RunnersPage />
           : <Tasks query={url.searchParams} me={me} />}

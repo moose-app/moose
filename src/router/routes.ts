@@ -10,6 +10,7 @@ import { IDENTITY_TRIGGERS, USAGE as IDENTITY_USAGE, type IdentityCommands, type
 import { TASKS_TRIGGERS, TASKS_USAGE, type TaskCommands } from "../tasks/commands.js";
 import { HANDOVER_TRIGGERS, HANDOVER_USAGE } from "../handover/commands.js";
 import { SESSION_TRIGGERS, SESSION_USAGE } from "../sessions/commands.js";
+import { FLOW_TRIGGERS, FLOW_USAGE } from "../sessions/flow-command.js";
 import { INCIDENT_TRIGGERS, INCIDENT_USAGE } from "../incident-record/commands.js";
 import { OWNER_QUESTIONS } from "../skills/service-owner/questions.js";
 import { MERGE_COMMAND, SPLIT_COMMAND, TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
@@ -84,6 +85,7 @@ export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   "code-change": CHANGE_TRIGGERS,
   handover: HANDOVER_TRIGGERS,
   session: SESSION_TRIGGERS,
+  flow: FLOW_TRIGGERS,
   "incident-record": INCIDENT_TRIGGERS,
   "ticket-create": ["(?:create|file|open|draft)(?: a| the)?(?: jira)?(?: ticket| task| issue)(?: for this| from this| from this thread)?", "建单", "提单", "建(?:个|一个)?(?:jira|工单|任务)(?:单)?"],
   "service-owner": OWNER_QUESTIONS,
@@ -262,6 +264,21 @@ export function sessionRoute(hooks: () => { run(task: Task): Promise<string> } |
     async run(task) {
       const h = hooks();
       if (h) await replyToSender(notifier, task, await h.run(task));
+    },
+  };
+}
+
+/** `flow` (src/sessions/flow-command.ts), answered to the sender alone, never chosen by the model. */
+export function flowRoute(hooks: () => { run(task: Task): Promise<string> } | undefined, notifier: Notifier): Route {
+  return {
+    name: "flow",
+    kind: "code",
+    description: `Show what an event has set off and where that stands: ${FLOW_USAGE}`,
+    triggers: [],
+    available: () => true,
+    offered: () => false,
+    async run(task) {
+      await replyToSender(notifier, task, (await hooks()?.run(task)) ?? "I keep no record of flows: that needs the database (`database` in the configuration).");
     },
   };
 }

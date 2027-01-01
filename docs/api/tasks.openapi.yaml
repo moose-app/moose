@@ -5,7 +5,7 @@ info:
   description: >
     What Moose is following, who owns it and what comes next. Served on the in-cluster port (o2Gateway.port) to the
     callers in `config.tasksApi.callers`. Code derives a task's state from the records; nothing sets it. No answer
-    carries content that not everyone in the company may read; titles, owners and next steps are always shown.
+    carries content that not everyone in the company may read; tasks' titles, owners and next steps are always shown.
     Times are RFC 3339 in UTC. There is no CORS: a browser console needs a proxy on its own origin.
 security: [{ key: [] }]
 paths:
@@ -77,6 +77,22 @@ paths:
       description: 409 unless the task is failed or cancelled. Cancelled timers stay cancelled.
       responses:
         "200": { $ref: "#/components/responses/Task" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/flows:
+    get:
+      summary: Where the flows stand that an id, a ticket, a merge request or a Slack thread belongs to
+      description: >
+        Everything that one event has set off, and what that waits for (docs/design/034-platform-boundaries.md §4).
+        Whoever the caller acts for, it is read as by anyone in the company: of a step in a private channel, a DM or a
+        private project, or of a request that was ephemeral or used its asker's own data, only the status is told. A
+        flow of which nothing may be shown is answered like one that is unknown: with an empty list, never a 404.
+        The answer is the same while Slack or the code host cannot be asked who may read a place: ask again in a minute.
+      parameters:
+        - { name: about, in: query, required: true, description: "A flow id, a ticket key, or the link of a merge request, a pull request or a Slack thread", schema: { type: string, maxLength: 2000 } }
+      responses:
+        "200":
+          description: Oldest first; a flow's private steps are statuses, each once, without a count
+          content: { application/json: { schema: { $ref: "#/components/schemas/Flows" } } }
         default: { $ref: "#/components/responses/Error" }
   /api/v1/schedules:
     get:
@@ -236,6 +252,45 @@ components:
                   at: { $ref: "#/components/schemas/Time" }
                   state: { type: string }
                   dueAt: { $ref: "#/components/schemas/Time" }
+    FlowStatus: { type: string, enum: [stuck, running, waiting, ended] }
+    Flows:
+      type: object
+      required: [flows, more]
+      additionalProperties: false
+      properties:
+        flows:
+          type: array
+          items:
+            type: object
+            required: [id, status, steps, private, noEvent, meets]
+            additionalProperties: false
+            properties:
+              id: { type: [string, "null"], format: uuid, description: "null: steps stored without one; what belongs together is not known" }
+              status: { $ref: "#/components/schemas/FlowStatus" }
+              steps: { type: array, items: { $ref: "#/components/schemas/FlowStep" } }
+              private: { type: array, items: { $ref: "#/components/schemas/FlowStatus" } }
+              noEvent: { type: boolean, description: "No stored event has this id, as for a review of new commits" }
+              meets: { type: array, items: { type: string, format: uuid }, description: Flows that share a ticket with it }
+        more: { type: boolean, description: "There is more than was read; only the newest are here" }
+    FlowStep:
+      type: object
+      required: [what, state, status, since]
+      additionalProperties: false
+      properties:
+        what: { type: string, description: "Agent or type, and what it is about" }
+        state: { type: string }
+        status: { $ref: "#/components/schemas/FlowStatus" }
+        since: { $ref: "#/components/schemas/Time" }
+        reason: { type: string, enum: [unclaimed, lease_lost, dead, unknown, failed], description: Why it is stuck }
+        waits:
+          type: object
+          required: [for]
+          additionalProperties: false
+          properties:
+            for: { type: string, enum: [time, people, slot, turn, ticket, answer, resume, hold, outcome] }
+            until: { $ref: "#/components/schemas/Time" }
+            people: { type: string, description: "Who may answer, in words; absent when they are named by their Slack accounts" }
+        error: { type: string, description: Redacted and cut }
     Schedules:
       type: object
       required: [routines, timers]

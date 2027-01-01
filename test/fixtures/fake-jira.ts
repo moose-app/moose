@@ -12,6 +12,8 @@ interface FakeIssue {
   /** Not in the search index yet. */
   hidden: boolean;
   comments: { id: string; author: string; body: unknown }[];
+  /** Set to close it. */
+  closed?: { resolution: string; at: Date };
 }
 
 /**
@@ -86,6 +88,14 @@ export async function fakeJira(flavor: JiraSettings["flavor"]) {
           issue.fields = fields;
           return { id: issue.id, key: issue.key };
         });
+      }
+      const one = req.method === "GET" && /^\/issue\/(\d+)$/.exec(path)?.[1];
+      if (one) {
+        if (jira.searchStatus !== 200) return answer({}, jira.searchStatus);
+        const i = jira.issues.find((x) => x.id === one);
+        if (!i) return answer({ errorMessages: ["Issue does not exist"] }, 404);
+        const c = i.closed;
+        return answer({ fields: { project: i.fields.project, status: { statusCategory: { key: c ? "done" : "new" } }, resolution: c ? { name: c.resolution } : null, resolutiondate: c ? c.at.toISOString() : null } });
       }
       const issue = jira.issues.find((i) => path === `/issue/${i.id}/comment`);
       if (!issue) return answer({ errorMessages: ["Issue does not exist"] }, 404);

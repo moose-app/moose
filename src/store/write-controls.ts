@@ -19,7 +19,8 @@ export interface Scope {
 /** A production action names its cluster and type; `actionId` is what a freeze exemption is given to. */
 export type WriteTarget =
   | { kind: "action"; cluster: string; actionType: string; service?: string; actionId?: string }
-  | { kind: "write"; cluster?: string; service?: string; actionType?: string };
+  /** `production`: a production action that counts as a write for freezes, and that an `actions` stop holds too. */
+  | { kind: "write"; cluster?: string; service?: string; actionType?: string; production?: boolean };
 
 /** A change freeze, from configuration: production actions in its scope wait from `start` up to `end`. */
 export interface Freeze {
@@ -71,9 +72,15 @@ export interface WriteControls {
 
 const FIELDS = ["cluster", "service", "actionType"] as const;
 
+/** The action type `create_ticket` writes what `ticket` names, so a stop of either holds both. */
+const written = (v: string): string => (v === "create_ticket" ? "ticket" : v);
+
 /** Whether `scope` covers `target`, failing closed on what the target does not name. */
 export const covers = (scope: Scope, target: Scope): boolean =>
-  FIELDS.every((f) => scope[f] === undefined || target[f] === undefined || scope[f] === target[f]);
+  FIELDS.every((f) => {
+    const [a, b] = [scope[f], target[f]];
+    return a === undefined || b === undefined || (f === "actionType" ? written(a) === written(b) : a === b);
+  });
 
 export const describeScope = (scope: Scope): string =>
   FIELDS.flatMap((f) => (scope[f] === undefined ? [] : [`${f === "actionType" ? "action" : f}=${scope[f]}`])).join(" ") || "everything";
@@ -86,7 +93,7 @@ export function decide(
   exempted: boolean,
   now = new Date(),
 ): WriteDecision {
-  const stop = stops.find((s) => (s.level === "writes" || target.kind === "action") && covers(s.scope, target));
+  const stop = stops.find((s) => (s.level === "writes" || target.kind === "action" || target.production) && covers(s.scope, target));
   if (stop) return { allowed: false, by: "stop", reason: `stopped: ${stop.level}, ${describeScope(stop.scope)} (stop ${stop.id})` };
   if (target.kind !== "action" || exempted) return { allowed: true };
   const freeze = freezes.find((f) => f.start <= now && now < f.end && covers(f.scope, target));

@@ -136,12 +136,23 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     app: { project: group/project }   # targetBranch, denyPaths
 #   gitlabUsers: [1234]           # who may comment `@bot fix`; Slack: writeControls.sre. Env: GITLAB_PUBLISH_TOKEN
 #                                 # (with gitlab.via: in the connector, with `publish`)
+# agents:                         # agents that events start (docs/agents.md); needs database, inbox.triage and an LLM
+#   disk-notes:
+#     description: Notes what filled the disk
+#     on: [{ event: alert.posted, where: { alert.name: DiskFull }, channels: [C0123456789] }]   # or alert.resolved,
+#                                 # or run.completed, with agent: triage or the name of a route or agent
+#                                 # delayMinutes: 10 waits first (5 minutes to 14 days)
+#     packs: [disk-notes]
+#     maxRunsPerDay: 100          # over all Pods; what is over it is dropped
+#     mcp: []                     # names in mcp.servers
+#     workspace: none             # command: the packs' commands may run
+#     reply: none                 # thread: the answer goes to the alert's thread
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
 #   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);
 #                                 # entries: o2, slack, job, triage
 #   maxSteps: 30                  # tool-calling turns, then the model answers with what it has
-#   wallClockSec: { slack: 360, o2: 600, job: 900, triage: 600 }
+#   wallClockSec: { slack: 360, o2: 600, job: 900, triage: 600, event: 600 }   # event: runs of `agents`
 #   finalReserveSec: 90           # the last seconds of the wall clock are kept for the final answer
 #   images:                       # pasted images in the O2 panel (docs/design/012); needs a model with `vision: true`
 #     enabled: false              # in llm.models.<key> (or llm.vision) in o2Gateway.chain; checked at startup
@@ -149,13 +160,15 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     maxBytes: 5242880           # per image; PNG, JPEG, WebP, GIF only, typed from the bytes
 #     maxTotalBytes: 12582912
 #   maxInputTokens: 100000        # prompt budget per request; the oldest tool outputs are stubbed out first
-#   concurrency: { total: 4, perUserPerHour: 20, exemptUsers: [] }   # exemptUsers: emails not counted per hour (eval runner)
+#   concurrency: { total: 4, subscribed: 2, perUserPerHour: 20, exemptUsers: [] }   # subscribed: runs of `agents`, apart from total;
+#                                 # exemptUsers: emails not counted per hour (eval runner)
 #   drainSec: 640                 # on shutdown; keep below terminationGracePeriodSeconds
 # skillPacks:                     # Agent Skills (<pack>/SKILL.md + references/), mounted read-only
 #   dir: /etc/moose/skills
 #   packs: [o2-query-assistant, networking-triage]   # whole packs: SKILL.md + every text file under references/
 #   #                             # o2/slack runs may read every pack here except step packs (front matter
-#   #                             # `pipeline:`) and packs only routines list (add one to agent.entries to share it)
+#   #                             # `pipeline:`) and packs that only routines or `agents` list (add one to
+#   #                             # agent.entries to share it)
 #   refs:                         # single reference files of other packs, relative to references/
 #     some-pack: [method.md, data/table.json]   # read with read_skill_ref only (no SKILL.md, no read_skill)
 # o2Gateway:                      # the OpenObserve AI assistant entry (docs/design/002-o2-gateway-contract.md)

@@ -3,8 +3,7 @@ import { EVENT_NAMES, fieldIssue, isOutputField } from "../agents/events.js";
 import { canBothMatch, type Subscription } from "../agents/match.js";
 import { MAX_TIMER_MS, MIN_TIMER_MS } from "../timers/index.js";
 
-// Agent definitions (docs/design/034-platform-boundaries.md §3). Checked only: nothing hands out events yet, so a
-// definition stops the start. Strict keys: a typo must fail at startup.
+// Agent definitions (docs/design/034-platform-boundaries.md §3). Strict keys: a typo must fail at startup.
 
 /** zod drops a `__proto__` key without a word, and a `where` that lost a field matches more. */
 const noProto = z.custom<unknown>((v) => !(typeof v === "object" && v !== null && Object.hasOwn(v, "__proto__")), "__proto__ is no valid key");
@@ -38,18 +37,23 @@ const agentSchema = z.strictObject({
 
 export const agentsSchema = noProto.pipe(z.record(z.string().regex(/^[a-z][a-z0-9-]*$/, "an agent name is lowercase letters, digits and dashes"), agentSchema)).optional();
 
-/** `routeNames`: all routes; `agentRoutes`: those whose runs an agent may follow, by the name in `run.completed`. */
+/** Open in DMs, and in no channel. */
+const dmsOnly = (r: { allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }) => r.allowedDmUsers.length > 0 && !r.allowedChannels.length;
+
+/** `routeNames`: all routes, built-in ones too; `agentRoutes`: those whose runs an agent may follow, by the name in `run.completed`. */
 export function agentsIssues(
   cfg: {
     agents?: z.infer<typeof agentsSchema>;
     skillPacks: { packs: readonly string[] };
     mcp: { servers: readonly { name: string; auth: string }[] };
-    agent: { maxSteps: number };
-    routes: Record<string, { ephemeral: boolean; mcp: readonly string[] }>;
-    a2a: { agents: Record<string, unknown> };
-    triage: { enabled: boolean; channels: string[] };
+    agent: { maxSteps: number; wallClockSec: { event: number } };
+    routes: Record<string, { ephemeral: boolean; mcp: readonly string[]; allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }>;
+    a2a: { agents: Record<string, { mode: readonly string[]; entries: readonly string[]; allowedChannels: readonly string[]; allowedDmUsers: readonly string[] }> };
+    triage: { enabled: boolean; channels: string[]; platforms: readonly { orgs: Record<string, string> }[]; textAlerts: { enabled: boolean } };
     sandbox: { backend: string };
-    jobQueue: { runners: Record<string, { kinds: readonly string[] }> };
+    database?: unknown;
+    inbox: { triage: boolean };
+    extensions: Record<string, unknown>;
   },
   routeNames: ReadonlySet<string>,
   agentRoutes: readonly string[],
@@ -57,21 +61,22 @@ export function agentsIssues(
   const agents = Object.entries(cfg.agents ?? {});
   if (!agents.length) return [];
   const issues: { path: (string | number)[]; message: string }[] = [];
+  if (!cfg.database || !cfg.inbox.triage) issues.push({ path: ["agents"], message: "needs database and inbox.triage: true: agents get their events from the inbox" });
   const known = new Set([...agentRoutes, ...agents.map(([name]) => name)]);
-  const provided = new Set([
-    "none",
-    ...(cfg.sandbox.backend !== "none" ? ["command"] : []),
-    // A job of kind `command` is a question about a merge request, not this workspace.
-    ...Object.values(cfg.jobQueue.runners).flatMap((r) => r.kinds.filter((k) => k !== "command")),
-  ]);
   /** Why no `run.completed` of `agent` can reach the agent `name` (§4), or undefined. */
   const unheard = (name: string, agent: string): string | undefined => {
-    if (!known.has(agent)) return `no agent "${agent}"`;
+    const peer = Object.hasOwn(cfg.a2a.agents, agent) ? cfg.a2a.agents[agent] : undefined;
+    if (peer && dmsOnly(peer)) return `"${agent}" is another team's agent that is open only in DMs (a2a.agents): runs in DMs send no run.completed`;
+    if (peer) return peer.mode.includes("delegate") && peer.entries.includes("slack") ? undefined : `"${agent}" is another team's agent that runs only ask (a2a.agents): only one in mode delegate, with the entry slack, has runs of its own`;
+    if (!known.has(agent) && routeNames.has(agent)) return `"${agent}" is a built-in route, which sends no run.completed`;
+    // It may be an extension's, which are known once those are set up (src/agents/outputs.ts).
+    if (!known.has(agent)) return Object.keys(cfg.extensions).length ? undefined : `no agent "${agent}"`;
     if (agent === name) return "is the agent itself: an agent gets no event that its own run caused";
     if (agent === "triage") return cfg.triage.enabled ? undefined : "triage is off (triage.enabled), so it has no runs";
     const route = Object.hasOwn(cfg.routes, agent) ? cfg.routes[agent] : undefined;
     const asAsker = route?.mcp.some((m) => cfg.mcp.servers.some((s) => s.name === m && s.auth === "requester"));
-    if (route?.ephemeral || asAsker) return `route "${agent}" answers for its asker alone (${asAsker ? 'a server with auth "requester"' : "ephemeral"}): private runs send no run.completed`;
+    const dmOnly = route && dmsOnly(route);
+    if (route?.ephemeral || asAsker || dmOnly) return `route "${agent}" answers for its asker alone (${asAsker ? 'a server with auth "requester"' : dmOnly ? "open only in DMs" : "ephemeral"}): private runs and those in DMs send no run.completed`;
     return undefined;
   };
   for (const [name, a] of agents) {
@@ -79,6 +84,7 @@ export function agentsIssues(
     if (routeNames.has(name)) add([], "is also a route: agents and routes share their names");
     if (Object.hasOwn(cfg.a2a.agents, name)) add([], "is also in a2a.agents: agents share their names");
     if ((a.budget?.maxSteps ?? 0) > cfg.agent.maxSteps) add(["budget", "maxSteps"], `may not exceed agent.maxSteps (${cfg.agent.maxSteps})`);
+    if ((a.budget?.wallClockSec ?? 0) > cfg.agent.wallClockSec.event) add(["budget", "wallClockSec"], `may not exceed agent.wallClockSec.event (${cfg.agent.wallClockSec.event})`);
     a.packs.forEach((p, i) => {
       if (!cfg.skillPacks.packs.includes(p)) add(["packs", i], `skill pack "${p}" is not in skillPacks.packs`);
     });
@@ -87,11 +93,13 @@ export function agentsIssues(
       if (!server) add(["mcp", i], `MCP server "${m}" is not in mcp.servers`);
       else if (server.auth === "requester") add(["mcp", i], `MCP server "${m}" has auth "requester": an event has no Slack requester to sign for`);
     });
-    if (!provided.has(a.workspace)) add(["workspace"], `nothing provides "${a.workspace}": command needs sandbox.backend, code and review a runner of that kind in jobQueue.runners; investigate is not built`);
+    if (a.workspace === "command" && cfg.sandbox.backend === "none") add(["workspace"], 'nothing provides "command": it needs sandbox.backend');
+    else if (a.workspace !== "none" && a.workspace !== "command") add(["workspace"], `not built yet: this version has no "${a.workspace}" workspace for agents`);
     a.on.forEach((o, i) => {
       for (const [field, value] of Object.entries(o.where)) {
         const why = fieldIssue(o.event, field, value) ?? (field === "agent" ? unheard(name, String(value)) : undefined);
         if (why) add(["on", i, "where", field], why);
+        else if ((field === "complete" || field === "alert.primary") && Object.hasOwn(o.where, "agent") && o.where.agent !== "triage") add(["on", i, "where", field], "only triage's run.completed has it");
         else if (isOutputField(o.event, field) && !Object.hasOwn(o.where, "agent")) add(["on", i, "where", field], "needs `agent` beside it: each agent has an output of its own");
       }
       const first = a.on.slice(0, i).findIndex((x) => x.delayMinutes !== o.delayMinutes && canBothMatch(x, o));
@@ -99,14 +107,16 @@ export function agentsIssues(
     });
   }
   const replying: [string, { on: Subscription[] }][] = agents.filter(([, a]) => a.reply === "thread");
-  // Triage replies to alert posts; to a resolved one it says nothing.
-  if (cfg.triage.enabled) replying.unshift(["triage", { on: [{ event: "alert.posted", where: {}, channels: cfg.triage.channels }] }]);
+  // Triage replies to the alert posts of its platforms' orgs; to a resolved one it says nothing. The event does not name
+  // the platform, so an org of the same name on another one counts too.
+  const { enabled, channels, platforms, textAlerts } = cfg.triage;
+  const orgs = [...new Set(platforms.flatMap((p) => Object.keys(p.orgs)))];
+  if (enabled) replying.unshift(["triage", { on: orgs.map((org) => ({ event: "alert.posted", where: { "alert.org": org, ...(!textAlerts.enabled && { "alert.identity": "o2" }) }, channels })) }]);
   replying.forEach(([name, a], n) => {
     for (const [other, b] of replying.slice(n + 1)) {
       const on = a.on.find((x) => b.on.some((y) => canBothMatch(x, y)));
       if (on) issues.push({ path: ["agents", other, "reply"], message: `agent "${name}" also replies to ${on.event}, and one event can match both: only one may have reply: thread` });
     }
   });
-  issues.push({ path: ["agents"], message: "not usable yet: this version checks agent definitions but hands them no events. Remove the section to start" });
   return issues;
 }

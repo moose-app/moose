@@ -13,12 +13,12 @@ export const thinkingLevel = (e: Effort | undefined): ThinkingLevel | undefined 
 
 /** Decides, in code, whether a tool call may run. The model cannot bypass or override it. */
 /** `packs`: the skill packs of the run making the call (agent runs only), for checks scoped to them. */
-export type ToolGuard = (call: { name: string; args: unknown; packs?: readonly string[] }) => Decision | Promise<Decision>;
+export type ToolGuard = (call: { id?: string; name: string; args: unknown; packs?: readonly string[] }) => Decision | Promise<Decision>;
 
 /** Adapt a guardrail decision to pi's `beforeToolCall` hook; a denial is reported back to the model. */
 export function toBeforeToolCall(guard: ToolGuard, onDenied?: (toolCallId: string, reason: string) => void) {
   return async ({ toolCall, args }: { toolCall: { id: string; name: string }; args: unknown }): Promise<BeforeToolCallResult | undefined> => {
-    const d = await guard({ name: toolCall.name, args });
+    const d = await guard({ id: toolCall.id, name: toolCall.name, args });
     if (d.ok) return undefined;
     onDenied?.(toolCall.id, d.reason);
     return { block: true, reason: `Not allowed: ${d.reason}` };
