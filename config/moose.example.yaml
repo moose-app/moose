@@ -116,6 +116,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   queryTimeoutMs: 2000
 # sessionLog:                     # writes what happens in a session to the database (docs/database.md "The session
 #   enabled: true                 # log"); needs database. Of Slack and alerts, only what goes through the inbox
+#   runs: record                  # off | record | resume: agent runs' messages too; a run whose Pod is lost goes on
 # incidentRecord:                 # Slack `write this up` (docs/database.md "Incident records"); needs database, onyx
 #   enabled: true                 # and outbox.confluence
 #   confluence: { space: OPS, parent: "123456" }   # where confirmed records go; space in allowedSpaces

@@ -38,6 +38,7 @@ import { SessionCommands } from "./sessions/commands.js";
 import { PgSessions } from "./sessions/pg.js";
 import { createSessionLog } from "./app/session-log.js";
 import { runRecords } from "./sessions/log.js";
+import { renderSessionLogMetrics } from "./sessions/metrics.js";
 import { startRetention } from "./sessions/retention.js";
 import { createTimerWorker } from "./timers/index.js";
 import { PgTimers } from "./timers/store.js";
@@ -847,6 +848,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         // Two workers, one set of series: counters summed.
         ...(inbox && { inbox: inboxMetrics }),
         ...((gitlab || github) && { forge: forgeMetrics() }),
+        ...(cfg.sessionLog.runs !== "off" && { sessionLog: { render: renderSessionLogMetrics } }),
         ...(ruleTickets && { ruleTickets }),
         extensions,
         draining: () => shuttingDown,

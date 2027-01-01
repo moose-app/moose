@@ -24,6 +24,8 @@ export interface NewEntry {
   runId?: string;
   /** For the run's own code: no read here returns it. */
   data?: Json;
+  /** `data` as it was before redaction, until its run ends: only the run reads it. */
+  replay?: Json;
   /** When what it belongs to was asked. */
   askedAt?: Date;
 }
@@ -161,16 +163,17 @@ export class PgSessions implements Sessions {
     await this.insert(tx, { ...e, sessionId: e.key === undefined ? e.sessionId : current });
   }
 
-  /** `append` for a caller that holds the session (`holdAll`). */
-  async insert(tx: Tx, e: NewEntry): Promise<void> {
-    await pgTx(tx).query(
-      `INSERT INTO session_entries (session_id, key, kind, body, visibility, dedupe_key, run_id, data, asked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
+  /** `append` for a caller that holds the session (`holdAll`). The entry's seq, also when it was written before. */
+  async insert(tx: Tx, e: NewEntry): Promise<string> {
+    const added = await pgTx(tx).query<{ seq: string }>(
+      `INSERT INTO session_entries (session_id, key, kind, body, visibility, dedupe_key, run_id, data, asked_at, replay) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING seq`,
       [
         e.sessionId, e.key ?? null, e.kind, jsonb(e.body), JSON.stringify(e.visibility),
-        e.dedupeKey ?? null, e.runId ?? null, e.data === undefined ? null : JSON.stringify(e.data), e.askedAt ?? null,
+        e.dedupeKey ?? null, e.runId ?? null, e.data === undefined ? null : JSON.stringify(e.data), e.askedAt ?? null, e.replay === undefined ? null : JSON.stringify(e.replay),
       ],
     );
+    return (added.rows[0] ?? (await pgTx(tx).query<{ seq: string }>("SELECT seq FROM session_entries WHERE dedupe_key = $1", [e.dedupeKey])).rows[0]!).seq;
   }
 
   /**
@@ -187,20 +190,30 @@ export class PgSessions implements Sessions {
     return at.byKey;
   }
 
+  /**
+   * Holds the session that `key` had, as `holdAll` does, in fewer statements. False when it has another by now: then this
+   * transaction holds the wrong one, and has to end.
+   */
+  async holdAgain(tx: Tx, key: string, sessionId: string): Promise<boolean> {
+    await pgTx(tx).query("SELECT 1 FROM sessions WHERE id = $1 FOR SHARE", [sessionId]);
+    return (await this.find(tx, key)) === sessionId;
+  }
+
   /** Whether a deletion under one of these keys came after `askedAt`. Ask while holding their sessions. */
   async erased(tx: Tx, keys: readonly string[], askedAt: Date): Promise<boolean> {
     return !!(await pgTx(tx).query("SELECT 1 FROM session_erasures WHERE key = ANY($1) AND asked_at > $2 LIMIT 1", [keys, askedAt])).rowCount;
   }
 
   /**
-   * The entries that may be quoted at `destination`, oldest first; with `limit`, of the newest so many. This and
-   * `outline` are the only reads of the body, so a caller cannot see what its audience may not.
+   * The entries that may be quoted at `destination`, oldest first; with `limit`, of the newest so many. Without a run's
+   * own messages, which are for the run. This and `outline` are the only reads of the body, so a caller cannot see what
+   * its audience may not.
    */
   async history(tx: Tx, sessionId: string, destination: Audience, limit?: number): Promise<Entry[]> {
     const root = await this.current(tx, sessionId);
     const { rows } = await pgTx(tx).query<{ session_id: string; key: string | null; kind: string; body: Json; visibility: Audience; run_id: string | null; created_at: Date }>(
       `${TREE} SELECT session_id, key, kind, body, visibility, run_id, created_at FROM session_entries
-       WHERE session_id IN (SELECT id FROM tree) ORDER BY seq DESC LIMIT $2`,
+       WHERE session_id IN (SELECT id FROM tree) AND kind <> 'model' ORDER BY seq DESC LIMIT $2`,
       [root, limit ?? null],
     );
     return rows
@@ -219,7 +232,7 @@ export class PgSessions implements Sessions {
     const root = await this.current(tx, sessionId);
     const { rows } = await pgTx(tx).query<{ kind: string; body: Json; visibility: Audience; created_at: Date }>(
       `${TREE} SELECT kind, body, visibility, created_at FROM session_entries
-       WHERE session_id IN (SELECT id FROM tree) ORDER BY seq DESC LIMIT $2`,
+       WHERE session_id IN (SELECT id FROM tree) AND kind <> 'model' ORDER BY seq DESC LIMIT $2`,
       [root, limit],
     );
     return rows.reverse().map((r) => ({ kind: r.kind, at: r.created_at, ...(mayQuote(r.visibility, destination) && { body: r.body }) }));
@@ -263,7 +276,8 @@ export class PgSessions implements Sessions {
     const refused = await o.first?.(root, keys);
     if (refused !== undefined) return { refused };
     const { rowCount } = await db.query(
-      `${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree) AND ($2::timestamptz IS NULL OR coalesce(asked_at, created_at) <= $2)`,
+      // A later run's messages may quote what is deleted.
+      `${TREE} DELETE FROM session_entries WHERE session_id IN (SELECT id FROM tree) AND ($2::timestamptz IS NULL OR coalesce(asked_at, created_at) <= $2 OR kind = 'model')`,
       [root, o.askedAt ?? null],
     );
     const entries = rowCount ?? 0;

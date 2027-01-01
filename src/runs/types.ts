@@ -1,6 +1,9 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Effort, RunSource } from "../config/index.js";
+import type { RunPart } from "../agent/parts.js";
 import type { PeerImage, PeerLedger, PeerPlace } from "../peers/contract.js";
+import type { RunJournal } from "./journal.js";
+import type { Json } from "../store/index.js";
 
 export type { RunSource };
 
@@ -114,10 +117,10 @@ export interface RunInput {
   tools?: AgentTool<any>[];
   /**
    * Tools of this run that need its budget (triage: `propose_restart`, whose check runs inside the run's budget).
-   * Called when the run starts, and again if it restarts on another model, with the run's soft deadline; merged with
-   * `tools` before shared names win.
+   * Called when the run starts, again if it restarts on another model, and when it goes on after a lost Pod; merged
+   * with `tools` before shared names win.
    */
-  runTools?: (run: { softDeadline: number }) => AgentTool<any>[];
+  runTools?: (run: RunPart) => AgentTool<any>[];
   /**
    * Other teams' agents this run may ask (docs/design/031): where the run came from (Slack channel/DM, O2, triage), the
    * evidence ledger when its answers are cited (triage), the one peer to offer (`only`), the session the run belongs
@@ -130,6 +133,12 @@ export interface RunInput {
    * once for each tool call that ran, with the arguments that ran; undefined leaves the result as it is.
    */
   annotateTool?: (call: { id: string; name: string; args: unknown; isError: boolean }) => string | undefined;
+  /**
+   * What the entry's code itself keeps of the run's calls (triage: the evidence), for a run that goes on after a lost
+   * Pod. `save` is asked once a call has ended and `toolEnd` was called; `restore` gets what it returned, in order,
+   * before the run goes on, or when it has ended already.
+   */
+  keep?: { save(callId: string): Json | undefined; restore(saved: readonly Json[]): void };
   /** MCP servers this run may use and with which credential; default: every server, as the service account. */
   mcp?: RunMcpAccess;
   /**
@@ -236,14 +245,19 @@ export interface RunBudget {
 
 export interface RunContext {
   runId: string;
-  /** Aborted on cancel, disconnect, hard deadline or shutdown; `signal.reason` is a {@link RunAbort}. */
+  /** Aborted on cancel, disconnect, hard deadline, or when the run is interrupted; `signal.reason` is a {@link RunAbort}. */
   signal: AbortSignal;
+  /** Where the run stores its transcript, and what it goes on from. */
+  journal?: RunJournal;
+  /** When it began, epoch ms, less the time it had used before (`journal.before`). */
+  startedAt?: number;
   budget: RunBudget;
   observer: RunObserver;
 }
 
 export class RunAbort extends Error {
-  constructor(public readonly kind: "cancelled" | "deadline" | "shutdown", message: string) {
+  /** `interrupted`: the Pod stops, or its inbox event is taken away; the run may go on elsewhere. */
+  constructor(public readonly kind: "cancelled" | "deadline" | "interrupted", message: string) {
     super(message);
     this.name = "RunAbort";
   }

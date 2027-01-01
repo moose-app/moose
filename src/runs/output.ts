@@ -3,6 +3,7 @@ import type { ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import { markRepaired } from "../agent/executed.js";
+import { repeatable } from "../agent/parts.js";
 import { isObj } from "../guardrails/tools.js";
 
 /** The tool a run with an `outputSchema` delivers its result through (S-D11). */
@@ -135,7 +136,7 @@ function moveLeakedFields(validate: ValidateFunction, properties: Record<string,
 export function submitOutputTool(schema: Record<string, unknown>, onValid: (output: unknown) => void): AgentTool<any> {
   const validate = outputValidator(schema);
   const { $schema: _ignored, ...parameters } = schema;
-  return {
+  return repeatable({
     name: SUBMIT_TOOL,
     label: "Submit output",
     description:
@@ -158,5 +159,5 @@ export function submitOutputTool(schema: Record<string, unknown>, onValid: (outp
       onValid(params);
       return { content: [{ type: "text", text: "Output accepted." }], details: undefined, terminate: true };
     },
-  };
+  });
 }

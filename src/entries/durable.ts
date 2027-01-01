@@ -287,6 +287,9 @@ export function createDurableEntries(o: DurableOptions) {
         if (ctx.failed !== undefined) throw ctx.failed;
         if (batch.signal.aborted) return;
       }
+      return async (tx) => {
+        for (const e of batch.events) await o.sessionLog?.done(tx, e.id);
+      };
     },
     async dead(tx, events) {
       for (const e of events) await dead(tx, e);
@@ -352,6 +355,8 @@ export function createDurableEntries(o: DurableOptions) {
         await o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: {}, skip: "the allowlists refuse this user or channel" });
       });
     },
+    /** The route that has the stored request already, and goes on with it (`SessionLog.route`). */
+    route: async (): Promise<string | undefined> => o.sessionLog?.route(),
     isExact: async (thread: { channel: string; ts: string }) => (await o.triage()?.isExact(thread)) ?? false,
     notifier,
     triageSlack,

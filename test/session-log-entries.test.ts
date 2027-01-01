@@ -156,10 +156,10 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
     }
   });
 
-  it("answers as before when the log's tables cannot be written", async () => {
+  it.each(["off", "record"] as const)("answers as before when the log's tables cannot be written, with `runs: %s`", async (runs) => {
     await sql(url, "ALTER TABLE runs RENAME TO runs_gone");
     try {
-      const p = start();
+      const p = start({ runs });
       await p.alert("Ev1", ALERT_TS);
       await p.mention("Ev2", "1796549900.000001", "ask it");
       await idle();

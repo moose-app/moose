@@ -24,6 +24,9 @@ const decisionSchema = z.object({
   clarification: z.string().optional(),
 });
 
+/** To someone whose request was under way when the bot was restarted, and who may not make it any more. */
+export const NOT_HERE = "I was restarted while I was working on this, and it is no longer open to you here, so I stopped.";
+
 /** The thread the router LLM sees: the latest messages before the request, each cut, within the whole. */
 const EXCERPT_MESSAGES = 10;
 const EXCERPT_MESSAGE_CHARS = 300;
@@ -196,8 +199,9 @@ export class Router {
     throw new Error(`router returned invalid output twice: ${lastError}`);
   }
 
-  async handle(task: Task): Promise<void> {
-    return this.traced(task, (routed) => this.route(task, routed));
+  /** `going`: the route whose run has the request already; it is not routed again, unless that route is gone. */
+  async handle(task: Task, going?: string): Promise<void> {
+    return this.traced(task, (routed) => this.route(task, routed, going));
   }
 
   /**
@@ -256,12 +260,18 @@ export class Router {
     );
   }
 
-  private async route(task: Task, routed: (route: string) => void): Promise<void> {
+  private async route(task: Task, routed: (route: string) => void, going: string | undefined): Promise<void> {
     const say = (text: string) => this.d.notifier.reply(task.reply, text);
     const empty: RouteContext = { channel: task.reply.channel, dm: !!task.dm, user: task.actor.id, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
     if (!task.text.trim()) return say(`Hi <@${task.actor.id}>! ${this.help(empty)}`);
 
     const c = await this.contextOf(task);
+    const has = this.d.routes.find((r) => r.name === going);
+    if (has) {
+      this.d.log.info({ taskId: task.id, routed: has.name, again: true }, "routed");
+      routed(has.name);
+      return has.available(c) ? inSpan(`route ${has.name}`, { "moose.route": has.name, "moose.route.kind": has.kind }, () => has.run(task, c)) : say(NOT_HERE);
+    }
     const routes = this.d.routes.filter((r) => r.available(c));
     const offered = routes.filter((r) => r.offered?.(c) ?? true);
     // A shadow route is never the fallback: its pick is measured, never run.

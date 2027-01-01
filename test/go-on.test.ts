@@ -5,13 +5,14 @@ import { createWaker, wakeHandler, wakeKind } from "../src/app/wake.js";
 import { loadConfig } from "../src/config/index.js";
 import { createDurableEntries, type DurableEntries } from "../src/entries/durable.js";
 import { createSlack } from "../src/entries/slack.js";
-import { inboxRun, type InboxRun } from "../src/inbox/context.js";
+import { inboxRun, Interrupted, type InboxRun } from "../src/inbox/context.js";
 import { InboxWorker } from "../src/inbox/index.js";
 import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 import type { Arrival } from "../src/peers/contract.js";
 import { Router } from "../src/router/index.js";
 import { agentRoute, type AgentRouteSpec } from "../src/router/agent.js";
 import type { RunInput, RunManager } from "../src/runs/index.js";
+import { cause } from "../src/sessions/cause.js";
 import type { SessionLog } from "../src/sessions/log.js";
 import { LeaseLost } from "../src/store/index.js";
 import type { Notifier, Task } from "../src/task.js";
@@ -86,7 +87,10 @@ describe("going on with a request once another agent has answered", () => {
   it("is tried again when the bot restarts or Slack cannot be read", async () => {
     const restarting = [setup({ refused: { ok: false, code: "shutting_down" } }), setup({ result: { state: "cancelled", errorType: "interrupted", answer: "restarting" } })];
     for (const s of restarting) {
-      await expect(s.router.goOn("e1", arrival)).rejects.toThrow("restarting");
+      const event: InboxRun = { owner: "e1", team: "T1", signal: new AbortController().signal, write: async () => undefined as never, replies: 0, pending: new Set() };
+      const handled = { keys: [], at: "2027-01-01T00:00:00Z", event: { id: "e1", key: "slack:e1" } };
+      await expect(cause.run(handled, () => inboxRun.run(event, () => s.router.goOn("e1", arrival)))).rejects.toThrow(Interrupted);
+      expect(event.failed).toBeInstanceOf(Interrupted);
       expect(s.reply).not.toHaveBeenCalled();
     }
     const s = setup();

@@ -23,3 +23,14 @@ export interface InboxRun {
 }
 
 export const inboxRun = new AsyncLocalStorage<InboxRun>();
+
+/**
+ * Work on an event stopped halfway: this Pod is going away, or a run of it cannot go on here. Nothing is posted and the
+ * event is handled again, on the next Pod without counting as a try.
+ */
+export class Interrupted extends Error {
+  constructor(why: string, options?: ErrorOptions) {
+    super(`interrupted: ${why}`, options);
+    this.name = "Interrupted";
+  }
+}

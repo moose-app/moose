@@ -2,6 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { RESULT_DATA, type ToolGuard } from "../agent/index.js";
+import { repeatable } from "../agent/parts.js";
 import type { Config } from "../config/index.js";
 import { createClusterQueue } from "../entries/cluster-queue.js";
 import type { Route } from "../entries/http.js";
@@ -131,7 +132,7 @@ function k8sTool(o: {
 }): AgentTool<any> {
   const ask = asker(o);
 
-  return {
+  return repeatable({
     name: K8S_TOOL,
     label: "Read a Kubernetes cluster",
     description: [
@@ -191,7 +192,7 @@ function k8sTool(o: {
         { cluster, query, noData: r.code },
       );
     },
-  };
+  });
 }
 
 /** What came from the cluster is data; it cannot close the tag around it. */

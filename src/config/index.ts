@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import { pathPatternError } from "../guardrails/paths.js";
 import { a2aIssues, a2aSchema, a2aTokens } from "./a2a.js";
+import { agentsIssues, agentsSchema } from "./agents.js";
 import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
 import { connectorsIssues, connectorsSchema } from "./connectors.js";
 import { reviewIssues, reviewSchema } from "./review.js";
@@ -177,6 +178,8 @@ const fileSchema = z.object({
       }),
     )
     .default({}),
+  // Agents that events start (src/config/agents.ts). Not usable yet: a definition is checked, then stops the start.
+  agents: agentsSchema,
   // ticket-create: a ticket drafted from a Slack thread, created in Jira only when someone clicks Create. Off without
   // baseUrl. Secrets from env: JIRA_API_TOKEN (and JIRA_EMAIL with flavor cloud); use a service account with only
   // browse + create rights in the listed projects.
@@ -851,6 +854,7 @@ const fileSchema = z.object({
   const chains = new Set<string>([...CHAINS, ...Object.keys(cfg.llm.chains ?? {})]);
   const refs: [(string | number)[], string | undefined][] = [
     ...Object.entries(cfg.routes).map(([name, r]): [string[], string | undefined] => [["routes", name, "chain"], r.chain]),
+    ...Object.entries(cfg.agents ?? {}).map(([name, a]): [string[], string | undefined] => [["agents", name, "chain"], a.chain]),
     [["o2Gateway", "chain"], cfg.o2Gateway.chain],
     ...Object.entries(cfg.triage.chainByPriority).map(([p, c]): [string[], string] => [["triage", "chainByPriority", p], c]),
     [["triage", "requestedChain"], cfg.triage.requestedChain],
@@ -959,6 +963,8 @@ const fileSchema = z.object({
   }
   const routeNames = new Set([...BUILTIN_ROUTES, ...Object.keys(cfg.routes)]);
   for (const issue of a2aIssues(cfg, routeNames)) ctx.addIssue({ code: "custom", ...issue });
+  const agentRoutes = ["triage", ...Object.keys(cfg.routes).filter((n) => !(BUILTIN_ROUTES as readonly string[]).includes(n))];
+  for (const issue of agentsIssues(cfg, routeNames, agentRoutes)) ctx.addIssue({ code: "custom", ...issue });
   if (cfg.gitlab) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
     const relay = Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;

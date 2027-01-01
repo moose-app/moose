@@ -10,6 +10,7 @@ export type { AgentAnswer, AuditFeed, AuditFeedEntry, BotInfo, Extension, Extens
 export { header, HttpError, keyMatches, sendJson, TRACEPARENT, type Route } from "../entries/http.js";
 // For one that reaches other teams' agents (docs/design/031): the contract, and how what they say is made safe.
 export type * from "../peers/contract.js";
+export { KEPT, repeatable, type EarlierCall, type RunPart } from "../agent/parts.js";
 export { capText, cleanPeerText, fencePeerAnswer } from "../peers/text.js";
 export { uuidv7 } from "../peers/ids.js";
 export { redact } from "../integrations/redact.js";

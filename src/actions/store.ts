@@ -14,6 +14,8 @@ export interface Action extends Params {
   evidence: Json;
   channel: string;
   threadTs: string | null;
+  /** The call of a run that proposed it (docs/design/033-session-log.md §5). */
+  runCall: string | null;
   createdAt: Date;
   expiresAt: Date;
   /** By the database's clock, when this was read. */
@@ -83,19 +85,24 @@ const LAPSED = "state IN ('pending', 'approved') AND expires_at <= clock_timesta
 const LOST = "state = 'executing' AND claimed_at <= clock_timestamp() - make_interval(secs => $1)";
 
 const COLUMNS = `id, type, cluster, namespace, name, params_hash AS "paramsHash", service, environment, requester, reason, evidence, channel,
-  thread_ts AS "threadTs", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
+  thread_ts AS "threadTs", run_call AS "runCall", created_at AS "createdAt", expires_at AS "expiresAt", expires_at <= clock_timestamp() AS expired, state,
   card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor, target_version AS version, ${VERSION_DUE} AS "versionDue"`;
 
-export type NewAction = Pick<Action, keyof Params | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs">;
+export type NewAction = Pick<Action, keyof Params | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs" | "runCall">;
 
 export class PgActions {
   async insert(tx: Tx, a: NewAction, ttlMinutes: number): Promise<Action> {
     const { rows } = await pgTx(tx).query<Action>(
-      `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp() + make_interval(mins => $13)) RETURNING ${COLUMNS}`,
-      [a.type, a.cluster, a.namespace, a.name, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, ttlMinutes],
+      `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, thread_ts, run_call, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, clock_timestamp() + make_interval(mins => $14)) RETURNING ${COLUMNS}`,
+      [a.type, a.cluster, a.namespace, a.name, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, a.runCall ?? null, ttlMinutes],
     );
     return rows[0]!;
+  }
+
+  /** The action a run's call proposed, whatever its state. */
+  async byRunCall(tx: Tx, runCall: string): Promise<Action | undefined> {
+    return (await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE run_call = $1`, [runCall])).rows[0];
   }
 
   /** Has the checks after it run (actions.verify). */

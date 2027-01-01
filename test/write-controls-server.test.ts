@@ -171,25 +171,28 @@ ${more}`,
     expect(seen.filter((s) => /^(DELETE|POST \/rest\/api\/2\/issue )/.test(s))).toEqual([]);
   }, 60_000);
 
-  it("writes a mention and its answer to the session log", async () => {
+  it("writes a mention, its run's messages and its answer to the session log", async () => {
     // Stored events are any bot's to handle.
     for (const b of bots.splice(0)) b.kill("SIGKILL");
     const dir = mkdtempSync(join(tmpdir(), "packs-"));
     mkdirSync(join(dir, "guide"));
     writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
-    const bot = await start(true, `inbox: { slack: true }\nsessionLog: { enabled: true }\nskillPacks: { dir: "${dir}", packs: [guide] }\nroutes: { kb: { description: answers, packs: [guide], triggers: ["ask why.*"] } }\n`);
+    const bot = await start(true, `inbox: { slack: true }\nsessionLog: { enabled: true, runs: resume }\nskillPacks: { dir: "${dir}", packs: [guide] }\nroutes: { kb: { description: answers, packs: [guide], triggers: ["ask why.*"] } }\n`);
     await bot.mention("ask why it is slow");
     const c = new pg.Client({ connectionString: url });
     await c.connect();
     let rows: { kind: string; key: string; body: Record<string, unknown>; state: string | null }[] = [];
-    for (let i = 0; i < 200 && rows.length < 2; i++) {
+    for (let i = 0; i < 200 && rows.length < 4; i++) {
       await new Promise((r) => setTimeout(r, 50));
       ({ rows } = await c.query("SELECT e.kind, e.key, e.body, r.state FROM session_entries e LEFT JOIN runs r ON r.id = e.run_id ORDER BY e.seq"));
     }
     await c.end();
-    expect(rows.map((r) => [r.kind, r.key, r.state]), bot.out().slice(-3000)).toEqual([["message", "slack:T:C1:1.0", null], ["result", "slack:T:C1:1.0", "done"]]);
+    expect(rows.map((r) => [r.kind, r.key, r.state]), bot.out().slice(-3000)).toEqual(
+      [["message", null], ["model", "done"], ["model", "done"], ["result", "done"]].map(([kind, state]) => [kind, "slack:T:C1:1.0", state]),
+    );
     expect(rows[0]!.body).toMatchObject({ from: "UAAA", text: "ask why it is slow" });
-    expect(rows[1]!.body).toMatchObject({ route: "kb", answer: expect.stringContaining("Onboard the cluster") });
+    expect(await bot.metrics()).toMatch(/^moose_session_log_write_seconds_count [1-9]/m);
+    expect(rows[3]!.body).toMatchObject({ route: "kb", answer: expect.stringContaining("Onboard the cluster") });
   }, 60_000);
 
   it("serves the API without a model", async () => {

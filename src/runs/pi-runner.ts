@@ -1,8 +1,9 @@
-import { Agent, type AgentMessage, type AgentTool, type StreamFn } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { Agent, runToolCall, type AgentEvent, type AgentMessage, type AgentTool, type StreamFn } from "@earendil-works/pi-agent-core";
+import { getCurrentTools, type AssistantMessage, type ToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { context as otelContext, trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, codeResult, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
+import { mayRepeat, type RunPart } from "../agent/parts.js";
 import { isBudgetExceeded } from "../llm/breaker.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
 import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
@@ -10,10 +11,12 @@ import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
 import type { PeerConsult, RunConsult } from "../peers/contract.js";
 import { endChatSpan, startChatSpan, ToolSpans, traceparentOf } from "../telemetry/spans.js";
-import { SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
+import { packsVersion, SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
 import { compactToBudget } from "./budget.js";
+import type { LastTurn, Step, Transcript } from "./journal.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
 import { finalPrompt, systemPrompt, userPrompt } from "./prompt.js";
+import { asDeclared, callsOf, earlierCalls, isAnswer, isResult, modelOf, notedIn, resultMessage, stands, thinkingOf } from "./resume.js";
 import { resilientStream } from "./stream.js";
 import { RunAbort, RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome, type RunSource } from "./types.js";
 
@@ -75,8 +78,13 @@ const submitted = (value: unknown) => ({ answer: JSON.stringify(value), output: 
 const packView = (index: SkillPackIndex, keep: (p: SkillPack) => boolean) =>
   new SkillPackIndex(new Map(index.list().filter((p) => !p.pipeline && keep(p)).map((p) => [p.name, p])));
 
-const lastAssistant =(messages: AgentMessage[]): AssistantMessage | undefined =>
-  [...messages].reverse().find((m): m is AssistantMessage => (m as { role?: string }).role === "assistant");
+const lastAssistant = (messages: AgentMessage[]): AssistantMessage | undefined => messages.findLast(isAnswer);
+
+/** The result of a call that was cut off and may not be made again. */
+const UNKNOWN_OUTCOME =
+  "Nobody knows whether this call ran: the bot was restarted before its result was stored. It was not made again. Check what it changed before you rely on it, and call it again only if that shows that it did not run.";
+/** As pi answers the calls of a message that hit the output limit. */
+const cutOff = (name: string) => `Tool call "${name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`;
 
 /** The model's budget was used up before it answered anything, so another model can take the run from the start. */
 class BudgetExceededError extends RunError {}
@@ -92,6 +100,9 @@ class BudgetExceededError extends RunError {}
  * validates. If the investigation ends without one, or a budget runs out, the last turn has `submit_output` as its
  * only tool. One invalid call gets its errors back to fix; a second, or no call at all, fails the run.
  * A run takes its model from `input.chain`; without one, a job run (routine) from `job`, every other from `agent`.
+ *
+ * With `ctx.journal` each message is stored before anything follows from it, and with its `before` the run goes on from
+ * there: on the same model if it can, with the prompt and tool definitions of that time, its budgets as they were left.
  */
 export class PiAgentRunner implements AgentRunner {
   /** What every non-job run sees; it depends only on startup config, so it is built once. */
@@ -120,25 +131,30 @@ export class PiAgentRunner implements AgentRunner {
     }
     const tried: LlmModel[] = [];
     let budgetError: BudgetExceededError | undefined;
+    // Without a step it was lost right after it had started over: it begins, in the time that is left.
+    let before = ctx.journal?.before?.steps.length ? ctx.journal.before : undefined;
+    const first = before && modelOf(before.steps);
     for (;;) {
-      const picked = o.llmModels.policy.pick(chain, { vision: !!images, skip: tried });
+      const picked = o.llmModels.policy.pick(chain, { vision: !!images, skip: tried, ...(first && { first }) });
       if (!picked) {
         if (budgetError) throw budgetError;
         const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
         throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
       }
       try {
-        return await this.attempt(input, ctx, chain, picked, images, consult);
+        return await this.attempt(input, ctx, chain, picked, images, consult, before);
       } catch (err) {
         // Past the soft deadline too little time is left to investigate from the start.
         if (!(err instanceof BudgetExceededError) || ctx.signal.aborted || (o.now?.() ?? Date.now()) >= ctx.budget.softDeadline) throw err;
         budgetError = err;
         tried.push(picked.step.model);
+        await ctx.journal?.restart();
+        before = undefined;
       }
     }
   }
 
-  /** The run on one model, from the start. */
+  /** The run on one model, from the start or from where `before` ends. */
   private async attempt(
     input: RunInput,
     ctx: RunContext,
@@ -146,8 +162,10 @@ export class PiAgentRunner implements AgentRunner {
     { step, lease }: NonNullable<ReturnType<ModelPolicy["pick"]>>,
     images: RunInput["images"],
     consult: RunConsult | undefined,
+    before: Transcript | undefined,
   ): Promise<RunOutcome> {
     const { o } = this;
+    const { journal } = ctx;
     const now = () => o.now?.() ?? Date.now();
     const usage = {
       inputTokens: 0,
@@ -209,8 +227,11 @@ export class PiAgentRunner implements AgentRunner {
     const taken = new Set(shared.map((t) => t.name));
     // A run's own tool never shadows a shared one: two tools with one name would leave the guard unable to tell them apart.
     // `runTools` and peer tools are built from the run's soft deadline, so a run scoped tool stays inside its budget.
-    const runTools = input.runTools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
-    const peerToolList = consult?.tools?.({ softDeadline: ctx.budget.softDeadline }) ?? [];
+    /** The latest answer's calls, by where the log has them. */
+    const callIds = new Map<string, string>();
+    const part: RunPart = { softDeadline: ctx.budget.softDeadline, ...(before && { earlier: earlierCalls(before.steps) }), ...(journal && { runCall: (id) => callIds.get(id) }) };
+    const runTools = input.runTools?.(part) ?? [];
+    const peerToolList = consult?.tools?.(part) ?? [];
     const own = [...(input.tools ?? []), ...runTools, ...peerToolList].filter((t) => {
       if (!taken.has(t.name)) {
         taken.add(t.name);
@@ -219,7 +240,8 @@ export class PiAgentRunner implements AgentRunner {
       o.log?.warn({ runId: ctx.runId, tool: t.name }, "run tool dropped: the name is taken");
       return false;
     });
-    const tools = [...shared, ...own];
+    const transcript = before && [before.system, ...before.steps.map((s) => s.message)];
+    const tools = transcript ? asDeclared(getCurrentTools(transcript), [...shared, ...own]) : [...shared, ...own];
     const names = new Set(tools.map((t) => t.name));
     const peerToolNames = new Set(peerToolList.map((t) => t.name));
     const guard: ToolGuard = async (call) => {
@@ -229,9 +251,12 @@ export class PiAgentRunner implements AgentRunner {
     const budget = ctx.budget;
     const fits = (messages: AgentMessage[]) => compactToBudget(messages, { maxTokens: budget.maxInputTokens, charsPerToken: o.charsPerToken }).fits;
 
-    let phase: "investigate" | "final" = "investigate";
+    /** Set once the last turn has begun. */
+    let lastTurn: LastTurn | undefined;
     let wrap: "steps" | "time" | "tokens" | undefined;
     let answered = false;
+    /** The model has answered here: `answered` is also set by answers from before the run went on. */
+    let heard = false;
     let streamed = "";
     // Effort of the request being made; the stream wrapper adds that effort's effortBody.
     let effortNow: Effort | undefined = step.effort;
@@ -240,16 +265,34 @@ export class PiAgentRunner implements AgentRunner {
     // The run's span (the RunManager's invoke_agent) is active here; tool spans hang off it, next to the chat spans.
     const toolSpans = new ToolSpans({ captureContent, parent: otelContext.active() });
 
+    /** After each turn: true ends the phase it was in. */
+    const turnEnds = (results: readonly ToolResultMessage[], messages: AgentMessage[]): boolean => {
+      if (output || invalidSubmits >= MAX_INVALID_SUBMITS) return true;
+      // In the last turn a rejected submit_output still gets its retry; anything else ends the run.
+      if (lastTurn) return ctx.signal.aborted || !(submit && results.some((r) => r.toolName === SUBMIT_TOOL));
+      if (results.length === 0) return false;
+      stats.steps++;
+      if (stats.steps >= budget.maxSteps) wrap = "steps";
+      else if (now() >= budget.softDeadline) wrap = "time";
+      else if (!fits(messages)) wrap = "tokens";
+      return !!wrap || ctx.signal.aborted;
+    };
+
+    const thinking = before ? thinkingOf(before.steps) : [];
     const initialLevel = thinkingLevel(step.effort);
     const agent = new Agent({
       initialState: {
-        systemPrompt: systemPrompt({
-          botName: o.botName,
-          index,
-          entryPacks: packs,
-          unavailable: o.unavailable?.(input) ?? [],
-          structured: !!submit,
-        }),
+        ...(transcript
+          ? { messages: transcript }
+          : {
+              systemPrompt: systemPrompt({
+                botName: o.botName,
+                index,
+                entryPacks: packs,
+                unavailable: o.unavailable?.(input) ?? [],
+                structured: !!submit,
+              }),
+            }),
         model: step.model,
         tools,
         ...(initialLevel && { thinkingLevel: initialLevel }),
@@ -261,13 +304,14 @@ export class PiAgentRunner implements AgentRunner {
         ...(o.extraBody && { extraBody: o.extraBody }),
         ...(step.effortBody && { effortBody: step.effortBody }),
         effort: () => effortNow,
+        thinking,
         ...(typeof resolvedTemperature === "number" && { temperature: resolvedTemperature }),
         ...(o.sleep && { sleep: o.sleep }),
         onAttemptError: (error, attempt, retrying) => o.log?.warn({ runId: ctx.runId, model: step.model.id, attempt, retrying, error }, "agent llm request failed"),
         // One chat span per gateway request: retries and the tool-less final turn each get their own.
         onAttempt: (attempt, request, options) => {
           const span = startChatSpan({
-            ...agentChatRequest(step.model, request, options, { captureContent, chain, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }),
+            ...agentChatRequest(step.model, request, options, { captureContent, chain, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase: lastTurn ? "final" : "investigate", attempt, ...(images && { images: images.length }) }),
             priced: isPriced(step.model),
           });
           return (msg) => endChatSpan(span, { msg, captureContent });
@@ -283,21 +327,57 @@ export class PiAgentRunner implements AgentRunner {
       }),
       transformContext: async (messages) =>
         compactToBudget(messages, { maxTokens: budget.maxInputTokens, charsPerToken: o.charsPerToken }).messages,
-      finishTurn: (turn) => {
-        if (output || invalidSubmits >= MAX_INVALID_SUBMITS) return { action: "end" };
-        // In the last turn a rejected submit_output still gets its retry; anything else ends the run.
-        if (phase === "final") return submit && turn.toolResults.some((r) => r.toolName === SUBMIT_TOOL) ? undefined : { action: "end" };
-        if (turn.toolResults.length === 0) return undefined;
-        stats.steps++;
-        if (stats.steps >= budget.maxSteps) wrap = "steps";
-        else if (now() >= budget.softDeadline) wrap = "time";
-        else if (!fits(turn.context.messages)) wrap = "tokens";
-        return wrap ? { action: "end" } : undefined;
-      },
+      finishTurn: (turn) => (turnEnds(turn.toolResults, turn.context.messages) ? { action: "end" } : undefined),
     });
 
-    traceToolCalls(agent, toolSpans);
-    agent.subscribe((ev) => {
+    /** The number of the latest step, and the latest answer's calls. */
+    let turn = before?.steps.at(-1)?.turn ?? 0;
+    let calls: ToolCall[] = [];
+    /** Answers with thinking blocks, as far as they are stored. */
+    let thoughts = thinking.length;
+    // After an abort nothing more is stored: pi reports the calls it cut off as failed results, which would look like
+    // answers to them.
+    const store = async (s: Omit<Step, "last">): Promise<string | undefined> => {
+      if (!journal || ctx.signal.aborted) return undefined;
+      const begin = !before && s.turn === 1 && {
+        system: agent.state.messages[0] as Transcript["system"],
+        versions: { model: `${step.model.provider}/${step.model.id}`, ...skills() },
+      };
+      return journal.add({ ...s, ...(lastTurn && { last: lastTurn }) }, { activeMs: now() - (ctx.startedAt ?? now()), ...(begin && { begin }) });
+    };
+    const skills = () => {
+      const version = packsVersion(packs.flatMap((name) => index.get(name) ?? []));
+      return version && { skills: version };
+    };
+    const storeResult = async (call: Pick<ToolCall, "id" | "name">, o: Parameters<typeof resultMessage>[1]): Promise<ToolResultMessage> => {
+      const message = resultMessage(call, o, input.keep?.save(call.id));
+      await store({ message, turn, call: calls.findIndex((c) => c.id === call.id) });
+      return message;
+    };
+    const calledBy = (m: AssistantMessage, id: string | undefined) => {
+      calls = callsOf(m);
+      callIds.clear();
+      if (id) calls.forEach((c, i) => callIds.set(c.id, `${id}:${i}`));
+    };
+    /** An answer, now or before the run went on. */
+    const counted = (m: AssistantMessage) => {
+      const out = m.usage?.output ?? 0;
+      usage.inputTokens += m.usage?.input ?? 0;
+      usage.outputTokens += out;
+      usage.cacheReadTokens += m.usage?.cacheRead ?? 0;
+      usage.cacheWriteTokens += m.usage?.cacheWrite ?? 0;
+      usage.maxResponseOutputTokens = Math.max(usage.maxResponseOutputTokens, out);
+      usage.stopReasons[m.stopReason] = (usage.stopReasons[m.stopReason] ?? 0) + 1;
+      if (stands(m)) answered = true;
+    };
+
+    const listeners: ((ev: AgentEvent) => Promise<void> | void)[] = [];
+    const on = (listener: (ev: AgentEvent) => Promise<void> | void) => {
+      listeners.push(listener);
+      agent.subscribe(listener);
+    };
+    traceToolCalls({ subscribe: on }, toolSpans);
+    on(async (ev) => {
       switch (ev.type) {
         case "tool_execution_start":
           stats.toolCalls++;
@@ -319,31 +399,100 @@ export class PiAgentRunner implements AgentRunner {
             output: output.length > OBSERVED_OUTPUT_CHARS ? `${output.slice(0, OBSERVED_OUTPUT_CHARS)}…` : output,
             ...(ev.durationMs !== undefined && { durationMs: ev.durationMs }),
           });
+          await storeResult({ id: ev.toolCallId, name: ev.toolName }, ev);
           break;
         }
         case "message_update":
           // Only the final turn streams: an investigation turn's text is either commentary before tool calls or a
           // draft the final turn rewrites, and which one is only known once the turn ends.
-          if (phase === "final" && !submit && ev.assistantMessageEvent.type === "text_delta") {
+          if (lastTurn && !submit && ev.assistantMessageEvent.type === "text_delta") {
             streamed += ev.assistantMessageEvent.delta;
             ctx.observer.delta?.(ev.assistantMessageEvent.delta);
           }
           break;
         case "message_end": {
-          const m = ev.message as AssistantMessage;
-          if (m.role !== "assistant") break;
-          const out = m.usage?.output ?? 0;
-          usage.inputTokens += m.usage?.input ?? 0;
-          usage.outputTokens += out;
-          usage.cacheReadTokens += m.usage?.cacheRead ?? 0;
-          usage.cacheWriteTokens += m.usage?.cacheWrite ?? 0;
-          usage.maxResponseOutputTokens = Math.max(usage.maxResponseOutputTokens, out);
-          usage.stopReasons[m.stopReason] = (usage.stopReasons[m.stopReason] ?? 0) + 1;
-          if (m.stopReason !== "error" && m.stopReason !== "aborted") answered = true;
+          const m = ev.message;
+          if (isAnswer(m)) {
+            counted(m);
+            heard ||= stands(m);
+          }
+          // A result is stored as its call ends, before the others of its turn.
+          if (isResult(m) || !stands(m)) break;
+          const blocks = isAnswer(m) && thinking.length > thoughts ? thinking[(thoughts = thinking.length) - 1]!.blocks : undefined;
+          const id = await store({ message: m, turn: ++turn, ...(blocks && { thinking: blocks }) });
+          if (isAnswer(m)) calledBy(m, id);
           break;
         }
       }
     });
+
+    const runCall = (call: ToolCall, assistantMessage: AssistantMessage) =>
+      runToolCall(call, {
+        assistantMessage,
+        tools: agent.state.tools,
+        context: { messages: agent.state.messages, tools: agent.state.tools },
+        signal: ctx.signal,
+        ...(agent.beforeToolCall && { beforeToolCall: agent.beforeToolCall }),
+        ...(agent.afterToolCall && { afterToolCall: agent.afterToolCall }),
+      });
+
+    /** Makes the calls that have no result, as the agent loop would. All results, in the order of the calls. */
+    const finishCalls = async (answer: AssistantMessage, have: readonly Step[]): Promise<ToolResultMessage[]> => {
+      const results = new Map(have.map((s) => [s.call!, s.message as ToolResultMessage]));
+      const emit = async (ev: AgentEvent) => {
+        for (const listener of listeners) await listener(ev);
+      };
+      const toolOf = (c: ToolCall) => agent.state.tools.find((t) => t.name === c.name);
+      const one = async ([i, c]: readonly [number, ToolCall]) => {
+        const refused = (text: string) => ({ result: { content: [{ type: "text" as const, text }], details: undefined }, isError: true });
+        const tool = toolOf(c);
+        await emit({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: c.arguments });
+        const done = answer.stopReason === "length" ? refused(cutOff(c.name)) : tool && !mayRepeat(tool) ? refused(UNKNOWN_OUTCOME) : await runCall(c, answer);
+        await emit({ type: "tool_execution_end", toolCallId: c.id, toolName: c.name, ...done });
+        results.set(i, resultMessage(c, done, undefined));
+      };
+      const missing = [...calls.entries()].filter(([i]) => !results.has(i));
+      if (missing.some(([, c]) => toolOf(c)?.executionMode === "sequential")) for (const m of missing) await one(m);
+      else await Promise.all(missing.map(one));
+      return calls.map((_, i) => results.get(i)!);
+    };
+
+    /** Goes on where the log ends: the calls without a result, then the next request, unless that turn ended its phase. */
+    const goOn = async ({ system, steps }: Transcript): Promise<void> => {
+      const at = steps.findLastIndex((s) => isAnswer(s.message));
+      const answer = steps[at]?.message;
+      const rest = steps.slice(at + 1);
+      if (answer && isAnswer(answer) && rest.every((s) => isResult(s.message))) {
+        if (!calls.length) return;
+        const results = await finishCalls(answer, rest);
+        if (ctx.signal.aborted) return;
+        agent.state.messages = [system, ...steps.slice(0, at + 1).map((s) => s.message), ...results];
+        if (turnEnds(results, agent.state.messages)) return;
+      }
+      await agent.continue();
+    };
+
+    if (before) {
+      input.keep?.restore(notedIn(before.steps));
+      lastTurn = before.steps.at(-1)?.last;
+      if (lastTurn && lastTurn !== "final" && lastTurn !== "submit") wrap = lastTurn;
+      for (const { message: m, id, call, last } of before.steps) {
+        if (isAnswer(m)) {
+          counted(m);
+          calledBy(m, id);
+          if (calls.length && !last) stats.steps++;
+        } else if (isResult(m)) {
+          stats.toolCalls++;
+          if (peerToolNames.has(m.toolName)) stats.peerCalls++;
+          if (m.toolName !== SUBMIT_TOOL) continue;
+          if (m.isError) invalidSubmits++;
+          // It only checks its arguments: again, for the output they are.
+          else await runCall(calls[call!]!, lastAssistant(agent.state.messages)!);
+        }
+      }
+      // The turn it was cut in counts once its calls have ended.
+      if (calls.length && !lastTurn) stats.steps--;
+    }
 
     const onAbort = () => agent.abort();
     if (ctx.signal.aborted) onAbort();
@@ -352,32 +501,39 @@ export class PiAgentRunner implements AgentRunner {
     let failure: string | undefined;
     try {
       if (ctx.signal.aborted) return this.stopped(ctx, stats, undefined);
-      await agent.prompt(
-        userPrompt(runInput, new Date(now())),
-        images?.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType })),
-      );
-      // An accepted submit_output is the result even when the run was aborted just after it.
-      const early = accepted();
-      if (early) {
-        outcome = "success";
-        return { state: "done", ...submitted(early.value), ...stats };
-      }
-      let last = lastAssistant(agent.state.messages);
-      const ended = this.check(last, ctx);
-      if (ended.kind === "aborted") return this.stopped(ctx, stats, undefined);
-      if (ended.kind === "error") {
-        ({ outcome, failure } = ended);
-        throw new (!answered && isBudgetExceeded(ended.message) ? BudgetExceededError : RunError)(ended.message, "model_error", stats);
-      }
-      if (invalidSubmits >= MAX_INVALID_SUBMITS) {
-        outcome = "success";
-        throw new RunError(`${SUBMIT_TOOL} was rejected ${invalidSubmits} times`, "model_error", stats);
-      }
+      let last: AssistantMessage | undefined;
+      let final = lastTurn;
+      if (!final) {
+        if (before) await goOn(before);
+        else {
+          await agent.prompt(
+            userPrompt(runInput, new Date(now())),
+            images?.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType })),
+          );
+        }
+        // An accepted submit_output is the result even when the run was aborted just after it.
+        const early = accepted();
+        if (early) {
+          outcome = "success";
+          return { state: "done", ...submitted(early.value), ...stats };
+        }
+        last = lastAssistant(agent.state.messages);
+        const ended = this.check(last, ctx);
+        if (ended.kind === "aborted") return this.stopped(ctx, stats, undefined);
+        if (ended.kind === "error") {
+          ({ outcome, failure } = ended);
+          throw new (!answered && isBudgetExceeded(ended.message) ? BudgetExceededError : RunError)(ended.message, "model_error", stats);
+        }
+        if (invalidSubmits >= MAX_INVALID_SUBMITS) {
+          outcome = "success";
+          throw new RunError(`${SUBMIT_TOOL} was rejected ${invalidSubmits} times`, "model_error", stats);
+        }
+        final = wrap ?? (submit ? "submit" : stats.toolCalls > 0 && step.finalEffort && step.finalEffort !== step.effort ? "final" : undefined);
+      } else last = before!.steps.findLast((s) => !s.last && isAnswer(s.message))?.message as AssistantMessage | undefined;
 
       // A wrap-up interrupts a turn that was calling tools: its text is commentary, not a draft answer. A structured
       // run's text is never the answer.
       const draft = wrap || submit ? "" : textOf(last);
-      const final = wrap ?? (submit ? "submit" : stats.toolCalls > 0 && step.finalEffort && step.finalEffort !== step.effort ? "final" : undefined);
       if (!final) {
         outcome = "success";
         if (!draft) throw new RunError("the model returned no answer", "model_error", stats);
@@ -385,12 +541,15 @@ export class PiAgentRunner implements AgentRunner {
         return { state: "done", answer: draft, ...stats };
       }
 
-      phase = "final";
-      agent.state.tools = submit ? [submit] : [];
+      const begun = lastTurn && before;
+      lastTurn = final;
+      agent.state.tools = agent.state.tools.filter((t) => submit && t.name === SUBMIT_TOOL);
       effortNow = final === "final" ? step.finalEffort : (step.finalEffort ?? step.effort);
       const finalLevel = thinkingLevel(effortNow);
       if (finalLevel) agent.state.thinkingLevel = finalLevel;
-      await agent.prompt(finalPrompt(final, !!submit));
+      // Its prompt may be missing still: the message that takes the tools away is stored before it.
+      if (begun && begun.steps.at(-1)!.message.role !== "system") await goOn(begun);
+      else await agent.prompt(finalPrompt(final, !!submit));
       last = lastAssistant(agent.state.messages);
       const ended2 = this.check(last, ctx);
       if (submit) {
@@ -436,6 +595,7 @@ export class PiAgentRunner implements AgentRunner {
       outcome = "success";
       throw new RunError("the model returned no answer", "model_error", stats);
     } finally {
+      if (outcome === "success" && !ctx.signal.aborted) await journal?.check?.({ messages: agent.state.messages, thinking });
       if (input.peers) {
         // Whether a peer was offered and whether the model consulted it (observability of the right-time rule).
         const span = trace.getSpan(otelContext.active());
@@ -446,7 +606,7 @@ export class PiAgentRunner implements AgentRunner {
       ctx.signal.removeEventListener("abort", onAbort);
       cleanup();
       if (outcome === "failure") lease.failure(failure);
-      else if (outcome === "success" || answered) lease.success();
+      else if (heard) lease.success();
       else lease.release();
     }
   }

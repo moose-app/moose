@@ -113,6 +113,33 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     expect(p.routed).toEqual([]);
   });
 
+  it("asks the allowlists again before a request that is handled again", async () => {
+    const p = start();
+    await p.mention("Ev1", "1796549900.000001", "slow");
+    await expect.poll(() => p.routed.length).toBe(1);
+    p.lose();
+    const q = start({ allowedUsers: ["U1"] });
+    await idle();
+    await expect.poll(async () => (await posts()).map((x) => x.text)).toEqual([expect.stringContaining("no longer open to you")]);
+    expect(q.routed).toEqual([]);
+  });
+
+  it("asks the allowlists again before the work of a triage command or follow-up that is handled again", async () => {
+    const state = new MemoryTriageState();
+    const p = start({ state, during: (i) => (i.phase === "followup" ? new Promise(() => {}) : Promise.resolve()) });
+    await p.alert("Ev1", ALERT_TS);
+    await idle();
+    await p.mention("Ev2", "1796549900.000001", "why?", ALERT_TS);
+    await expect.poll(async () => (await events()).at(-1)).toMatchObject({ kind: "triage.detached", state: "claimed" });
+    await expect.poll(async () => (await posts()).length).toBe(2);
+    p.lose();
+    // The configuration of the next Pod has another user only.
+    start({ state, allowedUsers: ["U1"] });
+    await idle();
+    await expect.poll(async () => (await posts()).map((x) => x.text)).toContainEqual(expect.stringContaining("no longer open to you"));
+    expect((await posts()).map((x) => x.text).join()).not.toContain("answer to why?");
+  });
+
   it("triages an alert with one reply, edited to the answer, with rating buttons and follow-ups", async () => {
     const p = start();
     await p.alert("Ev1", ALERT_TS);

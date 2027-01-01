@@ -65,6 +65,8 @@ export interface Proposal {
   threadTs?: string | undefined;
   /** The alert the restart is for, checked after it. */
   alert?: AlertRef | undefined;
+  /** The call of a run that proposed it; the same call made again returns this action. */
+  runCall?: string | undefined;
 }
 
 export type Proposed = { ok: true; action: Action; existing: boolean; posting?: boolean } | { ok: false; message: string };
@@ -156,6 +158,7 @@ export class ActionService {
       evidence: (p.evidence ?? []).map((e) => ({ id: e.id, label: redact(e.label).text, ...(e.query && { query: redact(e.query).text }) })) as Json,
       channel: p.channel,
       threadTs: p.threadTs ?? null,
+      runCall: p.runCall ?? null,
     };
     const log = this.o.sessionLog;
     const team = p.threadTs && (await log?.places.team());
@@ -170,6 +173,9 @@ export class ActionService {
       // A freeze holds execution, not the proposal: an exemption needs one to exist.
       if (!decision.allowed && decision.by !== "freeze") return { refused: decision.reason };
       await this.store.lockProposal(tx, fields);
+      // A call made again after a lost Pod returns what it made the first time, whatever its state.
+      const prior = p.runCall ? await this.store.byRunCall(tx, p.runCall) : undefined;
+      if (prior) return { action: prior, existing: true };
       const open = await this.store.open(tx, fields);
       let voided: string | undefined;
       if (open) {

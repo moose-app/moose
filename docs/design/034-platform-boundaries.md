@@ -99,6 +99,18 @@ agents:
 - **An agent with `actions` names its `channels`** for each event that can come from a channel, or the start is refused: a ticket has other readers than the channel. Without `actions`, a missing `channels` means every channel Moose may read (`slack.allowPrivateChannels`).
 - **Subscribed runs have slots of their own,** `agent.concurrency.subscribed` (default 2 per Pod), apart from `total`, as routines have. An alert storm then takes no slot from triage or a question. `maxRunsPerDay` (default 100) limits each agent; a delivery over it ends as dropped and is counted, and the first one of a day is logged as a warning.
 
+**Built:** the section `agents` with its checks (`src/config/agents.ts`). It is **not usable yet**: with any agent in it Moose does not start, until events are handed out. What this section left open:
+
+- `actions` is refused until phase 2, and `agent.concurrency.subscribed` comes with the deliveries.
+- `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route or of one in `a2a.agents`, since all are agents in `run.completed`.
+- `budget.maxSteps` may not exceed `agent.maxSteps`. The check of `budget.wallClockSec` comes with the deliveries, when the source of these runs, and so its limit, is known.
+- `where.agent` may not name what never sends the agent a `run.completed`: the agent itself, triage while it is off, or a route that answers for its asker alone (`ephemeral`, or a server with `auth: requester`).
+- Two entries of one agent that can match the same event have the same `delayMinutes`, since the agent gets that event once.
+- A missing `channels` means every channel; an empty list is refused.
+- A server with `auth: requester` is refused: an event has nobody to sign for.
+- A `where` on `output` must name its `agent`. The configuration is read before the packs, so the field and value are checked at startup after they are loaded (`src/agents/outputs.ts`), once agents can run.
+- `code` and `review` count as provided when a runner in `jobQueue.runners` has that kind, `command` when `sandbox.backend` is set.
+
 ## 4. Events and subscriptions
 
 An entry checks the signature, turns what arrived into an event and stores it. It knows no scenario.
@@ -112,11 +124,20 @@ An entry checks the signature, turns what arrived into an event and stores it. I
 | `job.completed` | the queue | built as `job_done`, to one handler per kind |
 | `run.completed`, `run.rated` | an agent's run, a person's rating | not built; triage tells one observer |
 
+**What `where` may name** is in `src/agents/events.ts` (built). The core defines it, and whoever sends an event maps what it knows onto it:
+
+| Event | Fields |
+|---|---|
+| `alert.posted`, `alert.resolved` | `alert.identity` (`o2`, `text`), `alert.org`, `alert.name`, `alert.priority` |
+| `run.completed` | these, with `request` as a third identity; `agent`, `state` (`done`, `budget_exhausted`), `complete`, `alert.primary`, `output.<field>` |
+
+Values are compared exactly, type included, and a field that the event lacks does not match.
+
 **Handing out.** The transaction that stores an event also stores one delivery per matching agent, in the inbox, with the key `<event>:<agent>`. So each agent gets an event once, also when it is delivered again, and one that fails holds back no other: each delivery has an inbox session of its own, as an alert has today, and is linked to the thread's session. A rolling update may match with old and new definitions; the key still allows one run per agent. **A Pod claims only deliveries of agents that it has loaded,** as the inbox does with kinds of events, so an old Pod leaves those of a new agent alone.
 
 **Several agents on one event** do not know of each other. One may file a ticket and another prepare a fix. When only one of them should act, that is one decision, so it is one agent with both skills. Two things need care:
 
-- **Replies.** At most one agent per event and place has `reply: thread`; startup refuses two whose filters can both match. The others speak through what they do.
+- **Replies.** At most one agent per event and place has `reply: thread`; startup refuses two whose filters can both match. While `triage.enabled`, triage counts as one that replies to `alert.posted` in `triage.channels`. The others speak through what they do.
 - **The same change.** Agents that may want the same ticket share its key by giving it the same `about` (§5). Without that, each has keys of its own.
 
 **`run.completed`** carries agent, run, session, state, the structured output, the event that started the run, and `complete`: false when a source that the run needed could not be read. For an alert it also says whether the alert is the primary of its incident. **Its key names the conclusion, not the firing:** the record and the conclusion's number in it, since an incident's update writes to the same record as the first triage. It is stored in the transaction that stores the result (033 §4, step 6). It is sent once the agent has its final answer, so triage's first look sends none. **Private runs send none** (033 §2).

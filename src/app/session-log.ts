@@ -48,5 +48,6 @@ export function createSessionLog(o: PlacesOptions & {
       wake: (tx, job) => jobEnded(inbox, tx, job),
     },
     onErase: (tx, keys) => late.drop(tx, keys),
+    runs: cfg.sessionLog.runs,
   });
 }
