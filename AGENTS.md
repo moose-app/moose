@@ -158,6 +158,7 @@ b=<branch>
 head=$(gh pr view "$b" --json state,headRefOid --jq 'select(.state == "MERGED").headRefOid')
 if [ -n "$head" ] && [ "$head" = "$(git rev-parse "$b")" ]; then
   git worktree remove <path> &&     # drop this line if the branch has no worktree
+  { [ "$(git branch --show-current)" != "$b" ] || git switch main; } &&
   git branch -D "$b"
   if [ -n "$(git ls-remote --heads origin "$b")" ]; then
     git push --force-with-lease="${b}:${head}" origin ":$b"   # refused if it has newer commits
