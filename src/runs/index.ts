@@ -5,7 +5,7 @@ import type { LlmModels } from "../llm/models.js";
 import { JOB_CALLERS, type Config } from "../config/index.js";
 import type { McpHub } from "../mcp/index.js";
 import type { PeerConsult } from "../peers/contract.js";
-import { EXEC_TOOL, skillExecTool, type SkillExecutor } from "../sandbox/index.js";
+import { EXEC_TOOL, RunFiles, skillExecTool, withSaveAs, type SkillExecutor } from "../sandbox/index.js";
 import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../skillpacks/index.js";
 import { RunManager, type SessionLock } from "./manager.js";
 import { PiAgentRunner } from "./pi-runner.js";
@@ -73,11 +73,15 @@ export function createRunManager(
   const tools =
     mcp || exec || typeof deps.tools === "function"
       ? async ({ packs, input, signal, onEnd }: { packs: readonly string[]; input: RunInput; signal: AbortSignal; onEnd: (f: () => unknown) => void }) => {
-          const run = exec && skillExecTool(exec, packs, a.toolOutputChars);
+          // sandbox.dataFiles (034 §6), only where a command can read them; one set per run.
+          const files = exec && cfg.sandbox.dataFiles && exec.runnable(packs).length ? new RunFiles(input.event) : undefined;
+          const run = exec && skillExecTool(exec, packs, a.toolOutputChars, files);
           // The run's own view of the MCP servers (o2Gateway.auth user: the page org's, as the user), closed with it.
           const servers = await mcp?.forRun(input.mcp, signal);
           if (servers) onEnd(servers.close);
-          return [...(servers?.tools ?? []), ...((typeof deps.tools === "function" ? deps.tools(input) : deps.tools) ?? []), ...(run ? [run] : [])];
+          // MCP tools only read (McpHub), so only they may save.
+          const read = servers?.tools ?? [];
+          return [...(files ? read.map((t) => withSaveAs(t, files)) : read), ...((typeof deps.tools === "function" ? deps.tools(input) : deps.tools) ?? []), ...(run ? [run] : [])];
         }
       : deps.tools;
   const checks: ToolGuard[] = [

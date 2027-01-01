@@ -31,6 +31,15 @@ Every execution passes the sandbox guard first (`src/guardrails/sandbox.ts`), in
 
 Each execution, refused or not, writes one `sandbox_exec` audit log line with the pack, tool, declared hosts and credential names, the outcome (a refusal's rule or error code), exit code, duration and the wait for a slot (`queueMs`, `busyRetries`; also `moose.sandbox.queue_ms` / `busy_retries` on the `execute_tool` span), never arguments, input, output or the refusal's text. A run gets the `run_skill_command` tool only when the backend is `local` and one of its packs declares tools. A non-zero exit is returned as an answer (`[exit code 1]`); only a timeout or a signal is a tool error. Its output is redacted and cut at `agent.toolOutputChars`. The executor is created when agent runs start.
 
+### Data files
+
+With `sandbox.dataFiles: true` (needs `backend: local`; off by default), a run whose packs can run something has its data passed to commands by code, not through the model ([docs/design/034](design/034-platform-boundaries.md) §6):
+
+- Every MCP tool takes `save_as`, a file name. The whole result is redacted and kept, not cut at `agent.toolOutputChars`, as JSON `{tool, args, time, result}`; `args` are those that ran. The model gets the name, size and first lines.
+- `run_skill_command` takes `files`, a list of those names; the command finds them in `/work`.
+- The files of one command are at most 4 MiB together, those of one run 16 MiB. Over that is an error, never a shorter file. They are in the Pod's memory and go with the run.
+- The executor must accept a request body of that size: upgrade the executor image along with Moose.
+
 ## Team agents (A2A)
 
 With `a2a.agents` configured, an agent run can ask another team's agent directly ([docs/design/031-direct-a2a.md](design/031-direct-a2a.md)). Moose makes every call over A2A 1.0 (JSON-RPC over HTTPS; plain HTTP only inside the cluster or on the same host): the agent needs no address, key or port of Moose's, and there is no route for it on the relay port. Agent cards are not read: each agent's `description` and `notFor` are reviewed text from the configuration.

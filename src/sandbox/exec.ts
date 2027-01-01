@@ -7,6 +7,7 @@ import { checkExec, execDecision } from "../guardrails/sandbox.js";
 import { SPAN_ATTRIBUTES } from "../agent/executed.js";
 import { boundedOutput, isObj } from "../guardrails/tools.js";
 import type { SkillPack, SkillPackIndex } from "../skillpacks/index.js";
+import type { RunFiles } from "./files.js";
 import { SandboxError, type ExecEntry, type ExecResult, type Sandbox, type SlotWait } from "./types.js";
 
 export const EXEC_TOOL = "run_skill_command";
@@ -124,9 +125,9 @@ export class SkillExecutor {
 /**
  * `run_skill_command` for one run: runs a command that one of the run's skill packs (`packs`) declares, in the
  * execution sandbox; the pack's declaration, not the model, sets network, credentials and limits. Undefined when
- * none of the packs can run anything, so the tool is not offered.
+ * none of the packs can run anything, so the tool is not offered. With `runFiles`, the run's data files go along.
  */
-export function skillExecTool(executor: SkillExecutor, packs: readonly string[], outputChars: number): AgentTool<any> | undefined {
+export function skillExecTool(executor: SkillExecutor, packs: readonly string[], outputChars: number, runFiles?: RunFiles): AgentTool<any> | undefined {
   const runnable = executor.runnable(packs);
   if (runnable.length === 0) return undefined;
   const listed = runnable.map((p) => `${p.name} (${p.sandbox!.tools.join(", ")})`);
@@ -134,6 +135,7 @@ export function skillExecTool(executor: SkillExecutor, packs: readonly string[],
     pack: str({ description: "Skill pack whose instructions call for the command" }),
     argv: arr(str(), { minItems: 1, description: "Command and arguments; argv[0] is one of the pack's tools" }),
     stdin: opt(str({ description: "Standard input" })),
+    ...(runFiles && { files: opt(arr(str(), { description: "Names given to save_as; the command finds the files in its working directory, /work" })) }),
   });
   const tool: AgentTool<typeof params> = {
     name: EXEC_TOOL,
@@ -143,10 +145,13 @@ export function skillExecTool(executor: SkillExecutor, packs: readonly string[],
       `Packs and their commands: ${listed.join("; ")}. Only the hosts and credentials the pack declares are reachable.`,
     parameters: params,
     executionMode: "sequential",
-    execute: async (toolCallId, { pack, argv, stdin }, signal) => {
+    execute: async (toolCallId, { pack, argv, stdin, ...rest }, signal) => {
+      const picked = runFiles?.pick((rest as { files?: string[] }).files ?? []);
+      if (picked && !picked.ok) return { content: [{ type: "text", text: picked.reason }], details: undefined, isError: true };
+      const files = picked?.files;
       let r: ExecResult;
       try {
-        r = await executor.exec({ id: `moose/${toolCallId}`, pack, argv, ...(stdin !== undefined && { stdin }) }, { ...(signal && { signal }), packs });
+        r = await executor.exec({ id: `moose/${toolCallId}`, pack, argv, ...(stdin !== undefined && { stdin }), ...(files && { files }) }, { ...(signal && { signal }), packs });
       } catch (err) {
         // The same error result the agent loop makes of a throw, plus the wait for the span (a busy timeout is
         // exactly the call worth finding there). exec() only throws SandboxErrors.

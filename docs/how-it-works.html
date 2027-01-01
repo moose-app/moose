@@ -647,7 +647,7 @@ Answer with what is wrong, the evidence, and what you could not check.</pre>
   credentials:                       <span class="c"># injected by the executor's proxy, never seen by the command</span>
     - { name: STATUS_TOKEN, hosts: [status.example.com], header: Authorization }
   limits: { cpu: 0.5, mem: 256Mi, timeoutSec: 30 }</pre>
-            <p>This also needs <code>executor.enabled: true</code> (which sets <code>sandbox.backend: local</code>), and the credential's value as a file in <code>executor.credentialsSecret</code>, never in <code>moose-secrets</code>. The run gets a <code>run_skill_command</code> tool, called with <code>{ pack, argv, stdin }</code>. A declaration that breaks the rules is dropped at load, and the pack then can't run anything.</p>
+            <p>This also needs <code>executor.enabled: true</code> (which sets <code>sandbox.backend: local</code>), and the credential's value as a file in <code>executor.credentialsSecret</code>, never in <code>moose-secrets</code>. The run gets a <code>run_skill_command</code> tool, called with <code>{ pack, argv, stdin }</code>. With <code>sandbox.dataFiles</code> (off by default) an MCP tool call may name <code>save_as</code>, which keeps its whole redacted result for the run, and the command takes <code>files</code>, found in <code>/work</code>. A declaration that breaks the rules is dropped at load, and the pack then can't run anything.</p>
             <p class="src">Rules: <code>docs/agent-runs.md</code> "Command execution", <code>src/guardrails/sandbox.ts</code>, <code>executor/README.md</code>.</p>
           </li>
 

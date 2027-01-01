@@ -28,6 +28,13 @@ export function spanAttributes(result: unknown): Record<string, number | string 
   return Object.keys(out).length ? out : undefined;
 }
 
+/** Key of a tool result's `details` with the whole result text, there only for a call marked with {@link markFullResult}. */
+export const FULL_RESULT = "mooseFullResult";
+const fullResult = new WeakSet<object>();
+/** `args`: the object the tool's `execute` gets. */
+export const markFullResult = (args: object): void => void fullResult.add(args);
+export const wantsFullResult = (args: unknown): boolean => typeof args === "object" && args !== null && fullResult.has(args);
+
 /** Span attribute of a call whose arguments were repaired before validation. */
 export const ARGS_REPAIRED = "moose.tool.args_repaired";
 // pi gives `prepareArguments` the same object its start event carries, and `execute` only a copy: so not result details.

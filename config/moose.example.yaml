@@ -334,6 +334,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   socket: /run/executor/exec.sock
 #   maxConcurrency: 4             # calls in flight; the executor's EXECUTOR_MAX_CONCURRENCY (the chart sets it)
 #   queueTimeoutSec: 30           # longest wait for a slot, then the call fails as busy (not run)
+#   dataFiles: false              # true (needs backend local): MCP tools take save_as, run_skill_command takes files
 telemetry:               # LLM traces over OTLP/HTTP (OpenObserve, Langfuse, an OTel collector): one trace per
   #                      # request, one span per LLM call with model, tokens, latency, retries. Off unless
   #                      # OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT) is set; auth via
