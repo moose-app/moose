@@ -7,7 +7,7 @@ there is no `stop` command.
 
 | Level | Stops |
 |---|---|
-| `actions` (default) | production actions |
+| `actions` (default) | production actions, those the bot runs included |
 | `writes` | production actions and every other write |
 
 Queries, triage, Slack replies (routines' Slack reports included) and replies to GitLab comments go on at both levels.
@@ -19,13 +19,14 @@ field it sets:** a knowledge base write names no cluster, so `stop writes cluste
 
 Values are compared as written. A stop with an unknown value is recorded anyway, and the reply, the announcement and
 the API's `warning` name it and up to 20 known ones. They also say when a `stop actions` names `kb`, `ticket`, `page` or
-`code`, which only `stop writes` covers.
+`code`, which only `stop writes` covers, and when it may cover a type the bot runs: of those it holds only the production
+actions.
 
 | Field | Known values | Not checked when |
 |---|---|---|
 | `cluster` | `actions.clusters`, where actions run | `actions.clusters` is empty |
 | `service` | the service catalog's names | no catalog is loaded |
-| `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code` | |
+| `action` | `restart_deployment`, `kb`, `ticket`, `page`, `code`, and the name of a registered action type | |
 
 The writes behind the `writes` level today, by action type:
 

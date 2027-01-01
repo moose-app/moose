@@ -490,6 +490,21 @@ export function createSlack(
     );
   });
 
+  // A thumbs-up or check-mark on an approval card (docs/actions.md). Code finds the card; other messages are ignored.
+  // Listened for only when an action type takes reactions: each one costs a route and a span with its user.
+  const takeReactions = () =>
+    app.event("reaction_added", async ({ event }) => {
+      const { user, reaction, item } = event;
+      if (item.type !== "message" || !/^(\+1|thumbsup|white_check_mark)(::skin-tone-[2-6])?$/.test(reaction)) return;
+      if (!authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, item.channel, user).ok) return;
+      await inflight.track(
+        router.handleAction("action:reaction", item.ts, { id: user }, item.channel).then(
+          () => {},
+          (err) => log.error({ err, channel: item.channel, user }, "reaction not handled"),
+        ),
+      );
+    });
+
   /** The allowlists may have changed since the request. */
   const stillAllowed = (channel: string, user: string, dm: boolean | undefined) =>
     authorize({ allowedChannels: dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user).ok;
@@ -515,6 +530,7 @@ export function createSlack(
   return {
     app,
     notifier,
+    takeReactions,
     /**
      * Starts receiving. Socket mode does not wait for Slack: the connection is retried in the background (a Slack
      * outage must not hold up the process or the O2 entry), and `fatal` is called if Slack refuses the app token.
