@@ -28,8 +28,8 @@ node dist-runner/runner/main.js workspace-sync /etc/moose-workspace/config.yaml
   as user 65532.
 - **Root file system read-only,** no service account token, no capabilities. `/tmp` is a small `emptyDir`, the scratch
   directory one with a size limit: at most 1 GB for each of 8 triages, and for most far less.
-- **Ready** when the sync has fetched every repository lately: the file `<mirrors>/.synced` is touched after each round
-  without a failure.
+- **Ready** when the sync has fetched every repository lately: the file `<mirrors>/.synced` is touched after a sync while
+  the latest one of every repository was good.
 - **Egress:** DNS, the Git host and Moose's relay, which the containers of a Pod share. No ingress.
 - **The edge in front of Moose's relay** has to let the executor's address in on `/runners/v1/calls/`, and hold a
   request for at least 30 s.

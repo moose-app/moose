@@ -161,14 +161,18 @@ export function createWorkspace(o: WorkspaceOptions) {
       const commit = await commitOf(repo, id, signal);
       if (commit) return commit;
     }
-    if (/^[0-9a-f]{7,40}$/i.test(tag)) {
+    // Images are often named after the commit that they are built from: `2242f6b0`, `main-2242f6b0`, `2242f6b0-1507`
+    // with a pipeline's number, `v1.2.0-4-g2242f6b0` as `git describe` has it.
+    const ids: string[] = [];
+    for (const part of tag.toLowerCase().split(/[-_.+]/)) {
+      const hex = /^g?([0-9a-f]{7,40})$/.exec(part)?.[1];
       // Not `rev-parse <hex>`: a branch may have that name.
-      const ids = (await run(repo, ["rev-parse", `--disambiguate=${tag.toLowerCase()}`], { signal })).toString("utf8").split("\n").filter(Boolean);
-      const types = ids.length ? (await run(repo, ["cat-file", "--batch-check=%(objecttype)"], { signal, input: `${ids.join("\n")}\n` })).toString("utf8").split("\n") : [];
-      const commits = ids.filter((_, i) => types[i] === "commit");
-      if (commits.length === 1) return commits[0]!;
-      if (commits.length > 1) throw new CallFailed("no_version", `${tag} begins the ids of ${commits.length} commits of ${repo}`);
+      if (hex) ids.push(...(await run(repo, ["rev-parse", `--disambiguate=${hex}`], { signal })).toString("utf8").split("\n").filter(Boolean));
     }
+    const types = ids.length ? (await run(repo, ["cat-file", "--batch-check=%(objecttype)"], { signal, input: `${ids.join("\n")}\n` })).toString("utf8").split("\n") : [];
+    const commits = [...new Set(ids.filter((_, i) => types[i] === "commit"))];
+    if (commits.length === 1) return commits[0]!;
+    if (commits.length > 1) throw new CallFailed("no_version", `${tag} may mean ${commits.length} commits of ${repo}`);
     const newest = (await run(repo, ["for-each-ref", "--sort=-creatordate", "--count=5", "--format=%(refname:strip=2)", "refs/tags/"], { signal })).toString("utf8").split("\n").filter(Boolean);
     throw new CallFailed("no_version", `${repo} has no tag or commit ${tag} as of ${state.syncedAt}; ${newest.length ? `its newest tags: ${newest.join(", ")}` : "it has no tags"}`);
   }

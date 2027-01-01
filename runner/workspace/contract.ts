@@ -80,8 +80,8 @@ export interface RawCommit {
 export interface WorkspaceOps {
   /**
    * `version` absent: the one of `allowed.versions`, or the branch as it stood at `allowed.at`; several or none and no
-   * `at`: `pick_version`, naming them. Otherwise the tag of exactly that name, then with or without a leading `v`, or 7
-   * to 40 hex digits as a commit that the mirror has; "default" is the default branch. Only tags, never an expression.
+   * `at`: `pick_version`, naming them. Otherwise the tag of exactly that name, then with or without a leading `v`, then
+   * the one commit that a part of it names, 7 to 40 hex digits between `-`, `_`, `.` or `+`; "default" is the default branch. Only tags, never an expression.
    */
   "/resolve": { req: { repo: AllowedRepo; version?: string }; res: Resolved };
   /**

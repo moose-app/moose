@@ -169,6 +169,14 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
       expect(await code(version("0000000"))).toBe("no_version");
     });
 
+    it("finds the commit in the name of an image that was built from it, and a tag before that", async () => {
+      const short = ids.second!.slice(0, 8);
+      for (const v of [`main-${short}`, `${short}-144357`, `test-${short}-144357`, `v1.2.0-4-g${short}`, `V9.9.9_${short.toUpperCase()}`, `v9.9.9-${ids.second}@sha256:${"a".repeat(64)}`]) expect(await version(v), v).toEqual({ commit: ids.second, version: v });
+      await expect(version(`${ids.first!.slice(0, 8)}-${short}`)).rejects.toThrow(/may mean 2 commits/);
+      expect(await code(version("main-144357"))).toBe("no_version");
+      expect(await version("1.0.0")).toMatchObject({ commit: ids.first });
+    });
+
     it("names the newest tags for one that it lacks, and takes nothing that is an expression", async () => {
       await expect(version("9.9.9")).rejects.toThrow(/no tag or commit 9\.9\.9 as of 2026-03-05.*v2\.0\.0/);
       for (const v of ["main", "side", "HEAD"]) expect(await code(version(v)), v).toBe("no_version");
