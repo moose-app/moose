@@ -25,6 +25,32 @@ jobs:
         with:
           fail-on-severity: high
 
+  # Known vulnerabilities in every lock file of the repository, dev dependencies included. Trivy runs from the
+  # release binary checked against its SHA-256, not through an action (see CVE-2026-33634 / GHSA-69fq-xp46-6x23).
+  trivy-deps:
+    name: trivy dependencies
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install trivy
+        env:
+          VERSION: 0.77.0
+          SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 # trivy_0.77.0_checksums.txt
+        run: |
+          file="trivy_${VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/$file" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/${file}"
+          echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP" trivy
+      - name: report all findings
+        run: '"$RUNNER_TEMP/trivy" fs --scanners vuln --include-dev-deps .'
+      - name: fail on fixable HIGH and CRITICAL
+        run: '"$RUNNER_TEMP/trivy" fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .'
+
   # Static analysis of the workflows themselves (injection, excessive permissions, unpinned actions).
   zizmor:
     name: zizmor
