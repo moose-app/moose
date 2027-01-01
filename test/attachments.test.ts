@@ -211,31 +211,107 @@ render();
 
 // ---- Slack download --------------------------------------------------------------------------------------
 
-describe("extract on large, malformed input", () => {
-  const many = (unit: string, size = 100_000) => unit.repeat(Math.ceil(size / unit.length));
-  const quick = async (work: () => unknown) => {
+// The bounds are far above what one pass takes (under a second) and below what rescanning takes, so a slow CI runner
+// neither fails these nor hides a regression.
+describe("extract on large, malformed input", { timeout: 60_000 }, () => {
+  const many = (unit: string, size = 500_000) => unit.repeat(Math.ceil(size / unit.length));
+  const script = (body: string, attrs = "") => `<script${attrs}>${body}</script>`;
+  const pad = "x".repeat(200);
+  const quick = async <T>(work: () => T | Promise<T>): Promise<T> => {
     const from = performance.now();
-    await work();
-    expect(performance.now() - from).toBeLessThan(2000);
+    const result = await work();
+    expect(performance.now() - from).toBeLessThan(10_000);
+    return result;
+  };
+  const read = async (html: string, maxChars = limits.maxChars) => {
+    const r = await quick(() => extract(Buffer.from(html), "x.html", "text/html", { maxChars }));
+    return { ...r, text: r.sections.map((s) => s.text).join("\n") };
   };
 
+  // [name, HTML, what the page text starts with]. Unterminated markup stays text; so does an unclosed element's content.
   it.each([
-    ...["<", "<!--", "<script", "<style", "<br", "<thead", "<script ", "<thead></thead><th "].map((u) => [u, many(u)]),
-    ["unclosed <th", `<thead>${many("<th")}</thead>`],
-    ["unfinished end tags", `<script>${many("</script ")}`],
-    ["blank lines in a script", `<script>${many("\n")}</script>`],
-    ["unterminated /*", `<script>${many(";const a=[/*", 1_000_000)}</script>`],
-    ["endless //", `<script>${many(";const a=[//")}</script>`],
-  ])("reads HTML in one pass: %s", async (_, html) => {
-    await quick(() => extract(Buffer.from(html!), "x.html", "text/html", limits));
+    ["<", many("<"), "<<<<"],
+    ["<!--", many("<!--"), "<!--<!--"],
+    ["<script", many("<script"), "<script<script"],
+    ["<style", many("<style"), "<style<style"],
+    ["<br", many("<br"), "<br<br"],
+    ["<thead", many("<thead"), "<thead<thead"],
+    ["<script ", many("<script "), "<script <script"],
+    ["<th after a header", many("<thead></thead><th "), "<th"],
+    ["unclosed <th", `<thead>${many("<th")}</thead>`, ""],
+    ["unfinished end tags", `<script>${many("</script ")}`, "</script </script"],
+    ["blank lines in a script", script(many("\n")), ""],
+    ["unterminated /*", `<script>${many(";const a=[/*", 1_000_000)}</script>`, ""],
+    ["endless //", script(many(";const a=[//")), ""],
+    ["one long string after many failed reads", script(`${many(";const a=[/*\n")}*/"${"y".repeat(500_000)}"x`), ""],
+  ])("reads HTML in one pass: %s", async (_, html, start) => {
+    const { text } = await read(html);
+    expect(text.slice(0, start.length)).toBe(start);
+    if (!start) expect(text).toBe("");
   });
 
   it("reads slide XML and PDF lines in one pass", async () => {
     const zip = new JSZip();
-    zip.file("ppt/slides/slide1.xml", many("<a:t "));
+    zip.file("ppt/slides/slide1.xml", `<a:t>kept</a:t>${many("<a:t ")}`);
     const deck = await zip.generateAsync({ type: "nodebuffer" });
-    await quick(() => extract(deck, "d.pptx", undefined, limits));
-    await quick(() => cleanPages([`${many(".")}x`]));
+    const r = await quick(() => extract(deck, "d.pptx", undefined, limits));
+    expect(r.sections.map((s) => s.text)).toEqual(["kept"]);
+    const line = `${many(".")}x`;
+    expect(await quick(() => cleanPages([line]))).toEqual([line]);
+  });
+
+  it("stops rendering data at the character limit", async () => {
+    let data = `[${many("1,", 400_000)}]`;
+    for (let i = 0; i < 38; i++) data = `{title:"${"L".repeat(80)}",c:${data}}`;
+    const r = await read(script(`const D=${data};`));
+    expect(r.truncated).toBe(true);
+    expect(r.sections[0]!.title).toMatch(/^Data: D/);
+    expect(r.sections.reduce((n, s) => n + s.text.length, 0)).toBeLessThanOrEqual(limits.maxChars);
+    expect(r.text).toContain(`${"L".repeat(80)}: 1\n`);
+  });
+
+  it("labels rows from the first header of their width, without searching every header for every table", async () => {
+    const heads = `${many("<thead></thead>", 900_000)}<thead><th>Device</th><th>Stream</th></thead><thead><th>No</th><th>No</th></thead>`;
+    const r = await read(heads + script(`const D=[${many('[["",""]],', 2_000_000)}[["${pad}","bmc"]]];`));
+    expect(r.text).toContain(`Device: ${pad} | Stream: bmc`);
+  });
+
+  it("does not copy a long column name for an empty cell", async () => {
+    const head = `<thead><th>${"h".repeat(2_000_000)}</th><th>b</th></thead>`;
+    const r = await read(head + script(`const D=[${many('["",""],', 1_500_000)}["","${pad}"]];`), 3_000_000);
+    expect(r.sections.at(-1)).toEqual({ title: "Data: D", text: `b: ${pad}` });
+  });
+
+  it("reads field names from comments with long runs of spaces in one pass", async () => {
+    const r = await read(
+      script(`/* Fields:   n=item     k=metric */\nconst D=[{n:"${pad}",k:"v"}];`) +
+        many(script(`/* Fields: a=b${" ".repeat(1900)}c */`), 10_000_000),
+    );
+    expect(r.text).toContain(`item: ${pad} | metric: v`);
+  });
+
+  it.each([
+    ["a block comment", "/*\nconst x = [`\n*/"],
+    ["a template string", "const help = `\nconst x = [\\`\n`;"],
+    ["an unterminated string", "/*\nconst x = [`\n*/\n/*\nconst y = ['\\\n*/"],
+  ])("reads data after a failed read of a declaration in %s", async (_, bogus) => {
+    const r = await read(script(`${bogus}\nconst ITEMS = ["${pad}"];\nconst MORE = ["second ${pad}"];`));
+    expect(r.text).toContain(`${pad}`);
+    expect(r.text).toContain(`second ${pad}`);
+    expect(r.truncated).toBe(false);
+  });
+
+  it("keeps the rest of the page when a JSON block is nested too deeply, and says something was left out", async () => {
+    const deep = "[".repeat(100_000) + "]".repeat(100_000);
+    const r = await read(`<p>kept</p>${script(deep, ' type="application/json"')}`);
+    expect(r).toMatchObject({ text: "kept", truncated: true });
+  });
+
+  it("leaves out data with more arrays and objects than it will hold, and says so", async () => {
+    const small = script(`const OK=["${pad}"];`);
+    const r = await read(`<p>kept</p>${script(`const D=[${many("[],", 3_100_000)}"${pad}"];`)}${small}`);
+    expect(r.sections.map((s) => s.title)).toEqual(["Page", "Data: OK"]);
+    expect(r.truncated).toBe(true);
   });
 });
 

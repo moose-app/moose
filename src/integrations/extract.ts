@@ -185,11 +185,13 @@ export function htmlToText(html: string): string {
 // from a chat attachment are untrusted.
 
 const MAX_LITERAL_DEPTH = 40;
+// Brackets in the scripts read per file: millions of small arrays exhaust the heap.
+const MAX_CONTAINERS = 1_000_000;
 
 class LiteralError extends Error {}
 
 /** Strict-ish JSON5 subset: objects, arrays, strings, numbers, true/false/null, comments, trailing commas. */
-function parseLiteral(src: string, start: number, read: { to: number; unclosedComment?: boolean }): unknown {
+function parseLiteral(src: string, start: number, read: { to: number; noClose?: number }): unknown {
   let i = start;
   const ws = () => {
     for (;;) {
@@ -197,9 +199,9 @@ function parseLiteral(src: string, start: number, read: { to: number; unclosedCo
       if (src.startsWith("//", i)) while (i < src.length && src[i] !== "\n") i++;
       else if (src.startsWith("/*", i)) {
         // No `*/` after one `/*` means none after a later one: search once.
-        const e = read.unclosedComment ? -1 : src.indexOf("*/", i + 2);
+        const e = i >= (read.noClose ?? Infinity) ? -1 : src.indexOf("*/", i + 2);
         if (e < 0) {
-          read.unclosedComment = true;
+          read.noClose = Math.min(i, read.noClose ?? i);
           throw new LiteralError("unterminated comment");
         }
         i = e + 2;
@@ -296,35 +298,60 @@ function keyAliases(script: string): Record<string, string> {
   const m = /Fields?:\s*([^\n*]*)/.exec(script.slice(0, 2000));
   const out: Record<string, string> = {};
   if (!m) return out;
-  for (const part of m[1]!.trim().split(/\s+(?=[\w$]+=)/)) {
+  // Collapsed first: splitting on `\s+` rescans a run of spaces from each one.
+  for (const part of m[1]!.replace(/\s+/g, " ").trim().split(/ (?=[\w$]+=)/)) {
     const kv = /^([\w$]+)=(.+)$/.exec(part);
     if (kv) out[kv[1]!] = kv[2]!.trim();
   }
   return out;
 }
 
+/** Characters of data still wanted; `cut` once something is left out. */
+interface Room {
+  left: number;
+  cut: boolean;
+}
+
 /**
  * Render nested data as flat, self-describing lines. A leaf record carries the headings of the groups it
  * sits in, so any chunk of the output still says what it belongs to.
  */
-function renderData(v: unknown, alias: Record<string, string>, headers: string[][], trail: string[], out: string[]): void {
+function renderData(v: unknown, alias: Record<string, string>, headers: Map<number, string[]>, path: string, depth: number, out: string[], room: Room): void {
+  // The depth limit is for JSON blocks; a literal that deep is not parsed at all.
+  if (room.left <= 0 || depth > MAX_LITERAL_DEPTH) {
+    room.cut = true;
+    return;
+  }
+  const emit = (line: string) => {
+    out.push(line);
+    room.left -= line.length + 1;
+  };
   if (Array.isArray(v)) {
     // Rows as positional arrays: label the columns from a table header of the same width, if the page has one.
     const w = Array.isArray(v[0]) ? v[0].length : 0;
     if (w >= 2 && v.every((r) => Array.isArray(r) && r.length === w && r.every(isScalar))) {
-      const cols = headers.find((h) => h.length === w);
-      const prefix = trail.length ? `[${trail.join(" > ")}] ` : "";
+      const cols = headers.get(w);
+      const prefix = path ? `[${path}] ` : "";
       for (const r of v as (string | number | boolean)[][]) {
-        out.push(prefix + r.map((c, i) => `${cols?.[i] ?? `Column ${i + 1}`}: ${cleanScalar(c)}`).filter((x) => !x.endsWith(": ")).join(" | "));
+        if (room.left <= 0) {
+          room.cut = true;
+          return;
+        }
+        // An empty cell is dropped before its column name, which may be long, is copied.
+        const cells = r.flatMap((c, i) => {
+          const t = cleanScalar(c);
+          return t ? [`${cols?.[i] ?? `Column ${i + 1}`}: ${t}`] : [];
+        });
+        if (cells.length) emit(prefix + cells.join(" | "));
       }
       return;
     }
-    for (const x of v) renderData(x, alias, headers, trail, out);
+    for (const x of v) renderData(x, alias, headers, path, depth + 1, out, room);
     return;
   }
   if (isScalar(v)) {
     const t = cleanScalar(v);
-    if (t) out.push(trail.length ? `${trail.join(" > ")}: ${t}` : t);
+    if (t) emit(path ? `${path}: ${t}` : t);
     return;
   }
   if (!v || typeof v !== "object") return;
@@ -334,25 +361,38 @@ function renderData(v: unknown, alias: Record<string, string>, headers: string[]
   const line = scalars.map(([k, x]) => `${alias[k] ?? k}: ${cleanScalar(x as string)}`).join(" | ");
   const labelKey = LABEL_KEYS.find((k) => typeof (v as Record<string, unknown>)[k] === "string" && (v as Record<string, string>)[k]);
   const label = labelKey ? cleanScalar((v as Record<string, string>)[labelKey]!) : undefined;
-  const prefix = trail.length ? `[${trail.join(" > ")}] ` : "";
-  if (line) out.push(prefix + line);
-  const next = nested.length && label ? [...trail, label.slice(0, 80)] : trail;
-  for (const [, x] of nested) renderData(x, alias, headers, next, out);
+  if (line) emit(path ? `[${path}] ${line}` : line);
+  const head = label?.slice(0, 80);
+  const next = nested.length && head ? (path ? `${path} > ${head}` : head) : path;
+  for (const [, x] of nested) renderData(x, alias, headers, next, depth + 1, out, room);
 }
 
 /** Data literals assigned in inline scripts (`const ITEMS = [...]`) and JSON data blocks, as text. */
-export function scriptDataSections(html: string): ExtractedSection[] {
+export function scriptDataSections(html: string, maxChars: number): { sections: ExtractedSection[]; cut: boolean } {
   const out: ExtractedSection[] = [];
+  const room: Room = { left: maxChars, cut: false };
+  let containers = MAX_CONTAINERS;
   // Column names for positional rows: the <th> cells of every table header in the static markup.
   const markup = replaceBlocks(html, /<(script)/gi, "");
   // `[^>]*$` takes the rest when no `>` follows, once.
-  const headers = [...blocks(markup, /<(thead)/gi)].map((t) =>
-    [...blocks(t.inner, /<(th)\b(?:[^>]*>|[^>]*$)/gi)].map((c) => htmlToText(c.inner).replace(/\s+/g, " ").trim()),
-  );
+  // The first header of each width.
+  const headers = new Map<number, string[]>();
+  for (const t of blocks(markup, /<(thead)/gi)) {
+    const cols = [...blocks(t.inner, /<(th)\b(?:[^>]*>|[^>]*$)/gi)].map((c) => htmlToText(c.inner).replace(/\s+/g, " ").trim());
+    if (!headers.has(cols.length)) headers.set(cols.length, cols);
+  }
   for (const m of blocks(html, /<(script)\b(?:([^>]*)>|[^>]*$)/gi)) {
     const attrs = m.open[2] ?? "";
     const body = m.inner;
     if (/\bsrc\s*=/i.test(attrs) || body.length < 200) continue;
+    const bracket = /[[{]/g;
+    let brackets = 0;
+    while (brackets <= containers && bracket.test(body)) brackets++;
+    if (brackets > containers) {
+      room.cut = true;
+      continue;
+    }
+    containers -= brackets;
     const alias = keyAliases(body);
     const found: { name: string; value: unknown }[] = [];
     if (/type\s*=\s*["']?application\/(?:ld\+)?json/i.test(attrs)) {
@@ -363,26 +403,40 @@ export function scriptDataSections(html: string): ExtractedSection[] {
       }
     } else {
       const read: Parameters<typeof parseLiteral>[2] = { to: 0 };
+      let parsed = 0; // end of the last literal read
+      let failed = 0; // how far failed reads got
+      let spare = 4 * body.length; // for reading inside them again, so the scan stays linear
       // After `^`, `\n` or `;` only space on the same line: `\s*` would rescan a run of blank lines from each one.
       for (const a of body.matchAll(/(?:^|[\n;])[^\S\n]*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?=[[{])/g)) {
         const at = a.index! + a[0].length;
-        // Inside what an earlier literal already read: a string or a comment, and reading it again is quadratic.
-        if (at < read.to) continue;
+        // Inside a literal: a string or a comment.
+        if (at < parsed) continue;
+        // A failed read may have run over real literals, from a stray quote in a comment.
+        const again = at < failed;
+        if (again && spare <= 0) {
+          room.cut = true;
+          continue;
+        }
         try {
           found.push({ name: a[1]!, value: parseLiteral(body, at, read) });
+          parsed = read.to;
         } catch {
           // code, not data (function calls, expressions, ...): skip
+          if (again) spare -= read.to - at;
+          failed = Math.max(failed, read.to);
         }
       }
     }
     for (const { name, value } of found) {
       const lines: string[] = [];
-      renderData(value, alias, headers, [], lines);
+      const before = room.left;
+      renderData(value, alias, headers, "", 0, lines, room);
       const text = lines.join("\n");
       if (text.length >= 200) out.push(...splitText(text, `Data: ${name}`));
+      else room.left = before; // too little to keep
     }
   }
-  return out;
+  return { sections: out, cut: room.cut };
 }
 
 const TOC_LINE = /\.{5}\s*\d+\s*$/; // "Compute Tray ........ 8": a hit on these would outrank the real section
@@ -543,6 +597,7 @@ async function pptxSections(buf: Buffer): Promise<ExtractedSection[]> {
 export async function extract(buf: Buffer, name: string, mimetype: string | undefined, limits: ExtractLimits): Promise<Extracted> {
   const kind = detectKind(name, mimetype);
   let sections: ExtractedSection[];
+  let truncated = false;
   try {
     switch (kind) {
       case "pdf":
@@ -562,7 +617,9 @@ export async function extract(buf: Buffer, name: string, mimetype: string | unde
         break;
       case "html": {
         const html = decodeText(buf);
-        sections = [...splitText(htmlToText(html), "Page"), ...scriptDataSections(html)];
+        const data = scriptDataSections(html, limits.maxChars);
+        sections = [...splitText(htmlToText(html), "Page"), ...data.sections];
+        truncated = data.cut;
         break;
       }
       case "text": {
@@ -584,7 +641,6 @@ export async function extract(buf: Buffer, name: string, mimetype: string | unde
   }
 
   let remaining = limits.maxChars;
-  let truncated = false;
   const kept: ExtractedSection[] = [];
   for (const s of sections) {
     if (remaining <= 0) {
