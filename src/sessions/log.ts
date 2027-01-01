@@ -356,7 +356,7 @@ export class SessionLog {
 
   /** In the transaction that completes an inbox event: what it left open, as when its route may no longer be asked here, nobody goes on with. */
   async done(tx: Tx, event: string): Promise<void> {
-    if (this.runs === "resume") await close(tx, "cancelled", "event_id = $1", [event]);
+    await close(tx, "cancelled", "event_id = $1", [event]);
   }
 
   /** Who may read what a job's end says. Ask before its transaction; `places.known` is what a caller that cannot has. */

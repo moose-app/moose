@@ -376,6 +376,20 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect((await steps()).every((e) => e.replay === null)).toBe(true);
   });
 
+  it.each(["off", "record"] as const)("ends a run that waited as its Pod stopped, when its event is then done without one, with `runs: %s`", async (mode) => {
+    const a = start(() => "hang", { runs: mode, slots: 1 });
+    await a.mention("Ev1", ASK_TS, "ask one");
+    await expect.poll(() => asked.length).toBe(1);
+    await a.mention("Ev2", "1796549900.000002", "ask two");
+    await expect.poll(async () => (await runs()).length).toBe(2);
+    await pods.pop()!.stop(50);
+    expect((await runs())[1]).toMatchObject({ state: "queued" });
+    start(() => says("never asked"), { runs: mode, allowedUsers: ["U1"] });
+    await idle();
+    expect(asked).toHaveLength(1);
+    expect(await sql(url, "SELECT state, ended_at FROM runs")).toEqual([{ state: "cancelled", ended_at: expect.any(Date) }, { state: "cancelled", ended_at: expect.any(Date) }]);
+  });
+
   it("starts again without a message that is too large to store", async () => {
     const big: AgentTool<any> = repeatable({ ...query, execute: async (_id, a: { q: string }) => (ran.push(a.q), { content: [{ type: "text" as const, text: "x ".repeat(200_000) }], details: undefined }) });
     const model: Model = (n) => (n === 0 ? calls(["o2__SearchSQL", { q: "a" }, "c1"]) : says("the answer"));
