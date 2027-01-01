@@ -55,6 +55,8 @@ export interface DurableOptions {
   triage(): TriageService | undefined;
   /** With sessionLog.enabled: messages are written with their events, and what a deletion came after is left out. */
   sessionLog?: SessionLog | undefined;
+  /** As `WorkerOptions.known`. */
+  known?: Set<string>;
   /** With agents: alert posts are handed to those that subscribe to them, `triage` says which posts are alerts. */
   agents?: { deliveries: Pick<AgentDeliveries, "matching" | "mayStore" | "store">; triage: Config["triage"] } | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
@@ -98,6 +100,7 @@ export function createDurableEntries(o: DurableOptions) {
     concurrency: o.concurrency ?? CONCURRENCY,
     // Each event is completed as its run ends: a later one's failure neither repeats it nor is charged to the rest.
     maxEvents: 1,
+    ...(o.known && { known: o.known }),
     ...(o.pollMs !== undefined && { pollMs: o.pollMs }),
     ...(o.leaseMs !== undefined && { leaseMs: o.leaseMs }),
     ...(o.backoffMs && { backoffMs: o.backoffMs }),

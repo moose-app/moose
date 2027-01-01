@@ -66,6 +66,29 @@ describe("inbox worker", () => {
     expect(worker.render()).toContain("moose_inbox_wait_seconds_count 1");
   });
 
+  it("works a session past an event that nobody here handles, but not past another worker's", async () => {
+    const known = new Set<string>();
+    const a = setup({ known });
+    const other = new InboxWorker({ db: a.db, inbox: a.inbox, holder: "w2", log: quiet, settleMs: 0, concurrency: 4, pollMs: 10, known });
+    workers.push(other);
+    const ran: string[] = [];
+    const handler = (slow: number): Handler => ({
+      run: async (b) => {
+        await sleep(slow);
+        ran.push(...b.events.map((e) => e.dedupeKey));
+      },
+    });
+    other.handle("job_done", handler(50));
+    a.worker.handle("message", handler(0));
+    for (const [dedupeKey, kind] of [["1", "timer"], ["2", "job_done"], ["3", "message"]] as const) await a.add("s", { dedupeKey, kind });
+    a.worker.start();
+    await sleep(50);
+    expect(ran).toEqual([]);
+    other.start();
+    await expect.poll(() => ran).toEqual(["2", "3"]);
+    expect((await a.claim())!.events.map((e) => [e.dedupeKey, e.attempts])).toEqual([["1", 1]]);
+  });
+
   it("runs, commits and gives up each event in its own flow, and outlives none", async () => {
     const { add, start, db, inbox } = setup({ settleMs: 50, backoffMs: [] });
     const seen: [string, string | null | undefined][] = [];

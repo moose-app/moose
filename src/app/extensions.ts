@@ -130,7 +130,7 @@ export class Extensions {
     private o: ExtensionsOptions,
   ) {
     // Another team knows an agent's token: whoever shows it here would pass for a caller.
-    this.keys = new Set([...inboundCredentials(o.secrets), ...Object.values(o.secrets.a2aTokens ?? {})]);
+    this.keys = new Set([...inboundCredentials(o.secrets), ...Object.values(o.secrets.a2aTokens ?? {}), ...(o.secrets.sessionLogKey ? [credentialId(o.secrets.sessionLogKey)] : [])]);
   }
 
   /** In order. One that throws fails the start (not once `stop` was called); `stop` then stops those before it. */
