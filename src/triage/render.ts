@@ -195,7 +195,7 @@ export const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*
  * Text the model or the alert wrote, without its secrets. Call it on the raw text, before escaping, cutting or linking.
  * `names` keeps a long alert or rule name. A form feed ends a value before a citation, which is no part of it.
  */
-const clean = (s: string) => redact(s.replace(/\f/g, " ").replace(CITATION, "\f$&"), { names: true }).text.replace(/\f/g, "");
+const clean = (s: string) => redact(s.replace(/\f/g, " ").replace(CITATION, "\f$&"), { names: true, keepUrls: true }).text.replace(/\f/g, "");
 /** {@link clean}ed, cut to `n` characters and escaped. */
 const show = (s: string, n: number) => esc(cut(clean(s), n));
 

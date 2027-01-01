@@ -1760,6 +1760,14 @@ describe("triage redaction", () => {
     return { text: posted[0]!.text, blocks: posted[0]!.blocks };
   };
 
+  it("keeps a long link that the model wrote, and still removes a token inside one", () => {
+    // Random enough for the scan that plain text gets.
+    const query = "q8Zr2LmX9vTn4KbW7yHc1JdF6sGp3aQe0RuY5iOx";
+    const answer = followUp(`see https://logs.example.com/s?q=${query} not https://logs.example.com/s?q=${token}`);
+    expect(sectionText(answer)).toContain(`?q=${query}`);
+    expect(sectionText(answer)).not.toContain(token);
+  });
+
   it("removes a secret from every text a reply shows, and leaves links and rating buttons as code wrote them", () => {
     const render = (secret: string) => {
       const answer = out({
