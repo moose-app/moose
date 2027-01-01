@@ -527,6 +527,27 @@ export function timersContract(make: Make<Timers>) {
       expect((await run((s, tx) => s.pending(tx))).map((t) => t.id)).toEqual([other.id]);
     });
 
+    it("finds a timer by its key, whatever its state", async () => {
+      const { run } = await open(make);
+      const session = randomUUID();
+      const key = randomUUID();
+      const t = timer(session, later(), key);
+      const { id } = await run((s, tx) => s.schedule(tx, t));
+      const found = await run((s, tx) => s.find(tx, key));
+      expect(found).toMatchObject({ id, key, sessionId: session, purpose: "recheck", state: "pending", data: {} });
+      expect(found!.dueAt.getTime()).toBe(t.dueAt.getTime());
+      expect(await run((s, tx) => s.find(tx, randomUUID()))).toBeUndefined();
+      // A copy of the row, not the store's own.
+      found!.state = "cancelled";
+      expect((await run((s, tx) => s.find(tx, key)))!.state).toBe("pending");
+      await run((s, tx) => s.cancel(tx, id));
+      expect(await run((s, tx) => s.find(tx, key))).toMatchObject({ id, state: "cancelled" });
+      const due = randomUUID();
+      await run((s, tx) => s.schedule(tx, timer(randomUUID(), ago(1000), due)));
+      await run((s, tx) => s.fire(tx, 10));
+      expect(await run((s, tx) => s.find(tx, due))).toMatchObject({ key: due, state: "fired" });
+    });
+
     it("leaves a timer pending when the transaction that fired it throws", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.schedule(tx, timer(randomUUID(), ago(1000))));

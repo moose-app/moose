@@ -24,7 +24,29 @@ export interface RunPart {
   earlier?: readonly EarlierCall[];
   /** An id for a call of this run, the same when the call is made again after a lost Pod; undefined when the run does not go on. */
   runCall?: (toolCallId: string) => string | undefined;
+  /** Set while a call of this run may wait (`waits`): by then the run is given up, whatever it waits for. */
+  readonly waitUntil?: Date | undefined;
 }
+
+/** What a call can wait for. */
+export interface WaitFor {
+  kind: "timer" | "action" | "job";
+  id: string;
+  /** When a timer is due, in ISO form. */
+  at?: string;
+}
+
+/** Key of a tool result's `details`: the call has no result yet, and waits for this. */
+const WAITS = "mooseWaits";
+
+/**
+ * What a tool returns when its result comes later (docs/design/033-session-log.md §6). The run then stops, without a
+ * process or a slot, and goes on once all that its calls wait for has ended. The call is made again then: it returns
+ * its result, or waits again. So the tool is `repeatable`, and keys what it creates by `RunPart.runCall`.
+ */
+export const waits = (w: WaitFor) => ({ content: [], details: { [WAITS]: w } });
+
+export const waitOf = (result: unknown): WaitFor | undefined => (result as { details?: { [WAITS]?: WaitFor } } | undefined)?.details?.[WAITS];
 
 const REPEATABLE = Symbol("repeatable");
 

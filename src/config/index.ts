@@ -177,6 +177,9 @@ const fileSchema = z.object({
         // Hosts whose http(s) links may stay in an answer of a route that lists a server with auth "requester". Any
         // other http(s) URL, and any Slack <url|text> link, is replaced with "[link removed]" before posting.
         linkHosts: z.array(z.string().min(1)).default([]),
+        // Its runs may wait, without a process, and go on by themselves: they get the tool `wait`. Needs inbox.slack and
+        // sessionLog.runs resume; not for a route with an answer for the asker alone. Switch it on once every Pod has it.
+        waits: z.boolean().optional(),
         // The action types the route may propose, and who approves each (docs/actions.md). Only the routes `triage` and
         // `action` among the built-in ones take it; an agent route proposes only what is listed here.
         actions: z
@@ -845,6 +848,7 @@ const fileSchema = z.object({
         r.allowedDmUsers.length ||
         r.ephemeral ||
         r.linkHosts.length ||
+        r.waits ||
         (r.actions && !["triage", "action"].includes(name))
       ) {
         ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers (triage and action also actions)" });
@@ -871,6 +875,12 @@ const fileSchema = z.object({
         message: `an agent route listing an MCP server with auth "requester" must set ephemeral: true (or be DM-only: allowedDmUsers set and allowedChannels empty)`,
       });
     }
+  }
+  for (const [name, r] of Object.entries(cfg.routes)) {
+    if (!r.waits || (BUILTIN_ROUTES as readonly string[]).includes(name)) continue;
+    const add = (message: string) => ctx.addIssue({ code: "custom", path: ["routes", name, "waits"], message });
+    if (!cfg.inbox.slack || cfg.sessionLog.runs !== "resume") add("needs inbox.slack and sessionLog.runs: resume: a run that waits goes on from the session log");
+    if (r.ephemeral || r.mcp.some((m) => requesterServers.has(m))) add('not for a route that answers the asker alone (ephemeral, or an MCP server with auth "requester"): its runs are not in the session log');
   }
   // The router's model picks an agent route, so the channel must decide who approves.
   const proposers = Object.entries(cfg.routes).filter(([name, r]) => r.actions && !(BUILTIN_ROUTES as readonly string[]).includes(name));

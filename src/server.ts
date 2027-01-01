@@ -38,7 +38,7 @@ import { createDurableEntries } from "./entries/durable.js";
 import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
-import { CANCEL_USAGE, createCancel } from "./sessions/cancel.js";
+import { CANCEL_USAGE, createCancel, createCancelButton } from "./sessions/cancel.js";
 import { SessionCommands } from "./sessions/commands.js";
 import { createFlows } from "./sessions/flow-command.js";
 import { Places } from "./sessions/places.js";
@@ -47,7 +47,9 @@ import { createSessionLog, jobPlaceOf } from "./app/session-log.js";
 import { runRecords } from "./sessions/log.js";
 import { renderSessionLogMetrics } from "./sessions/metrics.js";
 import { startRetention } from "./sessions/retention.js";
+import { startWaking, woke } from "./sessions/waiting.js";
 import { createTimerWorker, firedElsewhere, TIMER_EVENT, type TimerHandler } from "./timers/index.js";
+import { RUN_TIMER, waitTool } from "./timers/tool.js";
 import { PgTimers } from "./timers/store.js";
 import { createGithubEntry, GITHUB_EVENT, type GithubEntry } from "./entries/github.js";
 import { createGitlabEntry, GITLAB_EVENT, type GitlabEntry } from "./entries/gitlab.js";
@@ -302,6 +304,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const deliveries =
     database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, log });
   if (deliveries) timerHandlers[AGENT_TIMER] = deliveries.delayed;
+  timerHandlers[RUN_TIMER] = (tx, t) => woke(tx, { kind: "timer", id: t.id });
+  /** Has runs that could not go on after a wait look again. */
+  let waking: Poller | undefined;
   let agentWorker: InboxWorker | undefined;
   let agentSweep: Poller | undefined;
 
@@ -488,6 +493,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         log,
         sessionLog,
         ...(agentNames.length && { deliveries }),
+        ...(sessionLog && { waiting: { tool: (part) => waitTool({ db: database!, timers: new PgTimers() }, part), cancel: createCancelButton({ db: database!, sessionLog, cfg, log }) } }),
         ...(artifactFiles && { files: artifactFiles }),
         context: () =>
           llm && {
@@ -602,7 +608,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     relayPort?.drain();
     gitlabPort?.drain();
     githubPort?.drain();
-    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop(), agentSweep?.stop(), flows?.stop());
+    passes.push(githubReconciler?.stop(), reminders?.stop(), gitlabReconciler?.stop(), pipelineWatch?.stop(), reviewWatch?.stop(), ruleReplays?.stop(), agentSweep?.stop(), waking?.stop(), flows?.stop());
     try {
       await slackEntry.stop(); // stop accepting new events
     } catch (err) {
@@ -972,6 +978,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   ruleReplays = ruleTickets?.start();
   durable?.worker.start();
   agentSweep = deliveries?.start();
+  waking = cfg.sessionLog.runs === "resume" && database ? startWaking(database, log) : undefined;
   agentWorker?.start();
   actions?.start();
   followUps = restarts?.followUps?.start();

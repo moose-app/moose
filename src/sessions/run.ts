@@ -6,7 +6,7 @@ import { cause, Withdrawn } from "./cause.js";
 import type { RunSpec, SessionLog } from "./log.js";
 
 export type StartedRun =
-  /** `result` rejects with Withdrawn or Interrupted; then nothing is posted. */
+  /** `result` rejects with Withdrawn, Interrupted or Waiting; then no answer is posted. */
   { ok: true; result: Promise<RunResult>; given?: Json } | Extract<SubmitResult, { ok: false }>;
 
 /** Who is told that the run has ended (src/agents/completed.ts). */
@@ -39,7 +39,7 @@ export async function startRun(o: {
 }): Promise<StartedRun> {
   const { log } = o;
   const event = cause.getStore()?.event && inboxRun.getStore();
-  const logged = o.spec && (await log?.start({ ...o.spec, ...(o.given !== undefined && { given: o.given }), ...(o.input.outputSchema && { outputSchema: o.input.outputSchema }) }));
+  const logged = o.spec && (await log?.start({ ...o.spec, ...(o.given !== undefined && { given: o.given }), ...(o.input.outputSchema && { outputSchema: o.input.outputSchema }) }).catch(fail));
   const was = logged ? logged.given : o.given;
   const given = was !== undefined && { given: was };
   // Either may reach the model: a run that goes on may have nothing stored but what it was given.
@@ -74,6 +74,7 @@ export async function startRun(o: {
   }
   const result = submitted.run.result.then(async (r) => {
     if (stop.signal.aborted || journal?.stopped || (event && r.errorType === "interrupted")) return interrupted();
+    if (logged && r.state === "waiting") throw await log!.wait(logged, r);
     const storing = logged && (await o.end?.storing(r));
     if ((await log?.finish(logged, r, storing)) && storing) o.end!.stored = true;
     return r;

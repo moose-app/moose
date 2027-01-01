@@ -287,7 +287,7 @@ So a read tool's call may name a file: `save_as: "before.json"`. The Runtime sto
 
 **Not built:** keeping a command's output as a file, and keeping files for a run that goes on after a lost Pod: they are in the Pod's memory, and such a run is told to save again.
 
-**Files of a run that goes on** (proposed; build it with 033 step 3, where a run that waited for an approval always goes on without them):
+**Files of a run that goes on** (proposed; a run that has waited always goes on without them):
 
 | | PostgreSQL | Artifact store | Ask the model to save again |
 |---|---|---|---|
@@ -378,7 +378,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 
 - Subscriptions and `run.completed` need the inbox and, for the result's transaction, 033 step 1. Where a run has no such transaction, and for triage, the event is stored after the run (§4), and a Pod lost in between may lose it. That is no worse than the observer.
 - A delivery is an inbox event, so a run it starts has an `origin` and goes on as 033 says.
-- An action or job that a run waits for needs 033 step 3. Nothing here waits: the run ends after proposing, and `job.completed` starts a new one.
+- A run can wait for an action or a job (033 §6). Nothing here does: the run ends after proposing, and `job.completed` starts a new one.
 - Triage is taken apart after 033 step 4, so that its state moves once. **That step is what phase 4 waits for.** If it is late, phases 5 and 6 go first; triage is not moved without it.
 - `origin` names one run, so that it is not run twice; `flow_id` joins many. The event has both.
 

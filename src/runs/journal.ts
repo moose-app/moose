@@ -32,6 +32,8 @@ export interface Transcript {
   steps: StoredStep[];
   /** The time it had used. */
   activeMs: number;
+  /** `Beginning.versions`, as they were then. */
+  versions: Record<string, string>;
 }
 
 /** What is stored with a run's first step. */
@@ -44,6 +46,10 @@ export interface Beginning {
 export interface RunJournal {
   /** Set when the run goes on, else it begins. */
   readonly before?: Transcript;
+  /** As `RunPart.waitUntil`. */
+  readonly waitUntil?: Date | undefined;
+  /** It has waited: it goes on only with what it had then, so not counting what was gone before (`without`). */
+  readonly waited?: { readonly without: readonly string[] };
   /**
    * Stores a step; nothing may follow from it before this resolves. Never rejects: when the run is no longer this
    * Pod's, or is not to go on, the run's signal aborts. The step's id, if it was stored.

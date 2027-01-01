@@ -31,6 +31,7 @@ Every Slack mention and DM, except `stop` / `resume` ([write controls](write-con
       allowedDmUsers: [U0123456789]    # optional: these users, in a DM
       ephemeral: false            # optional: reply only to the asker in a channel thread (required with a requester server unless DM-only)
       linkHosts: []               # optional: hosts whose links stay in answers of a route listing a requester server; others removed
+      waits: false                # optional: its runs may stop and go on later by themselves (docs/database.md "Runs that wait")
     kb-collect:
       triggers: ['file (?:this|it)']   # a built-in route takes only more triggers
   ```

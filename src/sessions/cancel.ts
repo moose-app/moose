@@ -42,32 +42,66 @@ export interface CancelOptions {
  * they may stop what they asked for themselves and what an alert started.
  */
 export function createCancel(o: CancelOptions) {
-  const admins = new Set([...o.cfg.identity.admins, ...o.cfg.writeControls.sre]);
   return async (m: CancelMessage): Promise<string | undefined> => {
     const word = CANCEL.exec(m.text)?.[1];
     if (!word) return undefined;
-    const zh = word === "取消";
-    const key = sessionKey.slack(m.team, m.channel, m.threadTs);
-    try {
-      const visibility = await o.sessionLog.places.source(slackPlace(m.team, m.channel));
-      const { stopped, others } = await o.db.transaction((tx) =>
-        o.sessionLog.cancel(tx, { key, user: m.user, admin: !m.viaApp && admins.has(m.user), event: m.event, visibility }),
-      );
-      o.log.info({ by: m.user, channel: m.channel, stopped, others }, "cancel");
-      if (stopped) {
-        const rest = others ? (zh ? "这里还有别人发起的任务在继续，只有发起人或管理员可以取消。" : " Something that somebody else asked for goes on here: only they or an admin can cancel it.") : "";
-        return zh ? `已取消。已经执行的操作不会撤回。${rest}` : `Cancelled. What was carried out already stays.${rest}`;
-      }
-      if (others) return zh ? "这里正在进行的任务是别人发起的，只有发起人或管理员可以取消。" : "What goes on here was asked for by somebody else: only they or an admin can cancel it.";
-      // True also where another thread of the session has something that this person may not stop.
-      return zh ? "这里没有你可以取消的任务。" : "There is nothing here that you can cancel.";
-    } catch (err) {
-      if (err instanceof SessionsChanged) return zh ? "这个话题刚刚被合并或拆分，请再发送一次。" : "This thread was just merged or separated: send that again.";
-      o.log.error({ err, user: m.user }, "cancel failed");
-      // A failed commit may have happened or not: claim neither.
-      return zh ? ":warning: 取消失败，不能确定是否已经停止，请再发送一次。" : ":warning: That failed, and I cannot tell whether it was cancelled: send it again.";
-    }
+    const { event, user, channel, viaApp } = m;
+    return (await stop(o, { key: sessionKey.slack(m.team, channel, m.threadTs), event, user, channel, place: slackPlace(m.team, channel), viaApp, zh: word === "取消" })).text;
   };
 }
 
+/** The Cancel button of a run that waits (`waitingNotice`), which may go on by the time of the click. */
+export function createCancelButton(o: CancelOptions) {
+  return async (click: { value: string; user: string; channel: string }): Promise<{ stopped: boolean; text: string; threadTs?: string }> => {
+    const [run = "", lang] = click.value.split("|");
+    const zh = lang === "zh";
+    const { user, channel } = click;
+    let keys: string[];
+    try {
+      keys = await o.db.transaction((tx) => o.sessionLog.keysOf(tx, run));
+    } catch (err) {
+      o.log.error({ err, user }, "cancel failed");
+      return { stopped: false, text: UNKNOWN(zh) };
+    }
+    // Of the thread it was asked in, which has the button.
+    const key = keys.find((k) => k.startsWith("slack:") && k.split(":")[2] === channel);
+    if (!key) return { stopped: false, text: NOTHING(zh) };
+    const [, team = "", , threadTs = ""] = key.split(":");
+    return { ...(await stop(o, { key, run, event: `click:${run}:${user}`, user, channel, place: slackPlace(team, channel), viaApp: false, zh })), threadTs };
+  };
+}
+
+// True also where another thread of the session has something that this person may not stop.
+const NOTHING = (zh: boolean) => (zh ? "这里没有你可以取消的任务。" : "There is nothing here that you can cancel.");
+
+// A failed commit may have happened or not: claim neither.
+const UNKNOWN = (zh: boolean) => (zh ? ":warning: 取消失败，不能确定是否已经停止，请再试一次。" : ":warning: That failed, and I cannot tell whether it was cancelled: try again.");
+
+async function stop(
+  o: CancelOptions,
+  c: { key: string; run?: string; event: string; user: string; channel: string; place: string; viaApp: boolean; zh: boolean },
+): Promise<{ stopped: boolean; text: string }> {
+  const { zh, user, channel } = c;
+  const no = (text: string) => ({ stopped: false, text });
+  const admins = [...o.cfg.identity.admins, ...o.cfg.writeControls.sre];
+  try {
+    const visibility = await o.sessionLog.places.source(c.place);
+    const { stopped, others } = await o.db.transaction((tx) =>
+      o.sessionLog.cancel(tx, { key: c.key, ...(c.run && { run: c.run }), user, admin: !c.viaApp && admins.includes(user), event: c.event, visibility }),
+    );
+    o.log.info({ by: user, channel, stopped, others, ...(c.run && { run: c.run }) }, "cancel");
+    if (stopped) {
+      const rest = others ? (zh ? "这里还有别人发起的任务在继续，只有发起人或管理员可以取消。" : " Something that somebody else asked for goes on here: only they or an admin can cancel it.") : "";
+      return { stopped: true, text: zh ? `已取消。已经执行的操作不会撤回。${rest}` : `Cancelled. What was carried out already stays.${rest}` };
+    }
+    if (others) return no(zh ? "这里正在进行的任务是别人发起的，只有发起人或管理员可以取消。" : "What goes on here was asked for by somebody else: only they or an admin can cancel it.");
+    return no(NOTHING(zh));
+  } catch (err) {
+    if (err instanceof SessionsChanged) return no(zh ? "这个话题刚刚被合并或拆分，请再试一次。" : "This thread was just merged or separated: try again.");
+    o.log.error({ err, user }, "cancel failed");
+    return no(UNKNOWN(zh));
+  }
+}
+
 export type CancelHandler = ReturnType<typeof createCancel>;
+export type CancelButton = ReturnType<typeof createCancelButton>;

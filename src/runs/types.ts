@@ -1,13 +1,13 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Effort, RunSource } from "../config/index.js";
-import type { RunPart } from "../agent/parts.js";
+import type { RunPart, WaitFor } from "../agent/parts.js";
 import type { PeerImage, PeerLedger, PeerPlace } from "../peers/contract.js";
 import type { RunJournal } from "./journal.js";
 import type { Json } from "../store/index.js";
 
 export type { RunSource };
 
-export type RunState = "queued" | "running" | "done" | "failed" | "cancelled" | "budget_exhausted";
+export type RunState = "queued" | "running" | "waiting" | "done" | "failed" | "cancelled" | "budget_exhausted";
 export const FINAL_STATES: readonly RunState[] = ["done", "failed", "cancelled", "budget_exhausted"];
 
 export interface HistoryTurn {
@@ -196,11 +196,18 @@ export interface RunUsage {
 export interface RunResult {
   id: string;
   sessionId: string;
-  state: Extract<RunState, "done" | "failed" | "cancelled" | "budget_exhausted">;
+  /** `waiting`: it stopped here and goes on later, for what started it with a journal that has `waitUntil`. */
+  state: Extract<RunState, "waiting" | "done" | "failed" | "cancelled" | "budget_exhausted">;
   /** Markdown for the asker. Also set for failed runs (the degraded answer) and cancelled ones (why). */
   answer: string;
   /** With `outputSchema`: the arguments of the `submit_output` call that passed validation. */
   output?: unknown;
+  /** What a `waiting` run waits for. */
+  waits?: WaitFor[];
+  /** What did not load when it was to go on after a wait: then it waits for that. */
+  missing?: string[];
+  /** What a `waiting` run was told of and had gone on without already. */
+  without?: string[];
   /** The answer is the context package written by code, not by the model. */
   degraded?: boolean;
   /** Why the run did not finish normally (error, budget, cancel reason). */
@@ -271,9 +278,12 @@ export class RunAbort extends Error {
 }
 
 export interface RunOutcome {
-  state: "done" | "budget_exhausted" | "cancelled";
+  state: "waiting" | "done" | "budget_exhausted" | "cancelled";
   answer: string;
   output?: unknown;
+  waits?: WaitFor[];
+  missing?: string[];
+  without?: string[];
   reason?: string;
   steps: number;
   toolCalls: number;

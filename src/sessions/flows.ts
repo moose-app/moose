@@ -111,6 +111,9 @@ interface Source {
   candidates: string[];
 }
 
+/** When the timers are due that a run waits for; null unless it waits for one. */
+const RUN_DUE = "CASE WHEN t.state = 'waiting' THEN (SELECT max((w->>'at')::timestamptz) FROM jsonb_array_elements(t.waiting_for->'for') w) END";
+
 const SOURCES = {
   inbox_events: {
     from: "inbox_events t LEFT JOIN session_leases l USING (session_id)",
@@ -122,7 +125,7 @@ const SOURCES = {
     // A dropped one is done without the lease it was claimed under.
     error: "CASE WHEN t.state IN ('queued', 'dead') OR (t.state = 'done' AND t.epoch IS NULL) THEN t.last_error END",
     more: `t.kind, t.source, t.payload, ${LIVE} AS live, EXISTS (SELECT 1 FROM runs r WHERE r.event_id = t.id AND r.private) AS private,
-      EXISTS (SELECT 1 FROM runs r WHERE r.event_id = t.id) AS ran,
+      EXISTS (SELECT 1 FROM runs r WHERE r.event_id = t.id OR r.flow_id = t.flow_id AND r.waiting_for IS NOT NULL AND starts_with(r.origin, t.source || ':' || t.dedupe_key || ':')) AS ran,
       (SELECT s.visibility FROM session_entries s WHERE s.dedupe_key = t.source || ':' || t.dedupe_key) AS visibility`,
     candidates: ["t.state IN ('queued', 'claimed')", `t.state = 'dead' AND t.changed_at > ${RECENT}`],
   },
@@ -131,12 +134,12 @@ const SOURCES = {
     began: "t.created_at",
     since: "coalesce(t.ended_at, t.created_at)",
     // While its event is open it is tried again; of one given up, the event says so.
-    stuck: `CASE WHEN t.state = 'failed' AND NOT EXISTS (SELECT 1 FROM inbox_events e WHERE e.id = t.event_id AND e.state <> 'done')
+    stuck: `CASE WHEN ${RUN_DUE} <= ${LATE} THEN 'unclaimed' WHEN t.state = 'failed' AND NOT EXISTS (SELECT 1 FROM inbox_events e WHERE e.id = t.event_id AND e.state <> 'done')
       AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.event_id = t.event_id AND o.created_at > t.created_at) THEN 'failed' END`,
-    until: "NULL::timestamptz",
+    until: RUN_DUE,
     error: `CASE WHEN t.state = 'failed' THEN (SELECT s.body->>'errorType' FROM session_entries s WHERE s.run_id = t.id AND s.kind = 'result' ORDER BY s.seq DESC LIMIT 1) END`,
     more: "t.route, t.phase, t.keys, t.private",
-    candidates: [`t.state = 'failed' AND t.ended_at > ${RECENT}`],
+    candidates: ["t.state = 'waiting'", `t.state = 'failed' AND t.ended_at > ${RECENT}`],
   },
   actions: {
     from: "actions t LEFT JOIN tickets k ON k.id = t.ticket_id",
@@ -165,7 +168,8 @@ const SOURCES = {
     candidates: ["t.state IN ('queued', 'running')", `t.state = 'failed' AND t.changed_at > ${RECENT}`],
   },
   timers: {
-    from: "timers t",
+    // Of a run that waits, its own row tells.
+    from: "(SELECT * FROM timers WHERE purpose <> 'run') t",
     began: "t.changed_at",
     since: "t.changed_at",
     stuck: `CASE WHEN t.state = 'pending' AND t.due_at <= ${LATE} THEN 'unclaimed' END`,
@@ -582,7 +586,7 @@ function waitOf(r: Row, people: string | undefined): Wait {
   const until = r.until && { until: r.until };
   if (r.table === "actions") return r.state === "pending" ? { for: "people", ...(people !== undefined && { people }), ...until } : r.state === "waiting" ? { for: "ticket" } : { for: r.held ? "hold" : "slot", ...until };
   if (r.table === "a2a_tasks") return { for: "answer", ...until };
-  if (r.table === "runs" && r.state === "waiting") return { for: "outcome" };
+  if (r.table === "runs" && r.state === "waiting") return r.until ? { for: "time", until: r.until } : { for: "outcome" };
   if (r.held) return { for: "resume" };
   if (r.live) return { for: "turn" };
   return r.until && r.until.getTime() > Date.now() ? { for: "time", until: r.until } : { for: "slot" };

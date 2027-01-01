@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
-import { getDeclaredTools, toToolDeclaration, type AssistantMessage, type JsonObject, type Tool, type ToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { getCurrentTools, getDeclaredTools, toToolDeclaration, type AssistantMessage, type JsonObject, type Tool, type ToolCall, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { EXECUTED_ARGS, executedArgs } from "../agent/executed.js";
 import { KEPT, type EarlierCall } from "../agent/parts.js";
 import type { Json } from "../store/index.js";
@@ -92,6 +92,29 @@ export function asDeclared(declared: readonly Tool[], now: readonly AgentTool<an
     const text = `${d.name} is ${t ? "another tool now" : "gone"}: the bot was restarted with another version or configuration while this run went on. Go on without it.`;
     return { name: d.name, label: d.name, description: d.description, parameters: d.parameters, execute: async () => ({ content: [{ type: "text", text }], details: undefined, isError: true }) };
   });
+}
+
+/** The tools of the calls that have no result. */
+export function openTools(steps: readonly Step[]): Set<string> {
+  const at = steps.findLastIndex((s) => isAnswer(s.message));
+  const answer = steps[at]?.message;
+  const ended = new Set(steps.slice(at + 1).map((s) => s.call));
+  return new Set(answer && isAnswer(answer) ? callsOf(answer).flatMap((c, i) => (ended.has(i) ? [] : [c.name])) : []);
+}
+
+/**
+ * The tools that a run which has waited was told of and that are gone now, by name. Of its open calls also those that
+ * take other arguments: what such a call waited for would be lost to it.
+ */
+export function goneTools({ system, steps }: Transcript, now: readonly AgentTool<any>[]): string[] {
+  const open = openTools(steps);
+  const byName = new Map(now.map((t) => [t.name, t]));
+  return getCurrentTools([system, ...steps.map((s) => s.message)])
+    .filter((d) => {
+      const t = byName.get(d.name);
+      return !t || (open.has(d.name) && parametersOf(t) !== parametersOf(d));
+    })
+    .map((d) => d.name);
 }
 
 /** What of a transcript goes to the model, message by message, to compare one with another. */

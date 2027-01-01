@@ -80,7 +80,7 @@ describe("the request after a lost Pod", () => {
     const steps = whole.steps;
     // Results in the order their calls ended.
     expect(steps.map((s) => s.message.role)).toEqual(["user", "assistant", "toolResult", "toolResult", "assistant", "toolResult", "assistant"]);
-    const at = (kept: StoredStep[]): Transcript => ({ system: whole.system!, steps: kept, activeMs: 0 });
+    const at = (kept: StoredStep[]): Transcript => ({ system: whole.system!, steps: kept, activeMs: 0, versions: {} });
     for (const [kept, replies, from] of [
       [steps.slice(0, 1), [call(1, "select 1", "select 2"), call(2, "select 3"), end], 0],
       [steps.slice(0, 2), [call(2, "select 3"), end], 1],
@@ -103,7 +103,8 @@ describe("the request after a lost Pod", () => {
     }
     expect(READS_PI).toContain(version);
     const { transcript, next } = JSON.parse(readFileSync(fixture(version), "utf8")) as { transcript: Transcript; next: unknown };
-    const sent = await run(new Log(transcript), [end], 2);
+    // The fixture has no versions: the runs of then had.
+    const sent = await run(new Log({ ...transcript, versions: {} }), [end], 2);
     expect(sent.map((s) => JSON.parse(s))).toEqual([next]);
   });
 });

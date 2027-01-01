@@ -125,7 +125,7 @@ describe("RunManager", () => {
   it("gives a run that goes on the time it has left, and does not count it for its asker again", async () => {
     const { runner, pending } = controlled();
     const m = manager(runner, { perUserPerHour: 1, wallClockSec: { o2: 0.2, slack: 360, job: 600, triage: 600, event: 600 }, finalReserveSec: 0.05 });
-    const journal = { before: { system: { role: "system" as const, content: "", timestamp: 0 }, steps: [], activeMs: 100 }, add: async () => undefined, restart: async () => {} };
+    const journal = { before: { system: { role: "system" as const, content: "", timestamp: 0 }, steps: [], activeMs: 100, versions: {} }, add: async () => undefined, restart: async () => {} };
     expect(m.submit(q("s1", { user: "u" })).ok).toBe(true);
     const at = Date.now();
     const r = m.submit(q("s2", { user: "u" }), {}, { journal });
@@ -154,6 +154,26 @@ describe("RunManager", () => {
     expect(res).toMatchObject({ state: "done", answer: "the answer", steps: 1, toolCalls: 2, sessionId: "s1" });
     expect(run.state).toBe("done");
     expect(seen).toEqual(["started", "done:done"]);
+  });
+
+  it("frees the slot of a run that waits and reports what it waits for", async () => {
+    const { runner, pending } = controlled();
+    const m = manager(runner, { concurrency: 1 });
+    const w = submitted(m, q("s1"));
+    const next = submitted(m, q("s2"));
+    await tick();
+    expect([w.state, next.state]).toEqual(["running", "queued"]);
+    const waits = [{ kind: "timer" as const, id: "t1", at: "2027-01-01T00:00:00.000Z" }];
+    pending[0]!.finish({ state: "waiting", answer: "", waits, steps: 0, toolCalls: 1, usage: { inputTokens: 0, outputTokens: 0 } });
+    const res = await w.result;
+    expect(res).toMatchObject({ state: "waiting", answer: "", waits });
+    expect(w.state).toBe("waiting");
+    expect(next.state).toBe("running");
+    expect(m.stats()).toEqual({ running: 1, queued: 0 });
+    await tick();
+    pending[1]!.finish(ok());
+    await next.result;
+    expect(m.stats()).toEqual({ running: 0, queued: 0 });
   });
 
   it("queues beyond the global limit in FIFO order and tells each run how many are ahead", async () => {

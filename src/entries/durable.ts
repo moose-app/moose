@@ -9,9 +9,10 @@ import { RELAYED_EVENT } from "../replies/relayed.js";
 import type { SlackBody, SlackTarget } from "../replies/slack.js";
 import { attach } from "../sessions/attach.js";
 import { cause, Withdrawn, type Cause } from "../sessions/cause.js";
-import { erasedNotice, type SessionLog } from "../sessions/log.js";
+import { erasedNotice, type Going, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import type { Audience } from "../sessions/visibility.js";
+import { WOKEN } from "../sessions/waiting.js";
 import type { Config } from "../config/index.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Inbox, InboxEvent } from "../store/inbox.js";
@@ -75,9 +76,9 @@ type ArrivedPayload = { arrival: Arrival; team: string };
 type DetachedPayload = { work: Detached; reply: Task["reply"]; team: string };
 /**
  * In a payload: the session keys it was asked under, by whom (null: an alert) and, when another event led to it, when
- * that one arrived.
+ * that one arrived. `first`: the key of the event that started the run which goes on in this one.
  */
-type Asked = { asked?: { keys: string[]; by?: string | null; at?: string } };
+type Asked = { asked?: { keys: string[]; by?: string | null; at?: string }; first?: string };
 /** What a stored event writes to the session log. */
 type Said = { key: string; dedupeKey: string; channel: string; body: { [key: string]: Json } };
 
@@ -85,8 +86,8 @@ const json = (v: unknown) => v as Json;
 
 /** Whom and when an event is for. */
 function causeOf(e: InboxEvent): Cause {
-  const { asked } = e.payload as Asked;
-  return { keys: asked?.keys ?? [], by: asked?.by, at: asked?.at ?? e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
+  const { asked, first } = e.payload as Asked;
+  return { keys: asked?.keys ?? [], by: asked?.by, at: asked?.at ?? e.createdAt.toISOString(), event: { id: e.id, key: first ?? `${e.source}:${e.dedupeKey}`, ...(first !== undefined && { woken: true }) } };
 }
 
 /** A one-time code may follow. */
@@ -414,8 +415,11 @@ export function createDurableEntries(o: DurableOptions) {
         await o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: {}, skip: "the allowlists refuse this user or channel" });
       });
     },
-    /** The route that has the stored request already, and goes on with it (`SessionLog.route`). */
-    route: async (): Promise<string | undefined> => o.sessionLog?.route(),
+    /**
+     * The route that has the stored request already, and goes on with it (`SessionLog.route`). The request of a run that
+     * was woken is no new one, whatever becomes of the run.
+     */
+    route: async (): Promise<Going | undefined> => (await o.sessionLog?.route()) ?? (cause.getStore()?.event?.woken && { waited: true, goesOn: true }),
     isExact: async (thread: { channel: string; ts: string }) => (await o.triage()?.isExact(thread)) ?? false,
     notifier,
     triageSlack,
@@ -429,23 +433,23 @@ export function createDurableEntries(o: DurableOptions) {
       detached: (work: Detached, reply: Task["reply"]) => Promise<void>,
       arrived: (id: string, a: Arrival) => Promise<boolean>,
     ): void {
-      worker.handle(
-        TASK,
-        handler(
-          (e) => task((e.payload as unknown as TaskPayload).task),
-          (tx, e) => {
+      const asked = handler(
+        (e) => task((e.payload as unknown as TaskPayload).task),
+        (tx, e) => {
+          const { task: t, team } = e.payload as unknown as TaskPayload;
+          return addReply(tx, `dead:${e.dedupeKey}`, team, t.reply.channel, t.reply.threadTs, { text: FAILED });
+        },
+        {
+          detaches: true,
+          erased: (tx, e) => {
             const { task: t, team } = e.payload as unknown as TaskPayload;
-            return addReply(tx, `dead:${e.dedupeKey}`, team, t.reply.channel, t.reply.threadTs, { text: FAILED });
+            return tellErased(tx, e, team, t.reply, t.text);
           },
-          {
-            detaches: true,
-            erased: (tx, e) => {
-              const { task: t, team } = e.payload as unknown as TaskPayload;
-              return tellErased(tx, e, team, t.reply, t.text);
-            },
-          },
-        ),
+        },
       );
+      worker.handle(TASK, asked);
+      // Only a mention's or DM's run can wait.
+      worker.handle(WOKEN, asked);
       worker.handle(
         DETACHED,
         handler(

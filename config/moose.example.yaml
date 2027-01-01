@@ -26,6 +26,7 @@ skills:
 #                                 # Required when mcp lists an auth: requester server, unless the route is DM-only
 #     linkHosts: []               # hosts whose http(s) links may stay in an answer of a route that lists an
 #                                 # auth: requester server; any other link becomes "[link removed]" (default: all)
+#     waits: false                # its runs may stop and go on later by themselves; needs inbox.slack and sessionLog.runs: resume
 #   kb-collect: { triggers: ['file (?:this|it)'] }   # a built-in route takes only more triggers
 onyx:
   baseUrl: https://onyx.example.com

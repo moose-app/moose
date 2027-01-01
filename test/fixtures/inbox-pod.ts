@@ -2,13 +2,15 @@
 // directly it is a process the test kills.
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { webApi } from "@slack/bolt";
+import type { RunPart } from "../../src/agent/parts.js";
 import type { ArtifactStore } from "../../src/artifacts/index.js";
 import { pino, type Logger } from "pino";
 import { AgentDeliveries } from "../../src/agents/deliveries.js";
 import { loadConfig } from "../../src/config/index.js";
 import { Database, pgTx } from "../../src/db/index.js";
+import { poll } from "../../src/db/poll.js";
 import { bounded } from "../../src/app/extensions.js";
-import type { ChannelKind } from "../../src/integrations/slack.js";
+import type { ChannelKind, SlackMessage } from "../../src/integrations/slack.js";
 import { Dedupe, type EventDedupe } from "../../src/entries/dedupe.js";
 import { createDurableEntries } from "../../src/entries/durable.js";
 import { createSlack } from "../../src/entries/slack.js";
@@ -19,15 +21,19 @@ import { slackReplySender, type ReplySlackApi } from "../../src/replies/slack.js
 import { PgReplyOutbox } from "../../src/replies/store.js";
 import type { ReplyOutbox } from "../../src/store/replies.js";
 import { createLlmModels } from "../../src/llm/models.js";
-import { RunManager, type RunHandle, type SubmitResult } from "../../src/runs/manager.js";
+import { RunManager, type RunHandle, type SubmitOptions, type SubmitResult } from "../../src/runs/manager.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../../src/runs/pi-runner.js";
-import type { RunInput, RunResult } from "../../src/runs/types.js";
+import type { RunInput, RunObserver, RunResult } from "../../src/runs/types.js";
 import { SkillPackIndex } from "../../src/skillpacks/index.js";
 import { agentRoute } from "../../src/router/agent.js";
-import { createCancel } from "../../src/sessions/cancel.js";
-import { SessionLog, type RunsMode } from "../../src/sessions/log.js";
+import { createCancel, createCancelButton } from "../../src/sessions/cancel.js";
+import { SessionLog, type Going, type RunsMode } from "../../src/sessions/log.js";
 import { PgSessions, type NewEntry } from "../../src/sessions/pg.js";
 import { Places } from "../../src/sessions/places.js";
+import { woke } from "../../src/sessions/waiting.js";
+import { fireDueTimers } from "../../src/timers/index.js";
+import { PgTimers } from "../../src/timers/store.js";
+import { RUN_TIMER, waitTool } from "../../src/timers/tool.js";
 import type { Transactor, Tx } from "../../src/store/index.js";
 import type { Notifier, Task } from "../../src/task.js";
 import { PgIncidents } from "../../src/triage/incidents.js";
@@ -131,6 +137,16 @@ export interface PodOptions {
   direct?: boolean;
   /** Before each transaction: throws as the database would. */
   database?: () => void;
+  /** The route `kb` has `waits`. */
+  waits?: boolean;
+  /** The skill packs of the route `kb`, for real runs; `loaded` says which are there. */
+  packs?: string[];
+  /** More tools of its runs, for real ones. */
+  runTools?: (part: RunPart) => AgentTool<any>[];
+  /** The route `kb` is not there to go on. */
+  routeGone?: boolean;
+  /** The messages of the thread that the route `kb` reads. */
+  read?: () => SlackMessage[] | Promise<SlackMessage[]>;
 }
 
 export function pod(o: PodOptions) {
@@ -161,6 +177,7 @@ export function pod(o: PodOptions) {
   const messages = (channel: string, threadTs?: string) =>
     q<{ ts: string; text: string; metadata: unknown; thread_ts: string }>("SELECT ts, text, metadata, thread_ts, $3::text AS \"user\" FROM fake_slack WHERE channel = $1 AND ($2::text IS NULL OR thread_ts = $2) ORDER BY seq", [channel, threadTs ?? null, BOT]);
   const posts = new Map<string, unknown>();
+  const ephemerals: { user: string; text: string; thread_ts?: string }[] = [];
   const api = {
     chat: {
       async postMessage(a: { channel: string; thread_ts?: string; text: string; blocks?: unknown[]; metadata?: unknown }) {
@@ -176,7 +193,9 @@ export function pod(o: PodOptions) {
         if (o.stuckAtFinal && a.text.includes("summary from full")) return new Promise<void>(() => {});
         await q("UPDATE fake_slack SET text = $3, blocks = $4, metadata = coalesce($5, metadata), edits = edits + 1 WHERE channel = $1 AND ts = $2", [a.channel, a.ts, a.text, JSON.stringify(a.blocks ?? null), a.metadata ? JSON.stringify(a.metadata) : null]);
       },
-      async postEphemeral() {},
+      async postEphemeral(a: { user: string; text: string; thread_ts?: string }) {
+        ephemerals.push(a);
+      },
       async getPermalink(a: { channel: string; message_ts: string }) {
         return { permalink: `https://example.slack.com/archives/${a.channel}/p${a.message_ts}` };
       },
@@ -219,7 +238,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   let runCount = 0;
   const inputs: RunInput[] = [];
   const agent = o.agent && new RunManager({
-    runner: new PiAgentRunner({ jobOnly: [], llmModels: createLlmModels(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "llm: { baseUrl: http://gw.test/v1, model: m }")), index: new SkillPackIndex(new Map()), botName: "moose", entries: {}, firstTokenTimeoutMs: 20_000, maxRetries: 0, charsPerToken: 4, streamFn: o.agent.model, tools: o.agent.tools }),
+    runner: new PiAgentRunner({ jobOnly: [], llmModels: createLlmModels(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "llm: { baseUrl: http://gw.test/v1, model: m }")), index: new SkillPackIndex(new Map((o.packs ?? []).filter((n) => (o.loaded ?? ["p"]).includes(n)).map((n) => [n, { name: n, description: n, body: `Instructions of ${n}.`, refs: new Map() }]))), botName: "moose", entries: {}, firstTokenTimeoutMs: 20_000, maxRetries: 0, charsPerToken: 4, streamFn: o.agent.model, tools: o.agent.tools }),
     concurrency: o.agent.concurrency ?? 4,
     perUserPerHour: 100,
     maxSteps: o.agent.maxSteps ?? 10,
@@ -227,7 +246,8 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     wallClockSec: { slack: 60, triage: 60, o2: 60, job: 60, event: 60 },
     finalReserveSec: 5,
   });
-  const runs = agent ?? {
+  const more = o.runTools;
+  const runs = (agent && more ? { submit: (input: RunInput, ...rest: [RunObserver?, SubmitOptions?]) => agent.submit({ ...input, runTools: (part) => [...(input.runTools?.(part) ?? []), ...more(part)] }, ...rest) } : agent) ?? {
     submit(input: RunInput): SubmitResult {
       const id = `run${++runCount}`;
       inputs.push(input);
@@ -245,21 +265,26 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   const deliveries = new AgentDeliveries({ cfg, db, team: async () => "T1", current: withPrimary, sendRetryMs: o.sendRetryMs ?? [50, 50], inbox: new PgInbox(), runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slack, sessions: new PgSessions(), sessionLog, log });
   const durable = createDurableEntries({ ...(o.agents && { agents: { deliveries, triage: cfg.triage } }), db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, sessionLog, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
   const routed: Task[] = [];
+  const goings: (Going | undefined)[] = [];
   let notifier: Notifier;
+  const cancelling = sessionLog && { db, sessionLog, cfg: { identity: { admins: ["UADMIN"] }, writeControls: { sre: [] } }, log: silent };
+  let ask!: ReturnType<typeof agentRoute>;
   const slackEntry = createSlack(
     cfg,
     silent,
     (d) => {
       notifier = d.notifier;
-      const ask = agentRoute(
+      ask = agentRoute(
         "kb",
-        { description: "d", packs: [], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: !!o.ephemeral, linkHosts: [], requester: false },
-        { runs: () => runs as never, notifier, log: silent, sessionLog, ...(o.agents && { deliveries }) },
+        { description: "d", ...(o.waits && { waits: true }), packs: o.packs ?? [], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: !!o.ephemeral, linkHosts: [], requester: false },
+        { runs: () => runs as never, notifier, log: silent, sessionLog, ...(o.agents && { deliveries }), ...(cancelling && { waiting: { tool: (part) => waitTool({ db, timers: new PgTimers() }, part), cancel: createCancelButton(cancelling) } }) },
       );
       return {
         goOn: async () => false,
-        async handle(task: Task, route?: string) {
+        async handle(task: Task, going?: Going) {
           routed.push(task);
+          goings.push(going);
+          if (going?.waited && (o.routeGone || going.route !== "kb")) return notifier.reply(task.reply, "not here any more");
           if (task.text === "triage" || task.text === "triage again") {
             await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: task.text.endsWith("again") });
             return;
@@ -272,8 +297,8 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
             await triage!.onCommand({ channel: task.reply.channel, threadTs: task.thread!.ts, ts: task.triggerTs!, user: task.actor.id, again: false });
             return;
           }
-          if (task.text.startsWith("ask") || route === "kb") {
-            return ask.run(task, { channel: task.reply.channel, dm: task.dm ?? false, user: task.actor.id, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false });
+          if (task.text.startsWith("ask") || going?.route === "kb") {
+            return ask.run(task, { channel: task.reply.channel, dm: task.dm ?? false, user: task.actor.id, messages: (await o.read?.()) ?? [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false, ...(going?.goesOn && { goesOn: true }) });
           }
           if (task.text === "slow") await new Promise(() => {});
           await notifier.reply(task.reply, `re: ${task.text}`);
@@ -288,7 +313,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     () => (o.noTriage ? undefined : triage),
     o.command,
     durable,
-    sessionLog && createCancel({ db, sessionLog, cfg: { identity: { admins: ["UADMIN"] }, writeControls: { sre: [] } }, log: silent }),
+    cancelling && createCancel(cancelling),
   );
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);
@@ -299,6 +324,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   const loaded = o.loaded ?? ["p", "q"];
   const agentWorker = o.agents && deliveries.worker({ get: (n) => (loaded.includes(n) ? ({ body: "b" } as never) : undefined) }, durable.handler, o.name, { pollMs: 50, leaseMs: 1000, backoffMs: [50, 50] });
   agentWorker?.start();
+  const firing = o.waits ? poll("timers", 50, (stopped) => fireDueTimers({ db, timers: new PgTimers(), handlers: { [RUN_TIMER]: (tx, t) => woke(tx, { kind: "timer", id: t.id }) }, log: silent }, stopped), silent) : undefined;
 
   const send = async (eventId: string, event: Record<string, unknown>) => {
     let acked = false;
@@ -327,6 +353,11 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     sessionLog: sessionLog!,
     /** What each run was given. */
     inputs,
+    ephemerals,
+    /** The run that each routed request had already. */
+    goings,
+    /** A click on the button of a message that the route `kb` posted: what replaces the message. */
+    click: (user: string, button: { action_id: string; value: string }) => ask.onAction!({ id: button.action_id.split(":")[1]!, value: button.value, actor: { id: user }, channel: "C1" }),
     send,
     mention: (eventId: string, ts: string, text: string, threadTs?: string, channel = "C1") => send(eventId, { type: "app_mention", user: "U7", channel, ts, ...(threadTs && { thread_ts: threadTs }), text: `<@${BOT}> ${text}` }),
     alert: (eventId: string, ts: string, over: Record<string, unknown> = {}) =>
@@ -341,7 +372,11 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
       }),
     /** Stops at once, handing back what runs, as at the end of a drain timeout. */
     async stop(drainMs = 10) {
-      if (life === "lost") return real.close();
+      if (life === "lost") {
+        void firing?.stop();
+        return real.close();
+      }
+      void firing?.stop();
       void agent?.drain(drainMs);
       await durable.worker.drain(drainMs);
       await agentWorker?.drain(drainMs);

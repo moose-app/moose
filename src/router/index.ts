@@ -16,6 +16,7 @@ import { hasTriageReply } from "../triage/service.js";
 import { recordRouteDecision } from "./metrics.js";
 import type { Route, RouteContext } from "./routes.js";
 import { isRelayed } from "../replies/relayed.js";
+import type { Going } from "../sessions/log.js";
 
 export type { Route, RouteContext, RouteKind } from "./routes.js";
 
@@ -199,8 +200,11 @@ export class Router {
     throw new Error(`router returned invalid output twice: ${lastError}`);
   }
 
-  /** `going`: the route whose run has the request already; it is not routed again, unless that route is gone. */
-  async handle(task: Task, going?: string): Promise<void> {
+  /**
+   * `going`: the route whose run has the request already. It is not routed again, unless that route is gone; after a
+   * wait not even then.
+   */
+  async handle(task: Task, going?: Going): Promise<void> {
     return this.traced(task, (routed) => this.route(task, routed, going));
   }
 
@@ -260,17 +264,18 @@ export class Router {
     );
   }
 
-  private async route(task: Task, routed: (route: string) => void, going: string | undefined): Promise<void> {
+  private async route(task: Task, routed: (route: string) => void, going: Going | undefined): Promise<void> {
     const say = (text: string) => this.d.notifier.reply(task.reply, text);
     const empty: RouteContext = { channel: task.reply.channel, dm: !!task.dm, user: task.actor.id, messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
     if (!task.text.trim()) return say(`Hi <@${task.actor.id}>! ${this.help(empty)}`);
 
     const c = await this.contextOf(task);
-    const has = this.d.routes.find((r) => r.name === going);
+    const has = this.d.routes.find((r) => r.name === going?.route);
+    if (going?.waited && !has) return say(NOT_HERE);
     if (has) {
       this.d.log.info({ taskId: task.id, routed: has.name, again: true }, "routed");
       routed(has.name);
-      return has.available(c) ? inSpan(`route ${has.name}`, { "moose.route": has.name, "moose.route.kind": has.kind }, () => has.run(task, c)) : say(NOT_HERE);
+      return has.available(c) ? inSpan(`route ${has.name}`, { "moose.route": has.name, "moose.route.kind": has.kind }, () => has.run(task, going!.goesOn ? { ...c, goesOn: true } : c)) : say(NOT_HERE);
     }
     const routes = this.d.routes.filter((r) => r.available(c));
     const offered = routes.filter((r) => r.offered?.(c) ?? true);

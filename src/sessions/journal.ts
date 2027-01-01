@@ -91,12 +91,12 @@ async function stepsOf(tx: Tx, runId: string, sealer: Sealer): Promise<StoredSte
 
 /** Undefined when nothing is stored of it yet, or not readable with this key. */
 export async function transcriptOf(tx: Tx, runId: string, sealer: Sealer): Promise<Transcript | undefined> {
-  const { rows } = await pgTx(tx).query<{ system: Transcript["system"]; activeMs: string }>(
-    `SELECT p.body AS system, r.active_ms AS "activeMs" FROM runs r JOIN run_prompts p ON p.hash = r.prompt WHERE r.id = $1`,
+  const { rows } = await pgTx(tx).query<{ system: Transcript["system"]; activeMs: string; versions: Transcript["versions"] }>(
+    `SELECT p.body AS system, r.active_ms AS "activeMs", r.versions FROM runs r JOIN run_prompts p ON p.hash = r.prompt WHERE r.id = $1`,
     [runId],
   );
   const steps = rows[0] && (await stepsOf(tx, runId, sealer));
-  return steps && { system: rows[0]!.system, steps, activeMs: Number(rows[0]!.activeMs) };
+  return steps && { system: rows[0]!.system, steps, activeMs: Number(rows[0]!.activeMs), versions: rows[0]!.versions };
 }
 
 /** In the transaction that ends the runs or has them start again. */
@@ -113,6 +113,8 @@ export interface JournalOptions {
   /** Compares the log with what was sent at the run's end. */
   check: boolean;
   before?: Transcript | undefined;
+  waitUntil?: Date | undefined;
+  waited?: RunJournal["waited"] | undefined;
   sessions: PgSessions;
   /** For the exact copies. */
   sealer: Sealer;
@@ -123,6 +125,7 @@ export interface JournalOptions {
 
 export class SessionJournal implements RunJournal {
   readonly before?: Transcript;
+  readonly waited?: NonNullable<RunJournal["waited"]>;
   readonly check?: NonNullable<RunJournal["check"]>;
   /** Set when the run is not to go on here: Withdrawn when it is not to at all. */
   stopped?: Error;
@@ -136,12 +139,18 @@ export class SessionJournal implements RunJournal {
 
   constructor(private o: JournalOptions) {
     if (o.before) this.before = o.before;
+    if (o.waited) this.waited = o.waited;
     if (o.check) this.check = (s) => this.compare(s);
   }
 
   /** Aborts with `stopped`. */
   get signal(): AbortSignal {
     return this.abort.signal;
+  }
+
+  /** Not once a message of the run is missing: it would start again after its wait. */
+  get waitUntil(): Date | undefined {
+    return this.off || this.stopped ? undefined : this.o.waitUntil;
   }
 
   add(step: Step, o: { activeMs: number; begin?: Beginning }): Promise<string | undefined> {

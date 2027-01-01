@@ -1,4 +1,6 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Logger } from "pino";
+import type { RunPart } from "../agent/parts.js";
 import { runEnd } from "../agents/completed.js";
 import type { AgentDeliveries } from "../agents/deliveries.js";
 import type { ArtifactStore } from "../artifacts/types.js";
@@ -15,11 +17,13 @@ import type { Route, RouteContext } from "./routes.js";
 import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
 import { ASKER_EVENT, holdsAskerData, isRelayed } from "../replies/relayed.js";
 import { inboxRun, Interrupted } from "../inbox/context.js";
-import { cause, Withdrawn } from "../sessions/cause.js";
+import type { CancelButton } from "../sessions/cancel.js";
+import { cause, Waiting, Withdrawn } from "../sessions/cause.js";
 import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
 import { startRun } from "../sessions/run.js";
+import { waitingNotice } from "../sessions/waiting.js";
 import { LeaseLost } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 
@@ -43,6 +47,8 @@ export interface AgentRouteSpec {
   linkHosts: string[];
   /** The route lists at least one MCP server with `auth: "requester"`. */
   requester: boolean;
+  /** Its runs may wait and go on later (docs/design/033-session-log.md §6). */
+  waits?: boolean | undefined;
   /** The one peer this route consults (a peer route): `input.peers.only` is `[peerOnly]`. */
   peerOnly?: string;
   /** Notes for the run's prompt (peer route: how to answer by consulting its peer). */
@@ -105,6 +111,9 @@ export function neutralizeLinks(answer: string, linkHosts: readonly string[]): s
   });
 }
 
+/** The part of the Cancel button's action id after the route. */
+const CANCEL = "cancel";
+
 /** Earlier thread messages a run gets as history: the latest, oldest first, within both caps. */
 const HISTORY_TURNS = 20;
 const HISTORY_CHARS = 8000;
@@ -166,8 +175,11 @@ export function agentRoute(
     sessionLog?: SessionLog | undefined;
     /** With agents: those that follow the route get its `run.completed`. */
     deliveries?: AgentDeliveries | undefined;
+    /** With sessionLog.enabled: for a route with `waits` the tool `wait`; for any, the button of a run that waits. */
+    waiting?: { tool: (part: RunPart) => AgentTool<any>; cancel: CancelButton } | undefined;
   },
 ): Route {
+  const waiting = spec.waits ? deps.waiting : undefined;
   /**
    * Runs the agent on `task` and replies. With `arrival` the run goes on with an earlier request: then only an answer
    * is posted, false says that there is none, and what a later try may mend is thrown.
@@ -207,9 +219,11 @@ export function agentRoute(
       const sessionId = `${task.reply.channel}:${anchor}`;
       // For traces only; the lookup falls back to the id itself and never fails the run.
       const userLabel = await Promise.resolve(deps.userName?.(task.actor.id)).catch(() => undefined);
+      // A run that goes on was sent the thread as it was then, and gets nothing that was said since.
+      const messages = c.goesOn && task.triggerTs ? c.messages.filter((m) => m.ts <= task.triggerTs!) : c.messages;
       // Other teams' agents: offered to every agent route, except where the run holds data fetched as the asker, its own
       // (a requester route) or in the thread before it. `contextKey` names the thread's session.
-      const askerData = spec.requester || c.messages.some(holdsAskerData);
+      const askerData = spec.requester || messages.some(holdsAskerData);
       const threadTs = task.reply.threadTs ?? task.triggerTs;
       const peerPlace: PeerPlace = {
         source: "slack",
@@ -241,15 +255,17 @@ export function agentRoute(
         user: task.actor.id,
         ...(userLabel && { userLabel }),
         question: redact(task.text).text,
-        history: [...threadHistory(c, task), ...(arrival ? [{ role: "user" as const, content: fenceLateAnswer(cleanPeerText(arrival.text)) }] : [])],
+        history: [...threadHistory({ ...c, messages }, task), ...(arrival ? [{ role: "user" as const, content: fenceLateAnswer(cleanPeerText(arrival.text)) }] : [])],
         ...(elsewhere.length > 0 && { context: { session: elsewhere } }),
         ...(notes.length > 0 && { notes }),
         ...(!askerData && { peers: { place: peerPlace, contextKey: sessionId, images: privateReply ? "none" : "post", ...(spec.peerOnly && { only: [spec.peerOnly] }) } }),
         packs: spec.packs,
+        // Not for a run on another agent's answer: that ends the request.
+        ...(waiting && !arrival && { runTools: (part: RunPart) => (part.waitUntil ? [waiting.tool(part)] : []) }),
         ...(spec.chain && { chain: spec.chain }),
         mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
       };
-      const run = { name: "answer", private: privateReply || askerData };
+      const run = { name: "answer", private: privateReply || askerData, ...(c.goesOn && { goesOn: true }) };
       // What is said in a DM goes to nobody else, whatever the configuration.
       const handled = cause.getStore()?.event;
       const end = deps.deliveries && !run.private && !task.dm && threadTs
@@ -296,6 +312,12 @@ export function agentRoute(
         if (!arrival && err.why === "erased") await say(erasedNotice(task.text));
         return true;
       }
+      if (err instanceof Waiting) {
+        deps.log.info({ taskId: task.id, route: name, run: err.run, waits: err.waits, ...(err.missing.length && { missing: err.missing }) }, "agent route waits");
+        const notice = waitingNotice(err, task.text, `${name}:${CANCEL}`);
+        if (notice) await say(notice.text, notice.blocks);
+        return true;
+      }
       // Another Pod has the request by now, or will: it answers.
       if (arrival || err instanceof LeaseLost || err instanceof Interrupted) throw err;
       deps.log.error({ err, taskId: task.id, route: name }, "agent route failed");
@@ -321,5 +343,16 @@ export function agentRoute(
       await answer(task, c);
     },
     goOn: answer,
+    // Also once `waits` is switched off: runs may wait still.
+    ...(deps.waiting && {
+      async onAction({ id, value, actor, channel }: Parameters<NonNullable<Route["onAction"]>>[0]) {
+        if (id !== CANCEL) return undefined;
+        const { stopped, text, threadTs } = await deps.waiting!.cancel({ value, user: actor.id, channel });
+        // In place of the message with the button; a refusal is for the clicker alone.
+        if (stopped) return text;
+        await deps.notifier.ephemeral?.({ kind: "slack", channel, ...(threadTs && { threadTs }) }, actor.id, text);
+        return undefined;
+      },
+    }),
   };
 }

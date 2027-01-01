@@ -37,6 +37,10 @@ export class PgTimers implements Timers {
     return added.rows[0] ? { id: added.rows[0].id, duplicate: false } : { id: (await existing())!.id, duplicate: true };
   }
 
+  async find(tx: Tx, key: string) {
+    return (await pgTx(tx).query<Row>("SELECT * FROM timers WHERE key = $1", [key])).rows.map(timerOf)[0];
+  }
+
   async cancel(tx: Tx, id: string) {
     const r = await pgTx(tx).query("UPDATE timers SET state = 'cancelled' WHERE id = $1 AND state = 'pending'", [id]);
     return r.rowCount === 1;

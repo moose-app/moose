@@ -3,7 +3,7 @@ import { getCurrentTools, type AssistantMessage, type ToolCall, type ToolResultM
 import { context as otelContext, trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, codeResult, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
-import { isConfidential, mayRepeat, type RunPart, wasConfidential } from "../agent/parts.js";
+import { isConfidential, mayRepeat, type RunPart, type WaitFor, waitOf, wasConfidential } from "../agent/parts.js";
 import { isBudgetExceeded } from "../llm/breaker.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
 import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
@@ -17,7 +17,7 @@ import { compactToBudget } from "./budget.js";
 import type { LastTurn, Step, Transcript } from "./journal.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
 import { finalPrompt, systemPrompt, userPrompt } from "./prompt.js";
-import { asDeclared, callsOf, earlierCalls, isAnswer, isResult, modelOf, notedIn, resultMessage, stands, thinkingOf } from "./resume.js";
+import { asDeclared, callsOf, earlierCalls, goneTools, isAnswer, isResult, modelOf, notedIn, openTools, resultMessage, stands, thinkingOf } from "./resume.js";
 import { resilientStream } from "./stream.js";
 import { RunAbort, RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome, type RunSource } from "./types.js";
 
@@ -84,6 +84,8 @@ const lastAssistant = (messages: AgentMessage[]): AssistantMessage | undefined =
 /** The result of a call that was cut off and may not be made again. */
 const UNKNOWN_OUTCOME =
   "Nobody knows whether this call ran: the bot was restarted before its result was stored. It was not made again. Check what it changed before you rely on it, and call it again only if that shows that it did not run.";
+/** In place of a wait that the session log cannot bring the run back from. */
+const NO_WAIT = "This cannot be waited for in this run: a message of it could not be stored. Go on without it, and say so.";
 /** As pi answers the calls of a message that hit the output limit. */
 const cutOff = (name: string) => `Tool call "${name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`;
 
@@ -104,6 +106,8 @@ class BudgetExceededError extends RunError {}
  *
  * With `ctx.journal` each message is stored before anything follows from it, and with its `before` the run goes on from
  * there: on the same model if it can, with the prompt and tool definitions of that time, its budgets as they were left.
+ * A call that waits (`waits`) ends its part as `waiting` once the others of its turn have ended. After a wait it goes on
+ * only with all it had: else it waits again, for what is missing.
  */
 export class PiAgentRunner implements AgentRunner {
   /** What every non-job run sees; it depends only on startup config, so it is built once. */
@@ -139,6 +143,7 @@ export class PiAgentRunner implements AgentRunner {
       const picked = o.llmModels.policy.pick(chain, { vision: !!images, skip: tried, ...(first && { first }) });
       if (!picked) {
         if (budgetError) throw budgetError;
+        if (before && ctx.journal?.waited) return { state: "waiting", answer: "", missing: ["model"], without: [...ctx.journal.waited.without], steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } };
         const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
         throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
       }
@@ -230,7 +235,15 @@ export class PiAgentRunner implements AgentRunner {
     // `runTools` and peer tools are built from the run's soft deadline, so a run scoped tool stays inside its budget.
     /** The latest answer's calls, by where the log has them. */
     const callIds = new Map<string, string>();
-    const part: RunPart = { softDeadline: ctx.budget.softDeadline, ...(before && { earlier: earlierCalls(before.steps) }), ...(journal && { runCall: (id) => callIds.get(id) }) };
+    const part: RunPart = {
+      softDeadline: ctx.budget.softDeadline,
+      ...(before && { earlier: earlierCalls(before.steps) }),
+      ...(journal && { runCall: (id) => callIds.get(id) }),
+      // As it is when asked: a message that could not be stored ends it.
+      get waitUntil() {
+        return journal?.waitUntil;
+      },
+    };
     const runTools = input.runTools?.(part) ?? [];
     const peerToolList = consult?.tools?.(part) ?? [];
     const own = [...(input.tools ?? []), ...runTools, ...peerToolList].filter((t) => {
@@ -241,6 +254,23 @@ export class PiAgentRunner implements AgentRunner {
       o.log?.warn({ runId: ctx.runId, tool: t.name }, "run tool dropped: the name is taken");
       return false;
     });
+    const gone = before
+      ? [
+          ...(before.versions.packs?.split(",") ?? []).filter((p) => !packs.includes(p) || !index.get(p)).map((p) => `skill pack ${p}`),
+          ...goneTools(before, [...shared, ...own]).map((t) => `tool ${t}`),
+        ]
+      : [];
+    if (journal?.waited) {
+      const without = [...journal.waited.without];
+      // Not of an open call: then the tool was back, and is gone again.
+      const open = openTools(before?.steps ?? []);
+      const missing = gone.filter((g) => !without.includes(g) || open.has(g.replace(/^tool /, "")));
+      if (missing.length) {
+        cleanup();
+        lease.release();
+        return { state: "waiting", answer: "", missing, without, ...stats };
+      }
+    }
     const transcript = before && [before.system, ...before.steps.map((s) => s.message)];
     const tools = transcript ? asDeclared(getCurrentTools(transcript), [...shared, ...own]) : [...shared, ...own];
     const names = new Set(tools.map((t) => t.name));
@@ -271,8 +301,12 @@ export class PiAgentRunner implements AgentRunner {
     // The run's span (the RunManager's invoke_agent) is active here; tool spans hang off it, next to the chat spans.
     const toolSpans = new ToolSpans({ captureContent, parent: otelContext.active() });
 
+    /** The calls of this turn that wait, by id. */
+    const waiting = new Map<string, WaitFor>();
     /** After each turn: true ends the phase it was in. */
     const turnEnds = (results: readonly ToolResultMessage[], messages: AgentMessage[]): boolean => {
+      if (waiting.size && journal?.waitUntil) return true;
+      for (const r of results) if (waiting.delete(r.toolCallId)) Object.assign(r, { content: [{ type: "text", text: NO_WAIT }], details: undefined, isError: true });
       if (output || invalidSubmits >= MAX_INVALID_SUBMITS) return true;
       // In the last turn a rejected submit_output still gets its retry; anything else ends the run.
       if (lastTurn) return ctx.signal.aborted || !(submit && results.some((r) => r.toolName === SUBMIT_TOOL));
@@ -327,6 +361,7 @@ export class PiAgentRunner implements AgentRunner {
       beforeToolCall: toBeforeToolCall(guard, (id, reason) => toolSpans.denied(id, reason)),
       ...(input.annotateTool && {
         afterToolCall: async ({ toolCall, args, result, isError }) => {
+          if (waitOf(result)) return undefined;
           const note = input.annotateTool!({ id: toolCall.id, name: toolCall.name, args: executedArgs(result) ?? args, isError });
           return note ? { content: [{ type: "text" as const, text: note }, ...result.content] } : undefined;
         },
@@ -352,8 +387,9 @@ export class PiAgentRunner implements AgentRunner {
       return journal.add({ ...s, ...(lastTurn && { last: lastTurn }) }, { activeMs: now() - (ctx.startedAt ?? now()), ...(begin && { begin }) });
     };
     const skills = () => {
-      const version = packsVersion(packs.flatMap((name) => index.get(name) ?? []));
-      return version && { skills: version };
+      const loaded = packs.flatMap((name) => index.get(name) ?? []);
+      const version = packsVersion(loaded);
+      return version && { skills: version, packs: loaded.map((p) => p.name).join(",") };
     };
     const storeResult = async (call: Pick<ToolCall, "id" | "name">, o: Parameters<typeof resultMessage>[1]): Promise<ToolResultMessage> => {
       const message = resultMessage(call, o, input.keep?.save(call.id));
@@ -391,6 +427,12 @@ export class PiAgentRunner implements AgentRunner {
           ctx.observer.toolStart?.({ id: ev.toolCallId, name: ev.toolName, args: ev.args });
           break;
         case "tool_execution_end": {
+          const wait = waitOf(ev.result);
+          // No result to store, or to show.
+          if (wait) {
+            waiting.set(ev.toolCallId, wait);
+            break;
+          }
           // Rejected by pi's argument check or by the schema validator: either way an attempt.
           if (ev.toolName === SUBMIT_TOOL && ev.isError) invalidSubmits++;
           const output = toolOutput(codeResult(ev.result));
@@ -523,6 +565,7 @@ export class PiAgentRunner implements AgentRunner {
           outcome = "success";
           return { state: "done", ...submitted(early.value), ...stats };
         }
+        if (waiting.size && !ctx.signal.aborted) return { state: "waiting", answer: "", waits: [...waiting.values()], without: gone, ...stats };
         last = lastAssistant(agent.state.messages);
         const ended = this.check(last, ctx);
         if (ended.kind === "aborted") return this.stopped(ctx, stats, undefined);
