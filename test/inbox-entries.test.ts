@@ -253,6 +253,31 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     for (const m of all) expect(m.text).toContain("summary from full");
   });
 
+  // The second title's cut at 200 characters halves the emoji.
+  for (const [what, title] of [["a NUL", "Disk\u0000Full"], ["half an emoji", `${"x".repeat(199)}🔥`]] as const) {
+    it(`triages a text alert that holds ${what}`, async () => {
+      const p = start();
+      await p.send("Ev1", { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: "1796549775.000020", text: `${title}\nfiring <https://o2.example.com/web/alerts|view>` });
+      await expect.poll(async () => (await posts())[0]?.text, { timeout: 10_000 }).toContain("summary from full");
+      await idle();
+      expect(await events()).toEqual([{ kind: "triage.message", state: "done" }]);
+      expect(await posts()).toHaveLength(1);
+      expect((await posts())[0]).toMatchObject({ thread_ts: "1796549775.000020" });
+    });
+  }
+
+  for (const [what, bad] of [["a NUL", "\u0000"], ["half an emoji", "\ud83d"]] as const) {
+    it(`groups and triages an alert that holds ${what}`, async () => {
+      await sql(url, "DELETE FROM alert_incidents");
+      const p = start({ grouping: true });
+      await p.alert("Ev1", ALERT_TS, { alert_id: `id${bad}`, alert_name: `Disk${bad}Full`, group_key: `pod=p${bad}`, group_labels: { [`pod${bad}`]: `p${bad}` } });
+      await idle2();
+      expect(await events()).toEqual([{ kind: "triage.alert", state: "done" }]);
+      expect((await posts())[0]?.text).toContain("summary from full");
+      expect(await sql(url, "SELECT alert->>'alertName' AS name, alert->'groupLabels' AS labels FROM alert_incident_members")).toEqual([{ name: "Disk\ufffdFull", labels: { "pod\ufffd": "p\ufffd" } }]);
+    });
+  }
+
   it("answers Slack over HTTP with 500 for a mention it could not store, 200 once stored", async () => {
     const u = new URL(url);
     u.port = "1";

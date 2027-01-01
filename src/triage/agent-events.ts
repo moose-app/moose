@@ -3,6 +3,7 @@ import type { AgentDeliveries } from "../agents/deliveries.js";
 import type { PostedEvent } from "../agents/match.js";
 import type { Config } from "../config/index.js";
 import { pgTx } from "../db/index.js";
+import { wellFormed } from "../db/json.js";
 import { isObj } from "../guardrails/tools.js";
 import { redact, redactJson } from "../integrations/redact.js";
 import type { Json, Tx } from "../store/index.js";
@@ -61,7 +62,7 @@ export function textPosted(cfg: Config["triage"], m: AlertMessage): PostedEvent 
   if (!where) return undefined;
   // Before the cut, which could leave half a secret that no pattern finds.
   const clean = redact(m.text).text;
-  const text = clean.length > TEXT_CHARS ? `${clean.slice(0, TEXT_CHARS)}… (cut)` : clean;
+  const text = clean.length > TEXT_CHARS ? `${wellFormed(clean.slice(0, TEXT_CHARS))}… (cut)` : clean;
   const e = posted(m.resolved ? "alert.resolved" : "alert.posted", m, { identity: "text", org: where.org, name: m.title, url: where.baseUrl, text });
   // Its metadata event has a delivery of its own.
   return { ...e, key: `${e.key}:text`, unless: ALERT_EVENT_TYPE };

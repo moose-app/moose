@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Config } from "../config/index.js";
+import { storable } from "../db/json.js";
 import { redact } from "../integrations/redact.js";
+import type { Json } from "../store/index.js";
 import { ALERT_EVENT_TYPE } from "./event.js";
 import { messageText } from "./slack.js";
 
@@ -63,7 +65,7 @@ const known = (s: string) => redact(s, { knownOnly: true }).text;
 
 /**
  * The bot post in a Slack `message` event, or undefined when it is not one: a person's message, a thread reply, an
- * edit or deletion, a DM, or a post with no title to go by. What it returns is redacted. Never throws.
+ * edit or deletion, a DM, or a post with no title to go by. What it returns is redacted and storable. Never throws.
  */
 export function parseAlertMessage(event: unknown): AlertMessage | undefined {
   if (typeof event !== "object" || event === null) return undefined;
@@ -81,7 +83,8 @@ export function parseAlertMessage(event: unknown): AlertMessage | undefined {
   if (!title) return undefined;
   const fingerprint = clean === whole ? undefined : `${title}#${createHash("sha256").update(whole.slice(0, TITLE_CHARS).toLowerCase()).digest("hex").slice(0, 8)}`;
   const links = linksOf(e).map(known);
-  return {
+  // After the title's cut, which may halve an emoji.
+  return storable({
     channel: e.channel,
     ts: e.ts,
     botId: e.bot_id,
@@ -91,7 +94,7 @@ export function parseAlertMessage(event: unknown): AlertMessage | undefined {
     text: known(text),
     links,
     hasO2Metadata: e.metadata?.event_type === ALERT_EVENT_TYPE,
-  };
+  }) as unknown as AlertMessage;
 }
 
 /** A message's http(s) links (text, blocks, attachments), in order, without duplicates. */

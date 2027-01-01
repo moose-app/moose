@@ -4,6 +4,7 @@ import type { ActionService } from "../actions/service.js";
 import { PROPOSE_NOTE, proposeTool } from "../actions/tool.js";
 import { PreconditionError, type ArtifactStore } from "../artifacts/index.js";
 import type { Config } from "../config/index.js";
+import { storable } from "../db/json.js";
 import type { RunManager } from "../runs/index.js";
 import type { RunInput, RunResult } from "../runs/types.js";
 import { endTriageSpan, recordTriageRating, spanTraceId, startTriageSpan, traceparentOf, triageEvent, type TriageSpanOutcome } from "../telemetry/spans.js";
@@ -707,7 +708,8 @@ export class TriageService {
 
   /** The thread `c` asks to triage as an issue: one firing per thread, its onset the first message's time. */
   private requestEvent(c: TriageCommand, text: string, { baseUrl, org }: { baseUrl: string; org: string }): AlertEvent {
-    const name = cleanTitle(text.split("\n").find((l) => l.trim()) ?? "").slice(0, REQUEST_NAME_CHARS) || "thread";
+    // After the cut, which may halve an emoji.
+    const name = (storable(cleanTitle(text.split("\n").find((l) => l.trim()) ?? "").slice(0, REQUEST_NAME_CHARS)) as string) || "thread";
     return {
       identity: "request",
       channel: c.channel,
