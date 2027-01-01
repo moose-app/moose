@@ -108,6 +108,9 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
     ids.merge = git("rev-parse", "HEAD");
     // A branch whose name reads as the start of another commit's id.
     git("branch", ids.first.slice(0, 9), ids.second);
+    // One whose short id is digits alone, as about one in forty is.
+    for (let i = 0; !/^\d{8}/.test((ids.digits = git("commit-tree", "-m", `digits ${i}`, "HEAD^{tree}"))); i++);
+    git("branch", "digits", ids.digits);
     await sync(T0 + 2 * DAY, T0 + 2 * DAY + 60_000);
 
     // Nothing new: the next move is known to be later than this.
@@ -177,6 +180,12 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
       for (const v of [`revert-${short}`, `cherry-pick-${short}`, `revert-${short}-abcdef01-12345`, `abcdef01-${short}`, `v1.2.0-4-g${short}-dirty`, `${short}-dirty-12345`, `backport-${short}-12345`, `cherrypick_${short}`, "main-20270101", "main-12345"]) expect(await code(version(v)), v).toBe("no_version");
       expect(await version(`revert-${ids.first!.slice(0, 8)}-${short}-12345`)).toMatchObject({ commit: ids.second });
       expect(await version("1.0.0")).toMatchObject({ commit: ids.first });
+      const digits = ids.digits!.slice(0, 8);
+      for (const v of [digits, `main-${digits}`, `${digits}-12345`, `v1.2.0-4-g${digits}-20270101`]) expect(await version(v), v).toMatchObject({ commit: ids.digits });
+      // Beside an id with a letter they are a number, unless Git's own `g` stands before them.
+      expect(await version(`main-${short}-${digits}`)).toMatchObject({ commit: ids.second });
+      await expect(version(`build-${short}-4-g${digits}`)).rejects.toThrow(/may mean 2 commits/);
+      expect(await version(`fix-dirty-read-${short}-12345`)).toMatchObject({ commit: ids.second });
     });
 
     it("names the newest tags for one that it lacks, and takes nothing that is an expression", async () => {
