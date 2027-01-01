@@ -1,0 +1,16 @@
+# /etc/moose-workspace/config.yaml, one file for all three programs. No secrets here: each gets its own from its
+# environment (README.md).
+moose:
+  url: https://relay.example.com # Moose's relay port; calls are at /runners/v1/calls/
+gitUrl: https://gitlab.example.com
+# What exists here: the name that Moose's `investigate.repos` uses -> the project. Nothing else can be asked for.
+repos:
+  payment-api: payments/payment-api
+  cluster-config: infra/cluster-config
+mirrors: /repos # written by workspace-sync alone; mount it read-only everywhere else
+scratch: /work # the workspace's checkouts; emptied at start
+sockets:
+  workspace: /run/workspace/workspace.sock
+  sync: /run/sync/sync.sock
+syncEverySec: 300
+secretFiles: [] # more files refused by name, e.g. deploy/private/**
