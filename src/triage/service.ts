@@ -1698,7 +1698,7 @@ export class TriageService {
     if (!(await this.onItsOwn(e, () => this.wanted()))) return false;
     await this.o.state.remember(firing, memoryOf(key, { alert: e, phases: { full: run.record }, groups: groups.map((labels) => ({ labels })), unread }));
     await incidents.conclude(id, seen, true);
-    await this.onItsOwn(e, () => this.tellObserver(e, firing, key, run.record, unread));
+    await this.tellObserver(e, firing, key, run.record, unread);
     const now = await incidents.get(id);
     if (!now) return false;
     const s = await this.o.state.snapshot(firing);
