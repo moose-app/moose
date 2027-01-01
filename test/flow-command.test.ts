@@ -624,6 +624,10 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       expect((await api(about)).body).toEqual({ flows: [], more: false });
       expect(await say(`flow ${about === link ? `<${link}>` : about}`)).toContain(NONE);
     }
+    await job(notes.internal, { kind: "command", session_id, spec: { project: "grp/open", iid: 3 }, state: "failed", result: { reason: "PRIVATE-ERROR" } });
+    expect((await api(link)).body).toEqual({ flows: [], more: false });
+    expect(await say(`flow <${link}>`)).toContain(NONE);
+    await sql("DELETE FROM workspace_jobs");
     // Beside a comment that is the review's, they are a private step.
     await reply(notes.internal, { session_id, target: onMr("grp/open") });
     expect(await say(`flow <${link}>`)).toMatch(/1\. reply on gitlab grp\/open!3: sent .*\n• a private step, or several: ended$/);

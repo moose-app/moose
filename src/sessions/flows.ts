@@ -489,7 +489,9 @@ export class FlowQuery {
         const { channel, team: of } = fields(r.origin);
         const asked = slack(channel, of);
         // A change is asked for in Slack; a review's session may have no thread.
-        return code === undefined || !r.keys!.length || (r.kind === "code" && !(threads && asked)) ? undefined : [code, ...(threads ?? []), ...(asked ?? [])];
+        return code === undefined || !r.keys!.length || (r.kind === "code" && !(threads && asked)) ? undefined
+          // What asked for a command may have been an internal note: its row does not tell.
+          : [r.kind === "command" && code.startsWith("gitlab:") ? membersOf(code) : code, ...(threads ?? []), ...(asked ?? [])];
       }
       case "reply_outbox": {
         const t = fields(r.target);
