@@ -88,6 +88,13 @@ change that adds a handler gets the queued events.
 `moose.flow_id`. It is null on rows from before it and on those of an older Pod, and is not filled in later.
 A review that new commits start has an id of its own, which no event has, unless Moose opened the merge request.
 
+[Agents that events start](agents.md) have a kind each, `agent:<name>`, and a worker of their own. A Pod claims only
+those of agents whose packs it has loaded. One with `delayMinutes` is first a timer with the purpose `agent`. The table `agents` has when a Pod last had each in its configuration and its
+runs of the day; `agent_runs` the deliveries counted there, until they have ended.
+
+`agent_subjects` and `wrong_answers` are for several conclusions about one thing, with deliveries of the kind
+`agent.subject:<name>`; only triage's `run.completed` writes them. Both are deleted after 180 days.
+
 ```yaml
 config:
   inbox: { settleMs: 1500, concurrency: 4 }   # merge window; sessions worked at once per Pod
@@ -134,8 +141,13 @@ not triaged again. Without Redis, a Pod that restarts has no claim to share, so 
 - A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
 - A channel's replies go out up to ten at once, then about one a second (below).
 - When the database is down, a mention is not acked (Slack sends it again, three times at most) and a new alert's thread
-  is told that triage is unavailable.
-- Inbox payloads hold the message text and are kept with the event.
+  is told that triage is unavailable. One that an agent subscribes to is not acked either: sent again, only the agents get it. With
+  more than one Pod and no Redis, another Pod may get it and triage the alert under that notice.
+- Inbox payloads hold the message text and are kept with the event. A mention, DM or bot post loses its secrets of a
+  known shape (tokens, keys, private keys, `password=` and the like) before it is stored or read by a command (`stop` /
+  `resume` reasons included). A random string of no known shape stays in what is stored, since commands and alert titles
+  are parsed from it; a model gets the text redacted again, such strings included. An alert title that loses something
+  is told apart by a short hash of it; the hash is unkeyed, so whoever reads it can test guesses of a weak password against it. `o2_alert` metadata is stored as sent, since it names the firing.
 
 ## Identities and sessions
 
@@ -283,6 +295,27 @@ config:
 Before going back to a version without this: `runs: "off"` on every Pod, then
 `UPDATE session_entries SET replay = NULL WHERE replay IS NOT NULL`.
 
+### Triage state
+
+**Do not switch this on yet:** follow-ups do not read the session log so far
+([design 033](design/033-session-log.md), step 4, changes 2 and 3).
+
+```yaml
+config:
+  inbox: { triage: true }
+  sessionLog: { enabled: true, runs: record, triage: true }   # runs: record or resume
+```
+
+Any other combination stops the start. With it, the claims, threads, replies and bursts of alert triage are kept in
+PostgreSQL (`triage_firings`, `triage_threads`) as well as in Redis, and survive a lost Redis. A firing claimed before
+the switch stays as it was. When the database does not take a write, Redis alone carries on, counted in
+`moose_session_log_triage_fallback_total`. Admission's duplicate check asks the database only when Redis fails.
+`session delete` clears the rows' alert and snapshot, and the hourly pass does so after a day, whether the switch (or
+the session log) is on or off. The rows' firing keys hold a hash in place of a text alert's title and of a group key
+with a secret.
+
+Turning back is the switch. Before switching on again: `DELETE FROM triage_firings; DELETE FROM triage_threads;`.
+
 ## Reply outbox and timers
 
 Replies are written to `reply_outbox` first; each Pod's delivery worker posts them after redaction, one at a time per
@@ -319,8 +352,11 @@ A Jira issue that Moose creates without a click is a row of `tickets` in the sam
 SELECT id, state, target, error, created_at FROM reply_outbox WHERE state IN ('unknown', 'failed');
 ```
 
-A timer fires within 10 s of its time and becomes a `timer` event in the inbox; one found more than 6 hours late is
-marked `expired` and wakes nothing. Nothing schedules timers or handles their events yet.
+A timer fires within 10 s of its time: the handler of its `purpose` runs in the transaction that marks it `fired`, or
+`expired` when it was found more than 6 hours late. `agent` is the only purpose yet. One without a handler stays `pending`
+for a Pod that has it. One whose handler fails is logged (`timer not handled; trying again`) and holds back no other; if it also fails for an expired one, that becomes
+`cancelled` (`timer not handled; given up`). During
+a rollout an older Pod may turn a timer into an inbox event of the kind `timer`; the new ones handle it alike.
 
 ## Tasks
 

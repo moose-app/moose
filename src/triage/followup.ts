@@ -2,6 +2,7 @@ import type { HistoryTurn } from "../runs/types.js";
 import type { AlertEvent } from "./event.js";
 import type { ClusterReadData } from "../cluster-reader/tool.js";
 import { type Evidence, uncovered } from "./ledger.js";
+import type { EndedRun } from "./observer.js";
 import type { TriageOutput } from "./output.js";
 import type { Lang } from "./render.js";
 import type { PhaseRecord } from "./service.js";
@@ -67,6 +68,8 @@ export interface TriageMemory {
   /** The run whose answer the reply shows; none when neither answered. */
   shown?: "full" | "first_look";
   answer?: TriageOutput;
+  /** The full run that gave it. */
+  run?: EndedRun;
   /** The triage's evidence, then what earlier follow-ups queried (their ids continue the triage's). */
   evidence: Evidence[];
   /** Alert id → folder id the shown run learned: its alert evidence links to the alert's page. */
@@ -100,6 +103,10 @@ export const MODEL_GROUPS = 100;
 
 const capped = (e: Evidence): Evidence => ({ ...e, ...(e.output && { output: e.output.slice(0, MEMORY_OUTPUT_CHARS) }) });
 
+/** As an observer is told of it. */
+export const endedRun = (p: PhaseRecord): { run?: EndedRun } =>
+  p.endedAt !== undefined && (p.state === "done" || p.state === "budget_exhausted") ? { run: { id: p.runId, state: p.state, endedAt: p.endedAt } } : {};
+
 /** The memory of a triage from what its run record keeps (run.json): the answer shown, its run's evidence, the groups. */
 export function memoryOf(record: string, run: RunRecord): TriageMemory {
   const [shown, phase] = run.phases.full?.output ? (["full", run.phases.full] as const) : run.phases.firstLook?.output ? (["first_look", run.phases.firstLook] as const) : [];
@@ -109,6 +116,7 @@ export function memoryOf(record: string, run: RunRecord): TriageMemory {
     record,
     alert: run.alert,
     ...(shown && { shown, answer: phase.output }),
+    ...(shown === "full" && endedRun(phase)),
     evidence: (phase?.evidence ?? []).map(capped),
     ...(phase?.folders && Object.keys(phase.folders).length > 0 && { folders: phase.folders }),
     ...(groups.length > 1 && { groups }),

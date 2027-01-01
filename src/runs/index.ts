@@ -34,17 +34,17 @@ export function entryVersions(cfg: Config, index: SkillPackIndex): Partial<Recor
 }
 
 /**
- * Packs only routines use: in some routine's `packs`, in no other entry's `agent.entries`, no agent route's `packs`
+ * Packs only routines and agents that events start use: in the `packs` of one, in no other entry's `agent.entries`, no agent route's `packs`
  * and no triage channel's `channelPacks`. Runs of the other entries neither list nor read them; a pack a routine
  * shares with an entry goes in that entry's `agent.entries`, and one an agent route or a triage channel names is shared.
  */
-export function jobOnlyPacks(cfg: Pick<Config, "agent" | "routines" | "routes" | "triage">): string[] {
+export function jobOnlyPacks(cfg: Pick<Config, "agent" | "routines" | "routes" | "triage"> & Partial<Pick<Config, "agents">>): string[] {
   const shared = new Set([
     ...Object.entries(cfg.agent.entries).flatMap(([entry, names]) => (entry === "job" ? [] : (names ?? []))),
     ...Object.values(cfg.routes).flatMap((r) => r.packs ?? []),
     ...Object.values(cfg.triage.channelPacks).flat(),
   ]);
-  return [...new Set(Object.values(cfg.routines).flatMap((r) => r.packs))].filter((p) => !shared.has(p));
+  return [...new Set([...Object.values(cfg.routines), ...Object.values(cfg.agents ?? {})].flatMap((r) => r.packs))].filter((p) => !shared.has(p));
 }
 
 /** The run manager with the pi-agent-core runner, from config. Entries (O2 entry, Slack) submit to it. */
@@ -68,11 +68,12 @@ export function createRunManager(
 ): RunManager {
   const a = cfg.agent;
   const { mcp, executor } = deps;
-  const exec = executor?.enabled ? executor : undefined;
+  const runsCommands = executor?.enabled ? executor : undefined;
   // Built per run: the exec tool lists and allows only that run's skill packs.
   const tools =
-    mcp || exec || typeof deps.tools === "function"
+    mcp || runsCommands || typeof deps.tools === "function"
       ? async ({ packs, input, signal, onEnd }: { packs: readonly string[]; input: RunInput; signal: AbortSignal; onEnd: (f: () => unknown) => void }) => {
+          const exec = input.commands === false ? undefined : runsCommands;
           // sandbox.dataFiles (034 §6), only where a command can read them; one set per run.
           const files = exec && cfg.sandbox.dataFiles && exec.runnable(packs).length ? new RunFiles(input.event) : undefined;
           const run = exec && skillExecTool(exec, packs, a.toolOutputChars, files);
@@ -86,7 +87,7 @@ export function createRunManager(
       : deps.tools;
   const checks: ToolGuard[] = [
     ...(mcp ? [(call: Parameters<ToolGuard>[0]) => mcp.guard.check(call)] : []),
-    ...(exec ? [(call: Parameters<ToolGuard>[0]) => (call.name === EXEC_TOOL ? exec.check(call.args, call.packs ?? []) : { ok: true as const })] : []),
+    ...(runsCommands ? [(call: Parameters<ToolGuard>[0]) => (call.name === EXEC_TOOL ? runsCommands.check(call.args, call.packs ?? [], call.id) : { ok: true as const })] : []),
     ...(deps.guard ? [deps.guard] : []),
   ];
   const guard: ToolGuard | undefined = checks.length
@@ -120,8 +121,8 @@ export function createRunManager(
   return new RunManager({
     runner,
     concurrency: a.concurrency.total,
-    // Runs of routines wait for jobsApi.concurrency instead (runJob).
-    selfLimited: JOB_CALLERS,
+    // Runs of routines wait for jobsApi.concurrency instead (runJob), those of events for agent.concurrency.subscribed.
+    selfLimited: [...JOB_CALLERS, "event"],
     perUserPerHour: a.concurrency.perUserPerHour,
     exemptUsers: a.concurrency.exemptUsers,
     maxSteps: a.maxSteps,

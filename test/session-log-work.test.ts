@@ -39,7 +39,7 @@ describe("the session log's switch", () => {
   it("is off by default and needs the database when on", () => {
     expect(load("bot: { name: moose }").sessionLog.enabled).toBe(false);
     expect(() => load("sessionLog: { enabled: true }")).toThrow(/needs database/);
-    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog).toEqual({ enabled: true, runs: "off" });
+    expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true }").sessionLog).toEqual({ enabled: true, runs: "off", triage: false });
     expect(load("database: { urlFromEnv: DATABASE_URL }\nsessionLog: { enabled: true, runs: off }").sessionLog.runs).toBe("off");
     expect(() => load("sessionLog: { runs: record }")).toThrow(/needs sessionLog.enabled/);
   });

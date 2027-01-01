@@ -37,6 +37,13 @@ export interface JiraComment {
   end: string;
 }
 
+export interface JiraState {
+  project: string;
+  done: boolean;
+  resolution?: string;
+  resolvedAt?: Date;
+}
+
 export interface JiraClient {
   /** Tickets of `project` that are not done and mention these words, best match first. */
   findOpen(project: string, words: string, limit: number): Promise<JiraIssueRef[]>;
@@ -47,6 +54,8 @@ export interface JiraClient {
 export interface JiraApi extends JiraClient {
   /** The oldest issue with this label that this account created. Jira's index lags: undefined is no proof that there is none. */
   findByLabel(label: string): Promise<JiraIssueRef | undefined>;
+  /** An issue as it is now; undefined when Jira says there is none, which is also what it says of one not visible. */
+  issue(issueId: string): Promise<JiraState | undefined>;
   /** This account. */
   me(): Promise<string>;
   /** A page of an issue's comments, oldest first, and where the next one starts. */
@@ -366,6 +375,27 @@ export class HttpJiraClient implements JiraApi {
     if (!Array.isArray(r.issues)) throw new JiraError("Jira's answer lists no issues");
     const i = r.issues[0];
     return i && { id: i.id, ...this.ref(i) };
+  }
+
+  async issue(issueId: string): Promise<JiraState | undefined> {
+    let r: { fields?: { project?: { key?: string }; status?: { statusCategory?: { key?: string } }; resolution?: { name?: string } | null; resolutiondate?: string | null } };
+    try {
+      r = (await this.call("GET", `/issue/${encodeURIComponent(issueId)}?fields=project,status,resolution,resolutiondate`)) as typeof r;
+    } catch (err) {
+      // 403: an issue this account may not see.
+      if (err instanceof JiraError && (err.status === 404 || err.status === 403)) return undefined;
+      throw err;
+    }
+    const f = r.fields;
+    const category = f?.status?.statusCategory?.key;
+    // Another service's answer must not pass for an open or a closed issue.
+    if (!f?.project?.key || !category) throw new JiraError("Jira's answer describes no issue");
+    return {
+      project: f.project.key,
+      done: category === "done",
+      ...(f.resolution?.name && { resolution: f.resolution.name }),
+      ...(f.resolutiondate && { resolvedAt: new Date(f.resolutiondate) }),
+    };
   }
 
   async me(): Promise<string> {

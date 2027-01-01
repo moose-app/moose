@@ -35,7 +35,7 @@ const manager = (runner: AgentRunner, o: Partial<RunManagerOptions> = {}) =>
     perUserPerHour: 100,
     maxSteps: 30,
     maxInputTokens: 100_000,
-    wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600 },
+    wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600, event: 600 },
     finalReserveSec: 90,
     newId: () => `run-${++seq}`,
     ...o,
@@ -124,7 +124,7 @@ describe("RunManager", () => {
 
   it("gives a run that goes on the time it has left, and does not count it for its asker again", async () => {
     const { runner, pending } = controlled();
-    const m = manager(runner, { perUserPerHour: 1, wallClockSec: { o2: 0.2, slack: 360, job: 600, triage: 600 }, finalReserveSec: 0.05 });
+    const m = manager(runner, { perUserPerHour: 1, wallClockSec: { o2: 0.2, slack: 360, job: 600, triage: 600, event: 600 }, finalReserveSec: 0.05 });
     const journal = { before: { system: { role: "system" as const, content: "", timestamp: 0 }, steps: [], activeMs: 100 }, add: async () => undefined, restart: async () => {} };
     expect(m.submit(q("s1", { user: "u" })).ok).toBe(true);
     const at = Date.now();
@@ -231,7 +231,7 @@ describe("RunManager", () => {
 
   it("aborts at the wall clock and answers with the context package", async () => {
     const { runner } = controlled();
-    const m = manager(runner, { wallClockSec: { o2: 0.02, slack: 1, job: 1, triage: 1 }, finalReserveSec: 0 });
+    const m = manager(runner, { wallClockSec: { o2: 0.02, slack: 1, job: 1, triage: 1, event: 600 }, finalReserveSec: 0 });
     const res = await submitted(m, q("s1", { context: { stream: "k8s_logs" } })).result;
     expect(res).toMatchObject({ state: "failed", degraded: true });
     expect(res.answer).toContain("time limit");
@@ -336,7 +336,7 @@ describe("RunManager", () => {
     vi.useFakeTimers();
     try {
       const { runner, pending } = controlled();
-      const m = manager(runner, { wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600 }, finalReserveSec: 90 });
+      const m = manager(runner, { wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600, event: 600 }, finalReserveSec: 90 });
       const run = submitted(m, q("s1", { credentialDeadline: { at: Date.now() + 200_000, minMs: 120_000 } }));
       await vi.advanceTimersByTimeAsync(0);
       expect(pending).toHaveLength(1);
@@ -372,7 +372,7 @@ describe("RunManager", () => {
     let calls = 0;
     const m = manager({ run: () => (calls++ === 0 ? new Promise<RunOutcome>(() => {}) : Promise.resolve(ok())) }, {
       concurrency: 1,
-      wallClockSec: { o2: 0.02, slack: 1, job: 1, triage: 1 },
+      wallClockSec: { o2: 0.02, slack: 1, job: 1, triage: 1, event: 600 },
       finalReserveSec: 0,
       abortGraceMs: 10,
     });

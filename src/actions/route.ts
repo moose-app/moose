@@ -11,8 +11,9 @@ import type { AuditEntry } from "./store.js";
 // The `action` route: `restart` and `action …` typed to the bot, and the card's buttons. Code reads them; the router's
 // model is never offered this route.
 
-export const USAGE =
-  "Usage: `restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]`, `action exempt <id> reason=<text>`, `action resolve <id> succeeded|failed reason=<text>`, `action log [<id>] [user=<mention>] [cluster=<name>] [service=<name>]`.";
+// Without clusters: no restart to propose, and a freeze holds no registered type.
+const ANY_USAGE = "`action resolve <id> succeeded|failed reason=<text>`, `action log [<id>] [user=<mention>] [cluster=<name>] [service=<name>]`.";
+export const USAGE = `Usage: \`restart [cluster=<name>] namespace=<name> deployment=<name> [reason=<text>]\`, \`action exempt <id> reason=<text>\`, ${ANY_USAGE}`;
 
 export const TRIGGERS = [/^\s*restart\s+(?:[^\s=]+=\S+\s+)*(?:cluster|namespace|deployment)=[\s\S]*$/i, /^\s*action\s+(?:exempt|resolve|log)(?![\w-])[\s\S]*$/i];
 
@@ -60,7 +61,7 @@ export function renderLog(entries: readonly AuditEntry[]): string {
     .map((e) => {
       const self = e.event === "approved" && e.selfApproved ? " (self-approved)" : "";
       const evidence = (e.evidence as { id: string }[]).map((x) => x.id).join(",");
-      return `• ${e.at.toISOString()} \`${e.actionId}\` *${e.event}*${self} by ${who(e.actor)} · requester ${who(e.requester)}${e.approver ? ` · approver ${who(e.approver)}` : ""} · ${e.type} ${esc(e.cluster)}/${esc(e.namespace)}/${esc(e.name)} (${esc(e.service)}) · params \`${e.paramsHash.slice(0, 12)}\`${evidence ? ` · evidence ${esc(evidence)}` : ""}${e.detail ? ` · ${quoted(e.detail, 300)}` : ""}`;
+      return `• ${e.at.toISOString()} \`${e.actionId}\` *${e.event}*${self} by ${who(e.actor)} · requester ${who(e.requester)}${e.approver ? ` · approver ${who(e.approver)}` : ""} · ${e.type}${[e.cluster, e.namespace, e.name].some(Boolean) ? ` ${[e.cluster, e.namespace, e.name].filter(Boolean).map(esc).join("/")}` : ""}${e.service ? ` (${esc(e.service)})` : ""} · params \`${e.paramsHash.slice(0, 12)}\`${evidence ? ` · evidence ${esc(evidence)}` : ""}${e.detail ? ` · ${quoted(e.detail, 300)}` : ""}`;
     })
     .join("\n");
 }
@@ -73,8 +74,12 @@ function threadClusters(payload: unknown): string[] {
 
 const UNAVAILABLE = "Production actions are unavailable: Moose could not start them. Ask an operator to check its logs.";
 
-/** `configured`: `actions.clusters` is set, so the route answers even when the service could not start. */
+/**
+ * `configured`: `actions.clusters` is set, so the route answers even when the service could not start. Without it, the
+ * route answers where registered types made a service.
+ */
 export function actionRoute(service: () => ActionService | undefined, notifier: Notifier, configured: boolean): Route {
+  const usage = configured ? USAGE : `Usage: ${ANY_USAGE}`;
   const tell = async (task: Task, text: string) => {
     if (task.dm) return notifier.reply(task.reply, text);
     // Slack drops an ephemeral posted to a thread that has no replies.
@@ -84,15 +89,15 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
   return {
     name: "action",
     kind: "code",
-    description: `Propose restarting a Deployment, for an owner or on-call to approve: ${USAGE}`,
+    description: `${configured ? "Propose restarting a Deployment, for an owner or on-call to approve" : "Resolve or look up approval actions"}: ${usage}`,
     triggers: TRIGGERS,
-    available: () => configured,
+    available: () => configured || !!service(),
     offered: () => false,
     async run(task, c) {
       const s = service();
       if (!s) return tell(task, UNAVAILABLE);
       const cmd = parseActionCommand(task.text);
-      if (!cmd) return tell(task, USAGE);
+      if (!cmd) return tell(task, usage);
       if (cmd.do === "restart") {
         // A DM has no one else to approve there, and its card would be seen by the requester alone.
         if (task.dm) return tell(task, "Ask in a channel, where the service's owners can see the card.");
@@ -100,6 +105,7 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
         const root = first?.metadata?.event_payload;
         const alert = first && parseAlertEvent({ type: "message_metadata_posted", channel_id: task.reply.channel, message_ts: first.ts, metadata: first.metadata });
         const made = await s.propose({
+          route: "action",
           namespace: cmd.namespace,
           name: cmd.deployment,
           cluster: cmd.cluster,
@@ -127,13 +133,19 @@ export function actionRoute(service: () => ActionService | undefined, notifier: 
     },
     async onAction({ id, value, actor, channel }: SkillAction) {
       const s = service();
-      const [actionId = "", hash = ""] = value.split("|");
-      if (id !== "approve" && id !== "reject") return undefined;
+      const [actionId = "", hash = "", key = ""] = value.split("|");
+      const option = /^choose-[0-4]$/.test(id);
+      // A reaction on any message comes here, with the message's ts: silent unless it is a card's.
+      if (id === "reaction") {
+        await s?.react(channel, value, actor.id);
+        return undefined;
+      }
+      if (id !== "approve" && id !== "reject" && id !== "cancel" && !option) return undefined;
       if (!s) {
         await notifier.ephemeral?.({ kind: "slack", channel }, actor.id, UNAVAILABLE);
         return undefined;
       }
-      const answer = await s[id](actionId, hash, actor.id, channel);
+      const answer = !option ? await s[id as "approve" | "reject" | "cancel"](actionId, hash, actor.id, channel) : await s.choose(actionId, hash, key, actor.id, channel);
       // The card is rewritten from the record; a refusal is for the clicker alone.
       if (!answer.ok) await s.tell(actionId, actor.id, answer.message);
       return undefined;

@@ -1,13 +1,23 @@
 import { inboxRun, Interrupted } from "../inbox/context.js";
 import type { RunManager, SubmitResult } from "../runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../runs/types.js";
-import type { Json } from "../store/index.js";
+import type { Json, Tx } from "../store/index.js";
 import { cause, Withdrawn } from "./cause.js";
 import type { RunSpec, SessionLog } from "./log.js";
 
 export type StartedRun =
   /** `result` rejects with Withdrawn or Interrupted; then nothing is posted. */
   { ok: true; result: Promise<RunResult>; given?: Json } | Extract<SubmitResult, { ok: false }>;
+
+/** Who is told that the run has ended (src/agents/completed.ts). */
+export interface RunEnd {
+  /** What tells them in the transaction that records the result; undefined: nobody, or not there. */
+  storing(r: RunResult): Promise<StoreEnd | undefined>;
+  /** Set once that has committed. */
+  stored: boolean;
+}
+/** `keys`: the run's, whose sessions the transaction holds. */
+export type StoreEnd = (tx: Tx, keys: [string, ...string[]]) => Promise<void>;
 
 /**
  * Submits an agent run for what is being handled, with its record in the session log: `spec`, unless its thread has none.
@@ -23,6 +33,7 @@ export async function startRun(o: {
   given?: Json | undefined;
   input: RunInput;
   observer?: RunObserver;
+  end?: RunEnd | undefined;
 }): Promise<StartedRun> {
   const { log, input } = o;
   const event = cause.getStore()?.event && inboxRun.getStore();
@@ -58,7 +69,8 @@ export async function startRun(o: {
   }
   const result = submitted.run.result.then(async (r) => {
     if (stop.signal.aborted || journal?.stopped || (event && r.errorType === "interrupted")) return interrupted();
-    await log?.finish(logged, r);
+    const storing = logged && (await o.end?.storing(r));
+    if ((await log?.finish(logged, r, storing)) && storing) o.end!.stored = true;
     return r;
   }).catch(fail).finally(() => clearInterval(watch));
   // Whoever started it may do something else before waiting for it.

@@ -279,6 +279,12 @@ export function createCodeChanges(o: CodeChangesOptions) {
     ...(origin.kind === "slack" ? [sessionKey.slack(`${origin.team}`, `${origin.channel}`, `${origin.threadTs}`)] : []),
   ];
 
+  /** Why what was asked is not to be gone on with: deleted with its session, or stopped. */
+  const withdrawn = async (tx: Tx, asked: Cause): Promise<string | undefined> => {
+    const why = await o.sessionLog?.withdrawn(tx, asked);
+    return why && (why === "erased" ? "the session's stored content was deleted" : "it was cancelled");
+  };
+
   /** What a finished job leads to: a merge request, or a word on why there is none. */
   async function finish(job: Job, change: CodeChange): Promise<(tx: Tx) => Promise<void>> {
     const key = `code:${job.id}`;
@@ -294,8 +300,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
       db.transaction(async (tx) => {
         if (!(await o.mayWrite(tx))) return "writes are stopped or frozen";
         if (await cancelled(tx, change.sessionId, job.createdAt)) return "the task was cancelled";
-        const why = await o.sessionLog?.withdrawn(tx, { keys: keysOf(change), at: job.createdAt.toISOString() });
-        return why && (why === "erased" ? "the session's stored content was deleted" : "it was cancelled");
+        return withdrawn(tx, { keys: keysOf(change), at: job.createdAt.toISOString() });
       });
     let published;
     try {
@@ -410,7 +415,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const asked: Cause = { keys: keysOf(change), at: (last ?? new Date()).toISOString() };
     const stopped = await db.transaction(async (tx) => {
       if (await cancelled(tx, change.sessionId, last)) return "the task was cancelled";
-      return o.sessionLog && !(await o.sessionLog.asked(tx, asked)) ? "the session's stored content was deleted" : undefined;
+      return withdrawn(tx, asked);
     });
     if (stopped) {
       await unsent(`${stopped}: no automatic fix of the failed pipeline`);

@@ -1,3 +1,4 @@
+import type { AgentDeliveries } from "../agents/deliveries.js";
 import type { Logger } from "pino";
 import type { CodeChanges } from "../code-changes/index.js";
 import { actionRoute } from "../actions/route.js";
@@ -17,7 +18,7 @@ import { agentRoute } from "./agent.js";
 import { DEFAULT_TRIGGERS, admissionRoute, codeChangeRoute, codeRoute, handoverRoute, identityRoute, incidentRecordRoute, sessionRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
-  cfg: Pick<Config, "routes"> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester"> };
+  cfg: Pick<Config, "routes"> & Partial<Pick<Config, "agents">> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester"> };
   /** Slack reader with `userIdentity` and `botWorkspace` for routes that list a requester server. */
   slack?: Pick<SlackReader, "userIdentity" | "botWorkspace" | "channel" | "userName">;
   /** The code skills left after skills.disabled, in the order the router lists them. */
@@ -49,6 +50,8 @@ export interface RegistryDeps {
   files?: ArtifactStore;
   /** With sessionLog.enabled: agent routes record their runs. */
   sessionLog?: SessionLog | undefined;
+  /** With agents: the events of the agent routes' runs go to them. */
+  deliveries?: AgentDeliveries | undefined;
   log: Logger;
 }
 
@@ -102,6 +105,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           ...(d.slack && { slack: d.slack }),
           ...(d.files && { files: d.files }),
           sessionLog: d.sessionLog,
+          deliveries: d.deliveries,
         },
       ),
     );
@@ -111,10 +115,10 @@ export function buildRoutes(d: RegistryDeps): Route[] {
 
 /**
  * Routes that ask one agent of another team: an agent run with only that agent's tool. `taken` are the routes there
- * are; a name that is one of theirs is refused.
+ * are; a name that is one of theirs, or of an agent in `agents`, is refused.
  */
 export function buildPeerRoutes(d: Omit<RegistryDeps, "skills">, peers: readonly PeerRoute[], taken: readonly Route[]): Route[] {
-  const names = new Set([...taken.map((r) => r.name), ...BUILTIN_ROUTES]);
+  const names = new Set([...taken.map((r) => r.name), ...BUILTIN_ROUTES, ...Object.keys(d.cfg.agents ?? {})]);
   return peers.map((peer) => {
     if (names.has(peer.name)) throw new Error(`the route of the agent "${peer.name}" has another route's name`);
     names.add(peer.name);
@@ -141,6 +145,7 @@ export function buildPeerRoutes(d: Omit<RegistryDeps, "skills">, peers: readonly
         ...(d.slack && { slack: d.slack }),
         ...(d.files && { files: d.files }),
         sessionLog: d.sessionLog,
+        deliveries: d.deliveries,
       },
     );
     return {

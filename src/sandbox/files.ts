@@ -16,7 +16,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PREVIEW_LINES = 10;
 const PREVIEW_CHARS = 1000;
 
-/** `redact` recurses in V8 on some long inputs; what it cannot scan is not kept. */
+/** Should a pattern of `redact` recurse in V8 on a long input, what it cannot scan is not kept. */
 const scan = (text: string): string | undefined => {
   try {
     return redact(text).text;

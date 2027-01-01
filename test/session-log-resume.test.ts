@@ -348,6 +348,18 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       expect(await texts()).toHaveLength(2);
     });
 
+    it("stops the agents that the same alert started, for anyone too", async () => {
+      const p = start(() => "hang", { agents: { helper: { description: "Looks at alerts.", packs: ["p"], on: [{ event: "alert.posted", channels: ["C1"] }] } } });
+      await p.alert("Ev1", ALERT_TS);
+      await expect.poll(async () => (await runs()).map((r) => r.route).sort()).toEqual(["helper", "triage"]);
+      await expect.poll(() => asked.length).toBe(2);
+      await say(p, "U8", "cancel", ALERT_TS);
+      await idle();
+      expect(await states()).toEqual(["cancelled", "cancelled"]);
+      expect(p.deliveries.render().filter((l) => l.includes('agent="helper"'))).toEqual([expect.stringMatching(/outcome="cancelled".* 1$/)]);
+      expect(await texts()).toHaveLength(2);
+    });
+
     it("is not undone by the loss of the Pod that had the run", async () => {
       const a = start(course, { diesAfter: nth(2) });
       await a.mention("Ev1", ASK_TS, "ask one");

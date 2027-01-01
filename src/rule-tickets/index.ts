@@ -6,7 +6,7 @@ import { redact } from "../integrations/redact.js";
 import type { SlackReader } from "../integrations/slack.js";
 import type { Transactor } from "../store/index.js";
 import { firingKey, type AlertEvent } from "../triage/event.js";
-import type { Conclusion, TriageObserver } from "../triage/observer.js";
+import { AGAINST, type Conclusion, type TriageObserver } from "../triage/observer.js";
 import type { AlertThread } from "../triage/state.js";
 import type { Replay, ReplayedFiring } from "./replay.js";
 import { ruleKey } from "./rules.js";
@@ -33,9 +33,6 @@ const TRIES = 4;
 
 /** Slack's client may wait out a rate limit for minutes. */
 const CHANNEL_MS = 5_000;
-
-/** Ratings that say the triage was wrong. */
-const AGAINST = new Set(["down", "real", "wrong"]);
 
 /** Whether the triage alone calls for a ticket (§2). That the alert is its incident's primary, the store checks. */
 export const qualifies = ({ event, out, unread }: Conclusion): boolean =>

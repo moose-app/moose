@@ -24,6 +24,12 @@ export function outputIssues(agents: Record<string, { on: Subscription[] }>, sch
   return issues;
 }
 
+/** Likewise each `where.agent` that the configuration could not check: `known` are its own agents, `extensions` the others that answer in channels. */
+export function followIssues(agents: Record<string, { on: Subscription[] }>, known: readonly string[], extensions: readonly string[]): string[] {
+  return Object.entries(agents).flatMap(([name, { on }]) =>
+    on.flatMap(({ where: { agent } }, i) => (agent === undefined || [...known, ...extensions].includes(String(agent)) ? [] : [`agents.${name}.on.${i}.where.agent: no agent "${agent}" that answers in channels`])));
+}
+
 function outputFieldIssue(schema: Record<string, unknown>, field: string, value: Scalar): string | undefined {
   let at: unknown = schema;
   for (const part of field.split(".").slice(1)) {
