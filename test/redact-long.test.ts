@@ -53,6 +53,33 @@ describe("redact on long input", () => {
     expect(performance.now() - started).toBeLessThan(3000);
   }, 30_000);
 
+  // V8 overflows its stack on a few megabytes of a repeated group, or of `x{n,}`.
+  it.each([
+    ["", "password=", "", "password=[REDACTED]"],
+    ["token=", "a\\n", "", "token=[REDACTED]"],
+    ["--password ", "a", "", "--password [REDACTED]"],
+    ['--password \\"', "a", "", '--password \\"[REDACTED]'],
+    ["mysql -p", "a", "", "mysql -p[REDACTED]"],
+    ["redis-cli -a ", "a", "", "redis-cli -a [REDACTED]"],
+    ["curl -u a:", "a", "", "curl -u a:[REDACTED]"],
+    ["x://a:", "b@", "", "x://a:[REDACTED]@"],
+    ["密码:", "a", "", "密码:[REDACTED]"],
+    ["密码是", "Ab1!", "", "密码是[REDACTED]"],
+    ["<password><![CDATA[", "a", "]]></password>", "<password><![CDATA[[REDACTED]]]></password>"],
+    ['<a key="token" value="', "a", '"', '<a key="token" value="[REDACTED]"'],
+    ["Bearer ", "a", "", "Bearer [REDACTED]"],
+    ["", "xoxb-", "", "[REDACTED]-"],
+    ["", "eyJ-", "", null],
+    ["Cookie: a=12345678", ',\n"', "", null],
+    ["", "a", "", null],
+    ["https://example.com/", "a", "", null],
+  ])("takes megabytes after %j of %j", (head, unit, tail, want) => {
+    const text = head + unit.repeat(Math.ceil((8 * 1024 * 1024) / unit.length)) + tail;
+    const got = redact(text, { keepUrls: head.startsWith("https") }).text;
+    // Without `want` only no throw counts. Compared as a flag: a failure must not print megabytes.
+    if (want !== null) expect(got === want).toBe(true);
+  }, 60_000);
+
   it("still redacts a JWT after a near miss, and a URL's password", () => {
     const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NSJ9", "c2lnbmF0dXJlLXZhbHVl"].join(".");
     expect(redact(`eyJnot-a-token ${jwt} end`)).toEqual({ text: "eyJnot-a-token [REDACTED] end", count: 1 });
