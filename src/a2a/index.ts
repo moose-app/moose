@@ -4,7 +4,7 @@ import type { Config } from "../config/index.js";
 import type { Poller } from "../db/poll.js";
 import type { PeerRoute } from "../peers/contract.js";
 import type { SessionLog } from "../sessions/log.js";
-import { markdownToMrkdwn } from "../skills/kb-ask/index.js";
+import { markdownToMrkdwn } from "../integrations/mrkdwn.js";
 import type { Transactor } from "../store/index.js";
 import { type A2aAgent, type A2aOutcome, type AskOptions, createAskAgent } from "./ask.js";
 import { A2aClient } from "./client.js";

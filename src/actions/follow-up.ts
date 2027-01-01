@@ -5,7 +5,7 @@ import { poll, type Poller } from "../db/poll.js";
 import { redact } from "../integrations/redact.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { Transactor, Tx } from "../store/index.js";
-import { esc } from "../triage/render.js";
+import { esc } from "../integrations/mrkdwn.js";
 import { quoted, who, type Card } from "./card.js";
 import type { ActionService, Cards } from "./service.js";
 import { stepsOf } from "./steps.js";

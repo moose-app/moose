@@ -18,7 +18,7 @@ import type { Inbox } from "../store/inbox.js";
 import type { NewReply, ReplyOutbox } from "../store/replies.js";
 import { sessionKey, type Sessions } from "../store/sessions.js";
 import type { AskRequest } from "../review/commands.js";
-import { gitlabThread } from "../review/lines.js";
+import { gitlabThread } from "../integrations/diff-lines.js";
 import { bareAsk, parseMention } from "./gitlab-mention.js";
 import { noteOf } from "./gitlab-note.js";
 import { header, HttpError, keyMatches, readBody, sendJson, type Route } from "./http.js";

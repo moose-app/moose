@@ -3,7 +3,7 @@ import type { Route } from "../router/routes.js";
 import type { SkillAction } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
 import { parseAlertEvent } from "../triage/event.js";
-import { esc } from "../triage/render.js";
+import { esc } from "../integrations/mrkdwn.js";
 import { quoted, who } from "./card.js";
 import type { ActionService, Answer } from "./service.js";
 import type { AuditEntry } from "./store.js";

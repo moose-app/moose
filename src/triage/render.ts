@@ -1,3 +1,4 @@
+import { esc } from "../integrations/mrkdwn.js";
 import { SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "./output.js";
 
 /** Reasons a person gives for a conclusion (triage.feedback), in place of 👍/👎. */
@@ -149,8 +150,6 @@ const SHOWN_GROUPS = 20;
 /** The names of the clusters a run got no data from. */
 const SHOWN_CLUSTER_CHARS = 300;
 
-/** mrkdwn control characters in text the model or the alert wrote. */
-export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 const pad = (n: number) => String(n).padStart(2, "0");

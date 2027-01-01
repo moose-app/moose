@@ -41,8 +41,5 @@ export const commandOutputSchema = engineOutputSchema.extend({
 });
 export type CommandOutput = z.infer<typeof commandOutputSchema>;
 
-/** A slice may cut a surrogate pair, and PostgreSQL refuses a lone half. */
-export const wellFormed = (s: string): string => s.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
-
 /** The model wrote findings the engine could not read: an empty list is then no verdict, and silence no fix. */
 export const findingsDropped = (o: EngineOutput): boolean => o.warnings.includes("invalid_findings_dropped");

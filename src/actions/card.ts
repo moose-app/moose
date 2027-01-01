@@ -1,4 +1,4 @@
-import { esc } from "../triage/render.js";
+import { esc } from "../integrations/mrkdwn.js";
 import type { Action } from "./store.js";
 
 // The approval card: one action, one cluster. Code writes every word; the reason and evidence labels are shown as text.

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { connectorEnv, connectorSchema, createConnector } from "../src/connector/connector.js";
 import { MAX_COMMIT_BYTES, MAX_REQUEST_BYTES, MAX_TRACE_BYTES, type ConnectorQuery, type ConnectorResult } from "../src/connector/protocol.js";
 import { checkCall } from "../src/connector/routes.js";
-import { DENIED_PATHS } from "../src/code-changes/patch.js";
+import { DENIED_PATHS } from "../src/guardrails/patch.js";
 import { createPublisher } from "../src/code-changes/publisher.js";
 import type { CodeChange } from "../src/code-changes/store.js";
 import { codeChangesSchema } from "../src/config/code-changes.js";

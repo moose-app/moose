@@ -1,4 +1,4 @@
-import type { GitlabNote } from "../integrations/gitlab.js";
+import type { GitlabNote } from "./gitlab.js";
 
 // The lines of a diff a comment's thread is on, for `ask` (docs/design/030 §3).
 
