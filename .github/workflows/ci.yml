@@ -1,15 +1,23 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  # Not on push: build-image.yml calls this on every push to main, and no image is published unless it passes.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A called run has its caller's name and ref: the prefix avoids the caller's own group (a deadlock), and the run id
+  # keeps two callers' runs apart. The caller's group cancels superseded runs.
+  group: ci-${{ github.workflow }}-${{ inputs.ref && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -32,6 +40,8 @@ jobs:
       MOOSE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -51,6 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: helm lint deploy/helm/moose --set image.repository=ghcr.io/moose-app/moose --set image.tag=ci
       - run: helm template moose deploy/helm/moose --set image.repository=ghcr.io/moose-app/moose --set image.tag=ci --set ingress.enabled=true > /dev/null
@@ -75,6 +87,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - name: Debian archive state
         id: debian
         run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
@@ -106,6 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -139,6 +154,8 @@ jobs:
     name: executor
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/executor-check.yml
+    with:
+      ref: ${{ inputs.ref }}
 
   secrets:
     name: gitleaks
@@ -146,6 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       # Release downloads sometimes answer 5xx: retry instead of failing the run. Download to a file and check it

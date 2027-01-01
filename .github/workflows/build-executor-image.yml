@@ -2,8 +2,8 @@ name: Build Executor Image
 
 # Builds the executor sidecar image (executor/, linux/amd64 + linux/arm64) and
 # pushes it to GitHub Container Registry as moose-executor, using the
-# built-in GITHUB_TOKEN. executor-check.yml runs first on both platforms
-# (Trivy and the sandbox tests); nothing is pushed unless it passes. The push
+# built-in GITHUB_TOKEN. ci.yml, and executor-check.yml on both platforms
+# (Trivy and the sandbox tests), run first; nothing is pushed unless both pass. The push
 # reuses the build cache those checks wrote, then the pushed image is scanned
 # again. Runs on free GitHub-hosted runners (public repo). Pull requests get
 # the same checks from ci.yml.
@@ -35,9 +35,11 @@ jobs:
   # One Debian archive state for the checks and the push: with the same commit,
   # base and state, every pushed layer is a cache hit on a checked one.
   archive:
+    # Also fixes the commit: a branch may move while the checks run.
     runs-on: ubuntu-latest
     outputs:
       state: ${{ steps.debian.outputs.state }}
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Clone the current repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,20 +49,27 @@ jobs:
       - name: Debian archive state
         id: debian
         run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+      - id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  # A push checks and builds github.sha, so a later push to main can't slip in
-  # between the two jobs. A manual run takes the branch's head at each job's
-  # checkout.
+  ci:
+    needs: [archive]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+    with:
+      ref: ${{ needs.archive.outputs.sha }}
+
   check:
     needs: [archive]
     uses: ./.github/workflows/executor-check.yml
     with:
-      ref: ${{ inputs.branch || github.sha }}
+      ref: ${{ needs.archive.outputs.sha }}
       debian-archive: ${{ needs.archive.outputs.state }}
 
   build:
     name: build & push
-    needs: [archive, check]
+    needs: [archive, ci, check]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -72,7 +81,7 @@ jobs:
       - name: Clone the current repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.branch || github.sha }}
+          ref: ${{ needs.archive.outputs.sha }}
           fetch-depth: 0
           fetch-tags: true
 
