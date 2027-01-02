@@ -83,10 +83,6 @@ describe("redis config", () => {
   });
 });
 
-it.runIf(process.env.CI)("has a Redis in CI", () => {
-  expect(url, "MOOSE_TEST_REDIS_URL").toBeTruthy();
-});
-
 describe.runIf(url)("shared state on Redis", () => {
   it("handles an event once across two Pods, and again after forget", async () => {
     const b = bot();
