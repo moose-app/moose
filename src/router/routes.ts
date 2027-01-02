@@ -37,6 +37,8 @@ export interface RouteContext {
   boundTriage: boolean;
   /** The thread's first message is an O2 alert post (`o2_alert` metadata). */
   alertRoot: boolean;
+  /** The request's run has waited and goes on: it was sent the thread as it was then. */
+  goesOn?: boolean;
 }
 
 export interface Route {

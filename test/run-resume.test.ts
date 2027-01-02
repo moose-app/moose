@@ -1,15 +1,15 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
-import { describe, expect, it } from "vitest";
-import { confidential, HELD, KEPT, repeatable, type RunPart } from "../src/agent/parts.js";
+import { beforeEach, describe, expect, it } from "vitest";
+import { confidential, HELD, KEPT, repeatable, waits, type RunPart } from "../src/agent/parts.js";
 import { loadConfig } from "../src/config/index.js";
 import { createLlmModels } from "../src/llm/models.js";
 import type { Beginning, RunJournal, Step, StoredStep, Transcript } from "../src/runs/journal.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
 import { sent, takesOutput, thinkingOf } from "../src/runs/resume.js";
-import type { RunInput, RunOutcome } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/skillpacks/index.js";
+import type { RunInput, RunObserver, RunOutcome } from "../src/runs/types.js";
+import { SkillPackIndex, type SkillPack } from "../src/skillpacks/index.js";
 import { scripted, transcriptText, type Reply } from "./fake-stream.js";
 
 // A run that goes on from its stored transcript, cut at any point (docs/design/033-session-log.md §5), without a
@@ -40,11 +40,13 @@ class Kept implements RunJournal {
   activeMs = 0;
   restarts = 0;
   before?: Transcript;
+  waitUntil?: Date | undefined;
+  waited?: { without: string[] };
   constructor(before?: Transcript) {
     if (before) {
       this.before = JSON.parse(JSON.stringify(before)) as Transcript;
       this.steps = [...this.before.steps];
-      this.begin = { system: this.before.system, versions: {} };
+      this.begin = { system: this.before.system, versions: this.before.versions };
     }
   }
   async add(step: Step, o: { activeMs: number; begin?: Beginning }) {
@@ -63,7 +65,7 @@ class Kept implements RunJournal {
   /** What another Pod finds after `n` steps. */
   cut(n: number): Transcript {
     const steps = this.steps.slice(0, n).sort((a, b) => a.turn - b.turn || (a.call ?? -1) - (b.call ?? -1));
-    return { system: this.begin!.system, steps, activeMs: this.activeMs };
+    return { system: this.begin!.system, steps, activeMs: this.activeMs, versions: this.begin!.versions };
   }
 }
 
@@ -90,6 +92,8 @@ interface Setup {
   tools?: (ran: string[]) => AgentTool<any>[];
   startedAt?: number;
   softDeadline?: number;
+  signal?: AbortSignal;
+  observer?: RunObserver;
 }
 
 const read = (ran: string[], name: string, ms: number, description = "reads"): AgentTool<any> =>
@@ -134,9 +138,9 @@ async function run(s: Setup): Promise<{ out: RunOutcome; journal: Kept; ran: str
     },
     {
       runId: "r",
-      signal: new AbortController().signal,
+      signal: s.signal ?? new AbortController().signal,
       budget: { maxSteps: s.maxSteps ?? 10, softDeadline: s.softDeadline ?? Number.MAX_SAFE_INTEGER, maxInputTokens: 100_000 },
-      observer: {},
+      observer: s.observer ?? {},
       journal,
       startedAt: s.startedAt ?? Date.now(),
     },
@@ -415,5 +419,179 @@ describe("a run that goes on", () => {
     const failed = new Kept();
     await expect(run({ replies: [fauxAssistantMessage([], { stopReason: "error", errorMessage: "400 no" })], agent: plain, journal: failed })).rejects.toThrow("400 no");
     expect(failed.steps.map((x) => x.message.role)).toEqual(["user"]);
+  });
+});
+
+describe("a run that waits", () => {
+  const plain = "{ model: a, effort: high }";
+  const LATER = new Date(Date.now() + 3_600_000);
+  /** What has ended, by call id. */
+  const over = new Map<string, string>();
+  const ids: (string | undefined)[] = [];
+  beforeEach(() => {
+    over.clear();
+    ids.length = 0;
+  });
+  const gate = (part: RunPart, parameters: unknown = obj({ q: str() })): AgentTool<any> =>
+    repeatable({
+      name: "gate",
+      label: "g",
+      description: "waits",
+      parameters: parameters as never,
+      execute: async (id: string) => {
+        ids.push(part.runCall?.(id));
+        const text = over.get(id);
+        return text === undefined ? waits({ kind: "timer", id: `t-${id}` }) : { content: [{ type: "text" as const, text }], details: undefined };
+      },
+    });
+  const input: Partial<RunInput> = { runTools: (part) => [gate(part)] };
+  const may = (before?: Transcript, without: string[] = []) => {
+    const k = new Kept(before);
+    k.waitUntil = LATER;
+    if (before) k.waited = { without };
+    return k;
+  };
+  const all = (j: Kept) => j.cut(j.steps.length);
+  const replies: Reply[] = [calls(["fast", { q: "a" }, "c1"], ["gate", { q: "x" }, "c2"]), calls(["fast", { q: "b" }, "c3"]), says("the answer")];
+  const first = (o: Partial<Setup> = {}) => run({ replies: replies.slice(0, 1), agent: plain, input, journal: may(), ...o });
+
+  it("ends its part once the other calls of the turn have ended, and goes on as if it had not waited", async () => {
+    const ends: string[] = [];
+    const opts = { now: () => 1_796_550_000_000 };
+    const part = await first({ opts, observer: { toolEnd: (c) => void ends.push(c.id) } });
+    expect(part.out).toMatchObject({ state: "waiting", answer: "", waits: [{ kind: "timer", id: "t-c2" }] });
+    expect(part.requests).toBe(1);
+    expect(part.journal.steps.map((x) => x.message.role)).toEqual(["user", "assistant", "toolResult"]);
+    expect(ends).toEqual(["c1"]);
+    over.set("c2", "it is time");
+    const rest = await run({ replies: replies.slice(1), agent: plain, input, opts, journal: may(all(part.journal)) });
+    const whole = await run({ replies: [...replies], agent: plain, input, opts, journal: may() });
+    expect(rest.last).toBe(whole.last);
+    expect(rest.last).toContain("it is time");
+    expect([...part.ran, ...rest.ran]).toEqual(["a", "b"]);
+    expect(result(rest.out)).toEqual(result(whole.out));
+    expect(rest.out).toMatchObject({ steps: 2, toolCalls: 3 });
+    expect(ids).toEqual(["2:1", "2:1", "2:1"]);
+  });
+
+  it("waits again, without asking the model, while that has not ended", async () => {
+    const both = [calls(["gate", { q: "x" }, "c1"], ["gate", { q: "y" }, "c2"])];
+    const part = await first({ replies: both });
+    expect(part.out.waits).toEqual([
+      { kind: "timer", id: "t-c1" },
+      { kind: "timer", id: "t-c2" },
+    ]);
+    over.set("c1", "one");
+    const again = await run({ replies: [], agent: plain, input, journal: may(all(part.journal)) });
+    expect(again.out).toMatchObject({ state: "waiting", waits: [{ kind: "timer", id: "t-c2" }] });
+    expect(again.requests).toBe(0);
+    over.set("c2", "two");
+    const rest = await run({ replies: [says("the answer")], agent: plain, input, journal: may(all(again.journal)) });
+    expect(rest.out).toMatchObject({ state: "done", steps: 1, toolCalls: 2 });
+    expect(rest.journal.steps.map((x) => x.message.role)).toEqual(["user", "assistant", "toolResult", "toolResult", "assistant"]);
+  });
+
+  it("counts its steps over all its waits", async () => {
+    let journal = may();
+    for (let n = 1; n <= 2; n++) {
+      const part = await run({ replies: [calls(["gate", { q: "x" }, `w${n}`])], agent: plain, input, journal, maxSteps: 2 });
+      expect(part.out.state).toBe("waiting");
+      over.set(`w${n}`, "over");
+      journal = may(all(part.journal));
+    }
+    const rest = await run({ replies: [says("what I have")], agent: plain, input, journal, maxSteps: 2 });
+    expect(rest.out).toMatchObject({ state: "budget_exhausted", reason: "budget: steps", steps: 2, toolCalls: 2 });
+  });
+
+  const pack = (name: string): SkillPack => ({ name, description: name, body: "b", refs: new Map() });
+  const packs = (...names: string[]) => ({ index: new SkillPackIndex(new Map(names.map((n) => [n, pack(n)]))) });
+  const changed = (ran: string[], name: string) => ({ ...read(ran, name, 1), parameters: obj({ q: str(), limit: str() }) as never });
+  it.each<[string, Partial<Setup>, string[]]>([
+    ["a tool", { tools: (ran) => [read(ran, "slow", 1)] }, ["tool fast"]],
+    ["the tool that it waits with", { input: { packs: ["p"] } }, ["tool gate"]],
+    ["the arguments of the tool that it waits with", { input: { packs: ["p"], runTools: (part) => [gate(part, obj({ q: str(), limit: str() }))] } }, ["tool gate"]],
+    ["a skill pack", { opts: packs() }, ["skill pack p"]],
+    ["a skill pack of its input", { input: { ...input, packs: [] } }, ["skill pack p"]],
+  ])("does nothing without %s, and goes on when that is back", async (_name, gone, missing) => {
+    const s: Partial<Setup> = { input: { ...input, packs: ["p"] }, opts: packs("p") };
+    const part = await first(s);
+    over.set("c2", "over");
+    ids.length = 0;
+    const held: string[] = [];
+    const llmModels = createLlmModels(cfg(plain));
+    const pick = llmModels.policy.pick.bind(llmModels.policy);
+    llmModels.policy.pick = (...a) => {
+      const p = pick(...a);
+      return p && { ...p, lease: { success: () => void held.push("success"), failure: () => void held.push("failure"), release: () => void held.push("release") } };
+    };
+    const without = await run({ replies: [], agent: plain, journal: may(all(part.journal)), ...s, ...gone, opts: { ...s.opts, ...gone.opts, llmModels } });
+    expect(without.out).toMatchObject({ state: "waiting", missing });
+    expect(without.out.waits).toBeUndefined();
+    expect({ requests: without.requests, ran: without.ran, ids, stored: without.journal.steps.length, held }).toEqual({ requests: 0, ran: [], ids: [], stored: 3, held: ["release"] });
+    const back = await run({ replies: replies.slice(1), agent: plain, ...s, journal: may(all(without.journal)) });
+    expect(back.out).toMatchObject({ state: "done", answer: "the answer", steps: 2, toolCalls: 3 });
+  });
+
+  it("does not miss later what it had gone on without before it waited", async () => {
+    const whole = await run({ replies: [calls(["slow", { q: "a" }, "c1"]), says("x")], agent: plain, input, journal: may() });
+    // Its Pod was lost, and the next one has no `fast`.
+    const lost = new Kept(whole.journal.cut(3));
+    lost.waitUntil = LATER;
+    const tools = (ran: string[]) => [read(ran, "slow", 1)];
+    const waited = await run({ replies: [calls(["gate", { q: "x" }, "c2"])], agent: plain, input, journal: lost, tools });
+    expect(waited.out).toMatchObject({ state: "waiting", without: ["tool fast"] });
+    over.set("c2", "over");
+    const rest = await run({ replies: [says("the answer")], agent: plain, input, journal: may(all(waited.journal), waited.out.without), tools });
+    expect(rest.out).toMatchObject({ state: "done", answer: "the answer" });
+    // What goes after that is missed still, and the rest is kept for the next look.
+    const less = await run({ replies: [], agent: plain, input, journal: may(all(waited.journal), waited.out.without), tools: () => [] });
+    expect(less.out).toMatchObject({ state: "waiting", missing: ["tool slow"], without: ["tool fast"] });
+    // It was back, and is gone again while a call of it is open.
+    const back = await run({ replies: [calls(["fast", { q: "z" }, "c5"]), says("x")], agent: plain, input, journal: may(all(waited.journal), waited.out.without) });
+    const again = await run({ replies: [], agent: plain, input, journal: may(back.journal.cut(6), waited.out.without), tools });
+    expect(again.out).toMatchObject({ state: "waiting", missing: ["tool fast"] });
+  });
+
+  it("goes on though another tool takes other arguments now", async () => {
+    const part = await first();
+    over.set("c2", "over");
+    const rest = await run({ replies: [says("the answer")], agent: plain, input, journal: may(all(part.journal)), tools: (ran) => [changed(ran, "fast"), changed(ran, "slow")] });
+    expect(rest.out).toMatchObject({ state: "done", answer: "the answer" });
+  });
+
+  it("waits for a model; a run that has not waited fails without one", async () => {
+    const part = await first();
+    const llmModels = createLlmModels(cfg(plain));
+    llmModels.policy.pick = () => undefined;
+    const rest = await run({ replies: [], agent: plain, input, journal: may(all(part.journal)), opts: { llmModels } });
+    expect(rest.out).toMatchObject({ state: "waiting", missing: ["model"] });
+    await expect(run({ replies: [], agent: plain, input, journal: new Kept(all(part.journal)), opts: { llmModels } })).rejects.toMatchObject({ kind: "model_unavailable" });
+  });
+
+  it("is told that it cannot wait once the log could not bring it back", async () => {
+    const parts: RunPart[] = [];
+    const journal = may();
+    const add = journal.add.bind(journal);
+    journal.add = async (step, o) => {
+      if (step.message.role === "toolResult") journal.waitUntil = undefined;
+      return add(step, o);
+    };
+    const out = await run({ replies: [replies[0]!, says("the answer")], agent: plain, input: { runTools: (part) => (parts.push(part), [gate(part)]) }, journal });
+    // A tool that asks after that knows.
+    expect(parts[0]!.waitUntil).toBeUndefined();
+    expect(out.out).toMatchObject({ state: "done", answer: "the answer", steps: 1 });
+    expect(transcriptText(out.stream.calls[1]!.context)).toContain("This cannot be waited for in this run");
+  });
+
+  it("is done when it gives its output beside a call that waits", async () => {
+    const out = await run({ replies: [calls(["gate", { q: "x" }, "c1"], ["submit_output", { verdict: "real" }, "c2"])], agent: plain, input: { ...input, outputSchema: SCHEMA }, journal: may() });
+    expect(out.out).toMatchObject({ state: "done", output: { verdict: "real" } });
+  });
+
+  it("does not wait when it is stopped as it begins to", async () => {
+    const ac = new AbortController();
+    const stopping: Partial<RunInput> = { runTools: (part) => [repeatable({ ...gate(part), execute: async (id: string) => (ac.abort(), waits({ kind: "timer", id })) })] };
+    const out = await run({ replies: [calls(["gate", { q: "x" }, "c1"])], agent: plain, input: stopping, journal: may(), signal: ac.signal });
+    expect(out.out.state).toBe("cancelled");
   });
 });

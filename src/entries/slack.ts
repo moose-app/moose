@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
 import { Withdrawn } from "../sessions/cause.js";
 import { isCancel, type CancelHandler } from "../sessions/cancel.js";
-import { erasedNotice } from "../sessions/log.js";
+import { erasedNotice, type Going } from "../sessions/log.js";
 import { FOLLOW_UP_MISSING } from "../router/routes.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
 import type { DurableEntries } from "./durable.js";
@@ -201,9 +201,9 @@ export function createSlack(
   };
 
   /** Routes a task, or has `route` go on with it; a failure is answered, except one that is to be tried again from the inbox. */
-  const handleTask = async (task: Task, route?: string) => {
+  const handleTask = async (task: Task, going?: Going) => {
     try {
-      await router.handle(task, route);
+      await router.handle(task, going);
     } catch (err) {
       const run = inboxRun.getStore();
       if (run && (run.failed !== undefined || run.signal.aborted)) throw err;
@@ -517,7 +517,8 @@ export function createSlack(
     const channel = (body as { channel?: { id?: string } }).channel?.id;
     const user = body.user.id;
     if (!channel) return;
-    const decision = authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user);
+    // As for the request: in a DM the channels do not count.
+    const decision = authorize({ allowedChannels: channel.startsWith("D") ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user);
     if (!decision.ok) {
       await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: `Sorry, ${decision.reason}.` }).then(() => {}), { actionId });
       return;

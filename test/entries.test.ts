@@ -286,6 +286,46 @@ describe("createSlack's triage split button", () => {
   });
 });
 
+describe("createSlack's buttons", () => {
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "slack:\n  port: 0\n  allowedUsers: [U7]\n  allowedChannels: [C2]\n");
+
+  it("work where the request does: in the channels listed, and in DMs, for the users listed", async () => {
+    const clicked: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ ok: true, user_id: "UBOT1", bot_id: "B1" });
+    try {
+      const g = createSlack(
+        cfg,
+        pino({ level: "silent" }),
+        () => ({ handleAction: async (...a: unknown[]) => void clicked.push(`${a[3] as string} ${(a[2] as { id: string }).id}`) }) as never,
+        new Dedupe(),
+      );
+      (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
+      for (const [channel, user] of [
+        ["C2", "U7"],
+        ["D1", "U7"],
+        ["C1", "U7"],
+        ["C2", "U8"],
+        ["D2", "U8"],
+      ]) {
+        const body = {
+          type: "block_actions",
+          user: { id: user },
+          team: { id: "T1" },
+          channel: { id: channel },
+          response_url: "https://hooks.example.com/r",
+          actions: [{ type: "button", action_id: "kb:cancel", block_id: "b", value: "r|en", action_ts: "1.0" }],
+        };
+        await g.app.processEvent({ body, ack: async () => {} });
+      }
+      await g.drain(1000);
+    } finally {
+      globalThis.fetch = real;
+    }
+    expect(clicked).toEqual(["C2 U7", "D1 U7"]);
+  });
+});
+
 describe("createSlack's reason labels", () => {
   const cfg = loadConfig(
     { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },

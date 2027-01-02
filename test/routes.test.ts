@@ -14,6 +14,12 @@ import { createKbFiles } from "../src/skills/kb-files/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
 import { REQUESTER_REFUSAL, type SlackIdentity, type SlackMessage, type SlackReader } from "../src/integrations/slack.js";
+import { agentRoute, type AgentRouteSpec } from "../src/router/agent.js";
+import { Router } from "../src/router/index.js";
+import { ASKER_EVENT } from "../src/replies/relayed.js";
+import { Waiting } from "../src/sessions/cause.js";
+import type { RunPart } from "../src/agent/parts.js";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { routerFor } from "./router-fakes.js";
 
 const blocksFail = vi.hoisted(() => ({ fail: false }));
@@ -521,17 +527,27 @@ describe("agent routes", () => {
   it("go on with a request they have already, without asking the router's model again, where they are still open", async () => {
     const routes = "routes:\n  infra: { description: x, packs: [ops-check], allowedChannels: [COPS] }\n";
     const open = setup({ routes, channel: "COPS", llm: ['{"route":"kb-ask"}'] });
-    await open.router.handle(open.task("look at the disk"), "infra");
+    await open.router.handle(open.task("look at the disk"), { route: "infra", waited: false, goesOn: false });
     expect(open.submitted).toHaveLength(1);
     expect(open.chat).not.toHaveBeenCalled();
     const closed = setup({ routes });
-    await closed.router.handle(closed.task("look at the disk"), "infra");
+    await closed.router.handle(closed.task("look at the disk"), { route: "infra", waited: false, goesOn: false });
     expect(closed.submitted).toEqual([]);
     expect(closed.sent).toEqual([expect.stringContaining("no longer open to you")]);
     // Gone from the configuration: routed anew.
     const gone = setup({ llm: ['{"route":"kb-ask"}'] });
-    await gone.router.handle(gone.task("look at the disk"), "infra");
+    await gone.router.handle(gone.task("look at the disk"), { route: "infra", waited: false, goesOn: false });
     expect(gone.ran).toEqual(["kb-ask"]);
+    // A run that waited does not go to another route when its own is gone: it says that it is no longer open.
+    const lost = setup({ llm: ['{"route":"kb-ask"}'] });
+    await lost.router.handle(lost.task("look at the disk"), { route: "infra", waited: true, goesOn: true });
+    expect(lost.sent).toEqual([expect.stringContaining("no longer open to you")]);
+    expect(lost.ran).toEqual([]);
+    // Nor when nothing is known of it any more.
+    await lost.router.handle(lost.task("look at the disk"), { waited: true, goesOn: true });
+    expect(lost.sent).toHaveLength(2);
+    expect(lost.ran).toEqual([]);
+    expect(lost.chat).not.toHaveBeenCalled();
   });
 
   it("close the other kind of place when only one list is set", async () => {
@@ -868,6 +884,28 @@ describe("routes config", () => {
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], linkHosts: [''] }\n")).toThrow();
     expect(load("routes:\n  none: { description: d, packs: [ops-check] }\n")).toThrow(/none is reserved/);
   });
+
+  it("takes waits only with an inbox, resumed session logs and a route that answers everyone", () => {
+    const loadWaits = (yaml: string) => () =>
+      loadConfig(
+        { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x", SESSION_LOG_KEY: "k".repeat(32) },
+        () => `skillPacks:\n  packs: [ops-check]\ndatabase: { urlFromEnv: DATABASE_URL }\n${yaml}`,
+      );
+    const waits = "routes:\n  ops-check: { description: d, packs: [ops-check], waits: true }\n";
+    const ready = "inbox: { slack: true }\nsessionLog: { enabled: true, runs: resume }\n";
+    expect(loadWaits(`${ready}${waits}`)().routes["ops-check"]!.waits).toBe(true);
+    // Off without a value.
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check] }\n")().routes["ops-check"]!.waits).toBeUndefined();
+    expect(loadWaits(`sessionLog: { enabled: true, runs: resume }\n${waits}`)).toThrow(/needs inbox\.slack and sessionLog\.runs: resume/);
+    expect(loadWaits(`inbox: { slack: true }\n${waits}`)).toThrow(/needs inbox\.slack and sessionLog\.runs: resume/);
+    expect(loadWaits(`inbox: { slack: true }\nsessionLog: { enabled: true, runs: record }\n${waits}`)).toThrow(/needs inbox\.slack and sessionLog\.runs: resume/);
+    expect(loadWaits(`${ready}routes:\n  ops-check: { description: d, packs: [ops-check], waits: true, ephemeral: true }\n`)).toThrow(/not for a route that answers the asker alone/);
+    expect(loadWaits(`${ready}routes:\n  kb-collect: { waits: true }\n`)).toThrow(/a built-in route takes only triggers/);
+    // A route that waits no longer does without the settings.
+    expect(
+      loadWaits(`inbox: { slack: true }\nsessionLog: { enabled: true, runs: resume }\nroutes:\n  ops-check: { description: d, packs: [ops-check] }\n`)().routes["ops-check"]!.waits,
+    ).toBeUndefined();
+  });
 });
 
 describe("another team's words in the bot's own posts", () => {
@@ -925,5 +963,135 @@ describe("another team's words in the bot's own posts", () => {
     ]) {
       expect(userPrompt({ history: [{ role: "user", content }], question: "?" } as never, new Date(0)), content).not.toContain("hunter2");
     }
+  });
+});
+
+describe("a route whose runs may wait", () => {
+  const spec = (over: Partial<AgentRouteSpec> = {}): AgentRouteSpec => ({
+    description: "d",
+    packs: [],
+    mcp: [],
+    triggers: [],
+    allowedChannels: [],
+    allowedDmUsers: [],
+    ephemeral: false,
+    linkHosts: [],
+    requester: false,
+    waits: true,
+    ...over,
+  });
+  const task = (text = "check the disk", over: Partial<Task> = {}): Task => ({
+    id: "e1",
+    source: "slack",
+    actor: { id: "U1" },
+    text,
+    botUserId: BOT,
+    triggerTs: "102",
+    reply: { kind: "slack", channel: "C1", threadTs: "100" },
+    thread: { ts: "100" },
+    ...over,
+  });
+  const context = { channel: "C1", dm: false, user: "U1", messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
+
+  function setup(
+    o: {
+      spec?: Partial<AgentRouteSpec>;
+      waits?: { kind: "timer" | "action" | "job"; id: string; at?: string }[];
+      missing?: string[];
+      told?: boolean;
+      cancel?: { stopped: boolean; text: string; threadTs?: string };
+    } = {},
+  ) {
+    const submitted: RunInput[] = [];
+    const tool = vi.fn((_part: RunPart) => ({ name: "wait" }) as unknown as AgentTool<any>);
+    const cancel = vi.fn(async () => o.cancel ?? { stopped: true, text: "Cancelled. What was carried out already stays.", threadTs: "9.1" });
+    const reply = vi.fn(async () => {});
+    const ephemeral = vi.fn(async () => {});
+    const notifier: Notifier = { reply, react: vi.fn(async () => {}), ephemeral };
+    const waiting =
+      o.waits !== undefined || o.missing !== undefined || o.told !== undefined
+        ? new Waiting("r1", o.waits ?? [], o.missing ?? [], new Date("2027-01-01T12:00:00.000Z"), o.told ?? false)
+        : new Waiting("r1", [{ kind: "timer", id: "t1", at: "2027-01-01T01:00:00.000Z" }], [], new Date("2027-01-01T12:00:00.000Z"));
+    const runs = {
+      submit: vi.fn((input: RunInput) => {
+        submitted.push(input);
+        return { ok: true, run: { id: "r1", sessionId: input.sessionId, state: "waiting", cancel: () => false, result: Promise.reject(waiting) } };
+      }),
+    } as unknown as RunManager;
+    const route = agentRoute("ops-check", spec(o.spec), { runs: () => runs, notifier, log, waiting: { tool, cancel } });
+    const router = new Router({ botName: "moose", notifier, log, routes: [route] });
+    return { route, router, submitted, tool, cancel, reply, ephemeral, runs };
+  }
+
+  it("gives the run the tool `wait` only while it may wait", async () => {
+    const s = setup({ spec: { waits: true } });
+    await s.route.run(task(), context);
+    const runTools = s.submitted[0]!.runTools!;
+    expect(runTools).toEqual(expect.any(Function));
+    const part = { softDeadline: 0 } as RunPart;
+    expect(runTools(part)).toEqual([]);
+    expect(runTools({ ...part, waitUntil: new Date() })).toEqual([s.tool.mock.results[0]!.value]);
+    expect(s.tool).toHaveBeenCalledWith({ ...part, waitUntil: expect.any(Date) });
+    // A route that does not wait, or no longer, gets no tool. Runs of before may wait still: their button works.
+    const plain = setup({ spec: { waits: false } });
+    await plain.route.run(task(), context);
+    expect(plain.submitted[0]!.runTools).toBeUndefined();
+    expect(await plain.route.onAction!({ id: "cancel", value: "r1|en", actor: { id: "U1" }, channel: "C1" })).toContain("Cancelled");
+  });
+
+  it("sends a run that goes on nothing that was said since it was asked for", async () => {
+    const at = (ts: string, text: string, more = {}) => ({ ts, text, userId: BOT, userName: "moose", ...more }) as never;
+    const messages = [at("101", "before"), at("103", "somebody's own data", { metadata: { event_type: ASKER_EVENT } })];
+    const s = setup();
+    await s.route.run(task(), { ...context, messages, goesOn: true });
+    await s.route.run(task(), { ...context, messages });
+    const [going, fresh] = s.submitted.map((i) => ({ history: i.history!.map((h) => h.content), peers: !!i.peers }));
+    expect(going).toEqual({ history: ["before"], peers: true });
+    // A new one is sent it, and so asks no other agent.
+    expect(fresh).toEqual({ history: ["before", "somebody's own data"], peers: false });
+  });
+
+  it("tells the thread that the run waits, with a Cancel button in the request's language", async () => {
+    const s = setup();
+    await s.route.run(task(), context);
+    expect(s.reply).toHaveBeenCalledWith(
+      { kind: "slack", channel: "C1", threadTs: "100" },
+      expect.stringMatching(/^Waiting for: .*2027-01-01 01:00 UTC.* until .*2027-01-01 12:00 UTC.* at the latest\.$/),
+      [
+        { type: "section", text: { type: "mrkdwn", text: expect.stringMatching(/^Waiting for:/) } },
+        { type: "actions", elements: [{ type: "button", action_id: "ops-check:cancel", value: "r1|en", text: { type: "plain_text", text: "Cancel" } }] },
+      ],
+      undefined,
+    );
+    const zh = setup();
+    await zh.route.run(task("检查磁盘"), context);
+    expect(zh.reply.mock.calls[0]).toEqual([
+      { kind: "slack", channel: "C1", threadTs: "100" },
+      expect.stringMatching(/^正在等待：/),
+      [expect.anything(), { type: "actions", elements: [{ type: "button", action_id: "ops-check:cancel", value: "r1|zh", text: { type: "plain_text", text: "取消" } }] }],
+      undefined,
+    ]);
+  });
+
+  it("posts nothing when a notice cannot be or was sent already", async () => {
+    for (const o of [{ waits: [], missing: [] }, { told: true }]) {
+      const s = setup(o);
+      await s.route.run(task(), context);
+      expect(s.reply).not.toHaveBeenCalled();
+      expect(s.ephemeral).not.toHaveBeenCalled();
+    }
+  });
+
+  it("cancels the run from the button, and tells only the clicker what it cannot cancel", async () => {
+    const stopped = setup();
+    expect(await stopped.router.handleAction("ops-check:cancel", "r1|en", { id: "U1" }, "C9")).toBe("Cancelled. What was carried out already stays.");
+    expect(stopped.cancel).toHaveBeenCalledWith({ value: "r1|en", user: "U1", channel: "C9" });
+    expect(stopped.ephemeral).not.toHaveBeenCalled();
+    const refused = setup({ cancel: { stopped: false, text: "There is nothing here that you can cancel.", threadTs: "9.1" } });
+    expect(await refused.router.handleAction("ops-check:cancel", "r1|en", { id: "U1" }, "C9")).toBeUndefined();
+    expect(refused.ephemeral).toHaveBeenCalledWith({ kind: "slack", channel: "C9", threadTs: "9.1" }, "U1", "There is nothing here that you can cancel.");
+    const other = setup();
+    expect(await other.router.handleAction("ops-check:other", "r1|en", { id: "U1" }, "C9")).toBeUndefined();
+    expect(other.cancel).not.toHaveBeenCalled();
   });
 });

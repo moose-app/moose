@@ -326,6 +326,11 @@ export class MemoryTimers implements Timers {
     return { id, duplicate: false };
   }
 
+  async find(tx: Tx, key: string) {
+    this.db.use(tx);
+    return structuredClone([...this.rows.values()].find((r) => r.key === key));
+  }
+
   async cancel(tx: Tx, id: string) {
     this.db.use(tx);
     const row = this.rows.get(id);

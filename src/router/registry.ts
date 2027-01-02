@@ -69,6 +69,8 @@ export interface RegistryDeps {
   sessionLog?: SessionLog | undefined;
   /** With agents: the events of the agent routes' runs go to them. */
   deliveries?: AgentDeliveries | undefined;
+  /** As `agentRoute` takes it. */
+  waiting?: Parameters<typeof agentRoute>[2]["waiting"];
   log: Logger;
 }
 
@@ -112,6 +114,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           ephemeral: r.ephemeral,
           linkHosts: r.linkHosts,
           requester: r.mcp.some((m) => requesterServers.has(m)),
+          waits: r.waits,
         },
         {
           runs: d.runs ?? (() => undefined),
@@ -123,6 +126,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           ...(d.files && { files: d.files }),
           sessionLog: d.sessionLog,
           deliveries: d.deliveries,
+          waiting: d.waiting,
         },
       ),
     );

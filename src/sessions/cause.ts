@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { WaitFor } from "../agent/parts.js";
 
 /** What a person or an alert asked for, as all that is done for it carries it (docs/design/033-session-log.md §8). */
 export interface Cause {
@@ -13,8 +14,11 @@ export interface Cause {
    * that flow leaves it.
    */
   own?: true;
-  /** The inbox event being handled. `key` is unique for good. */
-  event?: { id: string; key: string };
+  /**
+   * The inbox event being handled. `key` is unique for good, and the first one's for one in which a run goes on that has
+   * waited (`woken`).
+   */
+  event?: { id: string; key: string; woken?: true };
 }
 
 export const cause = new AsyncLocalStorage<Cause>();
@@ -52,5 +56,23 @@ export class Withdrawn extends Error {
   constructor(readonly why: "erased" | "cancelled") {
     super(why === "erased" ? "the session's content was deleted after this was asked" : "a person stopped this");
     this.name = "Withdrawn";
+  }
+}
+
+/** The run waits, and goes on in an event of its own: what is being handled is done, without an answer. */
+export class Waiting extends Error {
+  constructor(
+    readonly run: string,
+    /** What for; empty once that has ended. */
+    readonly waits: readonly WaitFor[],
+    /** What did not load, so that it could not go on. */
+    readonly missing: readonly string[],
+    /** It is given up then. */
+    readonly until: Date,
+    /** That this is missing was said already. */
+    readonly told = false,
+  ) {
+    super("the run waits");
+    this.name = "Waiting";
   }
 }

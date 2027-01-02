@@ -34,6 +34,8 @@ export interface Timer extends NewTimer {
 export interface Timers {
   /** TimerLimit at MAX_PENDING_TIMERS pending in the session, concurrent calls included. */
   schedule(tx: Tx, timer: NewTimer): Promise<{ id: string; duplicate: boolean }>;
+  /** The timer of this key, whatever its state. */
+  find(tx: Tx, key: string): Promise<Timer | undefined>;
   /** True if it was pending. */
   cancel(tx: Tx, id: string): Promise<boolean>;
   /**

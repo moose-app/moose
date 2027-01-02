@@ -11,7 +11,7 @@ import { notedIn, READS_PI, takesOutput } from "../runs/resume.js";
 import type { RunResult } from "../runs/types.js";
 import { LeaseLost, type Json, type Transactor, type Tx } from "../store/index.js";
 import type { Job, JobKind } from "../store/jobs.js";
-import { cause, flow, Withdrawn, type Cause } from "./cause.js";
+import { cause, flow, Waiting, Withdrawn, type Cause } from "./cause.js";
 import { forgetReplay, MAX_ENTRY_BYTES, SessionJournal, transcriptOf } from "./journal.js";
 import { countResumed } from "./metrics.js";
 import type { StoreEnd } from "./run.js";
@@ -21,15 +21,17 @@ import { RECALL_ENTRIES, recalled, type Recalled } from "./recall.js";
 import { Sealer } from "./seal.js";
 import type { Expiring } from "./retention.js";
 import type { Audience } from "./visibility.js";
+import { cancelTimers, givenUp, goOnLater, RUN_HOURS, stillOpen, storeWoken, woke, type WaitingFor } from "./waiting.js";
 
 // The session log (docs/design/033-session-log.md): what happens in a session, written as it happens. Everything is
 // redacted here, whoever wrote it. What was asked before a deletion is not written after it, and starts nothing.
 //
 // Locks: the inbox lease, the sessions, then a job or action, then a run, then entries.
 
-/** A run is given up after a day, whatever became of its event. */
-export const RUN_HOURS = 24;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const OPEN = "state IN ('queued', 'running', 'waiting')";
+/** A message of the run counts still: none does after a deletion, or once it has begun again. */
+const STORED = "EXISTS (SELECT 1 FROM session_entries e WHERE e.run_id = runs.id AND e.kind = 'model' AND e.seq > runs.from_seq)";
 const ENDED: readonly string[] = ["done", "budget_exhausted", "failed"];
 /** Has a run start again: what is stored of it no longer counts. */
 const AGAIN = "prompt = NULL, versions = '{}', active_ms = 0, resumes = 0, from_seq = coalesce((SELECT max(seq) FROM session_entries WHERE run_id = runs.id), 0)";
@@ -39,13 +41,17 @@ const AGAIN = "prompt = NULL, versions = '{}', active_ms = 0, resumes = 0, from_
  */
 async function close(tx: Tx, state: "failed" | "cancelled", where: string, values: unknown[], more = ""): Promise<void> {
   const db = pgTx(tx);
-  const { rows } = await db.query<{ id: string }>(`UPDATE runs SET state = '${state}', ${more}ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id`, values);
+  const { rows } = await db.query<{ id: string; waiting: WaitingFor | null }>(
+    `UPDATE runs SET state = '${state}', ${more}ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id, waiting_for AS waiting`,
+    values,
+  );
   // A statement of its own: the first may have waited for a run that was storing a message, and does not see that.
   if (rows.length)
     await forgetReplay(
       tx,
       rows.map((r) => r.id),
     );
+  await cancelTimers(tx, rows);
 }
 /** How often a run under way looks whether it was cancelled. */
 const WATCH_MS = 10_000;
@@ -78,6 +84,11 @@ export interface RunSpec {
   key: string;
   /** Where its answer goes (`Places`): who may read its entries. */
   place: string;
+  /**
+   * For a run that has waited: it goes on with what it was sent then, or not at all. A new one may be sent other
+   * things.
+   */
+  goesOn?: boolean;
   /** Only that it ran and how it ended is written: the answer is for the asker alone, or holds the asker's data. */
   private: boolean;
   /**
@@ -108,6 +119,16 @@ export interface LoggedRun {
   given?: Json;
 }
 
+/** The run that the request being handled has already. */
+export interface Going {
+  /** None: its run was woken, and nothing is known of it any more, as with the log switched off since. */
+  route?: string;
+  /** It has waited: its request is not for another route. */
+  waited: boolean;
+  /** As `RunSpec.goesOn`; not when a deletion has it start again. */
+  goesOn: boolean;
+}
+
 /** `sessionLog.runs`. */
 export type RunsMode = "off" | "record" | "resume";
 
@@ -118,13 +139,17 @@ interface RunRow {
   state: string;
   route: string;
   resumable: boolean;
-  /** Something of it is stored. */
+  /** Its prompt is stored. */
   begun: boolean;
+  stored: boolean;
   pi: string | null;
   given: Json | null;
+  event: string | null;
+  createdAt: Date;
+  waiting: WaitingFor | null;
 }
 
-type Started = Pick<LoggedRun, "id" | "epoch" | "askedAt" | "ended" | "given"> & { before?: Transcript; again?: boolean };
+type Started = Pick<LoggedRun, "id" | "epoch" | "askedAt" | "ended" | "given"> & Pick<RunRow, "createdAt"> & { before?: Transcript; again?: boolean; waited?: { without: string[] } };
 
 export interface EraseRequest {
   sessionId: string;
@@ -149,6 +174,8 @@ export interface CancelRequest {
   event: string;
   /** Who may read the thread. */
   visibility: Audience;
+  /** Only this run, with all that is done for what it was asked for. */
+  run?: string;
 }
 
 export interface SessionLogOptions {
@@ -248,6 +275,11 @@ export class SessionLog {
     return this.o.db.transaction((tx) => this.sessions.cancelled(tx, run.id)).catch(() => undefined);
   }
 
+  /** The session keys that a run was asked under; none when there is no such run. */
+  async keysOf(tx: Tx, run: string): Promise<string[]> {
+    return UUID.test(run) ? ((await pgTx(tx).query<{ keys: string[] }>("SELECT keys FROM runs WHERE id = $1", [run])).rows[0]?.keys ?? []) : [];
+  }
+
   /** Whether a person stopped this flow after `askedAt`. For a caller that holds the sessions it was asked under. */
   async stopped(tx: Tx, flowId: string, askedAt: Date): Promise<boolean> {
     return this.sessions.stopped(tx, flowId, askedAt);
@@ -272,11 +304,11 @@ export class SessionLog {
     // `known`: who asked is recorded, null for an event such as an alert. An older version does not say: for an admin.
     // `here`: asked in this thread. A job has its session alone, which may have several. `held`: an action, which has
     // the agent's name at most: beside other parts of its flow it goes with them, alone it is for an admin.
-    type Going = { run: string | null; job: string | null; flow: string | null; by: string | null; known: boolean; here: boolean; held: boolean };
-    const { rows } = await db.query<Going>(
+    type Part = { run: string | null; job: string | null; flow: string | null; by: string | null; known: boolean; here: boolean; held: boolean };
+    const { rows } = await db.query<Part>(
       `${TREE}
        SELECT id AS run, NULL::uuid AS job, flow_id AS flow, asked_by AS by, true AS known, $3 = ANY(keys) AS here, false AS held FROM runs
-       WHERE ${OPEN} AND keys && $2::text[] AND created_at > now() - make_interval(hours => $4)
+       WHERE ${OPEN} AND keys && $2::text[]
        UNION ALL
        SELECT NULL, id, flow_id, asked_by, asked_by IS NOT NULL, (SELECT count(*) FROM unnest($2::text[]) k WHERE k LIKE 'slack:%') = 1, false FROM workspace_jobs j
        WHERE session_id IN (SELECT id FROM tree) AND ${NOT_STOPPED("j")} AND (state IN ('queued', 'running') OR flow_id IS NOT NULL
@@ -285,7 +317,7 @@ export class SessionLog {
        SELECT NULL, NULL, flow_id, requester, true, k = $3, true FROM actions a
        JOIN unnest($2::text[]) k ON k LIKE 'slack:%' AND split_part(k, ':', 3) = a.channel AND split_part(k, ':', 4) = a.thread_ts
        WHERE state = 'approved' AND approver IS NULL AND flow_id IS NOT NULL AND ${NOT_STOPPED("a")}`,
-      [at.id, at.keys, c.key, RUN_HOURS],
+      [at.id, at.keys, c.key],
     );
     // By its text, and read here: in the database, `->` fails on a \u0000 or half an emoji anywhere in a payload.
     const events = await db.query<{ flow: string; key: string; kind: string; open: boolean; payload: { asked?: Whose; for?: Whose; subject?: string } }>(
@@ -311,16 +343,17 @@ export class SessionLog {
       } else if (!open) continue;
       rows.push({ run: null, job: null, flow, by: whose.by ?? null, known: whose.by !== undefined, here: whose.keys.includes(c.key), held: false });
     }
-    const going = new Map<string, Going[]>();
+    const going = new Map<string, Part[]>();
     for (const r of rows) {
       const of = (r.flow ?? r.run ?? r.job)!;
       going.set(of, [...(going.get(of) ?? []), r]);
     }
-    const may = (r: Going) => c.admin || (r.known && (r.by === null ? r.here : r.by === c.user));
-    const mine: Going[] = [];
+    const may = (r: Part) => c.admin || (r.known && (r.by === null ? r.here : r.by === c.user));
+    const mine: Part[] = [];
     let stopped = 0;
     let others = false;
     for (const of of going.values()) {
+      if (c.run && !of.some((r) => r.run === c.run)) continue;
       const parts = of.filter((r) => !r.held);
       if ((parts.length ? parts : of).every(may)) {
         mine.push(...of);
@@ -338,6 +371,7 @@ export class SessionLog {
     );
     // The epoch rises: what they still find is not written.
     await close(tx, "cancelled", "id = ANY($1::uuid[])", [runs], "epoch = epoch + 1, ");
+    for (const { id } of jobs.rows) await woke(tx, { kind: "job", id });
     const by = `slack:${c.user}`;
     await this.sessions.stop(tx, { sessionId: at.id, flows, actor: by, event: c.event });
     await this.write(
@@ -368,7 +402,7 @@ export class SessionLog {
    * Records that a run of what is being handled starts. With `runs: resume` an event that is handled again finds its run:
    * one that has not ended goes on, one that has is not run. Undefined, and the run goes on unrecorded, when its thread
    * has no session (it did not come through the inbox) or the database does not take it. Withdrawn when it is not to
-   * run.
+   * run, Waiting when it waits, or goes on in another event.
    */
   async start(spec: RunSpec): Promise<LoggedRun | undefined> {
     const c = cause.getStore();
@@ -380,21 +414,35 @@ export class SessionLog {
     const resumable = this.runs === "resume" && !!c?.event && !!inboxRun.getStore() && !spec.private;
     const started = await this.attempt(
       "start",
-      async (tx): Promise<Started | Withdrawn["why"] | undefined> => {
+      async (tx): Promise<Started | Withdrawn["why"] | "given up" | "again" | Waiting | undefined> => {
         const held = await this.sessions.holdAll(tx, keys);
         const why = c && (await this.why(tx, keys, c));
         if (why) return why;
         if (!held.has(spec.key)) return undefined;
         const had = resumable ? await this.found(tx, origin) : undefined;
-        const going = had?.resumable && had.route === spec.route ? await this.goOn(tx, had, spec, visibility) : undefined;
+        // Its event is handled again though it waits by now, or was woken: the other event answers.
+        if (had?.waiting && (had.state === "waiting" || had.event !== c?.event?.id)) return new Waiting(had.id, had.waiting.for, had.waiting.missing, givenUp(had.createdAt));
+        // A deletion since it was asked for: it starts again, as a new one is sent the request.
+        if (spec.goesOn && had && !had.stored) return "again";
+        const over = had?.waiting && !ENDED.includes(had.state) && givenUp(had.createdAt) <= new Date();
+        const going = had?.resumable && had.route === spec.route && !over ? await this.goOn(tx, had, spec, visibility) : undefined;
         if (going) return going;
+        const giveUp = async () => {
+          await close(tx, "failed", "origin = $1", [origin]);
+          return "given up" as const;
+        };
+        // One that has waited does not start again: it would do once more what it had done, with another day. Unless a
+        // deletion has it do so.
+        if (spec.goesOn) return giveUp();
         // Without a cause it is asked now: by the database's clock, as a deletion is.
-        const { rows } = await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt">>(
+        const { rows } = await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt" | "createdAt">>(
           `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given, flow_id)
          VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()), $9, $10, $11, $12)
          ON CONFLICT (origin) DO UPDATE SET state = 'running', epoch = runs.epoch + 1, event_id = EXCLUDED.event_id, route = EXCLUDED.route, private = EXCLUDED.private,
-           resumable = EXCLUDED.resumable, given = EXCLUDED.given, created_at = clock_timestamp(), ended_at = NULL, ${AGAIN}
-         RETURNING id, epoch, asked_at AS "askedAt"`,
+           resumable = EXCLUDED.resumable, given = EXCLUDED.given, created_at = clock_timestamp(), ended_at = NULL,
+           waiting_for = runs.waiting_for - 'woken', ${AGAIN}
+           WHERE runs.waiting_for IS NULL OR NOT ${STORED}
+         RETURNING id, epoch, asked_at AS "askedAt", created_at AS "createdAt"`,
           [
             origin,
             c?.event?.id ?? null,
@@ -410,15 +458,19 @@ export class SessionLog {
             flow.getStore() ?? null,
           ],
         );
-        const run = rows[0]!;
+        const run = rows[0];
+        if (!run) return giveUp();
         if (run.epoch > 1) await forgetReplay(tx, [run.id]);
         return { ...run, again: !!had, ...(spec.given !== undefined && { given: spec.given }) };
       },
       resumable,
     );
+    if (started === "again") throw new Interrupted("the run has to start again");
+    if (started === "given up" || (!started && spec.goesOn)) throw new Error("a run that waited cannot go on: its day is over, its messages cannot be read, or the database does not take it");
     if (typeof started === "string") throw new Withdrawn(started);
+    if (started instanceof Waiting) throw started;
     if (!started) return undefined;
-    const { before, again, ...run } = started;
+    const { before, again, waited, createdAt, ...run } = started;
     if (run.ended) countResumed("ended");
     else if (before) countResumed("continued");
     else if (again) countResumed("restarted");
@@ -441,6 +493,8 @@ export class SessionLog {
         resumable,
         check: this.runs === "record",
         before,
+        waited,
+        ...(resumable && { waitUntil: givenUp(createdAt) }),
         sessions: this.sessions,
         log: this.o.log,
         attempt: (what, fn) => this.attempt(what, fn, resumable, false),
@@ -455,7 +509,8 @@ export class SessionLog {
   /** The run of that origin, held: a write of the Pod that had it, if one is under way, ends first and is seen. */
   private async found(tx: Tx, origin: string): Promise<RunRow | undefined> {
     const { rows } = await pgTx(tx).query<RunRow>(
-      `SELECT id, epoch, asked_at AS "askedAt", state, route, resumable, prompt IS NOT NULL AS begun, versions->>'pi' AS pi, given FROM runs WHERE origin = $1 FOR UPDATE`,
+      `SELECT id, epoch, asked_at AS "askedAt", state, route, resumable, prompt IS NOT NULL AS begun, ${STORED} AS stored, versions->>'pi' AS pi, given,
+         event_id AS event, created_at AS "createdAt", waiting_for AS waiting FROM runs WHERE origin = $1 FOR UPDATE`,
       [origin],
     );
     return rows[0];
@@ -464,7 +519,7 @@ export class SessionLog {
   /** Goes on with a run, or takes what it had ended with; undefined when it has to start again. */
   private async goOn(tx: Tx, run: RunRow, spec: RunSpec, visibility: Audience): Promise<Started | undefined> {
     const db = pgTx(tx);
-    const { id, askedAt } = run;
+    const { id, askedAt, createdAt } = run;
     if (run.state === "cancelled" || !run.begun || !READS_PI.includes(run.pi ?? "")) return undefined;
     const before = await transcriptOf(tx, id, this.sealer!);
     if (!before) this.o.log.warn({ run: id }, "session log: a run's messages cannot be read, so it starts again: was the key changed, or does a Pod have another?");
@@ -478,36 +533,42 @@ export class SessionLog {
         [id],
       );
       // Without one it was given up, and a person tries again.
-      return rows[0] && { id, epoch: run.epoch, askedAt, ...given, ended: { result: rows[0].data as unknown as RunResult, saved: notedIn(before.steps) } };
+      return rows[0] && { id, epoch: run.epoch, askedAt, createdAt, ...given, ended: { result: rows[0].data as unknown as RunResult, saved: notedIn(before.steps) } };
     }
-    const { rows } = await db.query<{ epoch: number; resumes: number }>("UPDATE runs SET state = 'running', epoch = epoch + 1, resumes = resumes + 1 WHERE id = $1 RETURNING epoch, resumes", [id]);
+    const woken = !!run.waiting?.woken;
+    const { rows } = await db.query<{ epoch: number; resumes: number }>(
+      "UPDATE runs SET state = 'running', epoch = epoch + 1, resumes = resumes + $2, waiting_for = waiting_for - 'woken' WHERE id = $1 RETURNING epoch, resumes",
+      [id, woken ? 0 : 1],
+    );
     const { epoch, resumes } = rows[0]!;
-    await this.write(tx, {
-      key: spec.key,
-      kind: "note",
-      body: { note: "went on after its Pod was lost", route: spec.route, times: resumes },
-      visibility,
-      runId: id,
-      dedupeKey: `run:${id}:${epoch}:note`,
-      askedAt,
-    });
-    return { id, epoch, askedAt, ...given, before };
+    const waited = run.waiting ? { without: run.waiting.without } : undefined;
+    const body = { note: woken ? "went on after it had waited" : "went on after its Pod was lost", route: spec.route, ...(!woken && { times: resumes }) };
+    // One that misses something looks again every few minutes.
+    if (!woken || !run.waiting?.missing.length) await this.write(tx, { key: spec.key, kind: "note", body, visibility, runId: id, dedupeKey: `run:${id}:${epoch}:note`, askedAt });
+    return { id, epoch, askedAt, createdAt, ...given, before, ...(waited && { waited }) };
   }
 
   /**
    * The route of the run that the request being handled has already, if that goes on: the router's model could choose
    * another.
    */
-  async route(): Promise<string | undefined> {
+  async route(): Promise<Going | undefined> {
     const event = cause.getStore()?.event;
     if (this.runs !== "resume" || !event) return undefined;
-    const found = await this.attempt("route", async (tx) => {
-      const { rows } = await pgTx(tx).query<{ route: string }>("SELECT route FROM runs WHERE event_id = $1 AND work = 'chat' AND resumable AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1", [
-        event.id,
-      ]);
-      return rows[0]?.route;
-    });
-    return found;
+    return this.attempt(
+      "route",
+      async (tx) => {
+        // One that waited and was woken since has another event by now.
+        const { rows } = await pgTx(tx).query<Going>(
+          `SELECT route, waiting_for IS NOT NULL AS waited, waiting_for IS NOT NULL AND ${STORED} AS "goesOn" FROM runs
+           WHERE (event_id = $1 OR flow_id = $2 AND waiting_for IS NOT NULL AND starts_with(origin, $3)) AND work = 'chat'
+             AND (resumable OR waiting_for IS NOT NULL) AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1`,
+          [event.id, flow.getStore() ?? null, `${event.key}:`],
+        );
+        return rows[0];
+      },
+      true,
+    );
   }
 
   /** The run was refused before it began: too many of the person's, or the Pod stops. */
@@ -565,6 +626,55 @@ export class SessionLog {
   }
 
   /**
+   * Records that the run waits, for what its calls wait for or for what did not load: its event is done then. What has
+   * ended meanwhile is not waited for. Else as `finish`.
+   */
+  async wait(run: LoggedRun, { waits = [], missing = [], without = [], durationMs }: RunResult): Promise<Waiting> {
+    const { spec } = run;
+    const waiting = await this.attempt(
+      "wait",
+      async (tx) => {
+        const held = await this.sessions.holdAll(tx, [spec.key]);
+        const open = await stillOpen(tx, waits);
+        const db = pgTx(tx);
+        const { rows } = await db.query<{ createdAt: Date; waiting: WaitingFor | null }>(
+          `SELECT created_at AS "createdAt", waiting_for AS waiting FROM runs WHERE id = $1 AND epoch = $2 AND state = 'running' AND resumable FOR UPDATE`,
+          [run.id, run.epoch],
+        );
+        if (!rows[0]) return (await this.sessions.cancelled(tx, run.id)) ?? "lost";
+        await db.query("UPDATE runs SET state = 'waiting', active_ms = $2, waiting_for = $3::jsonb || jsonb_build_object('at', clock_timestamp()) WHERE id = $1", [
+          run.id,
+          Math.round(durationMs),
+          JSON.stringify({ for: open, missing, without } satisfies Omit<WaitingFor, "at">),
+        ]);
+        const told = missing.length > 0 && missing.join() === rows[0].waiting?.missing.join();
+        if (!told)
+          await this.write(
+            tx,
+            {
+              key: spec.key,
+              kind: "note",
+              body: { note: missing.length ? "cannot go on yet" : "waits", route: spec.route, ...(missing.length ? { missing } : { for: waits.map(({ kind, id }) => ({ kind, id })) }) },
+              visibility: run.visibility,
+              runId: run.id,
+              dedupeKey: `run:${run.id}:${run.epoch}:wait`,
+              askedAt: run.askedAt,
+            },
+            held,
+          );
+        if (!missing.length && !open.length) await goOnLater(tx, run.id);
+        return new Waiting(run.id, open, missing, givenUp(rows[0].createdAt), told);
+      },
+      true,
+    );
+    if (waiting === "cancelled" || waiting === "erased") throw new Withdrawn(waiting);
+    if (waiting === "lost") throw new Interrupted("the run was taken over, or has to start again");
+    // Not to be tried again: the same would come of it.
+    if (!waiting) throw new Error("the session log does not take that the run waits");
+    return waiting;
+  }
+
+  /**
    * What the session has beyond the thread of `key`, for a run that answers in `place`: what its other threads and merge
    * requests say and found, its jobs and actions. Oldest first; empty when it cannot be read.
    */
@@ -586,9 +696,12 @@ export class SessionLog {
     await close(tx, "failed", "event_id = $1", [event]);
   }
 
-  /** In the transaction that completes an inbox event: what it left open, as when its route may no longer be asked here, nobody goes on with. */
+  /**
+   * In the transaction that completes an inbox event: what it left open, as when its route may no longer be asked here,
+   * nobody goes on with. A run that waits does not need it any more.
+   */
   async done(tx: Tx, event: string): Promise<void> {
-    const end = () => close(tx, "cancelled", "event_id = $1", [event]);
+    const end = () => close(tx, "cancelled", "event_id = $1 AND state <> 'waiting'", [event]);
     if (this.runs === "resume") return end();
     const db = pgTx(tx);
     await db.query("SAVEPOINT runs_done");
@@ -637,6 +750,7 @@ export class SessionLog {
       dedupeKey: `job:${job.id}`,
       askedAt: job.createdAt,
     });
+    await woke(tx, { kind: "job", id: job.id });
   }
 
   /** A proposal was made: its later steps are written where this one is, for whom this one is. */
@@ -645,8 +759,9 @@ export class SessionLog {
   }
 
   /**
-   * Holds the sessions of these actions: before their own rows. Returns what writes a step; an action whose proposal is
-   * not in the log, or no longer, has none written.
+   * Holds the sessions of these actions: before their own rows. Returns what writes a step, once the action's row has it,
+   * and wakes the runs that waited for its end. An action whose proposal is not in the log, or no longer, has no step
+   * written.
    */
   async holdActions(tx: Tx, ids: readonly string[]): Promise<(a: ActionStep) => Promise<void>> {
     const { rows } = await pgTx(tx).query<{ dedupe_key: string; key: string; visibility: Audience; asked_at: Date }>(
@@ -661,6 +776,7 @@ export class SessionLog {
     return async (a) => {
       const p = at.get(`action:${a.id}:proposed`);
       if (p) await this.write(tx, { ...this.step(a), key: p.key, visibility: p.visibility, askedAt: p.asked_at });
+      await woke(tx, { kind: "action", id: a.id });
     };
   }
 
@@ -688,6 +804,10 @@ export class SessionLog {
         );
         if (!rows.every((r) => e.mayStop(r.asked_by ?? undefined))) return "run";
         if (!(await this.endJobs(tx, root, keys))) return "job";
+        const waited = await db.query<{ id: string; waiting: WaitingFor; later: boolean }>(
+          `SELECT id, waiting_for AS waiting, ${later} AS later FROM runs WHERE state = 'waiting' AND keys && $1 ORDER BY id FOR UPDATE`,
+          at,
+        );
         // The epoch rises: what they still find is not written.
         await close(tx, "cancelled", `keys && $1 AND NOT ${later}`, at, "epoch = epoch + 1, ");
         const again = await db.query<{ id: string }>(`UPDATE runs SET state = 'queued', epoch = epoch + 1, ${AGAIN} WHERE ${OPEN} AND keys && $1 AND ${later} RETURNING id`, at);
@@ -695,6 +815,9 @@ export class SessionLog {
           tx,
           again.rows.map((r) => r.id),
         );
+        // The event of one that waits is done: nothing else would bring it back, or tell whoever asked that it is gone.
+        await cancelTimers(tx, waited.rows);
+        for (const r of waited.rows) await (r.later ? goOnLater(tx, r.id) : storeWoken(tx, r.id));
         await this.o.onErase?.(tx, keys);
         return undefined;
       },
@@ -726,7 +849,10 @@ export class SessionLog {
     if (idle.rows.length < mine.length) return false;
     const { kinds = [], wake } = this.o.jobEnded ?? {};
     await pgTx(tx).query("UPDATE workspace_jobs SET state = CASE WHEN kind = ANY($2) THEN 'failed' ELSE 'cancelled' END, epoch = epoch + 1 WHERE id = ANY($1)", [mine, kinds]);
-    for (const job of idle.rows) if (kinds.includes(job.kind)) await wake?.(tx, job);
+    for (const job of idle.rows) {
+      if (kinds.includes(job.kind)) await wake?.(tx, job);
+      await woke(tx, { kind: "job", id: job.id });
+    }
     return true;
   }
 

@@ -804,6 +804,10 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await say(`flow ${q}`, elsewhere)).toMatch(/\*is stuck\* at a private step\n1\. reply on slack: sent .*\n• a private step, or several: stuck$/);
     await run(q, { event_id: q });
     for (const at of [{}, elsewhere]) expect(await say(`flow ${q}`, at)).toContain("SECRET-ERROR");
+    // A run that has waited has another event since, and tells all the same.
+    const w = await request();
+    await run(w, { event_id: randomUUID(), origin: `slack:${w}:answer`, waiting_for: { for: [], missing: [], without: [], at: new Date().toISOString() } });
+    expect(await say(`flow ${w}`, elsewhere)).toContain("event slack.task: done");
   });
 
   const note = (project: string, when: string, row: Record<string, unknown> = {}) => event({ source: "gitlab", kind: "gitlab.note", payload: { project, iid: 3, noteId: 1 }, ...row }, when);
@@ -893,6 +897,47 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     await asksFor(null as never, t, { state: "waiting", channel: "C2" });
     await run(null);
     expect(await say()).not.toContain("ticket in OPS");
+  });
+
+  it("says what a waiting run waits for, and which wait is due for 10 minutes", async () => {
+    const f = await event();
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    const waitingFor = (list: unknown[]) => JSON.stringify({ for: list, missing: [], at: new Date().toISOString() });
+    await run(f, { state: "waiting", waiting_for: { for: [{ kind: "timer", id: "t1", at: future }], missing: [], at: new Date().toISOString() } });
+    const text = await say();
+    expect(text).toMatch(/run of kb: waiting since \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, waits until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+    expect(text).toContain("waits for run of kb");
+    // For an action's or coding job's outcome: no time.
+    await sql("UPDATE runs SET waiting_for = $1::jsonb", [waitingFor([{ kind: "job", id: "j1" }])]);
+    const outcome = await say();
+    expect(outcome).toContain("run of kb: waiting since ");
+    expect(outcome).toMatch(/, waits for an outcome$/m);
+    expect(outcome).not.toContain("waits until");
+    expect(await counted()).toEqual({});
+    // Its timer due for 10 minutes: stuck, and its own timer row is not counted.
+    await sql("UPDATE runs SET waiting_for = $1::jsonb", [waitingFor([{ kind: "timer", id: "t1", at: new Date(Date.now() - 11 * 60_000).toISOString() }])]);
+    expect(await counted()).toEqual({ unclaimed: 1 });
+    const stuck = await say();
+    expect(stuck).toContain("*is stuck* at run of kb");
+    expect(stuck).toMatch(/run of kb: \*stuck\*, waiting \(due for 10 minutes, and nobody has taken it\) since \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+    expect(stuck).not.toMatch(/run of kb: \*stuck\*[^\n]*, waits/);
+  });
+
+  it("leaves out the timers that runs themselves wait for", async () => {
+    const f = await event();
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    await run(f, { state: "waiting", waiting_for: { for: [{ kind: "timer", id: "t1", at: future }], missing: [], at: new Date().toISOString() } });
+    // A timer of a run, due for 20 minutes: its run waits until `future`, so it is not stuck and not listed.
+    const own = await insert("timers", { flow_id: f, key: "run:c1", session_id: "run:c1", purpose: "run", data: {} }, { due_at: ago("20 minutes"), changed_at: ago("20 minutes") });
+    expect(await counted()).toEqual({});
+    const text = await say();
+    expect(text).toContain("run of kb");
+    expect(text).not.toContain("timer run");
+    // A timer of another purpose is listed beside it.
+    await sql("DELETE FROM timers WHERE id = $1", [own.id]);
+    await timer(f, "now() + interval '1 hour'");
+    const withAgent = await say();
+    expect(withAgent).toMatch(/timer of agent fixer: pending since \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, waits until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
   });
 
   describe("in the task API", () => {
@@ -992,6 +1037,20 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
         many,
       ]);
       expect(await api(many)).toEqual(unknown);
+    });
+
+    it("says whether a waiting run waits for a timer or for an outcome", async () => {
+      const f = await event();
+      const future = new Date(Date.now() + 3_600_000).toISOString();
+      const waitingFor = (list: unknown[]) => JSON.stringify({ for: list, missing: [], at: new Date().toISOString() });
+      await run(f, { state: "waiting", waiting_for: { for: [{ kind: "timer", id: "t1", at: future }], missing: [], at: new Date().toISOString() } });
+      const step = (await read(f)).flows[0].steps.find((s: any) => s.what === "run of kb");
+      expect(step).toMatchObject({ what: "run of kb", state: "waiting", status: "waiting", waits: { for: "time", until: expect.stringMatching(/^\d{4}-.*Z$/) } });
+      expect(Math.abs(Date.parse(step.waits.until) - Date.parse(future))).toBeLessThan(1000);
+      await sql("UPDATE runs SET waiting_for = $1::jsonb", [waitingFor([{ kind: "action", id: "a1" }])]);
+      const outcome = (await read(f)).flows[0].steps.find((s: any) => s.what === "run of kb");
+      expect(outcome).toMatchObject({ what: "run of kb", state: "waiting", status: "waiting", waits: { for: "outcome" } });
+      expect(outcome.waits).not.toHaveProperty("until");
     });
 
     it("has its neighbours' key, method and errors", async () => {

@@ -231,7 +231,7 @@ answers of other teams' agents. The O2 panel and routines are not.
   - Whoever asked may cancel, and `identity.admins` and `writeControls.sre`. What an alert or another agent's event
     started, anyone who may use the bot in that thread's channel. A coding job of an older version names nobody: only an
     admin may, and so with what several people have a part in. A `cancel` that an app posts under an admin's name has no
-    admin's right.
+    admin's right. The message of a [run that waits](#runs-that-wait) has a button that cancels that run alone.
   - What was carried out already stays, and so does an action that a person approved. One that was to run without
     approval and has not yet is void. Nothing more is written to the knowledge base or to Jira; what was written just
     before is still told, with its Undo. A triage's answer that is being posted at that moment may still appear.
@@ -287,7 +287,8 @@ config:
   at most. Then it is given up and the thread is told. A Pod that stops in an orderly way does not count.
 - **Checked again:** Slack's allowlists and whether the route is open to the asker there. If not, the run ends and the
   asker is told.
-- **`session delete`** has a run that was asked for after the command, and may have read what is deleted, start again.
+- **`session delete`** has a run that was asked for after the command, and may have read what is deleted, start again,
+  also one that waits.
 - **What is stored.** `data` is redacted and stays 180 days like the rest of the log; nobody but the run reads it, and
   neither the task API nor the console shows it. `replay` is the message as it was sent, where that
   differs: not redacted, so **encrypted** with `SESSION_LOG_KEY` (or `sessionLog.keyFromEnv`), and cleared when the run
@@ -309,6 +310,46 @@ config:
 
 Before going back to a version without this: `runs: "off"` on every Pod, then
 `UPDATE session_entries SET replay = NULL WHERE replay IS NOT NULL`.
+
+### Runs that wait
+
+A run of a route with `waits` can stop, without a process or a slot, and go on by itself later with all it had
+([design 033](design/033-session-log.md) §6). It gets the tool `wait`, for "look again in half an hour":
+
+```yaml
+config:
+  inbox: { slack: true }
+  sessionLog: { enabled: true, runs: resume }
+  routes:
+    ops-check: { waits: true }   # with its description and packs; default false
+```
+
+- Switch it on once every Pod has this version. An older one would take a run that waits for an interrupted one.
+- Any other combination stops the start. So does `waits` on a built-in route, and on one that answers the asker alone
+  (`ephemeral`, or an MCP server with `auth: requester`), whose runs are not in the log.
+- **`wait`** takes 5 minutes or more, up to 8 times a run. A run lives a day at most, waits included, so a wait ends
+  half an hour before that. Steps, time and proposals go on counting where they were; the wait itself does not count.
+- **The thread is told** what the run waits for, and by when it is given up, with a button that cancels it: for whoever
+  asked, and admins. Until it goes on, the thread is free for other questions.
+- **When it is to go on,** the model, its skill packs and its tools must be there. If one is missing, the thread is told
+  which, once, and the run looks again every 5 minutes. If the route is gone, or closed to the asker, the run ends and
+  the thread is told.
+- A tool can have its run wait for an action's approval or a coding job as well. None that comes with Moose does so yet.
+
+```sql
+-- What waits, and for what.
+SELECT id, route, keys, created_at, waiting_for FROM runs WHERE state = 'waiting' ORDER BY created_at;
+```
+
+Turning back: remove `waits`; what waits then ends within a day, since the tool it waits with is gone. Under another
+`runs` than `resume`, or without the session log, it ends when it is to go on, and the thread is told. It never starts
+again from the beginning: that could ask for the same approval twice. Before going back to a version without this, end
+it at once, and let the events of the kind `run.woken` finish:
+
+```sql
+UPDATE runs SET state = 'cancelled', ended_at = now() WHERE state = 'waiting';
+UPDATE timers SET state = 'cancelled' WHERE purpose = 'run' AND state = 'pending';
+```
 
 ### Triage state
 
@@ -396,7 +437,7 @@ not everyone in the company may read is never returned. The Slack command refuse
 | State | When (the first that holds) |
 |---|---|
 | `cancelled` | a person cancelled it |
-| `running` | an agent run of the session is open (with `sessionLog`), an event of it is being handled, or a job runs |
+| `running` | an agent run of the session is open, also one that waits (with `sessionLog`), an event of it is being handled, or a job runs |
 | `queued` | a job, event or unsent reply waits |
 | `waiting_external` | a timer is pending |
 | `failed` | the last job failed, or an event died since and none was done after it |

@@ -82,7 +82,14 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     return p;
   };
   const texts = async () => (await sql(url, "SELECT text FROM fake_slack ORDER BY seq")).map((r) => r.text as string);
-  const idle = () => expect.poll(async () => (await sql(url, "SELECT 1 FROM inbox_events WHERE state NOT IN ('done', 'dead')")).length, { timeout: 20_000, interval: 50 }).toBe(0);
+  /** Every event is handled, and every reply posted: that comes after. */
+  const idle = () =>
+    expect
+      .poll(async () => (await sql(url, "SELECT 1 FROM inbox_events WHERE state NOT IN ('done', 'dead') UNION ALL SELECT 1 FROM reply_outbox WHERE state IN ('pending', 'sending')")).length, {
+        timeout: 20_000,
+        interval: 50,
+      })
+      .toBe(0);
   const runs = () => sql(url, "SELECT id, route, phase, state, epoch, resumes, resumable, active_ms::int AS ms, versions, from_seq::int AS from_seq FROM runs ORDER BY created_at");
   const steps = () => sql(url, "SELECT kind, body, data, replay, visibility, run_id FROM session_entries WHERE kind = 'model' ORDER BY seq");
   const stored = async () => (await steps()).map((e) => `${e.body.role}${e.body.call === undefined ? "" : `#${e.body.call}`}`);

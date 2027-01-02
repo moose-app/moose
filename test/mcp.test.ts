@@ -1086,6 +1086,34 @@ describe("mcp config", () => {
     expect(withKey({ skillPacks: { packs: ["p"] }, mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["x"] }] } }).mcp.requester.emailDomains).toEqual([]);
   });
 
+  it("refuses waits on a route that answers the asker alone, and on a route without an inbox and a resumed session log", () => {
+    const servers = [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["x"] }];
+    const withLog = { database: { urlFromEnv: "DATABASE_URL" }, inbox: { slack: true }, sessionLog: { enabled: true, runs: "resume" } };
+    const env = { DATABASE_URL: "postgres://x", SESSION_LOG_KEY: "k".repeat(32) };
+    const route = (over: Record<string, unknown>) => ({ routes: { ask: { description: "ask", packs: ["p"], ...over } } });
+    // A requester route answers the asker alone, whether ephemeral or DM-only.
+    const requester = withLog;
+    expect(() => withKey(requesterBase({ ...requester, routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ephemeral: true, waits: true } } }), env)).toThrow(
+      /not for a route that answers the asker alone/,
+    );
+    expect(() => withKey(requesterBase({ ...requester, routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], allowedDmUsers: ["U1"], waits: true } } }), env)).toThrow(
+      /not for a route that answers the asker alone/,
+    );
+    // An ephemeral route without a requester server is refused too.
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, ...withLog, ...route({ ephemeral: true, waits: true }) }, env)).toThrow(/not for a route that answers the asker alone/);
+    // Valid: a service route that answers everyone.
+    const ok = withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, ...withLog, ...route({ mcp: ["o2"], waits: true }) }, env);
+    expect(ok.routes.ask!.waits).toBe(true);
+    // Without the inbox or the resumed session log, it needs both.
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(/needs inbox\.slack and sessionLog\.runs: resume/);
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, database: withLog.database, sessionLog: withLog.sessionLog, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(
+      /needs inbox\.slack and sessionLog\.runs: resume/,
+    );
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, database: withLog.database, inbox: withLog.inbox, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(
+      /needs inbox\.slack and sessionLog\.runs: resume/,
+    );
+  });
+
   it("requires ephemeral replies on a channel route with a requester server, unless it is DM-only", () => {
     const servers = [requesterServer];
     const route = (over: Record<string, unknown>) => requesterBase({ routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ...over } } });
