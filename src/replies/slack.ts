@@ -66,7 +66,7 @@ function redactStrings(v: Json, clean: (s: string) => string): Json {
 /** The last pass over a message before Slack, queued or direct: secrets out, the text cut to Slack's limit. */
 export function redactMessage(body: Pick<SlackBody, "text" | "blocks" | "keepLinks" | "rendered">): { text: string; blocks?: Json[] } {
   const keepUrls = body.keepLinks === true;
-  const clean = (s: string) => (body.rendered === true ? redactRendered(s, keepUrls) : redact(s, { keepUrls }).text);
+  const clean = (s: string) => (body.rendered === true ? redactRendered(s, keepUrls) : redact(s, { names: true, keepUrls }).text);
   const text = clean(body.text);
   return {
     text: text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_TEXT_CHARS)}\n…` : text,

@@ -56,10 +56,10 @@ describe("a model's answer", () => {
     expect(cut + blocks.map((b) => b.text.text).join("")).not.toMatch(/hunter/);
   });
 
-  // The last pass, unlike this one, still takes such a name for a token.
-  it("keeps long rule names", () => {
+  it("keeps long rule names", async () => {
     const name = "NodePoolCRUDLatencyBudgetFastBurn";
     expect(toMrkdwn(name)).toBe(name);
+    for (const m of await posted(name)) expect(m.text).toBe(name);
     expect(answerBlocks(name)).toEqual([{ type: "section", text: { type: "mrkdwn", text: name } }]);
   });
 
