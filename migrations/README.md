@@ -6,7 +6,9 @@ name order, each in its own transaction, and records them in `schema_migrations`
 [docs/database.md](../docs/database.md).
 
 - A change adds its own files and never edits another's. Nothing checks an applied file again, so an edit to it
-  never reaches the database.
+  never reaches the database. CI fails while a file of `main` is not as it was first added: edited, deleted or renamed. A repair or revert that has to change one adds the line the failed check prints, without its indent,
+  `<path> <blob id, or removed>`, to `.github/migration-exceptions` in the same change. Run
+  `.github/check-migrations.sh` (committed changes against `origin/main`) before you push.
 - A branch merged later may carry an earlier timestamp and is still applied: do not rely on another change's files
   unless they were already merged when yours was written.
 - The running version must work on the new schema (the old Pods serve during a rollout): add first, remove in a later

@@ -2,11 +2,11 @@ import { inboxRun, Interrupted } from "../inbox/context.js";
 import type { RunManager, SubmitResult } from "../runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../runs/types.js";
 import type { Json, Tx } from "../store/index.js";
-import { cause } from "./cause.js";
+import { cause, Withdrawn } from "./cause.js";
 import type { RunSpec, SessionLog } from "./log.js";
 
 export type StartedRun =
-  /** `result` rejects with SessionErased or Interrupted; then nothing is posted. */
+  /** `result` rejects with Withdrawn or Interrupted; then nothing is posted. */
   { ok: true; result: Promise<RunResult>; given?: Json } | Extract<SubmitResult, { ok: false }>;
 
 /** Who is told that the run has ended (src/agents/completed.ts). */
@@ -50,25 +50,34 @@ export async function startRun(o: {
     return { ok: true, result: Promise.resolve(logged.ended.result), ...given };
   }
   const journal = logged?.journal;
+  // A call under way stores nothing until it ends: a stop has to reach it all the same.
+  const stop = new AbortController();
+  const watch = logged && setInterval(async () => {
+    const why = await log!.cancelled(logged);
+    if (why && !stop.signal.aborted) stop.abort(new Withdrawn(why));
+  }, log!.watchMs);
+  watch?.unref();
   const interrupted = async (): Promise<never> => {
-    // The run may be over for good, its session's content deleted.
+    // The run may be over for good: stopped, or its session's content deleted.
+    if (stop.signal.aborted) throw stop.signal.reason;
     if (journal?.stopped) throw journal.stopped;
     await log?.interrupted(logged).catch(() => {});
     throw new Interrupted("this Pod stops, or its lease on the event is lost");
   };
-  const signals = [event?.signal, journal?.signal].filter((s) => s !== undefined);
+  const signals = [event?.signal, journal?.signal, logged && stop.signal].filter((s) => s !== undefined);
   const submitted = o.runs.submit(input, o.observer, { ...(signals.length > 0 && { signal: AbortSignal.any(signals) }), ...(journal && { journal }) });
   if (!submitted.ok) {
+    clearInterval(watch);
     if (event && submitted.code === "shutting_down") return interrupted().catch(fail);
     await log?.notStarted(logged);
     return submitted;
   }
   const result = submitted.run.result.then(async (r) => {
-    if (journal?.stopped || (event && r.errorType === "interrupted")) return interrupted();
+    if (stop.signal.aborted || journal?.stopped || (event && r.errorType === "interrupted")) return interrupted();
     const storing = logged && (await o.end?.storing(r));
     if ((await log?.finish(logged, r, storing)) && storing) o.end!.stored = true;
     return r;
-  }).catch(fail);
+  }).catch(fail).finally(() => clearInterval(watch));
   // Whoever started it may do something else before waiting for it.
   result.catch(() => {});
   return { ok: true, result, ...given };

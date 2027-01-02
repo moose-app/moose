@@ -3,6 +3,7 @@ import { pino } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { createSlack } from "../src/entries/slack.js";
+import { inboxRun, type InboxRun } from "../src/inbox/context.js";
 import type { Router } from "../src/router/index.js";
 import { createCommands, routerCommands } from "../src/write-controls/commands.js";
 import { createGate, WriteRefused } from "../src/write-controls/gate.js";
@@ -49,6 +50,24 @@ function setup(handle = vi.fn(async () => {}), handleAction = vi.fn(async (): Pr
   };
   return { posts, reactions, service, handle, mention, click };
 }
+
+describe("the gate for writes to other systems", () => {
+  const open = { transaction: async (fn: (tx: never) => unknown) => fn({} as never) };
+  const controls = { check: async () => ({ allowed: true }) };
+  const ctx = () => ({ owner: "e", team: "T", signal: new AbortController().signal, write: async () => {}, replies: 0, pending: new Set() }) as unknown as InboxRun;
+
+  it("writes nothing for what a person cancelled, and notes a write so that its reply is given", async () => {
+    let why: "erased" | "cancelled" | undefined;
+    const gate = createGate(open as never, controls as never, log, async () => why);
+    const run = ctx();
+    why = "cancelled";
+    await expect(inboxRun.run(run, () => gate("kb"))).rejects.toMatchObject({ name: "Withdrawn", why: "cancelled" });
+    expect(run.wrote).toBeUndefined();
+    why = undefined;
+    await inboxRun.run(run, () => gate("kb"));
+    expect(run.wrote).toBe(true);
+  });
+});
 
 describe("routerCommands", () => {
   it("names stop and resume only where they are configured", () => {

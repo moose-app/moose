@@ -16,6 +16,8 @@ export interface InboxRun {
   replies: number;
   /** A write that failed: the event runs again. */
   failed?: unknown;
+  /** It wrote to another system, or was about to: its reply, which says so, is given also after a stop. */
+  wrote?: boolean;
   /** Set for a mention's run: stores the work as an event with a lease of its own. */
   detach?: (work: Detached) => Promise<void>;
   /** Work started in the background; the event is done when it is. */

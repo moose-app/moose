@@ -18,7 +18,7 @@ import { InboxWorker, PgInbox } from "../src/inbox/index.js";
 import { MAX_JOB_ATTEMPTS } from "../src/store/jobs.js";
 import { PgWorkspaceJobs } from "../src/job-queue/pg-store.js";
 import { PgReplyOutbox } from "../src/replies/store.js";
-import { cause, inFlow, SessionErased } from "../src/sessions/cause.js";
+import { cause, inFlow, Withdrawn } from "../src/sessions/cause.js";
 import { SessionLog } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import type { Tx } from "../src/store/index.js";
@@ -176,7 +176,7 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       const sessionId = await resolve(key);
       const asked = { keys: [key], at: (await clock()).toISOString() };
       await erase(key);
-      await expect(cause.run(asked, () => enqueue(sessionId))).rejects.toThrow(SessionErased);
+      await expect(cause.run(asked, () => enqueue(sessionId))).rejects.toThrow(Withdrawn);
       expect(await sql("SELECT 1 FROM workspace_jobs")).toEqual([]);
       const since = { keys: [key], at: (await clock()).toISOString() };
       expect(await cause.run(since, () => enqueue(sessionId))).toMatchObject({ duplicate: false });
@@ -301,6 +301,15 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       await handle();
       expect(await entries(MR)).toEqual([{ key: MR, kind: "message", visibility: { kind: "org" }, body: { from: "dev", text: "@moose review please" } }]);
       expect(asked).toEqual(["11", "11"]);
+    });
+
+    it("are handled when somebody cancelled the flow that they are in", async () => {
+      notes = [note(21, "@moose review")];
+      await onGitlab().relayed({ project: "g/p", iid: 7, noteId: 21 });
+      await sql("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT flow_id, 'e', gen_random_uuid(), 'slack:U1' FROM inbox_events");
+      await handle();
+      expect(asked).toEqual(["21"]);
+      expect(await replies()).toEqual(["Reviewing."]);
     });
 
     it("are left out when the merge request's content was deleted after them, which the reply says", async () => {
