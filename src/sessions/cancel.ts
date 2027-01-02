@@ -71,10 +71,10 @@ export function createCancelButton(o: CancelOptions) {
   };
 }
 
-// True also where another thread of the session has something that this person may not stop.
+/** True also where another thread of the session has something that this person may not stop. */
 const NOTHING = (zh: boolean) => (zh ? "这里没有你可以取消的任务。" : "There is nothing here that you can cancel.");
 
-// A failed commit may have happened or not: claim neither.
+/** A failed commit may have happened or not: claims neither. */
 const UNKNOWN = (zh: boolean) => (zh ? ":warning: 取消失败，不能确定是否已经停止，请再试一次。" : ":warning: That failed, and I cannot tell whether it was cancelled: try again.");
 
 async function stop(

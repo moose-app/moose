@@ -1078,9 +1078,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   ruleReplays = ruleTickets?.start();
   durable?.worker.start();
   agentSweep = deliveries?.start();
-  if (cfg.sessionLog.runs === "resume" && database) {
-    waking = startWaking(database, log);
-  }
+  if (cfg.sessionLog.runs === "resume" && database) waking = startWaking(database, log);
   agentWorker?.start();
   actions?.start();
   followUps = restarts?.followUps?.start();

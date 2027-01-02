@@ -199,8 +199,9 @@ const fileSchema = z
           // Hosts whose http(s) links may stay in an answer of a route that lists a server with auth "requester". Any
           // other http(s) URL, and any Slack <url|text> link, is replaced with "[link removed]" before posting.
           linkHosts: z.array(z.string().min(1)).default([]),
-          // Its runs may wait, without a process, and go on by themselves: they get the tool `wait`. Needs inbox.slack and
-          // sessionLog.runs resume; not for a route with an answer for the asker alone. Switch it on once every Pod has it.
+          // Its runs may wait, without a process, and go on by themselves: they get the tool `wait`. Needs inbox.slack
+          // and sessionLog.runs resume; not for a route with an answer for the asker alone. Switch it on once every Pod
+          // has it.
           waits: z.boolean().optional(),
           // The action types the route may propose, and who approves each (docs/actions.md). Only the routes `triage` and
           // `action` among the built-in ones take it; an agent route proposes only what is listed here.

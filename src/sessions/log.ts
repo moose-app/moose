@@ -84,7 +84,10 @@ export interface RunSpec {
   key: string;
   /** Where its answer goes (`Places`): who may read its entries. */
   place: string;
-  /** For a run that has waited: it goes on with what it was sent then, or not at all. A new one may be sent other things. */
+  /**
+   * For a run that has waited: it goes on with what it was sent then, or not at all. A new one may be sent other
+   * things.
+   */
   goesOn?: boolean;
   /** Only that it ran and how it ended is written: the answer is for the asker alone, or holds the asker's data. */
   private: boolean;
@@ -301,8 +304,8 @@ export class SessionLog {
     // `known`: who asked is recorded, null for an event such as an alert. An older version does not say: for an admin.
     // `here`: asked in this thread. A job has its session alone, which may have several. `held`: an action, which has
     // the agent's name at most: beside other parts of its flow it goes with them, alone it is for an admin.
-    type Going = { run: string | null; job: string | null; flow: string | null; by: string | null; known: boolean; here: boolean; held: boolean };
-    const { rows } = await db.query<Going>(
+    type Part = { run: string | null; job: string | null; flow: string | null; by: string | null; known: boolean; here: boolean; held: boolean };
+    const { rows } = await db.query<Part>(
       `${TREE}
        SELECT id AS run, NULL::uuid AS job, flow_id AS flow, asked_by AS by, true AS known, $3 = ANY(keys) AS here, false AS held FROM runs
        WHERE ${OPEN} AND keys && $2::text[]
@@ -340,13 +343,13 @@ export class SessionLog {
       } else if (!open) continue;
       rows.push({ run: null, job: null, flow, by: whose.by ?? null, known: whose.by !== undefined, here: whose.keys.includes(c.key), held: false });
     }
-    const going = new Map<string, Going[]>();
+    const going = new Map<string, Part[]>();
     for (const r of rows) {
       const of = (r.flow ?? r.run ?? r.job)!;
       going.set(of, [...(going.get(of) ?? []), r]);
     }
-    const may = (r: Going) => c.admin || (r.known && (r.by === null ? r.here : r.by === c.user));
-    const mine: Going[] = [];
+    const may = (r: Part) => c.admin || (r.known && (r.by === null ? r.here : r.by === c.user));
+    const mine: Part[] = [];
     let stopped = 0;
     let others = false;
     for (const of of going.values()) {
@@ -424,39 +427,39 @@ export class SessionLog {
         const over = had?.waiting && !ENDED.includes(had.state) && givenUp(had.createdAt) <= new Date();
         const going = had?.resumable && had.route === spec.route && !over ? await this.goOn(tx, had, spec, visibility) : undefined;
         if (going) return going;
-        // Without a cause it is asked now: by the database's clock, as a deletion is.
+        const giveUp = async () => {
+          await close(tx, "failed", "origin = $1", [origin]);
+          return "given up" as const;
+        };
         // One that has waited does not start again: it would do once more what it had done, with another day. Unless a
         // deletion has it do so.
-        const { rows } = spec.goesOn
-          ? { rows: [] }
-          : await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt" | "createdAt">>(
-              `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given, flow_id)
+        if (spec.goesOn) return giveUp();
+        // Without a cause it is asked now: by the database's clock, as a deletion is.
+        const { rows } = await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt" | "createdAt">>(
+          `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given, flow_id)
          VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()), $9, $10, $11, $12)
          ON CONFLICT (origin) DO UPDATE SET state = 'running', epoch = runs.epoch + 1, event_id = EXCLUDED.event_id, route = EXCLUDED.route, private = EXCLUDED.private,
            resumable = EXCLUDED.resumable, given = EXCLUDED.given, created_at = clock_timestamp(), ended_at = NULL,
            waiting_for = runs.waiting_for - 'woken', ${AGAIN}
            WHERE runs.waiting_for IS NULL OR NOT ${STORED}
          RETURNING id, epoch, asked_at AS "askedAt", created_at AS "createdAt"`,
-              [
-                origin,
-                c?.event?.id ?? null,
-                keys,
-                spec.work,
-                spec.route,
-                spec.phase ?? null,
-                spec.askedBy ?? null,
-                c ? new Date(c.at) : null,
-                spec.private,
-                resumable,
-                spec.given === undefined ? null : JSON.stringify(spec.given),
-                flow.getStore() ?? null,
-              ],
-            );
+          [
+            origin,
+            c?.event?.id ?? null,
+            keys,
+            spec.work,
+            spec.route,
+            spec.phase ?? null,
+            spec.askedBy ?? null,
+            c ? new Date(c.at) : null,
+            spec.private,
+            resumable,
+            spec.given === undefined ? null : JSON.stringify(spec.given),
+            flow.getStore() ?? null,
+          ],
+        );
         const run = rows[0];
-        if (!run) {
-          await close(tx, "failed", "origin = $1", [origin]);
-          return "given up";
-        }
+        if (!run) return giveUp();
         if (run.epoch > 1) await forgetReplay(tx, [run.id]);
         return { ...run, again: !!had, ...(spec.given !== undefined && { given: spec.given }) };
       },
@@ -558,8 +561,8 @@ export class SessionLog {
         // One that waited and was woken since has another event by now.
         const { rows } = await pgTx(tx).query<Going>(
           `SELECT route, waiting_for IS NOT NULL AS waited, waiting_for IS NOT NULL AND ${STORED} AS "goesOn" FROM runs
-         WHERE (event_id = $1 OR flow_id = $2 AND waiting_for IS NOT NULL AND starts_with(origin, $3)) AND work = 'chat'
-           AND (resumable OR waiting_for IS NOT NULL) AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1`,
+           WHERE (event_id = $1 OR flow_id = $2 AND waiting_for IS NOT NULL AND starts_with(origin, $3)) AND work = 'chat'
+             AND (resumable OR waiting_for IS NOT NULL) AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1`,
           [event.id, flow.getStore() ?? null, `${event.key}:`],
         );
         return rows[0];

@@ -240,8 +240,10 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
 
   let runCount = 0;
   const inputs: RunInput[] = [];
+  const packs = (o.packs ?? []).filter((n) => (o.loaded ?? ["p"]).includes(n));
+  const index = new SkillPackIndex(new Map(packs.map((n) => [n, { name: n, description: n, body: `Instructions of ${n}.`, refs: new Map() }])));
   const agent = o.agent && new RunManager({
-    runner: new PiAgentRunner({ jobOnly: [], llmModels: createLlmModels(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "llm: { baseUrl: http://gw.test/v1, model: m }")), index: new SkillPackIndex(new Map((o.packs ?? []).filter((n) => (o.loaded ?? ["p"]).includes(n)).map((n) => [n, { name: n, description: n, body: `Instructions of ${n}.`, refs: new Map() }]))), botName: "moose", entries: {}, firstTokenTimeoutMs: 20_000, maxRetries: 0, charsPerToken: 4, streamFn: o.agent.model, tools: o.agent.tools }),
+    runner: new PiAgentRunner({ jobOnly: [], llmModels: createLlmModels(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "llm: { baseUrl: http://gw.test/v1, model: m }")), index, botName: "moose", entries: {}, firstTokenTimeoutMs: 20_000, maxRetries: 0, charsPerToken: 4, streamFn: o.agent.model, tools: o.agent.tools }),
     concurrency: o.agent.concurrency ?? 4,
     perUserPerHour: 100,
     maxSteps: o.agent.maxSteps ?? 10,
@@ -375,11 +377,8 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
       }),
     /** Stops at once, handing back what runs, as at the end of a drain timeout. */
     async stop(drainMs = 10) {
-      if (life === "lost") {
-        void firing?.stop();
-        return real.close();
-      }
       void firing?.stop();
+      if (life === "lost") return real.close();
       void agent?.drain(drainMs);
       await durable.worker.drain(drainMs);
       await agentWorker?.drain(drainMs);

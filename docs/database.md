@@ -327,8 +327,8 @@ config:
 - Switch it on once every Pod has this version. An older one would take a run that waits for an interrupted one.
 - Any other combination stops the start. So does `waits` on a built-in route, and on one that answers the asker alone
   (`ephemeral`, or an MCP server with `auth: requester`), whose runs are not in the log.
-- **`wait`** takes 5 minutes or more, up to 8 times a run. A run lives a day at most, waits included, so a wait ends half
-  an hour before that. Steps, time and proposals go on counting where they were; the wait itself does not count.
+- **`wait`** takes 5 minutes or more, up to 8 times a run. A run lives a day at most, waits included, so a wait ends
+  half an hour before that. Steps, time and proposals go on counting where they were; the wait itself does not count.
 - **The thread is told** what the run waits for, and by when it is given up, with a button that cancels it: for whoever
   asked, and admins. Until it goes on, the thread is free for other questions.
 - **When it is to go on,** the model, its skill packs and its tools must be there. If one is missing, the thread is told
@@ -343,8 +343,8 @@ SELECT id, route, keys, created_at, waiting_for FROM runs WHERE state = 'waiting
 
 Turning back: remove `waits`; what waits then ends within a day, since the tool it waits with is gone. Under another
 `runs` than `resume`, or without the session log, it ends when it is to go on, and the thread is told. It never starts
-again from the beginning: that could ask for the same approval twice. Before going back to a version without this, end it at once, and let the events of
-the kind `run.woken` finish:
+again from the beginning: that could ask for the same approval twice. Before going back to a version without this, end
+it at once, and let the events of the kind `run.woken` finish:
 
 ```sql
 UPDATE runs SET state = 'cancelled', ended_at = now() WHERE state = 'waiting';
