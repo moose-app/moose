@@ -58,7 +58,7 @@ export interface DurableOptions {
   /** As `WorkerOptions.known`. */
   known?: Set<string>;
   /** With agents: alert posts are handed to those that subscribe to them, `triage` says which posts are alerts. */
-  agents?: { deliveries: Pick<AgentDeliveries, "matching" | "mayStore" | "store">; triage: Config["triage"] } | undefined;
+  agents?: { deliveries: Pick<AgentDeliveries, "takes" | "mayStore" | "store">; triage: Config["triage"] } | undefined;
   log: Pick<Logger, "info" | "warn" | "error">;
   pollMs?: number;
   leaseMs?: number;
@@ -377,7 +377,7 @@ export function createDurableEntries(o: DurableOptions) {
     return { keys: [key], said: { key, channel, dedupeKey: `post:${key}`, body: { alert: title, from: botId, text, ts } } };
   };
   /** The event of a post, if an agent gets it. */
-  const wanted = (e: PostedEvent | undefined) => (e && o.agents?.deliveries.matching(e).length ? e : undefined);
+  const wanted = (e: PostedEvent | undefined) => (e && o.agents?.deliveries.takes(e) ? e : undefined);
   const postedAlert = (a: AlertEvent) => (o.agents ? wanted(alertPosted(a)) : undefined);
   const postedText = (m: AlertMessage) => (o.agents ? wanted(textPosted(o.agents.triage, m)) : undefined);
 

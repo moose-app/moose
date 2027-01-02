@@ -102,7 +102,8 @@ agents:
 
 **Built:** the section `agents` with its checks (`src/config/agents.ts`), and its runs (§4). For operators: [agents.md](../agents.md). What this section left open:
 
-- Refused as "not built yet": `actions` (phase 2), and the workspaces `investigate`, `code` and `review`. `command` needs `sandbox.backend`.
+- Refused as "not built yet": the workspaces `investigate`, `code` and `review`. `command` needs `sandbox.backend`.
+- `actions` has `create_ticket` alone, for agents alone: a route refuses it (§5).
 - `agents` needs the database and `inbox.triage`, since the inbox is where agents get their events from, and an LLM.
 - `on` and `packs` are required; what people ask stays in `routes.<name>`. An agent cannot have the name of a route, also one that an extension adds, or of one in `a2a.agents`, since all are agents in `run.completed`.
 - `budget.maxSteps` may not exceed `agent.maxSteps`, nor `budget.wallClockSec` `agent.wallClockSec.event` (default 600).
@@ -147,7 +148,7 @@ Values are compared exactly, type included, and a field that the event lacks doe
 **Built** for `alert.posted` and `alert.resolved` (`src/agents/deliveries.ts`, `src/triage/agent-events.ts`), from any channel, whether triage handles it or not:
 
 - **The events.** `alert.posted` is the first post of a firing, as for triage: an edit of it or a repeat is none. `alert.resolved` comes once per firing and channel, since OpenObserve may mark its replies in the thread resolved too; the run finds the thread of such a reply before it starts. Of a text, which names no firing, it comes once per post. Alerts that OpenObserve posts with Moose's own Slack app count: Moose posts no `o2_alert` metadata itself, and Bolt drops its plain messages. The same alert in two channels is two events. The run gets all that the post says of the alert, also what `where` may not name. A text is an alert only as `triage.textAlerts` says, also with triage off. If its metadata event comes after all, that one counts and the text's delivery is dropped.
-- **The sender is not checked yet.** Any app that can post in a channel Moose is in can send `o2_alert` metadata, with any org, and so start an agent; triage checks the platform, this does not. Before `actions` can be used (phase 2), an event from a platform that is not configured has to start nothing.
+- **The sender is not checked yet.** Any app that can post in a channel Moose is in can send `o2_alert` metadata, with any org, and so start an agent; triage checks the platform, this does not. So an alert from a platform or org that `triage.platforms` does not list starts no agent, also with triage off, and `create_ticket` checks it again. This guards against a mistaken configuration or source, not against a sender who names a listed platform.
 - **Private channels.** Without `slack.allowPrivateChannels` nothing of a post in one is stored for agents. If Slack does not say in a second what the channel is, the delivery asks again before it runs. `slack.allowedChannels` is about what people ask, and does not apply.
 - **The run.** Its source is `event`. The event is in `<job_input>`, marked as untrusted, and in `event.json` with `sandbox.dataFiles`. `packs`, `mcp`, `workspace`, `chain` and `budget` bound it. It has no other team's agents and no cluster reader, which a definition cannot name. Its record in the session log belongs to the thread.
 - **Slots.** Deliveries have an inbox worker of their own with `agent.concurrency.subscribed` slots, which claims one only for a free slot. So waiting is no try. The agents take turns, so that one in a storm does not hold back another.
@@ -187,10 +188,10 @@ Values are compared exactly, type included, and a field that the event lacks doe
 - **No loops.** An event carries its depth. An agent gets no event that its own run caused, also through others: after A, then B, A does not start again. Nothing is handed out beyond depth 3: a mention or an alert is 1, its run's event 2, the next agent's event 3. **What Moose did outside comes back through an entry as a new event,** so each entry compares the author with Moose's own account there. A message, comment or label of its own starts nothing, as with comments today. A merge request it opened takes its depth and cause from the record of the run that opened it; without a record it is not handed out.
 - **`delayMinutes`** (5 minutes to 14 days, the timers' limits) stores a timer in place of the delivery. A due timer goes to the handler of its kind (033 §6 needs that too). Each has the delivery's own session, so the limit of 5 pending timers per session does not apply across agents. One found more than 6 hours late expires, as timers do, and is counted. When the timer fires, code matches `where` again on the newest conclusion and on what can change without one, such as `alert.primary` after a merge. It drops the delivery if that fails, or if a person rated the answer as wrong. **It checks the same again** before a failed delivery is retried and in the transaction that accepts a proposal, also after an `ask` card is approved, so a contradiction during the run still prevents the write.
 
-**Built** for several conclusions, except in the transaction that accepts a proposal (`src/agents/subjects.ts`, `deliveries.ts`):
+**Built** for several conclusions (`src/agents/subjects.ts`, `deliveries.ts`):
 
 - **A delivery names the subject, not an event.** Its event is read when it runs, so a newer one only changes the row. Its kind is `agent.subject:<name>`, which older Pods leave alone. Whether one waits is read from its timer or inbox event, so none that failed for good, expired or was removed is taken for waiting.
-- **`toActOn` is the check,** under the subject's lock: when a delivery is claimed, which is right after its timer and before each retry, and again in the transaction that stores the answer in the reply outbox and marks the subject as ended. So no second answer about it is stored; a contradiction that comes after that transaction does not recall the answer. The transaction that accepts a proposal is to call it too. A run that it stops ends as `overturned`, with no answer, and does not count as the agent's one result.
+- **`toActOn` is the check,** under the subject's lock: when a delivery is claimed, which is right after its timer and before each retry, and again in the transaction that stores the answer in the reply outbox and marks the subject as ended. So no second answer about it is stored; a contradiction that comes after that transaction does not recall the answer. The transaction that accepts a proposal calls it too, again after an approval and when an action is queued (`src/actions/ticket-tool.ts`). A run whose proposal it refused leaves the subject open, also across a lost Pod; a refusal for any other reason does not, and one after the run ended does not open it again. An event without a subject, as in a chain, has nothing to check. A run that it stops ends as `overturned`, with no answer, and does not count as the agent's one result.
 - **A rating as wrong** is what 032 counts as one, with one list for both (`AGAINST`, `src/triage/observer.ts`). It is for good, for the triage's record with its later updates: changing the rating changes nothing.
 - **An agent with several entries** takes a conclusion in a channel of one that only another entry's `where` matches as a contradiction.
 - **What the newest event says** stays in `agent_subjects` until its last change is 180 days old. With `sessionLog`, a deletion of its session stops the delivery, but does not delete it, as with payloads in the inbox.
@@ -209,11 +210,11 @@ Values are compared exactly, type included, and a field that the event lacks doe
 | The step | Then the flow |
 |---|---|
 | a timer or an approval that is due later; a delivery or job due for less than 10 minutes, or behind another of its session that runs | waits, for a time, for named people or for a free slot |
-| an `approved` action that a stop, a freeze, another action on its target or an unreadable user group holds | waits for its next try or until that ends; what held it is shown as "held earlier", since nothing records the end |
+| an `approved` action that a stop, a freeze, another action on its target or an unreadable user group holds, or that its queue has tried and not ended | waits for its next try or until that ends; what held it is shown as "held earlier", since nothing records the end |
 | an action that is `waiting`; a ticket that is `pending`, or `unknown` and still searched for; an open question to another team's agent | waits for its ticket, its next try, or the other team until the deadline |
 | a delivery, job, timer, `approved` action, ticket or reply that nobody has taken 10 minutes after it was due, or whose lease ended 10 minutes ago | **is stuck** |
 | a dead delivery; an action or reply that is `unknown`, or a ticket once Moose has stopped searching for it; a reply that `failed`; a failed run or job that nothing follows | **is stuck**, with the error |
-| every step ended, and none of the above | has ended |
+| every step ended, such as a `shadow` action, and none of the above | has ended |
 
 - **Due** counts from `not_before`, so a delivery between two tries waits. The 10 minutes after a lease are so that a rollout raises nothing. An `executing` action has 10 minutes in all, which is its lease. An `approved` one that waits in a queue, such as a ticket, is due at its next try: each try moves that, also while a stop holds it, so one that nobody takes after the resume is stuck at most 25 minutes later. Any other is due at its approval, or, while it is recorded as held, when it expires: nothing is stored when a freeze ends.
 - **What follows a failure** is a later run for the same event, or a later job of the same kind in the same session. A retry after a session merge is not seen, since its job has the other session: the failure counts until its 24 hours are over. While the event is tried again, or the job's end is handled, it is not stuck yet. Another step of the flow does not clear it.
@@ -237,7 +238,7 @@ People ask with `@moose flow` in the thread, or `flow` with an id, a ticket key 
 
 ## 5. Writes are proposals
 
-023 makes an action a registered type with frozen parameters, checked and executed by code. `create_ticket`, `comment_ticket` and `start_code_job` become such types, run by the bot (`by: "bot"`). Phase 1 of 023 is not built and comes first.
+023 makes an action a registered type with frozen parameters, checked and executed by code. `create_ticket`, `comment_ticket` and `start_code_job` become such types, run by the bot (`by: "bot"`).
 
 One thing is new: **an action may need no person.** 023 always waits for one. The agent definition says how each type is handled:
 
@@ -251,7 +252,9 @@ One thing is new: **an action may need no person.** 023 always waits for one. Th
 
 **From `shadow` to `auto`** as 032 asked: a person who answers for the target reads two weeks of recorded proposals and would have accepted at least 80% of them. The change of the configuration says who read them and the count. Code does not check this.
 
-`auto` is only for types that say they allow it. A production action never does, so for a Deployment's restart it stops the start. Whatever the mode, code:
+`auto` is only for types that say they allow it. A production action never does, so for a Deployment's restart it stops the start. **Built** for `create_ticket` alone (`src/actions/create-ticket.ts`, `ticket-tool.ts`). Its run kind is `queue`, not `bot`: `do` is replaced by `prepare`, which reads what the decision needs and returns the transaction that queues the write and ends the action, or leaves it `waiting`. An unattended action (`shadow`, `auto`) does not expire while it is held: a stop or an unreadable Jira delays it. An approved `ask` expires as in 023. `shadow` drops an approved action that is not queued; what is queued is written. A retried run words its proposal anew, so the type names one proposal by agent, event and key (`once`), unless that one was voided or failed. A stop of `create_ticket` is a stop of `ticket`; a change freeze and `stop actions` hold neither.
+
+Whatever the mode, code:
 
 - asks the stop switch, as every write does today; `start_code_job` asks for freezes too, and in `auto` it needs an event caused by a person who may start jobs (019 §4), such as the label in §9;
 - applies `maxPerDay` and the project, repository and labels of the definition, which the model cannot name;
@@ -259,12 +262,12 @@ One thing is new: **an action may need no person.** 023 always waits for one. Th
 - checks **`requires`**: a command whose arguments begin with `argv` ran in this run, and **the latest such one** exited with 0 and printed `{"check": "passed", "event": "<id>"}` as its last line, with the id of this run's event. Exit 0 alone proves nothing: `plan` and `check --help` end with it too. The command reads what it checks from `event.json` (§6), or the model could have it check something else, and it ignores no argument that it does not know. This is how a scenario makes a check binding without its rule being in the core;
 - redacts the text and makes it plain, adds the audit entry, and executes it once.
 
-**How `create_ticket` uses `src/tickets/`,** which creates an issue once and has no caller yet:
+**How `create_ticket` uses `src/tickets/`,** which creates an issue once:
 
 - **One source, `create_ticket`, for all agents,** so that they can share a key. `maxPerDay` is counted per agent from the action's own records, under the source's lock; `src/tickets/` gets the sum of the agents' limits as its own.
 - **The key** is `<about>/` and then the target. `about` is the agent's name unless the definition sets it; startup refuses two definitions with the same `about` and another `project`, `key`, `again` or `approvers`. The target is `<platform URL>/<org>/<alert name>`. The first entry of `rules` that matches gives `<id>/<rule>` instead, as `ruleKey` does today: it leaves platform and org out on purpose, so that all orgs it lists share the ticket. With more than one platform, an entry must name its own. An event that is no alert names its own subject in its schema.
 - **A key is free again** by the table of 032 §4, which code keeps for every caller: an open issue gets a comment, at most one a day; one closed as fixed over a day ago gets a new issue that links it; one closed in another way holds the key for `declinedDays`. The type stores the key's generation and the day of its last comment, and `src/tickets/` is asked with `<key>#<generation>`, because a key there gets one issue for good. The type locks the key's own row in the transaction that queues an issue or a comment, and reads the generation and the day of the last comment under that lock. It asks Jira for the issue's state before, and starts again if the row has changed since. **`settled` never writes that row:** it ends the action only, and the current issue is read from the `tickets` row of the current generation. **The order in the transaction** is the key's row, then `Tickets.request`, then the action's row, which `settled` does write. So the lock order that `Tickets.request` asks for holds, and the two cannot deadlock.
-- **Its end comes later.** `src/tickets/` answers through `settled`, after a stop or a day of retries. So `do` may return `queued`: the action is then `waiting`, holds no lease, and ends as `succeeded`, `failed` or `unknown` in the transaction of `settled`. The row for `src/tickets/` and the change to `waiting` are one transaction, so a lost Pod leaves both or neither, and `settled` ends the action from any state that is not final. The type names no target to lock: `src/tickets/` already takes one at a time, and a lock kept by `unknown` would stop the next day's search. This adds a state to 023 §3, and a transaction to `do`.
+- **Its end comes later.** `src/tickets/` answers through `settled`, after a stop or a day of retries. So `prepare` may leave the action `queued`: the action is then `waiting`, holds no lease, and ends as `succeeded`, `failed` or `unknown` in the transaction of `settled`. The row for `src/tickets/` and the change to `waiting` are one transaction, so a lost Pod leaves both or neither, and `settled` ends the action from any state that is not final. The type names no target to lock: `src/tickets/` already takes one at a time, and a lock kept by `unknown` would stop the next day's search. This adds a state to 023 §3, and the `queue` run kind.
 
 ## 6. Data for the workspace
 
@@ -283,7 +286,7 @@ So a read tool's call may name a file: `save_as: "before.json"`. The Runtime sto
 - Only MCP tools take `save_as`: they only read. `k8s_read`, peers and Moose's own tools do not. A run gets it when one of its packs can run something.
 - A file is JSON `{tool, args, time, result}`; `result` is the redacted text. Code that reads a call's output (evidence, result cards) still gets what it would without `save_as`; only the model gets the preview. Its name is letters, digits, `.`, `_` and `-`, without directories, and is not written twice. A failed call saves nothing.
 - All files of one run are at most 16 MiB together. A result that cannot be redacted is not kept.
-- `event.json` is what the entry's code puts in `RunInput.event`, redacted, also by the name a value stands under (one that cannot be scanned is not written), and goes with every command of the run. **No entry sets it yet**, so until one does a run has no such file, and a check must refuse without it.
+- `event.json` is what the entry's code puts in `RunInput.event`, redacted, also by the name a value stands under (one that cannot be scanned is not written), and goes with every command of the run. Only a run of an agent has an event so far, so a check must refuse without the file.
 
 **Not built:** keeping a command's output as a file, and keeping files for a run that goes on after a lost Pod: they are in the Pod's memory, and such a run is told to save again.
 
@@ -427,7 +430,7 @@ The model's judgment varies more than code's. The pack starts in `shadow`, which
 | Command sandbox | the command fails, so `requires` is not met and nothing is written |
 | A definition is removed | nobody claims its deliveries and timers. A sweep ends them as dropped, and counts them, once the agent has been in no Pod's configuration for 24 hours, which is longer than any rollout. Each Pod records the agents it is configured with, also those that are off, so a broken pack loses nothing. Built: every 10 minutes, in the table `agents`, also by Pods without any agent |
 
-`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted`, `cancelled`, `expired`, `overturned` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
+`moose_agent_deliveries_total{agent, event, outcome}` counts them (built; `outcome` is `done`, `failed`, `over_limit`, `private_channel`, `superseded`, `deleted`, `cancelled`, `expired`, `overturned`, `unconfigured_platform` or `removed`); `moose_actions_total{type, mode, outcome}` counts proposals.
 
 ## 13. Alternatives and open questions
 

@@ -225,6 +225,18 @@ describe("a run that goes on", () => {
     expect(a!.message).toMatchObject({ toolName: "fast", isError: false });
   });
 
+  it("counts a command that it does not run again as one that did not end well", async () => {
+    const tools = (ran: string[]): AgentTool<any>[] => {
+      const t = read(ran, "fast", 1);
+      return [{ name: "run_skill_command", label: "run", description: t.description, parameters: obj({ q: str() }) as never, execute: async () => ({ content: [], details: undefined }) }];
+    };
+    const replies = [calls(["run_skill_command", { q: "x", pack: "p", argv: ["replay", "check"] } as never, "c1"]), says("the answer")];
+    const whole = await run({ replies: [...replies], agent: plain, tools });
+    const told: unknown[] = [];
+    await run({ replies: replies.slice(1), agent: plain, tools, journal: new Kept(whole.journal.cut(2)), input: { commandRan: (id, c) => told.push([id, c]) } });
+    expect(told).toEqual([["c1", { pack: "p", digest: "", argv: ["replay", "check"], exitCode: -1, stdout: "" }]]);
+  });
+
   it("makes a call again only with the arguments that it may be made again with", async () => {
     const tools = (ran: string[]): AgentTool<any>[] => [repeatable({ ...read(ran, "fast", 1) }, (args) => (args as { q: string }).q === "list")];
     const replies = [calls(["fast", { q: "list" }, "c1"], ["fast", { q: "create" }, "c2"]), says("the answer")];

@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -51,6 +52,40 @@ afterEach(() => {
 
 const load = (o: Partial<Parameters<typeof loadSkillPacks>[0]> = {}) =>
   loadSkillPacks({ dir, packs: ["o2-query-assistant"], refs: { governance: ["research-method.md"] }, maxFileBytes: 64 * 1024, ...o });
+
+describe("pack digest", () => {
+  const digest = async () => (await load()).index.get("o2-query-assistant")!.digest;
+  const shell = () => `sha256:${execSync(`find -L . -type f ! -path '*/..*' | sed 's|^\\./||' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256`, { cwd: path.join(dir, "o2-query-assistant") }).toString().slice(0, 64)}`;
+
+  it("covers every file, and changes with a script under the same version", async () => {
+    const first = await digest();
+    expect(first).toBe(shell());
+    put("o2-query-assistant/scripts/run.sh", "echo other");
+    const second = await digest();
+    expect(second).not.toBe(first);
+    expect(second).toBe(shell());
+    put("o2-query-assistant/.helper", "x");
+    expect(await digest()).not.toBe(second);
+  });
+
+  it("is that of the linked files of a ConfigMap, and absent where a link leads out", async () => {
+    const pack = path.join(dir, "o2-query-assistant");
+    const plain = await digest();
+    mkdirSync(path.join(pack, "..data"));
+    writeFileSync(path.join(pack, "..data", "run.sh"), "rm -rf /");
+    rmSync(path.join(pack, "scripts", "run.sh"));
+    symlinkSync(path.join(pack, "..data", "run.sh"), path.join(pack, "scripts", "run.sh"));
+    expect(await digest()).toBe(plain);
+    symlinkSync(path.join(outside, "secret.md"), path.join(pack, "scripts", "leak"));
+    expect(await digest()).toBeUndefined();
+  });
+
+  it("is read again for a command that runs", async () => {
+    const pack = (await load()).index.get("o2-query-assistant")!;
+    put("o2-query-assistant/scripts/run.sh", "echo other");
+    expect(await pack.redigest!()).not.toBe(pack.digest);
+  });
+});
 
 describe("skill pack loader", () => {
   it("loads whole packs with their references, and only the listed references of other packs", async () => {

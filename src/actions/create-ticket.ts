@@ -4,6 +4,7 @@ import type { CreateTicketSettings } from "../config/create-ticket.js";
 import { pgTx } from "../db/index.js";
 import type { JiraApi, JiraPart } from "../integrations/jira.js";
 import { redact } from "../integrations/redact.js";
+import type { CommandRun } from "../runs/types.js";
 import { jiraTarget } from "../replies/jira.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { ReplyOutbox } from "../store/replies.js";
@@ -29,6 +30,9 @@ const params = z.strictObject({
   about: z.string(),
   project: z.string(),
   labels: z.array(z.string()),
+  // For `accept`: the subject of the conclusion it rests on, and where its alert is from.
+  subject: z.string().max(200).optional(),
+  alert: z.strictObject({ baseUrl: z.string(), org: z.string() }).optional(),
   summary: z.string().max(MAX_SUMMARY),
   description: z.string().max(MAX_DESCRIPTION),
 });
@@ -97,24 +101,26 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
       if (ticket?.state === "pending" || ticket?.state === "creating" || (ticket?.state === "unknown" && !ticket.settled)) return { state: "waiting", ticketId: ticket.id, detail: "a ticket for this is being filed already" };
       if (ticket?.state === "created") {
         const known = ticket.issue!;
+        // The action names the ticket, so that `flow` finds both flows.
+        const done = (detail: string): Queued => ({ state: "succeeded", ticketId: ticket.id, detail });
         const old = known.key;
         const here = issue?.project === p.project;
         if (here && !issue.done) {
           const recent = key.commentedAt && Date.now() - key.commentedAt.getTime() < DAY_MS;
           await db.query("UPDATE ticket_keys SET declined_at = NULL, commented_at = $2 WHERE key_hash = $1", [id, recent ? key.commentedAt : new Date()]);
-          if (recent) return { state: "succeeded", detail: `${old} is open and had a comment within a day: nothing added` };
+          if (recent) return done(`${old} is open and had a comment within a day: nothing added`);
           const parts: JiraPart[] = [{ md: "Reported again (not reviewed):" }, { text: p.summary }, { text: p.description }];
           await d.outbox.add(tx, { idempotencyKey: `create_ticket:${actionId}`, sessionId: `ticket:${id}`, target: jiraTarget(known.id), body: { parts } as unknown as Json });
-          return { state: "succeeded", detail: `${old} is open: a comment is queued` };
+          return done(`${old} is open: a comment is queued`);
         }
         if (here && issue.resolution && s.again.fixedResolutions.includes(issue.resolution)) {
-          if (!issue.resolvedAt || Date.now() - issue.resolvedAt.getTime() < DAY_MS) return { state: "succeeded", detail: `${old} was fixed within a day: nothing done` };
+          if (!issue.resolvedAt || Date.now() - issue.resolvedAt.getTime() < DAY_MS) return done(`${old} was fixed within a day: nothing done`);
         } else {
           // Closed otherwise, deleted, moved or not visible: someone decided so.
           const since = key.declinedAt ?? new Date();
           await db.query("UPDATE ticket_keys SET declined_at = $2 WHERE key_hash = $1", [id, since]);
           const until = new Date(since.getTime() + s.again.declinedDays * DAY_MS);
-          if (Date.now() < until.getTime()) return { state: "succeeded", detail: `not filed: ${old} was closed or is gone, which holds until ${until.toISOString().slice(0, 10)}` };
+          if (Date.now() < until.getTime()) return done(`not filed: ${old} was closed or is gone, which holds until ${until.toISOString().slice(0, 10)}`);
         }
         generation++;
       }
@@ -151,6 +157,8 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
     scope: () => ({ environment: "", production: false }),
     approvers: { from: "route" },
     unattended: true,
+    // A retried run words it anew: one per agent, event and key.
+    once: ({ event, about }) => ({ event, about }),
     ...(d.accept && { accept: d.accept }),
     card,
     run: { by: "queue", prepare },
@@ -179,23 +187,12 @@ export interface TicketEvent {
   subject?: string;
 }
 
-/** A command of a skill pack that ran in this run, as code saw it; in the order they ran. */
-export interface CommandRun {
-  pack: string;
-  /** Of the pack's files as it was loaded. */
-  digest: string;
-  argv: readonly string[];
-  exitCode: number;
-  stdout: string;
-}
-
 /** Why `requires` is not met. The latest matching command counts, and only what it said of this event. */
 export function unmet(requires: CreateTicketSettings["requires"], commands: readonly CommandRun[], eventId: string): string | undefined {
   for (const r of requires) {
     const what = `\`${r.argv.join(" ")}\` of the pack ${r.pack}`;
     const ran = commands.findLast((c) => c.pack === r.pack && r.argv.every((a, i) => c.argv[i] === a));
     if (!ran) return `${what} has not run`;
-    if (ran.digest !== r.digest) return `the pack ${r.pack} has changed since its check was reviewed`;
     const out = ran.stdout.trimEnd();
     let said: unknown;
     try {
@@ -204,6 +201,8 @@ export function unmet(requires: CreateTicketSettings["requires"], commands: read
       said = undefined;
     }
     const { check, event } = (said ?? {}) as { check?: unknown; event?: unknown };
+    // One that did not run to its end may have no digest.
+    if (ran.exitCode !== -1 && ran.digest !== r.digest) return `the pack ${r.pack} has changed since its check was reviewed`;
     if (ran.exitCode !== 0 || check !== "passed" || event !== eventId) return `${what} did not pass for this event`;
   }
   return undefined;
@@ -230,6 +229,8 @@ export interface TicketProposal {
   /** `triage.platforms`: an alert from any other is no ground for a write. */
   platforms: readonly { baseUrl: string; orgs: Record<string, unknown> }[];
   event: TicketEvent;
+  /** The subject of the conclusion that started the run, if one did. */
+  subject?: string | undefined;
   /** The model's. */
   summary: string;
   description: string;
@@ -239,10 +240,17 @@ export interface TicketProposal {
   runCall?: string | undefined;
 }
 
+/** Whether the platforms list the alert's platform and org. */
+export const listed = (platforms: TicketProposal["platforms"], a: { baseUrl: string; org: string }): boolean =>
+  platforms.some((p) => p.baseUrl === a.baseUrl && Object.hasOwn(p.orgs, a.org));
+
 export async function proposeTicket(service: ActionService, o: TicketProposal): Promise<Proposed> {
-  const refuse = (why: string): Proposed => ({ ok: false, message: `No proposal: ${why}.` });
+  const refuse = (why: string): Proposed => {
+    service.count(CREATE_TICKET, o.settings.mode, "refused");
+    return { ok: false, message: `No proposal: ${why}.` };
+  };
   const { alert } = o.event;
-  if (alert && !o.platforms.some((p) => p.baseUrl === alert.baseUrl && Object.hasOwn(p.orgs, alert.org))) return refuse("the alert's platform and org are not configured");
+  if (alert && !listed(o.platforms, alert)) return refuse("the alert's platform and org are not configured");
   const summary = redact(o.summary.replace(/\s+/g, " ").trim()).text;
   const description = redact(o.description.trim()).text;
   if (!summary || !description) return refuse("a ticket needs a summary and a description");
@@ -254,7 +262,7 @@ export async function proposeTicket(service: ActionService, o: TicketProposal): 
   // Where redaction changes it, a hash keeps two apart that differ only there.
   const shown = redact(key).text;
   const about = shown === key ? key : `${shown}#${hash(key).slice(0, 8)}`;
-  const p: TicketParams = { agent: o.agent, event: o.event.id, about, project: o.settings.project, labels: o.settings.labels, summary, description };
+  const p: TicketParams = { agent: o.agent, event: o.event.id, ...(o.subject !== undefined && { subject: o.subject }), ...(alert && { alert: { baseUrl: alert.baseUrl, org: alert.org } }), about, project: o.settings.project, labels: o.settings.labels, summary, description };
   const over = factsText(card(p)).length - MAX_FACTS;
   if (over > 0) return refuse(`its text does not fit on a card: shorten the description by ${over} characters or more (\`<\`, \`>\` and \`&\` each count as several)`);
   return service.proposeAction({ type: CREATE_TICKET, params: p, route: o.agent, requester: o.agent, reason: summary, channel: o.channel, threadTs: o.threadTs, runCall: o.runCall });

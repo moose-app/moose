@@ -75,6 +75,11 @@ export interface ActionType<P = any> {
   /** May be `shadow` or `auto`, and is `shadow` without a mode. Only for a `queue` run. Never for production. */
   unattended?: boolean;
   /**
+   * The parameters that make a proposal one: while an action of the route has them and has neither failed nor been
+   * voided, a further proposal returns it.
+   */
+  once?(p: P): Record<string, string>;
+  /**
    * Why the write may not happen any more, as when its conclusion was contradicted. Asked in the transaction that records
    * the proposal, in the one that approves it and in the one that queues it.
    */

@@ -143,7 +143,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     app: { project: group/project }   # targetBranch, denyPaths
 #   gitlabUsers: [1234]           # who may comment `@bot fix`; Slack: writeControls.sre. Env: GITLAB_PUBLISH_TOKEN
 #                                 # (with gitlab.via: in the connector, with `publish`)
-# agents:                         # agents that events start (docs/agents.md); needs database, inbox.triage and an LLM
+# agents:                         # agents that events start (docs/agents.md); needs database, inbox.triage and an LLM.
+#                                 # An alert starts one only if triage.platforms lists its platform and org, triage off too
 #   disk-notes:
 #     description: Notes what filled the disk
 #     on: [{ event: alert.posted, where: { alert.name: DiskFull }, channels: [C0123456789] }]   # or alert.resolved,
@@ -154,6 +155,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     mcp: []                     # names in mcp.servers
 #     workspace: none             # command: the packs' commands may run
 #     reply: none                 # thread: the answer goes to the alert's thread
+#     # actions: { create_ticket: { mode: shadow, project: OPS } }   # docs/actions.md; needs jira and on[].channels
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
 #   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);
