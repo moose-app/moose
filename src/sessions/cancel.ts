@@ -42,16 +42,20 @@ export interface CancelOptions {
  * they may stop what they asked for themselves and what an alert started.
  */
 export function createCancel(o: CancelOptions) {
+  const admins = adminsOf(o);
   return async (m: CancelMessage): Promise<string | undefined> => {
     const word = CANCEL.exec(m.text)?.[1];
     if (!word) return undefined;
-    const { event, user, channel, viaApp } = m;
-    return (await stop(o, { key: sessionKey.slack(m.team, channel, m.threadTs), event, user, channel, place: slackPlace(m.team, channel), viaApp, zh: word === "取消" })).text;
+    const { event, user, channel } = m;
+    const admin = !m.viaApp && admins.has(user);
+    const { text } = await stop(o, { key: sessionKey.slack(m.team, channel, m.threadTs), event, user, channel, place: slackPlace(m.team, channel), admin, zh: word === "取消" });
+    return text;
   };
 }
 
 /** The Cancel button of a run that waits (`waitingNotice`), which may go on by the time of the click. */
 export function createCancelButton(o: CancelOptions) {
+  const admins = adminsOf(o);
   return async (click: { value: string; user: string; channel: string }): Promise<{ stopped: boolean; text: string; threadTs?: string }> => {
     const [run = "", lang] = click.value.split("|");
     const zh = lang === "zh";
@@ -67,9 +71,11 @@ export function createCancelButton(o: CancelOptions) {
     const key = keys.find((k) => k.startsWith("slack:") && k.split(":")[2] === channel);
     if (!key) return { stopped: false, text: NOTHING(zh) };
     const [, team = "", , threadTs = ""] = key.split(":");
-    return { ...(await stop(o, { key, run, event: `click:${run}:${user}`, user, channel, place: slackPlace(team, channel), viaApp: false, zh })), threadTs };
+    return { ...(await stop(o, { key, run, event: `click:${run}:${user}`, user, channel, place: slackPlace(team, channel), admin: admins.has(user), zh })), threadTs };
   };
 }
+
+const adminsOf = ({ cfg }: CancelOptions) => new Set([...cfg.identity.admins, ...cfg.writeControls.sre]);
 
 /** True also where another thread of the session has something that this person may not stop. */
 const NOTHING = (zh: boolean) => (zh ? "这里没有你可以取消的任务。" : "There is nothing here that you can cancel.");
@@ -79,16 +85,13 @@ const UNKNOWN = (zh: boolean) => (zh ? ":warning: 取消失败，不能确定是
 
 async function stop(
   o: CancelOptions,
-  c: { key: string; run?: string; event: string; user: string; channel: string; place: string; viaApp: boolean; zh: boolean },
+  c: { key: string; run?: string; event: string; user: string; channel: string; place: string; admin: boolean; zh: boolean },
 ): Promise<{ stopped: boolean; text: string }> {
   const { zh, user, channel } = c;
   const no = (text: string) => ({ stopped: false, text });
-  const admins = [...o.cfg.identity.admins, ...o.cfg.writeControls.sre];
   try {
     const visibility = await o.sessionLog.places.source(c.place);
-    const { stopped, others } = await o.db.transaction((tx) =>
-      o.sessionLog.cancel(tx, { key: c.key, ...(c.run && { run: c.run }), user, admin: !c.viaApp && admins.includes(user), event: c.event, visibility }),
-    );
+    const { stopped, others } = await o.db.transaction((tx) => o.sessionLog.cancel(tx, { key: c.key, ...(c.run && { run: c.run }), user, admin: c.admin, event: c.event, visibility }));
     o.log.info({ by: user, channel, stopped, others, ...(c.run && { run: c.run }) }, "cancel");
     if (stopped) {
       const rest = others ? (zh ? "这里还有别人发起的任务在继续，只有发起人或管理员可以取消。" : " Something that somebody else asked for goes on here: only they or an admin can cancel it.") : "";

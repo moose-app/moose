@@ -24,6 +24,7 @@ import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
 import { startRun } from "../sessions/run.js";
 import { waitingNotice } from "../sessions/waiting.js";
+import type { SkillAction } from "../skills/types.js";
 import { LeaseLost } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 
@@ -356,7 +357,7 @@ export function agentRoute(
     goOn: answer,
     // Also once `waits` is switched off: runs may wait still.
     ...(cancel && {
-      async onAction({ id, value, actor, channel }: Parameters<NonNullable<Route["onAction"]>>[0]) {
+      async onAction({ id, value, actor, channel }: SkillAction) {
         if (id !== CANCEL) return undefined;
         const { stopped, text, threadTs } = await cancel({ value, user: actor.id, channel });
         // In place of the message with the button; a refusal is for the clicker alone.
