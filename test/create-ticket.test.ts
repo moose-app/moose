@@ -242,6 +242,7 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     await one.db.transaction((tx) => one.service.settle(tx, waiting!.ticket_id, { outcome: "failed", detail: `refused ${canary}` }));
     expect(await states()).toEqual(["failed"]);
     await work();
+    expect(jira.issues).toHaveLength(1);
     const rows = await sql("SELECT a::text AS row FROM actions a UNION ALL SELECT u::text FROM action_audit u UNION ALL SELECT t::text FROM tickets t UNION ALL SELECT k::text FROM ticket_keys k");
     const out = JSON.stringify([rows, cards, jira.issues]);
     expect(out).toContain("[REDACTED]");

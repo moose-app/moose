@@ -1987,13 +1987,11 @@ describe("reason labels and eval cases", () => {
   /** A triage whose model repeats a secret in every part of its answer. */
   async function repeats(canary: string) {
     const said = out({ verdict: "real", summary: `saw ${canary}`, cause: `token ${canary} expired [E1]`, actions: [{ action: `rotate ${canary}`, who: "owner" }], evidence: [{ id: "E1", label: `log ${canary}` }] });
-    const store = new MemoryArtifactStore();
-    const state = new MemoryTriageState();
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg: fbCfg, runs: fakeRuns([{ output: said }, { output: said }]), slack, state, store, log, now: tick() });
+    const t = new TriageService({ cfg: fbCfg, runs: fakeRuns([{ output: said }, { output: said }]), slack, state: new MemoryTriageState(), store: new MemoryArtifactStore(), log, now: tick() });
     await t.onAlert(alert);
     await settle(t);
-    return { store, state, calls };
+    return { calls };
   }
 
   it("keeps a secret in the model's answer out of the Slack reply", async () => {

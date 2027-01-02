@@ -719,16 +719,17 @@ describe("knowledge skills: secrets", () => {
   it("kb-collect keeps a secret of the request, a person's message and a bot's from the model and the knowledge base", async () => {
     const f = fakes({
       messages: [
-        msg("100", [], `the token is ${canary}`),
+        msg("100", [], `error: the token is ${canary}`),
         { ...msg("101", [], `ALERT ${canary} is firing`), userName: "alerts", bot: true },
         msg("102", [], "<trigger>"),
       ],
-      llmReply: summary,
+      llmReply: JSON.stringify({ ...JSON.parse(summary), evidence: [1] }),
     });
     await createKbCollect().run(task({ text: `record this ${canary}` }), f.ctx);
     expect(f.docs.length).toBeGreaterThan(0);
     const out = JSON.stringify([vi.mocked(f.llm.chat).mock.calls, f.docs]);
     expect(out).toContain("the token is [REDACTED]");
+    expect(JSON.stringify(f.docs)).toContain("the token is [REDACTED]");
     expect(out).toContain("ALERT [REDACTED] is firing");
     expect(out).toContain("record this [REDACTED]");
     expect(out).not.toContain(canary);

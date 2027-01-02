@@ -511,6 +511,8 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     await s.run([finding("Leak", 2, 2, { issue_content: `uses ${canary}`, existing_code: "    user = req.body.user", improved_code: `    user = "${canary}"` })]);
     const [row] = await rows<{ content: string }>("SELECT content FROM review_findings");
     expect(row!.content).toBe("uses [REDACTED]");
+    expect(s.inline()).toHaveLength(1);
+    expect(s.bodies().join("\n")).toContain("uses [REDACTED]");
     expect(s.bodies().join("\n")).not.toContain(canary);
     // A redacted fix would change the code it replaces: none is offered.
     expect(s.bodies().join("\n")).not.toContain("```suggestion");
