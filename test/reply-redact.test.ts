@@ -46,6 +46,13 @@ describe("a model's answer", () => {
     expect(markdownToMrkdwn(raw)).not.toMatch(secret);
   });
 
+  it("holds no secret in its blocks before any sender sees them", () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const blocks = JSON.stringify(answerBlocks(`token ${canary}\n\n| log |\n| --- |\n| ${canary} |`));
+    expect(blocks).toContain("[REDACTED]");
+    expect(blocks).not.toContain(canary);
+  });
+
   it("is redacted before a cut or a section split can part a secret", () => {
     const xml = "<password>hunter2hunter2</password>";
     const cut = toMrkdwn(`${"a ".repeat(1_385)}${xml}`);

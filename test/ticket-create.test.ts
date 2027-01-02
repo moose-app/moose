@@ -124,6 +124,21 @@ describe("ticket-create: drafting", () => {
   });
 });
 
+describe("ticket-create: secrets", () => {
+  it("keeps a secret of the request from the model, and one of the draft out of the card and Jira", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const f = fakes({ draft: { ...goodDraft, summary: `Rotate ${canary}`, description: `## Goal\nRotate ${canary}` } });
+    await createTicketCreate().run(task({ text: `create a ticket ${canary}` }), f.ctx);
+    const prompt = JSON.stringify(vi.mocked(f.llm.chat).mock.calls);
+    expect(prompt).toContain("create a ticket [REDACTED]");
+    expect(prompt).not.toContain(canary);
+    const draft = await f.tickets.drafts.take(draftId(f));
+    const out = JSON.stringify([f.sent, f.hidden, draft, vi.mocked(f.jira.findOpen).mock.calls]);
+    expect(out).toContain("Rotate [REDACTED]");
+    expect(out).not.toContain(canary);
+  });
+});
+
 describe("ticket-create: buttons", () => {
   const click = (f: ReturnType<typeof fakes>, id: string, action: "create" | "cancel", actor = "U1") =>
     createTicketCreate().onAction!({ id: action, value: id, actor: { id: actor }, channel: "C1" }, f.ctx);
@@ -192,6 +207,15 @@ describe("jira client", () => {
     const body = JSON.parse(calls[1]!.init.body as string);
     expect(body.fields).toMatchObject({ project: { key: "SRE" }, issuetype: { name: "Task" }, labels: ["l"] });
     expect(body.fields.description.type).toBe("doc");
+  });
+
+  it("keeps a secret that Jira or a proxy echoes out of the error", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const f = (async () => new Response(JSON.stringify({ errorMessages: [`rejected ${canary}`] }), { status: 400 })) as unknown as typeof fetch;
+    const c = new HttpJiraClient({ baseUrl: "https://jira.test", flavor: "datacenter", token: "secret-pat" }, f);
+    const err = await c.create({ project: "SRE", type: "Task", summary: "S", description: "d", labels: [] }).catch((e: unknown) => e as Error);
+    expect((err as Error).message).toContain("rejected [REDACTED]");
+    expect((err as Error).message).not.toContain(canary);
   });
 
   it("data center: Bearer token, v2, wiki markup; errors carry Jira's reason and no token", async () => {

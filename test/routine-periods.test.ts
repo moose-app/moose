@@ -835,12 +835,14 @@ describe("pipeline engine", () => {
   });
 
   it("passes on a retried step that works the second time", async () => {
-    const h = harness({ steps: { ...defaultSteps(), pull: [{ exitCode: 1, stderr: "boom token=abc" }, ok({ data: {}, classifyInput: "none" })] } });
+    const h = harness({ steps: { ...defaultSteps(), pull: [{ exitCode: 1, stderr: `boom token=abc glpat-${"c4n4".repeat(6)}` }, ok({ data: {}, classifyInput: "none" })] } });
     await fire(h);
     await h.routines.idle();
     expect(h.calls.map((c) => c.step)).toEqual(["pull", "pull", "render"]);
     expect(h.json(`${DIR}run.json`).state).toBe("delivered");
     expect(h.store.objects.get(`${DIR}steps/pull-1.stderr.txt`)!.body).toContain("boom");
+    expect(h.store.objects.get(`${DIR}steps/pull-1.stderr.txt`)!.body).toContain("[REDACTED]");
+    expect(h.store.objects.get(`${DIR}steps/pull-1.stderr.txt`)!.body).not.toContain("c4n4c4n4");
   });
 
   it("does not retry exit code 2", async () => {

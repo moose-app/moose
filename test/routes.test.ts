@@ -331,6 +331,19 @@ describe("agent routes", () => {
     expect(s.replyBlocks).toEqual([[{ type: "section", text: { type: "mrkdwn", text: "*Healthy*: no errors" } }]]);
   });
 
+  it("give the run no secret of the request, the thread, or a relayed answer in it", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const messages: SlackMessage[] = [
+      { ts: "100", userId: "U1", userName: "Ann", text: `token ${canary}`, files: [], bot: false },
+      { ts: "101", userId: BOT, userName: "moose", text: `peer said ${canary}`, files: [], bot: true, metadata: { event_type: "moose_relayed", event_payload: { from: "a2a" } } },
+    ];
+    const s = setup({ channel: "C9", messages, routes: route, llm: ['{"route":"ops-check"}'] });
+    await s.router.handle(s.task(`is ${canary} valid?`));
+    const input = JSON.stringify([s.submitted[0]!.question, s.submitted[0]!.history]);
+    for (const part of ["is [REDACTED] valid?", "Ann: token [REDACTED]", "peer said [REDACTED]"]) expect(input).toContain(part);
+    expect(input).not.toContain(canary);
+  });
+
   it("run on the route's chain", async () => {
     const config = `llm:\n  model: m\n${route}    chain: job\n`;
     const s = setup({ channel: "C9", routes: config, llm: ['{"route":"ops-check"}'] });

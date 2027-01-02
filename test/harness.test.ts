@@ -5,6 +5,7 @@ import { SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { codingSchema } from "../src/config/harness.js";
+import { Scrubber } from "../runner/scrub.js";
 import { createHarness, harnessLimits, PiAdapter, runHarness, type HarnessJob, type HarnessLimits, type RunOptions } from "../runner/index.js";
 import { startTelemetry } from "../src/telemetry/index.js";
 import { Bench, harnessContract, TOKEN } from "./harness-contract.js";
@@ -24,6 +25,14 @@ async function run(scenario: string, over: Partial<HarnessJob> = {}, opts: Parti
   const r = await runHarness(bench.job(scenario, c, over), { adapter: new PiAdapter(bench.command), stateDir: c.state, ...opts });
   return { ...c, r };
 }
+
+describe("the runner's scrubber", () => {
+  it("removes what looks like a secret from a text and from the end of a stream, without being told it", () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const scrub = new Scrubber([]);
+    for (const out of [scrub.text(`token ${canary}`), scrub.tail(`token ${canary}`, 100)]) expect(out).toBe("token [REDACTED]");
+  });
+});
 
 describe("patch", () => {
   it("runs nothing the agent put in the checkout's git configuration, and is not misled by its excludes", async () => {

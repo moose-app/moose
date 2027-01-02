@@ -51,6 +51,17 @@ it("drafts with the model, keeping only the triage's evidence ids, and from reco
   expect(plain.nextStep).toBe("rotate logs (owner)");
 });
 
+it("keeps a secret of the triage's answer from the model, and one the model writes out of the note", async () => {
+  const canary = `glpat-${"c4n4".repeat(6)}`;
+  const seen: { purpose?: string; text: string }[] = [];
+  const answer = { ...memory.answer!, summary: `saw ${canary}` };
+  const note = await draftNote(llm(JSON.stringify({ done: `used ${canary}` }), seen), { title: "T", transcripts: ["#1 a: hi"], memory: { ...memory, answer } }, () => {});
+  expect(seen[0]!.text).toContain("saw [REDACTED]");
+  expect(seen[0]!.text).not.toContain(canary);
+  expect(note.done).toBe("used [REDACTED]");
+  expect(JSON.stringify(note)).not.toContain(canary);
+});
+
 it("drops every id the note does not list, grouped ones too", async () => {
   const reply = JSON.stringify({ ruledOut: "a [E7, E9] b (E1, E2) c \uff08E2\u3001E1\uff09" });
   const note = await draftNote(llm(reply), { title: "T", transcripts: ["x"], memory }, () => {});
