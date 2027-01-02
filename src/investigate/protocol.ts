@@ -85,14 +85,15 @@ export const toolArgs = { code_search: search, code_read: read, code_list: list,
  * A repository that the run may read. `versions`: those that ran, several in a rollout, none when nobody could say.
  * `at`: it has no running version, and is read as its default branch stood then.
  */
-const allowedRepo = z
+export const allowedRepo = z
   .strictObject({ name: repoName, versions: z.array(versionName).max(20), at: time.optional() })
   .refine((r) => r.at === undefined || r.versions.length === 0, "either versions or at");
 export type AllowedRepo = z.infer<typeof allowedRepo>;
 
+/** The triage's own; its checkouts are shared with no other. */
+export const workspaceId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "not a workspace id");
 const call = {
-  /** The triage's own; its checkouts are shared with no other. */
-  workspace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "not a workspace id"),
+  workspace: workspaceId,
   allowed: z
     .array(allowedRepo)
     .min(1)

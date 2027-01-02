@@ -1,6 +1,6 @@
 import { setTimeout as realSleep } from "node:timers/promises";
 import type { Logger } from "pino";
-import type { z } from "zod";
+import { z } from "zod";
 
 // The poll loop of a component that dials out to Moose's relay and takes queries: the cluster reader
 // (docs/design/020-cluster-reader.md) and the private network connector (docs/design/027). It never reads the bot's
@@ -30,6 +30,8 @@ export interface DialOutOptions<Q> {
   /** Tests only, the clock of `polledAt`. */
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<unknown>;
+  /** Extra fields merged into each poll's body, e.g. what the component is. */
+  hello?: Readonly<Record<string, unknown>>;
 }
 
 /** A POST with the component's key. A redirect is an error: the key goes to the configured host only. */
@@ -43,6 +45,8 @@ export async function dialOut<Q extends { id: string }>(o: DialOutOptions<Q>): P
   const running = new Set<Promise<void>>();
   let backoff = BACKOFF_MIN_MS;
   let connected = false;
+  /** The last message of a 409 refusal, logged once while it stays the same. */
+  let refused: string | undefined;
 
   async function deliver(id: string, result: unknown): Promise<void> {
     for (let attempt = 1; ; attempt++) {
@@ -73,14 +77,16 @@ export async function dialOut<Q extends { id: string }>(o: DialOutOptions<Q>): P
     }
     try {
       const polledAt = (o.now ?? Date.now)();
-      const res = await post("/poll", { slots: o.slots - running.size }, AbortSignal.any([o.signal, AbortSignal.timeout(POLL_TIMEOUT_MS)]));
+      const res = await post("/poll", { slots: o.slots - running.size, ...o.hello }, AbortSignal.any([o.signal, AbortSignal.timeout(POLL_TIMEOUT_MS)]));
       if (!res.ok) {
+        if (res.status === 409) throw new Refusal(refusal.safeParse(await res.json().catch(() => undefined)).data?.detail.message.slice(0, 300) ?? "HTTP 409");
         await res.body?.cancel();
         throw new Error(res.status === 401 ? "HTTP 401: Moose does not know this key" : `HTTP ${res.status}`);
       }
       const { queries } = o.reply.parse(await res.json());
       if (!connected) o.log.info({ url: o.url }, "connected to Moose");
       connected = true;
+      refused = undefined;
       backoff = BACKOFF_MIN_MS;
       for (const q of queries) {
         const p: Promise<void> = o
@@ -92,13 +98,20 @@ export async function dialOut<Q extends { id: string }>(o: DialOutOptions<Q>): P
     } catch (err) {
       if (o.signal.aborted) break;
       connected = false;
-      o.log.warn({ error: reason(err), retryInMs: backoff }, "poll failed");
+      // The same refusal again says nothing new.
+      const why = err instanceof Refusal ? err.message : undefined;
+      if (why === undefined || why !== refused) o.log.warn({ error: reason(err), retryInMs: backoff }, "poll failed");
+      refused = why;
       await sleep(backoff * (0.5 + Math.random() / 2), o.signal).catch(() => {});
       backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
     }
   }
   await Promise.race([Promise.all(running), realSleep(DRAIN_MS, undefined, { ref: false })]);
 }
+
+/** Moose takes no polls from this component as it is (409), and says why. */
+class Refusal extends Error {}
+const refusal = z.object({ detail: z.object({ message: z.string() }) });
 
 const POST_TIMEOUT_MS = 5_000;
 const BUSY_ATTEMPTS = 10;

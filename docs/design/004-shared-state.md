@@ -57,11 +57,11 @@ Each fallback logs a warning and increments `moose_shared_state_errors_total{op=
 
 ## 6. Query store for the relay port
 
-The query store (`src/query-store.ts`) carries queries for the components that dial out to the relay port — a cluster's reader ([020](020-cluster-reader.md) §4) and a private network's connector ([027](027-private-network-connector.md) §4) — and the results waiting for their caller. It is shared state that decides an outcome, so it has **no memory fallback** when `redis` is configured and failing: a query in one Pod's memory would never be polled by a reader or connector connected to another Pod. Its `SharedStateOp` values are `cluster_read` and `connector`.
+The query store (`src/query-store.ts`) carries queries for the components that dial out to the relay port — a cluster's reader ([020](020-cluster-reader.md) §4), a private network's connector ([027](027-private-network-connector.md) §4) and an investigation workspace's executor (036 §4) — and the results waiting for their caller. It is shared state that decides an outcome, so it has **no memory fallback** when `redis` is configured and failing: a query in one Pod's memory would never be polled by a reader or connector connected to another Pod. Its `SharedStateOp` values are `cluster_read`, `connector` and `code_call`.
 
-- Every store call throws `QueryStoreUnavailable` and increments `moose_shared_state_errors_total{op="cluster_read"|"connector"}`; it is not counted as a fallback.
+- Every store call throws `QueryStoreUnavailable` and increments `moose_shared_state_errors_total{op="cluster_read"|"connector"|"code_call"}`; it is not counted as a fallback.
 - The relay port answers polls and results with 503 `store_unavailable` and `Retry-After: 5`; `k8s_read` answers "unavailable" without submitting.
-- A query lives 10 s and is handed out once; there are no leases, retries or events. What is lost on the way is the caller's to judge when it stops waiting.
+- A query lives 10 s, a workspace's call 20 s, and is handed out once; there are no leases, retries or events. What is lost on the way is the caller's to judge when it stops waiting.
 - When `redis` is not configured, `MemoryQueryStore` runs in memory, and the chart forces a single replica.
 - A Redis failover can lose a queued query; the caller reports a blind spot.
 

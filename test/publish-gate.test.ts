@@ -33,7 +33,7 @@ describe('publish gate', () => {
         expect(checkoutRefs(job)[0], `${file} ${name}`).toMatch(/^\$\{\{ needs\.\w+\.outputs\.sha \}\}$/);
       }
     }
-    expect(publishing).toBe(4);
+    expect(publishing).toBe(5);
   });
 
   it('checks the commit its caller names in every ci.yml job', () => {
