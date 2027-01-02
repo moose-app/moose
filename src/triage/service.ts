@@ -1964,7 +1964,7 @@ export class TriageService {
         const long = evidenceUrl(e, baseUrl, ledger);
         const url = long && ((i < MAX_LINKED ? await this.o.shorten?.(e.server, long) : undefined) ?? long);
         const fallbackLabel = e.peer ? `${e.peer.displayName} · ${e.peer.skill}` : e.sql ? `SQL · ${e.sql.stream_name}` : e.promql ? "PromQL" : e.tool;
-        refs.set(id, { ...(url && { url }), ...(e.peer?.displayName && { via: e.peer.displayName }), fallbackLabel });
+        refs.set(id, { ...(url && { url }), ...(e.peer?.displayName && { via: e.peer.displayName }), fallbackLabel, ...(e.code && { codeLabel: e.code.label }) });
       }),
     );
     return refs;

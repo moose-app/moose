@@ -247,7 +247,7 @@ export const FOLLOW_UP_NOTES = [
 
 /** For a follow-up of a triage that read source code. */
 export const FOLLOW_UP_CODE_NOTE =
-  "Entries of `triage.evidence` with trust `code` are source code or configuration, at the version that `args` or the triage names: they say what would happen, not what did. Name a path, a line and the version, and never copy code into the answer. You cannot read more of it here.";
+  "Entries of `triage.evidence` with trust `code` are source code or configuration, at the version that `args` or the triage names: they say what would happen, not what did. Name the file, without its directories, the line and the version, cite the result, whose link has the whole path, and never copy code into the answer. You cannot read more of it here.";
 
 /** The thread's language, which the answer keeps whatever the question's. */
 export const FOLLOW_UP_LANGUAGE: Record<Lang, string> = {

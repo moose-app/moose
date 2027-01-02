@@ -98,7 +98,7 @@ const SPECS: Record<CodeTool, { label: string; description: string; required: st
 };
 
 export const CODE_NOTE =
-  "The code_ tools read source code and configuration as they were when this alert fired. Use them when what the code does decides the cause: an error or event whose meaning is unclear, a limit, a retry or a default that nobody has written down, a request whose sender is unknown, a change of version or configuration shortly before. Code says what could have happened; logs and metrics say what did: never conclude from code alone, and check in the data what you infer from it. In your answer name a path and a line, and never copy code into it.";
+  "The code_ tools read source code and configuration as they were when this alert fired. Use them when what the code does decides the cause: an error or event whose meaning is unclear, a limit, a retry or a default that nobody has written down, a request whose sender is unknown, a change of version or configuration shortly before. Code says what could have happened; logs and metrics say what did: never conclude from code alone, and check in the data what you infer from it. In your answer name the file, without its directories, and the line, cite the result, whose link has the whole path, and never copy code into it.";
 
 const fence = (body: string) => `<source_code untrusted="true">\n${body.replace(/<(\s*\/?\s*source_code)/gi, "&lt;$1")}\n</source_code>`;
 /** As kept in a triage's memory: fenced again. */
@@ -157,7 +157,8 @@ function shown(q: ToolQuery, r: ToolResult, linkOf: (repo: string) => string): S
     }
     case "code_history": {
       const { source, commits: all, more } = r.data;
-      const path = q.tool === "code_history" ? q.args.path : undefined;
+      // A path that nothing was found for may be none at all.
+      const path = q.tool === "code_history" && all.length ? q.args.path : undefined;
       return {
         head: `${described(source)}: ${all.length} commit(s)${more ? ", and more: narrow it or raise `limit`" : ""}.`,
         lines: commits(all),
@@ -173,7 +174,7 @@ function shown(q: ToolQuery, r: ToolResult, linkOf: (repo: string) => string): S
         lines: path
           ? [path, ...(changed.length ? changed.flatMap((h) => [`@@ line ${h.from} before, ${h.to} after @@`, ...h.lines]) : ["no difference"])]
           : [...commits(all), "", ...files.map((f) => `${f.change}: ${f.path}`)],
-        cited: () => ({ label: `${path ?? from.repo}: ${versionOf(from)} to ${versionOf(to)}`, url: `${linkOf(from.repo).replace(/\/+$/, "")}/-/compare/${from.commit}...${to.commit}` }),
+        cited: () => ({ label: `${path ?? from.repo} @ ${versionOf(from)} to ${versionOf(to)}`, url: `${linkOf(from.repo).replace(/\/+$/, "")}/-/compare/${from.commit}...${to.commit}` }),
         sources: [from, to],
       };
     }

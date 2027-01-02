@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { outputIssues } from "../src/agents/outputs.js";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
+import { redact } from "../src/integrations/redact.js";
 import { draftNote } from "../src/handover/draft.js";
 import type { CodeQuestion, CodeRun, Investigator } from "../src/investigate/access.js";
 import type { CodeReadData } from "../src/investigate/tool.js";
@@ -174,6 +175,19 @@ describe("a full run that may read code", () => {
     expect(memory.code).toEqual(["payment-api"]);
     for (const kept of [reply, record.phases.full!.output, memory.answer, s.told[0]!.out]) expect(JSON.stringify(kept)).not.toContain("retry(3)");
     expect(s.told[0]!.code).toBe(true);
+  });
+
+  it("names a file in a long path, which reads as a random token, by its end", async () => {
+    const path = "services/Checkout/Payment-API/k8s/v2/prod-blue/web-deployment.yaml";
+    expect(redact(path, { names: true, keepUrls: true }).count).toBe(1);
+    const s = setup([first, { output: out(), code: [{ ...pay, label: `${path}:10-20 @ 1a2b3c4d` }] }]);
+    await s.t.onAlert(alert);
+    await s.settle();
+    expect(s.slack.shown("C1")).toContain(`<${URL_}|[2] …${`${path}:10-20 @ 1a2b3c4d`.slice(-59)}>`);
+    const secret = setup([first, { output: out(), code: [{ ...pay, label: "keys/AKIA" + "IOSFODNN7EXAMPLE:1 @ 1a2b3c4d" }] }]);
+    await secret.t.onAlert(alert);
+    await secret.settle();
+    expect(secret.slack.shown("C1")).toContain("keys/[REDACTED]");
   });
 
   it("keeps its verdict whatever the code says, and drops lines copied from anywhere in a result", async () => {

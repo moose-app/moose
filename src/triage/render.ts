@@ -158,6 +158,8 @@ const SHOWN_GROUPS = 20;
 const SHOWN_CLUSTER_CHARS = 300;
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** A path's last part, with the line and the version behind it, says more than the directories before. */
+const cutFront = (s: string, n: number) => (s.length > n ? `…${s.slice(1 - n)}` : s);
 
 const pad = (n: number) => String(n).padStart(2, "0");
 /** `2026-12-06 09:30 UTC` from microseconds. */
@@ -179,6 +181,8 @@ export interface EvidenceRef {
   /** Who answered, when it was a peer agent: shown before the label so its claims read as its own. */
   via?: string;
   fallbackLabel: string;
+  /** For source code, in place of any other label: a path and a version, which code wrote. */
+  codeLabel?: string;
 }
 
 export interface TriageFooter {
@@ -204,6 +208,8 @@ export const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*
 const clean = (s: string) => redact(s.replace(/\f/g, " ").replace(CITATION, "\f$&"), { names: true, keepUrls: true }).text.replace(/\f/g, "");
 /** {@link clean}ed, cut to `n` characters and escaped. */
 const show = (s: string, n: number) => esc(cut(clean(s), n));
+/** As `show`, for {@link EvidenceRef.codeLabel}: a long path reads as a random token, so only secrets of a known shape go. */
+const showCode = (s: string, n: number) => esc(cutFront(redact(s, { knownOnly: true }).text, n));
 
 /**
  * Numbers the cited evidence in order of first citation, then any listed but not cited: [E5] becomes [1], a link to
@@ -268,7 +274,7 @@ export function citedIds(out: TriageOutput): string[] {
 function references(c: Citations, refs: ReadonlyMap<string, EvidenceRef>, labels: ReadonlyMap<string, string>, L: Labels) {
   const items = c.order.slice(0, SHOWN_EVIDENCE).map((id, i) => {
     const ref = refs.get(id)!;
-    const text = show(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label);
+    const text = ref.codeLabel !== undefined ? showCode(ref.codeLabel, SHOWN_CHARS.label) : show(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label);
     const label = `[${i + 1}] ${ref.via ? `${show(ref.via, SHOWN_CHARS.label)}: ${text}` : text}`;
     return ref.url && ref.url.length + label.length + 3 <= CONTEXT_CHARS ? `<${ref.url}|${label}>` : label;
   });

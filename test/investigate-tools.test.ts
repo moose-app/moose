@@ -207,7 +207,7 @@ describe("what a run may read", () => {
     expect((await call(run, "code_read", { repo: "payment-api", path: "a.go", version: "v1.2.3", lines: 1 })).data).not.toHaveProperty("unseen");
     answer = () => ({ ok: true, tool: "code_diff", data: { from: at("1.2.3", A), to: at("1.3.0"), commits: [], files: [], changed: [{ from: 3, to: 3, lines: ["-\treturn retry(3)", "+\treturn retry(4)"] }], more: false } });
     const diff = await call(run, "code_diff", { repo: "payment-api", from: "1.2.3", version: "1.3.0", path: "a.go" });
-    expect(diff.data).toEqual({ text: diff.text, repos: ["payment-api"], label: "a.go: 1.2.3 to 1.3.0", url: `https://gitlab.example.com/payments/payment-api/-/compare/${A}...${B}` });
+    expect(diff.data).toEqual({ text: diff.text, repos: ["payment-api"], label: "a.go @ 1.2.3 to 1.3.0", url: `https://gitlab.example.com/payments/payment-api/-/compare/${A}...${B}` });
     expect(diff.text).toContain("@@ line 3 before, 3 after @@\n-\treturn retry(3)\n+\treturn retry(4)");
   });
 
